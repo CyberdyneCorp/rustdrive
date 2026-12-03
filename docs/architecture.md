@@ -16,7 +16,9 @@ Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/arti
 | 2026-12-03 | The web frontend is a SvelteKit (Svelte 5) app using MVVM |
 | 2026-12-03 | Uploads above 64 MiB use a random DEK while streaming and dedup by tenant locator; smaller uploads keep the convergent DEK |
 | 2026-12-03 | Default cipher XChaCha20-Poly1305; AES-256-GCM selectable per tenant for FIPS-aligned deployments |
-| 2026-12-03 | Organization and roles are read from token claims, with a cached userinfo fallback when a claim is missing |
+| 2026-12-03 | Organization and roles are read from token claims (`org`, `orgs`, `org_roles`, `org_permissions`, verified in Pyloros 7b0b5ff); absent role claims fail closed with 503; `X-Rustdrive-Tenant` selects another org listed in `orgs` |
+| 2026-12-03 | `drive` declares manage, write, comment and read, because Pyloros requires every `via` destination type to define the inherited permission |
+| 2026-12-03 | Folder nesting capped at 14 levels below a drive root (configurable), because Pyloros checks stop at 16 hops |
 | 2026-12-03 | Cross-node authz cache invalidation ships in phase 2 (event stream, 2 s bound); the 5 s TTL is only a backstop |
 | 2026-12-03 | Pre-commit hooks fail closed by default: a crash or timeout rejects the upload; a binding may opt into fail-open |
 | 2026-12-03 | Spec defaults accepted: search p95 < 500 ms first page on 1M nodes; metadata doc ≤ 64 KiB; comments ≤ 10,000 chars; MCP read_file 256 KiB; blob GC grace 7 days; 10 SSE streams per user; 30 s leader failover; 10 min publish confirmation tokens |
@@ -195,6 +197,7 @@ Rustdrive is an OAuth resource server for Pyloros: coarse product roles come fro
 ### Authentication
 
 - Access tokens are verified locally against Pyloros' JWKS (cached): `aud`, scopes, expiry; introspection as fallback.
+- Claims used: `org` (primary organization, the default tenant), `orgs` (memberships; `X-Rustdrive-Tenant` may select one), `org_roles` / `org_permissions` (roles and permissions per organization), `roles` / `permissions` (global). Pyloros omits role claims when its IAM lookup fails, so absent role claims mean "unknown" and Rustdrive answers 503, never "no roles".
 - CLI and TUI sign in with the device authorization grant (RFC 8628).
 - MCP clients use dynamic client registration + PKCE + resource-bound tokens (RFC 9728/8707).
 - S3 clients use SigV4 access keys; WebDAV clients use app passwords over TLS. Both are issued by Rustdrive per user, scoped (read-only or one folder), revocable, and mapped to the Pyloros identity. Every request still goes through ReBAC.
@@ -216,6 +219,8 @@ Roles `rustdrive:admin`, `rustdrive:member`, `rustdrive:guest`. Permissions such
       "relations": {"organizer": ["user"], "member": ["user"], "member_group": ["group"], "org": ["organization"]},
       "permissions": {
         "manage": [{"relation": "organizer"}],
+        "write":  [{"relation": "organizer"}],
+        "comment":[{"relation": "organizer"}],
         "read":   [{"relation": "organizer"}, {"relation": "member"},
                    {"via": "member_group", "permission": "member"}, {"via": "org", "permission": "member"}]
       }
@@ -242,7 +247,11 @@ Roles `rustdrive:admin`, `rustdrive:member`, `rustdrive:guest`. Permissions such
 }
 ```
 
-Open point for the spec phase: the drive → folder bridge (drive organizer ⇒ folder manage) must be checked against Pyloros' model rules.
+Pyloros model rules (verified at commit 7b0b5ff):
+- Every object type a `via` relation can point to must declare the inherited permission, so `drive` declares `manage`, `write`, `comment` and `read` even though members only get `read`.
+- `organization` is built in; its only permission is `member`.
+- A check stops after 16 hops or 1,024 work units and returns 503 (undetermined), never a denial. The longest Rustdrive path is file → folders → drive → group or org, so folders nest at most 14 levels below a drive root.
+- Limits: `check/bulk` 100 items, `lookup-resources` 10,000 results at up to 1,000 per page, relationship write batches 100 operations.
 
 ### How checks are used
 
@@ -250,7 +259,7 @@ Open point for the spec phase: the drive → folder bridge (drive organizer ⇒ 
 - Folder listing: page children from Postgres, then one `check/bulk` (up to 100) per page.
 - Shared with me: a local `share_index` projection, updated in the same transaction as the outbox entry that writes the relationship to Pyloros. Org and group access comes from `lookup-resources` (bounded at 10k candidates).
 - Search: filter candidates in Postgres, then `check/bulk` the top N.
-- Moves: rewrite one `parent` relationship; inheritance follows.
+- Moves: rewrite one `parent` relationship; inheritance follows. A move that would exceed the nesting cap is refused.
 - Share links and file requests: not in the graph. A token resolves locally to node, role and constraints, valid for that subtree only.
 
 ### Pyloros setup (phases 0 and 2)

@@ -33,9 +33,9 @@ The adapter calls only documented endpoints in Pyloros' `openapi/rebac.yaml`: `c
 
 ### D-2.2 Model mapping and the drive → folder bridge
 
-The model in the architecture doc grants `manage` and `read` on `drive`. Folders and files inherit through `parent: [folder, drive]` with `{"via": "parent", "permission": "manage"}`. This depends on Pyloros resolving a permission named `manage` on the parent object's type even when that parent is a `drive`. The open point is whether Pyloros' model rules allow a `via` clause to target a permission the parent type defines differently (drive has `manage`/`read` only, no `write`/`comment`).
+Folders and files inherit through `parent: [folder, drive]` with `{"via": "parent", "permission": "<p>"}`. Pyloros' model validator (`valid_proof` in `src/profile/rebac/model.rs`, verified at commit 7b0b5ff) requires every object type a `via` relation can point to to declare the target permission; otherwise the model install fails with "Invalid permission path". The architecture doc's original model, where `drive` defines only `manage` and `read`, would therefore be rejected.
 
-Decision: give `drive` all four permissions, so every `via parent` lookup resolves on both parent types:
+Decision: give `drive` all four permissions, so every `via parent` lookup resolves on both parent types. Mixed parent types are allowed, so no hidden root folder is needed:
 
 ```json
 "drive": {
@@ -49,7 +49,9 @@ Decision: give `drive` all four permissions, so every `via parent` lookup resolv
 }
 ```
 
-Shared-drive members get `read` only. An editor role on a shared drive is a grant on its root folder, which keeps the drive type small. The first task of this change is a spike against the pinned Pyloros image: install the model, write organizer → drive → folder → file, and assert `manage` on the file. If Pyloros rejects mixed-type parents, the fallback is a hidden root folder per drive, with organizers as its owners. Nodes then only ever have folder parents. That fallback changes no spec in this change.
+Shared-drive members get `read` only. An editor role on a shared drive is a grant on its root folder, which keeps the drive type small. The first task of this change installs the model on the pinned Pyloros image as a contract test: the model is accepted, organizer → drive → folder → file yields `manage` on the file, and a variant with `drive` missing `write` is rejected.
+
+Traversal limits (`src/profile/rebac/check.rs`): a check stops after 16 hops and 1,024 work units and then returns 503, not a denial. The phase-1 nesting cap of 14 folder levels keeps the longest path (file → 14 folders → drive → group or org) within 16 hops. A 503 from Pyloros maps to a 503 from Rustdrive, never to an allow. Other limits used by this design: `check/bulk` 100 items, `lookup-resources` 10,000 results at up to 1,000 per page, relationship batches 100 operations.
 
 ### D-2.3 Pyloros setup script extended with the model (D5)
 
@@ -105,6 +107,7 @@ New view models: `ShareDialogVM`, `LinkManagerVM`, `FileRequestManagerVM`, `Shar
 | Pyloros still under development | Adapter uses only `openapi/rebac.yaml` endpoints; contract tests run against a pinned Pyloros image in CI; the in-memory fake must pass the same contract suite |
 | ReBAC call volume and latency on listings | `check_bulk` per page, 5 s decision cache, parent-readable shortcut, local `share_index`, Pyloros co-located in compose; perf budget test (1,000 children, p99 < 150 ms per page) in CI |
 | Anonymous file-request abuse | Per-IP and per-token rate limits, size, count and total caps, content sniffing, quarantine until the ClamAV scan passes, expiry and close |
-| Drive → folder bridge rejected by Pyloros | Spike first (task 1.1); fallback is a hidden root folder per drive with no spec change |
+| Drive → folder bridge rejected by Pyloros | Resolved: `drive` declares all four permissions, as Pyloros requires; contract test (task 1.1) guards it against Pyloros upgrades |
+| Deep trees exceed Pyloros' 16-hop check limit | 14-level nesting cap from phase 1; contract test at maximum depth via org membership; ask Pyloros for a configurable depth limit |
 | Stale allow on other nodes after revocation | Decided 2026-12-03: cross-node invalidation ships in this phase. The writing node invalidates at once; other nodes drop affected entries within 2 s from `permission.*` and `file.moved` events over the phase-1 `EventBus`. The 5 s TTL is only a backstop if a wake-up is missed |
 | Compensating rollback when Pyloros write fails | The outbox row is the source of truth for retries; an integration test kills Pyloros mid-grant and asserts no orphaned `share_index` row |

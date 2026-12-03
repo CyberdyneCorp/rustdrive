@@ -23,11 +23,16 @@ The system SHALL require the scope `rustdrive:read` for read operations, `rustdr
 - **THEN** the system SHALL respond 403 with `insufficient_scope`
 
 ### Requirement: Product roles
-The system SHALL read the product roles `rustdrive:admin`, `rustdrive:member` and `rustdrive:guest` from token claims and map them to product permissions. In phase 1, guests SHALL have no personal drive and SHALL access only shared drives they are members of.
+The system SHALL read the product roles `rustdrive:admin`, `rustdrive:member` and `rustdrive:guest` for the request's tenant from the token's per-organization role claim (`org_roles`), and product permissions from `org_permissions`, falling back to the global `roles` and `permissions` claims for the primary organization. In phase 1, guests SHALL have no personal drive and SHALL access only shared drives they are members of.
 
 #### Scenario: Admin-only endpoint
 - **WHEN** a member without `drive.admin.audit` calls the audit endpoints
 - **THEN** the system SHALL respond 403
+
+#### Scenario: Role claims absent
+- **WHEN** a valid token carries none of the role claims, which Pyloros does when its role lookup failed at issuance
+- **THEN** the system SHALL NOT treat the caller as having no roles
+- **AND** every request SHALL be refused with 503, a `Retry-After` header and a problem+json type telling the client to refresh its token
 
 #### Scenario: Guest has no personal drive
 - **WHEN** a guest lists drives

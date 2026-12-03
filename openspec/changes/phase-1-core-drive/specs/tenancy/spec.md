@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Tenant per Pyloros organization
-The system SHALL treat each Pyloros organization as exactly one tenant, resolved from the organization claim of the caller's access token. A single-organization install SHALL be one tenant.
+The system SHALL treat each Pyloros organization as exactly one tenant. A single-organization install SHALL be one tenant.
 
 #### Scenario: First request from a new organization
 - **WHEN** an authenticated user whose token names an organization with no tenant record calls the API
@@ -9,8 +9,19 @@ The system SHALL treat each Pyloros organization as exactly one tenant, resolved
 - **AND** SHALL create a personal drive for the user in that tenant
 
 #### Scenario: Token without an organization
-- **WHEN** a request carries a valid token with no organization claim
+- **WHEN** a request carries a valid token with no primary organization (`org`) and no tenant selection
 - **THEN** the system SHALL reject it with 403 and a problem+json body naming the missing organization
+
+### Requirement: Tenant selection
+The system SHALL resolve the request's tenant from the primary organization claim (`org.id`) by default. A caller SHALL be able to select another organization with the `X-Rustdrive-Tenant` header, which SHALL be accepted only when it names an organization listed in the token's `orgs` claim.
+
+#### Scenario: User in two organizations selects the second
+- **WHEN** a token's `org` is A, its `orgs` lists A and B, and the request sends `X-Rustdrive-Tenant: B`
+- **THEN** the request SHALL run in tenant B
+
+#### Scenario: Selecting an organization the user does not belong to
+- **WHEN** the request sends `X-Rustdrive-Tenant: C` and `orgs` does not list C
+- **THEN** the system SHALL respond 403 and SHALL NOT reveal whether tenant C exists
 
 ### Requirement: Tenant isolation
 The system SHALL scope every drive, node, version, blob, event, job and audit entry to one tenant. No API call SHALL read or modify data of a tenant other than the caller's.

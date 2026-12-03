@@ -69,16 +69,13 @@ Each capability is introduced by exactly one change. Later phases add new capabi
 
 ## Decisions taken
 
-All design questions raised while writing the changes are closed; see the decision log in [docs/architecture.md](docs/architecture.md#decision-log). Two remain as spikes inside their phase:
-
-- Phase 1, task 4.5: whether the pinned Pyloros image puts organization and roles in token claims (the fallback is built either way).
-- Phase 2, task 1.1: whether Pyloros accepts the drive → folder permission bridge (fallback: a hidden root folder per drive, no spec change).
+All design questions raised while writing the changes are closed; see the decision log in [docs/architecture.md](docs/architecture.md#decision-log). The two Pyloros questions were answered from its source (commit 7b0b5ff): tokens carry organization and role claims, and the drive → folder bridge works when `drive` declares all four permissions. Pyloros' 16-hop check limit adds a 14-level folder nesting cap from phase 1.
 
 ## Follow-up actions
 
 - [ ] Ask the Termite maintainer to add a license (before phase 4c)
 - [ ] Choose and register the sites domain name (before phase 6)
-- [ ] Confirm the drive → folder bridge (drive organizer ⇒ folder manage) against Pyloros' model rules (phase 2 design)
+- [ ] Ask the Pyloros maintainers to make the ReBAC check depth limit (`MAX_DEPTH = 16`) configurable, so the 14-level nesting cap can be raised
 
 ## Backlog (not scheduled)
 

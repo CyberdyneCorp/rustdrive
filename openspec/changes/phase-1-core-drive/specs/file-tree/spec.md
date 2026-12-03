@@ -15,6 +15,21 @@ Each drive SHALL hold a tree of nodes of kind file, folder or shortcut. Every no
 - **WHEN** a user without access to the drive creates a folder in it
 - **THEN** the system SHALL respond 404 and create nothing
 
+### Requirement: Nesting depth limit
+A node SHALL sit at most 14 folder levels below its drive root (configurable). Any operation that would place a node deeper SHALL be refused with 422 and a problem+json type naming the limit, through every interface (REST, S3, WebDAV, MCP, CLI, sync).
+
+#### Scenario: Create beyond the limit
+- **WHEN** a user creates a folder inside a folder that is already 14 levels below the drive root
+- **THEN** the system SHALL respond 422 and create nothing
+
+#### Scenario: Move a subtree beyond the limit
+- **WHEN** a user moves a folder whose subtree is 5 levels deep into a folder 10 levels below the root
+- **THEN** the system SHALL respond 422 and the subtree SHALL stay where it was
+
+#### Scenario: Upload by path beyond the limit
+- **WHEN** a client uploads a file whose path would create folders deeper than the limit
+- **THEN** the system SHALL respond 422 and create no folder or file
+
 ### Requirement: Shortcuts
 A shortcut SHALL point to another node in the same tenant. Reading a shortcut SHALL return the target's ID; the shortcut SHALL NOT grant access the caller does not otherwise have.
 

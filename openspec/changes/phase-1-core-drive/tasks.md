@@ -24,7 +24,7 @@
 - [ ] 4.2 Implement scope checks and the role → permission table; verify a role × endpoint table test for admin, member and guest
 - [ ] 4.3 Implement the interim `AuthzPort` (owner, organizer, member) and audit of denials; verify cross-user and cross-tenant tests return 404 and write an audit entry
 - [ ] 4.4 Document the phase-1 access rule and its phase-2 replacement in `docs/authz.md`; verify the doc is linked from README
-- [ ] 4.5 Read organization and roles from token claims with a per-token cached userinfo fallback when a claim is missing; verify tests for claims-present, claims-missing (one userinfo call per token) and userinfo-failure (401), then record which path the pinned Pyloros image takes in `docs/authz.md`
+- [ ] 4.5 Resolve the tenant from `org.id` or a validated `X-Rustdrive-Tenant` header (must be in `orgs`), and read roles and permissions from `org_roles`/`org_permissions` with the global `roles`/`permissions` fallback; verify tests for primary org, second org, non-member org (403), and absent role claims (503 with `Retry-After`)
 
 ## 5. HTTP API conventions
 
@@ -38,6 +38,7 @@
 - [ ] 6.2 Implement copy as blob reference + refcount increment, including folder subtrees; verify that copying a 2 GB file writes no bytes to blob storage (BlobStore call counter)
 - [ ] 6.3 Implement trash, restore (with suffix on conflict), permanent delete, empty trash, and the retention purge singleton; verify tests incl. 403 for non-organizer permanent delete and a purge test with a fake clock
 - [ ] 6.4 Emit one event per change for every tree operation; verify a test that rolls back a transaction and finds no event
+- [ ] 6.5 Enforce the configurable nesting limit (default 14) in the shared tree use cases for create, move, copy and path-based upload, using the subtree height for moves and copies; verify API tests for each 422 case and a test that S3-style path creation goes through the same check
 
 ## 7. Upload and download
 
