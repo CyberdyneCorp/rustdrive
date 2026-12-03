@@ -45,7 +45,7 @@ Workers SHALL claim jobs with leases and heartbeats so that a job runs on one wo
 - **THEN** the system SHALL respond `403`
 
 ### Requirement: Cross-node cache invalidation
-Each node's authorization decision cache and metadata caches SHALL drop entries affected by an event committed on any node within 2 seconds.
+Each node's metadata caches SHALL drop entries affected by an event committed on any node within 2 seconds. The authorization cache invalidation introduced in phase 2 SHALL keep the same 2-second bound on the reference deployment under load.
 
 #### Scenario: Permission removed on another node
 - **WHEN** a permission is removed through node B

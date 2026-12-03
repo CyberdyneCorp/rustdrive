@@ -10,6 +10,11 @@ Every blob SHALL be encrypted on a Rustdrive node before it is written to blob s
 ### Requirement: Segmented authenticated format
 Blobs SHALL use an authenticated encryption format of fixed-size plaintext segments (1 MiB) with a header naming the format version, cipher and key version. Segment nonces SHALL bind the segment index and a final-segment flag, so reordering, truncation or extension is detected.
 
+#### Scenario: Tenant selects the FIPS-aligned cipher
+- **WHEN** a tenant is configured for AES-256-GCM and already holds blobs written with the default cipher
+- **THEN** new blobs SHALL be written with AES-256-GCM
+- **AND** existing blobs SHALL still decrypt, because each header names its cipher
+
 #### Scenario: Truncated blob
 - **WHEN** the last segment of a stored blob is removed
 - **THEN** decryption SHALL fail with an integrity error

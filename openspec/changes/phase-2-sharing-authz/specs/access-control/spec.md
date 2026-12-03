@@ -70,12 +70,16 @@ Change-feed reads SHALL return only events for nodes the caller can `read` at re
 - **THEN** no event for F SHALL appear in the response
 - **AND** `next_cursor` SHALL point past those events
 
-### Requirement: Decision cache with local invalidation
-A cached single-object decision SHALL be used for at most 5 seconds. Any relationship write by the system SHALL drop the cached decisions it could affect on the writing node before the write is acknowledged. Other nodes SHALL see the change within the cache TTL.
+### Requirement: Decision cache with cross-node invalidation
+A cached single-object decision SHALL be used for at most 5 seconds. Any relationship write SHALL drop the affected cached decisions on the writing node before the write is acknowledged. Every other node SHALL drop them within 2 seconds of the commit, driven by the event stream.
 
 #### Scenario: Revocation on the same node
 - **WHEN** an owner revokes user U's grant through node N and U's next request hits node N
 - **THEN** that request SHALL be denied even if a cached allow existed
+
+#### Scenario: Revocation on another node
+- **WHEN** an owner revokes user U's grant through node N and U's next request hits node M more than 2 seconds later
+- **THEN** that request SHALL be denied even if node M held a cached allow
 
 ### Requirement: Product-level RBAC permissions
 The system SHALL read the roles `rustdrive:admin`, `rustdrive:member` and `rustdrive:guest` and their permissions from verified token claims. Product actions SHALL require the matching permission: `drive.create_shared` to create a shared drive, and `drive.admin.audit` to read the tenant audit log. A `rustdrive:guest` SHALL NOT own a personal drive or create shared drives.

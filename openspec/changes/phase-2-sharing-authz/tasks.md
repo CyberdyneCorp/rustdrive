@@ -13,7 +13,7 @@
 - [ ] 2.2 Implement the in-memory fake that evaluates the model locally; verify with unit tests for inheritance, the permission order and sibling isolation
 - [ ] 2.3 Implement the Pyloros adapter (`check`, `check_bulk`, `lookup_resources`, `write`) against `openapi/rebac.yaml`; verify with contract tests against the pinned Pyloros image in CI
 - [ ] 2.4 Run the same contract suite against the fake; verify both adapters pass the identical test list
-- [ ] 2.5 Add the decision cache (TTL 5 s, local invalidation on write) and fail-closed error mapping to 503; verify with tests for the revoke-on-same-node and Pyloros-timeout scenarios
+- [ ] 2.5 Add the decision cache (TTL 5 s, local invalidation on write, cross-node invalidation from `permission.*`/`file.moved` events via the phase-1 `EventBus` LISTEN/NOTIFY wake-up) and fail-closed error mapping to 503; verify with tests for revoke-on-same-node, revoke-on-another-node (two API processes, denied within 2 s) and Pyloros-timeout scenarios
 - [ ] 2.6 Reject cross-tenant subjects in the domain before any port call; verify with a unit test that the port is never invoked
 
 ## 3. Enforce authorization in phase-1 use cases

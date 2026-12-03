@@ -14,6 +14,14 @@ Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/arti
 | 2026-12-03 | The TUI is built on Termite |
 | 2026-12-03 | Open questions closed with the recommended options (see Resolved questions) |
 | 2026-12-03 | The web frontend is a SvelteKit (Svelte 5) app using MVVM |
+| 2026-12-03 | Uploads above 64 MiB use a random DEK while streaming and dedup by tenant locator; smaller uploads keep the convergent DEK |
+| 2026-12-03 | Default cipher XChaCha20-Poly1305; AES-256-GCM selectable per tenant for FIPS-aligned deployments |
+| 2026-12-03 | Organization and roles are read from token claims, with a cached userinfo fallback when a claim is missing |
+| 2026-12-03 | Cross-node authz cache invalidation ships in phase 2 (event stream, 2 s bound); the 5 s TTL is only a backstop |
+| 2026-12-03 | Pre-commit hooks fail closed by default: a crash or timeout rejects the upload; a binding may opt into fail-open |
+| 2026-12-03 | Spec defaults accepted: search p95 < 500 ms first page on 1M nodes; metadata doc ≤ 64 KiB; comments ≤ 10,000 chars; MCP read_file 256 KiB; blob GC grace 7 days; 10 SSE streams per user; 30 s leader failover; 10 min publish confirmation tokens |
+| 2026-12-03 | Schema additions accepted: `drive_members`, `bucket_aliases`, `dav_locks`; S3 secrets sealed under the tenant KEK (SigV4 needs the secret), WebDAV app passwords hashed |
+| 2026-12-03 | TUI release gate keyed on a checked-in license record (`crates/tui/TERMITE_LICENSE.md`), not an environment variable |
 
 ## Guiding decisions
 
@@ -238,7 +246,7 @@ Open point for the spec phase: the drive → folder bridge (drive organizer ⇒ 
 
 ### How checks are used
 
-- Single object: `POST /rebac/check`, cached a few seconds, dropped locally whenever Rustdrive writes a relationship.
+- Single object: `POST /rebac/check`, cached up to 5 s, dropped on the writing node immediately and on every other node within 2 s from the event stream.
 - Folder listing: page children from Postgres, then one `check/bulk` (up to 100) per page.
 - Shared with me: a local `share_index` projection, updated in the same transaction as the outbox entry that writes the relationship to Pyloros. Org and group access comes from `lookup-resources` (bounded at 10k candidates).
 - Search: filter candidates in Postgres, then `check/bulk` the top N.
@@ -267,11 +275,12 @@ KMS master key (Vault Transit / AWS KMS / local file for dev)
 ```
 
 - Default, convergent within a tenant: `DEK = HKDF(tenant convergence secret, SHA-256 of plaintext)`. Identical files dedup inside one tenant, never across tenants. RustFS object keys are `HMAC(tenant secret, SHA-256)`, so names don't reveal content hashes.
+- Large uploads (above the 64 MiB spool threshold): the plaintext hash is unknown until the last byte, so the blob is encrypted with a random DEK while streaming. Dedup still works: on commit, an existing tenant locator wins and the staged copy is dropped; otherwise the staged blob is kept with its random DEK wrapped.
 - Confidential folders: a random DEK per version. No dedup, and nobody can confirm a guessed file's presence from storage.
 
 ### Format
 
-Segmented AEAD (STREAM construction, 1 MiB segments, nonce = prefix + segment counter + last-segment flag) with a header naming version, cipher and key version. Segments allow Range requests without decrypting the whole file.
+Segmented AEAD (XChaCha20-Poly1305 by default, AES-256-GCM per tenant; STREAM construction, 1 MiB segments, nonce = prefix + segment counter + last-segment flag) with a header naming version, cipher and key version. Segments allow Range requests without decrypting the whole file.
 
 ### Consequences
 

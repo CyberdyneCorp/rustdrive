@@ -77,7 +77,7 @@ Moves rewrite one `parent` tuple through the same outbox. Delivery deletes the o
 
 | Path | Mechanism |
 | --- | --- |
-| Single object (get, download, update) | `check` via a `moka` cache keyed `(tenant, subject, perm, object)`, TTL 5 s, invalidated locally on write |
+| Single object (get, download, update) | `check` via a `moka` cache keyed `(tenant, subject, perm, object)`, TTL 5 s, invalidated locally on write and on other nodes from the event stream (`EventBus` LISTEN/NOTIFY) within 2 s |
 | Folder listing | Page up to 100 children from Postgres (replica), one `check_bulk` per page, drop denied, continue until the page is full or the folder ends; the cursor encodes the last checked child |
 | Parent readable shortcut | If the caller can `read` the folder, children are readable by inheritance; skip the bulk check |
 | Shared with me | `share_index(tenant, subject_kind, subject_id, node_id, role, shared_at)` for user grants; `lookup_resources` (limit 10,000) for group and org grants, merged and ordered by `shared_at` |
@@ -106,5 +106,5 @@ New view models: `ShareDialogVM`, `LinkManagerVM`, `FileRequestManagerVM`, `Shar
 | ReBAC call volume and latency on listings | `check_bulk` per page, 5 s decision cache, parent-readable shortcut, local `share_index`, Pyloros co-located in compose; perf budget test (1,000 children, p99 < 150 ms per page) in CI |
 | Anonymous file-request abuse | Per-IP and per-token rate limits, size, count and total caps, content sniffing, quarantine until the ClamAV scan passes, expiry and close |
 | Drive → folder bridge rejected by Pyloros | Spike first (task 1.1); fallback is a hidden root folder per drive with no spec change |
-| Stale allow for up to 5 s on other nodes after revocation | Accepted and specified; the writing node invalidates at once, and phase 7 adds cross-node invalidation over `LISTEN/NOTIFY` |
+| Stale allow on other nodes after revocation | Decided 2026-12-03: cross-node invalidation ships in this phase. The writing node invalidates at once; other nodes drop affected entries within 2 s from `permission.*` and `file.moved` events over the phase-1 `EventBus`. The 5 s TTL is only a backstop if a wake-up is missed |
 | Compensating rollback when Pyloros write fails | The outbox row is the source of truth for retries; an integration test kills Pyloros mid-grant and asserts no orphaned `share_index` row |

@@ -74,7 +74,10 @@ Page tokens are HMAC-signed. Idempotency keys are stored in `idempotency_keys(te
 
 Trade-offs: the large-file path uses a random DEK even for convergent content, so two tenants' large blobs and small blobs differ in key derivation; both are still per-tenant only. The safe-watermark feed adds up to one transaction's latency to change visibility.
 
-## Open Questions
+## Resolved Questions
 
-- Default cipher: XChaCha20-Poly1305 (no AES-NI dependency) or AES-256-GCM (FIPS-friendly)? The design defaults to XChaCha20; the header allows either.
-- Does Pyloros put the organization and roles in access-token claims, or only in userinfo? If only in userinfo, `AuthPort` adds a cached userinfo lookup.
+Decided 2026-12-03 (recorded in `docs/architecture.md` → Decision log):
+
+- **Default cipher:** XChaCha20-Poly1305 is the default (no AES-NI dependency, 192-bit nonces). A tenant can select AES-256-GCM for FIPS-aligned deployments; the header names the cipher, so both decrypt side by side.
+- **Organization and roles source:** `AuthPort` reads them from access-token claims first. When a claim is missing, it falls back to a userinfo lookup cached per token until expiry. Task 4.5 verifies which path the pinned Pyloros image uses and records it in `docs/authz.md`.
+- **Large uploads:** uploads above the 64 MiB spool threshold use a random DEK and dedup by tenant locator, as described under Encryption above.

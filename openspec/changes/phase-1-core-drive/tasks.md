@@ -8,7 +8,7 @@
 
 ## 2. Crypto
 
-- [ ] 2.1 Implement the segmented AEAD format (header, STREAM nonces, 1 MiB segments) with streaming encrypt/decrypt and random-access segment decrypt; verify round-trip, truncation, extension, swap and bit-flip tests plus a proptest
+- [ ] 2.1 Implement the segmented AEAD format (header, STREAM nonces, 1 MiB segments, XChaCha20-Poly1305 default and AES-256-GCM per-tenant option) with streaming encrypt/decrypt and random-access segment decrypt; verify round-trip, truncation, extension, swap and bit-flip tests plus a proptest
 - [ ] 2.2 Implement DEK derivation (convergent and random), DEK wrapping under KEK, object-key HMAC, and zeroization; verify known-answer tests and that keys are zeroized on drop
 - [ ] 2.3 Document the blob format and key hierarchy in `docs/encryption.md`; verify the doc's example header decodes in a doctest
 
@@ -24,6 +24,7 @@
 - [ ] 4.2 Implement scope checks and the role → permission table; verify a role × endpoint table test for admin, member and guest
 - [ ] 4.3 Implement the interim `AuthzPort` (owner, organizer, member) and audit of denials; verify cross-user and cross-tenant tests return 404 and write an audit entry
 - [ ] 4.4 Document the phase-1 access rule and its phase-2 replacement in `docs/authz.md`; verify the doc is linked from README
+- [ ] 4.5 Read organization and roles from token claims with a per-token cached userinfo fallback when a claim is missing; verify tests for claims-present, claims-missing (one userinfo call per token) and userinfo-failure (401), then record which path the pinned Pyloros image takes in `docs/authz.md`
 
 ## 5. HTTP API conventions
 
