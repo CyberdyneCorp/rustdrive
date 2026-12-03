@@ -1,0 +1,44 @@
+## ADDED Requirements
+
+### Requirement: Health and readiness per role
+Every node SHALL expose `/healthz` (process alive) and `/readyz` (every dependency of its configured roles reachable). Readiness SHALL report each failing dependency by name and SHALL turn not-ready during shutdown drain.
+
+#### Scenario: Dependency down
+- **WHEN** Pyloros is unreachable from an API node
+- **THEN** `/readyz` SHALL return `503` naming Pyloros, and `/healthz` SHALL still return `200`
+
+#### Scenario: Draining
+- **WHEN** a node receives a termination signal
+- **THEN** `/readyz` SHALL return `503` until the process exits
+
+### Requirement: Distributed tracing
+Every request and job SHALL produce an OpenTelemetry trace that spans the API role, the application use case, database queries, blob-store calls, ReBAC checks, hook runs and webhook deliveries, with W3C trace context propagated across roles. Traces SHALL NOT contain file content, tokens, secrets or decrypted metadata values.
+
+#### Scenario: Upload trace
+- **WHEN** a file is uploaded and a post-commit hook runs
+- **THEN** one trace SHALL link the upload request, the commit transaction, the enqueued job and the hook run
+
+#### Scenario: No secrets in spans
+- **WHEN** traces from the end-to-end suite are scanned
+- **THEN** no span attribute SHALL contain a bearer token, access-key secret, DEK or file bytes
+
+### Requirement: Metrics
+Each node SHALL expose Prometheus metrics on a separate port, including: request rate, errors and latency per route; encrypted bytes/s in and out per node; job queue depth, age and outcomes per kind; ReBAC check latency and cache hit rate; SSE connections; webhook delivery outcomes; hook run outcomes and duration; leader lease holder per singleton task; GC counters; and database pool usage.
+
+#### Scenario: Throughput metric
+- **WHEN** a client downloads a 1 GB file through node A
+- **THEN** node A's outbound encrypted-bytes counter SHALL increase by at least 1 GB
+
+### Requirement: Structured logs and error reporting
+Logs SHALL be JSON with timestamp, level, role, node, tenant ID, trace ID and request ID, and SHALL NOT include tokens, secrets or file content. Unhandled errors and panics SHALL be reported to the configured error tracker with the trace ID and with personal data scrubbed.
+
+#### Scenario: Log correlation
+- **WHEN** a request fails with a 500
+- **THEN** its log line and its error report SHALL carry the same trace ID
+
+### Requirement: Dashboards and alerts
+The project SHALL ship dashboards for the API, workers, storage throughput, ReBAC and job queue, and alert rules for: p99 listing latency above 150 ms, job dead letters, webhook auto-disables, audit verify failures, leader lease loss lasting more than 60 seconds, GC missing objects and readiness failures.
+
+#### Scenario: Alert fires on dead letters
+- **WHEN** a job moves to the dead-letter state in the test environment
+- **THEN** the dead-letter alert rule SHALL evaluate to firing

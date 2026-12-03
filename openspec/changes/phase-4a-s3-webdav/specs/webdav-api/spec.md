@@ -1,0 +1,77 @@
+## ADDED Requirements
+
+### Requirement: WebDAV endpoint and authentication
+The system SHALL serve WebDAV at `/dav`, over TLS only. Requests SHALL authenticate with HTTP Basic using the user's email or username and a Rustdrive app password. Plain-HTTP requests SHALL be refused, except when the operator explicitly enables a development mode.
+
+#### Scenario: Mount with an app password
+- **WHEN** a client sends PROPFIND to `/dav/` with valid app-password Basic credentials
+- **THEN** the system SHALL respond `207 Multi-Status` listing the drives the user can read
+
+#### Scenario: Wrong password
+- **WHEN** the app password is wrong, revoked or expired
+- **THEN** the system SHALL respond `401` with a `WWW-Authenticate: Basic` challenge
+
+#### Scenario: Plain HTTP refused
+- **WHEN** a request reaches `/dav` over plain HTTP in production mode
+- **THEN** the system SHALL refuse it and SHALL NOT process the credentials
+
+### Requirement: Namespace mapping
+`/dav/<drive>/<path>` SHALL map to the drive's folder tree. A credential scoped to a folder SHALL see that folder as its root. Only nodes the caller can read SHALL appear, and trashed nodes SHALL be hidden.
+
+#### Scenario: Scoped app password sees its folder as root
+- **WHEN** an app password scoped to `/Projects` sends PROPFIND to `/dav/`
+- **THEN** the response SHALL list the contents of `/Projects`
+
+#### Scenario: Unreadable node
+- **WHEN** a client requests a path to a node it cannot read
+- **THEN** the system SHALL respond `404`
+
+### Requirement: Class 1 operations
+The endpoint SHALL support OPTIONS, PROPFIND (depth 0 and 1; depth infinity refused), GET, HEAD, PUT, DELETE, MKCOL, COPY, MOVE and PROPPATCH. GET SHALL support Range. PUT SHALL go through the shared upload use case: each PUT on an existing file SHALL create a new version. DELETE SHALL move nodes to trash. MOVE SHALL rename or reparent the node, keeping its ID and versions.
+
+#### Scenario: PUT creates a new version
+- **WHEN** a client PUTs `/dav/personal/notes.md` over an existing file
+- **THEN** the file SHALL keep its ID and gain a new version, and a `version.created` event SHALL be written
+
+#### Scenario: MOVE keeps identity
+- **WHEN** a client MOVEs a folder to a new parent
+- **THEN** the folder ID, its children and their versions SHALL be unchanged and a `file.moved` event SHALL be written
+
+#### Scenario: Depth infinity refused
+- **WHEN** a client sends PROPFIND with `Depth: infinity`
+- **THEN** the system SHALL respond `403` with the `propfind-finite-depth` precondition
+
+#### Scenario: Write without permission
+- **WHEN** a caller with read-only access PUTs, DELETEs, MOVEs or MKCOLs
+- **THEN** the system SHALL respond `403` and nothing SHALL change
+
+### Requirement: Dead properties map to metadata
+PROPPATCH on properties outside the DAV: namespace SHALL be stored in the node's `dav.props` metadata namespace and returned by PROPFIND. Live properties SHALL be read-only.
+
+#### Scenario: Custom property round-trip
+- **WHEN** a client sets property `{urn:example}color` to `blue` via PROPPATCH
+- **THEN** a later PROPFIND for that property SHALL return `blue`
+- **AND** `GET /v1/files/{id}/metadata/dav.props` SHALL include it
+
+### Requirement: Class 2 locking across nodes
+The endpoint SHALL support LOCK and UNLOCK with exclusive and shared write locks, lock timeouts, lock refresh and `If` header lock tokens. Locks SHALL be stored centrally so a lock taken through one node is enforced on every node. Expired locks SHALL stop being enforced.
+
+#### Scenario: Lock enforced on another node
+- **WHEN** client A locks a file through node 1
+- **AND** client B PUTs the same file through node 2 without the lock token
+- **THEN** node 2 SHALL respond `423 Locked`
+
+#### Scenario: Lock expires
+- **WHEN** a lock's timeout passes without a refresh
+- **THEN** another client SHALL be able to write the file
+
+#### Scenario: Unlock by a different user
+- **WHEN** a user who does not own the lock sends UNLOCK with a guessed token
+- **THEN** the system SHALL respond `403` and the lock SHALL stay
+
+### Requirement: Client compatibility
+The endpoint SHALL pass the litmus basic, copymove, props and locks suites in CI. It SHALL also mount and support browse, copy-in, rename and delete in macOS Finder, Windows Explorer, davfs2 and rclone. Desktop clients are checked by hand per release.
+
+#### Scenario: litmus in CI
+- **WHEN** CI runs litmus against the compose stack
+- **THEN** the basic, copymove, props and locks suites SHALL pass

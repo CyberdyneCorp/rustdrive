@@ -1,0 +1,89 @@
+# Rustdrive Roadmap
+
+Seven phases, about 22–25 weeks run back to back. Encryption, the change feed and the audit log land in phase 1 because adding them later would be costly. Every phase is one or more OpenSpec changes under `openspec/changes/`. A phase is done when its exit gate passes in CI. Then its changes are archived into `openspec/specs/`.
+
+Architecture reference: [docs/architecture.md](docs/architecture.md). Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/artifact/TLkPZ5dYiro8iNtHfM2guV).
+
+```mermaid
+flowchart TD
+  P0["0 · Foundations<br/>1–2 wk"] --> P1["1 · Core drive<br/>4–5 wk"]
+  P1 --> P2["2 · Sharing & authz<br/>3 wk"]
+  P2 --> P3["3 · Metadata & search<br/>2 wk"]
+  P3 --> P4a["4a · S3 + WebDAV"]
+  P3 --> P4b["4b · MCP + CLI"]
+  P3 --> P4c["4c · TUI"]
+  L{{"Gate: Termite license"}} -.-> P4c
+  P4a --> P5["5 · Events & hooks<br/>3 wk"]
+  P4b --> P5
+  P4c -.-> P5
+  P5 --> P6["6 · Decentralized & publishing<br/>3 wk"]
+  P6 --> P7["7 · Scale & ops<br/>2 wk"]
+  W["Web app (SvelteKit) — parallel workstream, ships each phase's screens"] -.-> P1 & P2 & P3 & P4a & P5 & P6
+```
+
+Phase 4 (4–5 weeks) runs as three parallel changes. Only 4c, the TUI, waits on the Termite license, and phase 5 does not depend on it. The web app is not a separate phase: each phase change includes its web screens, and its exit gate covers those flows in Playwright.
+
+## Phases and exit gates
+
+| Phase | OpenSpec change | Length | Scope | Exit gate |
+| --- | --- | --- | --- | --- |
+| 0 · Foundations | `phase-0-foundations` | 1–2 wk | Cargo workspace, CI, compose stack, role-based binary, BlobStore port, Pyloros setup script | Stack up and health green; BlobStore conformance passes on RustFS and MinIO |
+| 1 · Core drive | `phase-1-core-drive` | 4–5 wk | Tenancy, token auth, tree, tus uploads, downloads, versions, trash, encryption, change feed, job queue, audit log; web shell + drive browser | 5 GB resumable upload survives a node restart; audit tamper test and crypto-shred test pass |
+| 2 · Sharing & authz | `phase-2-sharing-authz` | 3 wk | ReBAC adapter, permissions, shared-with-me, share links, file requests + ClamAV; web sharing | Role × endpoint authz matrix passes; Pyloros contract tests pass |
+| 3 · Metadata & search | `phase-3-metadata-search` | 2 wk | Namespaced metadata + schemas, annotations, comments, labels, search; web preview + metadata editor | Metadata survives new versions; search results respect authz |
+| 4a · S3 + WebDAV | `phase-4a-s3-webdav` | 4–5 wk (parallel) | Access keys, app passwords, S3 API, WebDAV; web settings | ceph/s3-tests subset and litmus pass |
+| 4b · MCP + CLI | `phase-4b-mcp-cli` | (parallel) | MCP server, clap CLI with device flow and sync | MCP tool tests pass; CLI end-to-end suite passes against compose |
+| 4c · TUI | `phase-4c-tui` | (parallel) | Termite TUI screens | Termite license resolved; replay snapshot tests pass |
+| 5 · Events & hooks | `phase-5-events-hooks` | 3 wk | SSE watch, signed webhooks, WASM pre/post-commit hooks; web automation admin | A hook can block a commit; SSRF test suite passes |
+| 6 · Decentralized | `phase-6-decentralized-publishing` | 3 wk | IPFS pins, Arweave uploads, anchored audit checkpoints, publish folder as website; web publishing | CIDs match Kubo; Arweave tested via arlocal in CI |
+| 7 · Scale & ops | `phase-7-scale-ops` | 2 wk | Multi-node, leader election, blob GC, telemetry, load tests, Helm chart | Load targets met on 3 API + 2 worker nodes; chaos test passes |
+
+## Capability map
+
+Each capability is introduced by exactly one change. Later phases add new capabilities instead of editing ones that are not yet archived.
+
+| Change | Capabilities (`openspec/specs/<name>`) |
+| --- | --- |
+| `phase-0-foundations` | `service-runtime`, `blob-store`, `dev-environment` |
+| `phase-1-core-drive` | `tenancy`, `authentication`, `api-conventions`, `file-tree`, `file-upload`, `file-download`, `file-versions`, `blob-encryption`, `change-feed`, `background-jobs`, `audit-log`, `web-app-shell`, `web-drive-browser` |
+| `phase-2-sharing-authz` | `access-control`, `sharing`, `share-links`, `file-requests`, `web-sharing` |
+| `phase-3-metadata-search` | `file-metadata`, `annotations`, `comments`, `labels`, `search`, `web-metadata` |
+| `phase-4a-s3-webdav` | `access-keys`, `s3-api`, `webdav-api`, `web-access-keys` |
+| `phase-4b-mcp-cli` | `mcp-server`, `cli` |
+| `phase-4c-tui` | `tui` |
+| `phase-5-events-hooks` | `event-streaming`, `webhooks`, `upload-hooks`, `web-automation` |
+| `phase-6-decentralized-publishing` | `ipfs-storage`, `arweave-storage`, `audit-anchoring`, `site-publishing`, `web-publishing` |
+| `phase-7-scale-ops` | `horizontal-scale`, `blob-gc`, `observability`, `kubernetes-deployment` |
+
+## Risk commitments by phase
+
+| Phase | Committed mitigations |
+| --- | --- |
+| 0–1 | RustFS only through its S3 API; conformance in CI against RustFS and MinIO; pinned images |
+| 1 | Encryption on by default; per-tenant convergent dedup with HMAC'd object keys; random DEKs for confidential folders; crypto-shredding; backpressured streaming with segment-aligned Range; single elected audit writer + tamper test; browser token in memory only, strict CSP |
+| 2 | Pyloros contract tests against a pinned image; `check/bulk` per page, short-TTL decision cache, local `share_index`, perf budget test; file-request rate limits, caps, virus scan, expiry |
+| 4 | Termite license before the TUI ships; Termite pinned to a git revision; CLI free of Termite; WebDAV over TLS only with scoped, revocable app passwords |
+| 5 | Hook worker isolation (separate process, fuel, epoch deadline, memory limit, no WASI FS, egress allowlist); webhook SSRF protection and authz re-check at delivery |
+| 6 | Plaintext only via confirmed publish with `site.publish`; anchor-only Arweave mode; crypto-shredding documented for permanent copies |
+| 7 | Per-node throughput metrics and horizontal scaling; audit chain leader election verified under multi-node load |
+
+## Follow-up actions
+
+- [ ] Ask the Termite maintainer to add a license (before phase 4c)
+- [ ] Choose and register the sites domain name (before phase 6)
+- [ ] Confirm the drive → folder bridge (drive organizer ⇒ folder manage) against Pyloros' model rules (phase 2 design)
+
+## Backlog (not scheduled)
+
+- Quotas and usage metering tied to Pyloros entitlements and billing
+- Trash and version retention policies, legal hold, WORM (RustFS object lock)
+- Thumbnails and previews
+- AI metadata pipeline via the AminiLLM gateway: OCR, summaries, auto-tags, pgvector semantic search
+- Storage tiers and lifecycle rules (RustFS → IPFS/Filecoin/Arweave by folder policy)
+- C2PA provenance reading
+- Delta sync client with FastCDC chunking
+- Server-blind end-to-end encrypted folders; key capsules for sharing encrypted IPFS/Arweave copies
+- Data-subject export and erasure integrated with Pyloros erasure webhooks
+- Web admin console via Termite's browser transport
+- CyberdyneAuth adapter behind `AuthPort` / `AuthzPort`
+- NATS JetStream event bus

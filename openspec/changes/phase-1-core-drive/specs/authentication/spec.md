@@ -1,0 +1,41 @@
+## ADDED Requirements
+
+### Requirement: Bearer token verification
+The system SHALL accept only Pyloros-issued access tokens on the REST API, verified locally against Pyloros' published signing keys for signature, issuer, audience, expiry and not-before. Signing keys SHALL be cached and refreshed when an unknown key ID appears. When local verification is not possible the system SHALL fall back to token introspection.
+
+#### Scenario: Valid token
+- **WHEN** a request carries a valid, unexpired token for the Rustdrive audience
+- **THEN** the system SHALL process the request as the token's subject within the token's organization
+
+#### Scenario: Missing, expired or foreign token
+- **WHEN** a request has no token, an expired token, a bad signature or a different audience
+- **THEN** the system SHALL respond 401 with a `WWW-Authenticate: Bearer` header and SHALL NOT reveal whether the target resource exists
+
+#### Scenario: Key rotation at the issuer
+- **WHEN** a token is signed with a key ID not yet in the cache
+- **THEN** the system SHALL refresh the key set once and verify against it before rejecting
+
+### Requirement: Scopes
+The system SHALL require the scope `rustdrive:read` for read operations, `rustdrive:write` for state-changing operations and `rustdrive:admin` for admin endpoints.
+
+#### Scenario: Write with a read-only token
+- **WHEN** a token with only `rustdrive:read` calls a state-changing endpoint
+- **THEN** the system SHALL respond 403 with `insufficient_scope`
+
+### Requirement: Product roles
+The system SHALL read the product roles `rustdrive:admin`, `rustdrive:member` and `rustdrive:guest` from token claims and map them to product permissions. In phase 1, guests SHALL have no personal drive and SHALL access only shared drives they are members of.
+
+#### Scenario: Admin-only endpoint
+- **WHEN** a member without `drive.admin.audit` calls the audit endpoints
+- **THEN** the system SHALL respond 403
+
+#### Scenario: Guest has no personal drive
+- **WHEN** a guest lists drives
+- **THEN** the response SHALL contain no personal drive
+
+### Requirement: Phase-1 access rule
+Until ReBAC lands in phase 2, the system SHALL allow access to a node only when the caller owns the personal drive that holds it, or is a member (read and write) or organizer (read, write and manage) of the shared drive that holds it. Every authorization denial SHALL be recorded in the audit log.
+
+#### Scenario: Another user's personal drive
+- **WHEN** a member reads a file in another user's personal drive
+- **THEN** the system SHALL respond 404 and record the denial in the audit log

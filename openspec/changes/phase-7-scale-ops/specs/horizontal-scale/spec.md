@@ -1,0 +1,66 @@
+## ADDED Requirements
+
+### Requirement: Any node serves any request
+Every role SHALL keep no request state in local memory or disk that another node needs. A client SHALL be able to send consecutive requests, including the chunks of one resumable upload, to different API nodes.
+
+#### Scenario: Upload continues on another node
+- **WHEN** a client uploads the first half of a 5 GB file through node A
+- **AND** node A is stopped
+- **AND** the client sends `HEAD` and the remaining chunks to node B
+- **THEN** node B SHALL report the correct offset and complete the upload
+- **AND** the committed file's SHA-256 SHALL match the source
+
+### Requirement: Replica reads with read-your-writes
+The system SHALL serve folder listings and metadata reads from read replicas when replicas are configured. After a client's own write, a read that carries the consistency token returned by the write SHALL reflect that write, waiting for the replica or falling back to the primary.
+
+#### Scenario: Read after create
+- **WHEN** a client creates a file and immediately lists the parent folder with the returned consistency token
+- **THEN** the listing SHALL include the new file even when replica lag is 2 seconds
+
+### Requirement: Leader election for singleton tasks
+Trash purge, blob GC, the audit chain writer, checkpoint signing and per-tenant webhook dispatchers SHALL each run on at most one node at a time. If the leader stops, another node SHALL take over within 30 seconds.
+
+#### Scenario: Single audit writer
+- **WHEN** three nodes run the worker role
+- **THEN** exactly one node SHALL append audit entries for a given tenant at any time
+- **AND** audit verify SHALL pass after a 30-minute multi-node load run
+
+#### Scenario: Leader failover
+- **WHEN** the node holding the blob GC lease is killed
+- **THEN** another node SHALL acquire the lease and resume GC within 30 seconds
+
+### Requirement: Multi-worker job processing
+Workers SHALL claim jobs with leases and heartbeats so that a job runs on one worker at a time. A job whose lease expires SHALL become claimable again. Each job kind SHALL have a configurable per-node concurrency limit. A job that exhausts its retries SHALL move to a dead-letter state, visible and requeueable by tenant admins and blocked for everyone else.
+
+#### Scenario: Worker dies mid-job
+- **WHEN** a worker is killed while running a job
+- **THEN** after the lease expires another worker SHALL run the job, and its effects SHALL be applied once
+
+#### Scenario: Dead letter requeue
+- **WHEN** a tenant admin requeues a dead-lettered job through `POST /v1/admin/jobs/{id}/requeue`
+- **THEN** the job SHALL return to the queue with its attempt count reset
+
+#### Scenario: Non-admin requeue
+- **WHEN** a user without tenant admin rights calls the requeue endpoint
+- **THEN** the system SHALL respond `403`
+
+### Requirement: Cross-node cache invalidation
+Each node's authorization decision cache and metadata caches SHALL drop entries affected by an event committed on any node within 2 seconds.
+
+#### Scenario: Permission removed on another node
+- **WHEN** a permission is removed through node B
+- **THEN** node A SHALL deny the affected user's next request after at most 2 seconds
+
+### Requirement: Graceful shutdown
+On termination, a node SHALL stop accepting new requests, let in-flight requests finish for up to a configurable drain period, close SSE streams so clients reconnect elsewhere, and release its leases.
+
+#### Scenario: Rolling restart without failed requests
+- **WHEN** API nodes are restarted one at a time under steady load
+- **THEN** no client request SHALL fail with a 5xx caused by the restart
+
+### Requirement: Load targets
+On a reference deployment of 3 API nodes and 2 worker nodes, the system SHALL meet: p99 folder listing under 150 ms; a 5 GB resumable upload that survives a node restart; and an aggregate encrypted download throughput of at least 500 MB/s across the 3 API nodes.
+
+#### Scenario: Load test passes
+- **WHEN** the load test suite runs against the reference deployment
+- **THEN** every target SHALL be met and the report SHALL be stored as a CI artifact

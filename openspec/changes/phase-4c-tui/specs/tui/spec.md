@@ -1,0 +1,95 @@
+## ADDED Requirements
+
+### Requirement: Launch and authentication
+`rustdrive tui` SHALL start the terminal UI using the tokens stored by `rustdrive login`. If no valid token exists, it SHALL offer the device-flow login inside the UI. The UI SHALL never show tokens.
+
+#### Scenario: Start with stored login
+- **WHEN** a logged-in user runs `rustdrive tui`
+- **THEN** the browser screen SHALL open on the user's personal drive
+
+#### Scenario: Start without login
+- **WHEN** a user with no stored token runs `rustdrive tui`
+- **THEN** the UI SHALL show a login screen with the verification URL and user code
+
+### Requirement: Two-pane browser
+The browser SHALL show a local directory and a remote folder side by side. It SHALL support vim keys (`h j k l`, `gg`, `G`), Tab to switch panes, and Enter to open folders. Remote listings SHALL show only nodes the user can read, with name, size, modified time and a shared marker.
+
+#### Scenario: Navigate with vim keys
+- **WHEN** the user presses `j` twice and `l` on a folder in the remote pane
+- **THEN** the cursor SHALL move down two rows and the pane SHALL open that folder
+
+#### Scenario: Unreadable nodes are absent
+- **WHEN** a remote folder contains a file the user cannot read
+- **THEN** that file SHALL NOT be listed
+
+### Requirement: Transfer queue
+Copying between panes SHALL add uploads or downloads to a queue screen. The queue SHALL show per-item and total progress and SHALL support pause, resume and cancel. Uploads SHALL be resumable: an interrupted upload SHALL resume from the server offset when the TUI is restarted.
+
+#### Scenario: Queue an upload
+- **WHEN** the user selects three local files and presses the copy key
+- **THEN** three uploads SHALL appear in the queue with progress, and the remote pane SHALL show the files when they finish
+
+#### Scenario: Resume after restart
+- **WHEN** the TUI is closed during an upload and started again
+- **THEN** the queue SHALL show the upload as paused, and resuming SHALL continue from the server offset
+
+#### Scenario: Write denied
+- **WHEN** the user copies into a remote folder they can only read
+- **THEN** the queue item SHALL fail with the server's permission error and nothing SHALL be uploaded
+
+### Requirement: Preview
+Pressing `p` on a remote file SHALL open a preview showing text or rendered Markdown (within a size limit), the file's metadata namespaces as formatted JSON, and its annotations. Binary files SHALL show metadata only.
+
+#### Scenario: Markdown preview
+- **WHEN** the user previews a Markdown file
+- **THEN** the preview SHALL render headings, lists and code blocks
+
+### Requirement: Sharing forms
+The UI SHALL provide modal forms to add or remove user, group and org permissions, create or revoke share links (role, expiry, password, download cap), and create or close file requests. Each form SHALL show the server's validation errors inline.
+
+#### Scenario: Create a share link
+- **WHEN** the user submits the link form with role `view` and expiry 7 days
+- **THEN** the modal SHALL show the link URL with a copy action
+
+#### Scenario: Sharing denied
+- **WHEN** a user without share rights submits the share form
+- **THEN** the form SHALL show the permission error and no permission SHALL be added
+
+### Requirement: Search and command palette
+`/` SHALL open a search prompt that queries the server and shows readable results in a table. `:` SHALL open a command palette listing every action with its key binding.
+
+#### Scenario: Command palette
+- **WHEN** the user types `:` then `share`
+- **THEN** the palette SHALL list the share actions and Enter SHALL open the share form for the selected node
+
+### Requirement: Activity feed
+The UI SHALL show an activity feed of change-feed events for nodes the user can read, including `file_request.upload_received` notifications. It SHALL persist its cursor and resume after a restart. In this phase it updates by polling.
+
+#### Scenario: New upload notification
+- **WHEN** someone uploads to a file request owned by the user
+- **THEN** a notification SHALL appear in the activity feed within the polling interval
+
+### Requirement: Admin audit verify
+For users with `drive.admin.audit`, the UI SHALL offer an audit-verify action that runs server-side verification and shows the result in a modal, naming the first bad sequence number on failure. Other users SHALL not see the action.
+
+#### Scenario: Non-admin
+- **WHEN** a member without `drive.admin.audit` opens the command palette
+- **THEN** the audit-verify action SHALL NOT be listed
+
+### Requirement: Release gating on the Termite license
+The TUI SHALL be excluded from release builds until Termite has a license or written permission is recorded. A release build that includes the TUI without that record SHALL fail. The plain CLI SHALL never depend on Termite.
+
+#### Scenario: Release build without a license record
+- **WHEN** CI runs a release build with the TUI enabled and no Termite license recorded
+- **THEN** the build SHALL fail with a message naming the license gate
+
+#### Scenario: Default release build
+- **WHEN** a release build runs with default features
+- **THEN** the produced binary SHALL NOT contain the `tui` subcommand
+
+### Requirement: Deterministic UI tests
+Every screen SHALL have replay tests that drive key input and compare styled-frame snapshots, run in CI without a real terminal.
+
+#### Scenario: Snapshot regression
+- **WHEN** a change alters the browser screen's rendering
+- **THEN** the snapshot test SHALL fail until the snapshot is reviewed and updated

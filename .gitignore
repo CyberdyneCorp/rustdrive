@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+/deploy/.env.local
+/web/node_modules
+/web/.svelte-kit
+/web/build
+.DS_Store

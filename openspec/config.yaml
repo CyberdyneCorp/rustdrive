@@ -1,0 +1,49 @@
+schema: spec-driven
+
+# Project context: constraints an agent cannot infer from the code.
+# The full architecture reference is docs/architecture.md; the phase plan is ROADMAP.md.
+context: |
+  Rustdrive is a self-hosted, multi-tenant, Google-Drive-class file backend written in Rust.
+  A tenant is a Pyloros organization; a single-org install is one tenant.
+  PostgreSQL is the source of truth for everything except file bytes. RustFS stores
+  encrypted blobs and is reached only through its S3 API behind the BlobStore port.
+  Pyloros is the v1 identity, RBAC and ReBAC backend; Rustdrive is an OAuth resource
+  server and the only writer of its ReBAC relationships.
+  Backend architecture is hexagonal: domain -> application (use cases + ports) -> adapters
+  and interfaces. Every interface (REST, S3, WebDAV, MCP, CLI, TUI, web) calls the same
+  application core; no interface talks to storage, keys or Pyloros directly.
+  Every blob is encrypted before it leaves a Rustdrive node; plaintext leaves only through
+  an authorized download or an explicit, confirmed publish.
+  Every state change writes exactly one event row in the same transaction as the change.
+  One binary serves every role: rustdrive serve --role api,s3,dav,mcp,sites,worker,hooks.
+  All nodes are stateless; any node can serve any request.
+  The web frontend is a SvelteKit 2 / Svelte 5 SPA in web/ using MVVM: views only bind,
+  view models hold screen logic and are tested without a browser.
+  The TUI is built on Termite and stays out of release builds until Termite has a license.
+  The plain CLI depends on clap only, never on Termite.
+
+rules:
+  proposal:
+    - State which roadmap phase the change belongs to and link ROADMAP.md
+    - List explicit non-goals, including work deferred to later phases
+  specs:
+    - Requirements describe observable behavior; crate and library names belong in design.md
+    - Every authorization-sensitive requirement has a scenario for the denied case
+  design:
+    - Name the ports a use case needs and the adapters that implement them
+    - Reference the decision IDs (D1-D11) from docs/architecture.md that the design relies on
+    - Map each risk-register item tied to this phase to its mitigation
+  tasks:
+    - Every task group lands its own tests and docs; no trailing "write tests" group
+    - Every bug fix found during the change gets a regression test in the same change
+    - The last group re-checks the phase exit gate from ROADMAP.md
+    - Keep per-function cognitive complexity within 15 for backend Rust and 8-12 for frontend TypeScript
+
+operations:
+  apply:
+    guidance:
+      - Implement only the tasks in the change; update the change's specs or tasks first if scope must grow
+      - Run cargo fmt, cargo clippy -D warnings, cargo test and openspec validate --all --strict before marking a group done
+  archive:
+    guidance:
+      - Archive a phase only after its exit gate in ROADMAP.md passes in CI

@@ -1,0 +1,116 @@
+## ADDED Requirements
+
+### Requirement: SigV4 authentication
+The S3 endpoint SHALL authenticate every request with AWS Signature Version 4, using Rustdrive-issued access keys. Unsigned (anonymous) requests SHALL be refused.
+
+#### Scenario: Valid signature
+- **WHEN** a client signs a request with an active access key and correct secret
+- **THEN** the request SHALL run as the key's owner, within the key's scope
+
+#### Scenario: Bad signature
+- **WHEN** the signature does not match
+- **THEN** the system SHALL respond `403 SignatureDoesNotMatch`
+
+#### Scenario: Anonymous request
+- **WHEN** a request carries no signature
+- **THEN** the system SHALL respond `403 AccessDenied`
+
+### Requirement: Bucket and key mapping
+Each drive the user can read SHALL appear as a bucket. A tenant admin SHALL be able to define a bucket alias that maps to a folder. An object key SHALL be the `/`-separated path of a file under the bucket root. ListBuckets SHALL return only buckets whose root the caller can read.
+
+#### Scenario: ListBuckets returns readable drives
+- **WHEN** a user with access to drives `personal` and `team-docs` calls ListBuckets
+- **THEN** the response SHALL list exactly those two buckets (plus aliases the user can read)
+
+#### Scenario: Bucket alias for a folder
+- **WHEN** a bucket alias `invoices` maps to folder `/Finance/Invoices`
+- **AND** a client gets key `2026/jan.pdf` from bucket `invoices`
+- **THEN** the system SHALL return the file at `/Finance/Invoices/2026/jan.pdf`
+
+#### Scenario: Unreadable bucket
+- **WHEN** a user requests a bucket for a drive they cannot read
+- **THEN** the system SHALL respond `404 NoSuchBucket` and SHALL NOT reveal that the drive exists
+
+### Requirement: Listing with prefix and delimiter
+ListObjectsV2 SHALL support `prefix`, `delimiter=/`, `max-keys`, `continuation-token` and `start-after`. With `delimiter=/` it SHALL return direct children as objects and subfolders as common prefixes. Results SHALL include only nodes the caller can read and SHALL exclude trashed nodes.
+
+#### Scenario: Folder-style listing
+- **WHEN** a client lists bucket `team-docs` with `prefix=reports/` and `delimiter=/`
+- **THEN** files directly in `reports/` SHALL be returned as `Contents`
+- **AND** subfolders SHALL be returned as `CommonPrefixes`
+
+#### Scenario: Unreadable children are hidden
+- **WHEN** a folder contains a file the caller has no read permission on
+- **THEN** that file SHALL NOT appear in the listing
+
+#### Scenario: Pagination
+- **WHEN** a listing has more results than `max-keys`
+- **THEN** the response SHALL set `IsTruncated=true` and a `NextContinuationToken` that returns the next page
+
+### Requirement: Object read operations
+GetObject and HeadObject SHALL return the current version's decrypted bytes and metadata. GetObject SHALL support `Range`, `If-Match`, `If-None-Match`, `If-Modified-Since` and `If-Unmodified-Since`. The ETag SHALL be stable for a given version.
+
+#### Scenario: Ranged read
+- **WHEN** a client sends GetObject with `Range: bytes=1048576-2097151`
+- **THEN** the system SHALL respond `206` with exactly those plaintext bytes
+
+#### Scenario: Read without permission
+- **WHEN** a caller without read permission sends GetObject
+- **THEN** the system SHALL respond `403 AccessDenied`
+- **AND** the denial SHALL be written to the audit log
+
+### Requirement: Object write operations
+PutObject SHALL create the file (and missing parent folders) or add a new version to an existing file. CopyObject SHALL copy within or across buckets the caller can access, without re-uploading bytes. DeleteObject and DeleteObjects SHALL move files to trash. Every write SHALL go through the shared upload, version and trash use cases: it is encrypted, versioned, evented and audited exactly like a REST upload.
+
+#### Scenario: Put creates a version
+- **WHEN** a client puts key `a/b.txt` where `a/b.txt` already exists
+- **THEN** the file SHALL get a new version
+- **AND** a `version.created` event SHALL be written
+
+#### Scenario: Put creates missing folders
+- **WHEN** a client puts key `x/y/z.txt` and folders `x` and `x/y` do not exist
+- **THEN** both folders and the file SHALL be created
+
+#### Scenario: Delete goes to trash
+- **WHEN** a client deletes key `a/b.txt`
+- **THEN** the file SHALL be trashed, restorable through the REST API, and SHALL no longer appear in listings
+
+#### Scenario: Write without permission
+- **WHEN** a caller with only read permission on the folder puts an object
+- **THEN** the system SHALL respond `403 AccessDenied` and nothing SHALL be written
+
+#### Scenario: Copy reuses the blob
+- **WHEN** a client copies a 1 GB object to another key
+- **THEN** the new file's version SHALL reference the same blob, without the bytes being uploaded again
+
+### Requirement: Multipart upload
+The S3 endpoint SHALL support CreateMultipartUpload, UploadPart, UploadPartCopy, CompleteMultipartUpload, AbortMultipartUpload, ListParts and ListMultipartUploads. Upload state SHALL survive a restart of the node that started it, and any node SHALL accept further parts. Incomplete uploads SHALL be aborted after a configurable expiry.
+
+#### Scenario: Parts on different nodes
+- **WHEN** a client uploads part 1 to node A and part 2 to node B, then completes the upload on node A
+- **THEN** the file SHALL contain both parts in order
+
+#### Scenario: Abort leaves nothing behind
+- **WHEN** a client aborts a multipart upload
+- **THEN** no node, version or event SHALL be created, and staged data SHALL be removed
+
+### Requirement: Tags and user metadata
+PutObjectTagging, GetObjectTagging and DeleteObjectTagging SHALL read and write the file's `s3.tags` metadata namespace. `x-amz-meta-*` headers SHALL be stored in the `s3.meta` namespace and returned on Get and Head.
+
+#### Scenario: Tags round-trip through metadata
+- **WHEN** a client sets tag `project=apollo` on an object
+- **THEN** `GET /v1/files/{id}/metadata/s3.tags` SHALL return `{"project": "apollo"}`
+
+### Requirement: Unsupported operations fail explicitly
+Operations outside the supported set (bucket policies, ACL writes, object lock, lifecycle, replication, versioning configuration) SHALL return `501 NotImplemented`, never a silent success.
+
+#### Scenario: Bucket policy write
+- **WHEN** a client calls PutBucketPolicy
+- **THEN** the system SHALL respond `501 NotImplemented`
+
+### Requirement: Client compatibility
+The S3 endpoint SHALL pass the project's selected ceph/s3-tests subset and the rclone, aws-cli and mc smoke suites in CI.
+
+#### Scenario: Conformance in CI
+- **WHEN** CI runs the s3-tests subset against the compose stack
+- **THEN** every selected test SHALL pass
