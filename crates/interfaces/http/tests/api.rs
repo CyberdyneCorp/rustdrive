@@ -175,7 +175,11 @@ fn stub_requests() -> Vec<Request<Body>> {
 #[tokio::test]
 async fn every_stub_answers_501_with_a_code() {
     let cases = stub_requests();
-    assert_eq!(cases.len(), 37);
+    // No count: each stream that implements a route drops its request from the list.
+    assert!(
+        !cases.is_empty(),
+        "drop this test once every route is implemented"
+    );
     for req in cases {
         let label = format!("{} {}", req.method(), req.uri());
         let res = app().oneshot(req).await.unwrap();
