@@ -16,6 +16,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+		"test:stack": "playwright test --config playwright.stack.config.ts",
     "api:generate": "openapi-typescript ../openapi/rustdrive.json --output src/lib/api/generated/schema.d.ts",
     "precheck": "npm run api:generate"
   },

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Migrates and starts `rustdrive serve --role api,worker` in the background against the compose
+# stack, configured from deploy/.env.local (written by deploy/pyloros/seed-dev.sh), and waits
+# until /readyz answers 200. Used by the stack job in .github/workflows/web.yml; see web/README.md.
+#
+#   RUSTDRIVE_ENV_FILE  the env file (default deploy/.env.local)
+#   RUSTDRIVE_BIN       the binary (default target/debug/rustdrive; build it with cargo build -p rustdrive)
+#   STATE_DIR           where the dev master key, the log and the pid file go (default: a new temp dir)
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+bin="${RUSTDRIVE_BIN:-$root/target/debug/rustdrive}"
+state="${STATE_DIR:-$(mktemp -d)}"
+
+set -a
+# shellcheck source=/dev/null # written by seed-dev.sh, git-ignored
+. "${RUSTDRIVE_ENV_FILE:-$root/deploy/.env.local}"
+set +a
+
+# The dev stack as deploy/README.md describes it. Credentials are the dev-only ones from compose.
+export RUSTDRIVE_DATABASE__URL="${RUSTDRIVE_DATABASE__URL:-postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive}"
+export RUSTDRIVE_BLOB__ENDPOINT="${RUSTDRIVE_BLOB__ENDPOINT:-http://127.0.0.1:29000}"
+export RUSTDRIVE_BLOB__ALLOW_HTTP=true
+export RUSTDRIVE_BLOB__ACCESS_KEY_ID=rustdrive
+export RUSTDRIVE_BLOB__SECRET_ACCESS_KEY=rustdrive-dev-secret
+export RUSTDRIVE_API__LISTEN="${RUSTDRIVE_API__LISTEN:-127.0.0.1:8080}"
+# Pyloros tokens carry aud rustdrive-api and roles prefixed with the service client's id.
+export RUSTDRIVE_IDENTITY__AUDIENCE="$RUSTDRIVE_PYLOROS_AUDIENCE"
+export RUSTDRIVE_IDENTITY__ROLES_CLIENT_ID="$RUSTDRIVE_PYLOROS_SERVICE_CLIENT_ID"
+# local-file KMS: development and tests only (docs/operations.md).
+key="$state/rustdrive-master.key"
+[ -s "$key" ] || (umask 077 && openssl rand -hex 32 > "$key")
+export RUSTDRIVE_KMS__LOCAL_KEY_FILE="$key"
+
+"$bin" migrate
+"$bin" serve --role api,worker > "$state/rustdrive.log" 2>&1 &
+echo $! > "$state/rustdrive.pid"
+echo "rustdrive serve: pid $(cat "$state/rustdrive.pid"), log $state/rustdrive.log"
+
+for _ in $(seq 60); do
+  if curl -fsS "http://$RUSTDRIVE_API__LISTEN/readyz"; then
+    echo
+    exit 0
+  fi
+  sleep 2
+done
+echo "rustdrive did not become ready; log:" >&2
+cat "$state/rustdrive.log" >&2
+exit 1
