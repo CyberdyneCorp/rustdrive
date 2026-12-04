@@ -126,7 +126,10 @@
 
 			<div class="toolbar">
 				<button type="button" onclick={() => (dialog = { kind: 'new-folder' })}>New folder</button>
-				<button type="button" onclick={onOpenRequests}>File requests</button>
+				{#if drive.access === 'write' || drive.access === 'manage'}
+					<!-- Creating a file request needs write on the folder. -->
+					<button type="button" onclick={onOpenRequests}>File requests</button>
+				{/if}
 				<label class="upload">
 					Upload files
 					<input type="file" multiple onchange={(event) => choose(event.currentTarget)} />

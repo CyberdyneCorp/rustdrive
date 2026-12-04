@@ -41,4 +41,23 @@ describe('sharing entry points in the drive browser', () => {
 
 		expect(screen.getByRole('link', { name: 'Shared with me' })).toHaveAttribute('href', '/shared-with-me');
 	});
+
+	it('offers file requests only to users who can write to the drive', async () => {
+		const api = new FakeDriveApi();
+		const drive = api.addDrive('Team', 'read');
+		const browser = new DriveBrowserVM(api, new FakeTimers());
+		await browser.open(drive.id);
+		render(DriveBrowserView, {
+			browser,
+			ops: new DriveOperationsVM(api, browser, { download: async () => undefined }),
+			queue: new UploadQueueVM(new FakeUploadService()),
+			createPicker: () => new DriveFolderTreeVM(api, browser.errors),
+			versions: null,
+			onOpenVersions: () => undefined,
+			onCloseVersions: () => undefined
+		});
+
+		expect(screen.getByRole('button', { name: 'New folder' })).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: 'File requests' })).toBeNull();
+	});
 });
