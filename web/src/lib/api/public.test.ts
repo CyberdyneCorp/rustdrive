@@ -66,6 +66,20 @@ describe('createPublicApiClient', () => {
 		expect(requests[0]!.method).toBe('GET');
 		expect(requests[0]!.url).toBe(`${API}/v1/s/tok`);
 		expect(requests[0]!.headers.get('accept')).toBe('application/json');
+		expect(requests[0]!.headers.has(LINK_PASSWORD_HEADER)).toBe(false);
+	});
+
+	it('sends only the documented query parameters, whatever else the options object holds', async () => {
+		const { requests, fetchFn } = recordingFetch(() => Response.json({}, { status: 201 }));
+		const client = createPublicApiClient({ baseUrl: API, fetch: fetchFn });
+		const page = { pageToken: 'p2', password: 'hunter2', secret: 'x' };
+		const upload = { name: 'a.txt', note: 'x' };
+
+		await client.shareLink('tok', page);
+		await client.uploadToFileRequest('tok', upload, new Blob(['hello']));
+
+		expect(requests[0]!.url).toBe(`${API}/v1/s/tok?pageToken=p2`);
+		expect(requests[1]!.url).toBe(`${API}/v1/r/tok/uploads?name=a.txt`);
 	});
 
 	it('opens a node of a password-protected link, with the password only in its header', async () => {

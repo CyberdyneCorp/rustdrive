@@ -120,13 +120,15 @@ export function createPublicApiClient(options: PublicApiClientOptions): PublicAp
 
 	return {
 		request,
+		// Queries name their keys: extra properties on an options object must not become parameters.
 		shareLink: (token, options = {}) => {
-			const { password, ...page } = options;
-			return getJson<PublicShare>('s', token, queryString({ ...page }), { headers: passwordHeaders(password) });
+			const { nodeId, pageSize, pageToken, password } = options;
+			const query = queryString({ nodeId, pageSize, pageToken });
+			return getJson<PublicShare>('s', token, query, { headers: passwordHeaders(password) });
 		},
 		fileRequest: (token) => getJson<PublicFileRequest>('r', token),
 		uploadToFileRequest: (token, upload, body) =>
-			getJson<UploadReceipt>('r', token, `/uploads${queryString({ ...upload })}`, {
+			getJson<UploadReceipt>('r', token, `/uploads${queryString({ name: upload.name, uploaderName: upload.uploaderName })}`, {
 				method: 'POST',
 				headers: { ...JSON_HEADERS, 'Content-Type': 'application/octet-stream' },
 				body
