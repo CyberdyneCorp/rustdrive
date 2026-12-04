@@ -1,12 +1,31 @@
-//! Create a folder under a parent folder.
+//! Create a folder or a shortcut under a parent folder.
 
 use rustdrive_domain::{
-    Access, DomainError, EventKind, NewEvent, NewNode, Node, NodeId, NodeKind, NodeName, Scope,
+    Access, EventKind, NewEvent, NewNode, Node, NodeId, NodeKind, NodeName, Scope,
 };
 
+use super::{description, ensure_name_free, lock_node};
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::usecases::{Services, access};
+
+/// What [`create_node`] creates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewKind {
+    Folder,
+    /// Points at `target`, which the caller must be able to read. It grants no access.
+    Shortcut {
+        target: NodeId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateNode {
+    pub parent: NodeId,
+    pub name: String,
+    pub kind: NewKind,
+    pub description: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateFolder {
@@ -14,54 +33,78 @@ pub struct CreateFolder {
     pub name: String,
 }
 
-/// Creates folder `name` in `parent` and records `file.created`.
-///
-/// Fails with `not_found` if the caller cannot read the parent, `forbidden` without write
-/// access, `name_conflict` if a live sibling has the name, `depth_limit` past the nesting limit.
+/// Creates folder `name` in `parent`; see [`create_node`].
 pub async fn create_folder(
     s: &Services,
     ctx: &RequestContext,
     cmd: CreateFolder,
 ) -> Result<Node, AppError> {
+    let cmd = CreateNode {
+        parent: cmd.parent,
+        name: cmd.name,
+        kind: NewKind::Folder,
+        description: None,
+    };
+    create_node(s, ctx, cmd).await
+}
+
+/// Creates a folder or shortcut in `parent` and records `file.created`.
+///
+/// Fails with `not_found` if the caller cannot read the parent (or a shortcut's target),
+/// `forbidden` without write access, `name_conflict` if a live sibling has the name,
+/// `depth_limit` past the nesting limit.
+pub async fn create_node(
+    s: &Services,
+    ctx: &RequestContext,
+    cmd: CreateNode,
+) -> Result<Node, AppError> {
     ctx.require_scope(Scope::Write)?;
     let name = NodeName::parse(cmd.name)?;
+    let description = description(cmd.description)?;
     access::authorize_node(s, ctx, cmd.parent, Access::Write).await?;
+    let kind = match cmd.kind {
+        NewKind::Folder => NodeKind::Folder,
+        NewKind::Shortcut { target } => {
+            access::authorize_node(s, ctx, target, Access::Read).await?;
+            NodeKind::Shortcut { target }
+        }
+    };
 
     let mut tx = s.uow.begin().await?;
-    let parent = tx
-        .tree()
-        .get_for_update(ctx.tenant, cmd.parent)
-        .await?
-        .ok_or_else(AppError::not_found)?;
-    if tx
-        .tree()
-        .find_child(ctx.tenant, parent.id, &name)
-        .await?
-        .is_some()
-    {
-        return Err(DomainError::NameConflict.into());
-    }
+    let parent = lock_node(tx.as_mut(), ctx.tenant, cmd.parent).await?;
+    ensure_name_free(tx.as_mut(), ctx.tenant, parent.id, &name, None).await?;
     let new = NewNode {
         id: NodeId::from_uuid(s.ids.next()),
-        kind: NodeKind::Folder,
+        kind,
         name,
         created_by: ctx.subject.clone(),
         at: s.clock.now(),
     };
-    let node = Node::child_of(&parent, new, s.settings.max_depth)?;
+    let mut node = Node::child_of(&parent, new, s.settings.max_depth)?;
+    node.description = description;
     tx.tree().insert(&node).await?;
+    tx.events()
+        .append(&created_event(ctx, &node, &parent))
+        .await?;
+    tx.commit().await?;
+    Ok(node)
+}
+
+/// `file.created` for `node` in `parent`.
+pub(super) fn created_event(ctx: &RequestContext, node: &Node, parent: &Node) -> NewEvent {
     let event = NewEvent::new(
         ctx.tenant,
         EventKind::FileCreated,
         Some(ctx.subject.clone()),
     )
-    .node(&node)
+    .node(node)
     .field("kind", node.kind.as_str())
     .field("name", node.name.as_str())
     .field("parent", parent.id.to_string());
-    tx.events().append(&event).await?;
-    tx.commit().await?;
-    Ok(node)
+    match node.kind {
+        NodeKind::Shortcut { target } => event.field("target", target.to_string()),
+        _ => event,
+    }
 }
 
 #[cfg(test)]
@@ -163,12 +206,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalid_names_are_rejected() {
+    async fn invalid_names_and_descriptions_are_rejected() {
         let world = FakeWorld::new();
         let (_, root) = world.personal_drive("alice").await;
-        let err = create_folder(&world.services, &world.ctx("alice"), cmd(root.id, "a/b"))
+        let ctx = world.ctx("alice");
+        let err = create_folder(&world.services, &ctx, cmd(root.id, "a/b"))
             .await
             .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidRequest);
+
+        let long = CreateNode {
+            parent: root.id,
+            name: "x".into(),
+            kind: NewKind::Folder,
+            description: Some("d".repeat(super::super::MAX_DESCRIPTION_BYTES + 1)),
+        };
+        let err = create_node(&world.services, &ctx, long).await.unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidRequest);
     }
 
@@ -190,6 +243,7 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(err.code(), ErrorCode::DepthLimit);
+        assert_eq!(world.uow.events_of(EventKind::FileCreated).await.len(), 2);
     }
 
     #[tokio::test]
@@ -220,5 +274,57 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(err.code(), ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn creates_a_shortcut_to_a_readable_node_with_a_description() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("alice");
+        let target = create_folder(&world.services, &ctx, cmd(root.id, "Target"))
+            .await
+            .unwrap();
+
+        let shortcut = create_node(
+            &world.services,
+            &ctx,
+            CreateNode {
+                parent: root.id,
+                name: "Link".into(),
+                kind: NewKind::Shortcut { target: target.id },
+                description: Some("see there".into()),
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(shortcut.kind, NodeKind::Shortcut { target: target.id });
+        assert_eq!(shortcut.description.as_deref(), Some("see there"));
+        let events = world.uow.events_of(EventKind::FileCreated).await;
+        assert_eq!(events[1].payload["kind"], "shortcut");
+        assert_eq!(events[1].payload["target"], target.id.to_string());
+    }
+
+    #[tokio::test]
+    async fn a_shortcut_to_an_unreadable_node_is_not_found() {
+        let world = FakeWorld::new();
+        let (_, alices) = world.personal_drive("alice").await;
+        let (_, bobs) = world.personal_drive("bob").await;
+
+        let err = create_node(
+            &world.services,
+            &world.ctx("bob"),
+            CreateNode {
+                parent: bobs.id,
+                name: "Peek".into(),
+                kind: NewKind::Shortcut { target: alices.id },
+                description: None,
+            },
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(err.code(), ErrorCode::NotFound);
+        assert_eq!(world.uow.events_of(EventKind::FileCreated).await.len(), 0);
     }
 }
