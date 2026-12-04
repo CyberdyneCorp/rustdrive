@@ -30,11 +30,15 @@ Every file and folder SHALL carry an ETag that changes on every state change. Up
 - **THEN** the system SHALL respond 304 with no body
 
 ### Requirement: Idempotent creates
-POST endpoints SHALL accept an `Idempotency-Key` header. A repeated request with the same key and caller within 24 hours SHALL return the original response without repeating the effect. The same key with a different body SHALL be rejected.
+POST endpoints that create a resource from a JSON body SHALL accept an `Idempotency-Key` header. A repeated request with the same key and caller within 24 hours SHALL return the original response without repeating the effect. Only JSON responses of at most 64 KiB SHALL be stored; upload and streaming endpoints SHALL ignore the header. The same key with a different body SHALL be rejected.
 
 #### Scenario: Retried create
 - **WHEN** a client sends the same create-folder request twice with one `Idempotency-Key`
 - **THEN** exactly one folder SHALL exist and both responses SHALL be identical
+
+#### Scenario: Upload with an Idempotency-Key
+- **WHEN** a client sends a simple upload or a tus request with an `Idempotency-Key` header
+- **THEN** the system SHALL process it as if the header were absent and store no response
 
 #### Scenario: Key reused with a different body
 - **WHEN** a client reuses an `Idempotency-Key` with a different request body

@@ -50,8 +50,12 @@ The system SHALL read the product roles `rustdrive:admin`, `rustdrive:member` an
 - **THEN** the response SHALL contain no personal drive
 
 ### Requirement: Phase-1 access rule
-Until ReBAC lands in phase 2, the system SHALL allow access to a node only when the caller owns the personal drive that holds it, or is a member (read and write) or organizer (read, write and manage) of the shared drive that holds it. Every authorization denial SHALL be recorded in the audit log.
+Until ReBAC lands in phase 2, the system SHALL allow access to a node only when the caller owns the personal drive that holds it, or is a member (read and write) or organizer (read, write and manage) of the shared drive that holds it. A caller who cannot read a node or drive SHALL get 404, exactly as if it did not exist; a caller who can read it but lacks the access the operation needs SHALL get 403. Every authorization denial SHALL be recorded in the audit log.
 
 #### Scenario: Another user's personal drive
 - **WHEN** a member reads a file in another user's personal drive
 - **THEN** the system SHALL respond 404 and record the denial in the audit log
+
+#### Scenario: Readable but not permitted
+- **WHEN** a shared-drive member who is not an organizer empties the drive's trash
+- **THEN** the system SHALL respond 403 and record the denial in the audit log
