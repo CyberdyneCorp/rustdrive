@@ -106,6 +106,9 @@ impl PermissionRepo for NotWired {
     async fn list_for_nodes(&mut self, _: TenantId, _: &[NodeId]) -> Result<Vec<Grant>, AppError> {
         fail()
     }
+    async fn for_subject(&mut self, _: TenantId, _: &Subject) -> Result<Vec<Grant>, AppError> {
+        fail()
+    }
     async fn set_role(
         &mut self,
         _: TenantId,

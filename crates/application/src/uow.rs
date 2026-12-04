@@ -24,9 +24,9 @@ use async_trait::async_trait;
 use crate::error::AppError;
 use crate::not_wired::NotWired;
 use crate::ports::{
-    BlobRepo, DriveRepo, EventReader, EventWriter, FileRequestRepo, IdempotencyStore, JobQueue,
-    PermissionRepo, RebacBackfillRepo, RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo,
-    TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
+    BlobRepo, DriveRepo, EventReader, EventWriter, FileRequestRepo, GroupRepo, IdempotencyStore,
+    JobQueue, MemberDirectory, PermissionRepo, RebacBackfillRepo, RelationshipOutbox, ShareIndex,
+    ShareLinkRepo, StarRepo, TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
 };
 
 #[async_trait]
@@ -52,6 +52,10 @@ pub trait Tx: Send {
     fn idempotency(&mut self) -> &mut dyn IdempotencyStore;
     /// Progress and page reads of the one-off `rebac_backfill` job.
     fn rebac_backfill(&mut self) -> &mut dyn RebacBackfillRepo;
+    /// Groups and their members (decision B5).
+    fn groups(&mut self) -> &mut dyn GroupRepo;
+    /// The users who signed in to each tenant.
+    fn members(&mut self) -> &mut dyn MemberDirectory;
 
     // Phase 2. The defaults answer 501 until the stream owning each adapter overrides them
     // (see `crate::not_wired`).

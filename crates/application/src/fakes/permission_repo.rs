@@ -69,6 +69,23 @@ impl PermissionRepo for FakeTx {
         Ok(out)
     }
 
+    async fn for_subject(
+        &mut self,
+        tenant: TenantId,
+        subject: &Subject,
+    ) -> Result<Vec<Grant>, AppError> {
+        let mut out: Vec<Grant> = self
+            .state()
+            .permissions
+            .grants
+            .values()
+            .filter(|g| g.tenant == tenant && g.subject == *subject)
+            .cloned()
+            .collect();
+        out.sort_by_key(|g| (g.granted_at, g.id));
+        Ok(out)
+    }
+
     async fn set_role(
         &mut self,
         tenant: TenantId,

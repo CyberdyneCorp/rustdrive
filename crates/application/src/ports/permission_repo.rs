@@ -33,6 +33,13 @@ pub trait PermissionRepo: Send {
         nodes: &[NodeId],
     ) -> Result<Vec<Grant>, AppError>;
 
+    /// Every direct grant to `subject` (a group's grants end with the group).
+    async fn for_subject(
+        &mut self,
+        tenant: TenantId,
+        subject: &Subject,
+    ) -> Result<Vec<Grant>, AppError>;
+
     /// Changes a grant's role; returns whether it existed.
     async fn set_role(
         &mut self,

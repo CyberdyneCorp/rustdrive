@@ -10,6 +10,7 @@ pub mod changes;
 pub mod download;
 pub mod drives;
 pub mod keys;
+pub mod sharing;
 pub mod tenancy;
 pub mod tree;
 pub mod upload;
