@@ -1,0 +1,126 @@
+//! The durable job queue (D6). Reached through [`crate::uow::Tx::jobs`], so a use case enqueues
+//! follow-up work in the same transaction as its state change: the job exists if and only if
+//! the change committed.
+//!
+//! Workers claim with `SKIP LOCKED` under a lease, renew it by heartbeat, and either succeed or
+//! fail; failures back off until `max_attempts`, then the job is dead-lettered.
+
+use async_trait::async_trait;
+use rustdrive_domain::{JobId, TenantId, Timestamp};
+use serde_json::Value;
+
+use crate::error::AppError;
+use crate::ports::page::{Page, PageRequest};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobState {
+    Queued,
+    Running,
+    Succeeded,
+    /// Failed `max_attempts` times; waits for an admin requeue.
+    Dead,
+}
+
+impl JobState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobState::Queued => "queued",
+            JobState::Running => "running",
+            JobState::Succeeded => "succeeded",
+            JobState::Dead => "dead",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewJob {
+    pub id: JobId,
+    pub tenant: TenantId,
+    /// Handler name, e.g. `trash.purge` or `keys.rotate`.
+    pub kind: String,
+    pub payload: Value,
+    pub run_at: Timestamp,
+    pub max_attempts: u32,
+    /// At most one queued or running job per `(kind, dedup_key)`.
+    pub dedup_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Job {
+    pub id: JobId,
+    pub tenant: TenantId,
+    pub kind: String,
+    pub payload: Value,
+    pub state: JobState,
+    pub attempts: u32,
+    pub max_attempts: u32,
+    pub run_at: Timestamp,
+    pub locked_by: Option<String>,
+    pub locked_until: Option<Timestamp>,
+    pub last_error: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// A kind a worker handles, with the cluster-wide cap on its running jobs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindLimit {
+    pub kind: String,
+    pub max_running: u32,
+}
+
+/// A worker's claim request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claim<'a> {
+    pub worker: &'a str,
+    pub kinds: &'a [KindLimit],
+    pub now: Timestamp,
+    pub lease_until: Timestamp,
+}
+
+#[async_trait]
+pub trait JobQueue: Send {
+    /// Enqueues `job`; with a `dedup_key` already queued or running, returns that job's ID.
+    async fn enqueue(&mut self, job: &NewJob) -> Result<JobId, AppError>;
+
+    /// Claims the oldest due job of the given kinds whose kind is under its running cap (an
+    /// expired lease counts as not running). `None` when nothing is due.
+    async fn claim(&mut self, claim: &Claim<'_>) -> Result<Option<Job>, AppError>;
+
+    /// Extends the lease; `false` if the job is no longer held by `worker`.
+    async fn heartbeat(
+        &mut self,
+        id: JobId,
+        worker: &str,
+        lease_until: Timestamp,
+    ) -> Result<bool, AppError>;
+
+    /// Marks the job done; `false` if the job is no longer held by `worker`.
+    async fn succeed(&mut self, id: JobId, worker: &str, now: Timestamp) -> Result<bool, AppError>;
+
+    /// Records a failed attempt: queued again at `retry_at`, or dead when `retry_at` is `None`
+    /// or the attempts are used up. Returns the new state.
+    async fn fail(
+        &mut self,
+        id: JobId,
+        worker: &str,
+        error: &str,
+        retry_at: Option<Timestamp>,
+    ) -> Result<JobState, AppError>;
+
+    async fn list(
+        &mut self,
+        tenant: TenantId,
+        state: JobState,
+        kind: Option<&str>,
+        page: &PageRequest,
+    ) -> Result<Page<Job>, AppError>;
+
+    /// Moves a dead job back to queued with fresh attempts; `None` if not found or not dead.
+    async fn requeue(
+        &mut self,
+        tenant: TenantId,
+        id: JobId,
+        now: Timestamp,
+    ) -> Result<Option<Job>, AppError>;
+}

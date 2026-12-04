@@ -1,0 +1,476 @@
+//! In-memory fakes of every port, for tests (feature `fakes`, always on in this crate's tests).
+//!
+//! The transactional repositories share one [`FakeState`] behind an async mutex.
+//! [`FakeUnitOfWork::begin`] takes the lock for the whole transaction and snapshots the state,
+//! so transactions are serializable; a commit keeps the changes, a drop restores the snapshot.
+//! Each repository trait is implemented for [`FakeTx`] in the file named after its port, with
+//! its table type next to it. A stream extends only its own port's file.
+//!
+//! [`FakeWorld`] wires every fake into [`Services`] with one tenant and helpers to seed drives
+//! and build request contexts.
+
+mod audit_log;
+mod auth;
+mod authz;
+mod blob_repo;
+mod blob_store;
+mod clock;
+mod drive_repo;
+mod event_reader;
+mod event_writer;
+mod hook_runner;
+mod id_gen;
+mod idempotency_store;
+mod job_queue;
+mod kms;
+mod singleton_lock;
+mod star_repo;
+mod tenant_repo;
+mod tree_repo;
+mod upload_repo;
+mod version_history;
+mod version_writer;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use async_trait::async_trait;
+use rustdrive_domain::{
+    Cipher, Drive, DriveId, DriveKind, DriveMember, DriveRole, Event, EventKind, NewNode, Node,
+    NodeId, NodeKind, NodeName, OrgId, Permission, Role, Scope, SubjectId, Tenant, TenantId,
+    Timestamp,
+};
+use tokio::sync::{Mutex, OwnedMutexGuard};
+use uuid::Uuid;
+
+pub use audit_log::FakeAuditLog;
+pub use auth::{FakeAuthPort, FakeAuthenticator, FakeTenantResolver};
+pub use authz::FakeAuthz;
+pub use blob_repo::BlobTable;
+pub use blob_store::{BlobCalls, FakeBlobStore};
+pub use clock::FakeClock;
+pub use drive_repo::DriveTable;
+pub use event_writer::EventTable;
+pub use hook_runner::FakeHooks;
+pub use id_gen::FakeIds;
+pub use idempotency_store::IdempotencyTable;
+pub use job_queue::JobTable;
+pub use kms::FakeKms;
+pub use singleton_lock::FakeSingletonLock;
+pub use star_repo::StarTable;
+pub use tenant_repo::TenantTable;
+pub use tree_repo::NodeTable;
+pub use upload_repo::UploadTable;
+pub use version_writer::VersionTable;
+
+use crate::context::RequestContext;
+use crate::error::AppError;
+use crate::ports::page::{Page, PageCursor, PageRequest};
+use crate::ports::{
+    BlobRepo, Clock, DriveRepo, EventReader, EventWriter, IdempotencyStore, JobQueue, StarRepo,
+    TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
+};
+use crate::uow::{Tx, UnitOfWork};
+use crate::usecases::{Services, Settings};
+
+/// Every table of the fake database.
+#[derive(Debug, Clone, Default)]
+pub struct FakeState {
+    pub tenants: TenantTable,
+    pub drives: DriveTable,
+    pub tree: NodeTable,
+    pub stars: StarTable,
+    pub versions: VersionTable,
+    pub blobs: BlobTable,
+    pub uploads: UploadTable,
+    pub events: EventTable,
+    pub jobs: JobTable,
+    pub idempotency: IdempotencyTable,
+}
+
+/// The fake database.
+#[derive(Debug)]
+pub struct FakeUnitOfWork {
+    state: Arc<Mutex<FakeState>>,
+    clock: Arc<FakeClock>,
+    fail_next_commit: AtomicBool,
+}
+
+impl FakeUnitOfWork {
+    pub fn new(clock: Arc<FakeClock>) -> Self {
+        Self::with_state(FakeState::default(), clock)
+    }
+
+    pub fn with_state(state: FakeState, clock: Arc<FakeClock>) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(state)),
+            clock,
+            fail_next_commit: AtomicBool::new(false),
+        }
+    }
+
+    /// A copy of the committed state, for assertions.
+    pub async fn state(&self) -> FakeState {
+        self.state.lock().await.clone()
+    }
+
+    /// The shared state, for fakes that answer from it (e.g. [`FakeAuthz`]).
+    pub fn shared_state(&self) -> Arc<Mutex<FakeState>> {
+        self.state.clone()
+    }
+
+    /// Committed events of `kind`, in order.
+    pub async fn events_of(&self, kind: EventKind) -> Vec<Event> {
+        let state = self.state.lock().await;
+        state
+            .events
+            .events
+            .iter()
+            .filter(|e| e.kind == kind)
+            .cloned()
+            .collect()
+    }
+
+    /// Makes the next commit fail with `unavailable`, as a lost database connection would.
+    pub fn fail_next_commit(&self) {
+        self.fail_next_commit.store(true, Ordering::SeqCst);
+    }
+}
+
+#[async_trait]
+impl UnitOfWork for FakeUnitOfWork {
+    async fn begin(&self) -> Result<Box<dyn Tx>, AppError> {
+        let guard = self.state.clone().lock_owned().await;
+        let snapshot = Some(guard.clone());
+        Ok(Box::new(FakeTx {
+            guard,
+            snapshot,
+            now: self.clock.now(),
+            fail_commit: self.fail_next_commit.swap(false, Ordering::SeqCst),
+        }))
+    }
+}
+
+/// An open fake transaction. Every repository trait is implemented on it.
+#[derive(Debug)]
+pub struct FakeTx {
+    guard: OwnedMutexGuard<FakeState>,
+    /// State before the transaction; restored unless committed.
+    snapshot: Option<FakeState>,
+    /// The transaction's time (what `now()` would be in the database).
+    now: Timestamp,
+    fail_commit: bool,
+}
+
+impl FakeTx {
+    pub(crate) fn state(&mut self) -> &mut FakeState {
+        &mut self.guard
+    }
+
+    pub(crate) fn now(&self) -> Timestamp {
+        self.now
+    }
+}
+
+impl Drop for FakeTx {
+    fn drop(&mut self) {
+        if let Some(before) = self.snapshot.take() {
+            *self.guard = before;
+        }
+    }
+}
+
+#[async_trait]
+impl Tx for FakeTx {
+    fn tenants(&mut self) -> &mut dyn TenantRepo {
+        self
+    }
+    fn drives(&mut self) -> &mut dyn DriveRepo {
+        self
+    }
+    fn tree(&mut self) -> &mut dyn TreeRepo {
+        self
+    }
+    fn stars(&mut self) -> &mut dyn StarRepo {
+        self
+    }
+    fn versions(&mut self) -> &mut dyn VersionWriter {
+        self
+    }
+    fn version_history(&mut self) -> &mut dyn VersionHistory {
+        self
+    }
+    fn blobs(&mut self) -> &mut dyn BlobRepo {
+        self
+    }
+    fn uploads(&mut self) -> &mut dyn UploadRepo {
+        self
+    }
+    fn events(&mut self) -> &mut dyn EventWriter {
+        self
+    }
+    fn event_reader(&mut self) -> &mut dyn EventReader {
+        self
+    }
+    fn jobs(&mut self) -> &mut dyn JobQueue {
+        self
+    }
+    fn idempotency(&mut self) -> &mut dyn IdempotencyStore {
+        self
+    }
+
+    async fn commit(mut self: Box<Self>) -> Result<(), AppError> {
+        if self.fail_commit {
+            return Err(AppError::unavailable("injected commit failure"));
+        }
+        self.snapshot = None;
+        Ok(())
+    }
+
+    async fn rollback(self: Box<Self>) -> Result<(), AppError> {
+        Ok(())
+    }
+}
+
+/// Offset-based paging for fakes: the cursor is the number of items already returned.
+pub(crate) fn paginate<T>(items: Vec<T>, page: &PageRequest) -> Page<T> {
+    let skip = page
+        .after
+        .as_ref()
+        .and_then(|c| c.0.parse::<usize>().ok())
+        .unwrap_or(0);
+    let total = items.len();
+    let items: Vec<T> = items
+        .into_iter()
+        .skip(skip)
+        .take(page.limit_usize())
+        .collect();
+    let end = skip + items.len();
+    let next = (end < total).then(|| PageCursor(end.to_string()));
+    Page { items, next }
+}
+
+/// Every fake wired into [`Services`], with one seeded tenant.
+#[derive(Debug, Clone)]
+pub struct FakeWorld {
+    pub services: Services,
+    pub uow: Arc<FakeUnitOfWork>,
+    pub authz: Arc<FakeAuthz>,
+    pub blobs: Arc<FakeBlobStore>,
+    pub kms: Arc<FakeKms>,
+    pub audit: Arc<FakeAuditLog>,
+    pub hooks: Arc<FakeHooks>,
+    pub clock: Arc<FakeClock>,
+    pub ids: Arc<FakeIds>,
+    tenant: TenantId,
+}
+
+impl Default for FakeWorld {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeWorld {
+    pub fn new() -> Self {
+        let clock = Arc::new(FakeClock::default());
+        let tenant = test_tenant(TenantId::from_uuid(Uuid::from_u128(0xA)), clock.now());
+        let mut state = FakeState::default();
+        state.tenants.tenants.insert(tenant.id, tenant.clone());
+        let uow = Arc::new(FakeUnitOfWork::with_state(state, clock.clone()));
+        let authz = Arc::new(FakeAuthz::new(uow.shared_state()));
+        let blobs = Arc::new(FakeBlobStore::default());
+        let kms = Arc::new(FakeKms);
+        let audit = Arc::new(FakeAuditLog::default());
+        let hooks = Arc::new(FakeHooks::default());
+        let ids = Arc::new(FakeIds::default());
+        let services = Services {
+            uow: uow.clone(),
+            authz: authz.clone(),
+            blobs: blobs.clone(),
+            kms: kms.clone(),
+            audit: audit.clone(),
+            hooks: hooks.clone(),
+            clock: clock.clone(),
+            ids: ids.clone(),
+            settings: Settings::default(),
+        };
+        Self {
+            services,
+            uow,
+            authz,
+            blobs,
+            kms,
+            audit,
+            hooks,
+            clock,
+            ids,
+            tenant: tenant.id,
+        }
+    }
+
+    /// The seeded tenant.
+    pub fn tenant(&self) -> TenantId {
+        self.tenant
+    }
+
+    /// A tenant ID that owns nothing here.
+    pub fn other_tenant(&self) -> TenantId {
+        TenantId::from_uuid(Uuid::from_u128(0xB))
+    }
+
+    /// A member of the seeded tenant with read and write scopes.
+    pub fn ctx(&self, subject: &str) -> RequestContext {
+        let roles = BTreeSet::from([Role::Member]);
+        RequestContext {
+            tenant: self.tenant,
+            subject: SubjectId::new(subject),
+            permissions: crate::auth::roles::permissions_for(&roles),
+            roles,
+            scopes: BTreeSet::from([Scope::Read, Scope::Write]),
+            request_id: None,
+        }
+    }
+
+    /// Like [`Self::ctx`] with the admin role, every permission and every scope.
+    pub fn admin_ctx(&self, subject: &str) -> RequestContext {
+        RequestContext {
+            roles: BTreeSet::from([Role::Admin]),
+            permissions: Permission::ALL.into_iter().collect(),
+            scopes: Scope::ALL.into_iter().collect(),
+            ..self.ctx(subject)
+        }
+    }
+
+    /// Seeds `owner`'s personal drive and its root folder.
+    pub async fn personal_drive(&self, owner: &str) -> (Drive, Node) {
+        let kind = DriveKind::Personal {
+            owner: SubjectId::new(owner),
+        };
+        self.seed_drive(kind, "My Drive", owner).await
+    }
+
+    /// Seeds a shared drive with `organizer` as its organizer.
+    pub async fn shared_drive(&self, name: &str, organizer: &str) -> (Drive, Node) {
+        let seeded = self.seed_drive(DriveKind::Shared, name, organizer).await;
+        self.add_member(seeded.0.id, organizer, DriveRole::Organizer)
+            .await;
+        seeded
+    }
+
+    /// Adds `subject` to a shared drive with `role`.
+    pub async fn add_member(&self, drive: DriveId, subject: &str, role: DriveRole) {
+        let member = DriveMember {
+            tenant: self.tenant,
+            drive,
+            subject: SubjectId::new(subject),
+            role,
+            added_by: SubjectId::new(subject),
+            added_at: self.clock.now(),
+        };
+        let mut state = self.uow.state.lock().await;
+        state
+            .drives
+            .members
+            .insert((drive, member.subject.clone()), member);
+    }
+
+    async fn seed_drive(&self, kind: DriveKind, name: &str, by: &str) -> (Drive, Node) {
+        let at = self.clock.now();
+        let drive_id = DriveId::from_uuid(crate::ports::IdGen::next(&*self.ids));
+        let root = Node::root(
+            self.tenant,
+            drive_id,
+            NewNode {
+                id: NodeId::from_uuid(crate::ports::IdGen::next(&*self.ids)),
+                kind: NodeKind::Folder,
+                name: NodeName::parse(name).unwrap_or_else(|_| unreachable_name()),
+                created_by: SubjectId::new(by),
+                at,
+            },
+        );
+        let drive = Drive {
+            id: drive_id,
+            tenant: self.tenant,
+            kind,
+            name: name.to_owned(),
+            root: root.id,
+            created_by: SubjectId::new(by),
+            created_at: at,
+        };
+        let mut state = self.uow.state.lock().await;
+        state.drives.drives.insert(drive.id, drive.clone());
+        state.tree.nodes.insert(root.id, root.clone());
+        (drive, root)
+    }
+}
+
+fn unreachable_name() -> NodeName {
+    NodeName::parse("drive").unwrap_or_else(|e| panic!("static name is valid: {e}"))
+}
+
+/// A tenant with fixed, fake secrets.
+pub fn test_tenant(id: TenantId, at: Timestamp) -> Tenant {
+    Tenant {
+        id,
+        org: OrgId::new(format!("org-{id}")),
+        name: "Test org".into(),
+        short_id: "t0".into(),
+        cipher: Cipher::default(),
+        kms_key_id: "fake-master".into(),
+        convergence_secret_wrapped: vec![1; 32],
+        locator_secret_wrapped: vec![2; 32],
+        object_secret_wrapped: vec![3; 32],
+        quota_bytes: None,
+        created_at: at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dropped_transaction_rolls_back() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        {
+            let mut tx = world.uow.begin().await.unwrap();
+            tx.tree()
+                .delete_subtree(world.tenant(), root.id)
+                .await
+                .unwrap();
+        }
+        assert!(world.uow.state().await.tree.nodes.contains_key(&root.id));
+    }
+
+    #[tokio::test]
+    async fn committed_transaction_persists() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.tree()
+            .delete_subtree(world.tenant(), root.id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert!(!world.uow.state().await.tree.nodes.contains_key(&root.id));
+    }
+
+    #[test]
+    fn paging_walks_every_item_once() {
+        let items: Vec<u32> = (0..250).collect();
+        let mut seen = Vec::new();
+        let mut page = PageRequest::first(100);
+        loop {
+            let p = paginate(items.clone(), &page);
+            seen.extend(p.items);
+            match p.next {
+                Some(c) => page = PageRequest::after(c, 100),
+                None => break,
+            }
+        }
+        assert_eq!(seen, items);
+    }
+}

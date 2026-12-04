@@ -1,0 +1,268 @@
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use rustdrive_domain::{JobId, TenantId, Timestamp};
+
+use super::{FakeTx, paginate};
+use crate::error::AppError;
+use crate::ports::JobQueue;
+use crate::ports::job_queue::{Claim, Job, JobState, NewJob};
+use crate::ports::page::{Page, PageRequest};
+
+#[derive(Debug, Clone, Default)]
+pub struct JobTable {
+    pub jobs: BTreeMap<JobId, Job>,
+    pub dedup_keys: BTreeMap<JobId, String>,
+}
+
+impl JobTable {
+    /// A queued or running job of `kind` enqueued with `key`.
+    fn pending_with_key(&self, kind: &str, key: &str) -> Option<JobId> {
+        self.jobs
+            .values()
+            .filter(|j| j.kind == kind && matches!(j.state, JobState::Queued | JobState::Running))
+            .find(|j| self.dedup_keys.get(&j.id).is_some_and(|k| k == key))
+            .map(|j| j.id)
+    }
+
+    fn running(&self, kind: &str, now: Timestamp) -> usize {
+        self.jobs
+            .values()
+            .filter(|j| j.kind == kind && holds_lease(j, now))
+            .count()
+    }
+
+    fn held_by(&mut self, id: JobId, worker: &str) -> Option<&mut Job> {
+        self.jobs
+            .get_mut(&id)
+            .filter(|j| j.state == JobState::Running && j.locked_by.as_deref() == Some(worker))
+    }
+}
+
+fn holds_lease(job: &Job, now: Timestamp) -> bool {
+    job.state == JobState::Running && job.locked_until.is_some_and(|until| until >= now)
+}
+
+/// Due and claimable: queued and due, or running with an expired lease.
+fn claimable(job: &Job, now: Timestamp) -> bool {
+    match job.state {
+        JobState::Queued => job.run_at <= now,
+        JobState::Running => !holds_lease(job, now),
+        JobState::Succeeded | JobState::Dead => false,
+    }
+}
+
+#[async_trait]
+impl JobQueue for FakeTx {
+    async fn enqueue(&mut self, job: &NewJob) -> Result<JobId, AppError> {
+        let now = self.now();
+        let table = &mut self.state().jobs;
+        if let Some(key) = &job.dedup_key
+            && let Some(existing) = table.pending_with_key(&job.kind, key)
+        {
+            return Ok(existing);
+        }
+        if let Some(key) = &job.dedup_key {
+            table.dedup_keys.insert(job.id, key.clone());
+        }
+        table.jobs.insert(
+            job.id,
+            Job {
+                id: job.id,
+                tenant: job.tenant,
+                kind: job.kind.clone(),
+                payload: job.payload.clone(),
+                state: JobState::Queued,
+                attempts: 0,
+                max_attempts: job.max_attempts,
+                run_at: job.run_at,
+                locked_by: None,
+                locked_until: None,
+                last_error: None,
+                created_at: now,
+                updated_at: now,
+            },
+        );
+        Ok(job.id)
+    }
+
+    async fn claim(&mut self, claim: &Claim<'_>) -> Result<Option<Job>, AppError> {
+        let table = &mut self.state().jobs;
+        let open = |kind: &str| {
+            claim
+                .kinds
+                .iter()
+                .find(|k| k.kind == kind)
+                .is_some_and(|k| table.running(kind, claim.now) < k.max_running as usize)
+        };
+        let next = table
+            .jobs
+            .values()
+            .filter(|j| claimable(j, claim.now) && open(&j.kind))
+            .min_by_key(|j| (j.run_at, j.id))
+            .map(|j| j.id);
+        let Some(id) = next else { return Ok(None) };
+        let job = table.jobs.get_mut(&id).ok_or_else(AppError::not_found)?;
+        job.state = JobState::Running;
+        job.attempts += 1;
+        job.locked_by = Some(claim.worker.to_owned());
+        job.locked_until = Some(claim.lease_until);
+        job.updated_at = claim.now;
+        Ok(Some(job.clone()))
+    }
+
+    async fn heartbeat(
+        &mut self,
+        id: JobId,
+        worker: &str,
+        lease_until: Timestamp,
+    ) -> Result<bool, AppError> {
+        Ok(match self.state().jobs.held_by(id, worker) {
+            Some(job) => {
+                job.locked_until = Some(lease_until);
+                true
+            }
+            None => false,
+        })
+    }
+
+    async fn succeed(&mut self, id: JobId, worker: &str, now: Timestamp) -> Result<bool, AppError> {
+        Ok(match self.state().jobs.held_by(id, worker) {
+            Some(job) => {
+                job.state = JobState::Succeeded;
+                job.locked_by = None;
+                job.locked_until = None;
+                job.updated_at = now;
+                true
+            }
+            None => false,
+        })
+    }
+
+    async fn fail(
+        &mut self,
+        id: JobId,
+        worker: &str,
+        error: &str,
+        retry_at: Option<Timestamp>,
+    ) -> Result<JobState, AppError> {
+        let job = self
+            .state()
+            .jobs
+            .held_by(id, worker)
+            .ok_or_else(AppError::not_found)?;
+        job.last_error = Some(error.to_owned());
+        job.locked_by = None;
+        job.locked_until = None;
+        match retry_at.filter(|_| job.attempts < job.max_attempts) {
+            Some(at) => {
+                job.state = JobState::Queued;
+                job.run_at = at;
+            }
+            None => job.state = JobState::Dead,
+        }
+        Ok(job.state)
+    }
+
+    async fn list(
+        &mut self,
+        tenant: TenantId,
+        state: JobState,
+        kind: Option<&str>,
+        page: &PageRequest,
+    ) -> Result<Page<Job>, AppError> {
+        let jobs: Vec<Job> = self
+            .state()
+            .jobs
+            .jobs
+            .values()
+            .filter(|j| j.tenant == tenant && j.state == state)
+            .filter(|j| kind.is_none_or(|k| j.kind == k))
+            .cloned()
+            .collect();
+        Ok(paginate(jobs, page))
+    }
+
+    async fn requeue(
+        &mut self,
+        tenant: TenantId,
+        id: JobId,
+        now: Timestamp,
+    ) -> Result<Option<Job>, AppError> {
+        let jobs = &mut self.state().jobs.jobs;
+        let Some(job) = jobs
+            .get_mut(&id)
+            .filter(|j| j.tenant == tenant && j.state == JobState::Dead)
+        else {
+            return Ok(None);
+        };
+        job.state = JobState::Queued;
+        job.attempts = 0;
+        job.run_at = now;
+        job.updated_at = now;
+        Ok(Some(job.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fakes::FakeWorld;
+    use crate::ports::Clock;
+    use crate::ports::job_queue::KindLimit;
+    use crate::uow::UnitOfWork;
+    use uuid::Uuid;
+
+    fn job(world: &FakeWorld, n: u128) -> NewJob {
+        NewJob {
+            id: JobId::from_uuid(Uuid::from_u128(n)),
+            tenant: world.tenant(),
+            kind: "k".into(),
+            payload: serde_json::json!({}),
+            run_at: world.clock.now(),
+            max_attempts: 2,
+            dedup_key: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn claims_respect_the_per_kind_cap_and_failures_dead_letter() {
+        let world = FakeWorld::new();
+        let now = world.clock.now();
+        let lease = now + time::Duration::seconds(30);
+        let kinds = [KindLimit {
+            kind: "k".into(),
+            max_running: 1,
+        }];
+        let claim = |w: &'static str| Claim {
+            worker: w,
+            kinds: &kinds,
+            now,
+            lease_until: lease,
+        };
+        let mut tx = world.uow.begin().await.unwrap();
+        for n in 1..=2 {
+            tx.jobs().enqueue(&job(&world, n)).await.unwrap();
+        }
+        let first = tx.jobs().claim(&claim("w1")).await.unwrap().unwrap();
+        assert!(
+            tx.jobs().claim(&claim("w2")).await.unwrap().is_none(),
+            "cap of 1"
+        );
+
+        let state = tx
+            .jobs()
+            .fail(first.id, "w1", "boom", Some(now))
+            .await
+            .unwrap();
+        assert_eq!(state, JobState::Queued);
+        let again = tx.jobs().claim(&claim("w1")).await.unwrap().unwrap();
+        assert_eq!((again.id, again.attempts), (first.id, 2));
+        let state = tx
+            .jobs()
+            .fail(first.id, "w1", "boom", Some(now))
+            .await
+            .unwrap();
+        assert_eq!(state, JobState::Dead, "attempts used up");
+    }
+}

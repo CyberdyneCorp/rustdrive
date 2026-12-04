@@ -10,8 +10,21 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# In-memory fakes of every port, for this crate's tests and for other crates' tests.
+fakes = ["dep:tokio"]
+
 [dependencies]
-async-trait = "0.1.92"
-bytes = "1.12.2"
-futures-core = "0.3.34"
-thiserror = "2.0.21"
+async-trait.workspace = true
+bytes.workspace = true
+futures-core.workspace = true
+rustdrive-domain.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio = { workspace = true, optional = true }
+uuid = { workspace = true, features = ["v7"] }
+
+[dev-dependencies]
+futures.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
