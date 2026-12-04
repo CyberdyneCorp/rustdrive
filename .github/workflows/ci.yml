@@ -63,7 +63,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
-      - run: cargo test --locked --no-fail-fast -p rustdrive-application -p rustdrive-http -p rustdrive-client
+      # No database here: the PostgreSQL tenant-isolation sweep would see the workflow's
+      # RUSTDRIVE_TEST_DATABASE_URL and fail to connect, and it wires PgAuthz anyway, so it adds no
+      # RebacAuthz coverage. The `test` job runs it.
+      - run: >-
+          cargo test --locked --no-fail-fast -p rustdrive-application -p rustdrive-http -p rustdrive-client
+          -- --skip every_operation_is_isolated_on_postgres
         env:
           RUSTDRIVE_TEST_AUTHZ: rebac
 

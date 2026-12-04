@@ -10,7 +10,7 @@ Three GitHub Actions workflows gate the code. Every action is pinned by commit S
 | `clippy` | `cargo clippy --locked --workspace --all-targets -- -D warnings`, which includes the backend cognitive-complexity limit (below) |
 | `complexity-gate` | `scripts/check_complexity_gate.py`: the complexity limits are configured and not loosened (below) |
 | `test` | The whole workspace test suite against PostgreSQL, RustFS and a dev-mode Vault, after named steps for the KMS vault-transit leg, audit tamper detection (component level) and crypto-shredding |
-| `test-rebac-authz` | The application, API and client suites again with `RUSTDRIVE_TEST_AUTHZ=rebac`: `RebacAuthz` decides over the in-memory ReBAC graph that mirrors the fake database ([authz.md](authz.md#phase-2-pyloros-rebac)) |
+| `test-rebac-authz` | The application, API and client suites again with `RUSTDRIVE_TEST_AUTHZ=rebac`: `RebacAuthz` decides over the in-memory ReBAC graph that mirrors the fake database ([authz.md](authz.md#phase-2-pyloros-rebac)). It has no database, so it skips the PostgreSQL tenant-isolation sweep (`test` runs it) |
 | `smoke` | A real server runs the documented API examples (below) |
 | `migrate-check` | A second `rustdrive migrate` applies nothing |
 | `blob-conformance` | The `BlobStore` suite on RustFS and MinIO, including a 2 GiB object |
