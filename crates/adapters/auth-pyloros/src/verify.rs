@@ -141,6 +141,15 @@ impl PylorosAuth {
         }
     }
 
+    /// A token that is not a JWT can only be introspected; without introspection it is
+    /// simply invalid.
+    async fn introspect_opaque(&self, token: &str) -> Result<Claims, AppError> {
+        if self.introspection.is_none() {
+            return Err(rejected("not a JWT"));
+        }
+        self.introspect(token).await
+    }
+
     /// Checks issuer and audience of an active token's introspection response.
     fn introspected(&self, claims: Map<String, Value>) -> Result<Claims, AppError> {
         let issuer_ok = claims
@@ -163,17 +172,6 @@ impl AuthPort for PylorosAuth {
             Err(_) => self.introspect_opaque(bearer).await?,
         };
         Ok(self.mapper.identity(claims))
-    }
-}
-
-impl PylorosAuth {
-    /// A token that is not a JWT can only be introspected; without introspection it is
-    /// simply invalid.
-    async fn introspect_opaque(&self, token: &str) -> Result<Claims, AppError> {
-        if self.introspection.is_none() {
-            return Err(rejected("not a JWT"));
-        }
-        self.introspect(token).await
     }
 }
 
