@@ -1,0 +1,74 @@
+import type { ChangeBatch, ChangeSource } from '$lib/models/changes/ChangeFeed';
+import type { Downloader } from '$lib/models/drive/download';
+import type { SharedItem, SharingApi } from '$lib/models/sharing/SharingApi';
+import { ErrorPresenterVM, type Timers } from '../ErrorPresenterVM.svelte';
+
+export interface SharedWithMeDeps {
+	sharing: Pick<SharingApi, 'listSharedWithMe'>;
+	downloader: Downloader;
+	timers?: Timers;
+}
+
+/** Feed events that can add or remove an entry of the list. */
+const SHARING_EVENT = /^permission\./;
+
+/**
+ * "Shared with me": what other users shared with the caller, directly, through a group or the
+ * organization, newest first. Follows the change feed: a `permission.*` event, a change to a
+ * listed node or a resync reloads the first page, so a new share appears and a revoked one
+ * disappears without a reload.
+ */
+export class SharedWithMeVM {
+	items = $state<SharedItem[]>([]);
+	nextPageToken = $state<string | undefined>(undefined);
+	/** Group and organization shares were cut at the server's candidate bound. */
+	truncated = $state(false);
+	loaded = $state(false);
+	readonly errors: ErrorPresenterVM;
+	readonly #deps: SharedWithMeDeps;
+
+	constructor(deps: SharedWithMeDeps) {
+		this.#deps = deps;
+		this.errors = new ErrorPresenterVM(deps.timers);
+	}
+
+	async open(): Promise<void> {
+		await this.errors.run(async () => {
+			const page = await this.#deps.sharing.listSharedWithMe();
+			this.items = page.items;
+			this.nextPageToken = page.nextPageToken;
+			this.truncated = page.truncated;
+			this.loaded = true;
+		});
+	}
+
+	async loadMore(): Promise<void> {
+		const pageToken = this.nextPageToken;
+		if (!pageToken) return;
+		await this.errors.run(async () => {
+			const page = await this.#deps.sharing.listSharedWithMe(pageToken);
+			this.items = [...this.items, ...page.items];
+			this.nextPageToken = page.nextPageToken;
+			this.truncated = this.truncated || page.truncated;
+		});
+	}
+
+	async download(item: SharedItem): Promise<void> {
+		await this.errors.run(() => this.#deps.downloader.download(item.file.id, item.file.name));
+	}
+
+	/** Reloads on change-feed batches from `source` until the returned function is called. */
+	follow(source: ChangeSource): () => void {
+		return source.subscribe((batch) => this.onChanges(batch));
+	}
+
+	onChanges(batch: ChangeBatch): void {
+		if (this.#affects(batch)) void this.open();
+	}
+
+	#affects(batch: ChangeBatch): boolean {
+		if (batch.resync) return true;
+		const listed = (fileId: string | null | undefined) => !!fileId && this.items.some((item) => item.file.id === fileId);
+		return batch.changes.some((change) => SHARING_EVENT.test(change.kind) || listed(change.fileId));
+	}
+}
