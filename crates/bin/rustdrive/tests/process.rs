@@ -1,6 +1,7 @@
 //! Runs the real `rustdrive` binary. Cases that need services read:
 //! `RUSTDRIVE_TEST_DATABASE_URL` (Postgres, role may create databases) and
 //! `RUSTDRIVE_CONFORMANCE_ENDPOINT` (S3 store with the dev credentials). They skip when unset.
+//! The bucket is created by the tests, so an empty store works.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::collections::HashMap;
@@ -143,7 +144,7 @@ fn service_env(db: &str, s3: &str, issuer: &str, port: u16) -> Vec<(String, Stri
         ("RUSTDRIVE_DATABASE__URL", db),
         ("RUSTDRIVE_BLOB__ENDPOINT", s3),
         ("RUSTDRIVE_BLOB__ALLOW_HTTP", "true"),
-        ("RUSTDRIVE_BLOB__BUCKET", "rustdrive-conformance"),
+        ("RUSTDRIVE_BLOB__BUCKET", BUCKET),
         ("RUSTDRIVE_BLOB__ACCESS_KEY_ID", "rustdrive"),
         ("RUSTDRIVE_BLOB__SECRET_ACCESS_KEY", "rustdrive-dev-secret"),
         ("RUSTDRIVE_IDENTITY__ISSUER", issuer),
@@ -159,21 +160,73 @@ fn service_env(db: &str, s3: &str, issuer: &str, port: u16) -> Vec<(String, Stri
     .collect()
 }
 
+const BUCKET: &str = "rustdrive-conformance";
+
 fn services() -> Option<(String, String)> {
-    let db = fresh_database()?;
     let s3 = std::env::var("RUSTDRIVE_CONFORMANCE_ENDPOINT").ok()?;
+    let db = fresh_database()?;
+    ensure_bucket(&s3);
     Some((db, s3))
 }
 
-fn spawn(args: &[&str], env: &[(String, String)]) -> Child {
-    Command::new(BIN)
+/// Creates the test bucket: a fresh store (as in CI) has none, and `/readyz` would fail on it.
+fn ensure_bucket(endpoint: &str) {
+    let store = rustdrive_rustfs::S3BlobStore::new(&rustdrive_rustfs::S3Settings {
+        endpoint: endpoint.to_owned(),
+        region: "us-east-1".to_owned(),
+        bucket: BUCKET.to_owned(),
+        access_key_id: "rustdrive".to_owned(),
+        secret_access_key: "rustdrive-dev-secret".to_owned(),
+        force_path_style: true,
+        allow_http: true,
+    })
+    .expect("blob settings");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(store.ensure_bucket())
+        .expect("create test bucket");
+}
+
+/// A running `rustdrive` that is killed when dropped, so a failed assertion cannot leave it
+/// behind (an orphaned server kept CI's test job from ever finishing).
+struct Server(Child);
+
+impl Server {
+    fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    fn wait(mut self) -> std::process::ExitStatus {
+        self.0.wait().unwrap()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn spawn(args: &[&str], env: &[(String, String)]) -> Server {
+    let child = Command::new(BIN)
         .args(args)
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
-        .expect("spawn rustdrive")
+        .expect("spawn rustdrive");
+    Server(child)
+}
+
+/// Every request is bounded, so a stuck server fails the test instead of hanging it.
+fn http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap()
 }
 
 fn readyz(port: u16) -> Option<(u16, String)> {
@@ -182,7 +235,9 @@ fn readyz(port: u16) -> Option<(u16, String)> {
         .build()
         .unwrap();
     rt.block_on(async {
-        let res = reqwest::get(format!("http://127.0.0.1:{port}/readyz"))
+        let res = http()
+            .get(format!("http://127.0.0.1:{port}/readyz"))
+            .send()
             .await
             .ok()?;
         let code = res.status().as_u16();
@@ -231,7 +286,7 @@ fn migrate_twice_then_serve_ready_then_drain_on_sigterm() {
         stderr(&second)
     );
 
-    let mut child = spawn(&["serve", "--role", "api,worker"], &env);
+    let child = spawn(&["serve", "--role", "api,worker"], &env);
     let body = wait_for(port, 200, Duration::from_secs(15));
     assert!(body.contains("\"ready\""), "{body}");
 
@@ -260,7 +315,7 @@ fn migrate_twice_then_serve_ready_then_drain_on_sigterm() {
         .expect("in-flight request completed");
     assert_eq!(code, 200, "{body}");
 
-    let status = child.wait().unwrap();
+    let status = child.wait();
     assert!(status.success(), "exit status {status}");
 }
 
@@ -270,7 +325,7 @@ fn database_down_reports_not_ready_but_alive() {
     let issuer = stub_issuer(Arc::default());
     let port = free_port();
     let env = service_env("postgres://nobody:pw@127.0.0.1:1/none", &s3, &issuer, port);
-    let mut child = spawn(&["serve", "--role", "api"], &env);
+    let child = spawn(&["serve", "--role", "api"], &env);
     let body = wait_for(port, 503, Duration::from_secs(15));
     assert!(body.contains("\"failing\":[\"database\"]"), "{body}");
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -278,13 +333,14 @@ fn database_down_reports_not_ready_but_alive() {
         .build()
         .unwrap();
     let alive = rt.block_on(async {
-        reqwest::get(format!("http://127.0.0.1:{port}/healthz"))
+        http()
+            .get(format!("http://127.0.0.1:{port}/healthz"))
+            .send()
             .await
             .unwrap()
             .status()
             .as_u16()
     });
     assert_eq!(alive, 200);
-    child.kill().unwrap();
-    let _ = child.wait();
+    drop(child);
 }
