@@ -129,7 +129,7 @@ mod tests {
         authorize_node(&world.services, &ctx, root.id, Access::Write)
             .await
             .unwrap();
-        assert!(world.uow.events_of(EventKind::AuthzDenied).await.is_empty());
+        assert_eq!(world.uow.events_of(EventKind::AuthzDenied).await.len(), 0);
     }
 
     #[tokio::test]
@@ -228,5 +228,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(world.uow.events_of(EventKind::AuthzDenied).await.len(), 1);
+    }
+
+    /// Task 4.4: the access rule is documented, linked from the README, and the permission
+    /// table names every permission this build knows.
+    #[test]
+    fn the_authz_doc_is_linked_and_names_every_permission() {
+        let readme = include_str!("../../../../README.md");
+        let doc = include_str!("../../../../docs/authz.md");
+        assert!(readme.contains("](docs/authz.md)"));
+        for p in Permission::ALL {
+            assert!(
+                doc.contains(&format!("`{}`", p.as_str())),
+                "{p} is undocumented"
+            );
+        }
+        for level in [Access::Read, Access::Write, Access::Manage] {
+            assert!(doc.contains(&format!("`{}`", level.as_str())));
+        }
     }
 }

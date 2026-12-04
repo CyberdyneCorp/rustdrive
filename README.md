@@ -16,6 +16,7 @@ Status: phase 0 (foundations). The workspace, the role-based binary with health 
 | [docs/blob-store.md](docs/blob-store.md) | The `BlobStore` contract and how to run its conformance suite |
 | [deploy/README.md](deploy/README.md) | Local development stack: start, stop, reset, login |
 | [openspec/](openspec/) | Specs and change proposals (OpenSpec) |
+| [docs/authz.md](docs/authz.md) | Tenants, permissions, the phase-1 access rule, 404 vs 403, denial audit, phase-2 ReBAC |
 
 ## Quick start
 
