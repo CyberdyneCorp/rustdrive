@@ -16,8 +16,18 @@ use rustdrive_client::types::changes::ListChangesQuery;
 use rustdrive_client::types::drives::{
     CreateDriveRequest, DriveRole, PutDriveMemberRequest, UpdateDriveRequest,
 };
+use rustdrive_client::types::file_requests::{
+    CreateFileRequestRequest, RequestUploadQuery, UpdateFileRequestRequest,
+};
 use rustdrive_client::types::files::{
     CopyFileRequest, CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery, UpdateFileRequest,
+};
+use rustdrive_client::types::links::{
+    CreateLinkRequest, LinkRole, PublicContentQuery, PublicShareQuery,
+};
+use rustdrive_client::types::sharing::{
+    CreateGroupRequest, CreatePermissionRequest, ShareRole, Subject, SubjectType,
+    TransferOwnershipRequest, UpdatePermissionRequest,
 };
 use rustdrive_client::types::versions::{ListVersionsQuery, UpdateVersionRequest};
 use rustdrive_client::types::{ErrorCode, PageQuery};
@@ -28,6 +38,8 @@ use uuid::Uuid;
 const MEMBER: &str = "member-token";
 const READER: &str = "read-only-token";
 const ADMIN: &str = "admin-token";
+/// A well-formed public token (32 bytes, base64url) that resolves to nothing.
+const PUBLIC_TOKEN: &str = "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio";
 
 /// Serves the api router over fresh fakes; returns its base URL.
 async fn serve() -> String {
@@ -229,6 +241,153 @@ async fn admin_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
     ]
 }
 
+/// Calls the grant, ownership and shared-with-me operations.
+async fn sharing_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
+    let grant = CreatePermissionRequest {
+        subject: Subject {
+            kind: SubjectType::User,
+            id: "carol".into(),
+        },
+        role: ShareRole::Editor,
+    };
+    let change = UpdatePermissionRequest {
+        role: ShareRole::Viewer,
+    };
+    let transfer = TransferOwnershipRequest {
+        new_owner: "carol".into(),
+        previous_owner_role: None,
+    };
+    let page = PageQuery::default();
+    vec![
+        (
+            "listPermissions",
+            c.list_permissions(id(1), &page).await.map(drop),
+        ),
+        (
+            "createPermission",
+            c.create_permission(id(1), &grant).await.map(drop),
+        ),
+        (
+            "updatePermission",
+            c.update_permission(id(1), id(6), &change).await.map(drop),
+        ),
+        ("deletePermission", c.delete_permission(id(1), id(6)).await),
+        (
+            "transferOwnership",
+            c.transfer_ownership(id(1), &transfer).await.map(drop),
+        ),
+        (
+            "listSharedWithMe",
+            c.list_shared_with_me(&page).await.map(drop),
+        ),
+    ]
+}
+
+/// Calls the share-link operations, managed and public.
+async fn link_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
+    let link = CreateLinkRequest {
+        role: LinkRole::View,
+        expires_at: None,
+        password: Some("hunter2".into()),
+        max_downloads: Some(3),
+    };
+    let open = PublicShareQuery {
+        node_id: Some(id(1)),
+        ..PublicShareQuery::default()
+    };
+    vec![
+        (
+            "listLinks",
+            c.list_links(id(1), &PageQuery::default()).await.map(drop),
+        ),
+        ("createLink", c.create_link(id(1), &link).await.map(drop)),
+        ("revokeLink", c.revoke_link(id(7)).await),
+        (
+            "openLink",
+            c.open_link(PUBLIC_TOKEN, Some("hunter2"), &open)
+                .await
+                .map(drop),
+        ),
+        (
+            "downloadLinkContent",
+            c.download_link_content(PUBLIC_TOKEN, None, &PublicContentQuery::default())
+                .await
+                .map(drop),
+        ),
+    ]
+}
+
+/// Calls the file-request operations, managed and public.
+async fn request_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
+    let create = CreateFileRequestRequest {
+        title: "Receipts".into(),
+        ..CreateFileRequestRequest::default()
+    };
+    let close = UpdateFileRequestRequest {
+        closed: Some(true),
+        ..UpdateFileRequestRequest::default()
+    };
+    vec![
+        (
+            "listFileRequests",
+            c.list_file_requests(id(9), &PageQuery::default())
+                .await
+                .map(drop),
+        ),
+        (
+            "createFileRequest",
+            c.create_file_request(id(9), &create).await.map(drop),
+        ),
+        (
+            "updateFileRequest",
+            c.update_file_request(id(8), &close).await.map(drop),
+        ),
+        ("deleteFileRequest", c.delete_file_request(id(8)).await),
+        (
+            "openFileRequest",
+            c.open_file_request(PUBLIC_TOKEN).await.map(drop),
+        ),
+        (
+            "uploadToFileRequest",
+            c.upload_to_file_request(PUBLIC_TOKEN, &upload_query(), "hello")
+                .await
+                .map(drop),
+        ),
+    ]
+}
+
+fn upload_query() -> RequestUploadQuery {
+    RequestUploadQuery {
+        name: "a.txt".into(),
+        uploader_name: Some("Dana".into()),
+    }
+}
+
+/// Calls the group administration operations.
+async fn group_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
+    let page = PageQuery::default();
+    let group = CreateGroupRequest {
+        name: "Finance".into(),
+    };
+    vec![
+        ("listGroups", c.list_groups(&page).await.map(drop)),
+        ("createGroup", c.create_group(&group).await.map(drop)),
+        ("deleteGroup", c.delete_group(id(10)).await),
+        (
+            "listGroupMembers",
+            c.list_group_members(id(10), &page).await.map(drop),
+        ),
+        (
+            "putGroupMember",
+            c.put_group_member(id(10), "carol").await.map(drop),
+        ),
+        (
+            "removeGroupMember",
+            c.remove_group_member(id(10), "carol").await,
+        ),
+    ]
+}
+
 /// The call reached its route and the route accepted the request. Routes still stubbed answer
 /// 501 `not_implemented` (a bare 501 for `HEAD`); implemented routes answer for real, which on
 /// these placeholder IDs is often a domain error such as `not_found`. What must not happen is
@@ -269,55 +428,77 @@ async fn every_documented_operation_reaches_its_route() {
     calls.extend(content_calls(&member).await);
     calls.extend(drive_calls(&member).await);
     calls.extend(admin_calls(&admin).await);
+    calls.extend(sharing_calls(&member).await);
+    calls.extend(link_calls(&member).await);
+    calls.extend(request_calls(&member).await);
+    calls.extend(group_calls(&admin).await);
 
     for (operation, result) in &calls {
         assert_reaches_route(operation, result);
     }
     let called: BTreeSet<String> = calls.iter().map(|(op, _)| (*op).to_owned()).collect();
-    let pending: BTreeSet<String> = PENDING_CLIENT_METHODS
-        .iter()
-        .map(|(op, _)| (*op).to_owned())
-        .collect();
-    assert!(
-        called.is_disjoint(&pending),
-        "an operation with a client method is no longer pending: {:?}",
-        called.intersection(&pending).collect::<Vec<_>>()
-    );
     assert_eq!(
-        &called | &pending,
+        called,
         support::documented_operations(),
-        "the client must cover exactly the documented operations, or list them as pending"
+        "the client must cover exactly the documented operations"
     );
 }
 
-/// Documented phase-2 operations whose client method lands with the stream that implements
-/// them; each stream moves its entries into the calls above. A new operation missing from both
-/// fails the test.
-const PENDING_CLIENT_METHODS: &[(&str, &str)] = &[
-    ("listPermissions", "W3-SHARING"),
-    ("createPermission", "W3-SHARING"),
-    ("updatePermission", "W3-SHARING"),
-    ("deletePermission", "W3-SHARING"),
-    ("transferOwnership", "W3-SHARING"),
-    ("listSharedWithMe", "W3-SHARING"),
-    ("listGroups", "W3-SHARING"),
-    ("createGroup", "W3-SHARING"),
-    ("deleteGroup", "W3-SHARING"),
-    ("listGroupMembers", "W3-SHARING"),
-    ("putGroupMember", "W3-SHARING"),
-    ("removeGroupMember", "W3-SHARING"),
-    ("listLinks", "W3-LINKS"),
-    ("createLink", "W3-LINKS"),
-    ("revokeLink", "W3-LINKS"),
-    ("openLink", "W3-LINKS"),
-    ("downloadLinkContent", "W3-LINKS"),
-    ("listFileRequests", "W3-REQUESTS"),
-    ("createFileRequest", "W3-REQUESTS"),
-    ("updateFileRequest", "W3-REQUESTS"),
-    ("deleteFileRequest", "W3-REQUESTS"),
-    ("openFileRequest", "W3-REQUESTS"),
-    ("uploadToFileRequest", "W3-REQUESTS"),
-];
+/// A client without a token reaches every operation that needs none: the public share-link and
+/// file-request routes, and the tus capabilities.
+#[tokio::test]
+async fn public_operations_need_no_bearer_token() {
+    let base = serve().await;
+    let anonymous = Client::new(&base).unwrap();
+    let calls = [
+        ("uploadOptions", anonymous.upload_options().await.map(drop)),
+        (
+            "openLink",
+            anonymous
+                .open_link(PUBLIC_TOKEN, None, &PublicShareQuery::default())
+                .await
+                .map(drop),
+        ),
+        (
+            "downloadLinkContent",
+            anonymous
+                .download_link_content(PUBLIC_TOKEN, None, &PublicContentQuery::default())
+                .await
+                .map(drop),
+        ),
+        (
+            "openFileRequest",
+            anonymous.open_file_request(PUBLIC_TOKEN).await.map(drop),
+        ),
+        (
+            "uploadToFileRequest",
+            anonymous
+                .upload_to_file_request(PUBLIC_TOKEN, &upload_query(), "hello")
+                .await
+                .map(drop),
+        ),
+    ];
+    for (operation, result) in &calls {
+        assert_reaches_route(operation, result);
+    }
+    let public: BTreeSet<String> = calls.iter().map(|(op, _)| (*op).to_owned()).collect();
+    assert_eq!(public, support::public_operations());
+}
+
+/// A path segment that is not a public token answers 404, like an unknown token; a dot segment,
+/// which URL building would drop, is refused before any request.
+#[tokio::test]
+async fn malformed_public_tokens_are_refused() {
+    let base = serve().await;
+    let c = Client::new(&base).unwrap();
+    let err = c
+        .open_link("not-a-token", None, &PublicShareQuery::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some(ErrorCode::NotFound));
+    let err = c.open_file_request("..").await.unwrap_err();
+    assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+}
 
 #[tokio::test]
 async fn partial_and_conditional_reads_reach_their_routes() {
