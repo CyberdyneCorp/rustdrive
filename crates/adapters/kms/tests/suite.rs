@@ -34,14 +34,21 @@ async fn run_suite(kms: &dyn Kms, keys: &Keys) {
     signatures_verify_offline(kms, keys).await;
 }
 
+/// Shortest secret whose appearance in a ciphertext is evidence of a leak, not chance.
+const MIN_LEAK_CHECK_LEN: usize = 16;
+
 async fn wrap_round_trips(kms: &dyn Kms, keys: &Keys) {
     for len in [1u8, 32, 64] {
         let secret = KeyMaterial::new((0..len).map(|i| i ^ 0xA5).collect());
         let wrapped = kms.wrap(&keys.wrap, &secret).await.unwrap();
-        assert!(
-            !contains(&wrapped, secret.expose()),
-            "wrapped bytes leak the key"
-        );
+        // A short secret shows up in random ciphertext by chance (one byte in ~40 bytes: ~15%),
+        // so only check lengths that cannot occur by accident.
+        if secret.expose().len() >= MIN_LEAK_CHECK_LEN {
+            assert!(
+                !contains(&wrapped, secret.expose()),
+                "wrapped bytes leak the key"
+            );
+        }
         let again = kms.wrap(&keys.wrap, &secret).await.unwrap();
         assert_ne!(wrapped, again, "wrapping must be randomized");
         let unwrapped = kms.unwrap(&keys.wrap, &wrapped).await.unwrap();
