@@ -2,7 +2,7 @@
 
 ## 1. Pyloros model and setup
 
-- [ ] 1.1 Contract test on the pinned Pyloros image: the D-2.2 model installs; organizer → drive → folder → file yields `manage` on the file; a file at the 14-level nesting cap is readable through org membership (16 hops) with a 200 decision; a variant model with `drive` missing `write` is rejected with 422; verify the test runs in the Pyloros contract job
+- [ ] 1.1 Contract test on the pinned Pyloros image: the D-2.2 model installs; organizer → drive → folder → file yields `manage` on the file; a file at the 14-level nesting cap is readable through a drive group (16 hops) and through org membership (15 hops) with a 200 decision, and one level deeper answers 503, never a denial; a variant model with `drive` missing `write` is rejected with 422; verify the test runs in the Pyloros contract job
 - [ ] 1.2 Add `deploy/pyloros/rebac-model.json` and the idempotent model install step plus `--check` mode to the setup script; verify that running it twice on a fresh compose stack changes nothing the second time and that `--check` fails after a manual model edit
 - [ ] 1.3 Extend the role catalog with the product permissions per role; verify with `cyberauth` role listing in the setup script's smoke test
 - [ ] 1.4 Document the setup and model-change procedure in `docs/pyloros.md`; verify the documented commands run as written against compose
