@@ -3,7 +3,7 @@ import { createApiFetch } from '$lib/models/http/apiFetch';
 import { ApiError } from '$lib/models/problem';
 import { createAuthHarness } from '$lib/testing/authHarness';
 import { presentError } from '$lib/viewmodels/presentError';
-import { createPublicApiClient, publicApiPath } from './public';
+import { LINK_PASSWORD_HEADER, createPublicApiClient, publicApiPath } from './public';
 import { presentPublicFailure } from './publicErrors';
 
 const API = 'https://api.example.com';
@@ -47,8 +47,12 @@ describe('publicApiPath', () => {
 		expect(publicApiPath('s', '...')).toBe('/v1/s/...');
 	});
 
-	it('rejects a subpath that does not start with a slash', () => {
+	it('rejects a subpath that is neither a path nor a query', () => {
 		expect(() => publicApiPath('s', 't', 'children')).toThrow(/subpath/);
+	});
+
+	it('appends a query after the token', () => {
+		expect(publicApiPath('s', 'a/b', '?nodeId=n1')).toBe('/v1/s/a%2Fb?nodeId=n1');
 	});
 });
 
@@ -62,6 +66,36 @@ describe('createPublicApiClient', () => {
 		expect(requests[0]!.method).toBe('GET');
 		expect(requests[0]!.url).toBe(`${API}/v1/s/tok`);
 		expect(requests[0]!.headers.get('accept')).toBe('application/json');
+	});
+
+	it('opens a node of a password-protected link, with the password only in its header', async () => {
+		const { requests, fetchFn } = recordingFetch();
+		const client = createPublicApiClient({ baseUrl: API, fetch: fetchFn });
+
+		await client.shareLink('tok', { nodeId: 'n1', pageSize: 50, password: 'hunter2' });
+
+		const sent = requests[0]!;
+		expect(sent.url).toBe(`${API}/v1/s/tok?nodeId=n1&pageSize=50`);
+		expect(sent.headers.get(LINK_PASSWORD_HEADER)).toBe('hunter2');
+		expect(sent.headers.get('accept')).toBe('application/json');
+		expect(sent.headers.has('authorization')).toBe(false);
+	});
+
+	it('uploads a file to a request as its raw bytes, named in the query', async () => {
+		const receipt = { id: 'u1', size: 5, receivedAt: '2026-12-04T10:00:00Z' };
+		const { requests, fetchFn } = recordingFetch(() => Response.json(receipt, { status: 201 }));
+		const client = createPublicApiClient({ baseUrl: API, fetch: fetchFn });
+
+		await expect(
+			client.uploadToFileRequest('tok', { name: 'a b.txt', uploaderName: 'Dana' }, new Blob(['hello']))
+		).resolves.toEqual(receipt);
+
+		const sent = requests[0]!;
+		expect(sent.method).toBe('POST');
+		expect(sent.url).toBe(`${API}/v1/r/tok/uploads?name=a+b.txt&uploaderName=Dana`);
+		expect(sent.headers.get('content-type')).toBe('application/octet-stream');
+		expect(sent.headers.has('authorization')).toBe(false);
+		await expect(sent.text()).resolves.toBe('hello');
 	});
 
 	it('loads a file request with GET /v1/r/{token}, the token URL-encoded', async () => {
