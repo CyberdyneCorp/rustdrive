@@ -30,10 +30,10 @@ Each tenant's audit entries SHALL form an ordered chain where each entry's hash 
 - **THEN** the database SHALL refuse it
 
 ### Requirement: Signed checkpoints
-At a configurable interval (hourly by default) the system SHALL sign the chain head of each tenant with a KMS-held Ed25519 key and store the checkpoint.
+The system SHALL sign the chain head of each tenant with a KMS-held Ed25519 key and store the checkpoint after a configurable number of new entries (1000 by default) or once the oldest unsigned entry reaches a configurable age (5 minutes by default), whichever comes first.
 
 #### Scenario: Checkpoint created
-- **WHEN** the checkpoint interval elapses with new entries
+- **WHEN** the checkpoint entry count or interval is reached with new entries
 - **THEN** a checkpoint SHALL exist with the head sequence, head hash and a valid signature
 
 ### Requirement: Verification
