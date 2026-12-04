@@ -71,6 +71,11 @@ impl JobRunner {
         &self.registry
     }
 
+    /// The runner's clock, which also times leases.
+    pub fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
     fn lease_from(&self, now: Timestamp) -> Timestamp {
         now + self.settings.lease
     }

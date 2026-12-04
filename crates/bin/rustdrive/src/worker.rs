@@ -2,7 +2,10 @@
 //!
 //! - **Jobs**: up to `jobs.concurrency` jobs run at once. Each running job is heartbeated every
 //!   third of its lease; when a heartbeat finds the job taken over (the lease had expired), the
-//!   handler is dropped and nothing is recorded, since the new holder owns the job now.
+//!   handler is dropped and nothing is recorded, since the new holder owns the job now. When
+//!   heartbeats keep failing (database unreachable) and less than one beat of the lease is
+//!   left, the handler is dropped too, before another worker can reclaim the job: a job never
+//!   runs on two workers at once, and the kind's running cap holds.
 //! - **Singletons**: every registered task gets a loop that steps its `SingletonRunner` every
 //!   `interval`, so the task runs on whichever worker node holds its lock.
 //! - **Shutdown**: on stop the worker claims nothing more, lets running jobs and ticks finish
@@ -104,12 +107,12 @@ pub async fn process(runner: Arc<JobRunner>, job: Job) {
     log_finished(&job, finished);
 }
 
-/// The handler's outcome, or `None` once a heartbeat finds the job taken over.
+/// The handler's outcome, or `None` once the lease is lost (see [`keep_leased`]).
 async fn run_leased(runner: &JobRunner, job: &Job) -> Option<Result<(), JobError>> {
     let every = runner.settings().lease / 3;
     tokio::select! {
         outcome = runner.execute(job) => Some(outcome),
-        () = keep_leased(runner, job.key(), every) => None,
+        () = keep_leased(runner, job, every) => None,
     }
 }
 
@@ -126,16 +129,27 @@ fn log_finished(job: &Job, finished: Result<Finished, AppError>) {
 }
 
 /// Heartbeats every `every`; returns only once the job is no longer ours. A failed heartbeat
-/// (database briefly down) is retried at the next beat.
-async fn keep_leased(runner: &JobRunner, job: JobKey, every: Duration) {
+/// (database briefly down) is retried at the next beat while the lease lasts; once less than
+/// one beat of it is left without a renewal, the job counts as lost.
+async fn keep_leased(runner: &JobRunner, job: &Job, every: Duration) {
+    let mut lease_end = job.locked_until.unwrap_or_else(|| runner.now());
     loop {
         tokio::time::sleep(every).await;
-        match runner.heartbeat(job).await {
-            Ok(true) => {}
+        let sent = runner.now();
+        match runner.heartbeat(job.key()).await {
+            Ok(true) => lease_end = sent + runner.settings().lease,
             Ok(false) => return,
-            Err(err) => tracing::warn!(job = %job.id, error = ?err, "heartbeat failed"),
+            Err(err) if runner.now() + every >= lease_end => {
+                log_heartbeat_failed(job.key(), &err);
+                return;
+            }
+            Err(err) => log_heartbeat_failed(job.key(), &err),
         }
     }
+}
+
+fn log_heartbeat_failed(job: JobKey, err: &AppError) {
+    tracing::warn!(job = %job.id, error = ?err, "heartbeat failed");
 }
 
 /// Steps one singleton every interval until stopped, then releases its lock.
@@ -170,6 +184,8 @@ mod tests {
     use rustdrive_application::jobs::testing::{CountingTask, RecordingHandler, enqueue};
     use rustdrive_application::jobs::{Backoff, JobRegistry, WorkerSettings};
     use rustdrive_application::ports::job_queue::JobState;
+    use rustdrive_application::uow::{Tx, UnitOfWork};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     fn runner(world: &FakeWorld, registry: JobRegistry, worker: &str) -> Arc<JobRunner> {
         Arc::new(JobRunner::new(
@@ -304,6 +320,84 @@ mod tests {
             (held.state, held.locked_by.as_deref()),
             (JobState::Running, Some("w2"))
         );
+    }
+
+    /// A unit of work whose database can be switched off: `begin` fails while it is down.
+    #[derive(Debug)]
+    struct Flaky {
+        inner: Arc<dyn UnitOfWork>,
+        down: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl UnitOfWork for Flaky {
+        async fn begin(&self) -> Result<Box<dyn Tx>, AppError> {
+            if self.down.load(Ordering::SeqCst) {
+                return Err(AppError::unavailable("database down"));
+            }
+            self.inner.begin().await
+        }
+    }
+
+    /// A runner with a 30 ms lease (a heartbeat every 10 ms) over a switchable database.
+    fn flaky_runner(
+        world: &FakeWorld,
+        handler: &Arc<RecordingHandler>,
+    ) -> (Arc<JobRunner>, Arc<Flaky>) {
+        let db = Arc::new(Flaky {
+            inner: world.uow.clone(),
+            down: AtomicBool::new(false),
+        });
+        let runner = Arc::new(JobRunner::new(
+            db.clone(),
+            world.clock.clone(),
+            Arc::new(registry(handler, 1)),
+            WorkerSettings {
+                worker_id: "w1".into(),
+                lease: Duration::from_millis(30),
+                backoff: Backoff::default(),
+            },
+        ));
+        (runner, db)
+    }
+
+    #[tokio::test]
+    async fn failing_heartbeats_abandon_the_job_before_its_lease_runs_out() {
+        let world = FakeWorld::new();
+        let handler = Arc::new(RecordingHandler::new("k").with_delay(Duration::from_secs(30)));
+        enqueue(&world, "k", 3).await;
+        let (runner, db) = flaky_runner(&world, &handler);
+        let job = runner.claim().await.unwrap().unwrap();
+        db.down.store(true, Ordering::SeqCst);
+        // 25 of the 30 ms are gone: the next beat would come after the lease ended.
+        world.clock.advance(Duration::from_millis(25));
+
+        tokio::time::timeout(Duration::from_secs(5), process(runner, job))
+            .await
+            .expect("an unrenewable lease stops the job");
+        let state = world.uow.state().await;
+        let held = state.jobs.jobs.values().next().unwrap();
+        assert_eq!(
+            (held.state, held.locked_by.as_deref()),
+            (JobState::Running, Some("w1")),
+            "nothing recorded; the job is reclaimed after its lease"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_brief_heartbeat_outage_within_the_lease_keeps_the_job() {
+        let world = FakeWorld::new();
+        let handler = Arc::new(RecordingHandler::new("k").with_delay(Duration::from_millis(100)));
+        enqueue(&world, "k", 3).await;
+        let (runner, db) = flaky_runner(&world, &handler);
+        let job = runner.claim().await.unwrap().unwrap();
+        db.down.store(true, Ordering::SeqCst);
+
+        let running = tokio::spawn(process(runner, job));
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        db.down.store(false, Ordering::SeqCst);
+        running.await.unwrap();
+        assert_eq!(states(&world).await, [JobState::Succeeded]);
     }
 
     #[tokio::test]
