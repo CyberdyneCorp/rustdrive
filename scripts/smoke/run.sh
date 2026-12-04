@@ -90,4 +90,5 @@ RUSTDRIVE_TOKEN=$(cat "$work/token")
 export RUSTDRIVE_TOKEN
 "$here/files.sh"
 "$here/changes.sh"
+"$here/links.sh"
 echo "all smoke tests passed"
