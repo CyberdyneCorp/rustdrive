@@ -34,7 +34,7 @@ pub enum FeedVisibility {
 
 macro_rules! event_kinds {
     ($($variant:ident => $name:literal, $visibility:ident, $audited:literal;)*) => {
-        /// Every event kind phase 1 writes. The wire name is stable.
+        /// Every event kind phases 1 and 2 write. The wire name is stable.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum EventKind {
             $($variant,)*
@@ -97,6 +97,13 @@ event_kinds! {
     AuditVerified => "admin.audit_verified", Hidden, true;
     AuditExported => "admin.audit_exported", Hidden, true;
     AuthzDenied => "authz.denied", Hidden, true;
+    PermissionAdded => "permission.added", Readers, true;
+    PermissionRemoved => "permission.removed", Readers, true;
+    LinkCreated => "link.created", Readers, true;
+    LinkRevoked => "link.revoked", Readers, true;
+    FileRequestCreated => "file_request.created", Readers, true;
+    FileRequestClosed => "file_request.closed", Readers, true;
+    FileRequestUploadReceived => "file_request.upload_received", Readers, false;
 }
 
 impl fmt::Display for EventKind {
@@ -238,6 +245,25 @@ mod tests {
         ] {
             assert!(EventKind::parse(name).is_some(), "{name}");
         }
+    }
+
+    #[test]
+    fn phase_two_kinds_are_in_the_feed_and_sharing_changes_are_audited() {
+        for name in [
+            "permission.added",
+            "permission.removed",
+            "link.created",
+            "link.revoked",
+            "file_request.created",
+            "file_request.closed",
+            "file_request.upload_received",
+        ] {
+            let kind = EventKind::parse(name).unwrap();
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Readers, "{name}");
+        }
+        assert!(EventKind::PermissionAdded.always_audited());
+        assert!(EventKind::LinkRevoked.always_audited());
+        assert!(!EventKind::FileRequestUploadReceived.always_audited());
     }
 
     #[test]
