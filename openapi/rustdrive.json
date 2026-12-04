@@ -2745,7 +2745,7 @@
         "tags": [
           "requests"
         ],
-        "summary": "What an uploader sees: the request's title, instructions and limits.",
+        "summary": "What an uploader sees: the request's title, instructions and limits. A bearer token is\noptional; a request that requires sign-in answers 401 without one.",
         "operationId": "openFileRequest",
         "parameters": [
           {
@@ -2769,6 +2769,16 @@
               }
             }
           },
+          "401": {
+            "description": "The request requires sign-in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error",
             "content": {
@@ -2779,7 +2789,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {},
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
       }
     },
     "/v1/r/{token}/uploads": {
@@ -2787,7 +2805,7 @@
         "tags": [
           "requests"
         ],
-        "summary": "Upload one file to a request; the body is the file's bytes. The file lands in the\nuploader's subfolder and is quarantined until scanned.",
+        "summary": "Upload one file to a request; the body is the file's bytes, streamed in one request. The\nfile lands in the uploader's subfolder and is quarantined until scanned. A bearer token is\noptional; a request that requires sign-in answers 401 without one.",
         "operationId": "uploadToFileRequest",
         "parameters": [
           {
@@ -2839,6 +2857,16 @@
               }
             }
           },
+          "401": {
+            "description": "The request requires sign-in",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "default": {
             "description": "Error",
             "content": {
@@ -2849,7 +2877,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {},
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
       }
     },
     "/v1/requests/{requestId}": {

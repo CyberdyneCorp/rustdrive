@@ -541,10 +541,41 @@ fn sharing_endpoints() -> Vec<Endpoint> {
     ]
 }
 
-/// Whether an operation names a security requirement (the public token routes name none).
-fn is_authenticated(op: Option<&utoipa::openapi::path::Operation>) -> bool {
-    op.and_then(|op| op.security.as_ref())
-        .is_some_and(|security| !security.is_empty())
+/// The operations a client may call without a bearer token: the share-link and file-request
+/// routes, whose credential is the token in the path. File requests take an optional bearer
+/// token (sign-in requests need it).
+const PUBLIC_OPERATIONS: [&str; 4] = [
+    "downloadLinkContent",
+    "openFileRequest",
+    "openLink",
+    "uploadToFileRequest",
+];
+
+/// Every documented operation (`OPTIONS` excluded): its ID and whether it requires a bearer
+/// token, i.e. names a security requirement and no empty (optional) one.
+fn documented_operations() -> Vec<(String, bool)> {
+    let doc = rustdrive_http::openapi();
+    let mut out = Vec::new();
+    for item in doc.paths.paths.values() {
+        let ops = [
+            &item.get,
+            &item.put,
+            &item.post,
+            &item.delete,
+            &item.patch,
+            &item.head,
+        ];
+        for op in ops.into_iter().flatten() {
+            let security = serde_json::to_value(&op.security).unwrap();
+            let requirements = security.as_array().cloned().unwrap_or_default();
+            let required = !requirements.is_empty()
+                && requirements
+                    .iter()
+                    .all(|r| r.as_object().is_some_and(|r| !r.is_empty()));
+            out.push((op.operation_id.clone().unwrap_or_default(), required));
+        }
+    }
+    out
 }
 
 fn is_auth_failure(status: StatusCode) -> bool {
@@ -556,28 +587,22 @@ fn is_auth_failure(status: StatusCode) -> bool {
 
 #[tokio::test]
 async fn the_table_covers_every_authenticated_operation() {
-    let doc = rustdrive_http::openapi();
-    let operations: usize = doc
-        .paths
-        .paths
-        .values()
-        .map(|item| {
-            [
-                &item.get,
-                &item.put,
-                &item.post,
-                &item.delete,
-                &item.patch,
-                &item.head,
-            ]
-            .into_iter()
-            .filter(|op| is_authenticated(op.as_ref()))
-            .count()
-        })
-        .sum();
-    // POST /v1/files is one operation with two forms; OPTIONS /v1/uploads and the public
-    // `/v1/s/{token}` and `/v1/r/{token}` operations need no bearer token.
-    assert_eq!(endpoints().len(), operations + 1);
+    let operations = documented_operations();
+    let mut public: Vec<&str> = operations
+        .iter()
+        .filter(|(_, required)| !required)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    public.sort_unstable();
+    assert_eq!(
+        public, PUBLIC_OPERATIONS,
+        "exactly these operations may be called without a bearer token"
+    );
+    // POST /v1/files is one operation with two forms; OPTIONS /v1/uploads is not counted.
+    assert_eq!(
+        endpoints().len(),
+        operations.len() - PUBLIC_OPERATIONS.len() + 1
+    );
 }
 
 /// With every scope, a role passes authentication on every endpoint whose permission it holds,

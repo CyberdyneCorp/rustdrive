@@ -628,7 +628,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** What an uploader sees: the request's title, instructions and limits. */
+        /**
+         * What an uploader sees: the request's title, instructions and limits. A bearer token is
+         *     optional; a request that requires sign-in answers 401 without one.
+         */
         get: operations["openFileRequest"];
         put?: never;
         post?: never;
@@ -648,8 +651,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Upload one file to a request; the body is the file's bytes. The file lands in the
-         *     uploader's subfolder and is quarantined until scanned.
+         * Upload one file to a request; the body is the file's bytes, streamed in one request. The
+         *     file lands in the uploader's subfolder and is quarantined until scanned. A bearer token is
+         *     optional; a request that requires sign-in answers 401 without one.
          */
         post: operations["uploadToFileRequest"];
         delete?: never;
@@ -3044,6 +3048,15 @@ export interface operations {
                     "application/json": components["schemas"]["PublicFileRequest"];
                 };
             };
+            /** @description The request requires sign-in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Error */
             default: {
                 headers: {
@@ -3083,6 +3096,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UploadReceipt"];
+                };
+            };
+            /** @description The request requires sign-in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Error */
