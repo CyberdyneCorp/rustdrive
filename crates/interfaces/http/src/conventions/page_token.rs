@@ -30,8 +30,9 @@ const VERSION: u8 = 1;
 /// Version byte plus the expiry.
 const HEADER_LEN: usize = 1 + 8;
 const TAG_LEN: usize = 16;
-/// Longest cursor a token may carry; longer tokens are rejected before any MAC work.
-const MAX_CURSOR_LEN: usize = 1024;
+/// Longest cursor a token may carry: [`PageTokens::sign`] refuses longer cursors (a repository
+/// bug), and longer tokens are rejected before any MAC work.
+pub const MAX_CURSOR_LEN: usize = 1024;
 
 /// How long a page token stays valid by default.
 pub const DEFAULT_TTL: Duration = Duration::from_hours(24);
@@ -85,6 +86,10 @@ impl fmt::Debug for PageTokens {
 }
 
 impl PageTokens {
+    /// Shortest configured key accepted (the HMAC-SHA256 output size). Callers that load a
+    /// key from configuration check it; [`Self::new`] itself takes any key, for tests.
+    pub const MIN_KEY_LEN: usize = 32;
+
     /// Tokens signed with `key`. Every api node must use the same key.
     pub fn new(key: &[u8]) -> Self {
         let mac = <HmacSha256 as KeyInit>::new_from_slice(key).expect("HMAC accepts any key");
@@ -109,14 +114,18 @@ impl PageTokens {
         self
     }
 
-    /// The token for `cursor`, valid from `now` for the configured TTL.
+    /// The token for `cursor`, valid from `now` for the configured TTL. A cursor longer than
+    /// [`MAX_CURSOR_LEN`] could never verify, so it is an internal error.
     pub fn sign(
         &self,
         tenant: TenantId,
         binding: &QueryBinding,
         cursor: &PageCursor,
         now: Timestamp,
-    ) -> String {
+    ) -> Result<String, AppError> {
+        if cursor.0.len() > MAX_CURSOR_LEN {
+            return Err(AppError::internal("page cursor longer than MAX_CURSOR_LEN"));
+        }
         let expires = now + self.ttl;
         let mut payload = Vec::with_capacity(HEADER_LEN + cursor.0.len() + TAG_LEN);
         payload.push(VERSION);
@@ -124,7 +133,7 @@ impl PageTokens {
         payload.extend_from_slice(cursor.0.as_bytes());
         let tag = self.tag(tenant, binding, &payload).finalize().into_bytes();
         payload.extend_from_slice(&tag[..TAG_LEN]);
-        hex::encode(payload)
+        Ok(hex::encode(payload))
     }
 
     /// The cursor inside `token`: 400 unless this key signed it for `tenant` and `binding`,
@@ -237,12 +246,14 @@ mod tests {
     }
 
     fn signed(tokens: &PageTokens) -> String {
-        tokens.sign(
-            tenant(1),
-            &binding(),
-            &PageCursor("name:b|id:7".into()),
-            now(),
-        )
+        tokens
+            .sign(
+                tenant(1),
+                &binding(),
+                &PageCursor("name:b|id:7".into()),
+                now(),
+            )
+            .unwrap()
     }
 
     fn code(result: Result<PageCursor, ApiError>) -> ErrorCode {
@@ -305,6 +316,22 @@ mod tests {
         let a = QueryBinding::new("x").param("ab", "c");
         let b = QueryBinding::new("x").param("a", "bc");
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn cursors_up_to_the_limit_sign_and_longer_ones_are_refused() {
+        let tokens = PageTokens::new(b"k");
+        let sign = |len: usize| {
+            let cursor = PageCursor("c".repeat(len));
+            tokens.sign(tenant(1), &binding(), &cursor, now())
+        };
+        let token = sign(MAX_CURSOR_LEN).unwrap();
+        let cursor = tokens.verify(tenant(1), &binding(), &token, now()).unwrap();
+        assert_eq!(cursor.0.len(), MAX_CURSOR_LEN);
+        assert_eq!(
+            sign(MAX_CURSOR_LEN + 1).unwrap_err().code(),
+            ErrorCode::Internal
+        );
     }
 
     #[test]

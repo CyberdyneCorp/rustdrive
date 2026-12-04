@@ -84,8 +84,10 @@ impl fmt::Display for EntityTag {
 }
 
 /// `etagc = %x21 / %x23-7E / obs-text`.
+/// RFC 9110 `etagc` without `obs-text`: visible ASCII except `"`. Header values built from
+/// strings only allow visible ASCII, and a tag must always become a header.
 fn is_etagc(b: u8) -> bool {
-    b == 0x21 || (0x23..=0x7E).contains(&b) || b >= 0x80
+    b == 0x21 || (0x23..=0x7E).contains(&b)
 }
 
 /// Parses `#entity-tag`: comma-separated tags with optional whitespace. Commas may appear
@@ -332,6 +334,14 @@ mod tests {
         }
         assert_eq!(EntityTag::parse("\"a\", \"b\""), None);
         assert_eq!(EntityTag::strong("has\"quote"), None);
+    }
+
+    #[test]
+    fn non_ascii_tags_are_refused_so_every_tag_becomes_a_header() {
+        assert_eq!(EntityTag::strong("caf\u{e9}"), None);
+        assert_eq!(EntityTag::parse("\"caf\u{e9}\""), None);
+        let tag = EntityTag::strong("v1~!").unwrap();
+        assert_eq!(tag.header_value(), "\"v1~!\"");
     }
 
     #[test]

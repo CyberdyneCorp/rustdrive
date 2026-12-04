@@ -18,7 +18,7 @@ use axum::{Extension, Router};
 
 pub use etag::{EntityTag, IfMatch, Tagged};
 pub use fields::Fields;
-pub use page_token::{PageTokens, QueryBinding};
+pub use page_token::{MAX_CURSOR_LEN, PageTokens, QueryBinding};
 
 use crate::state::AppState;
 
