@@ -21,13 +21,16 @@ pub fn free_port() -> u16 {
 /// A database of its own on the server `RUSTDRIVE_TEST_DATABASE_URL` names (its role may
 /// create databases). Needs `psql`.
 pub fn fresh_database(admin_url: &str) -> String {
+    // The counter tells apart tests of one binary that start within the clock's resolution.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let name = format!(
-        "rd_nodes_{}_{}",
+        "rd_nodes_{}_{}_{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock after 1970")
             .as_nanos(),
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     );
     let status = Command::new("psql")
         .arg(admin_url)

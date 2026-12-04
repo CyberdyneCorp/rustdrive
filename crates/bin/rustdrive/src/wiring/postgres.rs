@@ -18,6 +18,7 @@ pub fn database(config: &Config) -> anyhow::Result<Database> {
     })?)
 }
 
+/// Transactions that wake event-bus subscribers after committing events.
 pub fn unit_of_work(db: &Database) -> Arc<dyn UnitOfWork> {
-    Arc::new(PgUnitOfWork::new(db))
+    Arc::new(PgUnitOfWork::new(db).with_bus(super::event_bus::event_bus(db)))
 }
