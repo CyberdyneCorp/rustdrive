@@ -178,6 +178,7 @@ pub async fn dead_job(world: &FakeWorld, kind: &str) -> JobId {
     let kinds = [KindLimit {
         kind: kind.to_owned(),
         max_running: 1,
+        max_attempts: 1,
     }];
     let claim = Claim {
         worker: "w",

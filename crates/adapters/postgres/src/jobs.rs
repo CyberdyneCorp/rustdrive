@@ -1,7 +1,10 @@
 //! `JobQueue`: the durable job queue in the `jobs` table (task 9.1).
 //!
 //! - **Claims** pick the oldest due job (`queued` and due, or `running` with an expired lease)
-//!   with `FOR UPDATE SKIP LOCKED`, so concurrent workers never take the same row.
+//!   with `FOR UPDATE SKIP LOCKED`, so concurrent workers never take the same row. A job whose
+//!   lease expired on its last attempt is dead-lettered first instead of being reclaimed, so a
+//!   job that kills its worker is not retried forever. A claim lowers the job's `max_attempts`
+//!   to its kind's.
 //! - **Per-kind caps** hold across every node: before counting running jobs, a claim takes a
 //!   transaction-scoped advisory lock per kind it handles (in key order, so claimers never
 //!   deadlock). Claims of the same kinds are serialized for the few milliseconds of the claim,
@@ -155,6 +158,30 @@ impl PgTx {
         Ok(())
     }
 
+    /// Dead-letters running jobs of the claimed kinds whose lease expired on their last attempt.
+    async fn bury_expired(
+        &mut self,
+        kinds: &[String],
+        max_attempts: &[i32],
+        now: Timestamp,
+    ) -> Result<(), AppError> {
+        sqlx::query!(
+            r#"UPDATE jobs j
+               SET state = 'dead', last_error = 'lease expired on the last attempt',
+                   locked_by = NULL, locked_until = NULL, updated_at = $3
+               FROM unnest($1::text[], $2::int4[]) AS c (kind, max_attempts)
+               WHERE j.kind = c.kind AND j.state = 'running' AND j.locked_until < $3
+                 AND j.attempts >= LEAST(j.max_attempts, c.max_attempts)"#,
+            kinds,
+            max_attempts,
+            now,
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
     /// The database's clock, for timestamps the caller does not supply.
     async fn db_now(&mut self) -> Result<Timestamp, AppError> {
         sqlx::query_scalar!(r#"SELECT now() AS "now!""#)
@@ -189,11 +216,14 @@ impl JobQueue for PgTx {
         }
         let kinds: Vec<String> = claim.kinds.iter().map(|k| k.kind.clone()).collect();
         let caps: Vec<i32> = claim.kinds.iter().map(|k| to_i32(k.max_running)).collect();
+        let attempts: Vec<i32> = claim.kinds.iter().map(|k| to_i32(k.max_attempts)).collect();
         self.lock_kinds(&kinds).await?;
+        self.bury_expired(&kinds, &attempts, claim.now).await?;
         let row = sqlx::query_as!(
             JobRow,
             r#"WITH caps AS (
-                   SELECT kind, cap FROM unnest($1::text[], $2::int4[]) AS c (kind, cap)
+                   SELECT kind, cap, max_attempts
+                   FROM unnest($1::text[], $2::int4[], $6::int4[]) AS c (kind, cap, max_attempts)
                ),
                busy AS (
                    SELECT kind, count(*) AS running FROM jobs
@@ -201,18 +231,20 @@ impl JobQueue for PgTx {
                    GROUP BY kind
                ),
                next AS (
-                   SELECT j.tenant_id, j.id FROM jobs j
+                   SELECT j.tenant_id, j.id, c.max_attempts AS kind_max_attempts FROM jobs j
                    JOIN caps c ON c.kind = j.kind
                    LEFT JOIN busy b ON b.kind = j.kind
                    WHERE COALESCE(b.running, 0) < c.cap
                      AND ((j.state = 'queued' AND j.run_at <= $3)
-                          OR (j.state = 'running' AND j.locked_until < $3))
+                          OR (j.state = 'running' AND j.locked_until < $3
+                              AND j.attempts < LEAST(j.max_attempts, c.max_attempts)))
                    ORDER BY j.run_at, j.id
                    LIMIT 1
                    FOR UPDATE OF j SKIP LOCKED
                )
-               UPDATE jobs SET state = 'running', attempts = jobs.attempts + 1, locked_by = $4,
-                               locked_until = $5, updated_at = $3
+               UPDATE jobs SET state = 'running', attempts = jobs.attempts + 1,
+                               max_attempts = LEAST(jobs.max_attempts, next.kind_max_attempts),
+                               locked_by = $4, locked_until = $5, updated_at = $3
                FROM next
                WHERE jobs.tenant_id = next.tenant_id AND jobs.id = next.id
                RETURNING jobs.tenant_id, jobs.id, jobs.kind, jobs.payload, jobs.state,
@@ -223,6 +255,7 @@ impl JobQueue for PgTx {
             claim.now,
             claim.worker,
             claim.lease_until,
+            &attempts,
         )
         .fetch_optional(self.conn())
         .await

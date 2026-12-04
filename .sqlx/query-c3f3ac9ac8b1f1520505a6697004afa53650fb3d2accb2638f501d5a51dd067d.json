@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "WITH caps AS (\n                   SELECT kind, cap FROM unnest($1::text[], $2::int4[]) AS c (kind, cap)\n               ),\n               busy AS (\n                   SELECT kind, count(*) AS running FROM jobs\n                   WHERE state = 'running' AND locked_until >= $3 AND kind = ANY ($1)\n                   GROUP BY kind\n               ),\n               next AS (\n                   SELECT j.tenant_id, j.id FROM jobs j\n                   JOIN caps c ON c.kind = j.kind\n                   LEFT JOIN busy b ON b.kind = j.kind\n                   WHERE COALESCE(b.running, 0) < c.cap\n                     AND ((j.state = 'queued' AND j.run_at <= $3)\n                          OR (j.state = 'running' AND j.locked_until < $3))\n                   ORDER BY j.run_at, j.id\n                   LIMIT 1\n                   FOR UPDATE OF j SKIP LOCKED\n               )\n               UPDATE jobs SET state = 'running', attempts = jobs.attempts + 1, locked_by = $4,\n                               locked_until = $5, updated_at = $3\n               FROM next\n               WHERE jobs.tenant_id = next.tenant_id AND jobs.id = next.id\n               RETURNING jobs.tenant_id, jobs.id, jobs.kind, jobs.payload, jobs.state,\n                         jobs.attempts, jobs.max_attempts, jobs.run_at, jobs.locked_by,\n                         jobs.locked_until, jobs.last_error, jobs.created_at, jobs.updated_at",
+  "query": "WITH caps AS (\n                   SELECT kind, cap, max_attempts\n                   FROM unnest($1::text[], $2::int4[], $6::int4[]) AS c (kind, cap, max_attempts)\n               ),\n               busy AS (\n                   SELECT kind, count(*) AS running FROM jobs\n                   WHERE state = 'running' AND locked_until >= $3 AND kind = ANY ($1)\n                   GROUP BY kind\n               ),\n               next AS (\n                   SELECT j.tenant_id, j.id, c.max_attempts AS kind_max_attempts FROM jobs j\n                   JOIN caps c ON c.kind = j.kind\n                   LEFT JOIN busy b ON b.kind = j.kind\n                   WHERE COALESCE(b.running, 0) < c.cap\n                     AND ((j.state = 'queued' AND j.run_at <= $3)\n                          OR (j.state = 'running' AND j.locked_until < $3\n                              AND j.attempts < LEAST(j.max_attempts, c.max_attempts)))\n                   ORDER BY j.run_at, j.id\n                   LIMIT 1\n                   FOR UPDATE OF j SKIP LOCKED\n               )\n               UPDATE jobs SET state = 'running', attempts = jobs.attempts + 1,\n                               max_attempts = LEAST(jobs.max_attempts, next.kind_max_attempts),\n                               locked_by = $4, locked_until = $5, updated_at = $3\n               FROM next\n               WHERE jobs.tenant_id = next.tenant_id AND jobs.id = next.id\n               RETURNING jobs.tenant_id, jobs.id, jobs.kind, jobs.payload, jobs.state,\n                         jobs.attempts, jobs.max_attempts, jobs.run_at, jobs.locked_by,\n                         jobs.locked_until, jobs.last_error, jobs.created_at, jobs.updated_at",
   "describe": {
     "columns": [
       {
@@ -153,7 +153,8 @@
         "Int4Array",
         "Timestamptz",
         "Text",
-        "Timestamptz"
+        "Timestamptz",
+        "Int4Array"
       ]
     },
     "nullable": [
@@ -172,5 +173,5 @@
       false
     ]
   },
-  "hash": "72a0f21453106c871a3f0015193f48e5e326de8d6cfd5bea4d2a7858a5f4edd6"
+  "hash": "c3f3ac9ac8b1f1520505a6697004afa53650fb3d2accb2638f501d5a51dd067d"
 }

@@ -90,6 +90,7 @@ fn limits(kind: &str, max_running: u32) -> Vec<KindLimit> {
     vec![KindLimit {
         kind: kind.into(),
         max_running,
+        max_attempts: 100,
     }]
 }
 
@@ -230,6 +231,90 @@ async fn an_expired_lease_is_reclaimed_and_the_old_holder_is_shut_out() {
     );
     assert!(tx.jobs().succeed(taken.key(), "w2", later).await.unwrap());
     tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_lease_expiring_on_the_last_attempt_dead_letters_the_job() {
+    let Some((db, _)) = fresh_db(4).await else {
+        return;
+    };
+    let tenant = seed_tenant(&db, 0xA).await;
+    let uow = PgUnitOfWork::new(&db);
+    // The job allows 100 attempts, but its kind only one.
+    let id = enqueue(&uow, &new_job(tenant, "k", 100)).await;
+    let kinds = vec![KindLimit {
+        kind: "k".into(),
+        max_running: 1,
+        max_attempts: 1,
+    }];
+    let t0 = Timestamp::now_utc();
+    let lease = Duration::from_secs(5);
+
+    let held = claim(&uow, "w1", &kinds, t0, lease).await.unwrap();
+    assert_eq!(
+        (held.attempts, held.max_attempts),
+        (1, 1),
+        "lowered to the kind's"
+    );
+    // The worker dies: its lease runs out without a heartbeat.
+    let later = t0 + Duration::from_secs(6);
+    assert!(
+        claim(&uow, "w2", &kinds, later, lease).await.is_none(),
+        "not reclaimed"
+    );
+
+    let mut tx = uow.begin().await.unwrap();
+    let dead = tx
+        .jobs()
+        .list(tenant, JobState::Dead, None, &PageRequest::first(10))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(dead.items.len(), 1);
+    let job = &dead.items[0];
+    assert_eq!(
+        (job.id, job.attempts, job.locked_by.as_deref()),
+        (id, 1, None)
+    );
+    assert_eq!(
+        job.last_error.as_deref(),
+        Some("lease expired on the last attempt")
+    );
+    assert!(
+        claim(&uow, "w2", &kinds, later + Duration::from_secs(60), lease)
+            .await
+            .is_none(),
+        "never claimed again"
+    );
+}
+
+#[tokio::test]
+async fn an_expired_lease_with_attempts_left_is_reclaimed_not_buried() {
+    let Some((db, _)) = fresh_db(4).await else {
+        return;
+    };
+    let tenant = seed_tenant(&db, 0xA).await;
+    let uow = PgUnitOfWork::new(&db);
+    enqueue(&uow, &new_job(tenant, "k", 2)).await;
+    let kinds = limits("k", 1);
+    let t0 = Timestamp::now_utc();
+    let lease = Duration::from_secs(5);
+
+    claim(&uow, "w1", &kinds, t0, lease).await.unwrap();
+    let t1 = t0 + Duration::from_secs(6);
+    let second = claim(&uow, "w2", &kinds, t1, lease).await.unwrap();
+    assert_eq!((second.attempts, second.max_attempts), (2, 2));
+    let t2 = t1 + Duration::from_secs(6);
+    assert!(claim(&uow, "w3", &kinds, t2, lease).await.is_none());
+
+    let mut tx = uow.begin().await.unwrap();
+    let dead = tx
+        .jobs()
+        .list(tenant, JobState::Dead, None, &PageRequest::first(10))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(dead.items.len(), 1, "the job's own limit applies too");
 }
 
 #[tokio::test]

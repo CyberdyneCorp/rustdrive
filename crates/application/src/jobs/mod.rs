@@ -2,7 +2,7 @@
 //! exponential backoff, cluster-wide singletons, and the admin use cases.
 //!
 //! - [`JobHandler`]: one per job kind; registered in a [`JobRegistry`] with the kind's
-//!   cluster-wide concurrency cap.
+//!   cluster-wide concurrency cap and maximum attempts (both overridable per kind).
 //! - [`JobRunner`]: a worker's steps (claim, heartbeat, run, acknowledge) over the
 //!   [`JobQueue`](crate::ports::JobQueue) port. The binary's worker loop drives it.
 //! - [`SingletonTask`] and [`SingletonRunner`]: periodic tasks that run on one node at a time
@@ -23,6 +23,6 @@ pub mod testing;
 
 pub use backoff::Backoff;
 pub use handler::{JobError, JobHandler};
-pub use registry::JobRegistry;
+pub use registry::{DEFAULT_MAX_ATTEMPTS, JobRegistry, KindOverrides};
 pub use runner::{Finished, JobRunner, WorkerSettings};
 pub use singleton::{SingletonRunner, SingletonTask, Step};

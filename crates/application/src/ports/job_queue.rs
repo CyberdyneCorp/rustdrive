@@ -3,7 +3,8 @@
 //! the change committed.
 //!
 //! Workers claim with `SKIP LOCKED` under a lease, renew it by heartbeat, and either succeed or
-//! fail; failures back off until `max_attempts`, then the job is dead-lettered.
+//! fail; failures back off until `max_attempts`, then the job is dead-lettered. So is a job
+//! whose lease expires on its last attempt (its worker died or lost the database).
 
 use async_trait::async_trait;
 use rustdrive_domain::{JobId, TenantId, Timestamp};
@@ -40,6 +41,9 @@ pub struct NewJob {
     pub kind: String,
     pub payload: Value,
     pub run_at: Timestamp,
+    /// Upper bound on this job's attempts. The kind's limit (set where the worker registers
+    /// its handler, `jobs.max_attempts` by default) also applies: the first claim lowers the
+    /// stored value to the kind's limit. Pass `u32::MAX` to use the kind's limit alone.
     pub max_attempts: u32,
     /// At most one queued or running job per `(tenant, kind, dedup_key)`; another tenant's job
     /// with the same key never absorbs this one.
@@ -81,11 +85,13 @@ pub struct JobKey {
     pub id: JobId,
 }
 
-/// A kind a worker handles, with the cluster-wide cap on its running jobs.
+/// A kind a worker handles, with the cluster-wide cap on its running jobs and the most
+/// attempts one of its jobs gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KindLimit {
     pub kind: String,
     pub max_running: u32,
+    pub max_attempts: u32,
 }
 
 /// A worker's claim request.
@@ -105,6 +111,10 @@ pub trait JobQueue: Send {
 
     /// Claims the oldest due job of the given kinds whose kind is under its running cap (an
     /// expired lease counts as not running). `None` when nothing is due.
+    ///
+    /// First dead-letters every running job of these kinds whose lease expired on its last
+    /// attempt, so a job that kills its worker is not retried forever. The claimed job's
+    /// `max_attempts` becomes the lower of its own and its kind's.
     async fn claim(&mut self, claim: &Claim<'_>) -> Result<Option<Job>, AppError>;
 
     /// Extends the lease; `false` if the job is no longer held by `worker`.
