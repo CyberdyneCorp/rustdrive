@@ -14,7 +14,7 @@
 
 ## 3. KMS and tenancy
 
-- [ ] 3.1 Implement `Kms` adapters `vault-transit` (wrap, unwrap, sign Ed25519) and `local-file`; verify the shared adapter test suite passes on both against compose Vault
+- [x] 3.1 Implement `Kms` adapters `vault-transit` (wrap, unwrap, sign Ed25519) and `local-file`; verify the shared adapter test suite passes on both against compose Vault
 - [x] 3.2 Implement lazy tenant provisioning (KEK, convergence and object secrets) and personal-drive creation; verify an integration test that a new org's first request creates exactly one tenant and one personal drive, even under 10 concurrent first requests
 - [x] 3.3 Implement shared drives and drive membership (create, list, add/remove members, organizers) gated on `drive.create_shared`; verify API tests for allowed and 403 cases
 
@@ -48,7 +48,7 @@
 - [x] 7.4 Implement upload expiry singleton that aborts multipart uploads and deletes staging; verify with a fake clock
 - [x] 7.5 Implement streamed download with segment-aligned Range, ETag, If-None-Match, If-Range and integrity abort; verify range edge cases (suffix, 416, cross-segment) and a corrupted-segment test
 - [x] 7.6 Add per-node bytes/s metrics for upload and download; verify they appear on the metrics endpoint
-- [ ] 7.7 Document upload and download in `docs/api/files.md` with curl examples; verify the examples run in the CI smoke script
+- [x] 7.7 Document upload and download in `docs/api/files.md` with curl examples; verify the examples run in the CI smoke script
 
 ## 8. Versions
 
@@ -59,7 +59,7 @@
 - [x] 9.1 Implement the Postgres job queue (enqueue in tx, SKIP LOCKED claim, leases, heartbeat, backoff, dead-letter, per-kind concurrency, admin requeue); verify race, lease-expiry and concurrency-limit tests
 - [x] 9.2 Implement advisory-lock singletons; verify that with two worker processes each singleton runs on one
 - [x] 9.3 Implement start-cursor and changes endpoints with safe watermark, drive filter, read-time authz and 410 on expired cursors; verify ordering under concurrent writers and the inaccessible-drive filter
-- [ ] 9.4 Document the change feed in `docs/api/changes.md`; verify the doc's resume example in the smoke script
+- [x] 9.4 Document the change feed in `docs/api/changes.md`; verify the doc's resume example in the smoke script
 
 ## 10. Keys: rotation and shredding
 
@@ -85,14 +85,14 @@
 
 - [x] 13.1 Implement `DriveBrowserVM` and views (drives, tree, breadcrumbs, list/grid, sort, paging, not-found); verify view-model unit tests with fake services
 - [x] 13.2 Implement file operations incl. multi-select and trash view; verify view-model tests and component tests for conflict display
-- [ ] 13.3 Implement `UploadService` (tus-js-client) and `UploadQueueVM` with pause/resume/cancel and reload resume; verify view-model tests and a Playwright reload-resume test
+- [x] 13.3 Implement `UploadService` (tus-js-client) and `UploadQueueVM` with pause/resume/cancel and reload resume; verify view-model tests and a Playwright reload-resume test
 - [x] 13.4 Implement download and `VersionHistoryVM`; verify view-model tests
 - [x] 13.5 Implement change-feed polling into open view models; verify a view-model test with a fake feed
-- [ ] 13.6 Document the web architecture in `web/README.md`; verify it lists the commands CI runs
+- [x] 13.6 Document the web architecture in `web/README.md`; verify it lists the commands CI runs
 
 ## 14. Exit gate
 
 - [ ] 14.1 Run the 5 GB resumable upload test: upload through node 1, restart it mid-upload, finish through node 2, and compare SHA-256; verify it passes in CI (nightly job if too slow for PRs)
-- [ ] 14.2 Run the audit tamper test and the crypto-shred test in CI; verify both pass
+- [x] 14.2 Run the audit tamper test and the crypto-shred test in CI; verify both pass
 - [ ] 14.3 Run Playwright flows against the compose stack: sign in, create folder, upload, browse, rename, move, trash/restore, download, restore a version; verify all pass
-- [ ] 14.4 Run `cargo clippy -D warnings`, `cargo test`, the cognitive-complexity check (≤ 15 backend, 8–12 frontend) and `openspec validate --all --strict`; verify all pass
+- [x] 14.4 Run `cargo clippy -D warnings`, `cargo test`, the cognitive-complexity check (≤ 15 backend, 8–12 frontend) and `openspec validate --all --strict`; verify all pass

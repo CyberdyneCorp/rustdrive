@@ -31,11 +31,16 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["json", "env-filter"] }
 
 [dev-dependencies]
+# The test issuer (tests/support/issuer.rs): RSA keys and JWT encoding, versions already locked.
+aws-lc-rs = "1.19.0"
 axum.workspace = true
+base64.workspace = true
 figment = { workspace = true, features = ["test", "toml", "env"] }
 reqwest.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
+rustdrive-client.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full"] }
 uuid.workspace = true

@@ -47,7 +47,8 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run build
-      # Serves web/build with deploy/web/Caddyfile in Docker and a fake Pyloros (playwright.config.ts).
+      # Serves web/build with deploy/web/Caddyfile in Docker, a fake Pyloros and a fake API
+      # (playwright.config.ts).
       - run: npx playwright test
       - name: Playwright report
         if: failure()
@@ -57,4 +58,110 @@ jobs:
           path: |
             web/playwright-report
             web/test-results
+          retention-days: 7
+
+  # The stack flows need the private Pyloros repository. Secrets cannot appear in a job's `if`,
+  # so this job reports whether the read token is there; without it (forks, or not configured)
+  # the stack job is skipped rather than failed.
+  stack-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      enabled: ${{ steps.gate.outputs.enabled }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - id: gate
+        env:
+          PYLOROS_READ_TOKEN: ${{ secrets.PYLOROS_READ_TOKEN }}
+        run: |
+          if [ -n "$PYLOROS_READ_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::PYLOROS_READ_TOKEN is not available; skipping the Playwright flows against the compose stack"
+          fi
+
+  # Playwright drive flows (web/tests/stack) against the compose stack with a real Pyloros,
+  # RustFS and Postgres, and rustdrive running on the host. See web/README.md.
+  #
+  # The app (http://127.0.0.1:28080) calls the API (http://127.0.0.1:8080) cross-origin, allowed
+  # by api.cors_allowed_origins in serve-rustdrive.sh. Not a required check until it has run
+  # green with the secret configured; continue-on-error keeps a first failure from blocking PRs.
+  stack:
+    needs: stack-gate
+    if: needs.stack-gate.outputs.enabled == 'true'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: .
+    env:
+      # One RustFS node and the web app; the other services are not started (see "Start").
+      COMPOSE_PROFILES: single,web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: ./.github/actions/setup-rust
+
+      # The token reaches only the clone (as a git header, never written to disk); the image build
+      # and `cargo install` read the clean checkout. build-image.sh holds the pinned tag and commit.
+      - name: Clone Pyloros
+        env:
+          PYLOROS_READ_TOKEN: ${{ secrets.PYLOROS_READ_TOKEN }}
+        run: web/tests/stack/clone-pyloros.sh "$RUNNER_TEMP/pyloros"
+      - name: Build the Pyloros image
+        env:
+          PYLOROS_REPO: file://${{ runner.temp }}/pyloros
+        run: deploy/pyloros/build-image.sh
+      # seed-dev.sh drives Pyloros through its CLI, from the same checkout as the image.
+      - name: Install cyberauth
+        run: cargo install --locked --path "$RUNNER_TEMP/pyloros/cli"
+
+      - name: Build rustdrive
+        run: cargo build --locked -p rustdrive --bin rustdrive
+      - name: Install the web dependencies
+        working-directory: web
+        run: npm ci
+      - name: Build the web app
+        working-directory: web
+        run: npm run build
+      - name: Install Chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Start Postgres, RustFS and Pyloros
+        run: docker compose -f deploy/compose.yaml up -d --wait postgres rustfs-single pyloros
+      - name: Seed the dev tenant
+        run: deploy/pyloros/seed-dev.sh
+      - name: Start the web app
+        run: web/tests/stack/start-web.sh
+      - name: Start rustdrive
+        env:
+          STATE_DIR: ${{ runner.temp }}/rustdrive
+        run: web/tests/stack/serve-rustdrive.sh
+
+      - name: Playwright flows against the stack
+        working-directory: web
+        run: npm run test:stack
+
+      - name: Stack logs
+        if: failure()
+        env:
+          STATE_DIR: ${{ runner.temp }}/rustdrive
+        run: web/tests/stack/stack-logs.sh
+      - name: Playwright report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report-stack
+          path: |
+            web/playwright-report-stack
+            web/test-results-stack
           retention-days: 7

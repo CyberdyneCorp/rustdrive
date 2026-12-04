@@ -6,7 +6,9 @@ Node: the version in `.nvmrc` (CI uses it).
 
 ## Commands
 
-These are the commands CI runs (`.github/workflows/web.yml`):
+These are the commands CI runs (`.github/workflows/web.yml`). `tests/readme.test.ts` (part of `npm test`) fails when a command of that workflow is missing here: every single-line `run:` and every line of a multi-line `run: |` script, apart from the shell plumbing of the `stack-gate` job (`if`, `else`, `fi`, `echo`).
+
+Job `check`:
 
 | Command | What it does |
 | --- | --- |
@@ -15,7 +17,30 @@ These are the commands CI runs (`.github/workflows/web.yml`):
 | `npm run lint` | ESLint, including cognitive complexity ≤ 12 per function and no `{@html}` |
 | `npm test` | Vitest: models, view models (fake services, no DOM) and views (Testing Library, jsdom) |
 | `npm run build` | Static build into `build/`, plus `build/csp-script-src.txt` (hash of the inline bootstrap script for the CSP) |
-| `npx playwright install --with-deps chromium` then `npm run test:e2e` | Playwright against `build/` served by `deploy/web/Caddyfile` (Docker) and a fake Pyloros. Run `npm run build` first |
+
+Job `e2e` (after `npm ci`):
+
+| Command | What it does |
+| --- | --- |
+| `npx playwright install --with-deps chromium` | Chromium and its system libraries for Playwright |
+| `npm run build` | The build the specs run against |
+| `npx playwright test` | Same as `npm run test:e2e`: `playwright.config.ts`, `tests/e2e/` against `build/` served by `deploy/web/Caddyfile` in Docker, a fake Pyloros and a fake API. Without Docker, `E2E_APP_SERVER=preview npm run test:e2e` serves the build with `vite preview` instead (no CSP; the CSP specs skip) |
+
+Job `stack`, the drive flows against the compose stack ([below](#tests-against-the-compose-stack)). It runs only when the repository secret `PYLOROS_READ_TOKEN` (read access to the private Pyloros repository) is available; otherwise the `stack-gate` job skips it. It is marked `continue-on-error` and is not a required check until it has run green with the secret configured. Run from the repository root unless noted:
+
+| Command | What it does |
+| --- | --- |
+| `web/tests/stack/clone-pyloros.sh "$RUNNER_TEMP/pyloros"` | Clones the Pyloros tag and commit pinned in `deploy/pyloros/build-image.sh` and checks the commit. The only step that sees the token: it goes to git as an HTTP header in the environment, never into the checkout's `.git/config` |
+| `deploy/pyloros/build-image.sh` | Builds the Pyloros image from that checkout (`PYLOROS_REPO=file://$RUNNER_TEMP/pyloros`), checking the pinned commit again |
+| `cargo install --locked --path "$RUNNER_TEMP/pyloros/cli"` | Installs `cyberauth`, the Pyloros CLI that `seed-dev.sh` needs, from the same checkout |
+| `cargo build --locked -p rustdrive --bin rustdrive` | The server binary |
+| `npm ci`, `npm run build`, `npx playwright install --with-deps chromium` | In `web/`: the app the `web` profile serves, and Chromium |
+| `docker compose -f deploy/compose.yaml up -d --wait postgres rustfs-single pyloros` | Postgres, one RustFS node and Pyloros (`COMPOSE_PROFILES=single,web`) |
+| `deploy/pyloros/seed-dev.sh` | Registers Rustdrive in Pyloros, seeds the dev users and writes `deploy/.env.local` |
+| `web/tests/stack/start-web.sh` | `docker compose ... up -d --wait web` with `deploy/.env.local` loaded: the built app on `http://127.0.0.1:28080` |
+| `web/tests/stack/serve-rustdrive.sh` | `rustdrive migrate`, then `rustdrive serve --role api,worker` on `127.0.0.1:8080`, configured for the stack, until `/readyz` answers 200 |
+| `npm run test:stack` | In `web/`: `playwright.stack.config.ts`, the specs in `tests/stack/` |
+| `web/tests/stack/stack-logs.sh` | After a failure: the compose services' state and logs, and rustdrive's log |
 
 ## Local development
 
@@ -25,6 +50,19 @@ npm run dev                             # http://127.0.0.1:5173, the redirect UR
 ```
 
 `vite dev` serves `/config.json` from `RUSTDRIVE_IDENTITY__ISSUER`, `RUSTDRIVE_PYLOROS_WEB_CLIENT_ID` and `RUSTDRIVE_API_URL` (default `http://127.0.0.1:8080`). The dev server sends no CSP; the Playwright suite tests the real one.
+
+## Architecture (MVVM)
+
+The app is split so that the logic runs, and is tested, without a browser:
+
+- **Models** (`src/lib/models/`) are plain TypeScript with no Svelte import. Each service is an interface with an HTTP implementation and an in-memory fake (`DriveApi` / `httpDriveApi` / `FakeDriveApi`). Failures reject with `ApiError` (problem details) or a network `TypeError`.
+- **View models** (`src/lib/viewmodels/`) are classes in `*.svelte.ts` files that hold a screen's state in runes (`$state`, `$derived`) and expose commands (`open`, `rename`, `upload`, ...). They receive the services they use through their constructor and never touch the DOM, `fetch` or `window`, so a test constructs one with fakes and calls its methods.
+- **Views** (`src/lib/views/`) are `.svelte` components that render a view model and bind its commands to events. They hold only presentation state (an open dialog, a drag highlight). `drive/DriveBrowserPage.svelte` is the one place that builds the view models of the drive screen.
+- **Routes** (`src/routes/`) are thin: they read URL parameters and render a page or view. `+layout.ts` turns off SSR and prerendering; adapter-static serves `index.html` for every route.
+
+### Dependency injection
+
+`src/lib/di.ts` builds the services once per page load: it fetches `/config.json` (issuer, client ID, API base URL), then creates `PylorosAuthService`, `createApiFetch` on top of it, the drive, versions, download, upload (tus) and change-feed services. The root layout calls `loadServices()` before anything renders; pages and `DriveBrowserPage` then call `services()` and pass what each view model needs to its constructor. Nothing else creates a service, so a test or a new screen swaps an implementation by passing a different object. The upload queue and the change feed are created once per page load, so uploads keep running and one poller serves every open screen while the user navigates.
 
 ## Layout
 
@@ -38,7 +76,9 @@ src/lib/
   testing/      fakes for tests: FakePyloros, MemoryStorage, FakeTimers
   di.ts         wires the services once per page load
 src/routes/     thin pages: /, /drives/[driveId], /drives/[driveId]/folders/[folderId], /drives/[driveId]/trash
-tests/e2e/      Playwright specs and the fake issuer server
+tests/e2e/      Playwright specs with a fake issuer (FakePyloros) and a fake API (drive listing, tus uploads)
+tests/stack/    Playwright drive flows against the compose stack and a real Pyloros
+tests/*.test.ts Vitest checks of the repository itself (this README against web.yml)
 ```
 
 In-memory fakes of the drive services sit next to the real ones (`FakeDriveApi`, `FakeVersionsApi`, `FakeChangesApi`, `FakeUploadService`, `FakeTusServer`), so view-model tests run without a browser or a server.
@@ -66,6 +106,29 @@ API calls go through `createApiFetch`, which turns non-2xx responses into `ApiEr
 
 - **Navigation.** `/` lists the user's drives; `/drives/[driveId]` and `/drives/[driveId]/folders/[folderId]` open a folder with its breadcrumbs, the drive's folder tree, and the items as a list or grid. Sorting (name, modified, size; again to reverse) and paging are done by the API, folders first. A folder, file or drive the user cannot read shows a not-found page, because the API answers 404 for it.
 - **File operations.** New folder, rename, star, download, and move, copy or trash for the selection (move and copy pick the target in a folder tree). Each item of a multi-select runs on its own: one that fails, such as a name conflict, is listed with the reason and keeps its old state while the rest go ahead. `/drives/[driveId]/trash` restores items and, for drive managers, deletes them for good or empties the trash.
-- **Uploads.** Files are uploaded with tus-js-client to `/v1/uploads`, in 10 MiB chunks: the server takes only multiples of 5 MiB except the last chunk. The bearer token is added per request and only sent to the API origin; after a 401 the token is renewed once. One queue per page load runs three uploads at a time, with progress, pause, resume and cancel (cancel deletes the upload on the server). Unfinished uploads are remembered in `sessionStorage` (upload URL, size, name and folder; never a token), so after a reload the queue lists them and choosing the same file for the same folder again resumes from the server's offset. Folders can be picked (`webkitdirectory`) or dropped: their folders are created under the open folder first (an existing folder of the same name is reused), then each file is queued for its folder; if a folder cannot be created, nothing is queued and the failure is listed.
+- **Uploads.** Files are uploaded with tus-js-client to `/v1/uploads`, in 10 MiB chunks: the server takes only multiples of 5 MiB except the last chunk. The bearer token is added per request and only sent to the API origin; after a 401 the token is renewed once. One queue per page load runs three uploads at a time, with progress, pause, resume and cancel (cancel deletes the upload on the server). Unfinished uploads are remembered in `sessionStorage` (upload URL, size, name and folder; never a token), so after a reload the queue lists them and choosing the same file for the same folder again resumes from the server's offset. `tests/e2e/upload-resume.spec.ts` checks this in a browser against a fake tus server: it reloads mid-upload, checks that session storage holds no token, and sees the upload continue with a HEAD and a PATCH from the stored offset under the new sign-in's token. Folders can be picked (`webkitdirectory`) or dropped: their folders are created under the open folder first (an existing folder of the same name is reused), then each file is queued for its folder; if a folder cannot be created, nothing is queued and the failure is listed.
 - **Downloads and versions.** Downloads go through the content endpoint with the bearer token and are saved from a Blob, so a file is held in memory once before saving. The version panel lists versions newest first and downloads, labels, keeps forever, restores (a new current version) or deletes them.
 - **Change feed.** One `ChangeFeed` per page load polls `/v1/changes` every 10 s while a screen is open. The trash and the version panel reload when a change touches their drive or file. The open folder reloads its list (as many pages as are loaded, keeping the selection of items still listed) on any change in its drive, and also its breadcrumbs when the change is to the folder itself or one of its ancestors; an expired cursor (410) makes them all reload.
+
+## Tests against the compose stack
+
+`tests/stack/drive-flows.spec.ts` (config `playwright.stack.config.ts`, project `stack`) runs one member through the drive in a real browser, against the built app served by the compose `web` profile, a real Pyloros, and `rustdrive serve` on the host: sign in through Pyloros, open the personal drive, create two folders, browse into one, upload a file, rename it, move it to the other folder, trash it and restore it from the trash, download it, then restore its first version after a second one was uploaded. Names carry a per-run suffix, so the suite can run again on the same stack.
+
+- **Sign-in.** The spec posts the seeded member's email and password to Pyloros' password sign-in (`/api/v1/auth/login`, as `deploy/pyloros/login.py` does) from the browser context, so the session cookie is the browser's; the app's authorization-code flow then completes without a prompt, because `rustdrive-web` is a trusted client.
+- **Second version.** The app only uploads new files, so the spec uploads the second version through the API (`POST /v1/files?uploadType=media&fileId=...`) with a token from `deploy/pyloros/login.sh member`.
+- **Configuration.** `tests/stack/env.ts` reads `deploy/.env.local` (another file with `RUSTDRIVE_ENV_FILE`); variables already set win. `RUSTDRIVE_WEB_URL` (default `http://127.0.0.1:28080`), `RUSTDRIVE_API_URL` (default `http://127.0.0.1:8080`) and `RUSTDRIVE_PYLOROS_URL` point it elsewhere.
+
+To run it locally (Docker, the Pyloros image and `cyberauth`; see `deploy/README.md`), from the repository root:
+
+```sh
+(cd web && npm ci && npm run build && npx playwright install chromium)
+cargo build --locked -p rustdrive --bin rustdrive
+export COMPOSE_PROFILES=single,web
+docker compose -f deploy/compose.yaml up -d --wait postgres rustfs-single pyloros
+deploy/pyloros/seed-dev.sh
+web/tests/stack/start-web.sh
+web/tests/stack/serve-rustdrive.sh      # prints the pid and log path of the background server
+(cd web && npm run test:stack)
+```
+
+The browser calls the API (`http://127.0.0.1:8080`) from the app's origin (`http://127.0.0.1:28080`), so the API must allow that origin: `tests/stack/serve-rustdrive.sh` sets `api.cors_allowed_origins` to the compose web origin and the vite dev origin (see `docs/operations.md`).

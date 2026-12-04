@@ -64,6 +64,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `api.signing_key` | | | HMAC key for page tokens and change-feed cursors (secret), at least 32 bytes. Every api node must use the same key; without it each process signs with a random key (single-node development only) |
 | `api.signing_key_file` | | | File holding `api.signing_key` |
 | `api.idempotency_ttl_hours` | `24` | | How long a stored `Idempotency-Key` response is replayed |
+| `api.cors_allowed_origins` | `[]` | | Origins (`scheme://host[:port]`, no path or wildcard) of a web app served from another origin. Empty sends no CORS headers. Bearer tokens only, so credentials are never allowed. Env form: `RUSTDRIVE_API__CORS_ALLOWED_ORIGINS='["http://127.0.0.1:28080"]'` |
 | `database.url` | | api, worker | PostgreSQL connection string (secret) |
 | `database.url_file` | | | File holding `database.url` |
 | `database.audit_url` | `database.url` | | Connection of the audit writer, the only database role allowed to append to `audit_log` (secret). Use a separate role in production |
@@ -188,7 +189,7 @@ The wrapping and Ed25519 signing keys for every key id are derived from that one
 
 ### Testing the adapters
 
-`cargo test -p rustdrive-kms` runs the shared adapter suite on `local-file`. It also runs on `vault-transit` when `RUSTDRIVE_TEST_VAULT_ADDR` and `RUSTDRIVE_TEST_VAULT_TOKEN` are set, e.g. to the compose Vault (`http://127.0.0.1:28200`, token `rustdrive-dev-root`). The suite mounts its own transit engine at `rustdrive-kms-test` and creates its keys if they are missing, so the token must be allowed to do that.
+`cargo test -p rustdrive-kms` runs the shared adapter suite on `local-file`. It also runs on `vault-transit` when `RUSTDRIVE_TEST_VAULT_ADDR` and `RUSTDRIVE_TEST_VAULT_TOKEN` are set, e.g. to the compose Vault (`http://127.0.0.1:28200`, token `rustdrive-dev-root`). The suite mounts its own transit engine at `rustdrive-kms-test` and creates its keys if they are missing, so the token must be allowed to do that. CI's `test` job sets both against a dev-mode Vault service, so the vault-transit leg runs on every pull request ([ci.md](ci.md)).
 ## Background jobs
 
 Worker nodes (`--role worker`) run durable jobs from the `jobs` table and the periodic singleton tasks. Any number of worker nodes may run; they coordinate only through PostgreSQL.
