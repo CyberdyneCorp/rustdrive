@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM idempotency_keys\n               WHERE (tenant_id, actor_id, key) IN (\n                   SELECT tenant_id, actor_id, key FROM idempotency_keys\n                   WHERE expires_at <= $1\n                   LIMIT $2\n                   FOR UPDATE SKIP LOCKED)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8e837dcdcc98f91099651e7f170da4d93d2d7452db83ff4ab126456b8dd3b015"
+}

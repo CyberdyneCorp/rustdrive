@@ -8,6 +8,7 @@ pub mod audit;
 pub mod auth;
 pub mod authz;
 pub mod blob;
+pub mod conventions;
 pub mod kms;
 pub mod postgres;
 

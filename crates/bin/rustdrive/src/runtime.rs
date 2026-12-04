@@ -171,7 +171,8 @@ async fn run_api(
         .await
         .with_context(|| format!("bind api listener on {}", config.api.listen))?;
     tracing::info!(addr = %config.api.listen, "api listening");
-    let app = rustdrive_http::router(health, app);
+    let page_tokens = wiring::conventions::page_tokens(config)?;
+    let app = rustdrive_http::router_with_page_tokens(health, app, page_tokens);
     Ok(async move {
         rustdrive_http::serve(listener, app, lifecycle.stopped())
             .await

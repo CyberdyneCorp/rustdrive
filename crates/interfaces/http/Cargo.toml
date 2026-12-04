@@ -13,6 +13,9 @@ workspace = true
 [dependencies]
 axum = { workspace = true, features = ["macros"] }
 futures.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+hmac.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 rustdrive-api-types.workspace = true
@@ -20,6 +23,7 @@ rustdrive-application.workspace = true
 rustdrive-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tower.workspace = true
 tower-http.workspace = true

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO idempotency_keys\n                   (tenant_id, actor_id, key, request_hash, status, content_type, body,\n                    created_at, expires_at, pending)\n               VALUES ($1, $2, $3, $4, 0, '', '', $5, $6, true)\n               ON CONFLICT (tenant_id, actor_id, key) DO UPDATE\n                   SET request_hash = EXCLUDED.request_hash, status = 0, content_type = '',\n                       headers = '[]', body = '', created_at = EXCLUDED.created_at,\n                       expires_at = EXCLUDED.expires_at, pending = true\n                   WHERE idempotency_keys.expires_at <= EXCLUDED.created_at\n               RETURNING true AS \"acquired!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "acquired!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Bytea",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5132a7907a8deed513c0e83852440dc86064adc7ca8b41b838d1046962dd298e"
+}

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE idempotency_keys\n               SET status = $5, content_type = $6, headers = $7, body = $8, created_at = $9,\n                   expires_at = $10, pending = false\n               WHERE tenant_id = $1 AND actor_id = $2 AND key = $3 AND pending\n                 AND request_hash = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Bytea",
+        "Int2",
+        "Text",
+        "Jsonb",
+        "Bytea",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e40843af4942ebbe34bc185e31aaf2badf1fe7dd5d516f38f5a4666807de3183"
+}
