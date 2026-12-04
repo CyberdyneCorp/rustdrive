@@ -6,7 +6,7 @@ import { FakeSharingApi } from '$lib/models/sharing/FakeSharingApi';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { ShareDialogVM } from './ShareDialogVM.svelte';
 
-function setup(options: { me?: string | null; driveAccess?: Schema<'Access'> } = {}) {
+function setup(options: { me?: string | null; driveAccess?: Schema<'Access'>; onManageable?: (fileId: string) => Promise<void> } = {}) {
 	const files = new FakeDriveApi();
 	const drive = files.addDrive('My Drive', 'read');
 	const folder = files.addFolder(drive.rootId, 'Projects');
@@ -18,6 +18,7 @@ function setup(options: { me?: string | null; driveAccess?: Schema<'Access'> } =
 		files,
 		me: options.me === undefined ? 'ada' : options.me,
 		driveAccess: options.driveAccess,
+		onManageable: options.onManageable,
 		timers: new FakeTimers()
 	});
 	return { files, folder, file, sharing, own, vm };
@@ -165,5 +166,62 @@ describe('ShareDialogVM', () => {
 		await vm.open('missing');
 		expect(vm.notFound).toBe(true);
 		expect(vm.permissions).toEqual([]);
+	});
+
+	it('loads the links once the caller turns out to manage the node, also after a retry', async () => {
+		const managed: string[] = [];
+		const { vm, sharing, file, folder } = setup({ onManageable: async (id) => void managed.push(id) });
+		sharing.addGrant(file.id, { type: 'group', id: 'g1' }, 'editor', folder.id);
+		sharing.failNext.set('listPermissions', new ApiError({ status: 503, code: 'unavailable', title: 'Try again shortly.' }));
+
+		await vm.open(file.id);
+		expect(vm.canManage).toBe(false);
+		expect(managed).toEqual([]);
+
+		await vm.errors.retry();
+
+		expect(vm.canManage).toBe(true);
+		expect(managed).toEqual([file.id]);
+		expect(vm.inherited.map((p) => vm.sourceName(p))).toEqual(['Projects']);
+
+		await vm.open(file.id);
+		expect(managed).toEqual([file.id]);
+	});
+
+	it('loads the links when the owner grant shows up on a later page', async () => {
+		const managed: string[] = [];
+		const { vm, sharing, file } = setup({ onManageable: async (id) => void managed.push(id) });
+		sharing.addGrant(file.id, { type: 'user', id: 'grace' }, 'viewer');
+		sharing.pageSize = 1;
+
+		await vm.open(file.id);
+		expect(managed).toEqual([]);
+
+		await vm.loadMore();
+		expect(managed).toEqual([file.id]);
+	});
+
+	it('never sends the transfer again when retrying the reload after it', async () => {
+		const { vm, sharing, file } = setup();
+		await vm.open(file.id);
+		const unavailable = new ApiError({ status: 503, code: 'unavailable', title: 'Try again shortly.' });
+		const listPermissions = sharing.listPermissions.bind(sharing);
+		let failReload = true;
+		sharing.listPermissions = async (id, token) => {
+			if (failReload && sharing.calls.some((c) => c.startsWith('transferOwnership'))) {
+				failReload = false;
+				throw unavailable;
+			}
+			return listPermissions(id, token);
+		};
+
+		expect(await vm.transferOwnership('grace', 'viewer')).toBe(true);
+		expect(vm.errors.error).toMatchObject({ status: 503, retryable: true });
+
+		await vm.errors.retry();
+
+		expect(sharing.calls.filter((c) => c.startsWith('transferOwnership'))).toHaveLength(1);
+		expect(grants(vm).sort()).toEqual(['user:ada:viewer', 'user:grace:owner']);
+		expect(vm.errors.error).toBeNull();
 	});
 });

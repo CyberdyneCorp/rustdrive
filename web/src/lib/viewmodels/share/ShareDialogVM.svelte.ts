@@ -15,6 +15,11 @@ export interface ShareDialogDeps {
 	me: string | null;
 	/** The caller's access to the node's drive: `manage` lets them manage every node in it. */
 	driveAccess?: Schema<'Access'>;
+	/**
+	 * Called once, the first time a load shows that the caller manages the node (on a retry or a
+	 * later page too): the dialog's link manager loads the node's links then.
+	 */
+	onManageable?: (fileId: string) => Promise<void>;
 	timers?: Timers;
 }
 
@@ -37,6 +42,7 @@ export class ShareDialogVM {
 	conflict = $state<string | null>(null);
 	readonly errors: ErrorPresenterVM;
 	readonly #deps: ShareDialogDeps;
+	#announced = false;
 
 	constructor(deps: ShareDialogDeps) {
 		this.#deps = deps;
@@ -51,7 +57,11 @@ export class ShareDialogVM {
 		return this.permissions.filter((p) => !!p.inheritedFrom);
 	}
 
-	/** Managers see the controls; everyone else gets a read-only list. The server decides anyway. */
+	/**
+	 * Managers see the controls; everyone else gets a read-only list. The server decides anyway.
+	 * Without drive `manage`, this looks for the caller's owner grant in the pages loaded so far: an
+	 * owner whose grant is on a later page gets the controls once that page is loaded.
+	 */
 	get canManage(): boolean {
 		if (this.#deps.driveAccess === 'manage') return true;
 		const me = this.#deps.me;
@@ -72,8 +82,9 @@ export class ShareDialogVM {
 				this.notFound = true;
 				this.permissions = [];
 			}
+			// Inside the action, so a retry from the error panel also names sources and loads links.
+			await this.#afterLoad();
 		});
-		await this.#nameSources();
 	}
 
 	async loadMore(): Promise<void> {
@@ -84,8 +95,8 @@ export class ShareDialogVM {
 			const page = await this.#deps.sharing.listPermissions(file.id, pageToken);
 			this.permissions = [...this.permissions, ...page.items];
 			this.nextPageToken = page.nextPageToken;
+			await this.#afterLoad();
 		});
-		await this.#nameSources();
 	}
 
 	/** The folder an inherited grant comes from, by name when the caller can read it. */
@@ -125,17 +136,19 @@ export class ShareDialogVM {
 		});
 	}
 
-	/** Makes `newOwner` the owner; the caller keeps `previousOwnerRole`. Reloads the grants. */
-	transferOwnership(newOwner: string, previousOwnerRole: ShareRole = 'editor'): Promise<boolean> {
+	/**
+	 * Makes `newOwner` the owner; the caller keeps `previousOwnerRole`. Then reloads the grants as a
+	 * command of its own, so a retry after a failed reload never sends the transfer again.
+	 */
+	async transferOwnership(newOwner: string, previousOwnerRole: ShareRole = 'editor'): Promise<boolean> {
 		const file = this.file;
 		const owner = newOwner.trim();
-		if (!file || owner === '') return Promise.resolve(false);
-		return this.#mutate(async () => {
+		if (!file || owner === '') return false;
+		const done = await this.#mutate(async () => {
 			await this.#deps.sharing.transferOwnership(file.id, { newOwner: owner, previousOwnerRole });
-			const page = await this.#deps.sharing.listPermissions(file.id);
-			this.permissions = page.items;
-			this.nextPageToken = page.nextPageToken;
 		});
+		if (done) await this.open(file.id);
+		return done;
 	}
 
 	dismissConflict(): void {
@@ -160,6 +173,14 @@ export class ShareDialogVM {
 			}
 		});
 		return done === true;
+	}
+
+	async #afterLoad(): Promise<void> {
+		await this.#nameSources();
+		const file = this.file;
+		if (this.#announced || !file || !this.canManage) return;
+		this.#announced = true;
+		await this.#deps.onManageable?.(file.id);
 	}
 
 	/** Looks up the names of source folders not named yet; one the caller cannot read stays unnamed. */

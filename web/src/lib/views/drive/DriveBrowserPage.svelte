@@ -71,18 +71,18 @@
 		void panel.open(file.id);
 	}
 
-	async function openShare(file: DriveFile) {
+	function openShare(file: DriveFile) {
+		const links = new LinkManagerVM({ links: app.links, clipboard, origin });
 		const vm = new ShareDialogVM({
 			sharing: app.sharing,
 			files: app.drives,
 			me: app.auth.user?.subject ?? null,
-			driveAccess: browser.drive?.access
+			driveAccess: browser.drive?.access,
+			// Only managers see, and may list, the node's links: loaded once the dialog knows.
+			onManageable: (id) => links.open(id)
 		});
-		const links = new LinkManagerVM({ links: app.links, clipboard, origin });
 		sharing = { vm, links };
-		await vm.open(file.id);
-		// Only managers see, and may list, the node's links.
-		if (vm.canManage) await links.open(file.id);
+		void vm.open(file.id);
 	}
 
 	function openRequests() {
@@ -102,7 +102,7 @@
 	onOpenVersions={openVersions}
 	onCloseVersions={() => (versions = null)}
 	{sharing}
-	onOpenShare={(file) => void openShare(file)}
+	onOpenShare={openShare}
 	onCloseShare={() => (sharing = null)}
 	{requests}
 	onOpenRequests={openRequests}
