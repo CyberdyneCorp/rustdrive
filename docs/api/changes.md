@@ -79,7 +79,7 @@ It prints the five changes in commit order:
 
 Changes come in commit order: a change is never listed before one that committed earlier and affects the same item. Event numbers are drawn when a change is written, but transactions commit in another order, so the feed only reads up to a *safe watermark*: the highest number below which every writer has committed or rolled back. In PostgreSQL each event writer holds a shared advisory lock from just before it draws its number until it ends; the feed takes the last number drawn and waits for the writers holding the lock at that moment (`migrations/0250_events_feed.sql`). Transactions that write no events never hold the feed back.
 
-That wait is normally a few milliseconds. If a writer stays open for more than 2 seconds, the call answers **503** `unavailable` with `Retry-After: 1`; retry with the same cursor.
+That wait is normally a few milliseconds. If a writer stays open for more than 2 seconds, the call answers **503** `unavailable` with `Retry-After: 1`; retry with the same cursor. The wait covers event writers of every tenant, so code that writes events appends them as the last step before commit (`crates/application/src/ports/event_writer.rs`). A wait over 500 ms logs a warning naming the writers' virtual transaction IDs, which `pg_locks` and `pg_stat_activity` map to a session.
 
 ## What a caller sees
 
@@ -96,6 +96,6 @@ A cursor is opaque. The server signs it with `api.signing_key` and binds it to t
 
 ## Retention
 
-Cursors are valid for `changes.retention_days` (30 by default) after they were issued; every answer issues a fresh `nextCursor`. An older cursor answers **410** `cursor_expired`: the client discards its cursor, fetches a new start cursor and does a full resync.
+A cursor is valid for `changes.retention_days` (30 by default) after the time of the position it points to, not after it was issued. A short page (or a start cursor) points to the end of the feed, so its `nextCursor` is valid for the full window. A full page points into a backlog, so its `nextCursor` is only as fresh as the last change on the page: a client that falls far behind and pages slowly through old changes can still get a 410. The window in force when the cursor comes back applies, so lowering `changes.retention_days` also expires cursors issued under the longer one. An expired cursor answers **410** `cursor_expired`: the client discards its cursor, fetches a new start cursor and does a full resync.
 
 The `changes.purge` singleton on worker nodes deletes events older than the retention window plus one day (`GRACE`), so a cursor that has not expired never resumes past a deleted event. Events flagged for the audit log stay until the audit writer has chained them.

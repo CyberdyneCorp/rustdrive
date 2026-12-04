@@ -32,6 +32,9 @@ const WRITER_NAMESPACE: i32 = 0x5244_0003;
 /// `unavailable`. Writer transactions last milliseconds; this only trips on a stuck one.
 const MAX_WAIT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(5);
+/// A wait this long is logged once with the writers' virtual transaction IDs, so the
+/// transaction holding up the feed can be found in `pg_stat_activity`/`pg_locks`.
+const WARN_AFTER: Duration = Duration::from_millis(500);
 
 /// An `events` row as selected.
 struct EventRow {
@@ -111,9 +114,19 @@ impl EventReader for PgTx {
         // Order matters: the number first, then the writers that may still hold lower ones.
         let last = self.last_drawn().await?;
         let mut writers = self.writers(None).await?;
-        let deadline = tokio::time::Instant::now() + MAX_WAIT;
+        let started = tokio::time::Instant::now();
+        let mut warned = false;
         while !writers.is_empty() {
-            if tokio::time::Instant::now() >= deadline {
+            let waited = started.elapsed();
+            if waited >= WARN_AFTER && !warned {
+                tracing::warn!(
+                    ?writers,
+                    ?waited,
+                    "change feed waiting on open event writers"
+                );
+                warned = true;
+            }
+            if waited >= MAX_WAIT {
                 return Err(
                     AppError::unavailable("the change feed is busy; retry shortly")
                         .with_retry_after(Duration::from_secs(1)),
