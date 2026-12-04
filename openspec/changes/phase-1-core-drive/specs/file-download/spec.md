@@ -20,10 +20,18 @@ The system SHALL support single byte-range requests, decrypting only the encrypt
 
 #### Scenario: Unsatisfiable range
 - **WHEN** a client requests a range starting beyond the file size
-- **THEN** the system SHALL respond 416
+- **THEN** the system SHALL respond 416 with `Content-Range: bytes */<size>`
+
+#### Scenario: Several ranges
+- **WHEN** a client requests more than one range, or a range in a unit other than bytes
+- **THEN** the system SHALL ignore the `Range` header and respond 200 with the whole content
 
 ### Requirement: Conditional download
 Downloads SHALL carry an ETag tied to the version and honor `If-None-Match` and `If-Range`.
+
+#### Scenario: Unchanged content
+- **WHEN** a client downloads with `If-None-Match` equal to the current version's ETag
+- **THEN** the system SHALL respond 304 without reading blob storage
 
 #### Scenario: Resume after the file changed
 - **WHEN** a client sends `If-Range` with an old ETag after a new version was uploaded
