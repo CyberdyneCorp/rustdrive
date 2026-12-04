@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_application::jobs::{Backoff, JobRegistry, JobRunner, KindOverrides, WorkerSettings};
-use rustdrive_application::ports::SingletonLock;
 use rustdrive_application::ports::clock::SystemClock;
+use rustdrive_application::ports::{BlobStore, Clock, SingletonLock};
 use rustdrive_application::usecases::tree::TrashPurge;
+use rustdrive_application::usecases::upload::UploadExpiry;
 use rustdrive_postgres::{Database, PgSingletonLock};
 
 use crate::config::{Config, JobsConfig};
@@ -34,6 +35,10 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
         Arc::new(SystemClock),
         settings.trash_retention,
     )))?;
+    let uow = super::postgres::unit_of_work(db);
+    let blobs: Arc<dyn BlobStore> = Arc::new(super::blob::blob_store(config)?);
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    registry.register_singleton(Arc::new(UploadExpiry::new(uow, blobs, clock)))?;
     Ok(())
 }
 

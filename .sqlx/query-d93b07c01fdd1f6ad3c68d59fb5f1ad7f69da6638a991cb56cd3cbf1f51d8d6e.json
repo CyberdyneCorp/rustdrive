@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE uploads SET lease_owner = NULL, lease_until = NULL\n               WHERE tenant_id = $1 AND id = $2 AND lease_owner = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d93b07c01fdd1f6ad3c68d59fb5f1ad7f69da6638a991cb56cd3cbf1f51d8d6e"
+}

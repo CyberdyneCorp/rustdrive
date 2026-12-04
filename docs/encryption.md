@@ -48,6 +48,17 @@ associated data: "rustdrive/v1/dek-wrap" ‖ version ‖ cipher id ‖ context
 
 `context` binds the wrapped key to where it is used (for example the tenant id and the KEK version); `Kek::unwrap` must be given the same context. A wrong KEK, a wrong context or any modification fails with `CryptoError::Integrity`. Rotation re-wraps DEKs under the new KEK without touching blob content.
 
+### Sealed upload state
+
+A resumable upload stores its SHA-256 midstate and encryptor checkpoint between chunks. The hash state is derived from the plaintext, so it is sealed under the tenant KEK with `Kek::seal(cipher, state, context)`, never under the upload's DEK (whose nonce space belongs to the blob's segments):
+
+```text
+version (1) ‖ cipher id (1) ‖ nonce (24 or 12) ‖ AEAD(KEK, state) ‖ tag (16)
+associated data: "rustdrive/v1/kek-seal" ‖ version ‖ cipher id ‖ context
+```
+
+The label differs from DEK wrapping, so sealed state never opens as a wrapped DEK or the reverse. The upload pipeline binds `context` to the tenant, the upload id and the KEK version.
+
 ## Blob format
 
 A blob is a header followed by segments.
@@ -182,6 +193,8 @@ assert_eq!(decrypt(&dek, &blob).unwrap(), data);
 ```
 
 **Nonce safety.** Segment nonces are deterministic (`prefix ‖ index ‖ flag`), so resuming the same checkpoint twice encrypts under the same DEK, nonces and associated data again. That is harmless only when both runs encrypt byte-identical plaintext. Different plaintext from the same checkpoint leaks the XOR of the two plaintexts and the one-time authentication key (Poly1305 `r, s` or GHASH `H`), which allows forgeries for that blob. Example: a node uploads a staged part, crashes before persisting the new checkpoint, and the client retries the chunk with different bytes. The upload layer must therefore either persist the new checkpoint atomically with the staged ciphertext it covers, or, when a chunk fails after any of its ciphertext may have been stored, restart the blob with a fresh header (new nonce prefix) or a fresh DEK. A checkpoint must never be reused for different plaintext.
+
+The resumable upload use case (`usecases::upload`) lets one request at a time append to an upload: a chunk takes the upload's lease (60 seconds, renewed every 20 seconds while the chunk streams, checked before each piece of the body is encrypted) and saves the new checkpoint only after the chunk's parts are stored, and only while it still holds the lease at the offset it started from. A request that loses its lease (its client stalled for longer than the lease, and a retry took it over) fails at its next renewal or at its save, so it never advances the checkpoint. The lease narrows, but cannot close, one window: a part upload already under way when the lease lapses can still land after the new holder stored the same part number; with different bytes that is the nonce reuse described above. A chunk that fails (a dropped connection, a storage error, a crashed node) leaves the previous checkpoint in place and the client resends the chunk from it. The first chunk always starts a new blob with a fresh header, and a failed first chunk releases its multipart upload, so the next try draws a new nonce prefix. A resent later chunk, however, is encrypted from the same checkpoint again: this is safe for a client that resends the same bytes, as tus clients do, and each retry overwrites the parts of the failed attempt, so only one ciphertext per part number remains stored. A client that deliberately resends different bytes for the same offset gets the nonce reuse described above for its own blob. This is an accepted residual risk: the client knows both plaintexts already, and turning the leaked authentication key into a forgery needs write access to the blob store.
 
 ### Random access (Range downloads)
 

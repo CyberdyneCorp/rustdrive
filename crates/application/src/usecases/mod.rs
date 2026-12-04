@@ -35,6 +35,8 @@ pub struct Settings {
     pub trash_retention: Duration,
     /// Largest simple (single-request) upload.
     pub simple_upload_max_bytes: u64,
+    /// Largest resumable (tus) upload, advertised as `Tus-Max-Size`.
+    pub upload_max_bytes: u64,
     /// How long an unfinished tus upload lives.
     pub upload_expiry: Duration,
     /// How long events stay readable through the change feed.
@@ -52,6 +54,7 @@ impl Default for Settings {
             max_depth: DepthLimit::DEFAULT,
             trash_retention: Duration::from_secs(30 * DAY),
             simple_upload_max_bytes: 32 * 1024 * 1024,
+            upload_max_bytes: 1024 * 1024 * 1024 * 1024,
             upload_expiry: Duration::from_secs(DAY),
             event_retention: Duration::from_secs(30 * DAY),
             idempotency_ttl: Duration::from_secs(DAY),

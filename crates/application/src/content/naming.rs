@@ -25,6 +25,16 @@ pub fn staging_key(short_id: &str, token: &str) -> String {
     format!("{STAGING_PREFIX}{short_id}/{token}")
 }
 
+/// The blob key of a resumable upload's content, fixed by its staging key:
+/// `staging/{short_id}/{token}` gives `t/{short_id}/u{token}`. A retried commit overwrites its
+/// own copy instead of adding one, and whoever removes the upload knows the key. The `u` keeps
+/// it apart from the 64-hex keyed and random names. `None` for a key that is not a staging key.
+pub fn upload_blob_key(staging_key: &str) -> Option<String> {
+    let rest = staging_key.strip_prefix(STAGING_PREFIX)?;
+    let (short_id, token) = rest.split_once('/')?;
+    Some(format!("{BLOB_PREFIX}{short_id}/u{token}"))
+}
+
 /// Whether `key` follows the staging convention, so a sweeper never deletes a blob.
 pub fn is_staging_key(key: &str) -> bool {
     key.starts_with(STAGING_PREFIX)
@@ -45,6 +55,10 @@ mod tests {
         let staging = staging_key("abc", "0193-upload");
         assert_eq!(staging, "staging/abc/0193-upload");
         assert!(is_staging_key(&staging));
+        let upload = upload_blob_key(&staging).unwrap();
+        assert_eq!(upload, "t/abc/u0193-upload");
+        assert!(!is_staging_key(&upload));
+        assert_eq!(upload_blob_key(&blob), None);
     }
 
     #[test]
