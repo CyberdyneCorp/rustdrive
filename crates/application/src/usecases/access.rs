@@ -6,7 +6,7 @@
 //!   log and hidden from the change feed. The event's target is a payload field, never a
 //!   foreign key, so a probe for another tenant's ID records nothing about that tenant.
 
-use rustdrive_domain::{Access, DriveId, EventKind, NewEvent, NodeId};
+use rustdrive_domain::{Access, DriveId, EventKind, NewEvent, NodeId, Permission};
 
 use crate::context::RequestContext;
 use crate::error::AppError;
@@ -32,6 +32,22 @@ pub async fn authorize_drive(
 ) -> Result<Access, AppError> {
     let access = s.authz.drive_access(ctx, drive).await?;
     decide(s, ctx, Target::Drive(drive), access, needed).await
+}
+
+/// Fails with 403 `forbidden` unless the caller holds the product `permission`, and records
+/// the denial like any other.
+pub async fn require_permission(
+    s: &Services,
+    ctx: &RequestContext,
+    permission: Permission,
+) -> Result<(), AppError> {
+    if ctx.has_permission(permission) {
+        return Ok(());
+    }
+    let event = denial(ctx, "permission", permission.as_str().to_owned())
+        .field("needed", permission.as_str());
+    append(s, &event).await?;
+    ctx.require_permission(permission)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -73,15 +89,144 @@ async fn record_denial(
         Target::Node(id) => ("node", id.to_string()),
         Target::Drive(id) => ("drive", id.to_string()),
     };
-    let event = NewEvent::new(
+    let event = denial(ctx, kind, id).field("needed", needed.as_str());
+    append(s, &event).await
+}
+
+fn denial(ctx: &RequestContext, target_kind: &str, target: String) -> NewEvent {
+    NewEvent::new(
         ctx.tenant,
         EventKind::AuthzDenied,
         Some(ctx.subject.clone()),
     )
-    .field("target_kind", kind)
-    .field("target", id)
-    .field("needed", needed.as_str());
+    .field("target_kind", target_kind)
+    .field("target", target)
+}
+
+async fn append(s: &Services, event: &NewEvent) -> Result<(), AppError> {
     let mut tx = s.uow.begin().await?;
-    tx.events().append(&event).await?;
+    tx.events().append(event).await?;
     tx.commit().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustdrive_domain::{DriveRole, Role};
+    use uuid::Uuid;
+
+    use crate::error::ErrorCode;
+    use crate::fakes::FakeWorld;
+
+    #[tokio::test]
+    async fn sufficient_access_passes_without_an_event() {
+        let world = FakeWorld::new();
+        let (drive, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("alice");
+
+        let access = authorize_drive(&world.services, &ctx, drive.id, Access::Manage).await;
+        assert_eq!(access.unwrap(), Access::Manage);
+        authorize_node(&world.services, &ctx, root.id, Access::Write)
+            .await
+            .unwrap();
+        assert!(world.uow.events_of(EventKind::AuthzDenied).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn another_users_drive_is_not_found_and_the_denial_is_recorded() {
+        let world = FakeWorld::new();
+        let (drive, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("mallory");
+
+        let err = authorize_node(&world.services, &ctx, root.id, Access::Read)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NotFound);
+        let err = authorize_drive(&world.services, &ctx, drive.id, Access::Read)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NotFound);
+
+        let events = world.uow.events_of(EventKind::AuthzDenied).await;
+        assert_eq!(events.len(), 2);
+        let e = &events[1];
+        assert!(e.audited);
+        assert_eq!(e.tenant, world.tenant());
+        assert_eq!(e.actor.as_ref().unwrap().as_str(), "mallory");
+        assert_eq!(e.payload["target_kind"], "drive");
+        assert_eq!(e.payload["target"], drive.id.to_string());
+        assert_eq!(e.payload["needed"], "read");
+        assert_eq!(
+            e.drive, None,
+            "the target is a payload field, never a reference"
+        );
+    }
+
+    #[tokio::test]
+    async fn another_tenants_drive_is_not_found_and_recorded_in_the_callers_tenant() {
+        let world = FakeWorld::new();
+        let (drive, _) = world.personal_drive("alice").await;
+        let mut ctx = world.ctx("alice");
+        ctx.tenant = world.other_tenant();
+
+        let err = authorize_drive(&world.services, &ctx, drive.id, Access::Read)
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.code(), ErrorCode::NotFound);
+        let events = world.uow.events_of(EventKind::AuthzDenied).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].tenant, world.other_tenant());
+    }
+
+    #[tokio::test]
+    async fn readable_but_insufficient_is_forbidden_and_recorded() {
+        let world = FakeWorld::new();
+        let (drive, _) = world.shared_drive("Team", "olga").await;
+        world.add_member(drive.id, "bob", DriveRole::Member).await;
+        let ctx = world.ctx("bob");
+
+        let err = authorize_drive(&world.services, &ctx, drive.id, Access::Manage)
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.code(), ErrorCode::Forbidden);
+        let events = world.uow.events_of(EventKind::AuthzDenied).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload["needed"], "manage");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_node_is_not_found() {
+        let world = FakeWorld::new();
+        let ctx = world.ctx("alice");
+        let missing = NodeId::from_uuid(Uuid::from_u128(0xDEAD));
+        let err = authorize_node(&world.services, &ctx, missing, Access::Read)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_missing_permission_is_forbidden_and_recorded() {
+        let world = FakeWorld::new();
+        let mut guest = world.ctx("gina");
+        guest.roles = [Role::Guest].into();
+        guest.permissions.clear();
+
+        let err = require_permission(&world.services, &guest, Permission::CreateSharedDrive)
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.code(), ErrorCode::Forbidden);
+        let events = world.uow.events_of(EventKind::AuthzDenied).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload["target_kind"], "permission");
+        assert_eq!(events[0].payload["needed"], "drive.create_shared");
+        let member = world.ctx("bob");
+        require_permission(&world.services, &member, Permission::CreateSharedDrive)
+            .await
+            .unwrap();
+        assert_eq!(world.uow.events_of(EventKind::AuthzDenied).await.len(), 1);
+    }
 }

@@ -13,6 +13,14 @@ use crate::ports::page::{Page, PageRequest};
 pub trait DriveRepo: Send {
     async fn get(&mut self, tenant: TenantId, id: DriveId) -> Result<Option<Drive>, AppError>;
 
+    /// Like [`Self::get`], and locks the drive row until the transaction ends, so membership
+    /// changes of one drive run one after another (`SELECT ... FOR UPDATE`).
+    async fn get_for_update(
+        &mut self,
+        tenant: TenantId,
+        id: DriveId,
+    ) -> Result<Option<Drive>, AppError>;
+
     /// Drives with the given IDs that exist in `tenant`, in no particular order.
     async fn get_many(&mut self, tenant: TenantId, ids: &[DriveId])
     -> Result<Vec<Drive>, AppError>;
@@ -23,9 +31,10 @@ pub trait DriveRepo: Send {
         owner: &SubjectId,
     ) -> Result<Option<Drive>, AppError>;
 
-    /// Inserts `drive` and returns `true`, or returns `false` when it would be a second
-    /// personal drive of the same owner (a concurrent first request won). The drive's root node
-    /// is inserted in the same transaction only when this returns `true`.
+    /// Inserts `drive` together with its root folder (ID `drive.root`, named after the drive,
+    /// created by `drive.created_by`) and returns `true`. Returns `false` and inserts nothing
+    /// when it would be a second personal drive of the same owner (a concurrent first request
+    /// won). Fails with `invalid_request` when the drive name is not a valid node name.
     async fn insert_if_absent(&mut self, drive: &Drive) -> Result<bool, AppError>;
 
     async fn rename(&mut self, tenant: TenantId, id: DriveId, name: &str) -> Result<(), AppError>;
