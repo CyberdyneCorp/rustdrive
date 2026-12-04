@@ -22,7 +22,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiError {
     pub problem: Problem,
-    /// From `Retry-After` (seconds form), sent with 503 `role_claims_missing` and `unavailable`.
+    /// From `Retry-After` (seconds form), sent with 429 `rate_limited` and with 503
+    /// `role_claims_missing` and `unavailable`.
     pub retry_after: Option<Duration>,
 }
 
@@ -108,6 +109,15 @@ impl Error {
         Self::UnexpectedStatus {
             status,
             body: excerpt(&body),
+        }
+    }
+
+    /// Drops the request URL from a transport error, for URLs that carry a secret (a share
+    /// link or file request token), so the error can be logged.
+    pub(crate) fn without_url(self) -> Self {
+        match self {
+            Self::Transport(e) => Self::Transport(e.without_url()),
+            other => other,
         }
     }
 

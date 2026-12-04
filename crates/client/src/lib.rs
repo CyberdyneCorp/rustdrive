@@ -6,6 +6,11 @@
 //! its `operationId`; `createFile` has two, [`Client::create_file`] and
 //! [`Client::upload_file`]). Error answers become [`Error::Api`] with the server's stable
 //! [`ErrorCode`](types::ErrorCode); [`collect_all`] follows `nextPageToken` across pages.
+//!
+//! The public share-link and file-request operations (`/v1/s/{token}`, `/v1/r/{token}`) take
+//! the token as an argument. They never send the tenant header; share-link calls never send the
+//! bearer token, and file-request calls send it only when the client has one (an optional
+//! sign-in). Transport errors of these calls drop the request URL, which holds the token.
 
 mod admin;
 mod changes;
@@ -13,8 +18,12 @@ mod client;
 mod content;
 mod drives;
 mod error;
+mod file_requests;
 mod files;
+mod groups;
+mod links;
 mod pagination;
+mod sharing;
 mod uploads;
 mod versions;
 
