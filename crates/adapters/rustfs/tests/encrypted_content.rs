@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use bytes::Bytes;
 use futures::StreamExt;
 use rustdrive_application::content::{
@@ -88,8 +90,9 @@ async fn stored_objects_are_ciphertext_and_ranges_decrypt() {
     let staging = unique("staging/test");
     let key = unique("t/test");
 
+    let store: Arc<dyn BlobStore> = store.into();
     let staged = encrypt_to_staging(
-        &*store,
+        store.clone(),
         staging.clone(),
         &dek,
         header.clone(),
@@ -98,7 +101,7 @@ async fn stored_objects_are_ciphertext_and_ranges_decrypt() {
     )
     .await
     .unwrap();
-    promote_staged(&*store, &staging, &key).await.unwrap();
+    promote_staged(&*store, &staged, &key).await.unwrap();
     assert!(
         store.head(&staging).await.is_err(),
         "staging object removed"
@@ -154,13 +157,14 @@ async fn a_checkpointed_staging_upload_completes_on_a_second_writer() {
     let header = Header::generate(CipherKind::Aes256Gcm, 1).unwrap();
     let key = unique("staging/tus");
 
-    let mut first = StagingWriter::start(&*store, key.clone(), &dek, header.clone())
+    let store: Arc<dyn BlobStore> = store.into();
+    let mut first = StagingWriter::start(store.clone(), key.clone(), &dek, header.clone())
         .await
         .unwrap();
     first.write(&data[..5 << 20]).await.unwrap();
     let saved = first.checkpoint().await.unwrap();
 
-    let mut second = StagingWriter::resume(&*store, key.clone(), saved, &dek).unwrap();
+    let mut second = StagingWriter::resume(store.clone(), key.clone(), saved, &dek).unwrap();
     second.write(&data[5 << 20..]).await.unwrap();
     second.finish().await.unwrap();
 

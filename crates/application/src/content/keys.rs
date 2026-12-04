@@ -74,14 +74,20 @@ impl<K: Eq + Hash, V> Default for Slots<K, V> {
 }
 
 impl<K: Eq + Hash, V> Slots<K, V> {
-    fn get(&self, key: &K, source: &[u8], ttl: Duration) -> Option<Arc<V>> {
-        self.entries
-            .get(key)
-            .filter(|e| e.source == source && e.at.elapsed() < ttl)
-            .map(|e| e.value.clone())
+    /// The cached value for `source`. An expired entry, or one unwrapped from other bytes (the
+    /// key was rotated or shredded), is removed, so its plaintext key is dropped and zeroized.
+    fn get(&mut self, key: &K, source: &[u8], ttl: Duration) -> Option<Arc<V>> {
+        let entry = self.entries.get(key)?;
+        if entry.source == source && entry.at.elapsed() < ttl {
+            return Some(entry.value.clone());
+        }
+        self.entries.remove(key);
+        None
     }
 
-    fn put(&mut self, key: K, source: Vec<u8>, value: Arc<V>) {
+    /// Caches `value`, first dropping every expired entry (and everything when still full).
+    fn put(&mut self, key: K, source: Vec<u8>, value: Arc<V>, ttl: Duration) {
+        self.entries.retain(|_, e| e.at.elapsed() < ttl);
         if self.entries.len() >= MAX_ENTRIES {
             self.entries.clear();
         }
@@ -181,7 +187,9 @@ impl ContentKeys {
         let key = KmsKeyId(row.kms_key_id.clone());
         let material = self.kms.unwrap(&key, wrapped).await?;
         let kek = Arc::new(Kek::from_bytes(*key_bytes(&material)?));
-        self.cache().keks.put(slot, wrapped.to_vec(), kek.clone());
+        self.cache()
+            .keks
+            .put(slot, wrapped.to_vec(), kek.clone(), self.ttl);
         Ok(kek)
     }
 
@@ -266,7 +274,9 @@ impl ContentKeys {
                 *self.unwrap(&key, &tenant.object_secret_wrapped).await?,
             ),
         });
-        self.cache().secrets.put(tenant.id, source, secrets.clone());
+        self.cache()
+            .secrets
+            .put(tenant.id, source, secrets.clone(), self.ttl);
         Ok(secrets)
     }
 
@@ -451,5 +461,38 @@ impl WriteKeys {
             state: BlobState::Active,
             created_at: at,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TTL: Duration = Duration::from_millis(20);
+
+    #[test]
+    fn expired_or_stale_entries_are_removed_not_just_skipped() {
+        let mut slots: Slots<u8, u8> = Slots::default();
+        slots.put(1, b"v1".to_vec(), Arc::new(1), TTL);
+        assert_eq!(slots.get(&1, b"v1", TTL).as_deref(), Some(&1));
+
+        // Wrapped bytes changed (rotation or shred): the old plaintext key is dropped.
+        assert_eq!(slots.get(&1, b"v2", TTL), None);
+        assert!(slots.entries.is_empty());
+
+        slots.put(1, b"v1".to_vec(), Arc::new(1), TTL);
+        std::thread::sleep(TTL * 2);
+        assert_eq!(slots.get(&1, b"v1", TTL), None);
+        assert!(slots.entries.is_empty(), "an expired entry is removed");
+    }
+
+    #[test]
+    fn caching_a_key_drops_every_expired_entry() {
+        let mut slots: Slots<u8, u8> = Slots::default();
+        slots.put(1, Vec::new(), Arc::new(1), TTL);
+        slots.put(2, Vec::new(), Arc::new(2), TTL);
+        std::thread::sleep(TTL * 2);
+        slots.put(3, Vec::new(), Arc::new(3), TTL);
+        assert_eq!(slots.entries.keys().copied().collect::<Vec<_>>(), [3]);
     }
 }

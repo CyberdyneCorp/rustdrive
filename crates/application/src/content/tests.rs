@@ -118,7 +118,7 @@ fn small_header(keys: &WriteKeys) -> Header {
 
 /// Encrypts `data` under a fresh random DEK into `key`, returning the blob row (not stored).
 async fn stage(
-    store: &FakeBlobStore,
+    store: &Arc<FakeBlobStore>,
     keys: &WriteKeys,
     header: Header,
     data: &[u8],
@@ -126,7 +126,7 @@ async fn stage(
     let dek = WriteKeys::random_dek().unwrap();
     let key = keys.random_object_key().unwrap();
     let staged = encrypt_to_staging(
-        store,
+        store.clone(),
         key.clone(),
         &dek,
         header,
@@ -177,7 +177,7 @@ async fn simple_upload_stores_ciphertext_and_dedups_by_locator() {
         let dek = write.convergent_dek(&hash);
         let staging = write.random_staging_key().unwrap();
         let staged = encrypt_to_staging(
-            store,
+            world.blobs.clone(),
             staging.clone(),
             &dek,
             write.header().unwrap(),
@@ -197,7 +197,7 @@ async fn simple_upload_stores_ciphertext_and_dedups_by_locator() {
         if existing.is_some() {
             discard_staged(store, &staging).await.unwrap();
         } else {
-            promote_staged(store, &staging, &object_key).await.unwrap();
+            promote_staged(store, &staged, &object_key).await.unwrap();
         }
         let row = write.blob(
             BlobId::from_uuid(Uuid::now_v7()),
@@ -239,6 +239,88 @@ async fn simple_upload_stores_ciphertext_and_dedups_by_locator() {
         read_all(store, &blob, &dek, 0..blob.size).await.unwrap(),
         data
     );
+}
+
+/// A convergent blob row for `data` (not stored).
+fn convergent_row(write: &WriteKeys, data: &[u8], size: u64) -> Blob {
+    let hash = ContentHash::of(data);
+    let staged = StagedBlob {
+        key: write.random_staging_key().unwrap(),
+        hash,
+        plaintext_len: size,
+        ciphertext_len: size,
+        segment_size: 1 << 20,
+    };
+    write.blob(
+        BlobId::from_uuid(Uuid::now_v7()),
+        &staged,
+        write.object_key(&hash),
+        write.wrap_dek(&write.convergent_dek(&hash)).unwrap(),
+        Some(write.locator(&hash)),
+        time::OffsetDateTime::UNIX_EPOCH,
+    )
+}
+
+/// Regression: a shredded blob kept its locator, so the same content uploaded again deduped
+/// onto it and could never be downloaded (`content_destroyed`).
+#[tokio::test]
+async fn content_uploaded_again_after_a_shred_is_a_new_blob() {
+    let world = FakeWorld::new();
+    let tenant = provision(&world, 1, Cipher::XChaCha20Poly1305).await;
+    let write = write_keys(&world, &world.services.keys, tenant).await;
+    let mut tx = world.uow.begin().await.unwrap();
+    let first = tx
+        .blobs()
+        .insert_or_get(&convergent_row(&write, b"doc", 3))
+        .await
+        .unwrap();
+    tx.blobs().destroy(tenant, first.id).await.unwrap();
+    let locator = first.locator.clone().unwrap();
+    assert_eq!(
+        tx.blobs().find_by_locator(tenant, &locator).await.unwrap(),
+        None
+    );
+
+    let again = convergent_row(&write, b"doc", 3);
+    let stored = tx.blobs().insert_or_get(&again).await.unwrap();
+    assert_eq!(stored.id, again.id);
+    assert_eq!(stored.state, rustdrive_domain::BlobState::Active);
+    // The new blob is readable.
+    world
+        .services
+        .keys
+        .dek_for_blob(tx.tenants(), &stored)
+        .await
+        .unwrap();
+}
+
+/// Regression: a live blob under a shredded KEK must not take part in dedup either.
+#[tokio::test]
+async fn blobs_under_a_destroyed_kek_never_dedup() {
+    let world = FakeWorld::new();
+    let tenant = provision(&world, 1, Cipher::XChaCha20Poly1305).await;
+    let write = write_keys(&world, &world.services.keys, tenant).await;
+    let mut tx = world.uow.begin().await.unwrap();
+    let old = tx
+        .blobs()
+        .insert_or_get(&convergent_row(&write, b"doc", 3))
+        .await
+        .unwrap();
+    tx.tenants()
+        .set_kek_state(tenant, KekVersion(1), KekState::Destroyed)
+        .await
+        .unwrap();
+    let locator = old.locator.clone().unwrap();
+    assert_eq!(
+        tx.blobs().find_by_locator(tenant, &locator).await.unwrap(),
+        None
+    );
+
+    let fresh = convergent_row(&write, b"doc", 3);
+    assert_eq!(tx.blobs().insert_or_get(&fresh).await.unwrap().id, fresh.id);
+    let retired = tx.blobs().get(tenant, old.id).await.unwrap().unwrap();
+    assert_eq!(retired.state, rustdrive_domain::BlobState::Destroyed);
+    assert_eq!(retired.locator, None);
 }
 
 #[tokio::test]
@@ -650,12 +732,12 @@ async fn a_checkpointed_upload_resumes_on_another_writer() {
     let world = FakeWorld::new();
     let tenant = provision(&world, 1, Cipher::XChaCha20Poly1305).await;
     let write = write_keys(&world, &world.services.keys, tenant).await;
-    let store = &*world.blobs;
+    let store = &world.blobs;
     let dek = WriteKeys::random_dek().unwrap();
     let key = write.staging_key("upload-1");
     let data = pattern(300);
 
-    let mut first = StagingWriter::start(store, key.clone(), &dek, small_header(&write))
+    let mut first = StagingWriter::start(store.clone(), key.clone(), &dek, small_header(&write))
         .await
         .unwrap()
         .with_min_part_size(64);
@@ -664,16 +746,16 @@ async fn a_checkpointed_upload_resumes_on_another_writer() {
     assert_eq!(saved.plaintext_len, 128);
 
     let wrong = WriteKeys::random_dek().unwrap();
-    let err = StagingWriter::resume(store, key.clone(), saved.clone(), &wrong).unwrap_err();
+    let err = StagingWriter::resume(store.clone(), key.clone(), saved.clone(), &wrong).unwrap_err();
     assert_eq!(err.code(), ErrorCode::Integrity);
     let skewed = StagingCheckpoint {
         plaintext_len: 64,
         ..saved.clone()
     };
-    let err = StagingWriter::resume(store, key.clone(), skewed, &dek).unwrap_err();
+    let err = StagingWriter::resume(store.clone(), key.clone(), skewed, &dek).unwrap_err();
     assert_eq!(err.code(), ErrorCode::OffsetMismatch);
 
-    let mut second = StagingWriter::resume(store, key.clone(), saved, &dek)
+    let mut second = StagingWriter::resume(store.clone(), key.clone(), saved, &dek)
         .unwrap()
         .with_min_part_size(64);
     second.write(&data[128..]).await.unwrap();
@@ -693,7 +775,7 @@ async fn checkpoints_need_a_segment_boundary_and_a_full_part() {
     let dek = WriteKeys::random_dek().unwrap();
     let start = || async {
         StagingWriter::start(
-            &*world.blobs,
+            world.blobs.clone(),
             write.staging_key("u"),
             &dek,
             small_header(&write),
@@ -724,7 +806,7 @@ async fn oversized_bodies_are_rejected_and_their_parts_released() {
     let write = write_keys(&world, &world.services.keys, tenant).await;
     let dek = WriteKeys::random_dek().unwrap();
     let err = encrypt_to_staging(
-        &*world.blobs,
+        world.blobs.clone(),
         write.staging_key("big"),
         &dek,
         write.header().unwrap(),
@@ -747,10 +829,19 @@ async fn oversized_bodies_are_rejected_and_their_parts_released() {
     assert!(leftover.is_err());
 }
 
-/// A store that keeps no bytes, only what a memory bound needs: part sizes.
+/// A store that keeps no bytes, only what a memory bound needs: part sizes. It can fail
+/// completion, and counts aborted multipart uploads.
 #[derive(Debug, Default)]
 struct PartSizes {
     sizes: std::sync::Mutex<Vec<u64>>,
+    fail_complete: std::sync::atomic::AtomicBool,
+    aborted: AtomicUsize,
+}
+
+impl PartSizes {
+    fn aborted(&self) -> usize {
+        self.aborted.load(Ordering::SeqCst)
+    }
 }
 
 #[async_trait]
@@ -808,9 +899,13 @@ impl BlobStore for PartSizes {
         _: &crate::UploadId,
         _: Vec<crate::CompletedPart>,
     ) -> Result<(), crate::BlobError> {
+        if self.fail_complete.load(Ordering::SeqCst) {
+            return Err(crate::BlobError::Transport("complete failed".into()));
+        }
         Ok(())
     }
     async fn abort_multipart(&self, _: &str, _: &crate::UploadId) -> Result<(), crate::BlobError> {
+        self.aborted.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -820,12 +915,12 @@ async fn a_large_stream_is_staged_in_bounded_memory_with_valid_parts() {
     let world = FakeWorld::new();
     let tenant = provision(&world, 1, Cipher::XChaCha20Poly1305).await;
     let write = write_keys(&world, &world.services.keys, tenant).await;
-    let store = PartSizes::default();
+    let store = Arc::new(PartSizes::default());
     let dek = WriteKeys::random_dek().unwrap();
     // 40 MiB arriving as one huge chunk: the writer must still slice it.
     let total = 40 << 20;
     let mut writer = StagingWriter::start(
-        &store,
+        store.clone(),
         write.staging_key("big"),
         &dek,
         write.header().unwrap(),
@@ -844,4 +939,121 @@ async fn a_large_stream_is_staged_in_bounded_memory_with_valid_parts() {
     assert!(*last > 0);
     assert_eq!(sizes.iter().sum::<u64>(), staged.ciphertext_len);
     assert_eq!(staged.plaintext_len, total as u64);
+}
+
+/// Lets spawned background tasks (the drop guard's abort) run.
+async fn settle() {
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Regression: a failed completion left the multipart upload's parts in the bucket for good.
+#[tokio::test]
+async fn a_failed_finish_aborts_the_multipart_upload() {
+    let store = Arc::new(PartSizes::default());
+    store.fail_complete.store(true, Ordering::SeqCst);
+    let dek = WriteKeys::random_dek().unwrap();
+    let header = Header::generate(rustdrive_crypto::CipherKind::Aes256Gcm, 1).unwrap();
+    let err = encrypt_to_staging(
+        store.clone(),
+        "staging/s/x".into(),
+        &dek,
+        header,
+        body(vec![pattern(100)]),
+        u64::MAX,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert_eq!(store.aborted(), 1);
+    settle().await;
+    assert_eq!(store.aborted(), 1, "aborted once, not again on drop");
+}
+
+/// Regression: a cancelled request (the future dropped mid-stream) left its parts behind.
+#[tokio::test]
+async fn dropping_a_started_writer_aborts_its_multipart_upload() {
+    let store = Arc::new(PartSizes::default());
+    let dek = WriteKeys::random_dek().unwrap();
+    let header = Header::generate(rustdrive_crypto::CipherKind::Aes256Gcm, 1).unwrap();
+    let pending = futures::stream::pending::<Result<Bytes, crate::BlobError>>();
+    let upload = encrypt_to_staging(
+        store.clone(),
+        "staging/s/x".into(),
+        &dek,
+        header,
+        Box::pin(futures::stream::iter([Ok(Bytes::from(pattern(10)))]).chain(pending)),
+        u64::MAX,
+    );
+    let cancelled = tokio::time::timeout(Duration::from_millis(20), upload).await;
+    assert!(cancelled.is_err(), "the body never ends");
+    settle().await;
+    assert_eq!(store.aborted(), 1);
+}
+
+#[tokio::test]
+async fn checkpointed_and_resumed_writers_keep_their_parts_when_dropped() {
+    let store = Arc::new(PartSizes::default());
+    let dek = WriteKeys::random_dek().unwrap();
+    let header = Header::generate(rustdrive_crypto::CipherKind::Aes256Gcm, 1)
+        .unwrap()
+        .with_segment_size(16)
+        .unwrap();
+    let mut first = StagingWriter::start(store.clone(), "staging/s/u".into(), &dek, header)
+        .await
+        .unwrap()
+        .with_min_part_size(64);
+    first.write(&pattern(128)).await.unwrap();
+    let saved = first.checkpoint().await.unwrap();
+    let second = StagingWriter::resume(store.clone(), "staging/s/u".into(), saved, &dek).unwrap();
+    drop(second);
+    settle().await;
+    assert_eq!(store.aborted(), 0, "the resumable upload still owns them");
+}
+
+#[tokio::test]
+async fn objects_above_the_single_copy_limit_are_promoted_in_parts() {
+    let world = FakeWorld::new();
+    let tenant = provision(&world, 1, Cipher::XChaCha20Poly1305).await;
+    let write = write_keys(&world, &world.services.keys, tenant).await;
+    let dek = WriteKeys::random_dek().unwrap();
+    let data = pattern(1000);
+    let staged = encrypt_to_staging(
+        world.blobs.clone(),
+        write.staging_key("large"),
+        &dek,
+        small_header(&write),
+        body(vec![data.clone()]),
+        u64::MAX,
+    )
+    .await
+    .unwrap();
+    let staged_bytes = world.blobs.object(&staged.key).unwrap();
+
+    // At the limit: one copy. Above it: ranged parts of at least 300 bytes.
+    let limit = staged.ciphertext_len;
+    let store: &dyn BlobStore = &*world.blobs;
+    super::staging::promote_with(store, &staged, "t/s1/at", limit, 300)
+        .await
+        .unwrap();
+    assert_eq!(world.blobs.object("t/s1/at").unwrap(), staged_bytes);
+    world
+        .blobs
+        .put(&staged.key, body(vec![staged_bytes.to_vec()]), limit)
+        .await
+        .unwrap();
+    super::staging::promote_with(store, &staged, "t/s1/above", limit - 1, 300)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        world.blobs.calls().copies,
+        1,
+        "no single copy above the limit"
+    );
+    let promoted = world.blobs.object("t/s1/above").unwrap();
+    assert_eq!(promoted, staged_bytes);
+    assert_eq!(rustdrive_crypto::decrypt(&dek, &promoted).unwrap(), data);
+    assert_eq!(world.blobs.object(&staged.key), None, "staging removed");
 }

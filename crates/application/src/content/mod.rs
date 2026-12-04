@@ -32,6 +32,8 @@
 //! and whether a KEK or blob was destroyed, is always read from the database, never from the
 //! cache: a rotation or shred on another node takes effect at once. The node that rotates or
 //! shreds calls [`ContentKeys::invalidate`] to drop the old plaintext keys from its memory.
+//! Elsewhere an old key is removed (and zeroized) when a lookup finds it expired or stale, or
+//! when caching another key prunes expired entries; an idle node can hold it past the TTL.
 //!
 //! # Object keys
 //!
@@ -39,8 +41,8 @@
 //!   confidential and random-DEK content may use a random name.
 //! - Staging: `staging/{tenant short id}/{token}` (an upload ID, or random for simple uploads).
 //!   A staging object is never referenced by a blob row: on commit it is promoted to its blob
-//!   key with a server-side copy ([`promote_staged`]) or discarded ([`discard_staged`]) when the
-//!   locator already exists.
+//!   key with a server-side copy ([`promote_staged`], streamed in parts above
+//!   [`MAX_SINGLE_COPY`]) or discarded ([`discard_staged`]) when the locator already exists.
 
 mod keys;
 pub mod naming;
@@ -53,7 +55,7 @@ mod tests;
 pub use keys::{ContentKeys, DEFAULT_KEY_TTL, WriteKeys, cipher_kind};
 pub use read::{PlainStream, RangeSpec, read_plan, read_range};
 pub use staging::{
-    MIN_PART_SIZE, StagedBlob, StagingCheckpoint, StagingWriter, discard_staged,
+    MAX_SINGLE_COPY, MIN_PART_SIZE, StagedBlob, StagingCheckpoint, StagingWriter, discard_staged,
     encrypt_to_staging, promote_staged,
 };
 
