@@ -7,14 +7,17 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::extract::Query;
 use axum::http::{Method, Request, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
 use rustdrive_api_types::headers::IDEMPOTENCY_KEY;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::page::PageCursor;
+use rustdrive_domain::Scope;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -28,11 +31,14 @@ use crate::state::AppState;
 const ALICE: &str = "alice-token";
 const BOB: &str = "bob-token";
 const STRANGER: &str = "other-tenant-token";
+const READER: &str = "read-only-token";
 
 struct Harness {
     world: FakeWorld,
     router: Router,
     creates: Arc<AtomicUsize>,
+    /// Holds `/v1/slow` until notified.
+    gate: Arc<Notify>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,18 +52,41 @@ fn current_tag() -> EntityTag {
     EntityTag::for_revision(Uuid::from_u128(1), 2)
 }
 
-fn routes(creates: Arc<AtomicUsize>) -> Router<AppState> {
+fn routes(creates: Arc<AtomicUsize>, gate: Arc<Notify>) -> Router<AppState> {
+    let counter = creates.clone();
     let create = move |Json(body): Json<Value>| {
+        let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        async move { created(n, &body) }
+    };
+    let slow = move |Json(body): Json<Value>| {
         let n = creates.fetch_add(1, Ordering::SeqCst) + 1;
-        async move { (StatusCode::CREATED, Json(json!({"n": n, "echo": body}))) }
+        let gate = gate.clone();
+        async move {
+            gate.notified().await;
+            created(n, &body)
+        }
     };
     Router::new()
         .route("/v1/things", post(create.clone()).patch(update_thing))
         .route("/v1/files", post(create))
+        .route("/v1/slow", post(slow))
         .route("/v1/fail", post(fail))
         .route("/v1/big", post(big))
         .route("/v1/things/one", get(get_thing))
         .route("/v1/list", get(list))
+}
+
+fn created(n: usize, body: &Value) -> Response {
+    let headers = [
+        (header::ETAG, format!("\"v{n}\"")),
+        (header::LOCATION, format!("/v1/things/{n}")),
+        (
+            header::HeaderName::from_static("x-unlisted"),
+            "1".to_owned(),
+        ),
+    ];
+    let body = Json(json!({"n": n, "echo": body}));
+    (StatusCode::CREATED, headers, body).into_response()
 }
 
 async fn fail() -> ApiError {
@@ -98,6 +127,7 @@ async fn list(
             now,
         )
     });
+    let next = next.transpose()?;
     Ok(Json(json!({"items": [index], "nextPageToken": next})))
 }
 
@@ -109,17 +139,23 @@ fn harness() -> Harness {
     let mut stranger = world.ctx("alice");
     stranger.tenant = world.other_tenant();
     auth.insert(STRANGER, stranger);
+    let mut reader = world.ctx("alice");
+    reader.scopes = [Scope::Read].into();
+    auth.insert(READER, reader);
     let app = AppState {
         auth: Arc::new(auth),
         services: Arc::new(world.services.clone()),
     };
     let creates = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Notify::new());
     let tokens = PageTokens::new(b"test-key").with_ttl(Duration::from_secs(60));
-    let router = apply(routes(creates.clone()), &app, tokens).with_state(app);
+    let dummy = routes(creates.clone(), gate.clone());
+    let router = apply(dummy, &app, tokens).with_state(app);
     Harness {
         world,
         router,
         creates,
+        gate,
     }
 }
 
@@ -158,6 +194,20 @@ impl Harness {
 
     fn creates(&self) -> usize {
         self.creates.load(Ordering::SeqCst)
+    }
+
+    /// Waits until `/v1/slow` has started `n` times.
+    async fn wait_for_creates(&self, n: usize) {
+        while self.creates() < n {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Waits until a finished response is stored.
+    async fn wait_for_stored(&self) {
+        while self.world.uow.state().await.idempotency.entries.is_empty() {
+            tokio::task::yield_now().await;
+        }
     }
 }
 
@@ -199,8 +249,68 @@ async fn a_retried_create_runs_once_and_replays_the_same_response() {
     assert_eq!(second.status, StatusCode::CREATED);
     assert_eq!(first.bytes, second.bytes);
     assert_eq!(second.headers[header::CONTENT_TYPE], "application/json");
+    for name in [header::ETAG, header::LOCATION] {
+        assert_eq!(first.headers[&name], second.headers[&name], "{name}");
+    }
+    assert_eq!(second.headers[header::ETAG], "\"v1\"");
+    assert!(!second.headers.contains_key("x-unlisted"));
     assert_eq!(second.headers[idempotency::REPLAYED_HEADER], "true");
     assert!(!first.headers.contains_key(idempotency::REPLAYED_HEADER));
+}
+
+#[tokio::test]
+async fn a_retry_while_the_first_request_runs_is_409_and_never_runs_twice() {
+    let h = Arc::new(harness());
+    let first = tokio::spawn({
+        let h = h.clone();
+        async move { h.send(post_json("/v1/slow", ALICE, Some("k1"), "{}")).await }
+    });
+    h.wait_for_creates(1).await;
+
+    let retry = h.send(post_json("/v1/slow", ALICE, Some("k1"), "{}")).await;
+    assert_eq!(retry.status, StatusCode::CONFLICT);
+    assert_eq!(retry.problem_code(), "conflict");
+    assert_eq!(retry.headers[header::RETRY_AFTER], "1");
+    let other = h.send(post_json("/v1/slow", ALICE, Some("k1"), "[]")).await;
+    assert_eq!(other.problem_code(), "idempotency_mismatch");
+
+    h.gate.notify_one();
+    let first = first.await.unwrap();
+    assert_eq!(first.status, StatusCode::CREATED);
+    let replay = h.send(post_json("/v1/slow", ALICE, Some("k1"), "{}")).await;
+    assert_eq!(replay.bytes, first.bytes);
+    assert_eq!(h.creates(), 1);
+}
+
+#[tokio::test]
+async fn the_response_is_stored_even_when_the_client_hangs_up() {
+    let h = Arc::new(harness());
+    let first = tokio::spawn({
+        let h = h.clone();
+        async move { h.send(post_json("/v1/slow", ALICE, Some("k1"), "{}")).await }
+    });
+    h.wait_for_creates(1).await;
+    first.abort();
+    h.gate.notify_one();
+    h.wait_for_stored().await;
+
+    let retry = h.send(post_json("/v1/slow", ALICE, Some("k1"), "{}")).await;
+    assert_eq!(retry.status, StatusCode::CREATED);
+    assert_eq!(retry.headers[idempotency::REPLAYED_HEADER], "true");
+    assert_eq!(h.creates(), 1);
+}
+
+#[tokio::test]
+async fn read_only_tokens_neither_create_nor_replay() {
+    let h = harness();
+    h.send(post_json("/v1/things", ALICE, Some("k1"), "{}"))
+        .await;
+    let reply = h
+        .send(post_json("/v1/things", READER, Some("k1"), "{}"))
+        .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(reply.problem_code(), "insufficient_scope");
+    assert_eq!(h.creates(), 1);
 }
 
 #[tokio::test]
@@ -248,7 +358,12 @@ async fn errors_and_oversized_responses_are_not_stored() {
         assert!(!reply.headers.contains_key(idempotency::REPLAYED_HEADER));
         assert!(reply.bytes.len() > 64 * 1024);
     }
-    assert!(h.world.uow.state().await.idempotency.entries.is_empty());
+    let idempotency = h.world.uow.state().await.idempotency;
+    assert!(idempotency.entries.is_empty());
+    assert!(
+        idempotency.claims.is_empty(),
+        "failed requests release their key"
+    );
 }
 
 #[tokio::test]

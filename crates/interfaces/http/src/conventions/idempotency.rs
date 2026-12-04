@@ -3,30 +3,40 @@
 //! A `POST` with a JSON body and an `Idempotency-Key` header is eligible; uploads
 //! (`uploadType=…`), tus requests and every other method pass through as if the header were
 //! absent. For an eligible request the middleware authenticates the caller (keys are scoped to
-//! tenant and caller) and hashes method, path, query and body:
+//! tenant and caller; a read-only token is refused with 403 `insufficient_scope` before any
+//! lookup), hashes method, path, query and body, and claims the key:
 //!
-//! - a stored response for the key with the same hash is replayed, without running the handler,
-//!   and marked `Idempotent-Replayed: true`;
-//! - a stored response with another hash answers 422 `idempotency_mismatch`;
-//! - otherwise the handler runs, and a successful JSON response of at most 64 KiB is stored for
-//!   `api.idempotency_ttl_hours`. Errors are not stored, so a failed request can be retried.
+//! - a finished response for the key with the same hash is replayed, with the headers listed in
+//!   [`REPLAYED_HEADERS`], without running the handler, and marked `Idempotent-Replayed: true`;
+//! - a key used with another hash answers 422 `idempotency_mismatch`;
+//! - a key whose first request is still running answers 409 `conflict` with `Retry-After`;
+//! - otherwise the key is reserved and the handler runs. A successful JSON response of at most
+//!   64 KiB is stored for `api.idempotency_ttl_hours`; anything else releases the key, so a
+//!   failed request can be retried.
 //!
-//! Two requests with one key that arrive at the same moment can both run: the first to finish
-//! stores its response, and later retries replay it.
+//! The handler runs in its own task, so its response is recorded even when the client hangs up
+//! mid-request. A reservation whose request never finishes (the process died) lapses after
+//! [`CLAIM_LEASE`].
+
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRequestParts, Request, State};
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_LOCATION, CONTENT_TYPE, ETAG, LAST_MODIFIED, LOCATION, RETRY_AFTER,
+};
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rustdrive_api_types::headers::IDEMPOTENCY_KEY;
 use rustdrive_application::ports::idempotency_store::{
-    IdempotencyKey, MAX_STORED_BODY, StoredResponse,
+    Claim, ClaimRequest, IdempotencyKey, MAX_STORED_BODY, StoredResponse,
 };
-use rustdrive_application::{AppError, ErrorCode, Services};
+use rustdrive_application::{AppError, ErrorCode, RequestContext, Services};
+use rustdrive_domain::Scope;
 use sha2::{Digest, Sha256};
+use tracing::Instrument;
 
 use crate::auth::Authenticated;
 use crate::error::ApiError;
@@ -34,6 +44,16 @@ use crate::state::AppState;
 
 /// Response header set on a replayed response.
 pub const REPLAYED_HEADER: &str = "idempotent-replayed";
+/// Response headers stored and replayed along with status, `Content-Type` and body.
+pub const REPLAYED_HEADERS: [HeaderName; 5] = [
+    ETAG,
+    LOCATION,
+    CONTENT_LOCATION,
+    CACHE_CONTROL,
+    LAST_MODIFIED,
+];
+/// How long a reservation holds when its request never finishes.
+pub const CLAIM_LEASE: Duration = Duration::from_mins(5);
 /// Largest request body hashed (the JSON extractor's own limit).
 const MAX_REQUEST_BODY: usize = 2 * 1024 * 1024;
 /// Longest accepted key (the column allows 255).
@@ -80,6 +100,16 @@ fn key_of(parts: &Parts) -> Result<String, ApiError> {
         })
 }
 
+/// The authenticated caller, who must hold a scope that can create (`write` or `admin`):
+/// a read-only token neither creates nor replays.
+async fn caller(parts: &mut Parts, state: &AppState) -> Result<RequestContext, ApiError> {
+    let Authenticated(ctx) = Authenticated::from_request_parts(parts, state).await?;
+    if !ctx.has_scope(Scope::Admin) {
+        ctx.require_scope(Scope::Write)?;
+    }
+    Ok(ctx)
+}
+
 /// SHA-256 over length-prefixed method, path with query, and body.
 fn request_hash(parts: &Parts, body: &[u8]) -> Vec<u8> {
     let target = parts
@@ -112,7 +142,7 @@ async fn run(
     next: Next,
 ) -> Result<Response, Response> {
     let key = key_of(&parts).map_err(IntoResponse::into_response)?;
-    let Authenticated(ctx) = Authenticated::from_request_parts(&mut parts, state)
+    let ctx = caller(&mut parts, state)
         .await
         .map_err(IntoResponse::into_response)?;
     let body = axum::body::to_bytes(body, MAX_REQUEST_BODY)
@@ -124,12 +154,24 @@ async fn run(
         actor: ctx.subject,
         key,
     };
-    let services = &state.services;
-    if let Some(stored) = lookup(services, &key).await.map_err(err_response)? {
-        return replay(&stored, &hash).map_err(IntoResponse::into_response);
+    let services = state.services.clone();
+    match claim(&services, &key, &hash).await.map_err(err_response)? {
+        Claim::Done(stored) => return replay(&stored, &hash).map_err(IntoResponse::into_response),
+        Claim::InFlight { request_hash } => return Err(in_flight(&request_hash, &hash)),
+        Claim::Acquired => {}
     }
-    let response = next.run(Request::from_parts(parts, Body::from(body))).await;
-    Ok(record(services, &key, hash, response).await)
+    let request = Request::from_parts(parts, Body::from(body));
+    let task = tokio::spawn(
+        async move {
+            let response = next.run(request).await;
+            record(&services, &key, hash, response).await
+        }
+        .in_current_span(),
+    );
+    // A panicking handler leaves the reservation to lapse: whether its effect happened is
+    // unknown, so the key must not be freed for an immediate retry.
+    task.await
+        .map_err(|_| err_response(AppError::internal("the request handler failed")))
 }
 
 fn too_large() -> ApiError {
@@ -140,36 +182,73 @@ fn err_response(err: AppError) -> Response {
     ApiError(err).into_response()
 }
 
-async fn lookup(
+/// Reserves the key in a transaction of its own, so that concurrent requests see it.
+async fn claim(
     services: &Services,
     key: &IdempotencyKey,
-) -> Result<Option<StoredResponse>, AppError> {
+    request_hash: &[u8],
+) -> Result<Claim, AppError> {
     let now = services.clock.now();
+    let request = ClaimRequest {
+        request_hash: request_hash.to_vec(),
+        now,
+        lease_expires_at: now + CLAIM_LEASE,
+    };
     let mut tx = services.uow.begin().await?;
-    let stored = tx.idempotency().get(key, now).await?;
-    tx.rollback().await?;
-    Ok(stored)
+    let claim = tx.idempotency().claim(key, &request).await?;
+    tx.commit().await?;
+    Ok(claim)
+}
+
+/// The key's first request is still running: 422 for another request, 409 for a retry.
+fn in_flight(stored_hash: &[u8], hash: &[u8]) -> Response {
+    if stored_hash != hash {
+        return mismatch().into_response();
+    }
+    let mut response = ApiError::new(
+        ErrorCode::Conflict,
+        "a request with this Idempotency-Key is still in progress",
+    )
+    .into_response();
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from_static("1"));
+    response
+}
+
+fn mismatch() -> ApiError {
+    ApiError::new(
+        ErrorCode::IdempotencyMismatch,
+        "this Idempotency-Key was used with a different request",
+    )
 }
 
 /// The stored response, or 422 when the key was used for another request.
 fn replay(stored: &StoredResponse, hash: &[u8]) -> Result<Response, ApiError> {
     if stored.request_hash != hash {
-        return Err(ApiError::new(
-            ErrorCode::IdempotencyMismatch,
-            "this Idempotency-Key was used with a different request",
-        ));
+        return Err(mismatch());
     }
     let status = StatusCode::from_u16(stored.status).unwrap_or(StatusCode::OK);
     let content_type = HeaderValue::from_str(&stored.content_type)
         .unwrap_or(HeaderValue::from_static("application/json"));
     let mut response = (status, Bytes::from(stored.body.clone())).into_response();
     let headers = response.headers_mut();
+    for (name, value) in &stored.headers {
+        let parsed = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(value),
+        );
+        if let (Ok(name), Ok(value)) = parsed {
+            headers.append(name, value);
+        }
+    }
     headers.insert(CONTENT_TYPE, content_type);
     headers.insert(REPLAYED_HEADER, HeaderValue::from_static("true"));
     Ok(response)
 }
 
-/// Stores a successful JSON response and returns it (rebuilt from its buffered body).
+/// Stores a successful JSON response of at most [`MAX_STORED_BODY`] and returns it (rebuilt
+/// from its buffered body); releases the key for anything else.
 async fn record(
     services: &Services,
     key: &IdempotencyKey,
@@ -178,28 +257,33 @@ async fn record(
 ) -> Response {
     let storable = response.status().is_success() && is_json(response.headers().get(CONTENT_TYPE));
     if !storable {
+        release(services, key, &request_hash).await;
         return response;
     }
     let (parts, body) = response.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        release(services, key, &request_hash).await;
         return err_response(AppError::internal("could not buffer the response body"));
     };
-    if bytes.len() <= MAX_STORED_BODY {
+    if bytes.len() > MAX_STORED_BODY {
+        release(services, key, &request_hash).await;
+    } else {
         let now = services.clock.now();
         let stored = StoredResponse {
             request_hash,
             status: parts.status.as_u16(),
             content_type: content_type_of(&parts.headers),
+            headers: replayed_headers(&parts.headers),
             body: bytes.to_vec(),
             created_at: now,
             expires_at: now + services.settings.idempotency_ttl,
         };
-        store(services, key, &stored).await;
+        complete(services, key, &stored).await;
     }
     Response::from_parts(parts, Body::from(bytes))
 }
 
-fn content_type_of(headers: &axum::http::HeaderMap) -> String {
+fn content_type_of(headers: &HeaderMap) -> String {
     headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -207,22 +291,49 @@ fn content_type_of(headers: &axum::http::HeaderMap) -> String {
         .to_owned()
 }
 
+/// The [`REPLAYED_HEADERS`] of a response, in order.
+fn replayed_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+    REPLAYED_HEADERS
+        .iter()
+        .flat_map(|name| {
+            headers
+                .get_all(name)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .map(|v| (name.as_str().to_owned(), v.to_owned()))
+        })
+        .collect()
+}
+
 /// Best effort: the effect already happened, so a failure to store is logged, not returned.
-/// A `conflict` means a concurrent request with the same key stored its response first.
-async fn store(services: &Services, key: &IdempotencyKey, stored: &StoredResponse) {
+/// The reservation then lapses after [`CLAIM_LEASE`].
+async fn complete(services: &Services, key: &IdempotencyKey, stored: &StoredResponse) {
     let result = async {
         let mut tx = services.uow.begin().await?;
-        tx.idempotency().put(key, stored).await?;
+        tx.idempotency().complete(key, stored).await?;
         tx.commit().await
     }
     .await;
     if let Err(err) = result {
-        log_store_failure(&err);
+        log_failure("idempotent response not stored", &err);
     }
 }
 
-fn log_store_failure(err: &AppError) {
-    tracing::warn!(code = %err.code(), error = ?err, "idempotent response not stored");
+/// Best effort as well: an unreleased reservation lapses after [`CLAIM_LEASE`].
+async fn release(services: &Services, key: &IdempotencyKey, request_hash: &[u8]) {
+    let result = async {
+        let mut tx = services.uow.begin().await?;
+        tx.idempotency().release(key, request_hash).await?;
+        tx.commit().await
+    }
+    .await;
+    if let Err(err) = result {
+        log_failure("idempotency key not released", &err);
+    }
+}
+
+fn log_failure(message: &str, err: &AppError) {
+    tracing::warn!(code = %err.code(), error = ?err, "{message}");
 }
 
 #[cfg(test)]
@@ -279,5 +390,21 @@ mod tests {
         assert_eq!(base, request_hash(&a, b"{}"));
         assert_ne!(base, request_hash(&b, b"{}"));
         assert_ne!(base, request_hash(&a, b"{ }"));
+    }
+
+    #[test]
+    fn only_listed_headers_are_kept_for_replay() {
+        let mut headers = HeaderMap::new();
+        headers.insert(ETAG, HeaderValue::from_static("\"t\""));
+        headers.insert(LOCATION, HeaderValue::from_static("/v1/files/1"));
+        headers.insert("x-request-id", HeaderValue::from_static("r1"));
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        assert_eq!(
+            replayed_headers(&headers),
+            vec![
+                ("etag".to_owned(), "\"t\"".to_owned()),
+                ("location".to_owned(), "/v1/files/1".to_owned()),
+            ]
+        );
     }
 }
