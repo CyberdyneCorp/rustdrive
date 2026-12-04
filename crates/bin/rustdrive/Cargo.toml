@@ -19,6 +19,7 @@ rustdrive-application.workspace = true
 rustdrive-auth-pyloros.workspace = true
 rustdrive-domain.workspace = true
 rustdrive-http.workspace = true
+rustdrive-kms.workspace = true
 rustdrive-postgres.workspace = true
 rustdrive-rustfs.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
