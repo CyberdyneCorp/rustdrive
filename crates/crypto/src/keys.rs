@@ -72,6 +72,9 @@ const LOCATOR_LABEL: &[u8] = b"rustdrive/v1/locator";
 const OBJECT_NAME_LABEL: &[u8] = b"rustdrive/v1/object-name";
 const WRAP_LABEL: &[u8] = b"rustdrive/v1/dek-wrap";
 const WRAP_VERSION: u8 = 1;
+const DEK_CHECK_LABEL: &[u8] = b"rustdrive/v1/dek-check";
+/// Length of the key check value stored in an encryptor state.
+pub(crate) const KEY_CHECK_LEN: usize = 16;
 
 /// SHA-256 of a blob's plaintext.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -159,6 +162,34 @@ impl Dek {
         let dek = Self(okm);
         okm.zeroize();
         dek
+    }
+
+    /// Key check value binding a resumable encryptor state to this DEK:
+    /// the first 16 bytes of `HMAC-SHA256(dek, "rustdrive/v1/dek-check" ‖ nonce prefix)`.
+    pub(crate) fn check_value(&self, nonce_prefix: &[u8]) -> [u8; KEY_CHECK_LEN] {
+        let mac = self.check_mac(nonce_prefix).finalize().into_bytes();
+        let mut out = [0u8; KEY_CHECK_LEN];
+        out.copy_from_slice(&mac[..KEY_CHECK_LEN]);
+        out
+    }
+
+    /// Compares `check` with [`Dek::check_value`] in constant time.
+    pub(crate) fn verify_check_value(
+        &self,
+        nonce_prefix: &[u8],
+        check: &[u8; KEY_CHECK_LEN],
+    ) -> Result<(), CryptoError> {
+        self.check_mac(nonce_prefix)
+            .verify_truncated_left(check)
+            .map_err(|_| CryptoError::KeyMismatch)
+    }
+
+    fn check_mac(&self, nonce_prefix: &[u8]) -> Hmac<Sha256> {
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&self.0)
+            .expect("HMAC accepts keys of any length");
+        mac.update(DEK_CHECK_LABEL);
+        mac.update(nonce_prefix);
+        mac
     }
 }
 

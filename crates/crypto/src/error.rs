@@ -32,6 +32,8 @@ pub enum CryptoError {
         /// Offset the caller tried to resume at.
         actual: u64,
     },
+    /// A resume was attempted with a DEK other than the one the checkpoint was taken with.
+    KeyMismatch,
     /// The content would need more segments than the 32-bit counter allows.
     TooLarge,
     /// The requested plaintext range starts at or beyond the end of the content.
@@ -65,6 +67,7 @@ impl fmt::Display for CryptoError {
                     "resume offset {actual} does not match checkpoint offset {expected}"
                 )
             }
+            Self::KeyMismatch => f.write_str("checkpoint was taken with a different key"),
             Self::TooLarge => f.write_str("content exceeds the segment counter"),
             Self::RangeNotSatisfiable => f.write_str("range not satisfiable"),
             Self::EmptyRange => f.write_str("empty range"),

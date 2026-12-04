@@ -319,6 +319,49 @@ fn malformed_encryptor_state_is_rejected() {
     }
 }
 
+/// Regression: an out-of-range counter used to parse, and `plaintext_offset` then
+/// overflowed (a panic in debug builds) inside `Encryptor::resume`.
+#[test]
+fn encryptor_state_with_oversized_counter_is_rejected() {
+    let dek = Dek::generate().unwrap();
+    let state = Encryptor::new(&dek, header(CipherKind::XChaCha20Poly1305, SEG))
+        .checkpoint()
+        .unwrap()
+        .to_bytes();
+    let with_counter = |counter: u64| {
+        let mut bytes = state.clone();
+        bytes[1..9].copy_from_slice(&counter.to_be_bytes());
+        EncryptorState::from_bytes(&bytes)
+    };
+    for counter in [u64::from(u32::MAX) + 1, u64::MAX] {
+        assert_eq!(with_counter(counter), Err(CryptoError::MalformedState));
+    }
+    let largest = with_counter(u64::from(u32::MAX)).unwrap();
+    assert_eq!(largest.plaintext_offset(), u64::from(u32::MAX) * SEG as u64);
+    assert!(largest.ciphertext_offset() > largest.plaintext_offset());
+}
+
+#[test]
+fn resume_with_another_dek_is_rejected() {
+    let dek = Dek::generate().unwrap();
+    let mut encryptor = Encryptor::new(&dek, header(CipherKind::Aes256Gcm, SEG));
+    encryptor.update(&data(SEG), &mut Vec::new()).unwrap();
+    let state = encryptor.checkpoint().unwrap();
+    let other = Dek::generate().unwrap();
+    assert_eq!(
+        Encryptor::resume(&other, state.clone(), SEG as u64).unwrap_err(),
+        CryptoError::KeyMismatch
+    );
+    let mut tampered = state.to_bytes();
+    tampered[9] ^= 1;
+    let tampered = EncryptorState::from_bytes(&tampered).unwrap();
+    assert_eq!(
+        Encryptor::resume(&dek, tampered, SEG as u64).unwrap_err(),
+        CryptoError::KeyMismatch
+    );
+    assert!(Encryptor::resume(&dek, state, SEG as u64).is_ok());
+}
+
 fn decrypt_range(
     dek: &Dek,
     header: &Header,

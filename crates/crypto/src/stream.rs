@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 use crate::cipher::{Aead, TAG_LEN};
 use crate::error::CryptoError;
 use crate::header::Header;
-use crate::keys::Dek;
+use crate::keys::{Dek, KEY_CHECK_LEN};
 use crate::layout::Layout;
 
 /// A DEK bound to one blob header: seals and opens individual segments.
@@ -103,6 +103,7 @@ fn counter(index: u64) -> Result<u32, CryptoError> {
 #[derive(Debug)]
 pub struct Encryptor {
     cipher: SegmentCipher,
+    key_check: [u8; KEY_CHECK_LEN],
     next_segment: u64,
     buffer: Zeroizing<Vec<u8>>,
 }
@@ -116,6 +117,7 @@ impl Encryptor {
     fn at(dek: &Dek, header: Header, next_segment: u64) -> Self {
         let capacity = header.segment_size() as usize;
         Self {
+            key_check: dek.check_value(header.nonce_prefix()),
             cipher: SegmentCipher::new(dek, header),
             next_segment,
             buffer: Zeroizing::new(Vec::with_capacity(capacity)),
@@ -151,23 +153,41 @@ impl Encryptor {
 
     /// Captures the state needed to continue this blob elsewhere (another request or node).
     ///
-    /// It holds no key and no plaintext, so it can be stored as is. Only possible on a segment
-    /// boundary; otherwise fails with [`CryptoError::UnalignedCheckpoint`]. tus chunks are
-    /// multiples of 5 MiB, so a chunk always ends on a 1 MiB segment boundary.
+    /// It holds no key and no plaintext, so it can be stored as is; it does hold a key check
+    /// value so that [`Encryptor::resume`] can refuse a different DEK. Only possible on a
+    /// segment boundary; otherwise fails with [`CryptoError::UnalignedCheckpoint`]. tus chunks
+    /// are multiples of 5 MiB, so a chunk always ends on a 1 MiB segment boundary. Fails with
+    /// [`CryptoError::TooLarge`] once the segment counter is exhausted.
     pub fn checkpoint(&self) -> Result<EncryptorState, CryptoError> {
         if !self.buffer.is_empty() {
             return Err(CryptoError::UnalignedCheckpoint {
                 buffered: self.buffer.len(),
             });
         }
+        if self.next_segment > MAX_NEXT_SEGMENT {
+            return Err(CryptoError::TooLarge);
+        }
         Ok(EncryptorState {
             header: self.cipher.header().clone(),
             next_segment: self.next_segment,
+            key_check: self.key_check,
         })
     }
 
     /// Continues a blob from `state`. `plaintext_offset` is the number of plaintext bytes the
-    /// caller has already committed and must match the checkpoint.
+    /// caller has already committed and must match the checkpoint, and `dek` must be the key
+    /// the checkpoint was taken with ([`CryptoError::KeyMismatch`] otherwise).
+    ///
+    /// # Nonce safety
+    ///
+    /// Segment nonces are deterministic (`prefix ‖ index ‖ flag`), so resuming the same state
+    /// twice reuses nonces. That is harmless only if both runs encrypt byte-identical
+    /// plaintext. Encrypting different plaintext from the same checkpoint under the same DEK
+    /// leaks the XOR of the two plaintexts and the one-time authentication key, which allows
+    /// forgeries. A checkpoint must therefore be consumed at most once per distinct
+    /// plaintext: persist the new checkpoint atomically with the ciphertext it covers, or,
+    /// if a chunk fails after any of its ciphertext may have been stored, restart the blob
+    /// with a fresh header (new nonce prefix) or a fresh DEK.
     pub fn resume(
         dek: &Dek,
         state: EncryptorState,
@@ -180,18 +200,25 @@ impl Encryptor {
                 actual: plaintext_offset,
             });
         }
+        dek.verify_check_value(state.header.nonce_prefix(), &state.key_check)?;
         Ok(Self::at(dek, state.header, state.next_segment))
     }
 }
 
 const STATE_VERSION: u8 = 1;
+/// `version (1) ‖ next segment (8) ‖ key check (16)`, followed by the header.
+const STATE_FIXED_LEN: usize = 1 + 8 + KEY_CHECK_LEN;
+/// Largest resumable next segment: the counter is 32 bits and the final segment still needs
+/// an index of its own.
+const MAX_NEXT_SEGMENT: u64 = u32::MAX as u64;
 
 /// Serializable encryptor checkpoint: the header (cipher, key version, segment size, nonce
-/// prefix) and the next segment index. Contains no secret.
+/// prefix), the next segment index and a key check value. Contains no secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncryptorState {
     header: Header,
     next_segment: u64,
+    key_check: [u8; KEY_CHECK_LEN],
 }
 
 impl EncryptorState {
@@ -200,13 +227,14 @@ impl EncryptorState {
         &self.header
     }
 
-    /// Index of the next segment to encrypt.
+    /// Index of the next segment to encrypt (at most `u32::MAX`).
     pub const fn next_segment(&self) -> u64 {
         self.next_segment
     }
 
     /// Plaintext bytes encrypted so far.
     pub fn plaintext_offset(&self) -> u64 {
+        // Cannot overflow: next_segment <= u32::MAX and segment_size <= 16 MiB.
         self.next_segment * u64::from(self.header.segment_size())
     }
 
@@ -216,10 +244,11 @@ impl EncryptorState {
         layout.header_len() + self.next_segment * (layout.segment_size() + TAG_LEN as u64)
     }
 
-    /// Encodes the state: `version ‖ next segment (u64 BE) ‖ header`.
+    /// Encodes the state: `version ‖ next segment (u64 BE) ‖ key check (16) ‖ header`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = vec![STATE_VERSION];
         out.extend_from_slice(&self.next_segment.to_be_bytes());
+        out.extend_from_slice(&self.key_check);
         out.extend_from_slice(&self.header.encode());
         out
     }
@@ -229,16 +258,24 @@ impl EncryptorState {
         let [STATE_VERSION, rest @ ..] = bytes else {
             return Err(CryptoError::MalformedState);
         };
-        let (counter, header) = rest
+        let (counter, rest) = rest
             .split_first_chunk::<8>()
             .ok_or(CryptoError::MalformedState)?;
+        let (key_check, header) = rest
+            .split_first_chunk::<KEY_CHECK_LEN>()
+            .ok_or(CryptoError::MalformedState)?;
+        let next_segment = u64::from_be_bytes(*counter);
+        if next_segment > MAX_NEXT_SEGMENT {
+            return Err(CryptoError::MalformedState);
+        }
         let header = Header::decode(header)?;
-        if bytes.len() != 9 + header.encoded_len() {
+        if bytes.len() != STATE_FIXED_LEN + header.encoded_len() {
             return Err(CryptoError::MalformedState);
         }
         Ok(Self {
             header,
-            next_segment: u64::from_be_bytes(*counter),
+            next_segment,
+            key_check: *key_check,
         })
     }
 }
