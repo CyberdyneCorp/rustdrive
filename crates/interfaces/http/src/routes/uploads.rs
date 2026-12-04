@@ -111,13 +111,18 @@ pub(crate) async fn upload_offset(
     State(app): State<AppState>,
     RequireScope { ctx, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
-    match uc::upload_progress(&app.services, &ctx, UploadId::from_uuid(id)).await {
+    let progress = async {
+        check_version(&headers)?;
+        Ok::<_, ApiError>(uc::upload_progress(&app.services, &ctx, UploadId::from_uuid(id)).await?)
+    };
+    match progress.await {
         Ok(progress) => tus_response(StatusCode::OK, |h| {
             h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
             progress_headers(h, &progress);
         }),
-        Err(err) => tus_error(err.into()),
+        Err(err) => tus_error(err),
     }
 }
 
@@ -177,10 +182,15 @@ pub(crate) async fn terminate_upload(
     State(app): State<AppState>,
     RequireScope { ctx, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
-    match uc::terminate_upload(&app.services, &ctx, UploadId::from_uuid(id)).await {
+    let terminated = async {
+        check_version(&headers)?;
+        Ok::<_, ApiError>(uc::terminate_upload(&app.services, &ctx, UploadId::from_uuid(id)).await?)
+    };
+    match terminated.await {
         Ok(()) => tus_response(StatusCode::NO_CONTENT, |_| {}),
-        Err(err) => tus_error(err.into()),
+        Err(err) => tus_error(err),
     }
 }
 

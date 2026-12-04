@@ -283,6 +283,37 @@ async fn creating_an_upload_checks_its_headers() {
     assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED);
 }
 
+/// tus 1.0: every request but `OPTIONS` that names another protocol version is refused.
+#[tokio::test]
+async fn every_tus_method_refuses_a_foreign_protocol_version() {
+    let env = env().await;
+    let app = node(&env, env.world.services.clone());
+    let data = pattern(10);
+    let location = start(&app, &env, "a.bin", data.len()).await;
+    let old = |method: Method, body: Body| {
+        request(method, &location, ALICE)
+            .header("tus-resumable", "0.2.2")
+            .header("content-type", "application/offset+octet-stream")
+            .header("upload-offset", 0)
+            .header("content-length", 10)
+            .body(body)
+            .unwrap()
+    };
+
+    for (method, body) in [
+        (Method::HEAD, Body::empty()),
+        (Method::PATCH, Body::from(data.clone())),
+        (Method::DELETE, Body::empty()),
+    ] {
+        let res = send(&app, old(method.clone(), body)).await;
+        assert_eq!(res.status(), StatusCode::PRECONDITION_FAILED, "{method}");
+        assert_eq!(header(&res, "tus-resumable").as_deref(), Some("1.0.0"));
+    }
+    let res = send(&app, head(&location, ALICE)).await;
+    assert_eq!(res.status(), StatusCode::OK, "the upload is untouched");
+    assert_eq!(header(&res, "upload-offset").as_deref(), Some("0"));
+}
+
 #[tokio::test]
 async fn an_empty_upload_is_committed_on_creation() {
     let env = env().await;
