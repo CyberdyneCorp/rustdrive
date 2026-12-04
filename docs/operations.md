@@ -67,11 +67,11 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `database.audit_url` | `database.url` | | Connection of the audit writer, the only database role allowed to append to `audit_log` (secret). Use a separate role in production |
 | `database.audit_url_file` | | | File holding `database.audit_url` |
 | `database.max_connections` | `10` | | Pool size per process |
-| `blob.endpoint` | | api | S3 endpoint of RustFS (or another S3-compatible store). Must be `https://` unless `blob.allow_http` is set |
+| `blob.endpoint` | | api, worker | S3 endpoint of RustFS (or another S3-compatible store). Must be `https://` unless `blob.allow_http` is set |
 | `blob.region` | `us-east-1` | | S3 region |
 | `blob.bucket` | `rustdrive` | | Bucket holding blobs |
-| `blob.access_key_id` | | api | S3 access key ID |
-| `blob.secret_access_key` | | api | S3 secret key (secret) |
+| `blob.access_key_id` | | api, worker | S3 access key ID |
+| `blob.secret_access_key` | | api, worker | S3 secret key (secret) |
 | `blob.secret_access_key_file` | | | File holding `blob.secret_access_key` |
 | `blob.force_path_style` | `true` | | Path-style addressing; RustFS and MinIO need it |
 | `blob.allow_http` | `false` | | Allow a plain `http://` endpoint. Development only |
@@ -197,3 +197,11 @@ Worker nodes (`--role worker`) run durable jobs from the `jobs` table and the pe
 - **Dead letters.** `GET /v1/admin/jobs?state=dead` lists dead jobs and `POST /v1/admin/jobs/{jobId}/requeue` puts one back in the queue with fresh attempts. Both need the `rustdrive:admin` scope and the `drive.admin.jobs` permission; a requeue is audited (`admin.job_requeued`).
 - **Singletons.** Each singleton task (trash purge, upload expiry, audit writer, checkpoints) runs on the one worker node that holds its PostgreSQL session-level advisory lock; the others stand by and take over at their next interval once the holder stops or its database session ends. A held singleton keeps one pooled connection checked out, so size `database.max_connections` for `jobs.concurrency` plus the number of singletons.
 - **Shutdown.** On a stop signal a worker claims nothing more, lets running jobs and ticks finish within `shutdown.drain_seconds`, and releases its singleton locks. A job cut off by the drain deadline is picked up by another worker after its lease expires.
+
+## Uploads
+
+- **Simple uploads** (`POST /v1/files?uploadType=media`) take at most `upload.simple_max_bytes` (413 above, pointing to resumable uploads). The body is hashed, encrypted under the convergent DEK (a random DEK below a confidential folder), staged, and committed with the blob, version, node and event in one transaction. Content the tenant already stores is not written again (dedup by tenant locator).
+- **Resumable uploads** (tus 1.0 with `creation` and `termination`, `/v1/uploads`) take at most `upload.max_bytes`. Every chunk but the last must be a multiple of 5 MiB (`Rustdrive-Chunk-Multiple`); a chunk at the wrong offset is 409 `offset_mismatch`, and another user's upload is 404. Upload state (offset, multipart parts, and the SHA-256 and encryptor checkpoints sealed under the tenant KEK) is in PostgreSQL, so any API node takes the next chunk. The final chunk stores the last bytes and then commits; if the commit fails (for example a name conflict or a rejecting hook), the bytes stay staged and `HEAD` or an empty `PATCH` at the final offset retries the commit. Once committed, `HEAD` and the final `PATCH` carry `Rustdrive-File-Id`.
+- **Expiry.** The `upload.expiry` singleton (worker role, every 5 minutes) removes uploads older than `upload.expiry_hours`, whatever their state: it aborts the multipart upload, deletes the staging object and deletes the row. A completed upload's row is kept until then so a client can still read its result with `HEAD`. The worker role therefore needs the `blob.*` settings.
+- **Metrics.** `rustdrive_upload_bytes_total` counts the request body bytes upload handlers read on the node, simple and resumable.
+- **Known limitation.** If the database write after the final chunk of a multi-chunk upload fails after the multipart upload was completed, the stored checkpoint no longer matches the staging object and the upload cannot continue; the client must start a new upload, and expiry removes the old one.
