@@ -59,7 +59,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | --- | --- | --- | --- |
 | `api.listen` | `0.0.0.0:8080` | | Address the api role listens on |
 | `api.probe_timeout_ms` | `2000` | | Upper bound for one readiness probe |
-| `api.signing_key` | | | HMAC key for page tokens and change-feed cursors (secret). Every api node must use the same key; without it each process signs with a random key (single-node development only) |
+| `api.signing_key` | | | HMAC key for page tokens and change-feed cursors (secret), at least 32 bytes. Every api node must use the same key; without it each process signs with a random key (single-node development only) |
 | `api.signing_key_file` | | | File holding `api.signing_key` |
 | `api.idempotency_ttl_hours` | `24` | | How long a stored `Idempotency-Key` response is replayed |
 | `database.url` | | api, worker | PostgreSQL connection string (secret) |
