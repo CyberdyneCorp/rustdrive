@@ -105,6 +105,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `jobs.kinds.<kind>.max_attempts` | `jobs.max_attempts` | | Attempts before a job of that kind is dead-lettered |
 | `audit.checkpoint_every_entries` | `1000` | | Write a signed checkpoint after this many new entries of a tenant... |
 | `audit.checkpoint_every_seconds` | `300` | | ...or after this many seconds, whichever comes first |
+| `audit.retired_signing_key_ids` | `[]` | | Former `kms.signing_key_id` values whose checkpoints verification still accepts. A checkpoint signed by any other key fails verification |
 | `observability.metrics_addr` | `127.0.0.1:9464` | | Address of the Prometheus `/metrics` listener, served by every role |
 | `shutdown.readiness_grace_seconds` | `5` | | After a stop signal, keep serving with `/readyz` at 503 for this long |
 | `shutdown.drain_seconds` | `30` | | Then wait at most this long for in-flight requests |
@@ -133,6 +134,8 @@ The api role serves the REST API under `/v1` and its OpenAPI 3.1 document at `GE
 ## Startup and the database schema
 
 `serve` refuses to start when the database schema is behind the binary and tells you to run `rustdrive migrate`. If the database is unreachable at startup, the process starts anyway; `/readyz` reports `database` as failing until it is reachable and current.
+
+Both `rustdrive migrate` and `--migrate-on-start` connect with `database.url`, and the role that runs the migrations owns the tables. In production `database.url` is the `rustdrive_api` login, which must not own the tables: an owner is not bound by grants and can disable the audit triggers ([audit.md](audit.md#database-roles)). Run `rustdrive migrate` with `RUSTDRIVE_DATABASE__URL` set to a separate schema-owner credential, and do not use `--migrate-on-start` there.
 
 ## Shutdown
 

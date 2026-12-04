@@ -15,6 +15,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize, Serializer};
 
 use rustdrive_application::Settings;
+use rustdrive_application::audit::{CheckpointPolicy, DEFAULT_BATCH, VerifyPolicy};
 use rustdrive_domain::DepthLimit;
 
 use crate::roles::{Role, RoleSet};
@@ -303,6 +304,8 @@ pub struct AuditConfig {
     /// `checkpoint_every_seconds`, whichever comes first.
     pub checkpoint_every_entries: u64,
     pub checkpoint_every_seconds: u64,
+    /// Former `kms.signing_key_id` values whose checkpoints verification still accepts.
+    pub retired_signing_key_ids: Vec<String>,
 }
 
 impl Default for AuditConfig {
@@ -310,6 +313,7 @@ impl Default for AuditConfig {
         Self {
             checkpoint_every_entries: 1000,
             checkpoint_every_seconds: 300,
+            retired_signing_key_ids: Vec::new(),
         }
     }
 }
@@ -455,7 +459,28 @@ impl Config {
             upload_expiry: Duration::from_secs(self.upload.expiry_hours * HOUR),
             event_retention: Duration::from_secs(self.changes.retention_days * DAY),
             idempotency_ttl: Duration::from_secs(self.api.idempotency_ttl_hours * HOUR),
+            audit_verify: self.audit_verify_policy(),
         }
+    }
+
+    /// The audit writer's checkpoint policy.
+    pub fn checkpoint_policy(&self) -> CheckpointPolicy {
+        CheckpointPolicy {
+            every_entries: self.audit.checkpoint_every_entries,
+            every: Duration::from_secs(self.audit.checkpoint_every_seconds),
+        }
+    }
+
+    /// What audit verification requires: the writer's checkpoint coverage, and checkpoints
+    /// signed by `kms.signing_key_id` or a retired signing key.
+    pub fn audit_verify_policy(&self) -> VerifyPolicy {
+        let current = std::iter::once(self.kms.signing_key_id.clone());
+        let retired = self.audit.retired_signing_key_ids.iter().cloned();
+        VerifyPolicy::for_writer(
+            self.checkpoint_policy(),
+            DEFAULT_BATCH,
+            current.chain(retired),
+        )
     }
 
     /// The audit writer's connection: `database.audit_url`, else `database.url`.
@@ -759,6 +784,21 @@ mod tests {
         assert_eq!(ours.upload_expiry, app.upload_expiry);
         assert_eq!(ours.event_retention, app.event_retention);
         assert_eq!(ours.idempotency_ttl, app.idempotency_ttl);
+        assert_eq!(ours.audit_verify, app.audit_verify);
+    }
+
+    #[test]
+    fn audit_verification_trusts_the_current_and_retired_signing_keys() {
+        jailed(|jail| {
+            jail.set_env("RUSTDRIVE_KMS__SIGNING_KEY_ID", "audit-2027");
+            jail.set_env("RUSTDRIVE_AUDIT__RETIRED_SIGNING_KEY_IDS", "[audit-2026]");
+            jail.set_env("RUSTDRIVE_AUDIT__CHECKPOINT_EVERY_ENTRIES", "10");
+            let policy = Config::load(None).unwrap().audit_verify_policy();
+            let keys: Vec<_> = policy.signing_keys.iter().map(String::as_str).collect();
+            assert_eq!(keys, ["audit-2026", "audit-2027"]);
+            assert_eq!(policy.max_unsigned_entries, 10 + u64::from(DEFAULT_BATCH));
+            Ok(())
+        });
     }
 
     #[test]
