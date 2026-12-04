@@ -159,11 +159,11 @@ async fn rotation_rewraps_every_dek_and_content_still_reads() {
 async fn a_killed_rotation_resumes_from_its_recorded_progress() {
     let (world, blobs) = world_with_blobs(5).await;
     let s = &world.services;
-    let rotation = rotate(s, &world.admin_ctx("root")).await.unwrap();
+    rotate(s, &world.admin_ctx("root")).await.unwrap();
 
     // The first worker commits one batch, then dies.
     let first = fresh_manager(&world);
-    let step = first.rotation_step(world.tenant(), rotation.id, 2).await;
+    let step = first.rotation_step(world.tenant(), 2).await;
     assert_eq!(step.unwrap(), Step::More);
     drop(first);
     let progress = status(s, &world.admin_ctx("root")).await.unwrap();
@@ -205,9 +205,9 @@ async fn blobs_committed_behind_the_cursor_are_caught_by_the_final_pass() {
     tx.blobs().destroy(world.tenant(), late_blob).await.unwrap();
     tx.commit().await.unwrap();
 
-    let rotation = rotate(s, &world.admin_ctx("root")).await.unwrap();
+    rotate(s, &world.admin_ctx("root")).await.unwrap();
     let keys = fresh_manager(&world);
-    let step = keys.rotation_step(world.tenant(), rotation.id, 10).await;
+    let step = keys.rotation_step(world.tenant(), 10).await;
     assert_eq!(
         step.unwrap(),
         Step::More,
@@ -223,12 +223,7 @@ async fn blobs_committed_behind_the_cursor_are_caught_by_the_final_pass() {
         .blobs
         .insert(hidden.id, hidden);
 
-    while keys
-        .rotation_step(world.tenant(), rotation.id, 10)
-        .await
-        .unwrap()
-        == Step::More
-    {}
+    while keys.rotation_step(world.tenant(), 10).await.unwrap() == Step::More {}
     assert_eq!(blob_versions(&world).await, [2; 3]);
     assert_eq!(read(&world, &s.keys, late_blob).await.unwrap(), late);
 }
@@ -275,11 +270,46 @@ async fn a_rotation_after_completion_starts_the_next_version() {
 }
 
 #[tokio::test]
-async fn a_job_without_a_rotation_fails_permanently() {
+async fn a_job_with_no_rotation_running_does_nothing() {
     let world = World::new();
     let job = RotationJob::new(KeyManager::from_services(&world.services));
     crate::jobs::testing::enqueue(&world, ROTATE_KIND, 3).await;
-    assert_eq!(run_next(&runner(&world, job)).await, Some(Finished::Dead));
+    assert_eq!(
+        run_next(&runner(&world, job)).await,
+        Some(Finished::Succeeded)
+    );
+}
+
+/// Regression: the job queued for a rotation that a shred failed is still queued when the next
+/// rotation starts, so the new rotation's job deduplicates onto it. That job must serve the
+/// new rotation rather than the one its payload names.
+#[tokio::test]
+async fn a_job_queued_for_a_shredded_rotation_serves_the_next_one() {
+    let (world, _) = world_with_blobs(2).await;
+    let s = &world.services;
+    let admin = world.admin_ctx("root");
+    rotate(s, &admin).await.unwrap();
+    let confirm = ShredTarget::Tenant {
+        confirm: world.tenant(),
+    };
+    shred(s, &admin, confirm).await.unwrap();
+    let fresh = store(&world, 50, b"after the shred").await;
+    let next = rotate(s, &admin).await.unwrap();
+    assert_eq!(
+        jobs(&world, JobState::Queued).await,
+        1,
+        "one job per tenant"
+    );
+
+    let job = RotationJob::new(KeyManager::from_services(s));
+    assert_eq!(
+        run_next(&runner(&world, job)).await,
+        Some(Finished::Succeeded)
+    );
+    let done = status(s, &admin).await.unwrap().rotation.unwrap();
+    assert_eq!((done.id, done.state), (next.id, RotationState::Completed));
+    let state = world.uow.state().await;
+    assert_eq!(state.blobs.blobs[&fresh].kek_version, next.to);
 }
 
 // --- shredding -----------------------------------------------------------------------------
@@ -408,7 +438,7 @@ async fn a_rotation_whose_target_was_shredded_fails_instead_of_running_on() {
     let (world, _) = world_with_blobs(1).await;
     let s = &world.services;
     let admin = world.admin_ctx("root");
-    let rotation = rotate(s, &admin).await.unwrap();
+    rotate(s, &admin).await.unwrap();
     let confirm = ShredTarget::Tenant {
         confirm: world.tenant(),
     };
@@ -422,7 +452,7 @@ async fn a_rotation_whose_target_was_shredded_fails_instead_of_running_on() {
         row.finished_at = None;
     }
     let keys = KeyManager::from_services(s);
-    let step = keys.rotation_step(world.tenant(), rotation.id, 10).await;
+    let step = keys.rotation_step(world.tenant(), 10).await;
     assert_eq!(step.unwrap(), Step::Done);
     let failed = status(s, &admin).await.unwrap().rotation.unwrap();
     assert_eq!(failed.state, RotationState::Failed);

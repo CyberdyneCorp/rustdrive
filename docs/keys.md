@@ -21,7 +21,7 @@ A caller without the permission gets 403 `forbidden`, and the denial is written 
 
 The retired KEK stays readable: an upload started before the rotation may commit a blob under it later, and the next rotation re-wraps such blobs (it re-wraps every DEK not under the target version).
 
-**Resuming.** A killed worker loses at most the batch in flight: the job is retried after its lease expires and continues from the recorded progress, on any worker. If the job used up its attempts (it is dead-lettered), run `rotate` again: while a rotation is running, `rotate` returns it and queues its job again instead of starting another. One rotation runs per tenant at a time; a concurrent start answers 409 `conflict`.
+**Resuming.** A killed worker loses at most the batch in flight: the job is retried after its lease expires and continues from the recorded progress, on any worker. If the job used up its attempts (it is dead-lettered), run `rotate` again: while a rotation is running, `rotate` returns it and queues its job again instead of starting another. One rotation runs per tenant at a time; a concurrent start answers 409 `conflict`. A tenant has at most one queued or running `keys.rotate` job, and it works on whichever rotation is running when it runs, so a job queued before a shred also serves the rotation started after it.
 
 **Caches.** Unwrapped KEKs are cached per process ([encryption.md](encryption.md)). The process that starts or finishes a rotation, or shreds, drops the tenant's cached keys; other processes read the active KEK and destroyed states from the database on every use, so they see the change at once.
 

@@ -119,9 +119,8 @@ async fn status_and_rotation_report_kek_versions_and_progress() {
     assert_eq!(started["state"], "running");
 
     // The worker re-wraps the DEKs.
-    let id = Uuid::parse_str(started["id"].as_str().unwrap()).unwrap();
     let keys = KeyManager::from_services(&world.services);
-    while keys.rotation_step(world.tenant(), id, 10).await.unwrap() == Step::More {}
+    while keys.rotation_step(world.tenant(), 10).await.unwrap() == Step::More {}
 
     let (_, body) = send(&world, Method::GET, "/v1/admin/keys", ADMIN, None).await;
     assert_eq!(body["activeKekVersion"], 2);

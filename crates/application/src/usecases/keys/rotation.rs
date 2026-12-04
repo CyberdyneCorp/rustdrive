@@ -6,7 +6,6 @@ use rustdrive_domain::{
     Tenant, TenantId, TenantKek,
 };
 use serde_json::json;
-use uuid::Uuid;
 
 use super::{KeyManager, active_kek, running_rotation, tenant_row};
 use crate::error::{AppError, ErrorCode};
@@ -104,7 +103,9 @@ impl KeyManager {
         tx.commit().await
     }
 
-    /// The `keys.rotate` job of `rotation`; one per tenant is queued or running at a time.
+    /// The tenant's `keys.rotate` job; one per tenant is queued or running at a time. It works
+    /// on whichever rotation is running when it runs (the payload is informational), so a job
+    /// queued for a rotation that a shred failed also serves the rotation started after it.
     fn rotation_job(&self, rotation: &KeyRotation) -> NewJob {
         NewJob {
             id: JobId::from_uuid(self.ids.next()),
@@ -117,23 +118,17 @@ impl KeyManager {
         }
     }
 
-    /// Re-wraps one batch of rotation `id` in one transaction and records the progress.
+    /// Re-wraps one batch of the tenant's running rotation in one transaction and records the
+    /// progress; [`Step::Done`] when no rotation is running.
     ///
     /// Batches walk the tenant's blobs in ID order after `resume_after`. When a pass finds no
     /// more, one more pass starts from the beginning to catch blobs committed behind the cursor
     /// (an upload that began before the rotation wraps its DEK under the old KEK); the
     /// rotation completes when a pass from the beginning finds nothing. A rotation whose target
     /// KEK is no longer active (a KEK shred replaced it) is marked failed.
-    pub async fn rotation_step(
-        &self,
-        tenant: TenantId,
-        id: Uuid,
-        batch_size: u16,
-    ) -> Result<Step, AppError> {
+    pub async fn rotation_step(&self, tenant: TenantId, batch_size: u16) -> Result<Step, AppError> {
         let mut tx = self.uow.begin().await?;
-        let latest = tx.tenants().latest_rotation(tenant).await?;
-        let Some(mut rotation) = latest.filter(|r| r.id == id && r.state == RotationState::Running)
-        else {
+        let Some(mut rotation) = running_rotation(tx.tenants(), tenant).await? else {
             return Ok(Step::Done);
         };
         let target = tx.tenants().kek(tenant, rotation.to).await?;
@@ -229,8 +224,9 @@ async fn kek_destroyed(tx: &mut dyn Tx, blob: &Blob) -> Result<bool, AppError> {
     Ok(kek.is_none_or(|k| k.state == KekState::Destroyed))
 }
 
-/// Runs `keys.rotate` jobs: re-wraps batches until the rotation finishes. Idempotent: a rerun
-/// (after a crash or a lost lease) continues from the recorded progress.
+/// Runs `keys.rotate` jobs: re-wraps batches of the job's tenant's running rotation until it
+/// finishes. Idempotent: a rerun (after a crash or a lost lease) continues from the recorded
+/// progress, and a run with no rotation running does nothing.
 #[derive(Debug, Clone)]
 pub struct RotationJob {
     keys: KeyManager,
@@ -260,18 +256,8 @@ impl JobHandler for RotationJob {
     }
 
     async fn run(&self, job: &Job) -> Result<(), JobError> {
-        let id = job
-            .payload
-            .get("rotation")
-            .and_then(|v| v.as_str())
-            .and_then(|s| Uuid::parse_str(s).ok())
-            .ok_or_else(|| JobError::permanent("the payload names no rotation"))?;
-        while self
-            .keys
-            .rotation_step(job.tenant, id, self.batch_size)
-            .await?
-            == Step::More
-        {}
+        let keys = &self.keys;
+        while keys.rotation_step(job.tenant, self.batch_size).await? == Step::More {}
         Ok(())
     }
 }
