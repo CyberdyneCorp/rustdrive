@@ -69,6 +69,23 @@ Every denial also writes an `authz.denied` event (decision A5), whether it is a 
 
 A missing scope is rejected before any access check and writes no event.
 
+## Tenant isolation sweep
+
+`crates/client/tests/tenant_isolation/` proves the rules above for every endpoint, through the Rust client against the real `/v1` router:
+
+- **Setup.** Tenant A gets a personal and a shared drive, a folder, a file with three versions, a trashed file, an open tus session, a change cursor, a page token, an idempotency key, a key rotation, a dead job and a chained audit log.
+- **Callers.** Two outsiders call every operation of `openapi/rustdrive.json` with A's IDs, alone and mixed with IDs of their own (moving, copying or versioning their own file into A's tree, adding themselves to A's drive):
+  - an admin of tenant B whose subject is also `alice`, like A's owner;
+  - `mallory`, a member of tenant A with no access to Alice's drives.
+- **Expected answers.**
+  - Addressed operations answer 404 `not_found`. Neither outsider can read the target, so A15 never allows a 403 here.
+  - Tenant-wide operations (`listDrives`, `startCursor`, the admin endpoints and so on) succeed and carry none of A's IDs, names, content or audit hashes.
+  - A's opaque tokens (a change cursor, a page token, a tenant confirmation for `shredKeys`) are refused with 400 `invalid_request`, or ignored.
+  - A caller without the `rustdrive:admin` scope gets 403 `insufficient_scope` on the admin endpoints before any lookup.
+- **Afterwards.** A snapshot of A's data must be unchanged.
+
+The list of operations is read from the OpenAPI document, so a new endpoint without a sweep case fails the test. The sweep runs on the in-memory fakes, and on the PostgreSQL repositories and authorization when `RUSTDRIVE_TEST_DATABASE_URL` is set.
+
 ## Phase 2: Pyloros ReBAC
 
 Phase 2 replaces the interim adapter with a Pyloros ReBAC adapter behind the same `AuthzPort` trait (`node_access`, `nodes_access`, `drive_access`, `readable_drives`):
