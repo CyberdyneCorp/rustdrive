@@ -20,7 +20,11 @@
 	import { DriveBrowserVM } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
 	import { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
 	import { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelte';
+	import { FileRequestManagerVM } from '$lib/viewmodels/fileRequests/FileRequestManagerVM.svelte';
+	import { LinkManagerVM } from '$lib/viewmodels/links/LinkManagerVM.svelte';
+	import { ShareDialogVM } from '$lib/viewmodels/share/ShareDialogVM.svelte';
 	import { VersionHistoryVM } from '$lib/viewmodels/versions/VersionHistoryVM.svelte';
+	import { browserClipboard } from '../share/browserClipboard';
 	import DriveBrowserView from './DriveBrowserView.svelte';
 
 	/** Wires the drive browser screen; the routes only pass the URL parameters. */
@@ -31,6 +35,10 @@
 	const ops = new DriveOperationsVM(app.drives, browser, app.downloads);
 	const queue = uploadQueue();
 	let versions = $state<VersionHistoryVM | null>(null);
+	let sharing = $state<{ vm: ShareDialogVM; links: LinkManagerVM } | null>(null);
+	let requests = $state<FileRequestManagerVM | null>(null);
+	const clipboard = browserClipboard();
+	const origin = window.location.origin;
 
 	// Open the folder named by the URL, again on every navigation.
 	$effect(() => {
@@ -62,6 +70,27 @@
 		versions = panel;
 		void panel.open(file.id);
 	}
+
+	async function openShare(file: DriveFile) {
+		const vm = new ShareDialogVM({
+			sharing: app.sharing,
+			files: app.drives,
+			me: app.auth.user?.subject ?? null,
+			driveAccess: browser.drive?.access
+		});
+		const links = new LinkManagerVM({ links: app.links, clipboard, origin });
+		sharing = { vm, links };
+		await vm.open(file.id);
+		// Only managers see, and may list, the node's links.
+		if (vm.canManage) await links.open(file.id);
+	}
+
+	function openRequests() {
+		const folder = browser.folder;
+		if (!folder) return;
+		requests = new FileRequestManagerVM({ requests: app.fileRequests, clipboard, origin });
+		void requests.open(folder.id);
+	}
 </script>
 
 <DriveBrowserView
@@ -72,4 +101,10 @@
 	{versions}
 	onOpenVersions={openVersions}
 	onCloseVersions={() => (versions = null)}
+	{sharing}
+	onOpenShare={(file) => void openShare(file)}
+	onCloseShare={() => (sharing = null)}
+	{requests}
+	onOpenRequests={openRequests}
+	onCloseRequests={() => (requests = null)}
 />
