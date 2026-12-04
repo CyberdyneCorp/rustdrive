@@ -36,7 +36,7 @@ A user with `read` on a node SHALL be able to list its direct grants. Inherited 
 - **THEN** the system SHALL respond with HTTP 409 and point to A as the grant's source
 
 ### Requirement: A node keeps at least one owner
-A file or folder in a personal drive SHALL always have exactly one owner. The last owner grant SHALL NOT be revoked or downgraded. Nodes in a shared drive SHALL be owned by the drive, and drive organizers SHALL hold `manage`.
+A file or folder in a personal drive SHALL always have at least one owner. The last owner grant SHALL NOT be revoked or downgraded. Nodes in a shared drive SHALL be owned by the drive, and drive organizers SHALL hold `manage`.
 
 #### Scenario: Remove the only owner
 - **WHEN** the owner tries to downgrade their own `owner` grant on a personal-drive file to `editor`

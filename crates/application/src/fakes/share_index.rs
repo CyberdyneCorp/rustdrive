@@ -34,7 +34,7 @@ impl ShareIndex for FakeTx {
     async fn list_for(
         &mut self,
         tenant: TenantId,
-        subject: &Subject,
+        subjects: &[Subject],
         page: &PageRequest,
     ) -> Result<Page<ShareEntry>, AppError> {
         let mut mine: Vec<ShareEntry> = self
@@ -42,7 +42,7 @@ impl ShareIndex for FakeTx {
             .share_index
             .entries
             .values()
-            .filter(|e| e.tenant == tenant && e.subject == *subject)
+            .filter(|e| e.tenant == tenant && subjects.contains(&e.subject))
             .cloned()
             .collect();
         mine.sort_by_key(|e| std::cmp::Reverse((e.shared_at, e.node)));
@@ -54,7 +54,7 @@ impl ShareIndex for FakeTx {
 mod tests {
     use std::time::Duration;
 
-    use rustdrive_domain::{NodeId, ShareRole, Subject, SubjectId};
+    use rustdrive_domain::{GroupId, NodeId, ShareRole, Subject, SubjectId};
     use uuid::Uuid;
 
     use crate::fakes::FakeWorld;
@@ -93,7 +93,7 @@ mod tests {
 
         let page = tx
             .share_index()
-            .list_for(t, &u, &PageRequest::first(10))
+            .list_for(t, std::slice::from_ref(&u), &PageRequest::first(10))
             .await
             .unwrap();
         let nodes: Vec<u128> = page
@@ -109,5 +109,38 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn the_callers_group_and_org_entries_list_together() {
+        let world = FakeWorld::new();
+        let t = world.tenant();
+        let user = Subject::User(SubjectId::new("u"));
+        let group = Subject::Group(GroupId::from_uuid(Uuid::from_u128(7)));
+        let stranger = Subject::User(SubjectId::new("x"));
+        let mut tx = world.uow.begin().await.unwrap();
+        for (n, subject) in [(1, &user), (2, &group), (3, &stranger)] {
+            let entry = ShareEntry {
+                tenant: t,
+                subject: subject.clone(),
+                node: NodeId::from_uuid(Uuid::from_u128(n)),
+                role: ShareRole::Viewer,
+                shared_by: SubjectId::new("o"),
+                shared_at: world.clock.now(),
+            };
+            tx.share_index().upsert(&entry).await.unwrap();
+            world.clock.advance(Duration::from_secs(1));
+        }
+        let page = tx
+            .share_index()
+            .list_for(t, &[user, group], &PageRequest::first(10))
+            .await
+            .unwrap();
+        let nodes: Vec<u128> = page
+            .items
+            .iter()
+            .map(|e| e.node.as_uuid().as_u128())
+            .collect();
+        assert_eq!(nodes, [2, 1]);
     }
 }

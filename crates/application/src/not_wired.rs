@@ -122,7 +122,7 @@ impl ShareIndex for NotWired {
     async fn list_for(
         &mut self,
         _: TenantId,
-        _: &Subject,
+        _: &[Subject],
         _: &PageRequest,
     ) -> Result<Page<ShareEntry>, AppError> {
         fail()

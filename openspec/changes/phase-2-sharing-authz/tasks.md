@@ -72,3 +72,4 @@
 - [ ] 8.3 Listing perf budget test passes in CI
 - [ ] 8.4 Playwright flows pass against compose: share a folder and open it as the grantee; create and open a password link; create a file request, upload anonymously, and see the file after the scan as owner
 - [ ] 8.5 `openspec validate --all --strict`, `cargo clippy -D warnings`, `cargo test` and the web test suite pass; ROADMAP.md phase 2 marked done
+- [ ] 8.6 Remove `application/src/not_wired.rs` and the default bodies of the phase-2 `Tx` accessors (`outbox`, `permissions`, `share_index`, `share_links`, `file_requests`), so a `PgTx` that misses one fails to compile instead of answering 501; verify the workspace builds
