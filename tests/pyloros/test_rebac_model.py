@@ -191,7 +191,8 @@ def test_depth(graph: Graph, s: str, org_id: str, member: str, outsider: str) ->
 
     Pyloros resolves organization membership on the drive itself, while a group is one more
     object (file 0, folders 1-14, drive 15, group 16). The group path is therefore the one
-    that meets the 16-hop limit exactly at the nesting cap.
+    that meets the 16-hop limit exactly at the nesting cap; the org path reaches it one folder
+    deeper. Both boundaries are pinned so a Pyloros upgrade that counts hops differently fails here.
     """
     group = ref("group", f"deep-{s}")
     graph.write([tuple_(group, "member", ref("user", member))])
@@ -199,6 +200,11 @@ def test_depth(graph: Graph, s: str, org_id: str, member: str, outsider: str) ->
     by_org = chain(graph, f"org{NESTING_CAP}-{s}", "org", org, NESTING_CAP)
     expect(graph, member, by_org, True, f"a file {NESTING_CAP} folders deep is readable through org membership (200 allow)")
     expect(graph, outsider, by_org, False, "an outsider gets an explicit denial at the cap (200 deny)")
+    # The org path is one hop shorter than the group path: pin where it ends (docs/pyloros.md).
+    org_last = chain(graph, f"org{NESTING_CAP + 1}-{s}", "org", org, NESTING_CAP + 1)
+    expect(graph, member, org_last, True, f"{NESTING_CAP + 1} folders deep through org membership (16 hops) is allowed (200 allow)")
+    org_over = chain(graph, f"org{NESTING_CAP + 2}-{s}", "org", org, NESTING_CAP + 2)
+    expect(graph, member, org_over, 503, f"{NESTING_CAP + 2} folders deep through org membership (17 hops) is undecided (503)")
     by_group = chain(graph, f"group{NESTING_CAP}-{s}", "member_group", group, NESTING_CAP)
     expect(graph, member, by_group, True, f"a file {NESTING_CAP} folders deep is readable through a drive group (16 hops, 200 allow)")
     too_deep = chain(graph, f"group{NESTING_CAP + 1}-{s}", "member_group", group, NESTING_CAP + 1)
