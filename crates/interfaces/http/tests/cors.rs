@@ -74,6 +74,7 @@ async fn a_listed_origin_may_send_tus_and_convention_headers() {
         "tus-resumable",
         "upload-offset",
         "idempotency-key",
+        "rustdrive-link-password",
     ] {
         assert!(allowed.contains(name), "{name} missing from {allowed}");
     }

@@ -16,6 +16,7 @@ futures.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true
+ipnet.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 rustdrive-api-types.workspace = true

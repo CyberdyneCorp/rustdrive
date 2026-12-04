@@ -17,6 +17,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rustdrive_api_types::headers;
 use rustdrive_application::AppError;
 
+use crate::client_ip::ClientIp;
 use crate::error::ApiError;
 
 /// Bytes in a link or file-request token.
@@ -27,7 +28,9 @@ pub struct PublicToken {
     secret: [u8; TOKEN_BYTES],
     /// The `Rustdrive-Link-Password` header, if sent.
     pub password: Option<String>,
-    /// The peer address; `None` when the server runs without connection info (tests).
+    /// The client address: [`ClientIp`] when `client_ip::layer` resolved it (honoring
+    /// `api.trusted_proxies`), else the peer address. `None` only when the router runs without
+    /// connection info, as in `oneshot` tests; [`crate::serve`] always records it.
     pub client_ip: Option<IpAddr>,
 }
 
@@ -67,8 +70,14 @@ impl<S: Send + Sync> FromRequestParts<S> for PublicToken {
             .map(str::to_owned);
         let client_ip = parts
             .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(addr)| addr.ip());
+            .get::<ClientIp>()
+            .map(|ClientIp(ip)| *ip)
+            .or_else(|| {
+                parts
+                    .extensions
+                    .get::<ConnectInfo<SocketAddr>>()
+                    .map(|ConnectInfo(addr)| addr.ip())
+            });
         Ok(Self {
             secret,
             password,

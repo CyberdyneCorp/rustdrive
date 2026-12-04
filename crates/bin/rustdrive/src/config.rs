@@ -68,6 +68,9 @@ pub struct ApiConfig {
     /// Origins (`scheme://host[:port]`) of a web app served from another origin; empty sends
     /// no CORS headers.
     pub cors_allowed_origins: Vec<String>,
+    /// Reverse proxies (IP addresses or CIDR blocks) whose `X-Forwarded-For` names the client
+    /// for the per-IP limits of the public routes; empty trusts no proxy.
+    pub trusted_proxies: Vec<String>,
 }
 
 impl Default for ApiConfig {
@@ -79,6 +82,7 @@ impl Default for ApiConfig {
             signing_key_file: None,
             idempotency_ttl_hours: 24,
             cors_allowed_origins: Vec::new(),
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -644,6 +648,15 @@ impl Config {
             .collect()
     }
 
+    /// `api.trusted_proxies`, validated; an invalid entry stops startup.
+    pub fn trusted_proxies(&self) -> anyhow::Result<Vec<rustdrive_http::client_ip::IpNet>> {
+        self.api
+            .trusted_proxies
+            .iter()
+            .map(|entry| rustdrive_http::client_ip::parse_proxy(entry).map_err(anyhow::Error::msg))
+            .collect()
+    }
+
     /// The audit writer's connection: `database.audit_url`, else `database.url`.
     pub fn audit_database_url(&self) -> Option<&str> {
         self.database
@@ -791,6 +804,17 @@ mod tests {
             .push("https://app.example.com/".into());
         let err = config.cors_origins().unwrap_err().to_string();
         assert!(err.contains("https://app.example.com/"), "{err}");
+    }
+
+    #[test]
+    fn trusted_proxies_are_validated() {
+        let mut config = Config::default();
+        assert!(config.trusted_proxies().unwrap().is_empty());
+        config.api.trusted_proxies = vec!["10.0.0.0/8".into(), "192.0.2.7".into()];
+        assert_eq!(config.trusted_proxies().unwrap().len(), 2);
+        config.api.trusted_proxies.push("proxy.internal".into());
+        let err = config.trusted_proxies().unwrap_err().to_string();
+        assert!(err.contains("proxy.internal"), "{err}");
     }
     use figment::Jail;
 

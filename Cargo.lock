@@ -2970,6 +2970,7 @@ dependencies = [
  "hex",
  "hmac",
  "http-body-util",
+ "ipnet",
  "metrics",
  "metrics-exporter-prometheus",
  "reqwest",

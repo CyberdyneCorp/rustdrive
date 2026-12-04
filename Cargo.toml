@@ -92,6 +92,7 @@ moka = { version = "0.12.16", features = ["sync"] }
 argon2 = "0.6.0"
 subtle = "2.6.1"
 infer = "0.22.0"
+ipnet = "2.12.3"
 
 [workspace.lints.cargo]
 # Phase-1 dependencies are declared up front so parallel streams never edit this file; crates
