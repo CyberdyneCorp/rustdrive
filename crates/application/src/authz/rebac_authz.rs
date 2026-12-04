@@ -119,6 +119,12 @@ impl RebacAuthz {
             let bulk = BulkCheck::new(ctx.tenant, ctx.subject.clone(), wanted.collect())
                 .map_err(cross_tenant)?;
             let decisions = self.rebac.check_bulk(&bulk).await?;
+            if decisions.len() != chunk.len() {
+                // An item the graph did not answer is undetermined: 503, never a denial.
+                return Err(AppError::unavailable(
+                    "the authorization graph answered a bulk check partially",
+                ));
+            }
             for ((index, _, level), decision) in chunk.iter().zip(decisions) {
                 if decision.allowed()? {
                     best[*index] = best[*index].max(Some(*level));
@@ -129,6 +135,13 @@ impl RebacAuthz {
     }
 
     /// Rates `nodes`, checking first every parent that holds several of them (module docs).
+    ///
+    /// Below a parent the caller reads, a child's floor is the parent's level and the graph is
+    /// asked only about higher levels, so the graph cannot hide such a child. Anything that must
+    /// hide a node regardless of its parent (quarantined nodes, task B9) has to be filtered here
+    /// or in the node reads, not in the graph. The parent is the Postgres one: between a move's
+    /// commit and the delivery (or compensation) of its `parent` tuple, a child moved into a
+    /// readable folder is already rated by that folder (design D-2.5 accepts this window).
     async fn rate_nodes(
         &self,
         ctx: &RequestContext,
@@ -588,6 +601,61 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::Unavailable);
+    }
+
+    /// A graph that drops the last decision of every bulk check.
+    #[derive(Debug, Default)]
+    struct ShortReplies(FakeRebac);
+
+    #[async_trait]
+    impl RebacPort for ShortReplies {
+        async fn check(
+            &self,
+            check: &rustdrive_domain::Check,
+        ) -> Result<crate::ports::Decision, crate::ports::RebacError> {
+            self.0.check(check).await
+        }
+
+        async fn check_bulk(
+            &self,
+            checks: &BulkCheck,
+        ) -> Result<Vec<crate::ports::Decision>, crate::ports::RebacError> {
+            let mut decisions = self.0.check_bulk(checks).await?;
+            decisions.pop();
+            Ok(decisions)
+        }
+
+        async fn lookup_resources(
+            &self,
+            lookup: &rustdrive_domain::Lookup,
+            page: &crate::ports::LookupPage,
+        ) -> Result<crate::ports::ResourcePage, crate::ports::RebacError> {
+            self.0.lookup_resources(lookup, page).await
+        }
+
+        async fn write(
+            &self,
+            batch: &rustdrive_domain::RelationshipBatch,
+        ) -> Result<(), crate::ports::RebacError> {
+            self.0.write(batch).await
+        }
+    }
+
+    /// D-2.1: an item the graph left unanswered is undetermined, so 503 and never a denial.
+    #[tokio::test]
+    async fn a_partial_bulk_reply_is_unavailable_never_a_denial() {
+        let world = FakeWorld::new();
+        let (drive, root) = world.personal_drive("alice").await;
+        let authz = RebacAuthz::new(
+            Arc::new(ShortReplies::default()),
+            world.uow.clone(),
+            world.authz.clone(),
+        );
+        let alice = world.ctx("alice");
+        let unavailable = |err: AppError| assert_eq!(err.code(), ErrorCode::Unavailable);
+        unavailable(authz.node_access(&alice, root.id).await.unwrap_err());
+        unavailable(authz.nodes_access(&alice, &[root.id]).await.unwrap_err());
+        unavailable(authz.drive_access(&alice, drive.id).await.unwrap_err());
     }
 
     /// Task 2.6: an object of another tenant is refused before the port is called.
