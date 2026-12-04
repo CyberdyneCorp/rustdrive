@@ -184,12 +184,30 @@ async fn a_denied_download_is_404_audited_and_carries_no_content() {
 
 /// Fail closed: with the graph unreachable, every route that needs a decision answers 503
 /// `unavailable`, and nothing is created, changed or streamed.
+///
+/// Not swept: the tus upload routes (the same `create_upload` use case as the simple upload
+/// below, behind tus headers), version restore (the same node check as the version list), and
+/// the phase-2 sharing routes, still 501 in this wave.
 #[tokio::test]
 async fn an_unreachable_graph_is_503_on_every_authorized_route() {
     let api = api();
     let (drive, root) = api.world.personal_drive("alice").await;
     let file = seed_file(&api.world, &root, "a.txt", &[b"bytes"], 16).await;
+    let (shared, _) = api.world.shared_drive("Team", "alice").await;
     let (d, r, f) = (drive.id, root.id, file.node.id);
+    let sd = shared.id;
+    api.world
+        .add_member(sd, "bob", rustdrive_domain::DriveRole::Member)
+        .await;
+    let dest = api
+        .call(
+            Method::POST,
+            "/v1/files",
+            ALICE,
+            Some(json!({"name": "Dest", "parentId": r.to_string(), "kind": "folder"})),
+        )
+        .await;
+    let dest = dest.json()["id"].as_str().unwrap().to_owned();
     let start = api
         .call(Method::GET, "/v1/changes/start-cursor", ALICE, None)
         .await;
@@ -205,6 +223,12 @@ async fn an_unreachable_graph_is_503_on_every_authorized_route() {
             Some(json!({"name": "X"})),
         ),
         (Method::GET, format!("/v1/drives/{d}/members"), None),
+        (
+            Method::PUT,
+            format!("/v1/drives/{sd}/members/bob"),
+            Some(json!({"role": "member"})),
+        ),
+        (Method::DELETE, format!("/v1/drives/{sd}/members/bob"), None),
         (Method::GET, format!("/v1/files/{f}"), None),
         (Method::GET, format!("/v1/files?parentId={r}"), None),
         (Method::GET, format!("/v1/files/{f}/content"), None),
@@ -224,7 +248,18 @@ async fn an_unreachable_graph_is_503_on_every_authorized_route() {
             format!("/v1/files/{f}/copy"),
             Some(json!({"parentId": r.to_string()})),
         ),
+        (
+            Method::PATCH,
+            format!("/v1/files/{f}"),
+            Some(json!({"parentId": dest})),
+        ),
+        (
+            Method::POST,
+            format!("/v1/files?uploadType=media&name=u.json&parentId={r}"),
+            Some(json!({})),
+        ),
         (Method::POST, format!("/v1/files/{f}/trash"), None),
+        (Method::POST, format!("/v1/files/{f}/restore"), None),
         (Method::DELETE, format!("/v1/files/{f}"), None),
         (Method::GET, format!("/v1/trash?driveId={d}"), None),
         (Method::GET, format!("/v1/changes?cursor={cursor}"), None),
@@ -244,6 +279,7 @@ async fn an_unreachable_graph_is_503_on_every_authorized_route() {
     let state = api.world.uow.state().await;
     assert_eq!(state.tree.nodes.len(), before, "nothing was created");
     assert_eq!(state.tree.nodes[&f].name.as_str(), "a.txt");
+    assert_eq!(state.tree.nodes[&f].parent, Some(r), "nothing was moved");
     assert!(state.tree.nodes[&f].trash.is_none());
     assert!(
         api.world
