@@ -169,6 +169,25 @@ impl EventReader for PgTx {
         rows.into_iter().map(EventRow::into_event).collect()
     }
 
+    async fn any_of_kinds(
+        &mut self,
+        after: EventSeq,
+        up_to: EventSeq,
+        kinds: &[EventKind],
+    ) -> Result<bool, AppError> {
+        let kinds: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
+        sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM events
+                              WHERE seq > $1 AND seq <= $2 AND kind = ANY($3)) AS "any!""#,
+            after.0,
+            up_to.0,
+            &kinds as &[&str],
+        )
+        .fetch_one(self.conn())
+        .await
+        .map_err(db_err)
+    }
+
     async fn oldest(&mut self, tenant: TenantId) -> Result<Option<EventSeq>, AppError> {
         let seq = sqlx::query_scalar!(
             "SELECT min(seq) FROM events WHERE tenant_id = $1",

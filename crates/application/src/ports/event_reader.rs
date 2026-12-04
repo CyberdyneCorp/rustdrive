@@ -6,7 +6,9 @@
 //! tracks it).
 
 use async_trait::async_trait;
-use rustdrive_domain::{DriveId, Event, EventSeq, FeedVisibility, SubjectId, TenantId, Timestamp};
+use rustdrive_domain::{
+    DriveId, Event, EventKind, EventSeq, FeedVisibility, SubjectId, TenantId, Timestamp,
+};
 
 use crate::error::AppError;
 
@@ -64,6 +66,15 @@ pub trait EventReader: Send {
 
     /// Matching events in sequence order.
     async fn read(&mut self, query: &EventQuery) -> Result<Vec<Event>, AppError>;
+
+    /// Whether an event of one of `kinds`, in any tenant, has a `seq` in `(after, up_to]`.
+    /// Node-local consumers of the event bus use it (the decision cache's invalidation).
+    async fn any_of_kinds(
+        &mut self,
+        after: EventSeq,
+        up_to: EventSeq,
+        kinds: &[EventKind],
+    ) -> Result<bool, AppError>;
 
     /// The oldest event of `tenant` still retained. Informational (operations, tests): the feed
     /// does not use it to expire cursors, because a gap before it may hold only other tenants'

@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use rustdrive_domain::{Event, EventSeq, TenantId, Timestamp};
+use rustdrive_domain::{Event, EventKind, EventSeq, TenantId, Timestamp};
 
 use super::FakeTx;
 use crate::error::AppError;
@@ -22,6 +22,18 @@ impl EventReader for FakeTx {
             .take(usize::from(query.limit))
             .cloned()
             .collect())
+    }
+
+    async fn any_of_kinds(
+        &mut self,
+        after: EventSeq,
+        up_to: EventSeq,
+        kinds: &[EventKind],
+    ) -> Result<bool, AppError> {
+        let events = &self.state().events.events;
+        Ok(events
+            .iter()
+            .any(|e| e.seq > after && e.seq <= up_to && kinds.contains(&e.kind)))
     }
 
     async fn oldest(&mut self, tenant: TenantId) -> Result<Option<EventSeq>, AppError> {
