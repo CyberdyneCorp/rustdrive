@@ -39,7 +39,9 @@ fn document_is_openapi_3_1_with_bearer_security() {
         .values()
         .flat_map(|item| item.as_object().unwrap().values())
         .count();
-    assert_eq!(operations, 38, "every phase-1 operation");
+    // 38 phase-1 operations; phase 2 adds 6 sharing, 3 link, 4 request, 4 public and 6 group
+    // operations.
+    assert_eq!(operations, 61, "every phase-1 and phase-2 operation");
     assert!(doc["components"]["schemas"]["Problem"].is_object());
 }
 

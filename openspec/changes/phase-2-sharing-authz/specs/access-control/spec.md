@@ -82,7 +82,7 @@ A cached single-object decision SHALL be used for at most 5 seconds. Any relatio
 - **THEN** that request SHALL be denied even if node M held a cached allow
 
 ### Requirement: Product-level RBAC permissions
-The system SHALL read the roles `rustdrive:admin`, `rustdrive:member` and `rustdrive:guest` and their permissions from verified token claims. Product actions SHALL require the matching permission: `drive.create_shared` to create a shared drive, and `drive.admin.audit` to read the tenant audit log. A `rustdrive:guest` SHALL NOT own a personal drive or create shared drives.
+The system SHALL read the roles `rustdrive:admin`, `rustdrive:member` and `rustdrive:guest` and their permissions from verified token claims. Product actions SHALL require the matching permission: `drive.create_shared` to create a shared drive, `drive.admin.audit` to read the tenant audit log, and `drive.admin.groups` to administer groups. A `rustdrive:guest` SHALL NOT own a personal drive or create shared drives.
 
 #### Scenario: Member creates a shared drive
 - **WHEN** a token carrying `drive.create_shared` calls `POST /v1/drives` with kind `shared`

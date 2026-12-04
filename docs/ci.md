@@ -15,7 +15,7 @@ Three GitHub Actions workflows gate the code. Every action is pinned by commit S
 | `blob-conformance` | The `BlobStore` suite on RustFS and MinIO, including a 2 GiB object |
 | `image-pins`, `dependency-direction`, `openspec` | Image digests in `deploy/compose.yaml`, the hexagonal dependency rules, `openspec validate --all --strict` |
 
-`openapi.yml` checks the committed OpenAPI document, and `web.yml` runs the web app's type check, lint (with its complexity limit), unit tests, build and Playwright tests.
+`openapi.yml` checks the committed OpenAPI document, and `web.yml` runs the web app's type check, lint (with its complexity limit), unit tests, build and Playwright tests. `pyloros.yml` checks the ReBAC model offline and, when the `PYLOROS_READ_TOKEN` secret exists, runs the model contract test and the setup script test against the pinned Pyloros image ([pyloros.md](pyloros.md#ci)).
 
 ### Named test steps
 

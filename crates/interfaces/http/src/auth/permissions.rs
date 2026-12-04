@@ -39,3 +39,7 @@ permission_marker!(
     /// `drive.admin.jobs`.
     AdminJobs => Some(Permission::AdminJobs)
 );
+permission_marker!(
+    /// `drive.admin.groups`.
+    AdminGroups => Some(Permission::AdminGroups)
+);

@@ -1,6 +1,7 @@
 //! Violations of domain invariants. The application layer maps each to a stable API code.
 
 use crate::ids::NodeId;
+use crate::sharing::ShareRole;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DomainError {
@@ -28,4 +29,26 @@ pub enum DomainError {
     /// A drive root cannot be renamed, moved, trashed or deleted.
     #[error("a drive root cannot be changed this way")]
     DriveRoot,
+    /// A relationship or check would connect a subject or object of one tenant to an object
+    /// of another (task 2.6). Raised before any port call.
+    #[error("the subject does not belong to this tenant")]
+    CrossTenant,
+    /// The role cannot be granted to this kind of subject (groups: viewer or editor;
+    /// organizations: viewer).
+    #[error("a {subject} can be granted only: {}", role_names(.allowed))]
+    InvalidRoleForSubject {
+        subject: &'static str,
+        allowed: &'static [ShareRole],
+    },
+    /// The change would leave a personal-drive node without an owner.
+    #[error("a node must keep one owner; transfer ownership instead")]
+    LastOwner,
+    /// A `ReBAC` request is empty, too large, or mixes callers.
+    #[error("invalid authorization request: {0}")]
+    RebacRequest(&'static str),
+}
+
+fn role_names(roles: &[ShareRole]) -> String {
+    let names: Vec<&str> = roles.iter().map(|r| r.as_str()).collect();
+    names.join(", ")
 }

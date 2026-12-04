@@ -150,7 +150,8 @@ Generated passwords are printed once and kept in `deploy/.env.local`.
 | `rustdrive-web` | Public client, trusted (no consent screen), `authorization_code` + `refresh_token` with PKCE. Redirects `http://127.0.0.1:5173/auth/callback` (dev server) and `http://127.0.0.1:28080/auth/callback` (`web` profile); `--web-redirect-uri` (repeatable) replaces both. Post-logout redirect `<origin>/signed-out` for the origin of each redirect URI. Access-token audience `rustdrive-api` |
 | `rustdrive-cli` | Public client, device grant (RFC 8628) + `refresh_token`. Access-token audience `rustdrive-api` |
 | `rustdrive-service` | Confidential client, `client_credentials`, scopes `rebac:manage rebac:check rebac:read roles:read`. Access-token audience `rustdrive-api` |
-| Role catalog | Roles `admin`, `member`, `guest` on `rustdrive-service` |
+| Role catalog | Roles `admin`, `member`, `guest` on `rustdrive-service`, with the product permissions each grants ([docs/pyloros.md](../docs/pyloros.md#setup)) |
+| ReBAC model | `deploy/pyloros/rebac-model.json`, installed on `rustdrive-service`; `setup.sh --check` reports drift ([docs/pyloros.md](../docs/pyloros.md)) |
 
 Pyloros prefixes role keys with the client ID of the client that defines them, and a role key may not contain `:`. Tokens therefore carry `<service client id>:member`, for example `cyb_VsHSEjf0bq-URZxe:member`, not `rustdrive:member`. Because the web and CLI clients share the `rustdrive-api` audience with `rustdrive-service`, their user tokens include that catalog.
 
@@ -190,8 +191,9 @@ The resulting token has:
 - `aud`: `rustdrive-api`
 - `org` and `orgs`: the `rustdrive-dev` organization
 - `org_roles`: `{"<org id>": ["<service client id>:<role>"]}`
+- `org_permissions`: `{"<org id>": [...]}`, the role's product permissions (empty for `guest`)
 
-`roles`, `permissions` and `org_permissions` are empty, because no permissions are mapped yet. Pyloros allows 10 sign-ins per minute per address by default, and the helper reports a `429` as such.
+`roles` and `permissions` are empty. Pyloros allows 10 sign-ins per minute per address by default, and the helper reports a `429` as such.
 
 ### Test
 
@@ -203,10 +205,11 @@ It takes about 20 s and leaves nothing behind. The test starts its own compose p
 
 - runs `seed-dev.sh` on the empty tenant;
 - asserts that a second `setup.sh` run reports no changes and keeps the env file and secret byte for byte;
+- checks the role catalog's product permissions, and that `setup.sh --check` fails after the installed model or the model file was edited (see [docs/pyloros.md](../docs/pyloros.md#tests));
 - checks that a non-admin run fails without changing anything;
 - checks the web client's callback and post-logout redirect URIs for both web origins;
 - sends a CORS preflight to the token endpoint from both web origins (allowed) and from another one (refused);
 - checks that the default CORS origins follow `RUSTDRIVE_WEB_HOST_PORT` (from `docker compose config`, before the stack starts);
-- decodes each seeded user's token and checks its audience and role.
+- decodes each seeded user's token and checks its audience, role and `org_permissions`.
 
 Finally it removes the project with `down -v`.

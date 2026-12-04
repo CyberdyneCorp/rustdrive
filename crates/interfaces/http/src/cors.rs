@@ -16,8 +16,8 @@ pub type Origin = HeaderValue;
 /// How long a browser may cache a preflight answer.
 const PREFLIGHT_MAX_AGE: Duration = Duration::from_mins(10);
 
-/// Request headers the web app sends: auth, conventions, ranges and tus.
-const ALLOWED_HEADERS: [&str; 15] = [
+/// Request headers the web app sends: auth, conventions, ranges, tus and link passwords.
+const ALLOWED_HEADERS: [&str; 16] = [
     "authorization",
     "content-type",
     "idempotency-key",
@@ -25,6 +25,7 @@ const ALLOWED_HEADERS: [&str; 15] = [
     "if-none-match",
     "if-range",
     "range",
+    "rustdrive-link-password",
     "tus-resumable",
     "upload-concat",
     "upload-defer-length",

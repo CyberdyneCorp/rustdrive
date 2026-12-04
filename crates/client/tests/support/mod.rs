@@ -34,13 +34,22 @@ pub fn documented_operations() -> BTreeSet<String> {
     operation_ids(|_| true)
 }
 
-/// The operation IDs of the committed OpenAPI document that need no token (no `security`).
+/// The operation IDs of the committed OpenAPI document that need no token: no `security`, or
+/// an empty requirement among its alternatives (an optional token, as on `/v1/r`).
 #[allow(
     dead_code,
     reason = "not every test binary that includes this module uses it"
 )]
 pub fn public_operations() -> BTreeSet<String> {
-    operation_ids(|op| op.get("security").is_none())
+    operation_ids(|op| {
+        op.get("security")
+            .and_then(serde_json::Value::as_array)
+            .is_none_or(|alternatives| {
+                alternatives
+                    .iter()
+                    .any(|r| r.as_object().is_some_and(serde_json::Map::is_empty))
+            })
+    })
 }
 
 fn operation_ids(keep: impl Fn(&serde_json::Value) -> bool) -> BTreeSet<String> {

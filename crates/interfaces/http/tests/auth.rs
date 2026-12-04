@@ -191,7 +191,10 @@ async fn a_second_org_is_selected_with_the_tenant_header() {
     let second = whoami_as(&h, "multi", Some(ORG_B)).await;
     assert_ne!(primary["tenant"], second["tenant"]);
     assert_eq!(second["roles"], json!(["admin"]), "org_roles of org B");
-    assert_eq!(second["permissions"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        second["permissions"].as_array().unwrap().len(),
+        Permission::ALL.len()
+    );
 }
 
 #[tokio::test]
@@ -455,6 +458,124 @@ fn endpoints() -> Vec<Endpoint> {
         )
         .needs(P::AdminJobs, admin_only),
     ]
+    .into_iter()
+    .chain(sharing_endpoints())
+    .collect()
+}
+
+const PERMISSION: &str = "/v1/files/0190a5e0-0000-7000-8000-000000000001/permissions/0190a5e0-0000-7000-8000-000000000006";
+const GROUP: &str = "/v1/admin/groups/0190a5e0-0000-7000-8000-000000000007";
+const GROUP_MEMBER: &str = "/v1/admin/groups/0190a5e0-0000-7000-8000-000000000007/members/carol";
+const REQUEST: &str = "/v1/requests/0190a5e0-0000-7000-8000-000000000008";
+
+/// The authenticated phase-2 endpoints: grants, links, file requests and groups.
+fn sharing_endpoints() -> Vec<Endpoint> {
+    use Method as M;
+    use Permission as P;
+    use Scope::{Admin as SA, Read as SR, Write as SW};
+    let admin_only = [true, false, false];
+    let user = r#"{"subject":{"type":"user","id":"carol"},"role":"viewer"}"#;
+    vec![
+        ep(
+            M::GET,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/permissions",
+            SR,
+        ),
+        ep(
+            M::POST,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/permissions",
+            SW,
+        )
+        .json(user),
+        ep(M::PATCH, PERMISSION, SW).json(r#"{"role":"editor"}"#),
+        ep(M::DELETE, PERMISSION, SW),
+        ep(
+            M::POST,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/transfer-ownership",
+            SW,
+        )
+        .json(r#"{"newOwner":"carol"}"#),
+        ep(M::GET, "/v1/shared-with-me", SR),
+        ep(
+            M::GET,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/links",
+            SR,
+        ),
+        ep(
+            M::POST,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/links",
+            SW,
+        )
+        .json(r#"{"role":"view"}"#),
+        ep(
+            M::DELETE,
+            "/v1/links/0190a5e0-0000-7000-8000-000000000005",
+            SW,
+        ),
+        ep(
+            M::GET,
+            "/v1/folders/0190a5e0-0000-7000-8000-000000000009/requests",
+            SR,
+        ),
+        ep(
+            M::POST,
+            "/v1/folders/0190a5e0-0000-7000-8000-000000000009/requests",
+            SW,
+        )
+        .json(r#"{"title":"Receipts"}"#),
+        ep(M::PATCH, REQUEST, SW).json(r#"{"closed":true}"#),
+        ep(M::DELETE, REQUEST, SW),
+        ep(M::GET, "/v1/admin/groups", SA).needs(P::AdminGroups, admin_only),
+        ep(M::POST, "/v1/admin/groups", SA)
+            .json(r#"{"name":"Finance"}"#)
+            .needs(P::AdminGroups, admin_only),
+        ep(M::DELETE, GROUP, SA).needs(P::AdminGroups, admin_only),
+        ep(
+            M::GET,
+            "/v1/admin/groups/0190a5e0-0000-7000-8000-000000000007/members",
+            SA,
+        )
+        .needs(P::AdminGroups, admin_only),
+        ep(M::PUT, GROUP_MEMBER, SA).needs(P::AdminGroups, admin_only),
+        ep(M::DELETE, GROUP_MEMBER, SA).needs(P::AdminGroups, admin_only),
+    ]
+}
+
+/// The operations a client may call without a bearer token: the share-link and file-request
+/// routes, whose credential is the token in the path. File requests take an optional bearer
+/// token (sign-in requests need it).
+const PUBLIC_OPERATIONS: [&str; 4] = [
+    "downloadLinkContent",
+    "openFileRequest",
+    "openLink",
+    "uploadToFileRequest",
+];
+
+/// Every documented operation (`OPTIONS` excluded): its ID and whether it requires a bearer
+/// token, i.e. names a security requirement and no empty (optional) one.
+fn documented_operations() -> Vec<(String, bool)> {
+    let doc = rustdrive_http::openapi();
+    let mut out = Vec::new();
+    for item in doc.paths.paths.values() {
+        let ops = [
+            &item.get,
+            &item.put,
+            &item.post,
+            &item.delete,
+            &item.patch,
+            &item.head,
+        ];
+        for op in ops.into_iter().flatten() {
+            let security = serde_json::to_value(&op.security).unwrap();
+            let requirements = security.as_array().cloned().unwrap_or_default();
+            let required = !requirements.is_empty()
+                && requirements
+                    .iter()
+                    .all(|r| r.as_object().is_some_and(|r| !r.is_empty()));
+            out.push((op.operation_id.clone().unwrap_or_default(), required));
+        }
+    }
+    out
 }
 
 fn is_auth_failure(status: StatusCode) -> bool {
@@ -466,27 +587,22 @@ fn is_auth_failure(status: StatusCode) -> bool {
 
 #[tokio::test]
 async fn the_table_covers_every_authenticated_operation() {
-    let doc = rustdrive_http::openapi();
-    let operations: usize = doc
-        .paths
-        .paths
-        .values()
-        .map(|item| {
-            [
-                &item.get,
-                &item.put,
-                &item.post,
-                &item.delete,
-                &item.patch,
-                &item.head,
-            ]
-            .into_iter()
-            .filter(|op| op.is_some())
-            .count()
-        })
-        .sum();
-    // POST /v1/files is one operation with two forms; OPTIONS /v1/uploads needs no token.
-    assert_eq!(endpoints().len(), operations + 1);
+    let operations = documented_operations();
+    let mut public: Vec<&str> = operations
+        .iter()
+        .filter(|(_, required)| !required)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    public.sort_unstable();
+    assert_eq!(
+        public, PUBLIC_OPERATIONS,
+        "exactly these operations may be called without a bearer token"
+    );
+    // POST /v1/files is one operation with two forms; OPTIONS /v1/uploads is not counted.
+    assert_eq!(
+        endpoints().len(),
+        operations.len() - PUBLIC_OPERATIONS.len() + 1
+    );
 }
 
 /// With every scope, a role passes authentication on every endpoint whose permission it holds,

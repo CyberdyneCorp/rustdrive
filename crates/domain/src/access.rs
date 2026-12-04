@@ -63,14 +63,17 @@ pub enum Permission {
     AdminKeys,
     /// List and requeue background jobs.
     AdminJobs,
+    /// Create and delete groups and change their members (decision B5).
+    AdminGroups,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 4] = [
+    pub const ALL: [Permission; 5] = [
         Permission::CreateSharedDrive,
         Permission::AdminAudit,
         Permission::AdminKeys,
         Permission::AdminJobs,
+        Permission::AdminGroups,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -79,6 +82,7 @@ impl Permission {
             Permission::AdminAudit => "drive.admin.audit",
             Permission::AdminKeys => "drive.admin.keys",
             Permission::AdminJobs => "drive.admin.jobs",
+            Permission::AdminGroups => "drive.admin.groups",
         }
     }
 }
@@ -113,31 +117,42 @@ parse_by_name!(Permission, as_str);
 #[error("unknown name `{0}`")]
 pub struct UnknownName(pub String);
 
-/// What a caller may do with a node or drive, ordered: `Read < Write < Manage`.
+/// What a caller may do with a node or drive, ordered: `Read < Comment < Write < Manage`.
 ///
-/// Phase 1 rule: personal drive owner ⇒ `Manage`; shared-drive organizer ⇒ `Manage`;
-/// shared-drive member ⇒ `Write`. No access is `None` at the port, which surfaces as 404;
-/// insufficient access surfaces as 403 (decision A15).
+/// The four levels are the four `ReBAC` permissions of the model (decision B2), so a level is
+/// also what a use case asks the `ReBAC` port for. Phase 1 rule, kept by the Postgres fallback:
+/// personal drive owner ⇒ `Manage`; shared-drive organizer ⇒ `Manage`; shared-drive member ⇒
+/// `Write`. No access is `None` at the port, which surfaces as 404; insufficient access surfaces
+/// as 403 (decision A15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Access {
     Read,
+    /// Read and comment (comments arrive in phase 3); granted by the `commenter` role.
+    Comment,
     Write,
     Manage,
 }
 
 impl Access {
+    /// Weakest first.
+    pub const ALL: [Access; 4] = [Access::Read, Access::Comment, Access::Write, Access::Manage];
+
     pub fn allows(self, needed: Access) -> bool {
         self >= needed
     }
 
+    /// The level's name, which is also its `ReBAC` permission name.
     pub fn as_str(self) -> &'static str {
         match self {
             Access::Read => "read",
+            Access::Comment => "comment",
             Access::Write => "write",
             Access::Manage => "manage",
         }
     }
 }
+
+parse_by_name!(Access, as_str);
 
 #[cfg(test)]
 mod tests {
@@ -160,9 +175,17 @@ mod tests {
     #[test]
     fn access_is_ordered() {
         assert!(Access::Manage.allows(Access::Write));
-        assert!(Access::Write.allows(Access::Read));
-        assert!(!Access::Read.allows(Access::Write));
+        assert!(Access::Write.allows(Access::Comment));
+        assert!(Access::Comment.allows(Access::Read));
+        assert!(!Access::Read.allows(Access::Comment));
+        assert!(!Access::Comment.allows(Access::Write));
         assert!(!Access::Write.allows(Access::Manage));
+        let mut sorted = Access::ALL;
+        sorted.sort_unstable();
+        assert_eq!(sorted, Access::ALL);
+        for a in Access::ALL {
+            assert_eq!(a.as_str().parse::<Access>().unwrap(), a);
+        }
     }
 
     #[test]

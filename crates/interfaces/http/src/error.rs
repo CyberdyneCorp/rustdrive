@@ -72,7 +72,8 @@ pub(crate) fn status_of(code: ErrorCode) -> (StatusCode, WireCode) {
         C::InsufficientScope => (StatusCode::FORBIDDEN, WireCode::InsufficientScope),
         C::Forbidden => (StatusCode::FORBIDDEN, WireCode::Forbidden),
         C::MissingOrg => (StatusCode::FORBIDDEN, WireCode::MissingOrg),
-        C::NotFound => (StatusCode::NOT_FOUND, WireCode::NotFound),
+        // A quarantined node does not exist for the caller (decision B9): internal only.
+        C::NotFound | C::Quarantined => (StatusCode::NOT_FOUND, WireCode::NotFound),
         C::NameConflict => (StatusCode::CONFLICT, WireCode::NameConflict),
         C::Cycle => (StatusCode::CONFLICT, WireCode::Cycle),
         C::OffsetMismatch => (StatusCode::CONFLICT, WireCode::OffsetMismatch),
@@ -102,6 +103,15 @@ pub(crate) fn status_of(code: ErrorCode) -> (StatusCode, WireCode) {
         C::NotImplemented => (StatusCode::NOT_IMPLEMENTED, WireCode::NotImplemented),
         C::RoleClaimsMissing => (StatusCode::SERVICE_UNAVAILABLE, WireCode::RoleClaimsMissing),
         C::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, WireCode::Unavailable),
+        C::LastOwner => (StatusCode::CONFLICT, WireCode::LastOwner),
+        C::InvalidRoleForSubject => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            WireCode::InvalidRoleForSubject,
+        ),
+        C::InvalidSubject => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::InvalidSubject),
+        C::LinkGone => (StatusCode::GONE, WireCode::LinkGone),
+        C::RateLimited => (StatusCode::TOO_MANY_REQUESTS, WireCode::RateLimited),
+        C::PasswordRequired => (StatusCode::UNAUTHORIZED, WireCode::PasswordRequired),
     }
 }
 
@@ -172,10 +182,45 @@ mod tests {
     #[test]
     fn every_code_has_its_own_wire_name() {
         for code in ErrorCode::ALL {
+            if code == ErrorCode::Quarantined {
+                continue;
+            }
             let (_, wire) = status_of(code);
             let wire = serde_json::to_value(wire).unwrap();
             assert_eq!(wire, code.as_str(), "{code:?}");
         }
+    }
+
+    #[test]
+    fn quarantine_is_never_sent() {
+        assert_eq!(
+            status_of(ErrorCode::Quarantined),
+            (StatusCode::NOT_FOUND, WireCode::NotFound)
+        );
+    }
+
+    #[test]
+    fn phase_two_codes_have_their_statuses() {
+        let cases = [
+            (ErrorCode::Unavailable, 503),
+            (ErrorCode::LastOwner, 409),
+            (ErrorCode::InvalidRoleForSubject, 422),
+            (ErrorCode::InvalidSubject, 422),
+            (ErrorCode::LinkGone, 410),
+            (ErrorCode::RateLimited, 429),
+            (ErrorCode::PasswordRequired, 401),
+        ];
+        for (code, status) in cases {
+            assert_eq!(status_of(code).0.as_u16(), status, "{code:?}");
+        }
+        let res = ApiError(AppError::rate_limited(Duration::from_secs(12))).into_response();
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(res.headers()[header::RETRY_AFTER], "12");
+        let res = ApiError::new(ErrorCode::PasswordRequired, "password").into_response();
+        assert!(
+            !res.headers().contains_key(header::WWW_AUTHENTICATE),
+            "a link password is not a bearer challenge"
+        );
     }
 
     #[test]

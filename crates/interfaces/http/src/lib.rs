@@ -5,6 +5,7 @@
 //! redaction and request tracing. Every error is problem+json with a stable `code`.
 
 pub mod auth;
+pub mod client_ip;
 pub mod conventions;
 pub mod cors;
 mod error;
@@ -19,6 +20,7 @@ mod routes;
 mod state;
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
@@ -65,12 +67,17 @@ pub fn router_with_page_tokens(health: ApiState, app: AppState, page_tokens: Pag
 }
 
 /// Serves `app` on `listener` until `stop` resolves, then lets in-flight requests finish.
+/// Every request carries its peer address (`ConnectInfo<SocketAddr>`), which
+/// [`client_ip::layer`] and the public-route rate limits rely on.
 pub async fn serve(
     listener: TcpListener,
     app: Router,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    axum::serve(listener, app)
-        .with_graceful_shutdown(stop)
-        .await
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(stop)
+    .await
 }

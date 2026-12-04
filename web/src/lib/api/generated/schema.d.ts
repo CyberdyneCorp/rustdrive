@@ -55,6 +55,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the tenant's groups. */
+        get: operations["listGroups"];
+        put?: never;
+        /** Create a group; names are unique within the tenant (409 otherwise). */
+        post: operations["createGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/groups/{groupId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a group; every grant made to it ends. */
+        delete: operations["deleteGroup"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/groups/{groupId}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a group's members. */
+        get: operations["listGroupMembers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/groups/{groupId}/members/{subject}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Add a user to a group (idempotent). */
+        put: operations["putGroupMember"];
+        post?: never;
+        /** Remove a user from a group. */
+        delete: operations["removeGroupMember"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/jobs": {
         parameters: {
             query?: never;
@@ -341,6 +411,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/files/{fileId}/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a node's share links, newest first. */
+        get: operations["listLinks"];
+        put?: never;
+        /** Create a share link. The answer carries the URL and token; nothing returns them again. */
+        post: operations["createLink"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/files/{fileId}/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a node's grants: direct ones, then inherited ones with the folder they come from. */
+        get: operations["listPermissions"];
+        put?: never;
+        /**
+         * Grant a role to a user, group or the organization. The grant is in force when this
+         *     returns; 503 if the authorization service did not confirm it (nothing is kept).
+         */
+        post: operations["createPermission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/files/{fileId}/permissions/{permissionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a direct grant; the access it gave ends when this returns. */
+        delete: operations["deletePermission"];
+        options?: never;
+        head?: never;
+        /**
+         * Change a direct grant's role. 409 `last_owner` for the only owner of a personal-drive node;
+         *     409 `conflict` for an inherited grant.
+         */
+        patch: operations["updatePermission"];
+        trace?: never;
+    };
     "/v1/files/{fileId}/restore": {
         parameters: {
             query?: never;
@@ -357,6 +487,26 @@ export interface paths {
          *     by restoring that folder.
          */
         post: operations["restoreFile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/files/{fileId}/transfer-ownership": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make another user of the tenant the node's owner (personal drives; owner only). The
+         *     previous owner keeps `editor` unless the request names another role.
+         */
+        post: operations["transferOwnership"];
         delete?: never;
         options?: never;
         head?: never;
@@ -433,6 +583,154 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/folders/{folderId}/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a folder's file requests, newest first. */
+        get: operations["listFileRequests"];
+        put?: never;
+        /**
+         * Create an upload-only request on a folder. The answer carries the URL and token; nothing
+         *     returns them again.
+         */
+        post: operations["createFileRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/links/{linkId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a link; its next use on any node answers 410. */
+        delete: operations["revokeLink"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/r/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What an uploader sees: the request's title, instructions and limits. A bearer token is
+         *     optional; a request that requires sign-in answers 401 without one.
+         */
+        get: operations["openFileRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/r/{token}/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload one file to a request; the body is the file's bytes, streamed in one request. The
+         *     file lands in the uploader's subfolder and is quarantined until scanned. A bearer token is
+         *     optional; a request that requires sign-in answers 401 without one.
+         */
+        post: operations["uploadToFileRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/requests/{requestId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a request; files already uploaded stay in the folder. */
+        delete: operations["deleteFileRequest"];
+        options?: never;
+        head?: never;
+        /** Change a request's settings, or close it. */
+        patch: operations["updateFileRequest"];
+        trace?: never;
+    };
+    "/v1/s/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Open a share link: the linked node, or a node inside it, with one page of children. */
+        get: operations["openLink"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/s/{token}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download a file through a share link; counts against the link's download cap. */
+        get: operations["downloadLinkContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/shared-with-me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List what was shared with the caller. */
+        get: operations["listSharedWithMe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/trash": {
         parameters: {
             query?: never;
@@ -502,10 +800,11 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
-         * @description What the caller may do in a drive.
+         * @description What the caller may do in a drive or on a node, weakest first: `read < comment < write <
+         *     manage`.
          * @enum {string}
          */
-        Access: "read" | "write" | "manage";
+        Access: "read" | "comment" | "write" | "manage";
         /** @description One entry of the tenant's hash-chained audit log. */
         AuditEntry: {
             action: string;
@@ -576,10 +875,67 @@ export interface components {
             shortcutTargetId?: string | null;
         };
         /**
+         * @description `POST /v1/folders/{folderId}/requests` (needs `write` on the folder). Absent limits are
+         *     unlimited up to the deployment's caps.
+         */
+        CreateFileRequestRequest: {
+            /**
+             * @description MIME types such as `application/pdf` or `image/*`, checked against the content; empty
+             *     allows any type.
+             */
+            allowedMimeTypes?: string[];
+            /** Format: date-time */
+            expiresAt?: string | null;
+            instructions?: string | null;
+            /** Format: int64 */
+            maxFileBytes?: number | null;
+            /** Format: int32 */
+            maxFiles?: number | null;
+            /** Format: int64 */
+            maxTotalBytes?: number | null;
+            requireSignIn?: boolean;
+            title: string;
+        };
+        /** @description `POST /v1/admin/groups`. */
+        CreateGroupRequest: {
+            name: string;
+        };
+        /**
          * @description What `POST /v1/files` with a JSON body creates.
          * @enum {string}
          */
         CreateKind: "folder" | "shortcut";
+        /** @description `POST /v1/files/{fileId}/links` (needs `manage`). */
+        CreateLinkRequest: {
+            /** Format: date-time */
+            expiresAt?: string | null;
+            /** Format: int32 */
+            maxDownloads?: number | null;
+            /** @description Stored as an Argon2id hash; never returned. */
+            password?: string | null;
+            role: components["schemas"]["LinkRole"];
+        };
+        /** @description `POST /v1/files/{fileId}/permissions`: grant a role (needs `manage`). */
+        CreatePermissionRequest: {
+            role: components["schemas"]["ShareRole"];
+            subject: components["schemas"]["Subject"];
+        };
+        /** @description The answer to creating a request: the only time its URL and token are returned. */
+        CreatedFileRequest: {
+            request: components["schemas"]["FileRequest"];
+            /** @description 32 random bytes, base64url without padding. */
+            token: string;
+            /** @description `<links.public_base_url>/r/<token>`, or `/r/<token>` without a base URL. */
+            url: string;
+        };
+        /** @description The answer to creating a link: the only time its URL and token are returned. */
+        CreatedShareLink: {
+            link: components["schemas"]["ShareLink"];
+            /** @description 32 random bytes, base64url without padding. */
+            token: string;
+            /** @description `<links.public_base_url>/s/<token>`, or `/s/<token>` without a base URL. */
+            url: string;
+        };
         Drive: {
             /** @description The caller's access. */
             access: components["schemas"]["Access"];
@@ -621,7 +977,7 @@ export interface components {
          * @description Stable error codes. Clients branch on these, never on `title` or `detail`.
          * @enum {string}
          */
-        ErrorCode: "invalid_request" | "unauthenticated" | "insufficient_scope" | "forbidden" | "missing_org" | "not_found" | "name_conflict" | "cycle" | "offset_mismatch" | "conflict" | "content_destroyed" | "cursor_expired" | "precondition_failed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "depth_limit" | "idempotency_mismatch" | "internal" | "integrity" | "not_implemented" | "role_claims_missing" | "unavailable";
+        ErrorCode: "invalid_request" | "unauthenticated" | "insufficient_scope" | "forbidden" | "missing_org" | "not_found" | "name_conflict" | "cycle" | "offset_mismatch" | "conflict" | "content_destroyed" | "cursor_expired" | "precondition_failed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "depth_limit" | "idempotency_mismatch" | "internal" | "integrity" | "not_implemented" | "role_claims_missing" | "unavailable" | "last_owner" | "invalid_role_for_subject" | "invalid_subject" | "link_gone" | "rate_limited" | "password_required";
         /** @description A file, folder or shortcut. With `fields=`, only the requested properties are present. */
         File: {
             /** @description Folders only: uploads below it use random keys and never dedup. */
@@ -669,6 +1025,67 @@ export interface components {
         FileList: {
             files: components["schemas"]["File"][];
             /** @description Absent on the last page. */
+            nextPageToken?: string | null;
+        };
+        /** @description A file request as its managers see it. The token is never part of it. */
+        FileRequest: {
+            allowedMimeTypes: string[];
+            /** Format: date-time */
+            closedAt?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            /** Format: date-time */
+            expiresAt?: string | null;
+            /**
+             * Format: uuid
+             * @description Uploads land in per-uploader subfolders of this folder.
+             */
+            folderId: string;
+            /** Format: uuid */
+            id: string;
+            instructions?: string | null;
+            /** Format: int64 */
+            maxFileBytes?: number | null;
+            /** Format: int32 */
+            maxFiles?: number | null;
+            /** Format: int64 */
+            maxTotalBytes?: number | null;
+            requireSignIn: boolean;
+            title: string;
+            /** Format: int64 */
+            totalBytes: number;
+            /** Format: int32 */
+            uploadCount: number;
+        };
+        FileRequestList: {
+            nextPageToken?: string | null;
+            requests: components["schemas"]["FileRequest"][];
+        };
+        /** @description A group of users of the tenant (decision B5). */
+        Group: {
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            memberCount: number;
+            name: string;
+        };
+        GroupList: {
+            groups: components["schemas"]["Group"][];
+            nextPageToken?: string | null;
+        };
+        GroupMember: {
+            /** Format: date-time */
+            addedAt: string;
+            addedBy: string;
+            /** @description The member's identity-provider subject. */
+            subject: string;
+        };
+        GroupMemberList: {
+            members: components["schemas"]["GroupMember"][];
             nextPageToken?: string | null;
         };
         Job: {
@@ -720,8 +1137,37 @@ export interface components {
             cipher: string;
             rotation?: components["schemas"]["KeyRotation"] | null;
         };
+        /**
+         * @description What a link lets its holder do.
+         * @enum {string}
+         */
+        LinkRole: "view" | "comment" | "edit";
         /** @enum {string} */
         OrderBy: "name" | "modifiedTime" | "size";
+        /** @description A grant on a node, direct or inherited from an ancestor folder. */
+        Permission: {
+            /** Format: date-time */
+            grantedAt: string;
+            grantedBy: string;
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: uuid
+             * @description The ancestor folder the grant is made on; absent for a direct grant. Inherited grants
+             *     are changed or revoked on that folder (409 here).
+             */
+            inheritedFrom?: string | null;
+            role: components["schemas"]["ShareRole"];
+            subject: components["schemas"]["Subject"];
+        };
+        /**
+         * @description `GET /v1/files/{fileId}/permissions`: direct grants first, then inherited ones from the
+         *     nearest ancestor up.
+         */
+        PermissionList: {
+            nextPageToken?: string | null;
+            permissions: components["schemas"]["Permission"][];
+        };
         /** @description `application/problem+json` body. */
         Problem: {
             code: components["schemas"]["ErrorCode"];
@@ -735,12 +1181,110 @@ export interface components {
             /** @description URI naming the problem type (`about:blank` or a documented Rustdrive URI). */
             type: string;
         };
+        /** @description `GET /v1/r/{token}`: what an uploader sees before uploading. Never the folder's contents. */
+        PublicFileRequest: {
+            allowedMimeTypes: string[];
+            /** Format: date-time */
+            expiresAt?: string | null;
+            instructions?: string | null;
+            /** Format: int64 */
+            maxFileBytes?: number | null;
+            /** Format: int32 */
+            maxFiles?: number | null;
+            /** Format: int64 */
+            maxTotalBytes?: number | null;
+            requireSignIn: boolean;
+            title: string;
+        };
+        /** @description A node as an anonymous link holder sees it: no drive, owner or audit fields. */
+        PublicNode: {
+            /** Format: uuid */
+            id: string;
+            kind: components["schemas"]["FileKind"];
+            mimeType?: string | null;
+            /** Format: date-time */
+            modifiedAt: string;
+            name: string;
+            /** Format: int64 */
+            size: number;
+        };
+        /** @description `GET /v1/s/{token}`: the requested node and, for a folder, one page of its children. */
+        PublicShare: {
+            children: components["schemas"]["PublicNode"][];
+            /**
+             * Format: int32
+             * @description Downloads left before the link's cap; absent without a cap.
+             */
+            downloadsLeft?: number | null;
+            /** Format: date-time */
+            expiresAt?: string | null;
+            nextPageToken?: string | null;
+            node: components["schemas"]["PublicNode"];
+            role: components["schemas"]["LinkRole"];
+            /**
+             * Format: uuid
+             * @description The linked node: the root of everything the link reaches.
+             */
+            rootId: string;
+        };
         /** @description `PUT /v1/drives/{driveId}/members/{subject}`: add a member or change their role. */
         PutDriveMemberRequest: {
             role: components["schemas"]["DriveRole"];
         };
         /** @enum {string} */
         RotationState: "running" | "completed" | "failed";
+        /** @description A share link as its managers see it. The token is never part of it. */
+        ShareLink: {
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            /** Format: int32 */
+            downloads: number;
+            /** Format: date-time */
+            expiresAt?: string | null;
+            /**
+             * Format: uuid
+             * @description The linked file or folder.
+             */
+            fileId: string;
+            hasPassword: boolean;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            maxDownloads?: number | null;
+            /** Format: date-time */
+            revokedAt?: string | null;
+            role: components["schemas"]["LinkRole"];
+        };
+        ShareLinkList: {
+            links: components["schemas"]["ShareLink"][];
+            nextPageToken?: string | null;
+        };
+        /**
+         * @description A grant's role. Users can hold any role; groups `viewer` or `editor`; the organization
+         *     `viewer` only (422 `invalid_role_for_subject` otherwise).
+         * @enum {string}
+         */
+        ShareRole: "viewer" | "commenter" | "editor" | "owner";
+        /** @description A node shared with the caller. */
+        SharedItem: {
+            file: components["schemas"]["File"];
+            /** @description The caller's role through this share. */
+            role: components["schemas"]["ShareRole"];
+            /** Format: date-time */
+            sharedAt: string;
+            /** @description Who shared it; absent for group and organization shares found through the graph. */
+            sharedBy?: string | null;
+            /** @description Through whom: the caller directly, a group, or the organization. */
+            via: components["schemas"]["SubjectType"];
+        };
+        /** @description `GET /v1/shared-with-me`, newest share first. */
+        SharedWithMeList: {
+            items: components["schemas"]["SharedItem"][];
+            nextPageToken?: string | null;
+            /** @description Group and organization shares were cut at 10,000 candidates. */
+            truncated: boolean;
+        };
         /** @description `POST /v1/admin/keys/shred`. Irreversible. */
         ShredRequest: {
             /**
@@ -760,6 +1304,26 @@ export interface components {
         /** @description `GET /v1/changes/start-cursor`: a cursor at the current end of the feed. */
         StartCursor: {
             cursor: string;
+        };
+        /** @description Who a grant is for. */
+        Subject: {
+            /** @description A user's identity-provider subject, a group's UUID, or the organization's ID. */
+            id: string;
+            type: components["schemas"]["SubjectType"];
+        };
+        /**
+         * @description The kind of subject a node is shared with.
+         * @enum {string}
+         */
+        SubjectType: "user" | "group" | "org";
+        /**
+         * @description `POST /v1/files/{fileId}/transfer-ownership`: make another user of the tenant the owner
+         *     (personal drives only; owner only).
+         */
+        TransferOwnershipRequest: {
+            /** @description The new owner's identity-provider subject. */
+            newOwner: string;
+            previousOwnerRole?: components["schemas"]["ShareRole"] | null;
         };
         /** @description `PATCH /v1/drives/{driveId}`: rename a shared drive (organizers only). */
         UpdateDriveRequest: {
@@ -782,11 +1346,43 @@ export interface components {
             parentId?: string | null;
             starred?: boolean | null;
         };
+        /**
+         * @description `PATCH /v1/requests/{requestId}`: change settings, or close with `closed: true` (the link
+         *     then answers 410; uploaded files stay).
+         */
+        UpdateFileRequestRequest: {
+            allowedMimeTypes?: string[] | null;
+            closed?: boolean | null;
+            /** Format: date-time */
+            expiresAt?: string | null;
+            instructions?: string | null;
+            /** Format: int64 */
+            maxFileBytes?: number | null;
+            /** Format: int32 */
+            maxFiles?: number | null;
+            /** Format: int64 */
+            maxTotalBytes?: number | null;
+            requireSignIn?: boolean | null;
+            title?: string | null;
+        };
+        /** @description `PATCH /v1/files/{fileId}/permissions/{permissionId}`: change a direct grant's role. */
+        UpdatePermissionRequest: {
+            role: components["schemas"]["ShareRole"];
+        };
         /** @description `PATCH /v1/files/{fileId}/versions/{versionId}`. Absent properties stay unchanged. */
         UpdateVersionRequest: {
             keepForever?: boolean | null;
             /** @description An empty string clears the label. */
             label?: string | null;
+        };
+        /** @description All an uploader learns about an accepted upload. */
+        UploadReceipt: {
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            receivedAt: string;
+            /** Format: int64 */
+            size: number;
         };
         /** @enum {string} */
         UploadType: "media";
@@ -940,6 +1536,198 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["VerifyAuditReport"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listGroups: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of groups */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGroupRequest"];
+            };
+        };
+        responses: {
+            /** @description The new group */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                groupId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listGroupMembers: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path: {
+                groupId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of members */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupMemberList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putGroupMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                groupId: string;
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The member */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupMember"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    removeGroupMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                groupId: string;
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
@@ -1673,6 +2461,212 @@ export interface operations {
             };
         };
     };
+    listLinks: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of links */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareLinkList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateLinkRequest"];
+            };
+        };
+        responses: {
+            /** @description The link, its URL and token */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedShareLink"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listPermissions: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of grants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PermissionList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createPermission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePermissionRequest"];
+            };
+        };
+        responses: {
+            /** @description The new grant */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Permission"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deletePermission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                permissionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updatePermission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                permissionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePermissionRequest"];
+            };
+        };
+        responses: {
+            /** @description The changed grant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Permission"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     restoreFile: {
         parameters: {
             query?: never;
@@ -1691,6 +2685,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["File"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    transferOwnership: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferOwnershipRequest"];
+            };
+        };
+        responses: {
+            /** @description The new owner's grant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Permission"];
                 };
             };
             /** @description Error */
@@ -1886,6 +2915,372 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Version"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listFileRequests: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path: {
+                folderId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of requests */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileRequestList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createFileRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                folderId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateFileRequestRequest"];
+            };
+        };
+        responses: {
+            /** @description The request, its URL and token */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedFileRequest"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revokeLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                linkId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    openFileRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The request's token */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicFileRequest"];
+                };
+            };
+            /** @description The request requires sign-in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    uploadToFileRequest: {
+        parameters: {
+            query: {
+                /** @description The file's name; a name already taken in the uploader's subfolder gets a suffix. */
+                name: string;
+                /** @description Required from anonymous uploaders and shown as unverified; ignored when signed in. */
+                uploaderName?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The request's token */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": components["schemas"]["Binary"];
+            };
+        };
+        responses: {
+            /** @description The upload was received */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadReceipt"];
+                };
+            };
+            /** @description The request requires sign-in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteFileRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                requestId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateFileRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                requestId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateFileRequestRequest"];
+            };
+        };
+        responses: {
+            /** @description The changed request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileRequest"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    openLink: {
+        parameters: {
+            query?: {
+                /** @description A node inside the linked subtree; the linked node when absent. Outside it: 404. */
+                nodeId?: string;
+                /** @description 1 to 1000, default 100 (folder children). */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: {
+                /** @description The link's password, if it has one */
+                "rustdrive-link-password"?: string | null;
+            };
+            path: {
+                /** @description The link's token */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The node and its children */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicShare"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    downloadLinkContent: {
+        parameters: {
+            query?: {
+                /** @description A file inside the linked subtree; the linked file when absent. */
+                nodeId?: string;
+            };
+            header?: {
+                /** @description The link's password, if it has one */
+                "rustdrive-link-password"?: string | null;
+            };
+            path: {
+                /** @description The link's token */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file's content */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": components["schemas"]["Binary"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listSharedWithMe: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of shared items */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedWithMeList"];
                 };
             };
             /** @description Error */

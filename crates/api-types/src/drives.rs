@@ -12,11 +12,14 @@ pub enum DriveKind {
     Shared,
 }
 
-/// What the caller may do in a drive.
+/// What the caller may do in a drive or on a node, weakest first: `read < comment < write <
+/// manage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
     Read,
+    /// Read and comment.
+    Comment,
     Write,
     Manage,
 }

@@ -28,6 +28,7 @@ const SECRET_KEYS: &[&str] = &[
     "api.signing_key",
     "identity.introspection_client_secret",
     "kms.vault_token",
+    "authz.pyloros.client_secret",
 ];
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -43,6 +44,10 @@ pub struct Config {
     pub changes: ChangesConfig,
     pub jobs: JobsConfig,
     pub audit: AuditConfig,
+    pub authz: AuthzConfig,
+    pub links: LinksConfig,
+    pub file_requests: FileRequestsConfig,
+    pub virus_scan: VirusScanConfig,
     pub observability: ObservabilityConfig,
     pub shutdown: ShutdownConfig,
     pub log: LogConfig,
@@ -63,6 +68,9 @@ pub struct ApiConfig {
     /// Origins (`scheme://host[:port]`) of a web app served from another origin; empty sends
     /// no CORS headers.
     pub cors_allowed_origins: Vec<String>,
+    /// Reverse proxies (IP addresses or CIDR blocks) whose `X-Forwarded-For` names the client
+    /// for the per-IP limits of the public routes; empty trusts no proxy.
+    pub trusted_proxies: Vec<String>,
 }
 
 impl Default for ApiConfig {
@@ -74,6 +82,7 @@ impl Default for ApiConfig {
             signing_key_file: None,
             idempotency_ttl_hours: 24,
             cors_allowed_origins: Vec::new(),
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -322,6 +331,148 @@ impl Default for AuditConfig {
     }
 }
 
+/// Where authorization decisions come from (decision B1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuthzBackend {
+    /// The phase-1 drive-membership tables; no sharing. Development without Pyloros only,
+    /// removed at the phase-2 exit gate.
+    #[default]
+    Postgres,
+    /// The Pyloros ReBAC graph.
+    Pyloros,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthzConfig {
+    pub backend: AuthzBackend,
+    /// How long a ReBAC decision is cached on one node (decision B7); 0 disables the cache.
+    pub cache_ttl_seconds: u64,
+    pub pyloros: PylorosAuthzConfig,
+}
+
+impl Default for AuthzConfig {
+    fn default() -> Self {
+        Self {
+            backend: AuthzBackend::Postgres,
+            cache_ttl_seconds: 5,
+            pyloros: PylorosAuthzConfig::default(),
+        }
+    }
+}
+
+/// `authz.pyloros`: the ReBAC API of Pyloros, used when `authz.backend = "pyloros"`.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PylorosAuthzConfig {
+    /// Base URL of the ReBAC API.
+    pub url: Option<String>,
+    /// Confidential client whose client-credentials token calls the ReBAC API.
+    pub client_id: Option<String>,
+    #[serde(serialize_with = "redacted")]
+    pub client_secret: Option<SecretString>,
+    pub client_secret_file: Option<PathBuf>,
+    /// Upper bound for one check or lookup call; past it the request answers 503.
+    pub request_timeout_ms: u64,
+    /// Upper bound for delivering a relationship batch on the request path (design D-2.4).
+    pub write_timeout_ms: u64,
+}
+
+impl Default for PylorosAuthzConfig {
+    fn default() -> Self {
+        Self {
+            url: None,
+            client_id: None,
+            client_secret: None,
+            client_secret_file: None,
+            request_timeout_ms: 1000,
+            write_timeout_ms: 2000,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LinksConfig {
+    /// Origin of the web app that serves `/s/{token}`, used to build link URLs; defaults to
+    /// the origin of the request that creates the link.
+    pub public_base_url: Option<String>,
+    /// Longest lifetime a link may be given; 0 allows links that never expire.
+    pub max_expiry_days: u64,
+    /// Wrong passwords allowed per link and client address per minute, then 429.
+    pub password_attempts_per_minute: u32,
+    /// Opens of unknown or gone tokens allowed per client address per minute, then 429.
+    pub failed_opens_per_minute: u32,
+}
+
+impl Default for LinksConfig {
+    fn default() -> Self {
+        Self {
+            public_base_url: None,
+            max_expiry_days: 0,
+            password_attempts_per_minute: 10,
+            failed_opens_per_minute: 30,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FileRequestsConfig {
+    /// Origin of the web app that serves `/r/{token}`; defaults like `links.public_base_url`.
+    pub public_base_url: Option<String>,
+    /// Largest file one upload may carry, whatever the request allows.
+    pub max_file_bytes: u64,
+    /// Uploads allowed per request and client address per minute, then 429.
+    pub uploads_per_minute: u32,
+}
+
+impl Default for FileRequestsConfig {
+    fn default() -> Self {
+        Self {
+            public_base_url: None,
+            max_file_bytes: 1024 * 1024 * 1024,
+            uploads_per_minute: 10,
+        }
+    }
+}
+
+/// What scans file-request uploads before they leave quarantine (decision B10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VirusScanBackend {
+    /// `clamd` over TCP (`INSTREAM`).
+    #[default]
+    Clamav,
+    /// Flags the EICAR test string only. Development and tests only.
+    Fake,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VirusScanConfig {
+    pub backend: VirusScanBackend,
+    /// `clamav`: `host:port` of clamd.
+    pub clamd_addr: String,
+    /// Upper bound for one scan; a timeout retries the `virus_scan` job.
+    pub timeout_seconds: u64,
+    /// Accepts `backend = "fake"`, which releases everything but the EICAR test string from
+    /// quarantine. Development and tests only.
+    pub allow_fake: bool,
+}
+
+impl Default for VirusScanConfig {
+    fn default() -> Self {
+        Self {
+            backend: VirusScanBackend::Clamav,
+            clamd_addr: "127.0.0.1:3310".into(),
+            timeout_seconds: 120,
+            allow_fake: false,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ObservabilityConfig {
@@ -389,6 +540,11 @@ fn redacted<S: Serializer>(value: &Option<SecretString>, s: S) -> Result<S::Ok, 
     }
 }
 
+/// Whether the Pyloros `AuthzPort` is wired into the server. W2-AUTHZ sets it when it wires
+/// `RebacAuthz`; until then `authz.backend = "pyloros"` stops startup instead of running with
+/// the phase-1 checks.
+const PYLOROS_AUTHZ_WIRED: bool = false;
+
 /// Configuration errors. Messages name settings, never their values.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -449,7 +605,11 @@ impl Config {
         fill_secret(key, &mut id.introspection_client_secret, file)?;
         let kms = &mut self.kms;
         let file = kms.vault_token_file.as_deref();
-        fill_secret("kms.vault_token", &mut kms.vault_token, file)
+        fill_secret("kms.vault_token", &mut kms.vault_token, file)?;
+        let pyloros = &mut self.authz.pyloros;
+        let file = pyloros.client_secret_file.as_deref();
+        let key = "authz.pyloros.client_secret";
+        fill_secret(key, &mut pyloros.client_secret, file)
     }
 
     /// The use-case settings derived from this configuration.
@@ -497,6 +657,15 @@ impl Config {
             .collect()
     }
 
+    /// `api.trusted_proxies`, validated; an invalid entry stops startup.
+    pub fn trusted_proxies(&self) -> anyhow::Result<Vec<rustdrive_http::client_ip::IpNet>> {
+        self.api
+            .trusted_proxies
+            .iter()
+            .map(|entry| rustdrive_http::client_ip::parse_proxy(entry).map_err(anyhow::Error::msg))
+            .collect()
+    }
+
     /// The audit writer's connection: `database.audit_url`, else `database.url`.
     pub fn audit_database_url(&self) -> Option<&str> {
         self.database
@@ -528,15 +697,55 @@ impl Config {
         if roles.contains(Role::Api) && self.identity.issuer.is_none() {
             missing.push("identity.issuer");
         }
-        if missing.is_empty() {
-            Ok(())
-        } else {
-            Err(ConfigError::Missing(missing))
+        if needs_db {
+            missing.extend(self.missing_authz_settings());
         }
+        if !missing.is_empty() {
+            return Err(ConfigError::Missing(missing));
+        }
+        if needs_db {
+            self.ensure_safe_backends()?;
+        }
+        Ok(())
+    }
+
+    /// Refuses backends that would silently weaken security: the Pyloros authorization
+    /// backend until its adapter is wired (the server would keep the phase-1 drive-membership
+    /// checks), and the fake virus scanner unless `virus_scan.allow_fake` is set.
+    fn ensure_safe_backends(&self) -> Result<(), ConfigError> {
+        if self.authz.backend == AuthzBackend::Pyloros && !PYLOROS_AUTHZ_WIRED {
+            return Err(ConfigError::Invalid(
+                "authz.backend = \"pyloros\" is not available in this build".into(),
+            ));
+        }
+        if self.virus_scan.backend == VirusScanBackend::Fake && !self.virus_scan.allow_fake {
+            return Err(ConfigError::Invalid(
+                "virus_scan.backend = \"fake\" detects only the EICAR test string; \
+                 set virus_scan.allow_fake for development or tests"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn database_url(&self) -> Option<&str> {
         self.database.url.as_ref().map(ExposeSecret::expose_secret)
+    }
+
+    /// The `authz.pyloros` settings a Pyloros backend needs, when they are absent.
+    fn missing_authz_settings(&self) -> Vec<&'static str> {
+        if self.authz.backend != AuthzBackend::Pyloros {
+            return Vec::new();
+        }
+        let p = &self.authz.pyloros;
+        [
+            ("authz.pyloros.url", p.url.is_none()),
+            ("authz.pyloros.client_id", p.client_id.is_none()),
+            ("authz.pyloros.client_secret", p.client_secret.is_none()),
+        ]
+        .into_iter()
+        .filter_map(|(key, absent)| absent.then_some(key))
+        .collect()
     }
 }
 
@@ -625,6 +834,17 @@ mod tests {
             .push("https://app.example.com/".into());
         let err = config.cors_origins().unwrap_err().to_string();
         assert!(err.contains("https://app.example.com/"), "{err}");
+    }
+
+    #[test]
+    fn trusted_proxies_are_validated() {
+        let mut config = Config::default();
+        assert_eq!(config.trusted_proxies().unwrap(), []);
+        config.api.trusted_proxies = vec!["10.0.0.0/8".into(), "192.0.2.7".into()];
+        assert_eq!(config.trusted_proxies().unwrap().len(), 2);
+        config.api.trusted_proxies.push("proxy.internal".into());
+        let err = config.trusted_proxies().unwrap_err().to_string();
+        assert!(err.contains("proxy.internal"), "{err}");
     }
     use figment::Jail;
 
@@ -866,6 +1086,108 @@ mod tests {
                 Ok(())
             });
         }
+    }
+
+    #[test]
+    fn phase_2_sections_have_defaults() {
+        jailed(|_| {
+            let c = Config::load(None).unwrap();
+            assert_eq!(c.authz.backend, AuthzBackend::Postgres);
+            assert_eq!(c.authz.cache_ttl_seconds, 5);
+            assert_eq!(c.authz.pyloros.write_timeout_ms, 2000);
+            assert_eq!(c.links.password_attempts_per_minute, 10);
+            assert_eq!(c.file_requests.max_file_bytes, 1 << 30);
+            assert_eq!(c.virus_scan.backend, VirusScanBackend::Clamav);
+            assert_eq!(c.virus_scan.clamd_addr, "127.0.0.1:3310");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn phase_2_settings_come_from_the_environment() {
+        jailed(|jail| {
+            jail.set_env("RUSTDRIVE_AUTHZ__BACKEND", "pyloros");
+            jail.set_env("RUSTDRIVE_AUTHZ__PYLOROS__URL", "http://pyloros:8080");
+            jail.set_env("RUSTDRIVE_VIRUS_SCAN__BACKEND", "fake");
+            jail.set_env("RUSTDRIVE_FILE_REQUESTS__UPLOADS_PER_MINUTE", "3");
+            let c = Config::load(None).unwrap();
+            assert_eq!(c.authz.backend, AuthzBackend::Pyloros);
+            assert_eq!(c.authz.pyloros.url.as_deref(), Some("http://pyloros:8080"));
+            assert_eq!(c.virus_scan.backend, VirusScanBackend::Fake);
+            assert_eq!(c.file_requests.uploads_per_minute, 3);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_pyloros_backend_needs_its_client() {
+        let roles: RoleSet = "api".parse().unwrap();
+        let mut c = Config::default();
+        c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+        c.blob.endpoint = Some("https://s3".into());
+        c.blob.access_key_id = Some("k".into());
+        c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+        c.identity.issuer = Some("https://id".into());
+        c.validate_for(&roles).unwrap();
+
+        c.authz.backend = AuthzBackend::Pyloros;
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        for key in [
+            "authz.pyloros.url",
+            "authz.pyloros.client_id",
+            "authz.pyloros.client_secret",
+        ] {
+            assert!(err.contains(key), "{err}");
+        }
+        c.authz.pyloros.url = Some("http://pyloros".into());
+        c.authz.pyloros.client_id = Some("rustdrive".into());
+        c.authz.pyloros.client_secret = Some(SecretString::from("s".to_owned()));
+        // Complete, but the adapter is not wired yet: startup stops rather than silently
+        // keeping the phase-1 checks.
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        assert!(err.contains("not available in this build"), "{err}");
+    }
+
+    #[test]
+    fn the_fake_virus_scanner_needs_an_explicit_opt_in() {
+        let roles: RoleSet = "worker".parse().unwrap();
+        let mut c = Config::default();
+        c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+        c.blob.endpoint = Some("https://s3".into());
+        c.blob.access_key_id = Some("k".into());
+        c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+        c.validate_for(&roles).unwrap();
+        c.virus_scan.backend = VirusScanBackend::Fake;
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        assert!(err.contains("virus_scan.allow_fake"), "{err}");
+        c.virus_scan.allow_fake = true;
+        c.validate_for(&roles).unwrap();
+    }
+
+    #[test]
+    fn the_pyloros_client_secret_is_a_secret() {
+        jailed(|jail| {
+            jail.create_file("rd.toml", "[authz.pyloros]\nclient_secret = \"s3cr3t\"\n")?;
+            let err = Config::load(Some(Path::new("rd.toml")))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("authz.pyloros.client_secret"), "{err}");
+            assert!(!err.contains("s3cr3t"), "{err}");
+            Ok(())
+        });
+        jailed(|jail| {
+            jail.create_file("pyloros-secret", "s3cr3t\n")?;
+            jail.set_env(
+                "RUSTDRIVE_AUTHZ__PYLOROS__CLIENT_SECRET_FILE",
+                "pyloros-secret",
+            );
+            let c = Config::load(None).unwrap();
+            let secret = c.authz.pyloros.client_secret.as_ref().unwrap();
+            assert_eq!(secret.expose_secret(), "s3cr3t");
+            let shown = format!("{c:?} {}", serde_json::to_string(&c).unwrap());
+            assert!(!shown.contains("s3cr3t"), "{shown}");
+            Ok(())
+        });
     }
 
     #[test]

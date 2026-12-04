@@ -48,7 +48,7 @@ Unknown keys are rejected. Configuration errors name the setting, never its valu
 
 ### Secrets
 
-`database.url`, `database.audit_url`, `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret` and `kms.vault_token` hold secrets. They are accepted only:
+`database.url`, `database.audit_url`, `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`, `kms.vault_token` and `authz.pyloros.client_secret` hold secrets. They are accepted only:
 
 - from the environment (`RUSTDRIVE_DATABASE__URL`, `RUSTDRIVE_BLOB__SECRET_ACCESS_KEY`, ...), or
 - from a file named by the matching `*_file` setting, e.g. `database.url_file` (a trailing newline is removed).
@@ -65,6 +65,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `api.signing_key_file` | | | File holding `api.signing_key` |
 | `api.idempotency_ttl_hours` | `24` | | How long a stored `Idempotency-Key` response is replayed |
 | `api.cors_allowed_origins` | `[]` | | Origins (`scheme://host[:port]`, no path or wildcard) of a web app served from another origin. Empty sends no CORS headers. Bearer tokens only, so credentials are never allowed. Env form: `RUSTDRIVE_API__CORS_ALLOWED_ORIGINS='["http://127.0.0.1:28080"]'` |
+| `api.trusted_proxies` | `[]` | | Reverse proxies (IP addresses or CIDR blocks) in front of the api role. When a request arrives from one of them, the client address used by the per-IP limits of the public routes (`/v1/s`, `/v1/r`) is the right-most `X-Forwarded-For` entry that is not itself a trusted proxy; entries left of it are client-written and ignored. Empty ignores `X-Forwarded-For`, so behind a proxy every client would share the proxy's address. Env form: `RUSTDRIVE_API__TRUSTED_PROXIES='["10.0.0.0/8"]'` |
 | `database.url` | | api, worker | PostgreSQL connection string (secret) |
 | `database.url_file` | | | File holding `database.url` |
 | `database.audit_url` | `database.url` | | Connection of the audit writer, the only database role allowed to append to `audit_log` (secret). Use a separate role in production |
@@ -109,6 +110,25 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `audit.checkpoint_every_entries` | `1000` | | Write a signed checkpoint after this many new entries of a tenant... |
 | `audit.checkpoint_every_seconds` | `300` | | ...or after this many seconds, whichever comes first |
 | `audit.retired_signing_key_ids` | `[]` | | Former `kms.signing_key_id` values whose checkpoints verification still accepts. A checkpoint signed by any other key fails verification |
+| `authz.backend` | `postgres` | | Where access decisions come from: `postgres` (the phase-1 drive-membership tables, no sharing; development without Pyloros only, removed when phase 2 ships) or `pyloros` (the Pyloros ReBAC graph). **Not yet effective:** until the Pyloros adapter is wired (phase 2, W2-AUTHZ), `pyloros` stops the api and worker roles at startup rather than running with the phase-1 checks |
+| `authz.cache_ttl_seconds` | `5` | | How long one node caches a ReBAC decision. Grants and revocations clear it at once on the node that made them and through the event bus on the others; errors are never cached. `0` disables the cache |
+| `authz.pyloros.url` | | api, worker with `pyloros` | Base URL of the Pyloros ReBAC API |
+| `authz.pyloros.client_id` | | api, worker with `pyloros` | Confidential Pyloros client whose client-credentials token calls the ReBAC API |
+| `authz.pyloros.client_secret` | | api, worker with `pyloros` | Its secret (secret) |
+| `authz.pyloros.client_secret_file` | | | File holding `authz.pyloros.client_secret` |
+| `authz.pyloros.request_timeout_ms` | `1000` | | Upper bound for one check or lookup; past it the request answers 503 `unavailable`, never a denial |
+| `authz.pyloros.write_timeout_ms` | `2000` | | Upper bound for delivering a relationship batch on the request path; past it the change is compensated and the request answers 503 |
+| `links.public_base_url` | | | Origin of the web app serving `/s/{token}`, used to build share-link URLs. Defaults to the origin of the request that creates the link |
+| `links.max_expiry_days` | `0` | | Longest lifetime a share link may be given; `0` allows links that never expire |
+| `links.password_attempts_per_minute` | `10` | | Wrong passwords allowed per link and client address per minute; then 429 `rate_limited` with `Retry-After` |
+| `links.failed_opens_per_minute` | `30` | | Opens of unknown or gone tokens allowed per client address per minute; then 429 |
+| `file_requests.public_base_url` | | | Origin of the web app serving `/r/{token}`, used to build file-request URLs. Defaults like `links.public_base_url` |
+| `file_requests.max_file_bytes` | `1073741824` | | Largest file one file-request upload may carry (1 GiB), whatever the request allows |
+| `file_requests.uploads_per_minute` | `10` | | Uploads allowed per file request and client address per minute; then 429 |
+| `virus_scan.backend` | `clamav` | | What scans file-request uploads before they leave quarantine: `clamav` (clamd) or `fake` (flags the EICAR test string only and releases everything else; refused at startup unless `virus_scan.allow_fake` is set) |
+| `virus_scan.clamd_addr` | `127.0.0.1:3310` | | `clamav`: `host:port` of clamd |
+| `virus_scan.timeout_seconds` | `120` | | Upper bound for one scan; a timeout retries the `virus_scan` job |
+| `virus_scan.allow_fake` | `false` | | Accepts `virus_scan.backend = "fake"`. Development and tests only: in production it would release malware from quarantine |
 | `observability.metrics_addr` | `127.0.0.1:9464` | | Address of the Prometheus `/metrics` listener, served by every role |
 | `shutdown.readiness_grace_seconds` | `5` | | After a stop signal, keep serving with `/readyz` at 503 for this long |
 | `shutdown.drain_seconds` | `30` | | Then wait at most this long for in-flight requests |

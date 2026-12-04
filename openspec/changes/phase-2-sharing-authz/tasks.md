@@ -2,7 +2,7 @@
 
 ## 1. Pyloros model and setup
 
-- [ ] 1.1 Contract test on the pinned Pyloros image: the D-2.2 model installs; organizer → drive → folder → file yields `manage` on the file; a file at the 14-level nesting cap is readable through org membership (16 hops) with a 200 decision; a variant model with `drive` missing `write` is rejected with 422; verify the test runs in the Pyloros contract job
+- [ ] 1.1 Contract test on the pinned Pyloros image: the D-2.2 model installs; organizer → drive → folder → file yields `manage` on the file; a file at the 14-level nesting cap is readable through a drive group (16 hops) and through org membership (15 hops) with a 200 decision, and one level deeper answers 503, never a denial; a variant model with `drive` missing `write` is rejected with 422; verify the test runs in the Pyloros contract job
 - [ ] 1.2 Add `deploy/pyloros/rebac-model.json` and the idempotent model install step plus `--check` mode to the setup script; verify that running it twice on a fresh compose stack changes nothing the second time and that `--check` fails after a manual model edit
 - [ ] 1.3 Extend the role catalog with the product permissions per role; verify with `cyberauth` role listing in the setup script's smoke test
 - [ ] 1.4 Document the setup and model-change procedure in `docs/pyloros.md`; verify the documented commands run as written against compose
@@ -72,3 +72,4 @@
 - [ ] 8.3 Listing perf budget test passes in CI
 - [ ] 8.4 Playwright flows pass against compose: share a folder and open it as the grantee; create and open a password link; create a file request, upload anonymously, and see the file after the scan as owner
 - [ ] 8.5 `openspec validate --all --strict`, `cargo clippy -D warnings`, `cargo test` and the web test suite pass; ROADMAP.md phase 2 marked done
+- [ ] 8.6 Remove `application/src/not_wired.rs` and the default bodies of the phase-2 `Tx` accessors (`outbox`, `permissions`, `share_index`, `share_links`, `file_requests`), so a `PgTx` that misses one fails to compile instead of answering 501; verify the workspace builds

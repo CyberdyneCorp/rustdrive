@@ -28,7 +28,7 @@ A user with `manage` on a file or folder SHALL be able to create a share link th
 - **THEN** the system SHALL respond with HTTP 403
 
 ### Requirement: Link constraints are enforced
-An expired link, a revoked link or a link whose download cap is reached SHALL resolve to HTTP 410. A password-protected link SHALL require the password before any content or listing is returned. Failed password attempts SHALL be rate limited per token and per client IP. Unknown tokens SHALL respond with HTTP 404 in the same time as wrong passwords, so tokens cannot be probed.
+An expired link, a revoked link or a link whose download cap is reached SHALL resolve to HTTP 410. A password-protected link SHALL require the password, sent in the `Rustdrive-Link-Password` header, before any content or listing is returned; without it the response SHALL be HTTP 401 with code `password_required`. Failed password attempts SHALL be rate limited per token and per client IP. Unknown tokens SHALL respond with HTTP 404 in the same time as wrong passwords, so tokens cannot be probed.
 
 #### Scenario: Expired link
 - **WHEN** a client opens a link after its expiry time
@@ -37,6 +37,10 @@ An expired link, a revoked link or a link whose download cap is reached SHALL re
 #### Scenario: Download cap reached
 - **WHEN** a link with a cap of 3 downloads has served 3 downloads and a fourth is requested
 - **THEN** the system SHALL respond with HTTP 410
+
+#### Scenario: Password not sent
+- **WHEN** a client opens a password-protected link without the password header
+- **THEN** the system SHALL respond with HTTP 401 and code `password_required`, and return no node data
 
 #### Scenario: Wrong password
 - **WHEN** a client submits a wrong password 10 times within a minute

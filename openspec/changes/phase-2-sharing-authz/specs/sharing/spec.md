@@ -36,7 +36,7 @@ A user with `read` on a node SHALL be able to list its direct grants. Inherited 
 - **THEN** the system SHALL respond with HTTP 409 and point to A as the grant's source
 
 ### Requirement: A node keeps at least one owner
-A file or folder in a personal drive SHALL always have exactly one owner. The last owner grant SHALL NOT be revoked or downgraded. Nodes in a shared drive SHALL be owned by the drive, and drive organizers SHALL hold `manage`.
+A file or folder in a personal drive SHALL always have at least one owner. The last owner grant SHALL NOT be revoked or downgraded. Nodes in a shared drive SHALL be owned by the drive, and drive organizers SHALL hold `manage`.
 
 #### Scenario: Remove the only owner
 - **WHEN** the owner tries to downgrade their own `owner` grant on a personal-drive file to `editor`
@@ -80,3 +80,14 @@ A sharing change SHALL be committed locally together with an outbox entry. The o
 - **WHEN** a manager grants access while the ReBAC write endpoint is unreachable past the request timeout
 - **THEN** the request SHALL fail with HTTP 503
 - **AND** neither the grant nor its shared-with-me entry SHALL exist afterward
+
+### Requirement: Groups are administered by tenant admins
+A caller with scope `rustdrive:admin` and the `drive.admin.groups` permission SHALL be able to create and delete groups of the tenant and to add and remove their members through `/v1/admin/groups`. Group names SHALL be unique within a tenant. Membership changes SHALL reach the relationship graph through the same outbox as grants, so a member's access through a group starts and ends when the request returns. Deleting a group SHALL end every grant made to it.
+
+#### Scenario: Group member gains access
+- **WHEN** an admin adds user U to group G, and G holds `viewer` on folder F
+- **THEN** U SHALL be able to read F and its descendants once the request returns
+
+#### Scenario: Member without the permission cannot administer groups
+- **WHEN** a `rustdrive:member` token calls `POST /v1/admin/groups`
+- **THEN** the system SHALL respond with HTTP 403
