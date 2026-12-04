@@ -5,8 +5,8 @@
  * rule (every chunk but the last a multiple of 5 MiB). A finished upload is listed in the root.
  * Every `/v1` request needs a bearer token; which one is not checked, only recorded. The public
  * share-link and file-request endpoints (`/v1/s/{token}`, `/v1/r/{token}`) need none: token `open`
- * resolves, `gone` answers 410, `busy` answers 429 (`Retry-After: 1`) once and then resolves, and
- * any other token answers 404.
+ * resolves, `gone` answers 410, a token starting with `busy-` answers 429 (`Retry-After: 1`) the
+ * first time it is asked for and then resolves, and any other token answers 404.
  *
  * Test hooks, outside `/v1`, scoped by file name so specs running in parallel do not interfere:
  * - `GET /__uploads?name=`: the uploads of that file, each with its offset, length and every
@@ -71,7 +71,7 @@ const files: Array<ReturnType<typeof fileEntry>> = [];
 const uploads = new Map<string, Upload>();
 const held = new Set<string>();
 const publicRequests: Array<{ path: string; authorization: string | null }> = [];
-let busyAnswered = false;
+const busyAnswered = new Set<string>();
 let nextId = 1;
 
 function problem(status: number, code: string, title: string): Reply {
@@ -156,13 +156,13 @@ function read(url: URL): Reply {
 /** `GET /v1/s/{token}` and `GET /v1/r/{token}`: answered by token, see the header comment. */
 function publicToken(req: IncomingMessage, url: URL): Reply {
 	publicRequests.push({ path: url.pathname, authorization: req.headers.authorization ?? null });
-	const [, , scope, token] = url.pathname.split('/');
+	const [, , scope, token = ''] = url.pathname.split('/');
 	const resolved: Reply = { status: 200, body: scope === 's' ? { role: 'view' } : { title: 'Tax documents' } };
 	if (token === 'open') return resolved;
 	if (token === 'gone') return problem(410, 'link_gone', 'Gone.');
-	if (token !== 'busy') return notFound();
-	if (busyAnswered) return resolved;
-	busyAnswered = true;
+	if (!token.startsWith('busy-')) return notFound();
+	if (busyAnswered.has(token)) return resolved;
+	busyAnswered.add(token);
 	const limited = problem(429, 'rate_limited', 'Too many requests.') as Exclude<Reply, 'hold'>;
 	return { ...limited, headers: { ...limited.headers, 'retry-after': '1' } };
 }
