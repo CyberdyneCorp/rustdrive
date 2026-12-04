@@ -1,13 +1,22 @@
 name: Pyloros
 
 # The ReBAC model (deploy/pyloros/rebac-model.json) and the Pyloros setup script. See docs/pyloros.md.
-# `offline` always runs. `contract` needs the pinned Pyloros image, which is built from the private
-# Pyloros repository, so it runs only when the PYLOROS_READ_TOKEN secret is available.
+# It runs only for changes to the files below. `offline` always runs then. `contract` needs the pinned
+# Pyloros image, which is built from the private Pyloros repository, so it runs only when the
+# PYLOROS_READ_TOKEN secret is available.
 
 on:
   pull_request:
+    paths: &paths
+      - deploy/pyloros/**
+      - tests/pyloros/**
+      - deploy/compose.yaml
+      - web/tests/stack/clone-pyloros.sh
+      - .github/actions/setup-rust/**
+      - .github/workflows/pyloros.yml
   push:
     branches: [main]
+    paths: *paths
   workflow_dispatch:
 
 permissions:

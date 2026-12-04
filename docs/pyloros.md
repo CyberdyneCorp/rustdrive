@@ -26,11 +26,13 @@ On top of the phase-1 objects, it ensures:
 
 | Object | Value |
 | --- | --- |
-| Permission catalog of `rustdrive-service` | `drive.create_shared`, `drive.admin.audit`, `drive.admin.keys`, `drive.admin.jobs`, `drive.admin.groups` |
+| Permission catalog of `rustdrive-service` | exactly `drive.create_shared`, `drive.admin.audit`, `drive.admin.keys`, `drive.admin.jobs`, `drive.admin.groups` (`PRODUCT_PERMISSIONS` in `setup.py`) |
 | Role `admin` | all five permissions |
 | Role `member` | `drive.create_shared` |
 | Role `guest` | none |
 | ReBAC model of `rustdrive-service` | `deploy/pyloros/rebac-model.json` |
+
+The catalog follows the table: setup deletes a key the table no longer lists (Pyloros drops it from every role), and deletes and recreates a key whose description changed, because Pyloros cannot update one. The role grants are set right after, so a recreated key is granted again in the same run.
 
 Pyloros puts a role's permissions in user tokens as `org_permissions: {"<org id>": [...]}`; Rustdrive reads them as described in [authz.md](authz.md#product-permissions). Check a seeded user's token with:
 
@@ -68,18 +70,21 @@ folder, file   relations  parent: drive | folder; owner, editor, commenter, view
 The exact definition is the JSON file; [architecture.md](architecture.md#rebac-model-per-file-and-folder) explains the choices. Two Pyloros rules shape it:
 
 - Every object type a `via` relation can point to must declare the inherited permission. `parent` points to `folder` or `drive`, so `drive` declares all four permissions even though its members only get `read`. A model whose `drive` lacks `write` is refused with 422.
-- A check stops after 16 hops or 1,024 work units and answers 503, never a denial. Pyloros resolves organization membership on the object that names the organization, while a group is one more object. The longest path is therefore file → 14 folders → drive → group (16 hops), which is why folders nest at most 14 levels below a drive root (`drive.max_depth`). Through an organization the same file takes 15 hops.
+- A check stops after 16 hops or 1,024 work units and answers 503, never a denial. Pyloros resolves organization membership on the object that names the organization, while a group is one more object. The longest path is therefore file → 14 folders → drive → group (16 hops), which is why folders nest at most 14 levels below a drive root (`drive.max_depth`). Through an organization the same file takes 15 hops, so the organization path reaches the limit one folder deeper (15 folders allowed, 16 answer 503). The contract test pins both boundaries.
 
 ## Changing the model
 
 The installed model is part of the API contract between Rustdrive and Pyloros. Change it like this:
 
-1. Open an OpenSpec change that describes the new relation or permission and, for anything that removes or renames one, a migration note for existing relationships.
+1. Open an OpenSpec change that describes the new relation or permission and, for anything that removes or renames one, a migration note for existing relationships or for the code that checks the permission.
 2. Edit `deploy/pyloros/rebac-model.json`, and the in-memory evaluator's copy of the rules in `crates/application` if it has one, in the same pull request.
 3. Run the offline checks and the contract test (next section). Add a case to `tests/pyloros/test_rebac_model.py` for the new behavior.
 4. Order the rollout by the kind of change:
    - **Additions** (a new relation, type or proof): install the model first with `deploy/pyloros/setup.sh`, then deploy the code that writes the new relationships. Pyloros accepts the new model while existing relationships stay valid.
-   - **Removals and renames**: deploy code that no longer writes or reads the old relation, delete its relationships (a batch job or a one-off script through the relationship API, at most 100 operations per batch), then run `deploy/pyloros/setup.sh`. Pyloros refuses a model that would orphan existing relationships with 409, and setup stops with an error that points here; nothing is changed.
+   - **Removing or renaming a relation, or a relation's destination type**: deploy code that no longer writes or reads the old relation, delete its relationships (a batch job or a one-off script through the relationship API, at most 100 operations per batch), then run `deploy/pyloros/setup.sh`. Pyloros refuses a model under which a stored relationship's relation or subject type is no longer declared with 409, and setup stops with an error that points here; nothing is changed.
+   - **Removing or renaming a permission**: Pyloros does not guard this. Permissions are not stored, so a model without the old name installs with 204 as long as its paths are valid, and every check of the old name from a running service is answered at once with 422 "Unknown object type or permission". For a rename (say `comment` to `annotate`): add the new permission next to the old one and install that model, deploy the code that checks only the new name, then remove the old permission and install again. For a removal, deploy code that no longer checks it first, then install the model.
+
+   The 409 guard covers only relations and their destination types. Nothing in Pyloros stops a model change that drops a permission still in use.
 5. Run `deploy/pyloros/setup.sh --check` in each environment.
 
 Never edit the installed model by hand: `--check` fails until `setup.sh` reinstalls the repo copy.
@@ -92,9 +97,9 @@ python3 tests/pyloros/test_rebac_model.py
 python3 deploy/pyloros/test_setup.py
 ```
 
-- `test_offline.py` (no Pyloros): the model's four types; `drive`, `folder` and `file` declare all four permissions; drive members, groups and organizations get only `read`; every destination is declared; every inherited path satisfies Pyloros' rule, and removing `drive.write` breaks it; the digest ignores key and destination order but not proof order; the role catalog table.
-- `test_rebac_model.py` (task 1.1) runs against the Pyloros in the env file (`--env-file`, `--pyloros-url`) with the operator's credentials. It registers its own confidential client, organization and two users with a random suffix, so it never touches the dev tenant or `rustdrive-service`, and removes them at the end (`--keep` leaves them). It checks that the variant without `drive.write` is refused with 422 and installs nothing; the model installs, reads back with the repo digest and reinstalls; organizer → drive → folder → file yields `manage`; a drive group's member reads but cannot write; a file 14 folders deep is readable through organization membership and through a drive group (16 hops), an outsider gets an explicit denial there, and 15 folders through a group answer 503.
-- `test_setup.py` (tasks 1.2 and 1.3) starts its own compose project. Besides the phase-1 checks, it asserts the permission catalog and each role's permissions, each seeded user's `org_permissions`, that `--check` passes after setup, fails after the installed model was replaced by hand and passes again after `setup.sh` reinstalled it, and fails for an edited model file that was not installed.
+- `test_offline.py` (no Pyloros): the model's four types; `drive`, `folder` and `file` declare all four permissions; drive members, groups and organizations get only `read`; every destination is declared; every inherited path satisfies Pyloros' rule, and removing `drive.write` breaks it; the digest ignores key and destination order but not proof order; the role catalog table; setup adds missing catalog keys, deletes unknown ones and recreates one whose description changed; a token request that fails (unreachable Pyloros, no `access_token`) is a one-line setup error.
+- `test_rebac_model.py` (task 1.1) runs against the Pyloros in the env file (`--env-file`, `--pyloros-url`) with the operator's credentials. It registers its own confidential client, organization and two users with a random suffix, so it never touches the dev tenant or `rustdrive-service`, and deletes them at the end (Pyloros keeps a deleted client as inactive; `--keep` leaves them active). It checks that the variant without `drive.write` is refused with 422 and installs nothing; the model installs, reads back with the repo digest and reinstalls; organizer → drive → folder → file yields `manage`; a drive group's member reads but cannot write; a file 14 folders deep is readable through organization membership and through a drive group (16 hops), and an outsider gets an explicit denial there; through an organization 15 folders are allowed and 16 answer 503; through a group 15 folders answer 503.
+- `test_setup.py` (tasks 1.2 and 1.3) starts its own compose project. Besides the phase-1 checks, it asserts the permission catalog and each role's permissions, that setup deletes an unknown catalog key and recreates one whose description changed (granting it again), each seeded user's `org_permissions`, that `--check` passes after setup, fails after the installed model was replaced by hand and passes again after `setup.sh` reinstalled it, and fails for an edited model file that was not installed.
 
 ## CI
 
@@ -102,8 +107,8 @@ python3 deploy/pyloros/test_setup.py
 
 | Job | Runs |
 | --- | --- |
-| `offline` | `test_offline.py`, on every pull request |
+| `offline` | `test_offline.py` |
 | `gate` | Reports whether the `PYLOROS_READ_TOKEN` secret is available; without it, `contract` is skipped with a notice |
 | `contract` | Builds the pinned Pyloros image and `cyberauth` from the private repository, starts Postgres and Pyloros from `deploy/compose.yaml`, runs `seed-dev.sh`, the contract test, `setup.sh --check`, then `test_setup.py` |
 
-The image is built from the private Pyloros repository, so `contract` cannot run until the repository has the `PYLOROS_READ_TOKEN` secret (decision B6).
+The workflow runs on pull requests and pushes to `main` that touch `deploy/pyloros/`, `tests/pyloros/`, `deploy/compose.yaml`, the Pyloros clone script, the Rust setup action or the workflow itself, and on demand (`workflow_dispatch`). The image is built from the private Pyloros repository, so `contract` cannot run until the repository has the `PYLOROS_READ_TOKEN` secret (decision B6).
