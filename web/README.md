@@ -6,7 +6,7 @@ Node: the version in `.nvmrc` (CI uses it).
 
 ## Commands
 
-These are the commands CI runs (`.github/workflows/web.yml`). `tests/readme.test.ts` (part of `npm test`) fails when a single-line `run:` command in that workflow is missing here.
+These are the commands CI runs (`.github/workflows/web.yml`). `tests/readme.test.ts` (part of `npm test`) fails when a command of that workflow is missing here: every single-line `run:` and every line of a multi-line `run: |` script, apart from the shell plumbing of the `stack-gate` job (`if`, `else`, `fi`, `echo`).
 
 Job `check`:
 
@@ -26,18 +26,21 @@ Job `e2e` (after `npm ci`):
 | `npm run build` | The build the specs run against |
 | `npx playwright test` | Same as `npm run test:e2e`: `playwright.config.ts`, `tests/e2e/` against `build/` served by `deploy/web/Caddyfile` in Docker, a fake Pyloros and a fake API. Without Docker, `E2E_APP_SERVER=preview npm run test:e2e` serves the build with `vite preview` instead (no CSP; the CSP specs skip) |
 
-Job `stack`, the drive flows against the compose stack ([below](#tests-against-the-compose-stack)). It runs only when the repository secret `PYLOROS_READ_TOKEN` (read access to the private Pyloros repository) is available; otherwise the `stack-gate` job skips it. Run from the repository root unless noted:
+Job `stack`, the drive flows against the compose stack ([below](#tests-against-the-compose-stack)). It runs only when the repository secret `PYLOROS_READ_TOKEN` (read access to the private Pyloros repository) is available; otherwise the `stack-gate` job skips it. It is expected to fail until the API answers CORS for the app origin (see [below](#tests-against-the-compose-stack)), so it is marked `continue-on-error` and is not a required check. Run from the repository root unless noted:
 
 | Command | What it does |
 | --- | --- |
-| `deploy/pyloros/build-image.sh` | Builds the Pyloros image from its pinned commit (`PYLOROS_REPO` set to an authenticated URL) |
-| `cargo install --locked --path "$src/cli"` | Installs `cyberauth`, the Pyloros CLI that `seed-dev.sh` needs, from the same commit |
+| `web/tests/stack/clone-pyloros.sh "$RUNNER_TEMP/pyloros"` | Clones the Pyloros tag and commit pinned in `deploy/pyloros/build-image.sh` and checks the commit. The only step that sees the token: it goes to git as an HTTP header in the environment, never into the checkout's `.git/config` |
+| `deploy/pyloros/build-image.sh` | Builds the Pyloros image from that checkout (`PYLOROS_REPO=file://$RUNNER_TEMP/pyloros`), checking the pinned commit again |
+| `cargo install --locked --path "$RUNNER_TEMP/pyloros/cli"` | Installs `cyberauth`, the Pyloros CLI that `seed-dev.sh` needs, from the same checkout |
 | `cargo build --locked -p rustdrive --bin rustdrive` | The server binary |
+| `npm ci`, `npm run build`, `npx playwright install --with-deps chromium` | In `web/`: the app the `web` profile serves, and Chromium |
 | `docker compose -f deploy/compose.yaml up -d --wait postgres rustfs-single pyloros` | Postgres, one RustFS node and Pyloros (`COMPOSE_PROFILES=single,web`) |
 | `deploy/pyloros/seed-dev.sh` | Registers Rustdrive in Pyloros, seeds the dev users and writes `deploy/.env.local` |
-| `docker compose -f deploy/compose.yaml up -d --wait web` | The built app on `http://127.0.0.1:28080`, after `set -a; . deploy/.env.local; set +a` |
+| `web/tests/stack/start-web.sh` | `docker compose ... up -d --wait web` with `deploy/.env.local` loaded: the built app on `http://127.0.0.1:28080` |
 | `web/tests/stack/serve-rustdrive.sh` | `rustdrive migrate`, then `rustdrive serve --role api,worker` on `127.0.0.1:8080`, configured for the stack, until `/readyz` answers 200 |
 | `npm run test:stack` | In `web/`: `playwright.stack.config.ts`, the specs in `tests/stack/` |
+| `web/tests/stack/stack-logs.sh` | After a failure: the compose services' state and logs, and rustdrive's log |
 
 ## Local development
 
@@ -123,9 +126,9 @@ cargo build --locked -p rustdrive --bin rustdrive
 export COMPOSE_PROFILES=single,web
 docker compose -f deploy/compose.yaml up -d --wait postgres rustfs-single pyloros
 deploy/pyloros/seed-dev.sh
-(set -a; . deploy/.env.local; set +a; docker compose -f deploy/compose.yaml up -d --wait web)
+web/tests/stack/start-web.sh
 web/tests/stack/serve-rustdrive.sh      # prints the pid and log path of the background server
 (cd web && npm run test:stack)
 ```
 
-The browser calls the API from the app's origin (`http://127.0.0.1:28080`) at another origin (`http://127.0.0.1:8080`), so the API must answer CORS for the app origin. It does not yet; until it does, these flows fail at the first API call.
+The browser calls the API from the app's origin (`http://127.0.0.1:28080`) at another origin (`http://127.0.0.1:8080`), so the API must answer CORS for the app origin: allow `Authorization`, `Content-Type`, `Idempotency-Key`, `If-Match` and the tus headers (`Tus-Resumable`, `Upload-*`), and expose `Location`, `Upload-Offset`, `Upload-Length`, `Tus-Resumable` and `ETag`. It does not yet; until it does, these flows fail at the first API call, and the CI job is expected to fail.

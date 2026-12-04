@@ -11,6 +11,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 bin="${RUSTDRIVE_BIN:-$root/target/debug/rustdrive}"
 state="${STATE_DIR:-$(mktemp -d)}"
+mkdir -p "$state"
 
 set -a
 # shellcheck source=/dev/null # written by seed-dev.sh, git-ignored

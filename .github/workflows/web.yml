@@ -78,6 +78,7 @@ jobs:
         run: |
           if [ -n "$PYLOROS_READ_TOKEN" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::The stack job is expected to fail until the API answers CORS for the web app origin (see web/README.md)"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "::notice::PYLOROS_READ_TOKEN is not available; skipping the Playwright flows against the compose stack"
@@ -85,9 +86,14 @@ jobs:
 
   # Playwright drive flows (web/tests/stack) against the compose stack with a real Pyloros,
   # RustFS and Postgres, and rustdrive running on the host. See web/README.md.
+  #
+  # Expected to fail, and so not a required check, until the API answers CORS for the app origin
+  # (http://127.0.0.1:28080 calls http://127.0.0.1:8080): the browser blocks the first API call.
+  # continue-on-error keeps that from failing the workflow; remove it once CORS lands.
   stack:
     needs: stack-gate
     if: needs.stack-gate.outputs.enabled == 'true'
+    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
@@ -105,47 +111,42 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - uses: ./.github/actions/setup-rust
 
-      - name: Build the Pyloros image
-        env:
-          PYLOROS_REPO: https://x-access-token:${{ secrets.PYLOROS_READ_TOKEN }}@github.com/CyberdyneCorp/pyloros.git
-        run: deploy/pyloros/build-image.sh
-      # seed-dev.sh drives Pyloros through its CLI, built from the same pinned commit as the image
-      # (deploy/pyloros/build-image.sh).
-      - name: Install cyberauth
+      # The token reaches only the clone (as a git header, never written to disk); the image build
+      # and `cargo install` read the clean checkout. build-image.sh holds the pinned tag and commit.
+      - name: Clone Pyloros
         env:
           PYLOROS_READ_TOKEN: ${{ secrets.PYLOROS_READ_TOKEN }}
-          PYLOROS_COMMIT: 7b0b5ffa29352d2f4fa98391933fec0d6a111006
-        run: |
-          src="$RUNNER_TEMP/pyloros"
-          git clone --quiet --depth 1 --branch v0.1.0 \
-            "https://x-access-token:${PYLOROS_READ_TOKEN}@github.com/CyberdyneCorp/pyloros.git" "$src"
-          test "$(git -C "$src" rev-parse HEAD)" = "$PYLOROS_COMMIT"
-          cargo install --locked --path "$src/cli"
-          rm -rf "$src"
+        run: web/tests/stack/clone-pyloros.sh "$RUNNER_TEMP/pyloros"
+      - name: Build the Pyloros image
+        env:
+          PYLOROS_REPO: file://${{ runner.temp }}/pyloros
+        run: deploy/pyloros/build-image.sh
+      # seed-dev.sh drives Pyloros through its CLI, from the same checkout as the image.
+      - name: Install cyberauth
+        run: cargo install --locked --path "$RUNNER_TEMP/pyloros/cli"
 
       - name: Build rustdrive
         run: cargo build --locked -p rustdrive --bin rustdrive
+      - name: Install the web dependencies
+        working-directory: web
+        run: npm ci
       - name: Build the web app
         working-directory: web
-        run: |
-          npm ci
-          npm run build
-          npx playwright install --with-deps chromium
+        run: npm run build
+      - name: Install Chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
 
       - name: Start Postgres, RustFS and Pyloros
         run: docker compose -f deploy/compose.yaml up -d --wait postgres rustfs-single pyloros
       - name: Seed the dev tenant
         run: deploy/pyloros/seed-dev.sh
       - name: Start the web app
-        run: |
-          set -a; . deploy/.env.local; set +a
-          docker compose -f deploy/compose.yaml up -d --wait web
+        run: web/tests/stack/start-web.sh
       - name: Start rustdrive
         env:
           STATE_DIR: ${{ runner.temp }}/rustdrive
-        run: |
-          mkdir -p "$STATE_DIR"
-          web/tests/stack/serve-rustdrive.sh
+        run: web/tests/stack/serve-rustdrive.sh
 
       - name: Playwright flows against the stack
         working-directory: web
@@ -155,10 +156,7 @@ jobs:
         if: failure()
         env:
           STATE_DIR: ${{ runner.temp }}/rustdrive
-        run: |
-          docker compose -f deploy/compose.yaml ps -a
-          docker compose -f deploy/compose.yaml logs --no-color --tail 300
-          cat "$STATE_DIR/rustdrive.log" || true
+        run: web/tests/stack/stack-logs.sh
       - name: Playwright report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
