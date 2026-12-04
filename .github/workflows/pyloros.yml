@@ -1,6 +1,7 @@
 name: Pyloros
 
-# The ReBAC model (deploy/pyloros/rebac-model.json) and the Pyloros setup script. See docs/pyloros.md.
+# The ReBAC model (deploy/pyloros/rebac-model.json), the Pyloros setup script and the ReBAC adapter's
+# contract suite. See docs/pyloros.md.
 # It runs only for changes to the files below. `offline` always runs then. `contract` needs the pinned
 # Pyloros image, which is built from the private Pyloros repository, so it runs only when the
 # PYLOROS_READ_TOKEN secret is available.
@@ -11,6 +12,9 @@ on:
       - deploy/pyloros/**
       - tests/pyloros/**
       - deploy/compose.yaml
+      - crates/adapters/auth-pyloros/**
+      - crates/application/src/rebac_contract.rs
+      - crates/application/src/fakes/rebac.rs
       - web/tests/stack/clone-pyloros.sh
       - .github/actions/setup-rust/**
       - .github/workflows/pyloros.yml
@@ -93,6 +97,10 @@ jobs:
         run: deploy/pyloros/seed-dev.sh
       - name: Model contract test
         run: python3 tests/pyloros/test_rebac_model.py
+      # Tasks 2.3, 2.4: the RebacPort contract suite on the Pyloros adapter (the in-memory
+      # evaluator runs the same list in ci.yml's cargo test).
+      - name: ReBAC adapter contract suite
+        run: python3 tests/pyloros/rebac_contract.py
       - name: The installed model matches the repo copy
         run: deploy/pyloros/setup.sh --check
       # Its own compose project on other ports: idempotency, --check after drift, role catalog.
