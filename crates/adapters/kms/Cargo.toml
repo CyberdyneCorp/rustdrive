@@ -10,3 +10,23 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+async-trait.workspace = true
+base64 = "0.22.1"
+chacha20poly1305.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+hkdf.workspace = true
+reqwest.workspace = true
+rustdrive-application.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
