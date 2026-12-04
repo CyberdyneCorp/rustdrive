@@ -20,11 +20,12 @@ use std::time::Duration;
 
 use rustdrive_domain::DepthLimit;
 
+use crate::audit::VerifyPolicy;
 use crate::ports::{AuditLog, AuthzPort, BlobStore, Clock, HookRunner, IdGen, Kms};
 use crate::uow::UnitOfWork;
 
-/// Behavior settings the use cases need (from the `drive`, `upload`, `changes` and `api`
-/// config sections).
+/// Behavior settings the use cases need (from the `drive`, `upload`, `changes`, `api`, `audit`
+/// and `kms` config sections).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// Folder levels allowed below a drive root.
@@ -39,6 +40,8 @@ pub struct Settings {
     pub event_retention: Duration,
     /// How long an `Idempotency-Key` response is replayed.
     pub idempotency_ttl: Duration,
+    /// Checkpoint coverage and trusted signing keys for audit verification.
+    pub audit_verify: VerifyPolicy,
 }
 
 impl Default for Settings {
@@ -51,6 +54,7 @@ impl Default for Settings {
             upload_expiry: Duration::from_secs(DAY),
             event_retention: Duration::from_secs(30 * DAY),
             idempotency_ttl: Duration::from_secs(DAY),
+            audit_verify: VerifyPolicy::default(),
         }
     }
 }

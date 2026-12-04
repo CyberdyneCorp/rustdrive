@@ -1,12 +1,12 @@
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use rustdrive_domain::{Event, EventSeq, TenantId};
+use rustdrive_domain::{Event, TenantId};
 
 use super::paginate;
 use crate::error::AppError;
 use crate::ports::AuditLog;
-use crate::ports::audit_log::{AuditEntry, ChainHead, Checkpoint, UnsignedHead};
+use crate::ports::audit_log::{AuditEntry, ChainHead, Checkpoint, PendingEvent, UnsignedHead};
 use crate::ports::page::{Page, PageRequest};
 
 /// Chain entries and checkpoints in memory. `pending` is fed by the test with
@@ -58,20 +58,18 @@ impl FakeAuditLog {
 
 #[async_trait]
 impl AuditLog for FakeAuditLog {
-    async fn last_event_seq(&self) -> Result<Option<EventSeq>, AppError> {
-        Ok(self.lock().entries.iter().map(|e| e.event_seq).max())
-    }
-
-    async fn pending_events(&self, after: EventSeq, limit: u16) -> Result<Vec<Event>, AppError> {
+    async fn pending_events(&self, limit: u16) -> Result<Vec<PendingEvent>, AppError> {
         let inner = self.lock();
-        let chained = |seq: EventSeq| inner.entries.iter().any(|c| c.event_seq == seq);
-        Ok(inner
+        let chained = |e: &Event| inner.entries.iter().any(|c| c.event_seq == e.seq);
+        let mut pending: Vec<_> = inner
             .events
             .iter()
-            .filter(|e| e.audited && e.seq > after && !chained(e.seq))
-            .take(usize::from(limit))
-            .cloned()
-            .collect())
+            .filter(|e| e.audited && !chained(e))
+            .map(PendingEvent::from)
+            .collect();
+        pending.sort_by_key(|e| e.seq);
+        pending.truncate(usize::from(limit));
+        Ok(pending)
     }
 
     async fn head(&self, tenant: TenantId) -> Result<Option<ChainHead>, AppError> {

@@ -7,13 +7,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustdrive_application::audit::{AuditWriter, CheckpointPolicy, WriterSettings, verify_chain};
+use rustdrive_application::audit::{
+    AuditWriter, CheckpointPolicy, VerifyPolicy, VerifyReport, WriterSettings, verify_chain,
+};
 use rustdrive_application::fakes::{FakeKms, FakeSingletonLock};
-use rustdrive_application::ports::AuditLog;
 use rustdrive_application::ports::audit_log::AuditEntry;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::page::PageRequest;
+use rustdrive_application::ports::{AuditLog, Clock};
 use rustdrive_application::{ErrorCode, UnitOfWork};
 use rustdrive_domain::{EventKind, EventSeq, NewEvent, SubjectId, TenantId};
 use rustdrive_postgres::{Database, DbSettings, PgAuditLog, PgUnitOfWork};
@@ -77,21 +79,51 @@ async fn commit_event(db: &Database, event: &NewEvent) -> EventSeq {
     seq
 }
 
+fn settings(every_entries: u64) -> WriterSettings {
+    WriterSettings {
+        batch: 7,
+        checkpoints: CheckpointPolicy {
+            every_entries,
+            every: Duration::from_hours(1),
+        },
+        signing_key: KmsKeyId("audit-key".into()),
+    }
+}
+
 fn writer(db: &Database, lock: FakeSingletonLock, every_entries: u64) -> AuditWriter {
     AuditWriter::new(
         Arc::new(PgAuditLog::new(db)),
         Arc::new(lock),
         Arc::new(FakeKms),
         Arc::new(SystemClock),
-        WriterSettings {
-            batch: 7,
-            checkpoints: CheckpointPolicy {
-                every_entries,
-                every: Duration::from_hours(1),
-            },
-            signing_key: KmsKeyId("audit-key".into()),
-        },
+        settings(every_entries),
     )
+}
+
+/// Verifies with the bounds of a writer that checkpoints every `every_entries` entries.
+async fn verify(log: &PgAuditLog, tenant: TenantId, every_entries: u64) -> VerifyReport {
+    let s = settings(every_entries);
+    let policy = VerifyPolicy::for_writer(s.checkpoints, s.batch, [s.signing_key.0]);
+    verify_chain(log, &FakeKms, &policy, tenant, 1, SystemClock.now())
+        .await
+        .unwrap()
+}
+
+async fn execute_all(db: &Database, statements: &[&str]) {
+    let mut conn = db.pool().acquire().await.unwrap();
+    for sql in statements {
+        sqlx::query(sqlx::AssertSqlSafe(*sql))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+}
+
+async fn pending_rows(db: &Database) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM audit_pending")
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
 }
 
 async fn all_entries(log: &PgAuditLog, tenant: TenantId) -> Vec<AuditEntry> {
@@ -112,7 +144,7 @@ async fn assert_chain_ok(log: &PgAuditLog, tenant: TenantId, expected: usize) {
     let seqs: Vec<i64> = entries.iter().map(|e| e.seq).collect();
     let want: Vec<i64> = (1..=i64::try_from(expected).unwrap()).collect();
     assert_eq!(seqs, want, "contiguous sequence numbers");
-    let report = verify_chain(log, &FakeKms, tenant, 1).await.unwrap();
+    let report = verify(log, tenant, 1000).await;
     assert!(report.ok(), "{report:?}");
 }
 
@@ -149,6 +181,11 @@ async fn concurrent_producers_and_racing_writers_keep_chains_contiguous() {
         .await
         .unwrap();
     assert_eq!(chained, 100, "every audited event chained exactly once");
+    assert_eq!(
+        pending_rows(&db).await,
+        0,
+        "the queue drains with the appends"
+    );
 }
 
 #[tokio::test]
@@ -187,6 +224,34 @@ async fn rolled_back_actions_leave_no_entry_and_late_commits_are_not_skipped() {
         .collect();
     assert_eq!(event_seqs, [fast_seq, slow_seq]);
     assert_chain_ok(&log, tenant, 2).await;
+    assert_eq!(pending_rows(&db).await, 0);
+}
+
+#[tokio::test]
+async fn an_unknown_kind_or_odd_payload_does_not_stall_the_writer() {
+    // Regression: one event the writer could not parse used to fail every tick.
+    let Some(db) = fresh_db().await else { return };
+    let tenant = seed_tenant(&db, 0xA).await;
+    sqlx::query(
+        "INSERT INTO events (tenant_id, kind, payload, audited)
+         VALUES ($1, 'kind.from_a_newer_node', '[1, 2]', true)",
+    )
+    .bind(tenant.as_uuid())
+    .execute(db.pool())
+    .await
+    .unwrap();
+    commit_event(&db, &denial(tenant, 1)).await;
+
+    let report = writer(&db, FakeSingletonLock::default(), 1000)
+        .tick()
+        .await
+        .unwrap();
+    assert_eq!(report.appended, 2);
+    let log = PgAuditLog::new(&db);
+    let first = all_entries(&log, tenant).await.remove(0);
+    assert_eq!(first.action, "kind.from_a_newer_node");
+    assert_eq!(first.payload["value"], serde_json::json!([1, 2]));
+    assert_chain_ok(&log, tenant, 2).await;
 }
 
 /// Runs `sql` on a connection acting as `role`; returns the SQLSTATE of the failure.
@@ -223,7 +288,15 @@ async fn only_the_writer_role_appends_and_nobody_rewrites() {
     let insert =
         "INSERT INTO audit_log (tenant_id, seq, event_seq, prev_hash, entry_hash, action, at)
                   SELECT tenant_id, 2, 999, entry_hash, entry_hash, 'x', now() FROM audit_log";
-    for sql in [update, delete, insert, "DELETE FROM audit_checkpoints"] {
+    for sql in [
+        update,
+        delete,
+        insert,
+        "DELETE FROM audit_checkpoints",
+        "SELECT * FROM audit_pending",
+        "INSERT INTO audit_pending VALUES (12345)",
+        "DELETE FROM audit_pending",
+    ] {
         assert_eq!(as_role(&db, "rustdrive_api", sql).await, denied, "{sql}");
     }
     assert_eq!(
@@ -235,6 +308,18 @@ async fn only_the_writer_role_appends_and_nobody_rewrites() {
         Ok(()),
         "the API role keeps its access to the other tables"
     );
+    let audited_event = format!(
+        "INSERT INTO events (tenant_id, kind, audited) VALUES ('{tenant}', 'authz.denied', true)"
+    );
+    assert_eq!(
+        as_role(&db, "rustdrive_api", &audited_event).await,
+        Ok(()),
+        "the queue trigger runs with its owner's rights"
+    );
+    assert_eq!(pending_rows(&db).await, 1);
+    for sql in ["SELECT * FROM audit_pending", "DELETE FROM audit_pending"] {
+        assert_eq!(as_role(&db, "rustdrive_audit_writer", sql).await, Ok(()));
+    }
     for sql in [update, delete, "TRUNCATE audit_log CASCADE"] {
         assert_eq!(
             as_role(&db, "rustdrive_audit_writer", sql).await,
@@ -324,9 +409,64 @@ async fn a_row_edited_in_the_database_fails_verification_at_its_seq() {
             .unwrap();
     }
 
-    let report = verify_chain(&log, &FakeKms, tenant, 1).await.unwrap();
+    let report = verify(&log, tenant, 1000).await;
     assert_eq!(report.first_failed_seq, Some(3), "{report:?}");
     assert_eq!(report.checked_through, Some(2));
+}
+
+#[tokio::test]
+async fn a_rehashed_rewrite_without_its_checkpoints_fails_verification() {
+    // Regression: an owner who disables the triggers can rehash the chain from an edited
+    // entry and delete the checkpoints after it; verification used to pass that chain.
+    let Some(db) = fresh_db().await else { return };
+    let tenant = seed_tenant(&db, 0xA).await;
+    for i in 0..30 {
+        commit_event(&db, &denial(tenant, i)).await;
+    }
+    writer(&db, FakeSingletonLock::default(), 5)
+        .tick()
+        .await
+        .unwrap();
+    let log = PgAuditLog::new(&db);
+    let signed: Vec<_> = log.checkpoints(tenant, 1).await.unwrap();
+    let signed: Vec<_> = signed.iter().map(|c| c.seq).collect();
+    assert_eq!(signed, [7, 14, 21, 28], "signed after every batch of 7");
+
+    let mut entries = all_entries(&log, tenant).await;
+    let mut prev = entries[1].entry_hash.clone();
+    for entry in &mut entries[2..] {
+        if entry.seq == 3 {
+            entry.actor = Some(SubjectId::new("someone-else"));
+        }
+        entry.prev_hash = prev;
+        entry.entry_hash = rustdrive_application::audit::chain::compute_hash(entry).unwrap();
+        prev = entry.entry_hash.clone();
+    }
+    execute_all(
+        &db,
+        &[
+            "ALTER TABLE audit_log DISABLE TRIGGER USER",
+            "ALTER TABLE audit_checkpoints DISABLE TRIGGER USER",
+            "DELETE FROM audit_checkpoints WHERE seq >= 3",
+            "DELETE FROM audit_log WHERE seq >= 3",
+        ],
+    )
+    .await;
+    for entry in &entries[2..] {
+        log.append(std::slice::from_ref(entry)).await.unwrap();
+    }
+    execute_all(
+        &db,
+        &[
+            "ALTER TABLE audit_log ENABLE TRIGGER USER",
+            "ALTER TABLE audit_checkpoints ENABLE TRIGGER USER",
+        ],
+    )
+    .await;
+
+    let report = verify(&log, tenant, 5).await;
+    assert_eq!(report.first_failed_seq, Some(1), "{report:?}");
+    assert!(report.reason.unwrap().contains("no signed checkpoint"));
 }
 
 #[tokio::test]
@@ -348,10 +488,6 @@ async fn checkpoints_pages_and_tenant_lookup_round_trip() {
     assert_eq!(checkpoints[0].seq, 5);
     assert_eq!(checkpoints[0].kms_key_id, "audit-key");
     assert_eq!(log.unsigned_heads().await.unwrap().len(), 0);
-    assert_eq!(
-        log.last_event_seq().await.unwrap().map(|s| s.0 > 0),
-        Some(true)
-    );
 
     commit_event(&db, &denial(tenant, 9)).await;
     writer(&db, FakeSingletonLock::default(), 1000)

@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 use anyhow::{anyhow, bail};
 use clap::{Args, Subcommand};
 use rustdrive_application::audit::{VerifyReport, verify_chain};
+use rustdrive_application::ports::Clock;
+use rustdrive_application::ports::clock::SystemClock;
 
 use crate::config::Config;
 use crate::wiring;
@@ -40,7 +42,9 @@ async fn verify(config: &Config, args: &VerifyArgs) -> anyhow::Result<()> {
         .resolve_tenant(&args.tenant)
         .await?
         .ok_or_else(|| anyhow!("no tenant for organization `{}`", args.tenant))?;
-    let report = verify_chain(&log, &*kms, tenant, args.from.unwrap_or(1)).await?;
+    let policy = config.audit_verify_policy();
+    let from = args.from.unwrap_or(1);
+    let report = verify_chain(&log, &*kms, &policy, tenant, from, SystemClock.now()).await?;
     print_stdout(&render(&args.tenant, &report));
     match report.first_failed_seq {
         Some(seq) => bail!("audit chain verification failed at seq {seq}"),

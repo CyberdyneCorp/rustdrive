@@ -37,7 +37,9 @@ pub async fn verify(
     from: i64,
 ) -> Result<VerifyReport, AppError> {
     require_audit_permission(s, ctx).await?;
-    let report = verify_chain(&*s.audit, &*s.kms, ctx.tenant, from).await?;
+    let policy = &s.settings.audit_verify;
+    let now = s.clock.now();
+    let report = verify_chain(&*s.audit, &*s.kms, policy, ctx.tenant, from, now).await?;
     let event = admin_event(ctx, EventKind::AuditVerified)
         .field("from", from)
         .field("ok", report.ok())

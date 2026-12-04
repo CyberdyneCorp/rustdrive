@@ -1,13 +1,14 @@
 //! The per-tenant, hash-chained audit log (decision A3).
 //!
-//! Commit transactions only flag events `audited`. A singleton writer reads those events in
-//! commit order and appends chain entries through this port, which connects with the audit
-//! database role (`database.audit_url`): the only role allowed to INSERT into `audit_log`.
+//! Commit transactions only flag events `audited`. A singleton writer reads those events once
+//! they are committed and appends chain entries through this port, which connects with the
+//! audit database role (`database.audit_url`): the only role allowed to INSERT into
+//! `audit_log`.
 
 use std::fmt;
 
 use async_trait::async_trait;
-use rustdrive_domain::{Event, EventSeq, SubjectId, TenantId, Timestamp};
+use rustdrive_domain::{DriveId, Event, EventSeq, NodeId, SubjectId, TenantId, Timestamp};
 use serde_json::{Map, Value};
 
 use crate::error::AppError;
@@ -28,6 +29,37 @@ pub struct AuditEntry {
     pub target: Option<String>,
     pub payload: Map<String, Value>,
     pub at: Timestamp,
+}
+
+/// A committed audited event that is not in the chain yet.
+///
+/// `kind` stays the stored string: the writer never needs the enum, and a kind this build does
+/// not know (written by a newer node during a rolling upgrade) must not stall the chain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingEvent {
+    pub seq: EventSeq,
+    pub tenant: TenantId,
+    pub drive: Option<DriveId>,
+    pub node: Option<NodeId>,
+    pub actor: Option<SubjectId>,
+    pub kind: String,
+    pub payload: Map<String, Value>,
+    pub at: Timestamp,
+}
+
+impl From<&Event> for PendingEvent {
+    fn from(event: &Event) -> Self {
+        Self {
+            seq: event.seq,
+            tenant: event.tenant,
+            drive: event.drive,
+            node: event.node,
+            actor: event.actor.clone(),
+            kind: event.kind.as_str().to_owned(),
+            payload: event.payload.clone(),
+            at: event.at,
+        }
+    }
 }
 
 /// The last entry of a tenant's chain.
@@ -61,17 +93,16 @@ pub struct Checkpoint {
 
 #[async_trait]
 pub trait AuditLog: Send + Sync + fmt::Debug {
-    /// The newest event already turned into an entry (any tenant); the writer resumes after it.
-    async fn last_event_seq(&self) -> Result<Option<EventSeq>, AppError>;
-
-    /// Audited events with `seq > after` that are committed and not yet in the chain, in
-    /// sequence order. An event whose transaction is still in flight is left for a later call,
-    /// so a late commit with a lower sequence number is never skipped.
-    async fn pending_events(&self, after: EventSeq, limit: u16) -> Result<Vec<Event>, AppError>;
+    /// Up to `limit` audited events that are committed and not yet in the chain, in sequence
+    /// order. An event whose transaction is still in flight is left for a later call, so a
+    /// late commit with a lower sequence number is never skipped. The cost is bounded by the
+    /// number of pending events, not by the history.
+    async fn pending_events(&self, limit: u16) -> Result<Vec<PendingEvent>, AppError>;
 
     async fn head(&self, tenant: TenantId) -> Result<Option<ChainHead>, AppError>;
 
-    /// Appends entries atomically. Fails on a sequence gap or a duplicate event.
+    /// Appends entries atomically and takes their events off the pending list. Fails on a
+    /// sequence gap or a duplicate event.
     async fn append(&self, entries: &[AuditEntry]) -> Result<(), AppError>;
 
     /// Entries with `seq >= from`, ascending.

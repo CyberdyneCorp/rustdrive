@@ -1,18 +1,20 @@
 //! `AuditLog`: the hash-chained audit tables (decision A3).
 //!
 //! The pool must connect as a member of `rustdrive_audit_writer` (`database.audit_url`) for
-//! `append` and `add_checkpoint`; the database refuses those inserts to anyone else, refuses
-//! every update and delete, and checks that each entry links to its predecessor
-//! (`migrations/0100_audit_roles.sql`). Reads work with the API role too.
+//! `pending_events`, `append` and `add_checkpoint`; the database refuses those inserts to
+//! anyone else, refuses every update and delete, and checks that each entry links to its
+//! predecessor (`migrations/0100_audit_roles.sql`). Pending events come from the
+//! `audit_pending` queue a trigger fills (`migrations/0101_audit_pending.sql`). The other
+//! reads work with the API role too.
 
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::AuditLog;
-use rustdrive_application::ports::audit_log::{AuditEntry, ChainHead, Checkpoint, UnsignedHead};
-use rustdrive_application::ports::page::{Page, PageCursor, PageRequest};
-use rustdrive_domain::{
-    DriveId, Event, EventKind, EventSeq, NodeId, SubjectId, TenantId, Timestamp,
+use rustdrive_application::ports::audit_log::{
+    AuditEntry, ChainHead, Checkpoint, PendingEvent, UnsignedHead,
 };
+use rustdrive_application::ports::page::{Page, PageCursor, PageRequest};
+use rustdrive_domain::{DriveId, EventSeq, NodeId, SubjectId, TenantId, Timestamp};
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -58,23 +60,25 @@ struct EventRow {
     at: Timestamp,
 }
 
-impl TryFrom<EventRow> for Event {
-    type Error = AppError;
-
-    fn try_from(row: EventRow) -> Result<Self, AppError> {
-        let kind = EventKind::parse(&row.kind)
-            .ok_or_else(|| AppError::internal(format!("unknown event kind {}", row.kind)))?;
-        Ok(Event {
+/// Never fails: an event kind this build does not know is chained under its stored name, and
+/// a payload that is not an object is kept under `"value"`, so one odd row cannot stall the
+/// chain of every tenant.
+impl From<EventRow> for PendingEvent {
+    fn from(row: EventRow) -> Self {
+        let payload = match row.payload {
+            Value::Object(map) => map,
+            other => Map::from_iter([("value".to_owned(), other)]),
+        };
+        PendingEvent {
             seq: EventSeq(row.seq),
-            at: row.at,
             tenant: TenantId::from_uuid(row.tenant_id),
             drive: row.drive_id.map(DriveId::from_uuid),
             node: row.node_id.map(NodeId::from_uuid),
             actor: row.actor_id.map(SubjectId::new),
-            kind,
-            payload: object(row.payload)?,
-            audited: true,
-        })
+            kind: row.kind,
+            payload,
+            at: row.at,
+        }
     }
 }
 
@@ -137,33 +141,24 @@ fn append_err(err: sqlx::Error) -> AppError {
 
 #[async_trait]
 impl AuditLog for PgAuditLog {
-    async fn last_event_seq(&self) -> Result<Option<EventSeq>, AppError> {
-        let seq = sqlx::query_scalar!("SELECT max(event_seq) FROM audit_log")
-            .fetch_one(&self.pool)
-            .await
-            .map_err(db_err)?;
-        Ok(seq.map(EventSeq))
-    }
-
-    /// Visible rows are committed, so an event of a transaction still in flight is simply not
-    /// returned yet; the anti-join on `audit_log` picks it up once it commits.
-    async fn pending_events(&self, after: EventSeq, limit: u16) -> Result<Vec<Event>, AppError> {
+    /// Visible queue rows are committed, so the event of a transaction still in flight is
+    /// simply not returned yet. The queue holds only unchained events, so this costs
+    /// O(pending) however long the history is.
+    async fn pending_events(&self, limit: u16) -> Result<Vec<PendingEvent>, AppError> {
         let rows = sqlx::query_as!(
             EventRow,
             r#"SELECT e.seq, e.tenant_id, e.drive_id, e.node_id, e.actor_id, e.kind, e.payload,
                       e.at
-               FROM events e
-               WHERE e.audited AND e.seq > $1
-                 AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.event_seq = e.seq)
-               ORDER BY e.seq
-               LIMIT $2"#,
-            after.0,
+               FROM audit_pending p
+               JOIN events e ON e.seq = p.event_seq
+               ORDER BY p.event_seq
+               LIMIT $1"#,
             i64::from(limit),
         )
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
-        rows.into_iter().map(Event::try_from).collect()
+        Ok(rows.into_iter().map(PendingEvent::from).collect())
     }
 
     async fn head(&self, tenant: TenantId) -> Result<Option<ChainHead>, AppError> {
@@ -203,6 +198,14 @@ impl AuditLog for PgAuditLog {
             .await
             .map_err(append_err)?;
         }
+        let chained: Vec<i64> = entries.iter().map(|e| e.event_seq.0).collect();
+        sqlx::query!(
+            "DELETE FROM audit_pending WHERE event_seq = ANY($1)",
+            &chained,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
         tx.commit().await.map_err(append_err)
     }
 
@@ -267,20 +270,21 @@ impl AuditLog for PgAuditLog {
 
     async fn unsigned_heads(&self) -> Result<Vec<UnsignedHead>, AppError> {
         let rows = sqlx::query!(
-            r#"WITH heads AS (
-                   SELECT tenant_id, max(seq) AS seq FROM audit_log GROUP BY tenant_id
-               ), signed AS (
-                   SELECT tenant_id, max(seq) AS seq FROM audit_checkpoints GROUP BY tenant_id
-               )
-               SELECT h.tenant_id AS "tenant_id!", head.seq AS "seq!",
-                      head.entry_hash AS "entry_hash!",
-                      COALESCE(s.seq, 0) AS "signed_seq!", oldest.at AS "oldest_at!"
-               FROM heads h
-               LEFT JOIN signed s ON s.tenant_id = h.tenant_id
-               JOIN audit_log head ON head.tenant_id = h.tenant_id AND head.seq = h.seq
+            // One index probe per tenant and table instead of scanning the whole log.
+            r#"SELECT t.id AS "tenant_id!", head.seq AS "seq!", head.entry_hash AS "entry_hash!",
+                      COALESCE(signed.seq, 0) AS "signed_seq!", oldest.at AS "oldest_at!"
+               FROM tenants t
+               CROSS JOIN LATERAL (
+                   SELECT seq, entry_hash FROM audit_log a
+                   WHERE a.tenant_id = t.id ORDER BY seq DESC LIMIT 1
+               ) head
+               LEFT JOIN LATERAL (
+                   SELECT seq FROM audit_checkpoints c
+                   WHERE c.tenant_id = t.id ORDER BY seq DESC LIMIT 1
+               ) signed ON true
                JOIN audit_log oldest
-                 ON oldest.tenant_id = h.tenant_id AND oldest.seq = COALESCE(s.seq, 0) + 1
-               WHERE h.seq > COALESCE(s.seq, 0)"#,
+                 ON oldest.tenant_id = t.id AND oldest.seq = COALESCE(signed.seq, 0) + 1
+               WHERE head.seq > COALESCE(signed.seq, 0)"#,
         )
         .fetch_all(&self.pool)
         .await

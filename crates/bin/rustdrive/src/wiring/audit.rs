@@ -11,13 +11,15 @@ use std::time::Duration;
 use anyhow::anyhow;
 use async_trait::async_trait;
 use rustdrive_application::AppError;
-use rustdrive_application::audit::{AuditWriter, CheckpointPolicy, WriterSettings};
-use rustdrive_application::ports::audit_log::{AuditEntry, ChainHead, Checkpoint, UnsignedHead};
+use rustdrive_application::audit::{AuditWriter, DEFAULT_BATCH, WriterSettings};
+use rustdrive_application::ports::audit_log::{
+    AuditEntry, ChainHead, Checkpoint, PendingEvent, UnsignedHead,
+};
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::page::{Page, PageRequest};
 use rustdrive_application::ports::{AuditLog, Kms, SingletonLock};
-use rustdrive_domain::{Event, EventSeq, TenantId};
+use rustdrive_domain::TenantId;
 use rustdrive_postgres::{Database, DbSettings, PgAuditLog};
 use tokio::sync::watch;
 
@@ -28,8 +30,6 @@ use crate::config::Config;
 const READ_CONNECTIONS: u32 = 2;
 /// Connections of the writer's pool: it works sequentially.
 const WRITER_CONNECTIONS: u32 = 2;
-/// Events appended per round trip.
-const WRITER_BATCH: u16 = 500;
 
 pub fn audit_log(config: &Config) -> Arc<dyn AuditLog> {
     match connect(config.database_url(), READ_CONNECTIONS) {
@@ -63,11 +63,9 @@ pub fn audit_writer(
 ) -> anyhow::Result<AuditWriter> {
     let log = connect(config.audit_database_url(), WRITER_CONNECTIONS)?;
     let settings = WriterSettings {
-        batch: WRITER_BATCH,
-        checkpoints: CheckpointPolicy {
-            every_entries: config.audit.checkpoint_every_entries,
-            every: Duration::from_secs(config.audit.checkpoint_every_seconds),
-        },
+        // `Config::audit_verify_policy` assumes this batch size.
+        batch: DEFAULT_BATCH,
+        checkpoints: config.checkpoint_policy(),
         signing_key: KmsKeyId(config.kms.signing_key_id.clone()),
     };
     Ok(AuditWriter::new(
@@ -103,11 +101,7 @@ struct PendingAuditLog;
 
 #[async_trait]
 impl AuditLog for PendingAuditLog {
-    async fn last_event_seq(&self) -> Result<Option<EventSeq>, AppError> {
-        Err(not_wired("the audit log"))
-    }
-
-    async fn pending_events(&self, _after: EventSeq, _limit: u16) -> Result<Vec<Event>, AppError> {
+    async fn pending_events(&self, _limit: u16) -> Result<Vec<PendingEvent>, AppError> {
         Err(not_wired("the audit log"))
     }
 

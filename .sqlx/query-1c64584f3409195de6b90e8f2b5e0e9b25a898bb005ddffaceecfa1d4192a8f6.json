@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT e.seq, e.tenant_id, e.drive_id, e.node_id, e.actor_id, e.kind, e.payload,\n                      e.at\n               FROM events e\n               WHERE e.audited AND e.seq > $1\n                 AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.event_seq = e.seq)\n               ORDER BY e.seq\n               LIMIT $2",
+  "query": "SELECT e.seq, e.tenant_id, e.drive_id, e.node_id, e.actor_id, e.kind, e.payload,\n                      e.at\n               FROM audit_pending p\n               JOIN events e ON e.seq = p.event_seq\n               ORDER BY p.event_seq\n               LIMIT $1",
   "describe": {
     "columns": [
       {
@@ -94,7 +94,6 @@
     ],
     "parameters": {
       "Left": [
-        "Int8",
         "Int8"
       ]
     },
@@ -109,5 +108,5 @@
       false
     ]
   },
-  "hash": "cba924069e3ca8e097f5f82a3071cfecaee5864d1cf2f38cd50d4c2f03f2302e"
+  "hash": "1c64584f3409195de6b90e8f2b5e0e9b25a898bb005ddffaceecfa1d4192a8f6"
 }

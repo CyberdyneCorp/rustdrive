@@ -4,14 +4,14 @@
 //! every entry field except the two hashes. The first entry of a tenant chains to
 //! [`GENESIS_HASH`].
 
-use rustdrive_domain::{Event, TenantId, Timestamp};
+use rustdrive_domain::{TenantId, Timestamp};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use time::UtcOffset;
 use time::format_description::well_known::Rfc3339;
 
 use crate::error::AppError;
-use crate::ports::audit_log::{AuditEntry, ChainHead};
+use crate::ports::audit_log::{AuditEntry, ChainHead, PendingEvent};
 
 /// What the first entry of every tenant chains to: 32 zero bytes.
 pub const GENESIS_HASH: [u8; 32] = [0; 32];
@@ -46,7 +46,7 @@ pub fn compute_hash(entry: &AuditEntry) -> Result<Vec<u8>, AppError> {
 
 /// The entry that follows `head` (or starts the chain), derived from `event`, with both
 /// hashes filled in.
-pub fn next_entry(head: Option<&ChainHead>, event: &Event) -> Result<AuditEntry, AppError> {
+pub fn next_entry(head: Option<&ChainHead>, event: &PendingEvent) -> Result<AuditEntry, AppError> {
     let (seq, prev_hash) = match head {
         Some(h) => (h.seq + 1, h.hash.clone()),
         None => (1, GENESIS_HASH.to_vec()),
@@ -58,7 +58,7 @@ pub fn next_entry(head: Option<&ChainHead>, event: &Event) -> Result<AuditEntry,
         prev_hash,
         entry_hash: Vec::new(),
         actor: event.actor.clone(),
-        action: event.kind.as_str().to_owned(),
+        action: event.kind.clone(),
         target: target_of(event),
         payload: event.payload.clone(),
         at: event.at,
@@ -79,7 +79,7 @@ pub fn checkpoint_message(tenant: TenantId, seq: i64, entry_hash: &[u8]) -> Vec<
 
 /// What the event acted on: its node, else its drive, else the `target_kind`/`target`
 /// payload fields that denials carry.
-fn target_of(event: &Event) -> Option<String> {
+fn target_of(event: &PendingEvent) -> Option<String> {
     if let Some(node) = event.node {
         return Some(format!("node:{node}"));
     }
@@ -98,7 +98,7 @@ fn rfc3339(at: Timestamp) -> Result<String, AppError> {
 
 #[cfg(test)]
 mod tests {
-    use rustdrive_domain::{DriveId, EventKind, EventSeq, NewEvent, NodeId, SubjectId};
+    use rustdrive_domain::{DriveId, Event, EventKind, EventSeq, NewEvent, NodeId, SubjectId};
     use uuid::Uuid;
 
     use super::*;
@@ -107,12 +107,12 @@ mod tests {
         TenantId::from_uuid(Uuid::from_u128(0xA))
     }
 
-    fn event(seq: i64, new: NewEvent) -> Event {
-        Event::stored(
+    fn event(seq: i64, new: NewEvent) -> PendingEvent {
+        PendingEvent::from(&Event::stored(
             EventSeq(seq),
             time::macros::datetime!(2026-12-04 12:00:00.123456 UTC),
             new,
-        )
+        ))
     }
 
     fn denial() -> NewEvent {
@@ -180,6 +180,15 @@ mod tests {
         let on_drive = event(1, new.clone().drive(drive));
         assert_eq!(target_of(&on_drive), Some(format!("drive:{drive}")));
         assert_eq!(target_of(&event(1, new)), None);
+    }
+
+    #[test]
+    fn an_unknown_kind_is_chained_as_stored() {
+        let mut pending = event(1, denial());
+        pending.kind = "kind.from_a_newer_node".into();
+        let entry = next_entry(None, &pending).unwrap();
+        assert_eq!(entry.action, "kind.from_a_newer_node");
+        assert_eq!(compute_hash(&entry).unwrap(), entry.entry_hash);
     }
 
     #[test]

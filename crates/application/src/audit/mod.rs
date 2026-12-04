@@ -6,7 +6,8 @@
 //!   signs checkpoints.
 //! - [`checkpoint`]: when a tenant's head is signed, and the signing itself (Ed25519 through
 //!   the KMS).
-//! - [`verify`]: recomputes a chain and reports the first sequence that fails.
+//! - [`verify`]: recomputes a chain, requires checkpoint coverage under [`VerifyPolicy`], and
+//!   reports the first sequence that fails.
 //! - [`admin`]: the list, export and verify use cases behind `drive.admin.audit`.
 //!
 //! Which actions are audited is decided where events are written: kinds whose
@@ -23,5 +24,5 @@ pub mod writer;
 mod tests;
 
 pub use checkpoint::CheckpointPolicy;
-pub use verify::{VerifyReport, verify_chain};
-pub use writer::{AuditWriter, TickReport, WRITER_LOCK, WriterSettings};
+pub use verify::{VerifyPolicy, VerifyReport, verify_chain};
+pub use writer::{AuditWriter, DEFAULT_BATCH, TickReport, WRITER_LOCK, WriterSettings};

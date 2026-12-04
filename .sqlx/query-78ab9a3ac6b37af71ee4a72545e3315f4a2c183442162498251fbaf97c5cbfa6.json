@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "WITH heads AS (\n                   SELECT tenant_id, max(seq) AS seq FROM audit_log GROUP BY tenant_id\n               ), signed AS (\n                   SELECT tenant_id, max(seq) AS seq FROM audit_checkpoints GROUP BY tenant_id\n               )\n               SELECT h.tenant_id AS \"tenant_id!\", head.seq AS \"seq!\",\n                      head.entry_hash AS \"entry_hash!\",\n                      COALESCE(s.seq, 0) AS \"signed_seq!\", oldest.at AS \"oldest_at!\"\n               FROM heads h\n               LEFT JOIN signed s ON s.tenant_id = h.tenant_id\n               JOIN audit_log head ON head.tenant_id = h.tenant_id AND head.seq = h.seq\n               JOIN audit_log oldest\n                 ON oldest.tenant_id = h.tenant_id AND oldest.seq = COALESCE(s.seq, 0) + 1\n               WHERE h.seq > COALESCE(s.seq, 0)",
+  "query": "SELECT t.id AS \"tenant_id!\", head.seq AS \"seq!\", head.entry_hash AS \"entry_hash!\",\n                      COALESCE(signed.seq, 0) AS \"signed_seq!\", oldest.at AS \"oldest_at!\"\n               FROM tenants t\n               CROSS JOIN LATERAL (\n                   SELECT seq, entry_hash FROM audit_log a\n                   WHERE a.tenant_id = t.id ORDER BY seq DESC LIMIT 1\n               ) head\n               LEFT JOIN LATERAL (\n                   SELECT seq FROM audit_checkpoints c\n                   WHERE c.tenant_id = t.id ORDER BY seq DESC LIMIT 1\n               ) signed ON true\n               JOIN audit_log oldest\n                 ON oldest.tenant_id = t.id AND oldest.seq = COALESCE(signed.seq, 0) + 1\n               WHERE head.seq > COALESCE(signed.seq, 0)",
   "describe": {
     "columns": [
       {
@@ -9,8 +9,8 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "audit_log",
-            "name": "tenant_id"
+            "table": "tenants",
+            "name": "id"
           }
         }
       },
@@ -65,5 +65,5 @@
       false
     ]
   },
-  "hash": "62eb36fe7daa0b37aa401fdb5de4ae87d6e0e428a1079f658872da7268231319"
+  "hash": "78ab9a3ac6b37af71ee4a72545e3315f4a2c183442162498251fbaf97c5cbfa6"
 }
