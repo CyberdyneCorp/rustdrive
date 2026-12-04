@@ -26,6 +26,7 @@ Tests that need a service return early when its environment variable is unset, a
 | KMS suite on vault-transit (task 3.1) | `rustdrive-kms` `suite`: every `vault_transit_*` case, against the Vault service (`RUSTDRIVE_TEST_VAULT_ADDR`, `RUSTDRIVE_TEST_VAULT_TOKEN`) |
 | Audit tamper detection, component level (task 14.2) | `rustdrive-postgres` `audit`: a row edited in the database, and a rehashed rewrite without its checkpoints, fail verification; `rustdrive-http` `admin_audit`: the verify endpoint reports the tampered sequence |
 | Crypto-shredding (task 14.2) | `rustdrive-postgres` `key_rotation`: a shredded tenant's old content is unreadable and writes keep working; `rustdrive-http` `admin_keys` and `content`: a shredded blob answers 410 `content_destroyed`, and a tenant shred needs its confirmation |
+| Event bus and cross-node decision cache invalidation (task 2.5) | `rustdrive-postgres` `event_bus`: wake-ups reach every node, a commit publishes its highest `seq`, a dropped listener resyncs, the invalidation query names each changed tenant, the watermark wait is bounded; `rustdrive` `decision_cache`: two nodes in one process over the in-memory graph deny a revocation at once on the writing node and within 2 s on the other, also across a reconnect and with a writer left open, and keep other tenants cached |
 
 Rename one of these tests and the step fails until the workflow names the new test.
 

@@ -7,19 +7,24 @@
 //! sharing use case does: commit `permission.removed`, then deliver the relationship delete
 //! through the writing node's cache.
 //!
-//! Needs `RUSTDRIVE_TEST_DATABASE_URL` (and `psql`); skipped when unset.
+//! Both nodes run in this test process. Still open (tasks.md 2.5): the same scenario with two
+//! `rustdrive serve` processes once W2-AUTHZ puts the cache in the request path, and a variant
+//! over the Pyloros `RebacPort` once W2-REBAC ships it.
+//!
+//! Needs `RUSTDRIVE_TEST_DATABASE_URL` (and `psql`); skipped when unset. Each test's database
+//! is dropped at the end.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 mod support;
 
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rustdrive_application::UnitOfWork;
 use rustdrive_application::authz::{CacheInvalidator, CachedRebac};
 use rustdrive_application::fakes::FakeRebac;
 use rustdrive_application::ports::{Decision, RebacPort};
+use rustdrive_application::{Tx, UnitOfWork};
 use rustdrive_domain::{
     Access, Check, EventKind, NewEvent, NodeId, ObjectRef, Relationship, RelationshipBatch,
     RelationshipOp, ScopedSubject, ShareRole, SubjectId, TenantId,
@@ -30,7 +35,9 @@ use uuid::Uuid;
 use support::node::fresh_database;
 
 const TENANT: TenantId = TenantId::from_uuid(Uuid::from_u128(0x7E));
-/// The outbox's delivery window (`authz.pyloros.write_timeout_ms`).
+/// Another tenant of the same deployment.
+const OTHER: TenantId = TenantId::from_uuid(Uuid::from_u128(0x7F));
+/// The quiet period after a clear from the bus (`write_timeout_ms` plus the lease margin).
 const QUIET: Duration = Duration::from_secs(2);
 /// The bound task 2.5 sets for another node.
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -54,6 +61,8 @@ struct ApiNode {
     uow: PgUnitOfWork,
     cache: CachedRebac,
     follower: tokio::task::JoinHandle<()>,
+    /// What the invalidator reported.
+    errors: Arc<Mutex<Vec<String>>>,
 }
 
 impl Drop for ApiNode {
@@ -74,11 +83,16 @@ impl ApiNode {
         let uow = PgUnitOfWork::new(&db).with_bus(bus.clone());
         let cache = CachedRebac::new(graph, Duration::from_secs(60));
         let invalidator = CacheInvalidator::new(cache.clone(), Arc::new(uow.clone()), QUIET);
-        let follower = tokio::spawn(invalidator.run(bus, |err| panic!("{err}")));
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        let report = errors.clone();
+        let follower = tokio::spawn(invalidator.run(bus, move |err| {
+            report.lock().unwrap().push(err.to_string());
+        }));
         let node = Self {
             uow,
             cache,
             follower,
+            errors,
         };
         node.wait_until_listening(url).await;
         // The first read clears the cache and starts a quiet period; let it pass.
@@ -97,6 +111,13 @@ impl ApiNode {
             .expect("the node follows the bus");
     }
 
+    /// Fails unless the invalidator reported nothing and is still running.
+    fn assert_healthy(&self) {
+        assert!(!self.follower.is_finished(), "the invalidator stopped");
+        let errors = self.errors.lock().unwrap();
+        assert!(errors.is_empty(), "invalidator errors: {errors:?}");
+    }
+
     async fn decision(&self) -> Decision {
         self.cache.check(&read()).await.unwrap()
     }
@@ -109,11 +130,16 @@ impl ApiNode {
         assert_eq!(graph.calls(), calls, "served from the cache");
     }
 
-    async fn commit_revocation_event(&self) {
+    /// Appends an event of `tenant` in a transaction left open.
+    async fn open_writer(&self, tenant: TenantId, kind: EventKind) -> Box<dyn Tx> {
         let mut tx = self.uow.begin().await.unwrap();
-        let event = NewEvent::new(TENANT, EventKind::PermissionRemoved, None);
+        let event = NewEvent::new(tenant, kind, None);
         tx.events().append(&event).await.unwrap();
-        tx.commit().await.unwrap();
+        tx
+    }
+
+    async fn commit_event(&self, tenant: TenantId, kind: EventKind) {
+        self.open_writer(tenant, kind).await.commit().await.unwrap();
     }
 
     async fn deliver(&self, batch: &RelationshipBatch) {
@@ -121,7 +147,8 @@ impl ApiNode {
     }
 
     async fn revoke(&self) {
-        self.commit_revocation_event().await;
+        self.commit_event(TENANT, EventKind::PermissionRemoved)
+            .await;
         self.deliver(&viewer(RelationshipOp::Delete)).await;
     }
 
@@ -159,53 +186,81 @@ fn listeners(url: &str) -> usize {
         .unwrap()
 }
 
-/// A migrated database with the tenant, and a graph where bob may read the file.
-async fn setup() -> Option<(String, Arc<FakeRebac>)> {
+/// A test's database, dropped (with its connections) when the test ends.
+struct TestDb {
+    admin_url: String,
+    url: String,
+}
+
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        let (_, name) = self.url.rsplit_once('/').unwrap();
+        // `name` comes from `fresh_database`: a fixed prefix plus digits and underscores.
+        psql(
+            &self.admin_url,
+            &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
+        );
+    }
+}
+
+fn insert_tenant(url: &str, tenant: TenantId, short_id: &str) {
+    psql(
+        url,
+        &format!(
+            "INSERT INTO tenants (id, org_id, name, short_id, kms_key_id, \
+             convergence_secret_wrapped, locator_secret_wrapped, object_secret_wrapped) \
+             VALUES ('{}', 'org-{short_id}', 'Org', '{short_id}', 'k', '\\x00', '\\x00', '\\x00')",
+            tenant.as_uuid()
+        ),
+    );
+}
+
+/// A migrated database with two tenants, and a graph where bob may read the file.
+async fn setup() -> Option<(TestDb, Arc<FakeRebac>)> {
     let Ok(admin_url) = std::env::var("RUSTDRIVE_TEST_DATABASE_URL") else {
         eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL unset");
         return None;
     };
     let url = fresh_database(&admin_url);
+    let test = TestDb { admin_url, url };
     let db = Database::connect_lazy(&DbSettings {
-        url: url.clone(),
+        url: test.url.clone(),
         max_connections: 1,
     })
     .unwrap();
     db.migrate().await.unwrap();
-    psql(
-        &url,
-        &format!(
-            "INSERT INTO tenants (id, org_id, name, short_id, kms_key_id, \
-             convergence_secret_wrapped, locator_secret_wrapped, object_secret_wrapped) \
-             VALUES ('{}', 'org-cache', 'Org', 'cache', 'k', '\\x00', '\\x00', '\\x00')",
-            TENANT.as_uuid()
-        ),
-    );
+    insert_tenant(&test.url, TENANT, "cache");
+    insert_tenant(&test.url, OTHER, "other");
     let graph = Arc::new(FakeRebac::default());
     graph.write(&viewer(RelationshipOp::Write)).await.unwrap();
-    Some((url, graph))
+    Some((test, graph))
+}
+
+async fn two_nodes(url: &str, graph: &Arc<FakeRebac>) -> (ApiNode, ApiNode) {
+    tokio::join!(
+        ApiNode::start(url, graph.clone()),
+        ApiNode::start(url, graph.clone())
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revocation_on_the_same_node_is_denied_at_once() {
-    let Some((url, graph)) = setup().await else {
+    let Some((test, graph)) = setup().await else {
         return;
     };
-    let node = ApiNode::start(&url, graph.clone()).await;
+    let node = ApiNode::start(&test.url, graph.clone()).await;
     node.cached_allow(&graph).await;
     node.revoke().await;
     assert_eq!(node.decision().await, Decision::Denied, "no wait");
+    node.assert_healthy();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revocation_on_another_node_is_denied_within_two_seconds() {
-    let Some((url, graph)) = setup().await else {
+    let Some((test, graph)) = setup().await else {
         return;
     };
-    let (a, b) = tokio::join!(
-        ApiNode::start(&url, graph.clone()),
-        ApiNode::start(&url, graph.clone())
-    );
+    let (a, b) = two_nodes(&test.url, &graph).await;
     b.cached_allow(&graph).await;
 
     let revoked = Instant::now();
@@ -213,22 +268,21 @@ async fn a_revocation_on_another_node_is_denied_within_two_seconds() {
     let took = b.time_to_denial(revoked).await;
     eprintln!("denied on the other node after {took:?}");
     assert!(took < DEADLINE, "denied after {took:?}");
+    a.assert_healthy();
+    b.assert_healthy();
 }
 
 /// The event commits before the outbox delivers to the graph. A check on another node in
 /// between still sees the grant, but that answer must not outlive the delivery.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_allow_read_before_the_delivery_is_not_cached() {
-    let Some((url, graph)) = setup().await else {
+    let Some((test, graph)) = setup().await else {
         return;
     };
-    let (a, b) = tokio::join!(
-        ApiNode::start(&url, graph.clone()),
-        ApiNode::start(&url, graph.clone())
-    );
+    let (a, b) = two_nodes(&test.url, &graph).await;
     b.cached_allow(&graph).await;
 
-    a.commit_revocation_event().await;
+    a.commit_event(TENANT, EventKind::PermissionRemoved).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(b.decision().await, Decision::Allowed, "not delivered yet");
     a.deliver(&viewer(RelationshipOp::Delete)).await;
@@ -237,23 +291,22 @@ async fn an_allow_read_before_the_delivery_is_not_cached() {
         Decision::Denied,
         "the early allow was not stored"
     );
+    a.assert_healthy();
+    b.assert_healthy();
 }
 
 /// A wake-up lost while the listener reconnects is made up by the resync's re-read.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revocation_during_a_reconnect_is_still_denied() {
-    let Some((url, graph)) = setup().await else {
+    let Some((test, graph)) = setup().await else {
         return;
     };
-    let (a, b) = tokio::join!(
-        ApiNode::start(&url, graph.clone()),
-        ApiNode::start(&url, graph.clone())
-    );
+    let (a, b) = two_nodes(&test.url, &graph).await;
     b.cached_allow(&graph).await;
 
     // Drop both listeners: b's is what matters; a only publishes.
     psql(
-        &url,
+        &test.url,
         &format!("SELECT pg_terminate_backend(pid) {LISTENERS}"),
     );
     let revoked = Instant::now();
@@ -261,4 +314,58 @@ async fn a_revocation_during_a_reconnect_is_still_denied() {
     let took = b.time_to_denial(revoked).await;
     eprintln!("denied on the other node after {took:?}");
     assert!(took < DEADLINE, "denied after {took:?}");
+    b.assert_healthy();
+}
+
+/// Another tenant's revocation leaves this tenant's decisions cached on the other node.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revocation_in_another_tenant_keeps_this_tenant_cached() {
+    let Some((test, graph)) = setup().await else {
+        return;
+    };
+    let (a, b) = two_nodes(&test.url, &graph).await;
+    b.cached_allow(&graph).await;
+
+    a.commit_event(OTHER, EventKind::PermissionRemoved).await;
+    // Wake-ups take tens of milliseconds (the test above).
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    b.cached_allow(&graph).await;
+    let calls = graph.calls();
+    b.decision().await;
+    assert_eq!(graph.calls(), calls, "still served from the cache");
+
+    // The same follower does clear this tenant on its own events.
+    a.commit_event(TENANT, EventKind::FileMoved).await;
+    let since = Instant::now();
+    while graph.calls() == calls {
+        assert!(since.elapsed() < DEADLINE, "never cleared");
+        b.decision().await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    a.assert_healthy();
+    b.assert_healthy();
+}
+
+/// A writer left open in any tenant must not hold the other node's denial past the bound:
+/// the invalidator stops waiting for the watermark and clears every tenant.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_writer_does_not_delay_the_denial() {
+    let Some((test, graph)) = setup().await else {
+        return;
+    };
+    let (a, b) = two_nodes(&test.url, &graph).await;
+    b.cached_allow(&graph).await;
+
+    let open = a.open_writer(OTHER, EventKind::FileRenamed).await;
+    let revoked = Instant::now();
+    a.revoke().await;
+    let took = b.time_to_denial(revoked).await;
+    eprintln!("denied on the other node after {took:?}");
+    assert!(took < DEADLINE / 2, "denied after {took:?}");
+    open.rollback().await.unwrap();
+    let errors = b.errors.lock().unwrap().clone();
+    assert!(
+        errors.iter().any(|e| e.contains("busy")),
+        "the wait was cut short: {errors:?}"
+    );
 }
