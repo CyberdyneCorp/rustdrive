@@ -1,4 +1,5 @@
 import type { ChangeBatch, ChangeSource } from '$lib/models/changes/ChangeFeed';
+import type { Change } from '$lib/models/changes/ChangesApi';
 import { loadAncestors } from '$lib/models/drive/ancestors';
 import type { DriveApi } from '$lib/models/drive/DriveApi';
 import type { Drive, DriveFile, OrderBy, Page, SortOrder } from '$lib/models/drive/types';
@@ -9,11 +10,18 @@ import { DriveSelection } from './DriveSelection.svelte';
 
 export type Layout = 'list' | 'grid';
 
+/** The pages of a folder listed so far, as one list. */
+interface Listing {
+	items: DriveFile[];
+	nextPageToken?: string;
+	pages: number;
+}
+
 interface OpenFolder {
 	drive: Drive;
 	folder: DriveFile;
 	breadcrumbs: DriveFile[];
-	page: Page<DriveFile>;
+	listing: Listing;
 }
 
 /** The link pointed at something that is not a live folder of that drive. */
@@ -46,6 +54,10 @@ export class DriveBrowserVM {
 	readonly #api: DriveApi;
 	/** Counts opens, so the answer of a superseded one is dropped. */
 	#generation = 0;
+	/** Counts list reloads, so a superseded reload or "load more" is dropped. */
+	#listGeneration = 0;
+	/** How many pages of the open folder are listed; reloads fetch as many again. */
+	#pages = 1;
 
 	constructor(api: DriveApi, timers?: Timers) {
 		this.#api = api;
@@ -60,6 +72,7 @@ export class DriveBrowserVM {
 	/** Opens a folder of a drive, or the drive's root folder. Called on every navigation. */
 	async open(driveId: string, folderId?: string): Promise<void> {
 		const generation = ++this.#generation;
+		this.#listGeneration += 1;
 		const opened = await this.errors.run(() => this.#load(driveId, folderId));
 		if (generation !== this.#generation || opened === undefined) return;
 		if (opened === null) {
@@ -70,8 +83,22 @@ export class DriveBrowserVM {
 		await this.tree.reveal(opened.breadcrumbs);
 	}
 
-	/** Reloads the open folder (first page), e.g. after an operation or a change elsewhere. */
+	/**
+	 * Reloads the open folder's items, as many pages as are listed, e.g. after an operation or a
+	 * change elsewhere. Keeps the selected items that are still listed.
+	 */
 	async refresh(): Promise<void> {
+		const folder = this.folder;
+		if (!folder) return;
+		const ticket = this.#listTicket(folder, ++this.#listGeneration);
+		const listing = await this.errors.run(() => this.#listPages(folder.id, this.#pages));
+		if (!listing || !ticket()) return;
+		this.#showListing(listing);
+		await this.tree.invalidate(folder.id);
+	}
+
+	/** Reloads the drive, the open folder and its breadcrumbs, then its items. */
+	async reload(): Promise<void> {
 		if (!this.drive || !this.folder) return;
 		const folderId = this.folder.id;
 		await this.open(this.drive.id, folderId);
@@ -82,11 +109,12 @@ export class DriveBrowserVM {
 		const folder = this.folder;
 		const pageToken = this.nextPageToken;
 		if (!folder || !pageToken) return;
-		const generation = this.#generation;
+		const ticket = this.#listTicket(folder, this.#listGeneration);
 		const page = await this.errors.run(() => this.#list(folder.id, pageToken));
-		if (!page || generation !== this.#generation) return;
+		if (!page || !ticket()) return;
 		this.items = [...this.items, ...page.items];
 		this.nextPageToken = page.nextPageToken;
+		this.#pages += 1;
 	}
 
 	/** Sorts by `orderBy`; choosing the current order again reverses it. */
@@ -105,11 +133,28 @@ export class DriveBrowserVM {
 		return source.subscribe((batch) => this.onChanges(batch));
 	}
 
-	/** Change-feed batches: reload when something in this drive changed. */
+	/**
+	 * Change-feed batches. A change to the open folder or one of its ancestors (rename, move,
+	 * trash) reloads the breadcrumbs too; any other change in this drive reloads only the items.
+	 */
 	onChanges(batch: ChangeBatch): void {
 		const driveId = this.drive?.id;
 		if (!driveId) return;
-		if (batch.resync || batch.changes.some((change) => change.driveId === driveId)) void this.refresh();
+		if (batch.resync || batch.changes.some((change) => this.#touchesPath(change))) void this.reload();
+		else if (batch.changes.some((change) => change.driveId === driveId)) void this.refresh();
+	}
+
+	/** Whether a list answer for `folder` may still be shown: no open or newer reload since. */
+	#listTicket(folder: DriveFile, listGeneration: number): () => boolean {
+		const generation = this.#generation;
+		return () =>
+			generation === this.#generation &&
+			listGeneration === this.#listGeneration &&
+			this.folder?.id === folder.id;
+	}
+
+	#touchesPath(change: Change): boolean {
+		return this.breadcrumbs.some((folder) => folder.id === change.fileId);
 	}
 
 	async #load(driveId: string, folderId: string | undefined): Promise<OpenFolder | null> {
@@ -117,27 +162,49 @@ export class DriveBrowserVM {
 			const drive = await this.#api.getDrive(driveId);
 			const folder = await this.#api.getFile(folderId ?? drive.rootId);
 			if (folder.kind !== 'folder' || folder.driveId !== drive.id || folder.trashed) throw new NotAFolder();
-			const [breadcrumbs, page] = await Promise.all([loadAncestors(this.#api, folder), this.#list(folder.id)]);
-			return { drive, folder, breadcrumbs, page };
+			const pages = folder.id === this.folder?.id ? this.#pages : 1;
+			const [breadcrumbs, listing] = await Promise.all([
+				loadAncestors(this.#api, folder),
+				this.#listPages(folder.id, pages)
+			]);
+			return { drive, folder, breadcrumbs, listing };
 		} catch (error) {
 			if (isNotFound(error)) return null;
 			throw error;
 		}
 	}
 
+	/** Lists the first `pages` pages of a folder, fewer when it has fewer. */
+	async #listPages(folderId: string, pages: number): Promise<Listing> {
+		let page = await this.#list(folderId);
+		const items = [...page.items];
+		let listed = 1;
+		while (page.nextPageToken && listed < pages) {
+			page = await this.#list(folderId, page.nextPageToken);
+			items.push(...page.items);
+			listed += 1;
+		}
+		return { items, nextPageToken: page.nextPageToken, pages: listed };
+	}
+
 	#list(folderId: string, pageToken?: string): Promise<Page<DriveFile>> {
 		return this.#api.listChildren(folderId, { ...this.sort, pageToken });
 	}
 
-	#show({ drive, folder, breadcrumbs, page }: OpenFolder): void {
+	#show({ drive, folder, breadcrumbs, listing }: OpenFolder): void {
 		if (this.folder?.id !== folder.id) this.selection.clear();
 		this.notFound = false;
 		this.drive = drive;
 		this.folder = folder;
 		this.breadcrumbs = breadcrumbs;
-		this.items = page.items;
-		this.nextPageToken = page.nextPageToken;
-		this.selection.retain(page.items.map((item) => item.id));
+		this.#showListing(listing);
+	}
+
+	#showListing({ items, nextPageToken, pages }: Listing): void {
+		this.items = items;
+		this.nextPageToken = nextPageToken;
+		this.#pages = pages;
+		this.selection.retain(items.map((item) => item.id));
 	}
 
 	#showNotFound(): void {
@@ -147,6 +214,7 @@ export class DriveBrowserVM {
 		this.breadcrumbs = [];
 		this.items = [];
 		this.nextPageToken = undefined;
+		this.#pages = 1;
 		this.selection.clear();
 	}
 }

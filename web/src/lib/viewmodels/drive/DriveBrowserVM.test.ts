@@ -164,6 +164,53 @@ describe('DriveBrowserVM', () => {
 		await vi.waitFor(() => expect(names(vm)).toContain('renamed.pdf'));
 	});
 
+	it('keeps loaded pages and their selection when the change feed reloads the list', async () => {
+		const { api, drive, reports, vm } = setup();
+		api.pageSize = 2;
+		await vm.open(drive.id, reports.id);
+		await vm.loadMore();
+		const q2 = vm.items.find((i) => i.name === 'q2.pdf')!;
+		vm.selection.toggle(q2.id);
+		api.addFile(reports.id, 'r.txt');
+		api.calls.length = 0;
+
+		vm.onChanges({ changes: [{ kind: 'file.created', at: 'x', fields: {}, driveId: drive.id, fileId: 'elsewhere' }], resync: false });
+
+		await vi.waitFor(() => expect(names(vm)).toEqual(['Archive', 'q1.pdf', 'q2.pdf', 'r.txt']));
+		expect(vm.selectedItems.map((i) => i.name)).toEqual(['q2.pdf']);
+		expect(api.calls.filter((call) => call.startsWith('getDrive') || call.startsWith('getFile'))).toEqual([]);
+	});
+
+	it('reloads the breadcrumbs when an ancestor of the open folder changes', async () => {
+		const { api, drive, docs, reports, vm } = setup();
+		await vm.open(drive.id, reports.id);
+		await api.updateFile(docs.id, { name: 'Papers' });
+
+		vm.onChanges({ changes: [{ kind: 'file.renamed', at: 'x', fields: {}, driveId: drive.id, fileId: docs.id }], resync: false });
+
+		await vi.waitFor(() => expect(vm.breadcrumbs.map((f) => f.name)).toEqual(['My Drive', 'Papers', 'Reports']));
+	});
+
+	it('drops a list reload that a navigation overtook', async () => {
+		const { api, drive, docs, reports, vm } = setup();
+		await vm.open(drive.id, reports.id);
+		const listChildren = api.listChildren.bind(api);
+		let release: () => void = () => undefined;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		api.listChildren = async (id, options) => {
+			if (id === reports.id) await held;
+			return listChildren(id, options);
+		};
+
+		const refresh = vm.refresh();
+		await vm.open(drive.id, docs.id);
+		release();
+		await refresh;
+
+		expect(vm.folder?.id).toBe(docs.id);
+		expect(names(vm)).toEqual(['Reports']);
+	});
+
 	it('reloads on a resync', async () => {
 		const { api, drive, reports, vm } = setup();
 		await vm.open(drive.id, reports.id);
