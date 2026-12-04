@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE nodes\n               SET name = $3, description = $4, confidential = $5, mime_type = $6, size = $7,\n                   current_version_id = $8, revision = $9, updated_at = $10\n               WHERE tenant_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Bool",
+        "Text",
+        "Int8",
+        "Uuid",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "89bed3030029e262ba4dd8f796940111c193a487c0e479f077005af388b433dd"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE nodes SET trashed_at = NULL, trashed_by = NULL, trash_root_id = NULL\n               WHERE tenant_id = $1 AND trash_root_id = $2 AND id <> $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4fe7d7cc15f25c3ae80a8133fe37848df75f9a934fcbfbe32c9d9a12fc700402"
+}

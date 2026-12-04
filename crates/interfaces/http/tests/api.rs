@@ -88,12 +88,6 @@ fn stub_requests() -> Vec<Request<Body>> {
     let version = format!("{FILE}/versions/0190a5e0-0000-7000-8000-000000000002");
     let upload = "/v1/uploads/0190a5e0-0000-7000-8000-000000000003";
     vec![
-        json(
-            Method::POST,
-            "/v1/files",
-            MEMBER,
-            r#"{"kind":"folder","parentId":"0190a5e0-0000-7000-8000-000000000009","name":"Reports"}"#,
-        ),
         request(
             Method::POST,
             "/v1/files?uploadType=media&name=a.txt&parentId=0190a5e0-0000-7000-8000-000000000009",
@@ -102,33 +96,7 @@ fn stub_requests() -> Vec<Request<Body>> {
         .header("content-type", "text/plain")
         .body(Body::from("hello"))
         .unwrap(),
-        empty(
-            Method::GET,
-            "/v1/files?parentId=0190a5e0-0000-7000-8000-000000000009",
-            Some(MEMBER),
-        ),
-        empty(Method::GET, file, Some(MEMBER)),
-        json(Method::PATCH, file, MEMBER, r#"{"name":"b"}"#),
-        empty(Method::DELETE, file, Some(MEMBER)),
-        json(
-            Method::POST,
-            &format!("{file}/copy"),
-            MEMBER,
-            r#"{"parentId":"0190a5e0-0000-7000-8000-000000000009"}"#,
-        ),
         empty(Method::GET, &format!("{file}/content"), Some(MEMBER)),
-        empty(Method::POST, &format!("{file}/trash"), Some(MEMBER)),
-        empty(Method::POST, &format!("{file}/restore"), Some(MEMBER)),
-        empty(
-            Method::GET,
-            "/v1/trash?driveId=0190a5e0-0000-7000-8000-000000000004",
-            Some(MEMBER),
-        ),
-        empty(
-            Method::DELETE,
-            "/v1/trash?driveId=0190a5e0-0000-7000-8000-000000000004",
-            Some(MEMBER),
-        ),
         empty(Method::OPTIONS, "/v1/uploads", None),
         empty(Method::POST, "/v1/uploads", Some(MEMBER)),
         empty(Method::HEAD, upload, Some(MEMBER)),
@@ -201,10 +169,10 @@ async fn routes_require_their_scope() {
         (status, code.as_str()),
         (StatusCode::FORBIDDEN, "insufficient_scope")
     );
-    let (status, _) = problem(empty(Method::GET, FILE, Some(READER))).await;
+    let (status, code) = problem(empty(Method::GET, FILE, Some(READER))).await;
     assert_eq!(
-        status,
-        StatusCode::NOT_IMPLEMENTED,
+        (status, code.as_str()),
+        (StatusCode::NOT_FOUND, "not_found"),
         "read scope suffices for GET"
     );
 }

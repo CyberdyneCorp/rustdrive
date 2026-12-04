@@ -12,6 +12,7 @@ use std::time::Duration;
 use rustdrive_application::jobs::{Backoff, JobRegistry, JobRunner, KindOverrides, WorkerSettings};
 use rustdrive_application::ports::SingletonLock;
 use rustdrive_application::ports::clock::SystemClock;
+use rustdrive_application::usecases::tree::TrashPurge;
 use rustdrive_postgres::{Database, PgSingletonLock};
 
 use crate::config::{Config, JobsConfig};
@@ -26,12 +27,13 @@ pub fn registry(config: &Config, db: &Database) -> anyhow::Result<JobRegistry> {
 }
 
 /// Registers every job handler and singleton task (one line per kind or task).
-#[allow(
-    clippy::unnecessary_wraps,
-    clippy::needless_pass_by_ref_mut,
-    reason = "registration is fallible and mutates the registry once handlers are added"
-)]
-fn register(_registry: &mut JobRegistry, _config: &Config, _db: &Database) -> anyhow::Result<()> {
+fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyhow::Result<()> {
+    let settings = config.app_settings();
+    registry.register_singleton(Arc::new(TrashPurge::new(
+        super::postgres::unit_of_work(db),
+        Arc::new(SystemClock),
+        settings.trash_retention,
+    )))?;
     Ok(())
 }
 
@@ -131,6 +133,18 @@ mod tests {
             .insert("typo".into(), crate::config::JobKindConfig::default());
         let err = apply_overrides(&mut JobRegistry::new(), &config.jobs).unwrap_err();
         assert!(err.to_string().contains("jobs.kinds.typo"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_trash_purge_is_a_registered_singleton() {
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://localhost/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&Config::default(), &db).unwrap();
+        let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
+        assert!(names.contains(&TrashPurge::NAME), "{names:?}");
     }
 
     #[test]

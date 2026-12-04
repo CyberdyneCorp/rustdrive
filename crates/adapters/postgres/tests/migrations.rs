@@ -148,19 +148,19 @@ async fn dropping_a_transaction_rolls_it_back() {
 }
 
 #[tokio::test]
-async fn stub_repositories_answer_not_implemented() {
+async fn an_unknown_node_reads_as_none() {
     let Some(db) = fresh_db().await else { return };
     db.migrate().await.unwrap();
     let mut tx = PgUnitOfWork::new(&db).begin().await.unwrap();
-    let err = tx
+    let node = tx
         .tree()
         .get(
             TenantId::from_uuid(Uuid::nil()),
             rustdrive_domain::NodeId::from_uuid(Uuid::nil()),
         )
         .await
-        .unwrap_err();
-    assert_eq!(err.code(), rustdrive_application::ErrorCode::NotImplemented);
+        .unwrap();
+    assert_eq!(node, None);
 }
 
 async fn fresh_db() -> Option<Database> {
