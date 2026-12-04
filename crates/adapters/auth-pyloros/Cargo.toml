@@ -1,6 +1,6 @@
 [package]
 name = "rustdrive-auth-pyloros"
-description = "Pyloros identity adapter: discovery probe and access-token verification (JWKS, introspection)."
+description = "Pyloros adapters: discovery probe, access-token verification (JWKS, introspection) and the ReBAC client."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,8 +22,11 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
+# The shared ReBAC contract suite (rustdrive_application::rebac_contract).
+rustdrive-application = { version = "0.1.0", path = "../../application", features = ["fakes"] }
 aws-lc-rs = "1.19.0"
 axum = "0.8.9"
 base64.workspace = true
