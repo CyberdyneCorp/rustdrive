@@ -10,7 +10,8 @@
 //! - an Ed25519 signing key.
 
 use std::fmt;
-use std::io::Write as _;
+use std::fs::File;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -49,9 +50,12 @@ impl fmt::Debug for LocalFileKms {
 impl LocalFileKms {
     /// Loads the master secret from `path`, refusing files that others may read or write.
     pub fn open(path: &Path) -> Result<Self, SetupError> {
-        check_file(path)?;
-        let text =
-            Zeroizing::new(std::fs::read_to_string(path).map_err(|e| SetupError::io(path, &e))?);
+        // Check and read through one handle, so the checks cover the file actually read.
+        let mut file = File::open(path).map_err(|e| SetupError::io(path, &e))?;
+        check_file(path, &file)?;
+        let mut text = Zeroizing::new(String::new());
+        file.read_to_string(&mut text)
+            .map_err(|e| SetupError::io(path, &e))?;
         let mut master = Zeroizing::new([0u8; SECRET_LEN]);
         hex::decode_to_slice(text.trim_end(), master.as_mut()).map_err(|_| {
             SetupError::Malformed {
@@ -160,9 +164,9 @@ impl Kms for LocalFileKms {
 }
 
 #[cfg(unix)]
-fn check_file(path: &Path) -> Result<(), SetupError> {
+fn check_file(path: &Path, file: &File) -> Result<(), SetupError> {
     use std::os::unix::fs::PermissionsExt as _;
-    let meta = std::fs::metadata(path).map_err(|e| SetupError::io(path, &e))?;
+    let meta = file.metadata().map_err(|e| SetupError::io(path, &e))?;
     if !meta.is_file() {
         return Err(SetupError::NotAFile {
             path: path.to_owned(),
@@ -179,8 +183,8 @@ fn check_file(path: &Path) -> Result<(), SetupError> {
 }
 
 #[cfg(not(unix))]
-fn check_file(path: &Path) -> Result<(), SetupError> {
-    let meta = std::fs::metadata(path).map_err(|e| SetupError::io(path, &e))?;
+fn check_file(path: &Path, file: &File) -> Result<(), SetupError> {
+    let meta = file.metadata().map_err(|e| SetupError::io(path, &e))?;
     if meta.is_file() {
         Ok(())
     } else {
@@ -191,7 +195,7 @@ fn check_file(path: &Path) -> Result<(), SetupError> {
 }
 
 #[cfg(unix)]
-fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+fn create_private(path: &Path) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
     std::fs::OpenOptions::new()
         .write(true)
@@ -201,7 +205,7 @@ fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 #[cfg(not(unix))]
-fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+fn create_private(path: &Path) -> std::io::Result<File> {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -238,6 +242,36 @@ mod tests {
             write_key(&path, KEY_HEX, mode);
             assert!(LocalFileKms::open(&path).is_ok(), "{mode:o}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_permission_error_names_any_access_by_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("master.key");
+        write_key(&path, KEY_HEX, 0o620);
+        let err = LocalFileKms::open(&path).unwrap_err();
+        assert!(
+            err.to_string().contains("accessible by other users"),
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checks_apply_to_the_opened_handle_not_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("master.key");
+        let swap = dir.path().join("swap.key");
+        write_key(&path, KEY_HEX, 0o644);
+        let file = File::open(&path).unwrap();
+        // The path now names an owner-only file, but the open handle is still the wide one.
+        write_key(&swap, KEY_HEX, 0o600);
+        std::fs::rename(&swap, &path).unwrap();
+        assert!(matches!(
+            check_file(&path, &file),
+            Err(SetupError::Permissions { mode: 0o644, .. })
+        ));
     }
 
     #[cfg(unix)]

@@ -17,7 +17,7 @@ pub enum SetupError {
         kind: std::io::ErrorKind,
     },
     #[error(
-        "the KMS key file {} is readable by other users (mode {mode:o}); run `chmod 600` on it",
+        "the KMS key file {} is accessible by other users (mode {mode:o}); run `chmod 600` on it",
         path.display()
     )]
     Permissions { path: PathBuf, mode: u32 },
