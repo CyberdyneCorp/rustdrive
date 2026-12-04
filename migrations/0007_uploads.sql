@@ -19,7 +19,8 @@ CREATE TABLE uploads (
     wrapped_dek  bytea NOT NULL,
     kek_version  integer NOT NULL,
     cipher       text NOT NULL CHECK (cipher IN ('xchacha20poly1305', 'aes256gcm')),
-    -- Encryptor and SHA-256 state, sealed under the upload's DEK.
+    -- Encryptor checkpoint and SHA-256 midstate, sealed under the tenant KEK at kek_version.
+    -- Never under the upload's DEK: its nonce space belongs to the blob's STREAM segments.
     sealed_state bytea NOT NULL,
     state        text NOT NULL DEFAULT 'active'
                  CHECK (state IN ('active', 'committing', 'completed', 'aborted')),
