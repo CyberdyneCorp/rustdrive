@@ -1,15 +1,31 @@
 //! Public share-link resolution (owned by W3-LINKS). No bearer token: the token in the path is
-//! the credential ([`PublicToken`]), resolved locally, never through the `ReBAC` graph.
+//! the credential ([`PublicToken`]), resolved locally by
+//! `rustdrive_application::usecases::links`, never through the `ReBAC` graph.
 //!
 //! Unknown tokens answer 404 in the same time as wrong passwords; expired, revoked or exhausted
-//! links answer 410 `link_gone`; a password-protected link answers 401 `password_required`
-//! until the `Rustdrive-Link-Password` header holds its password; failed attempts are rate
-//! limited (429 `rate_limited` with `Retry-After`).
+//! links, links to trashed nodes and links whose creator lost `manage` answer 410 `link_gone`;
+//! a password-protected link answers 401 `password_required` until the
+//! `Rustdrive-Link-Password` header holds its password; failed attempts are rate limited
+//! (429 `rate_limited` with `Retry-After`). A node outside the linked subtree answers 404.
 
-use rustdrive_api_types::links::{PublicContentQuery, PublicShare, PublicShareQuery};
+use axum::extract::State;
+use axum::http::HeaderValue;
+use axum::http::header::CACHE_CONTROL;
+use axum::response::{IntoResponse, Response};
+use rustdrive_api_types::files::FileKind;
+use rustdrive_api_types::links::{PublicContentQuery, PublicNode, PublicShare, PublicShareQuery};
+use rustdrive_application::usecases::download;
+use rustdrive_application::usecases::links::{self as uc, LinkRequest, OpenedLink, Token};
+use rustdrive_domain::{Node, NodeId, NodeKind};
+use uuid::Uuid;
 
+use super::content::{counted, respond, version_tag};
+use super::files::page_request;
+use super::links::role_dto;
 use super::prelude::*;
 use crate::auth::PublicToken;
+use crate::conventions::{PageTokens, QueryBinding};
+use crate::state::AppState;
 
 /// Open a share link: the linked node, or a node inside it, with one page of children.
 #[utoipa::path(
@@ -28,10 +44,34 @@ use crate::auth::PublicToken;
     ),
 )]
 pub(crate) async fn open_link(
-    _token: PublicToken,
-    ApiQuery(_query): ApiQuery<PublicShareQuery>,
-) -> ApiResult<Json<PublicShare>> {
-    Err(ApiError::not_implemented("links.open"))
+    State(app): State<AppState>,
+    tokens: PageTokens,
+    token: PublicToken,
+    ApiQuery(query): ApiQuery<PublicShareQuery>,
+) -> ApiResult<Response> {
+    let s = &app.services;
+    let opened = uc::open_link(s, &link_request(token, query.node_id)).await?;
+    let tenant = opened.link.tenant;
+    let binding = QueryBinding::new("links.open")
+        .param("linkId", &opened.link.id.to_string())
+        .param("nodeId", &opened.node.id.to_string());
+    let now = s.clock.now();
+    let after = tokens.verify_opt(tenant, &binding, query.page_token.as_deref(), now)?;
+    let page = page_request(after, query.page_size);
+    let children = uc::list_link_children(s, &opened, &page).await?;
+    let share = PublicShare {
+        next_page_token: children
+            .next
+            .map(|c| tokens.sign(tenant, &binding, &c, now))
+            .transpose()?,
+        children: children.items.iter().map(public_node).collect(),
+        ..share_dto(&opened)
+    };
+    let mut response = Json(share).into_response();
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 /// Download a file through a share link; counts against the link's download cap.
@@ -51,8 +91,54 @@ pub(crate) async fn open_link(
     ),
 )]
 pub(crate) async fn download_link_content(
-    _token: PublicToken,
-    ApiQuery(_query): ApiQuery<PublicContentQuery>,
-) -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented("links.download"))
+    State(app): State<AppState>,
+    token: PublicToken,
+    ApiQuery(query): ApiQuery<PublicContentQuery>,
+) -> ApiResult<Response> {
+    let s = &app.services;
+    let content = uc::download_through_link(s, &link_request(token, query.node_id)).await?;
+    let opened = download::open(s, &content, None).await?;
+    let body = axum::body::Body::from_stream(counted(opened.body));
+    let tag = version_tag(&content.version);
+    Ok(respond(&content, &opened.selection, body, &tag))
+}
+
+fn link_request(token: PublicToken, node: Option<Uuid>) -> LinkRequest {
+    LinkRequest {
+        token: Token::from_bytes(*token.secret()),
+        password: token.password,
+        client_ip: token.client_ip,
+        node: node.map(NodeId::from_uuid),
+    }
+}
+
+/// The share without its children.
+fn share_dto(opened: &OpenedLink) -> PublicShare {
+    let link = &opened.link;
+    PublicShare {
+        role: role_dto(link.role),
+        root_id: link.node.as_uuid(),
+        node: public_node(&opened.node),
+        children: Vec::new(),
+        next_page_token: None,
+        downloads_left: link
+            .max_downloads
+            .map(|cap| cap.saturating_sub(link.downloads)),
+        expires_at: link.expires_at,
+    }
+}
+
+fn public_node(node: &Node) -> PublicNode {
+    PublicNode {
+        id: node.id.as_uuid(),
+        name: node.name.as_str().to_owned(),
+        kind: match node.kind {
+            NodeKind::File => FileKind::File,
+            NodeKind::Folder => FileKind::Folder,
+            NodeKind::Shortcut { .. } => FileKind::Shortcut,
+        },
+        mime_type: node.mime_type.clone(),
+        size: node.size,
+        modified_at: node.updated_at,
+    }
 }

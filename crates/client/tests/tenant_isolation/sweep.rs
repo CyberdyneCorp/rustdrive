@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::tenant_a::{FOLDER, IDEMPOTENCY_KEY, Markers, TenantA, children, folder};
 
+mod links;
 mod pending;
 
 /// What an outsider's call must answer.
@@ -303,6 +304,7 @@ impl Attacker {
         cases.extend(self.changes(a).await);
         cases.extend(self.admin(a).await);
         cases.extend(self.raw_reads().await);
+        cases.extend(self.links(a).await);
         cases.extend(self.pending(a).await);
         cases
     }

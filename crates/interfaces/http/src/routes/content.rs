@@ -90,7 +90,7 @@ pub(crate) async fn download(
 const CACHE_POLICY: HeaderValue = HeaderValue::from_static("private, no-cache");
 
 /// The content's `ETag`: the version ID, which changes with every new content.
-fn version_tag(version: &Version) -> EntityTag {
+pub(crate) fn version_tag(version: &Version) -> EntityTag {
     EntityTag::strong(version.id.as_uuid().simple().to_string())
         .unwrap_or_else(|| unreachable!("a UUID is a valid tag"))
 }
@@ -122,7 +122,12 @@ fn range_not_satisfiable(err: rustdrive_application::AppError, size: u64) -> Res
 }
 
 /// A 200 or 206 for `selection` with `body` (empty for `HEAD`).
-fn respond(content: &FileContent, selection: &Selection, body: Body, tag: &EntityTag) -> Response {
+pub(crate) fn respond(
+    content: &FileContent,
+    selection: &Selection,
+    body: Body,
+    tag: &EntityTag,
+) -> Response {
     let status = if selection.partial {
         StatusCode::PARTIAL_CONTENT
     } else {
@@ -149,7 +154,9 @@ fn respond(content: &FileContent, selection: &Selection, body: Body, tag: &Entit
 
 /// Counts sent bytes for the download metric and turns a failure into a body error, which
 /// aborts the response.
-fn counted(body: PlainStream) -> impl futures::Stream<Item = Result<axum::body::Bytes, io::Error>> {
+pub(crate) fn counted(
+    body: PlainStream,
+) -> impl futures::Stream<Item = Result<axum::body::Bytes, io::Error>> {
     body.map(|chunk| match chunk {
         Ok(bytes) => {
             metrics::counter!(DOWNLOAD_BYTES).increment(bytes.len() as u64);

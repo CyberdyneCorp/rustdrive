@@ -1,4 +1,4 @@
-//! The phase-2 contract stubs: every sharing, link, file-request and group operation is routed
+//! The phase-2 contract stubs: every sharing, file-request and group operation is routed
 //! and answers 501 problem+json until its stream lands; the public token routes need no bearer
 //! token and answer 404 for anything that is not a well-formed token.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
@@ -110,17 +110,6 @@ async fn authenticated_phase_2_operations_are_501_stubs() {
             Some(r#"{"newOwner":"carol","previousOwnerRole":"viewer"}"#),
         ),
         (M::GET, "/v1/shared-with-me".into(), None),
-        (M::GET, format!("{file}/links"), None),
-        (
-            M::POST,
-            format!("{file}/links"),
-            Some(r#"{"role":"view","password":"pw","maxDownloads":3}"#),
-        ),
-        (
-            M::DELETE,
-            "/v1/links/0190a5e0-0000-7000-8000-000000000005".into(),
-            None,
-        ),
         (
             M::GET,
             "/v1/folders/0190a5e0-0000-7000-8000-000000000009/requests".into(),
@@ -152,12 +141,11 @@ async fn authenticated_phase_2_operations_are_501_stubs() {
 #[tokio::test]
 async fn public_operations_need_no_bearer_token() {
     let t = token();
-    for path in [
-        format!("/v1/s/{t}"),
-        format!("/v1/s/{t}/content"),
-        format!("/v1/r/{t}"),
-    ] {
-        assert_not_implemented(request(Method::GET, &path, None, false)).await;
+    assert_not_implemented(request(Method::GET, &format!("/v1/r/{t}"), None, false)).await;
+    // Share links are implemented (tests/links.rs): an unknown token is 404, not 401.
+    for path in [format!("/v1/s/{t}"), format!("/v1/s/{t}/content")] {
+        let (status, _, body) = call(request(Method::GET, &path, None, false)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
     }
     let upload = Request::post(format!("/v1/r/{t}/uploads?name=a.pdf&uploaderName=Bob"))
         .header("content-type", "application/octet-stream")
