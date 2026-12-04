@@ -14,12 +14,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustdrive_domain::{EventKind, NewEvent, NodeId, TenantId, Timestamp};
 
+use super::remove_quarantined;
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::Clock;
 use crate::ports::singleton_lock::SingletonGuard;
 use crate::uow::UnitOfWork;
-use crate::usecases::tree::remove_subtree;
 
 /// Deletes stale quarantined uploads, one per transaction, oldest first.
 #[derive(Debug)]
@@ -67,7 +67,7 @@ impl QuarantineSweep {
         let Some(node) = node.filter(|n| n.created_at < cutoff) else {
             return Ok(false);
         };
-        let removed = remove_subtree(tx.as_mut(), tenant, id).await?;
+        let removed = remove_quarantined(tx.as_mut(), &node).await?;
         let parent = node.parent.map(|p| p.to_string());
         let event = NewEvent::new(tenant, EventKind::FileQuarantineExpired, None)
             .node(&node)

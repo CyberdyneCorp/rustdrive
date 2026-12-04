@@ -449,3 +449,29 @@ async fn the_sweep_spares_young_and_released_uploads() {
     let expired = world.uow.events_of(EventKind::FileQuarantineExpired).await;
     assert_eq!(expired.len(), 0);
 }
+
+/// Regression: the tree hides a quarantined node from the subtree walk, so deleting one must
+/// name its `parent` relationship itself, or the graph keeps a tuple of a deleted file.
+#[tokio::test]
+async fn deleting_a_quarantined_file_deletes_its_parent_relationship() {
+    use crate::outbox::tuples::parent_of;
+    use rustdrive_domain::RelationshipOp;
+
+    let mut content = b"MZ".to_vec();
+    content.extend_from_slice(EICAR.as_bytes());
+    let setup = quarantined(&content).await;
+    run(&setup, Arc::new(FakeVirusScan::default()))
+        .await
+        .unwrap();
+
+    let expected = RelationshipOp::Delete(parent_of(&setup.file).unwrap());
+    let state = setup.world.uow.state().await;
+    let deletes = state
+        .outbox
+        .entries
+        .values()
+        .flat_map(|e| e.batch.ops().to_vec())
+        .filter(|op| *op == expected)
+        .count();
+    assert_eq!(deletes, 1, "one delete of the file's parent tuple");
+}
