@@ -2773,12 +2773,14 @@ dependencies = [
  "bytes",
  "futures",
  "futures-core",
+ "rustdrive-crypto",
  "rustdrive-domain",
  "serde_json",
  "thiserror",
  "time",
  "tokio",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2916,6 +2918,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "thiserror",
+ "time",
  "tokio",
  "tracing",
  "uuid",
@@ -2935,6 +2938,8 @@ dependencies = [
  "http-body-util",
  "rustdrive-application",
  "rustdrive-blob-conformance",
+ "rustdrive-crypto",
+ "rustdrive-domain",
  "sync_wrapper",
  "thiserror",
  "tokio",

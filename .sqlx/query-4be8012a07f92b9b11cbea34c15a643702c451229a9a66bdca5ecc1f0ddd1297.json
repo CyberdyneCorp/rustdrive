@@ -1,0 +1,173 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT b.tenant_id, b.id, b.locator, b.object_key, b.size, b.refcount,\n                      b.wrapped_dek, b.kek_version, b.cipher, b.segment_size, b.confidential,\n                      b.state, b.created_at\n               FROM blobs b\n               JOIN tenant_keks k ON k.tenant_id = b.tenant_id AND k.version = b.kek_version\n               WHERE b.tenant_id = $1 AND b.locator = $2\n                 AND b.state = 'active' AND k.state <> 'destroyed'\n               FOR UPDATE OF b",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "locator",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "locator"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "object_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "object_key"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "refcount",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "refcount"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "wrapped_dek",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "wrapped_dek"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "kek_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "kek_version"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "cipher",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "cipher"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "segment_size",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "segment_size"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "confidential",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "confidential"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4be8012a07f92b9b11cbea34c15a643702c451229a9a66bdca5ecc1f0ddd1297"
+}

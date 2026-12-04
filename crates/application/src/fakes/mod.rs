@@ -290,6 +290,7 @@ impl FakeWorld {
             authz: authz.clone(),
             blobs: blobs.clone(),
             kms: kms.clone(),
+            keys: crate::content::ContentKeys::new(kms.clone()),
             audit: audit.clone(),
             hooks: hooks.clone(),
             clock: clock.clone(),

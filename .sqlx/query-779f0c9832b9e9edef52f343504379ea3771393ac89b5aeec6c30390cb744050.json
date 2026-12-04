@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE blobs b SET wrapped_dek = NULL, state = 'destroyed', locator = NULL\n               FROM tenant_keks k\n               WHERE b.tenant_id = $1 AND b.locator = $2\n                 AND k.tenant_id = b.tenant_id AND k.version = b.kek_version\n                 AND k.state = 'destroyed'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "779f0c9832b9e9edef52f343504379ea3771393ac89b5aeec6c30390cb744050"
+}

@@ -27,4 +27,6 @@ tracing = "0.1.44"
 [dev-dependencies]
 axum = "0.8.9"
 rustdrive-blob-conformance = { path = "../../blob-conformance" }
+rustdrive-crypto = { path = "../../crypto" }
+rustdrive-domain = { path = "../../domain" }
 tokio = { version = "1.54.1", features = ["full"] }
