@@ -30,16 +30,20 @@ npm run dev                             # http://127.0.0.1:5173, the redirect UR
 
 ```text
 src/lib/
-  models/       plain TypeScript, no Svelte: config, problem+json errors, AuthService, API fetch
-  viewmodels/   one class per screen (*.svelte.ts, runes): ShellVM, AuthCallbackVM, ErrorPresenterVM
-  views/        .svelte components that only render and bind
+  models/       plain TypeScript, no Svelte: config, problem+json errors, AuthService, API fetch,
+                drive/ (DriveApi, download), versions/, changes/ (ChangeFeed), upload/ (tus)
+  viewmodels/   one class per screen (*.svelte.ts, runes): ShellVM, AuthCallbackVM, ErrorPresenterVM,
+                drive/ (DriveListVM, DriveBrowserVM, DriveOperationsVM, DriveTrashVM), upload/, versions/
+  views/        .svelte components that only render and bind; drive/DriveBrowserPage wires a screen
   testing/      fakes for tests: FakePyloros, MemoryStorage, FakeTimers
   di.ts         wires the services once per page load
-src/routes/     thin pages: create the view model, render the view
+src/routes/     thin pages: /, /drives/[driveId], /drives/[driveId]/folders/[folderId], /drives/[driveId]/trash
 tests/e2e/      Playwright specs and the fake issuer server
 ```
 
-`src/lib/api/generated` is reserved for the client generated from `openapi/rustdrive.json`.
+In-memory fakes of the drive services sit next to the real ones (`FakeDriveApi`, `FakeVersionsApi`, `FakeChangesApi`, `FakeUploadService`, `FakeTusServer`), so view-model tests run without a browser or a server.
+
+`src/lib/api/generated` holds the types generated from `openapi/rustdrive.json`; the drive models use them for every request and response body.
 
 ## Authentication
 
@@ -57,3 +61,11 @@ tests/e2e/      Playwright specs and the fake issuer server
 API calls go through `createApiFetch`, which turns non-2xx responses into `ApiError` (RFC 9457 problem details plus `Retry-After`). Screens run their commands through `ErrorPresenterVM`: it shows only the problem `title`, keeps the screen's previous state, and offers a retry for network failures, 408, 429 and 5xx, enabled once the `Retry-After` delay has passed. A 401 that remains after the forced token refresh asks the user to sign in again.
 
 `createApiFetch` only accepts paths that start with a single `/` and stay on the API origin, so the bearer token never leaves it. Its retry after a 401 re-sends the request, so a `ReadableStream` body is not retried; pass a `Blob`, `ArrayBuffer` or string to get the retry.
+
+## Drive browser
+
+- **Navigation.** `/` lists the user's drives; `/drives/[driveId]` and `/drives/[driveId]/folders/[folderId]` open a folder with its breadcrumbs, the drive's folder tree, and the items as a list or grid. Sorting (name, modified, size; again to reverse) and paging are done by the API, folders first. A folder, file or drive the user cannot read shows a not-found page, because the API answers 404 for it.
+- **File operations.** New folder, rename, star, download, and move, copy or trash for the selection (move and copy pick the target in a folder tree). Each item of a multi-select runs on its own: one that fails, such as a name conflict, is listed with the reason and keeps its old state while the rest go ahead. `/drives/[driveId]/trash` restores items and, for drive managers, deletes them for good or empties the trash.
+- **Uploads.** Files are uploaded with tus-js-client to `/v1/uploads`, in 10 MiB chunks: the server takes only multiples of 5 MiB except the last chunk. The bearer token is added per request and only sent to the API origin; after a 401 the token is renewed once. One queue per page load runs three uploads at a time, with progress, pause, resume and cancel (cancel deletes the upload on the server). Unfinished uploads are remembered in `sessionStorage` (upload URL, size, name and folder; never a token), so after a reload the queue lists them and choosing the same file for the same folder again resumes from the server's offset. Folder upload is not supported yet.
+- **Downloads and versions.** Downloads go through the content endpoint with the bearer token and are saved from a Blob, so a file is held in memory once before saving. The version panel lists versions newest first and downloads, labels, keeps forever, restores (a new current version) or deletes them.
+- **Change feed.** One `ChangeFeed` per page load polls `/v1/changes` every 10 s while a screen is open. The open folder, the trash and the version panel reload when a change touches their drive or file; an expired cursor (410) makes them all reload.

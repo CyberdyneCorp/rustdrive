@@ -1,0 +1,200 @@
+<script lang="ts">
+	import { resolve } from '$app/paths';
+	import type { DriveFile } from '$lib/models/drive/types';
+	import type { DriveBrowserVM } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
+	import type { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
+	import type { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelte';
+	import type { UploadQueueVM } from '$lib/viewmodels/upload/UploadQueueVM.svelte';
+	import type { VersionHistoryVM } from '$lib/viewmodels/versions/VersionHistoryVM.svelte';
+	import ErrorPanel from '../ErrorPanel.svelte';
+	import { droppedFiles } from '../upload/uploadDrop';
+	import UploadQueue from '../upload/UploadQueue.svelte';
+	import VersionHistory from '../versions/VersionHistory.svelte';
+	import DriveBreadcrumbs from './DriveBreadcrumbs.svelte';
+	import DriveFolderPicker from './DriveFolderPicker.svelte';
+	import DriveFolderTree from './DriveFolderTree.svelte';
+	import DriveItems from './DriveItems.svelte';
+	import DriveNameForm from './DriveNameForm.svelte';
+	import DriveNotFound from './DriveNotFound.svelte';
+	import DriveOperationFailures from './DriveOperationFailures.svelte';
+
+	interface Props {
+		browser: DriveBrowserVM;
+		ops: DriveOperationsVM;
+		queue: UploadQueueVM;
+		/** A fresh folder tree for the move/copy picker. */
+		createPicker: () => DriveFolderTreeVM;
+		versions: VersionHistoryVM | null;
+		onOpenVersions: (file: DriveFile) => void;
+		onCloseVersions: () => void;
+	}
+
+	let { browser, ops, queue, createPicker, versions, onOpenVersions, onCloseVersions }: Props = $props();
+
+	type Dialog = { kind: 'none' } | { kind: 'new-folder' } | { kind: 'move' | 'copy'; tree: DriveFolderTreeVM };
+	let dialog = $state<Dialog>({ kind: 'none' });
+	let dragging = $state(false);
+
+	function openPicker(kind: 'move' | 'copy') {
+		const tree = createPicker();
+		if (browser.breadcrumbs[0]) {
+			tree.setRoot(browser.breadcrumbs[0]);
+			void tree.expand(tree.root!);
+		}
+		dialog = { kind, tree };
+	}
+
+	async function pick(kind: 'move' | 'copy', folderId: string) {
+		dialog = { kind: 'none' };
+		await (kind === 'move' ? ops.moveSelected(folderId) : ops.copySelected(folderId));
+	}
+
+	function upload(files: Iterable<File> | null) {
+		if (files && browser.folder) queue.add(files, browser.folder.id);
+	}
+
+	function drop(event: DragEvent) {
+		event.preventDefault();
+		dragging = false;
+		upload(droppedFiles(event.dataTransfer));
+	}
+</script>
+
+<ErrorPanel presenter={browser.errors} />
+
+{#if browser.notFound}
+	<DriveNotFound />
+{:else if browser.drive && browser.folder}
+	{@const drive = browser.drive}
+	<div class="browser">
+		<nav class="side" aria-label="Folders">
+			{#if browser.tree.root}
+				<ul class="tree">
+					<DriveFolderTree tree={browser.tree} node={browser.tree.root} {drive} mode="links" isRoot />
+				</ul>
+			{/if}
+			<a href={resolve('/drives/[driveId]/trash', { driveId: drive.id })}>Trash</a>
+		</nav>
+
+		<section
+			class="content"
+			class:dragging
+			aria-label="Folder contents"
+			ondragover={(event) => {
+				event.preventDefault();
+				dragging = true;
+			}}
+			ondragleave={() => (dragging = false)}
+			ondrop={drop}
+		>
+			<DriveBreadcrumbs {drive} path={browser.breadcrumbs} />
+
+			<div class="toolbar">
+				<button type="button" onclick={() => (dialog = { kind: 'new-folder' })}>New folder</button>
+				<label class="upload">
+					Upload files
+					<input
+						type="file"
+						multiple
+						onchange={(event) => {
+							upload(event.currentTarget.files);
+							event.currentTarget.value = '';
+						}}
+					/>
+				</label>
+				{#if browser.selection.size > 0}
+					<span>{browser.selection.size} selected</span>
+					<button type="button" disabled={ops.busy} onclick={() => openPicker('move')}>Move</button>
+					<button type="button" disabled={ops.busy} onclick={() => openPicker('copy')}>Copy</button>
+					<button type="button" disabled={ops.busy} onclick={() => void ops.trashSelected()}>Trash</button>
+				{/if}
+				<span class="spacer"></span>
+				<button type="button" aria-pressed={browser.layout === 'list'} onclick={() => browser.setLayout('list')}>List</button>
+				<button type="button" aria-pressed={browser.layout === 'grid'} onclick={() => browser.setLayout('grid')}>Grid</button>
+			</div>
+
+			{#if dialog.kind === 'new-folder'}
+				<DriveNameForm
+					label="Folder name"
+					submitLabel="Create"
+					onSubmit={(name) => ops.createFolder(name)}
+					onCancel={() => (dialog = { kind: 'none' })}
+				/>
+			{:else if dialog.kind === 'move' || dialog.kind === 'copy'}
+				{@const kind = dialog.kind}
+				<DriveFolderPicker
+					tree={dialog.tree}
+					{drive}
+					title={kind === 'move' ? 'Move to folder' : 'Copy to folder'}
+					confirmLabel={kind === 'move' ? 'Move here' : 'Copy here'}
+					onConfirm={(folderId) => void pick(kind, folderId)}
+					onCancel={() => (dialog = { kind: 'none' })}
+				/>
+			{/if}
+
+			<DriveOperationFailures failures={ops.failures} onDismiss={() => ops.dismissFailures()} />
+
+			<DriveItems
+				{drive}
+				items={browser.items}
+				layout={browser.layout}
+				sort={browser.sort}
+				selection={browser.selection}
+				onSort={(orderBy) => void browser.sortBy(orderBy)}
+				actions={{
+					onRename: (file, name) => ops.rename(file, name),
+					onStar: (file) => void ops.toggleStar(file),
+					onDownload: (file) => void ops.download(file),
+					onVersions: onOpenVersions
+				}}
+			/>
+			{#if browser.nextPageToken}
+				<button type="button" onclick={() => void browser.loadMore()}>Load more</button>
+			{/if}
+
+			<UploadQueue {queue} />
+		</section>
+
+		{#if versions}
+			<VersionHistory vm={versions} onClose={onCloseVersions} />
+		{/if}
+	</div>
+{/if}
+
+<style>
+	.browser {
+		display: flex;
+		gap: 1rem;
+		align-items: flex-start;
+	}
+	.side {
+		min-width: 12rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+	}
+	.tree {
+		padding: 0;
+		margin: 0;
+	}
+	.content {
+		flex: 1;
+		min-width: 0;
+	}
+	.content.dragging {
+		outline: 2px dashed #1a73e8;
+	}
+	.toolbar {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+		align-items: center;
+		margin-bottom: 0.5rem;
+	}
+	.spacer {
+		flex: 1;
+	}
+	.upload input {
+		max-width: 14rem;
+	}
+</style>
