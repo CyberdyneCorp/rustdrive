@@ -72,10 +72,7 @@ pub async fn upload_to_request(
     cmd: RequestUploadCmd,
 ) -> Result<RequestUpload, AppError> {
     let settings = &s.settings.file_requests;
-    let client = cmd
-        .client_ip
-        .map_or_else(|| "unknown".to_owned(), |ip| ip.to_string());
-    let per_client = RateKey::new("request.upload.client", client);
+    let per_client = RateKey::new("request.upload.client", client_key(cmd.client_ip));
     let rate = Rate::per_minute(settings.uploads_per_minute);
     s.rate_limiter.require(&per_client, rate).await?;
     let request = resolve(s, caller, &cmd.secret).await?;
@@ -101,6 +98,19 @@ pub async fn upload_to_request(
         forget(s, &file.blob).await;
     }
     outcome
+}
+
+/// The per-client rate-limit key: an IPv4 address, or the /64 network of an IPv6 one, since
+/// a single IPv6 client usually holds a whole /64 and could rotate through it.
+fn client_key(ip: Option<IpAddr>) -> String {
+    match ip.map(|ip| ip.to_canonical()) {
+        None => "unknown".to_owned(),
+        Some(IpAddr::V4(v4)) => v4.to_string(),
+        Some(IpAddr::V6(v6)) => {
+            let net = u128::from(v6) & !(u128::from(u64::MAX));
+            format!("{}/64", std::net::Ipv6Addr::from(net))
+        }
+    }
 }
 
 /// Refuses before reading the body when the request holds all it accepts.
