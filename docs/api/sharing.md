@@ -1,6 +1,6 @@
 # Sharing and groups
 
-Users share files and folders with other users of their tenant, with groups, and with the whole organization. Tenant admins manage the groups. The rules live in `crates/application/src/usecases/sharing/`, the routes in `crates/interfaces/http/src/routes/{permissions,shared_with_me,admin_groups}.rs`, and the tables in migrations `0300_groups.sql`, `0301_permissions.sql` and `0400_tenant_users.sql`. Errors are `application/problem+json` ([conventions.md](conventions.md)).
+Users share files and folders with other users of their tenant, with groups, and with the whole organization. Tenant admins manage the groups. The rules live in `crates/application/src/usecases/sharing/`, the routes in `crates/interfaces/http/src/routes/{permissions,shared_with_me,admin_groups}.rs`, and the tables in migrations `0300_groups.sql`, `0301_permissions.sql`, `0400_tenant_users.sql` and `0401_share_index_comment.sql` (which corrects 0301's description of `share_index`). Errors are `application/problem+json` ([conventions.md](conventions.md)).
 
 Sharing needs `authz.backend = "pyloros"`: the ReBAC graph decides who can read what ([../authz.md](../authz.md)). With the interim `postgres` backend, grants are stored but give no access.
 
@@ -46,12 +46,13 @@ A grant gives one subject one role on one node, and on everything below it:
 - **Who can be named.** A user who never signed in to the tenant, another tenant's group, another organization, or a group ID that is not a UUID is 422 `invalid_subject`. Rustdrive records each user on their first request to a tenant (the `tenant_users` table), so share with a colleague after they have signed in once. A role the subject type cannot hold is 422 `invalid_role_for_subject`.
 - **One grant per subject and node.** Granting again is 409 `conflict`; change the role with `PATCH` instead.
 - **Inherited grants.** The listing shows the node's own grants first, then those of each ancestor folder from the nearest up, each with `inheritedFrom` (the folder's ID). Changing or revoking an inherited grant here is 409 `conflict`; do it on that folder.
-- **Last owner.** In a personal drive, a node's only `owner` grant cannot be downgraded or revoked: 409 `last_owner`. Shared drives have no such rule; their organizers manage everything.
-- **In force on return.** A grant, a role change and a revocation reach Pyloros before the request answers. If Pyloros does not confirm the write within `authz.pyloros.write_timeout_ms`, the change is undone and the request answers 503 `unavailable` (design D-2.4). Repeat it once Pyloros is back.
+- **Owners.** The owner of a personal drive owns every node in it through the drive and always keeps `manage`; `owner` grants make further owners.
+- **Last owner.** In a personal drive, a node's only `owner` grant cannot be downgraded or revoked (409 `last_owner`) except by the drive's owner, who still owns the node through the drive. Shared drives have no such rule; their organizers manage everything.
+- **In force on return.** A grant, a role change and a revocation reach Pyloros before the request answers. If Pyloros does not confirm the write within `authz.pyloros.write_timeout_ms`, the change is undone and the request answers 503 `unavailable` (design D-2.4). A change queued behind an older, still undelivered change to the same node waits for it, at most `2 × authz.pyloros.write_timeout_ms + 5 s`, and is otherwise undone with 503 too. Repeat it once Pyloros is back.
 
 ### Ownership transfer
 
-`POST /v1/files/{fileId}/transfer-ownership` with `{"newOwner": "<subject>", "previousOwnerRole": "viewer"}` gives `newOwner` (a user of the tenant) an `owner` grant on the node. The caller keeps `previousOwnerRole` (default `editor`). A kept role of `owner`, a node of a shared drive and a transfer to yourself are 400 `invalid_request`; a new owner who is not a user of the tenant is 422 `invalid_subject`. The personal drive's owner keeps managing everything in the drive, as the drive's organizer.
+`POST /v1/files/{fileId}/transfer-ownership` with `{"newOwner": "<subject>", "previousOwnerRole": "viewer"}` gives `newOwner` (a user of the tenant) an `owner` grant on the node. The caller's own grant becomes `previousOwnerRole` (default `editor`). A kept role of `owner`, a node of a shared drive and a transfer to yourself are 400 `invalid_request`; a new owner who is not a user of the tenant is 422 `invalid_subject`. A caller who owned the node by a grant (in someone else's drive) so drops to that role. The personal drive's owner cannot: they keep managing everything in the drive, as its organizer, so their transfer adds an owner. A side of the transfer that already holds its role is left alone and records no event.
 
 ## Shared with me
 

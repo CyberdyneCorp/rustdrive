@@ -3,9 +3,10 @@
 //! another). Editors and viewers get 403 (404 without `read`). A folder's transfer moves the
 //! folder's ownership only; its descendants keep their grants and inherit as before.
 //!
-//! The previous owner's own grant on the node becomes the lesser role (one is created when they
-//! managed the node through the drive or an ancestor). As the personal drive's owner they still
-//! organize the whole drive, as every drive owner does.
+//! The caller's own grant on the node becomes the lesser role (one is created when they managed
+//! the node through the drive or an ancestor). A caller who holds `owner` by a grant in someone
+//! else's drive so drops to that role. The drive's owner cannot: they own every node of their
+//! drive through the drive and keep `manage`, so their transfer adds an owner.
 
 use rustdrive_domain::{
     Access, DriveKind, EventKind, Grant, NewEvent, Node, NodeId, PermissionId, Scope,
@@ -55,14 +56,19 @@ pub async fn transfer_ownership(
         .owners_for_update(ctx.tenant, node.id)
         .await?;
     let caller = ScopedSubject::caller(ctx.tenant, ctx.subject.clone());
-    let gaining = set_role(s, ctx, tx.as_mut(), &node, new_owner, ShareRole::Owner).await?;
-    let keeping = set_role(s, ctx, tx.as_mut(), &node, caller, keep).await?;
-    let (owner, kept) = (gaining.1.clone(), keeping.1.clone());
-    tx.events()
-        .append(&transfer_event(ctx, &keeping.0, &kept))
-        .await?;
-    let event = transfer_event(ctx, &gaining.0, &owner);
-    commit_and_deliver(s, ctx, tx, event, vec![gaining.0, keeping.0]).await?;
+    let (gaining, owner) =
+        set_role(s, ctx, tx.as_mut(), &node, new_owner, ShareRole::Owner).await?;
+    let (keeping, _) = set_role(s, ctx, tx.as_mut(), &node, caller, keep).await?;
+    let changes: Vec<GrantChange> = [gaining, keeping].into_iter().flatten().collect();
+    if changes.is_empty() {
+        // Both already hold their roles: nothing to record or deliver.
+        return Ok(owner);
+    }
+    let events = changes
+        .iter()
+        .filter_map(|c| Some(transfer_event(ctx, c, c.after.as_ref()?)))
+        .collect();
+    commit_and_deliver(s, ctx, tx, events, changes).await?;
     Ok(owner)
 }
 
@@ -78,7 +84,8 @@ async fn ensure_personal(tx: &mut dyn Tx, node: &Node) -> Result<(), AppError> {
 }
 
 /// Gives `subject` exactly `role` on `node`: a new grant, or its grant with the new role.
-/// Returns the change and the grant as it is now.
+/// Returns the change (`None` when the subject already held exactly that grant) and the grant
+/// as it is now.
 async fn set_role(
     s: &Services,
     ctx: &RequestContext,
@@ -86,7 +93,7 @@ async fn set_role(
     node: &Node,
     subject: ScopedSubject,
     role: ShareRole,
-) -> Result<(GrantChange, Grant), AppError> {
+) -> Result<(Option<GrantChange>, Grant), AppError> {
     let before = tx
         .permissions()
         .find(ctx.tenant, node.id, subject.subject())
@@ -98,15 +105,16 @@ async fn set_role(
         let by = (ctx.subject.clone(), s.clock.now());
         Grant::new(id, (ctx.tenant, node.id), subject, role, by)?
     };
-    if before.as_ref() != Some(&after) {
-        store_grant(tx, &after, before.is_none()).await?;
+    if before.as_ref() == Some(&after) {
+        return Ok((None, after));
     }
+    store_grant(tx, &after, before.is_none()).await?;
     let change = GrantChange {
         node: node.clone(),
         before,
         after: Some(after.clone()),
     };
-    Ok((change, after))
+    Ok((Some(change), after))
 }
 
 /// The `permission.added` event of one side of the transfer, marked as part of it.

@@ -6,10 +6,11 @@
 //! move-out-of-a-shared-folder test decides over that graph alone.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use rustdrive_domain::{
     Access, DriveRole, EventKind, GroupId, Node, NodeId, ObjectRef, OrgId, PermissionId,
-    Relationship, ShareRole, Subject, SubjectId, SubjectKind,
+    Relationship, ShareRole, Subject, SubjectId, SubjectKind, TenantId,
 };
 
 use super::grants::{self, NewGrant};
@@ -20,10 +21,11 @@ use super::tuples::grant_tuple;
 use crate::authz::RebacAuthz;
 use crate::context::RequestContext;
 use crate::error::ErrorCode;
-use crate::fakes::{FakeWorld, TestAuthz};
-use crate::outbox::tuples::new_drive;
+use crate::fakes::{FakeUnitOfWork, FakeWorld, TestAuthz};
+use crate::outbox::tuples::{enqueue, new_drive, parent_of, writes};
 use crate::ports::page::PageRequest;
-use crate::ports::{AuthzPort, OutboxState, ShareEntry};
+use crate::ports::{AuthzPort, OutboxId, OutboxState, ShareEntry};
+use crate::uow::UnitOfWork;
 use crate::usecases::tree::{CreateFolder, UpdateNode, create_folder, trash_node, update_node};
 use crate::usecases::upload::testing::{provision_keys, upload_bytes};
 
@@ -361,6 +363,34 @@ async fn the_last_owner_grant_cannot_be_downgraded_or_revoked() {
         .unwrap();
 }
 
+/// The drive's owner owns every node of the drive through it, so they may remove the only
+/// owner grant someone else holds; they are never locked out of their own node.
+#[tokio::test]
+async fn the_drive_owner_may_revoke_the_only_owner_grant_of_another_user() {
+    let world = world();
+    let (_, a) = alice_with_folder(&world).await;
+    let bob_owner = share(&world, "alice", a.id, user("bob"), ShareRole::Owner)
+        .await
+        .unwrap();
+    let alice = world.ctx("alice");
+
+    grants::change_role(
+        &world.services,
+        &alice,
+        a.id,
+        bob_owner.id,
+        ShareRole::Editor,
+    )
+    .await
+    .unwrap();
+    grants::revoke(&world.services, &alice, a.id, bob_owner.id)
+        .await
+        .unwrap();
+
+    assert_eq!(level(&world, &world.ctx("bob"), a.id).await, None);
+    assert_eq!(level(&world, &alice, a.id).await, Some(Access::Manage));
+}
+
 #[tokio::test]
 async fn owner_grants_in_a_shared_drive_have_no_last_owner_rule() {
     let world = world();
@@ -416,6 +446,11 @@ async fn a_transfer_makes_the_new_owner_and_keeps_the_previous_one_as_editor() {
     );
     let transfers = world.uow.events_of(EventKind::PermissionAdded).await;
     assert!(transfers.iter().all(|e| e.payload["transfer"] == true));
+    assert_eq!(
+        level(&world, &world.ctx("alice"), f.id).await,
+        Some(Access::Manage),
+        "the drive's owner owns the node through the drive"
+    );
 
     share(&world, "bob", f.id, user("carol"), ShareRole::Editor)
         .await
@@ -428,6 +463,65 @@ async fn a_transfer_makes_the_new_owner_and_keeps_the_previous_one_as_editor() {
         ErrorCode::Forbidden,
         "an editor cannot transfer"
     );
+}
+
+/// A user who owns a node by a grant in someone else's drive really drops to the kept role.
+#[tokio::test]
+async fn a_grantee_owner_who_transfers_keeps_only_the_lesser_role() {
+    let world = world();
+    let (_, a) = alice_with_folder(&world).await;
+    share(&world, "alice", a.id, user("bob"), ShareRole::Owner)
+        .await
+        .unwrap();
+    let to = |who: &str| Transfer {
+        node: a.id,
+        new_owner: SubjectId::new(who),
+        previous_owner_role: None,
+    };
+
+    transfer_ownership(&world.services, &world.ctx("bob"), to("carol"))
+        .await
+        .unwrap();
+
+    let bob = world.ctx("bob");
+    assert_eq!(level(&world, &bob, a.id).await, Some(Access::Write));
+    assert_eq!(
+        level(&world, &world.ctx("carol"), a.id).await,
+        Some(Access::Manage)
+    );
+    let err = transfer_ownership(&world.services, &bob, to("alice"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Forbidden, "an editor now");
+}
+
+/// A side of a transfer that changes nothing records nothing.
+#[tokio::test]
+async fn a_transfer_records_only_the_grants_it_changes() {
+    let world = world();
+    let (_, a) = alice_with_folder(&world).await;
+    let alice = world.ctx("alice");
+    let to = |who: &str| Transfer {
+        node: a.id,
+        new_owner: SubjectId::new(who),
+        previous_owner_role: None,
+    };
+    transfer_ownership(&world.services, &alice, to("bob"))
+        .await
+        .unwrap();
+    let before = world.uow.events_of(EventKind::PermissionAdded).await.len();
+
+    // Alice already holds `editor`: only Carol's grant changes.
+    transfer_ownership(&world.services, &alice, to("carol"))
+        .await
+        .unwrap();
+
+    let events = world.uow.events_of(EventKind::PermissionAdded).await;
+    let added: Vec<&str> = events[before..]
+        .iter()
+        .map(|e| e.payload["subject"].as_str().unwrap())
+        .collect();
+    assert_eq!(added, ["carol"]);
 }
 
 #[tokio::test]
@@ -674,6 +768,92 @@ async fn a_revocation_the_graph_does_not_confirm_keeps_the_grant() {
     let state = world.uow.state().await;
     assert_eq!(state.permissions.grants.len(), 1);
     assert_eq!(state.share_index.entries.len(), 1);
+}
+
+/// An older change to `node` that is still pending (a crash after its commit, or the inverse of
+/// an earlier compensation the relay still owes): later changes to the node queue behind it.
+async fn older_pending_change(world: &FakeWorld, node: &Node) -> OutboxId {
+    let mut tx = world.uow.begin().await.unwrap();
+    let ops = writes(vec![parent_of(node).unwrap()]);
+    let ids = enqueue(tx.as_mut(), ops).await.unwrap();
+    tx.commit().await.unwrap();
+    ids[0]
+}
+
+/// Delivers `id` the way the relay would.
+async fn deliver_by_hand(uow: Arc<FakeUnitOfWork>, tenant: TenantId, id: OutboxId) {
+    let mut tx = uow.begin().await.unwrap();
+    let lease = Duration::from_secs(10);
+    let claim = tx.outbox().claim(tenant, id, lease).await.unwrap().unwrap();
+    assert!(tx.outbox().mark_delivered(&claim).await.unwrap());
+    tx.commit().await.unwrap();
+}
+
+async fn outbox_states(world: &FakeWorld) -> Vec<OutboxState> {
+    let state = world.uow.state().await;
+    state.outbox.entries.values().map(|e| e.state).collect()
+}
+
+/// A revocation queued behind an older change to the same node waits for it: the access has
+/// left the graph when the request returns, not later through the relay.
+#[tokio::test]
+async fn a_revocation_behind_an_older_pending_change_is_in_force_on_return() {
+    let world = world();
+    let (_, a) = alice_with_folder(&world).await;
+    let grant = share(&world, "alice", a.id, user("bob"), ShareRole::Viewer)
+        .await
+        .unwrap();
+    let older = older_pending_change(&world, &a).await;
+    let (uow, tenant) = (world.uow.clone(), world.tenant());
+    let relay = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        deliver_by_hand(uow, tenant, older).await;
+    });
+
+    grants::revoke(&world.services, &world.ctx("alice"), a.id, grant.id)
+        .await
+        .unwrap();
+
+    relay.await.unwrap();
+    assert!(!world.rebac.contains(&grant_tuple(&grant, a.kind).unwrap()));
+    assert!(
+        outbox_states(&world)
+            .await
+            .iter()
+            .all(|s| *s == OutboxState::Delivered)
+    );
+}
+
+/// When the older change does not reach the graph within the claim lease, the revocation is
+/// undone and answers 503, like a graph outage: never 204 while the grant still works.
+#[tokio::test(start_paused = true)]
+async fn a_revocation_stuck_behind_an_older_change_is_503_and_keeps_the_grant() {
+    let world = world();
+    let (_, a) = alice_with_folder(&world).await;
+    let grant = share(&world, "alice", a.id, user("bob"), ShareRole::Viewer)
+        .await
+        .unwrap();
+    older_pending_change(&world, &a).await;
+
+    let err = grants::revoke(&world.services, &world.ctx("alice"), a.id, grant.id)
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.code(), ErrorCode::Unavailable);
+    let state = world.uow.state().await;
+    assert_eq!(state.permissions.grants.len(), 1, "the grant is restored");
+    assert_eq!(state.share_index.entries.len(), 1);
+    drop(state);
+    assert!(world.rebac.contains(&grant_tuple(&grant, a.kind).unwrap()));
+    assert_eq!(
+        level(&world, &world.ctx("bob"), a.id).await,
+        Some(Access::Read)
+    );
+    let restored = world.uow.events_of(EventKind::PermissionAdded).await;
+    assert_eq!(restored.last().unwrap().payload["reason"], "compensated");
+    // The relay delivers the older change, the revocation and the revocation's inverse in
+    // order, so the graph ends with the grant.
+    assert_eq!(outbox_states(&world).await[2..], [OutboxState::Pending; 3]);
 }
 
 #[tokio::test]
