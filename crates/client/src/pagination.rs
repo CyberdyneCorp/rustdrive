@@ -1,5 +1,6 @@
 //! Following `nextPageToken` across the pages of a list endpoint.
 
+use std::collections::HashSet;
 use std::future::Future;
 
 use rustdrive_api_types::admin::{AuditEntry, AuditPage, Job, JobList};
@@ -34,7 +35,8 @@ page!(AuditPage, AuditEntry, entries);
 page!(JobList, Job, jobs);
 
 /// Fetches every page and returns all items in order. `fetch` receives the page token to send
-/// (`None` for the first page).
+/// (`None` for the first page). Fails with [`Error::PageTokenRepeated`] when the server sends a
+/// token it already sent, since following a cycle (`A -> B -> A`) would never end.
 ///
 /// ```no_run
 /// # async fn run(client: &rustdrive_client::Client, folder: uuid::Uuid) -> rustdrive_client::Result<()> {
@@ -63,14 +65,17 @@ where
     Fut: Future<Output = Result<P>>,
 {
     let mut items = Vec::new();
+    let mut seen = HashSet::new();
     let mut token = None;
     loop {
-        let (mut page, next) = fetch(token.clone()).await?.into_parts();
+        let (mut page, next) = fetch(token).await?.into_parts();
         items.append(&mut page);
-        match next {
-            None => return Ok(items),
-            Some(next) if token.as_ref() == Some(&next) => return Err(Error::PageTokenRepeated),
-            Some(next) => token = Some(next),
+        let Some(next) = next else {
+            return Ok(items);
+        };
+        if !seen.insert(next.clone()) {
+            return Err(Error::PageTokenRepeated);
         }
+        token = Some(next);
     }
 }

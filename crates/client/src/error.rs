@@ -37,8 +37,8 @@ pub enum Error {
     /// The base URL cannot carry API paths, or a header value is not valid.
     #[error("invalid request: {0}")]
     InvalidRequest(String),
-    /// The server repeated a page token, so following it would never end.
-    #[error("the server returned the same page token twice")]
+    /// The server sent a page token it had already sent, so following it would never end.
+    #[error("the server returned a page token it had already returned")]
     PageTokenRepeated,
     /// Connection, TLS, timeout or body transfer failure.
     #[error(transparent)]

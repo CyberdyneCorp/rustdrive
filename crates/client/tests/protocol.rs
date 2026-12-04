@@ -279,16 +279,14 @@ async fn collect_all_follows_page_tokens_to_the_last_page() {
     assert!(script.seen()[2].uri.contains("pageToken=p3"));
 }
 
-#[tokio::test]
-async fn collect_all_stops_when_the_server_repeats_a_token() {
+async fn collect_drives_with_tokens(tokens: &[&str]) -> (Script, Result<usize, Error>) {
     let (script, client) = scripted().await;
-    for _ in 0..2 {
+    for token in tokens {
         script.answer(json_answer(
             200,
-            &json!({"drives": [], "nextPageToken": "same"}),
+            &json!({"drives": [], "nextPageToken": token}),
         ));
     }
-
     let result = collect_all(|page_token| {
         let query = rustdrive_client::types::PageQuery {
             page_size: None,
@@ -297,12 +295,31 @@ async fn collect_all_stops_when_the_server_repeats_a_token() {
         let client = &client;
         async move { client.list_drives(&query).await }
     })
-    .await;
+    .await
+    .map(|drives| drives.len());
+    (script, result)
+}
+
+#[tokio::test]
+async fn collect_all_stops_when_the_server_repeats_a_token() {
+    let (script, result) = collect_drives_with_tokens(&["same", "same"]).await;
 
     assert!(
         matches!(result, Err(Error::PageTokenRepeated)),
         "{result:?}"
     );
+    assert_eq!(script.seen().len(), 2);
+}
+
+#[tokio::test]
+async fn collect_all_stops_when_the_server_cycles_through_tokens() {
+    let (script, result) = collect_drives_with_tokens(&["A", "B", "A"]).await;
+
+    assert!(
+        matches!(result, Err(Error::PageTokenRepeated)),
+        "{result:?}"
+    );
+    assert_eq!(script.seen().len(), 3);
 }
 
 #[tokio::test]
