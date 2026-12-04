@@ -139,6 +139,35 @@ jobs:
           RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
           RUSTDRIVE_CONFORMANCE_LARGE_BYTES: "67108864"
 
+  # Task 6.5, decision B10: the clamd adapter against a real clamd. Its signature database is the
+  # EICAR-only one in crates/adapters/clamav/tests/clamd-db, so there is no freshclam and no
+  # network at CI time and clamd answers about a second after its container starts.
+  clamav:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # clamd's StreamMaxLength as scripts/start_test_clamd.sh sets it (100M).
+      RUSTDRIVE_TEST_CLAMD_STREAM_MAX_BYTES: "104857600"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Start clamd
+        run: |
+          addr=$(scripts/start_test_clamd.sh clamd 3310)
+          echo "RUSTDRIVE_TEST_CLAMD_ADDR=$addr" >> "$GITHUB_ENV"
+      - name: clamd adapter against clamd (task 6.5)
+        run: >-
+          scripts/run_named_tests.sh
+          --require RUSTDRIVE_TEST_CLAMD_ADDR --require RUSTDRIVE_TEST_CLAMD_STREAM_MAX_BYTES
+          rustdrive-clamav clamd
+          real_clamd_flags_eicar
+          real_clamd_flags_eicar_split_over_frames
+          real_clamd_passes_a_clean_multi_mib_stream
+          real_clamd_refuses_a_stream_over_its_limit
+      - name: clamd logs
+        if: failure()
+        run: docker logs clamd
+
   # Tasks 7.7 and 9.4: a real server (api and worker roles) on PostgreSQL and RustFS runs the
   # examples of docs/api/files.md and docs/api/changes.md. There is no Pyloros here: the
   # test_issuer example serves a JWKS and mints the token, which the server verifies normally.

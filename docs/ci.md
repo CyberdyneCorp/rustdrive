@@ -13,6 +13,7 @@ Three GitHub Actions workflows gate the code. Every action is pinned by commit S
 | `smoke` | A real server runs the documented API examples (below) |
 | `migrate-check` | A second `rustdrive migrate` applies nothing |
 | `blob-conformance` | The `BlobStore` suite on RustFS and MinIO, including a 2 GiB object |
+| `clamav` | The clamd adapter against a real clamd (`scripts/start_test_clamd.sh`, an EICAR-only signature database, no `freshclam`): EICAR is flagged whole and split over frames, a clean multi-MiB stream passes, a stream over clamd's `StreamMaxLength` is refused |
 | `image-pins`, `dependency-direction`, `openspec` | Image digests in `deploy/compose.yaml`, the hexagonal dependency rules, `openspec validate --all --strict` |
 
 `openapi.yml` checks the committed OpenAPI document, and `web.yml` runs the web app's type check, lint (with its complexity limit), unit tests, build and Playwright tests. `pyloros.yml` checks the ReBAC model offline and, when the `PYLOROS_READ_TOKEN` secret exists, runs the model contract test and the setup script test against the pinned Pyloros image ([pyloros.md](pyloros.md#ci)).

@@ -234,6 +234,13 @@ services:
 
   clamav:
     image: clamav/clamav:1.5.5-debian@sha256:5d5e5c417136d53eb326985c8cb7b39427e8cd70f1d8d1ab039622d80322e7cf
+    # Accept and scan whole files up to virus_scan.max_stream_bytes (1 GiB, the file-request
+    # limit): clamd reports files above MaxFileSize or MaxScanSize as clean without scanning
+    # them whole (docs/operations.md, Virus scanning).
+    environment:
+      CLAMD_CONF_StreamMaxLength: 1024M
+      CLAMD_CONF_MaxFileSize: 1024M
+      CLAMD_CONF_MaxScanSize: 1024M
     ports:
       - "127.0.0.1:${RUSTDRIVE_CLAMAV_PORT:-23310}:3310"
     volumes:
