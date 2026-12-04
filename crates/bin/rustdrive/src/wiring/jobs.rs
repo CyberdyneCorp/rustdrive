@@ -106,9 +106,31 @@ fn worker_id() -> String {
 mod tests {
     use super::*;
 
+    /// A worker's config: the worker role needs the `blob.*` settings (upload expiry cleans
+    /// staging objects), so registration fails without them.
+    fn worker_config() -> Config {
+        let mut config = Config::default();
+        config.blob.endpoint = Some("http://127.0.0.1:9".into());
+        config.blob.allow_http = true;
+        config.blob.access_key_id = Some("test".into());
+        config.blob.secret_access_key = Some("test".to_owned().into());
+        config
+    }
+
+    #[tokio::test]
+    async fn registration_needs_the_blob_settings() {
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://127.0.0.1:1/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let err = registry(&Config::default(), &db).unwrap_err();
+        assert!(err.to_string().contains("blob.endpoint"), "{err}");
+    }
+
     #[tokio::test]
     async fn the_event_purge_runs_as_a_singleton() {
-        let config = Config::default();
+        let config = worker_config();
         let db = rustdrive_postgres::Database::connect_lazy(&rustdrive_postgres::DbSettings {
             url: "postgres://localhost/unused".into(),
             max_connections: 1,
@@ -165,7 +187,7 @@ mod tests {
             max_connections: 1,
         })
         .unwrap();
-        let registry = registry(&Config::default(), &db).unwrap();
+        let registry = registry(&worker_config(), &db).unwrap();
         assert!(registry.handler("keys.rotate").is_some());
     }
 
@@ -187,7 +209,7 @@ mod tests {
             max_connections: 1,
         })
         .unwrap();
-        let registry = registry(&Config::default(), &db).unwrap();
+        let registry = registry(&worker_config(), &db).unwrap();
         let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
         assert!(names.contains(&TrashPurge::NAME), "{names:?}");
     }

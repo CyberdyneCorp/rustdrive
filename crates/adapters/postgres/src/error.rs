@@ -19,11 +19,6 @@ pub(crate) fn db_err(err: sqlx::Error) -> AppError {
     }
 }
 
-/// A stub method's error until its owning stream implements it.
-pub(crate) fn pending(what: &'static str) -> AppError {
-    AppError::not_implemented(what)
-}
-
 /// sqlx errors can echo the connection string; keep only the error kind.
 pub(crate) fn redact(err: &sqlx::Error) -> String {
     match err {

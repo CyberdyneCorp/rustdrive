@@ -462,7 +462,7 @@ export interface paths {
         put?: never;
         /**
          * Start an upload (`Upload-Length`, `Upload-Metadata` with `parentId` and `name`, or
-         *     `fileId`). Answers 201 with `Location`.
+         *     `fileId`, and optionally `mimeType`). Answers 201 with `Location`.
          */
         post: operations["createUpload"];
         delete?: never;
@@ -485,7 +485,10 @@ export interface paths {
         /** Abort an upload and discard what was staged. */
         delete: operations["terminateUpload"];
         options?: never;
-        /** The stored offset (`Upload-Offset`), to resume after an interruption. */
+        /**
+         * The stored offset (`Upload-Offset`), to resume after an interruption. Once the upload is
+         *     committed, `Rustdrive-File-Id` names the file.
+         */
         head: operations["uploadOffset"];
         /**
          * Append a chunk at `Upload-Offset` (409 `offset_mismatch` if it differs). The final chunk

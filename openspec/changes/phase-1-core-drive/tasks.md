@@ -28,43 +28,43 @@
 
 ## 5. HTTP API conventions
 
-- [ ] 5.1 Implement problem+json errors, signed page tokens, `fields=`, ETag/If-Match/If-None-Match middleware and Idempotency-Key storage; verify unit tests for each and an API test that a retried create makes one folder
+- [x] 5.1 Implement problem+json errors, signed page tokens, `fields=`, ETag/If-Match/If-None-Match middleware and Idempotency-Key storage; verify unit tests for each and an API test that a retried create makes one folder
 - [x] 5.2 Generate OpenAPI with utoipa, commit `openapi/rustdrive.json` and add the CI diff check; verify CI fails on a deliberately stale document
 - [x] 5.3 Generate the shared `client` crate from OpenAPI; verify integration tests use it
 
 ## 6. File tree
 
-- [ ] 6.1 Implement create folder/shortcut, get, list children (ordering, pagination), rename, move (cycle check, same drive), star; verify API tests incl. 409 name conflict and cycle
-- [ ] 6.2 Implement copy as blob reference + refcount increment, including folder subtrees; verify that copying a 2 GB file writes no bytes to blob storage (BlobStore call counter)
-- [ ] 6.3 Implement trash, restore (with suffix on conflict), permanent delete, empty trash, and the retention purge singleton; verify tests incl. 403 for non-organizer permanent delete and a purge test with a fake clock
-- [ ] 6.4 Emit one event per change for every tree operation; verify a test that rolls back a transaction and finds no event
-- [ ] 6.5 Enforce the configurable nesting limit (default 14) in the shared tree use cases for create, move, copy and path-based upload, using the subtree height for moves and copies; verify API tests for each 422 case and a test that S3-style path creation goes through the same check
+- [x] 6.1 Implement create folder/shortcut, get, list children (ordering, pagination), rename, move (cycle check, same drive), star; verify API tests incl. 409 name conflict and cycle
+- [x] 6.2 Implement copy as blob reference + refcount increment, including folder subtrees; verify that copying a 2 GB file writes no bytes to blob storage (BlobStore call counter)
+- [x] 6.3 Implement trash, restore (with suffix on conflict), permanent delete, empty trash, and the retention purge singleton; verify tests incl. 403 for non-organizer permanent delete and a purge test with a fake clock
+- [x] 6.4 Emit one event per change for every tree operation; verify a test that rolls back a transaction and finds no event
+- [x] 6.5 Enforce the configurable nesting limit (default 14) in the shared tree use cases for create, move, copy and path-based upload, using the subtree height for moves and copies; verify API tests for each 422 case and a test that S3-style path creation goes through the same check
 
 ## 7. Upload and download
 
-- [ ] 7.1 Implement simple upload (≤ 32 MiB, 413 above) through hash → encrypt → stage → commit; verify byte-for-byte round trip and that stored objects are ciphertext
-- [ ] 7.2 Implement tus create, PATCH, HEAD and DELETE with durable state, resumable hash state and multipart staging; verify offset-mismatch 409, foreign-user 404 and resume on a second node in an integration test
-- [ ] 7.3 Implement dedup by tenant locator and confidential-folder random keys (manage-only flag); verify same-content-two-folders refcount 2, cross-tenant separate blobs, confidential no-dedup and 403 on flag change by member
-- [ ] 7.4 Implement upload expiry singleton that aborts multipart uploads and deletes staging; verify with a fake clock
-- [ ] 7.5 Implement streamed download with segment-aligned Range, ETag, If-None-Match, If-Range and integrity abort; verify range edge cases (suffix, 416, cross-segment) and a corrupted-segment test
-- [ ] 7.6 Add per-node bytes/s metrics for upload and download; verify they appear on the metrics endpoint
+- [x] 7.1 Implement simple upload (≤ 32 MiB, 413 above) through hash → encrypt → stage → commit; verify byte-for-byte round trip and that stored objects are ciphertext
+- [x] 7.2 Implement tus create, PATCH, HEAD and DELETE with durable state, resumable hash state and multipart staging; verify offset-mismatch 409, foreign-user 404 and resume on a second node in an integration test
+- [x] 7.3 Implement dedup by tenant locator and confidential-folder random keys (manage-only flag); verify same-content-two-folders refcount 2, cross-tenant separate blobs, confidential no-dedup and 403 on flag change by member
+- [x] 7.4 Implement upload expiry singleton that aborts multipart uploads and deletes staging; verify with a fake clock
+- [x] 7.5 Implement streamed download with segment-aligned Range, ETag, If-None-Match, If-Range and integrity abort; verify range edge cases (suffix, 416, cross-segment) and a corrupted-segment test
+- [x] 7.6 Add per-node bytes/s metrics for upload and download; verify they appear on the metrics endpoint
 - [ ] 7.7 Document upload and download in `docs/api/files.md` with curl examples; verify the examples run in the CI smoke script
 
 ## 8. Versions
 
-- [ ] 8.1 Implement version list, get, label, keep-forever, restore and delete (non-current, manage only); verify API tests incl. 409 on deleting current and 404 without access
+- [x] 8.1 Implement version list, get, label, keep-forever, restore and delete (non-current, manage only); verify API tests incl. 409 on deleting current and 404 without access
 
 ## 9. Change feed and jobs
 
 - [x] 9.1 Implement the Postgres job queue (enqueue in tx, SKIP LOCKED claim, leases, heartbeat, backoff, dead-letter, per-kind concurrency, admin requeue); verify race, lease-expiry and concurrency-limit tests
 - [x] 9.2 Implement advisory-lock singletons; verify that with two worker processes each singleton runs on one
-- [ ] 9.3 Implement start-cursor and changes endpoints with safe watermark, drive filter, read-time authz and 410 on expired cursors; verify ordering under concurrent writers and the inaccessible-drive filter
+- [x] 9.3 Implement start-cursor and changes endpoints with safe watermark, drive filter, read-time authz and 410 on expired cursors; verify ordering under concurrent writers and the inaccessible-drive filter
 - [ ] 9.4 Document the change feed in `docs/api/changes.md`; verify the doc's resume example in the smoke script
 
 ## 10. Keys: rotation and shredding
 
-- [ ] 10.1 Implement `rustdrive admin keys rotate` as a resumable re-wrap job; verify reads after rotation and resume after a killed job
-- [ ] 10.2 Implement DEK and KEK shredding (admin only, audited) with 410 `content_destroyed`; verify the crypto-shred test and the 403 + audit entry for non-admins
+- [x] 10.1 Implement `rustdrive admin keys rotate` as a resumable re-wrap job; verify reads after rotation and resume after a killed job
+- [x] 10.2 Implement DEK and KEK shredding (admin only, audited) with 410 `content_destroyed`; verify the crypto-shred test and the 403 + audit entry for non-admins
 
 ## 11. Audit log
 
@@ -83,11 +83,11 @@
 
 ## 13. Web drive browser
 
-- [ ] 13.1 Implement `DriveBrowserVM` and views (drives, tree, breadcrumbs, list/grid, sort, paging, not-found); verify view-model unit tests with fake services
-- [ ] 13.2 Implement file operations incl. multi-select and trash view; verify view-model tests and component tests for conflict display
+- [x] 13.1 Implement `DriveBrowserVM` and views (drives, tree, breadcrumbs, list/grid, sort, paging, not-found); verify view-model unit tests with fake services
+- [x] 13.2 Implement file operations incl. multi-select and trash view; verify view-model tests and component tests for conflict display
 - [ ] 13.3 Implement `UploadService` (tus-js-client) and `UploadQueueVM` with pause/resume/cancel and reload resume; verify view-model tests and a Playwright reload-resume test
-- [ ] 13.4 Implement download and `VersionHistoryVM`; verify view-model tests
-- [ ] 13.5 Implement change-feed polling into open view models; verify a view-model test with a fake feed
+- [x] 13.4 Implement download and `VersionHistoryVM`; verify view-model tests
+- [x] 13.5 Implement change-feed polling into open view models; verify a view-model test with a fake feed
 - [ ] 13.6 Document the web architecture in `web/README.md`; verify it lists the commands CI runs
 
 ## 14. Exit gate

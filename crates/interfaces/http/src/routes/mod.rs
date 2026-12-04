@@ -2,8 +2,7 @@
 //!
 //! Each area has one file holding its utoipa-annotated handlers. Registration happens here only,
 //! through utoipa-axum's `OpenApiRouter`, so the OpenAPI document and the router cannot drift
-//! apart and a stream that implements an area edits only its own file. Handlers still answer
-//! 501 `not_implemented` until their stream lands.
+//! apart and a stream that implements an area edits only its own file.
 #![allow(
     clippy::unused_async,
     clippy::needless_pass_by_value,
