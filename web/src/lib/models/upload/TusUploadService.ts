@@ -139,21 +139,21 @@ function toStored(upload: tus.PreviousUpload): StoredUpload | null {
 	return { key: upload.urlStorageKey, name, parentId, size: upload.size ?? 0, url: upload.uploadUrl };
 }
 
-/** Starts after looking for an earlier upload of the same file to resume. */
+/**
+ * Starts after looking for an earlier upload of the same file to resume. When that lookup fails
+ * the upload reports the error, and the next `resume()` looks again.
+ */
 class TusHandle implements UploadHandle {
 	readonly #upload: tus.Upload;
-	readonly #ready: Promise<boolean>;
+	readonly #events: UploadEvents;
+	#ready: Promise<boolean>;
 	#paused = false;
 
 	constructor(upload: tus.Upload, events: UploadEvents) {
 		this.#upload = upload;
-		this.#ready = this.#resumePrevious().catch((error: unknown) => {
-			events.onError(error);
-			return false;
-		});
-		void this.#ready.then((ok) => {
-			if (ok && !this.#paused) upload.start();
-		});
+		this.#events = events;
+		this.#ready = this.#prepare();
+		this.#startWhenReady();
 	}
 
 	async pause(): Promise<void> {
@@ -164,8 +164,10 @@ class TusHandle implements UploadHandle {
 
 	resume(): void {
 		this.#paused = false;
-		void this.#ready.then((ok) => {
-			if (ok && !this.#paused) this.#upload.start();
+		const ready = this.#ready;
+		void ready.then((ok) => {
+			if (!ok && this.#ready === ready) this.#ready = this.#prepare();
+			this.#startWhenReady();
 		});
 	}
 
@@ -177,6 +179,19 @@ class TusHandle implements UploadHandle {
 		} catch (error) {
 			throw await uploadError(error as Error);
 		}
+	}
+
+	#prepare(): Promise<boolean> {
+		return this.#resumePrevious().catch((error: unknown) => {
+			this.#events.onError(error);
+			return false;
+		});
+	}
+
+	#startWhenReady(): void {
+		void this.#ready.then((ok) => {
+			if (ok && !this.#paused) this.#upload.start();
+		});
 	}
 
 	async #resumePrevious(): Promise<boolean> {

@@ -159,6 +159,39 @@ describe('TusUploadService', () => {
 		expect(server.uploads.get('u1')!.offset).toBe(23 * MiB);
 	});
 
+	it('looks for an earlier upload again on resume when the first lookup failed', async () => {
+		const server = new FakeTusServer();
+		const urlStorage = new UploadUrlStorage(new MemoryStorage());
+		const find = urlStorage.findUploadsByFingerprint.bind(urlStorage);
+		let failures = 1;
+		urlStorage.findUploadsByFingerprint = async (fingerprint) => {
+			if (failures-- > 0) throw new Error('storage unavailable');
+			return find(fingerprint);
+		};
+		const service = new TusUploadService({
+			apiBaseUrl: API,
+			tokens: new FakeTokens(),
+			urlStorage,
+			retryDelays: [0],
+			transport: { httpStack: server, fileReader: blobFileReader }
+		});
+		const errors: unknown[] = [];
+		let done = false;
+		const handle = service.start(file(MiB), { parentId: 'f' }, {
+			onProgress: () => undefined,
+			onSuccess: () => (done = true),
+			onError: (error) => errors.push(error)
+		});
+		await expect.poll(() => errors).toHaveLength(1);
+		expect(server.requests).toEqual([]);
+
+		handle.resume();
+
+		await expect.poll(() => done).toBe(true);
+		expect(server.uploads.get('u1')!.offset).toBe(MiB);
+		expect(errors).toHaveLength(1);
+	});
+
 	it('refreshes the token once after a 401 and carries on', async () => {
 		const { service, server, tokens } = setup();
 		server.intercept = (req) =>
