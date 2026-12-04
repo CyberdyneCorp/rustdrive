@@ -51,7 +51,7 @@ docker run --rm -p 127.0.0.1:5173:8080 \
 
 `setup.sh` registers the callback (`/auth/callback`) and the post-logout page (`/signed-out`) for ports 5173 and 28080. To serve on another port, register it too: `setup.sh --web-redirect-uri http://127.0.0.1:5173/auth/callback --web-redirect-uri http://127.0.0.1:28080/auth/callback --web-redirect-uri http://127.0.0.1:<port>/auth/callback`.
 
-Pyloros must allow the app origin for CORS, because the browser calls its discovery, token and revocation endpoints directly. The dev stack allows both origins above; add another with `RUSTDRIVE_PYLOROS_CORS_ORIGINS` (Pyloros' `CORS_ALLOWED_ORIGINS`: comma-separated or a JSON array, never `*`).
+Pyloros must allow the app origin for CORS, because the browser calls its discovery, token and revocation endpoints directly. The dev stack allows both origins above (the second follows `RUSTDRIVE_WEB_HOST_PORT`); add another with `RUSTDRIVE_PYLOROS_CORS_ORIGINS` (Pyloros' `CORS_ALLOWED_ORIGINS`: comma-separated or a JSON array, never `*`).
 
 ## Tests
 

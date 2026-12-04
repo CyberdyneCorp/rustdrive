@@ -7,6 +7,7 @@ Starts its own compose project (Postgres + Pyloros only, separate ports and volu
 - setup.sh as a non-admin stops before any change and names the missing permission;
 - setup.sh as the admin repairs drift (a deactivated scope);
 - Pyloros answers a CORS preflight to its token endpoint for both web origins, and no other;
+- the default CORS origin of the web app follows RUSTDRIVE_WEB_HOST_PORT;
 - login.sh returns, for each seeded user, a token with aud rustdrive-api and the right role.
 The project is removed with its volumes at the end (unless --keep).
 
@@ -16,6 +17,7 @@ Needs Docker, the cyberauth CLI (on PATH or $CYBERAUTH) and the Pyloros image.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -84,6 +86,16 @@ def test_cors() -> None:
     check(preflight_allow_origin("http://127.0.0.1:9999") is None, "token endpoint refuses CORS from any other origin")
 
 
+def test_cors_follows_web_port() -> None:
+    """The default CORS list allows the web app on whatever host port it is published."""
+    cmd = ["docker", "compose", "-f", str(HERE.parent / "compose.yaml"), "config", "--format", "json", "pyloros"]
+    env = {**COMPOSE_ENV, "RUSTDRIVE_WEB_HOST_PORT": "28081"}
+    env.pop("RUSTDRIVE_PYLOROS_CORS_ORIGINS", None)
+    rendered = json.loads(subprocess.run(cmd, env=env, check=True, capture_output=True, text=True).stdout)
+    origins = rendered["services"]["pyloros"]["environment"]["CORS_ALLOWED_ORIGINS"]
+    check(origins == "http://127.0.0.1:5173,http://127.0.0.1:28081", "default CORS origins follow RUSTDRIVE_WEB_HOST_PORT")
+
+
 def test(env_file: Path) -> None:
     file_arg = ["--env-file", str(env_file), "--pyloros-url", PYLOROS_URL]
 
@@ -148,6 +160,7 @@ def test(env_file: Path) -> None:
 
 def main() -> int:
     keep = "--keep" in sys.argv[1:]
+    test_cors_follows_web_port()
     compose("down", "-v")
     print(f"starting compose project {PROJECT} (Pyloros on {PYLOROS_URL})")
     compose("up", "-d", "--wait", "pyloros")

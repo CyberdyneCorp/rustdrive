@@ -43,7 +43,7 @@ Two one-shot containers run before Pyloros on every start and exit with status 0
 
 The 4 RustFS nodes (`rustfs1`…`rustfs4`) each hold one drive (erasure coding 2+2). Only `rustfs1` is published on the host. Inside the compose network it is also reachable as `rustfs:9000` (an alias on `rustfs1`, or on `rustfs-single` with `--profile single`).
 
-Every host port can be changed with an environment variable when you start the stack: `RUSTDRIVE_PG_PORT`, `RUSTDRIVE_S3_PORT`, `RUSTDRIVE_S3_CONSOLE_PORT`, `RUSTDRIVE_PYLOROS_PORT`, `RUSTDRIVE_VAULT_PORT`, `RUSTDRIVE_KUBO_API_PORT`, `RUSTDRIVE_KUBO_GATEWAY_PORT`, `RUSTDRIVE_CLAMAV_PORT`, `RUSTDRIVE_MINIO_PORT`, `RUSTDRIVE_WEB_HOST_PORT`. Pyloros' issuer follows `RUSTDRIVE_PYLOROS_PORT`, so use the same port in `identity.issuer`. `RUSTDRIVE_PYLOROS_ADMINS` (comma-separated emails) and `RUSTDRIVE_PYLOROS_PROTECTED_RESOURCES` (Pyloros' `OAUTH_PROTECTED_RESOURCES` JSON) are passed through to Pyloros. `RUSTDRIVE_PYLOROS_CORS_ORIGINS` replaces Pyloros' `CORS_ALLOWED_ORIGINS` (default `http://127.0.0.1:5173,http://127.0.0.1:28080`); if you move the web app to another port, add its origin there and register its callback with `setup.sh --web-redirect-uri`.
+Every host port can be changed with an environment variable when you start the stack: `RUSTDRIVE_PG_PORT`, `RUSTDRIVE_S3_PORT`, `RUSTDRIVE_S3_CONSOLE_PORT`, `RUSTDRIVE_PYLOROS_PORT`, `RUSTDRIVE_VAULT_PORT`, `RUSTDRIVE_KUBO_API_PORT`, `RUSTDRIVE_KUBO_GATEWAY_PORT`, `RUSTDRIVE_CLAMAV_PORT`, `RUSTDRIVE_MINIO_PORT`, `RUSTDRIVE_WEB_HOST_PORT`. Pyloros' issuer follows `RUSTDRIVE_PYLOROS_PORT`, so use the same port in `identity.issuer`. `RUSTDRIVE_PYLOROS_ADMINS` (comma-separated emails) and `RUSTDRIVE_PYLOROS_PROTECTED_RESOURCES` (Pyloros' `OAUTH_PROTECTED_RESOURCES` JSON) are passed through to Pyloros. `RUSTDRIVE_PYLOROS_CORS_ORIGINS` replaces Pyloros' `CORS_ALLOWED_ORIGINS` (default `http://127.0.0.1:5173,http://127.0.0.1:${RUSTDRIVE_WEB_HOST_PORT:-28080}`, so the default follows a moved web app); if you move the web app to another port, also register its callback with `setup.sh --web-redirect-uri`.
 
 ### Why the issuer is `127.0.0.1`
 
@@ -109,7 +109,7 @@ docker compose -f deploy/compose.yaml --profile cluster --profile web up -d --wa
 curl -s http://127.0.0.1:28080/config.json
 ```
 
-The container reads `RUSTDRIVE_PYLOROS_WEB_CLIENT_ID` and `RUSTDRIVE_API_URL` (default `http://127.0.0.1:8080`) from your shell; the issuer follows `RUSTDRIVE_PYLOROS_PORT`. After rebuilding `web/build`, restart the server (`docker compose -f deploy/compose.yaml restart web`): the build replaces the directory, and Caddy reads the CSP script hash at start. The paths, headers and variables are described in [web/README.md](web/README.md).
+The container reads `RUSTDRIVE_PYLOROS_WEB_CLIENT_ID` (its healthcheck fails while it is empty, so a missing export makes `up --wait` fail instead of serving an unusable login) and `RUSTDRIVE_API_URL` (default `http://127.0.0.1:8080`) from your shell; the issuer follows `RUSTDRIVE_PYLOROS_PORT`. After rebuilding `web/build`, restart the server (`docker compose -f deploy/compose.yaml restart web`): the build replaces the directory, and Caddy reads the CSP script hash at start. The paths, headers and variables are described in [web/README.md](web/README.md).
 
 ## Pyloros setup and login
 
@@ -206,6 +206,7 @@ It takes about 20 s and leaves nothing behind. The test starts its own compose p
 - checks that a non-admin run fails without changing anything;
 - checks the web client's callback and post-logout redirect URIs for both web origins;
 - sends a CORS preflight to the token endpoint from both web origins (allowed) and from another one (refused);
+- checks that the default CORS origins follow `RUSTDRIVE_WEB_HOST_PORT` (from `docker compose config`, before the stack starts);
 - decodes each seeded user's token and checks its audience and role.
 
 Finally it removes the project with `down -v`.
