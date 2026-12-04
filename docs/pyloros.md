@@ -1,0 +1,109 @@
+# Pyloros setup and the ReBAC model
+
+Rustdrive keeps everything it needs from Pyloros in the repository, so every environment is set up the same way:
+
+| File | What it is |
+| --- | --- |
+| `deploy/pyloros/setup.sh` (`setup.py`) | Registers scopes, protected resources, the three clients, the role catalog with its product permissions, and installs the ReBAC model. Idempotent; `--check` only compares the installed model |
+| `deploy/pyloros/rebac-model.json` | The ReBAC model (design D-2.2), installed on the `rustdrive-service` client |
+| `deploy/pyloros/rebac.py` | The model endpoints of Pyloros' `openapi/rebac.yaml`, a client-credentials token, and the model digest |
+| `deploy/pyloros/seed-dev.sh` | Dev stack only: registers the operator, runs `setup.sh`, seeds the `rustdrive-dev` organization and three users |
+| `tests/pyloros/test_offline.py` | Checks of the model file and the role catalog that need no Pyloros |
+| `tests/pyloros/test_rebac_model.py` | Contract test of the model against a running Pyloros |
+| `deploy/pyloros/test_setup.py` | End-to-end test of the scripts on a throwaway compose project |
+
+The scripts need Python 3.9+ (standard library only) and, except for `--check`, the `cyberauth` CLI built from the pinned Pyloros checkout ([deploy/README.md](../deploy/README.md#pyloros-setup-and-login) explains how to install it, how to seed the dev stack, and the env file).
+
+## Setup
+
+On a fresh dev stack, `deploy/pyloros/seed-dev.sh` does everything. Against any other Pyloros, or after changing the model or the role catalog, run the setup script with an administrator's credentials (`PYLOROS_ADMIN_EMAIL` and `PYLOROS_ADMIN_PASSWORD_FILE`, or the operator in the env file):
+
+```sh
+deploy/pyloros/setup.sh
+```
+
+On top of the phase-1 objects, it ensures:
+
+| Object | Value |
+| --- | --- |
+| Permission catalog of `rustdrive-service` | `drive.create_shared`, `drive.admin.audit`, `drive.admin.keys`, `drive.admin.jobs`, `drive.admin.groups` |
+| Role `admin` | all five permissions |
+| Role `member` | `drive.create_shared` |
+| Role `guest` | none |
+| ReBAC model of `rustdrive-service` | `deploy/pyloros/rebac-model.json` |
+
+Pyloros puts a role's permissions in user tokens as `org_permissions: {"<org id>": [...]}`; Rustdrive reads them as described in [authz.md](authz.md#product-permissions). Check a seeded user's token with:
+
+```sh
+deploy/pyloros/login.sh member --claims
+```
+
+The model step signs in as `rustdrive-service` (client credentials, scopes `rebac:manage rebac:read`), reads the installed model and compares digests. It installs the repo copy (`PUT /api/v1/clients/me/rebac/model`) only when they differ, so a second run prints `ok: ReBAC model sha256:...` and `setup: no changes`. The digest is the SHA-256 of the model in canonical form: keys sorted, and each relation's destinations sorted and deduplicated, because Pyloros stores them as a set. The order of proofs inside a permission counts.
+
+### Check for drift
+
+```sh
+deploy/pyloros/setup.sh --check
+```
+
+It changes nothing, needs only the service client's id and secret from the env file (no administrator, no `cyberauth`), and exits 1 when no model is installed or the installed one differs from `rebac-model.json` (or from `--model-file PATH`). CI runs it after setup; run it in every environment after a deploy.
+
+## The model
+
+```text
+group          relations  member: user
+               member   = member
+drive          relations  organizer, member: user; member_group: group; org: organization
+               manage = write = comment = organizer
+               read     = organizer | member | member_group.member | org.member
+folder, file   relations  parent: drive | folder; owner, editor, commenter, viewer: user;
+                          editor_group, viewer_group: group; viewer_org: organization
+               manage   = owner | parent.manage
+               write    = owner | editor | editor_group.member | parent.write
+               comment  = owner | editor | commenter | editor_group.member | parent.comment
+               read     = owner | editor | commenter | viewer | editor_group.member
+                          | viewer_group.member | viewer_org.member | parent.read
+```
+
+The exact definition is the JSON file; [architecture.md](architecture.md#rebac-model-per-file-and-folder) explains the choices. Two Pyloros rules shape it:
+
+- Every object type a `via` relation can point to must declare the inherited permission. `parent` points to `folder` or `drive`, so `drive` declares all four permissions even though its members only get `read`. A model whose `drive` lacks `write` is refused with 422.
+- A check stops after 16 hops or 1,024 work units and answers 503, never a denial. Pyloros resolves organization membership on the object that names the organization, while a group is one more object. The longest path is therefore file → 14 folders → drive → group (16 hops), which is why folders nest at most 14 levels below a drive root (`drive.max_depth`). Through an organization the same file takes 15 hops.
+
+## Changing the model
+
+The installed model is part of the API contract between Rustdrive and Pyloros. Change it like this:
+
+1. Open an OpenSpec change that describes the new relation or permission and, for anything that removes or renames one, a migration note for existing relationships.
+2. Edit `deploy/pyloros/rebac-model.json`, and the in-memory evaluator's copy of the rules in `crates/application` if it has one, in the same pull request.
+3. Run the offline checks and the contract test (next section). Add a case to `tests/pyloros/test_rebac_model.py` for the new behavior.
+4. Order the rollout by the kind of change:
+   - **Additions** (a new relation, type or proof): install the model first with `deploy/pyloros/setup.sh`, then deploy the code that writes the new relationships. Pyloros accepts the new model while existing relationships stay valid.
+   - **Removals and renames**: deploy code that no longer writes or reads the old relation, delete its relationships (a batch job or a one-off script through the relationship API, at most 100 operations per batch), then run `deploy/pyloros/setup.sh`. Pyloros refuses a model that would orphan existing relationships with 409, and setup stops with an error that points here; nothing is changed.
+5. Run `deploy/pyloros/setup.sh --check` in each environment.
+
+Never edit the installed model by hand: `--check` fails until `setup.sh` reinstalls the repo copy.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests/pyloros -p 'test_offline.py'
+python3 tests/pyloros/test_rebac_model.py
+python3 deploy/pyloros/test_setup.py
+```
+
+- `test_offline.py` (no Pyloros): the model's four types; `drive`, `folder` and `file` declare all four permissions; drive members, groups and organizations get only `read`; every destination is declared; every inherited path satisfies Pyloros' rule, and removing `drive.write` breaks it; the digest ignores key and destination order but not proof order; the role catalog table.
+- `test_rebac_model.py` (task 1.1) runs against the Pyloros in the env file (`--env-file`, `--pyloros-url`) with the operator's credentials. It registers its own confidential client, organization and two users with a random suffix, so it never touches the dev tenant or `rustdrive-service`, and removes them at the end (`--keep` leaves them). It checks that the variant without `drive.write` is refused with 422 and installs nothing; the model installs, reads back with the repo digest and reinstalls; organizer → drive → folder → file yields `manage`; a drive group's member reads but cannot write; a file 14 folders deep is readable through organization membership and through a drive group (16 hops), an outsider gets an explicit denial there, and 15 folders through a group answer 503.
+- `test_setup.py` (tasks 1.2 and 1.3) starts its own compose project. Besides the phase-1 checks, it asserts the permission catalog and each role's permissions, each seeded user's `org_permissions`, that `--check` passes after setup, fails after the installed model was replaced by hand and passes again after `setup.sh` reinstalled it, and fails for an edited model file that was not installed.
+
+## CI
+
+`.github/workflows/pyloros.yml`:
+
+| Job | Runs |
+| --- | --- |
+| `offline` | `test_offline.py`, on every pull request |
+| `gate` | Reports whether the `PYLOROS_READ_TOKEN` secret is available; without it, `contract` is skipped with a notice |
+| `contract` | Builds the pinned Pyloros image and `cyberauth` from the private repository, starts Postgres and Pyloros from `deploy/compose.yaml`, runs `seed-dev.sh`, the contract test, `setup.sh --check`, then `test_setup.py` |
+
+The image is built from the private Pyloros repository, so `contract` cannot run until the repository has the `PYLOROS_READ_TOKEN` secret (decision B6).
