@@ -2884,6 +2884,7 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
+ "futures",
  "jsonwebtoken",
  "reqwest",
  "rustdrive-application",
@@ -2894,6 +2895,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
