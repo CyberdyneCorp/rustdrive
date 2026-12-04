@@ -1,7 +1,7 @@
 //! Uploads through a token: subfolders, names, limits, rate limits, quarantine and the scan
 //! (tasks 6.2 to 6.5).
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use rustdrive_domain::{EventKind, UploadLimits};
@@ -278,6 +278,30 @@ async fn a_burst_from_one_address_is_429_with_retry_after() {
 }
 
 #[tokio::test]
+async fn ipv6_addresses_in_one_slash_64_share_a_per_client_budget() {
+    let env = env().await;
+    let per_minute = env.world.services.settings.file_requests.uploads_per_minute;
+    let created = env.create("bob", UploadLimits::default()).await;
+    let in_net = |host: u16| IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 7, 0, 0, 0, host));
+    for n in 0..per_minute {
+        let ip = in_net(u16::try_from(n).unwrap() + 1);
+        env.upload_from(&created.token, None, &format!("{n}.txt"), b"hi", ip)
+            .await
+            .unwrap();
+    }
+    let err = env
+        .upload_from(&created.token, None, "late.txt", b"hi", in_net(0xffff))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::RateLimited);
+    // The next /64 is another client.
+    let next = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 8, 0, 0, 0, 1));
+    env.upload_from(&created.token, None, "other.txt", b"hi", next)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn a_burst_into_one_request_from_many_addresses_is_429() {
     let mut env = env().await;
     env.world
@@ -358,6 +382,57 @@ async fn an_eicar_upload_never_appears_and_a_clean_one_appears_with_an_event() {
         page.events.iter().all(|e| e.node != Some(infected.node)),
         "the infected file never shows in the feed"
     );
+}
+
+fn one_file() -> UploadLimits {
+    UploadLimits {
+        max_files: Some(1),
+        max_total_bytes: Some(100),
+        ..UploadLimits::default()
+    }
+}
+
+#[tokio::test]
+async fn an_infected_upload_stops_counting_toward_the_limits() {
+    let env = env().await;
+    let created = env.create("bob", one_file()).await;
+    env.upload(&created.token, None, "eicar.txt", EICAR.as_bytes())
+        .await
+        .unwrap();
+    let err = env
+        .upload(&created.token, None, "early.txt", b"hi")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PayloadTooLarge, "still pending");
+    env.scan_all().await;
+    env.upload(&created.token, None, "clean.txt", b"hi")
+        .await
+        .unwrap();
+    let state = env.world.uow.state().await;
+    let stored = &state.file_requests.requests[&(env.world.tenant(), created.request.id)];
+    assert_eq!((stored.uploads, stored.bytes), (1, 2));
+}
+
+#[tokio::test]
+async fn an_upload_the_sweep_deletes_stops_counting_toward_the_limits() {
+    use crate::fakes::FakeSingletonLock;
+    use crate::jobs::{SingletonRunner, Step};
+    use crate::usecases::virus_scan::QuarantineSweep;
+
+    let env = env().await;
+    let created = env.create("bob", one_file()).await;
+    env.upload(&created.token, None, "never-scanned.txt", b"hi")
+        .await
+        .unwrap();
+    let max_age = Duration::from_hours(1);
+    env.world.clock.advance(max_age * 2);
+    let world = &env.world;
+    let task = QuarantineSweep::new(world.uow.clone(), world.clock.clone(), max_age);
+    let mut runner = SingletonRunner::new(Arc::new(FakeSingletonLock::default()), Arc::new(task));
+    assert_eq!(runner.step().await.unwrap(), Step::Ran);
+    env.upload(&created.token, None, "again.txt", b"hi")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

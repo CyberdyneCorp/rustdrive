@@ -405,6 +405,7 @@ async fn an_infected_upload_is_deleted_with_its_record_and_never_listed() {
     assert_eq!(w.count(nodes, node).await, 0);
     let records = "SELECT count(*) FROM file_request_uploads WHERE node_id = $1";
     assert_eq!(w.count(records, node).await, 0);
+    assert_eq!(w.totals(&request).await, (0, 0), "it no longer counts");
     let received = "SELECT count(*) FROM events \
                     WHERE kind = 'file_request.upload_received' AND node_id = $1";
     assert_eq!(w.count(received, node).await, 0);

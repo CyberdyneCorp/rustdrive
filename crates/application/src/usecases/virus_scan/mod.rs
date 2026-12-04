@@ -223,9 +223,19 @@ async fn delete(
 /// Deletes quarantined `node` with its versions, releases its blob reference and deletes its
 /// `parent` relationship through the outbox. Returns how many nodes were deleted.
 ///
+/// A file-request upload stops counting toward its request's file and size limits, so
+/// rejected uploads never fill a request.
+///
 /// The tree hides a quarantined node from the subtree walk of `remove_subtree`, so its
 /// relationship is named here.
 pub(crate) async fn remove_quarantined(tx: &mut dyn Tx, node: &Node) -> Result<usize, AppError> {
+    let upload = tx
+        .file_requests()
+        .upload_for_node(node.tenant, node.id)
+        .await?;
+    if let Some(upload) = upload {
+        tx.file_requests().remove_upload(&upload).await?;
+    }
     let below = delete_subtree_rows(tx, node.tenant, node.id).await?;
     enqueue(tx, vec![RelationshipOp::Delete(parent_of(node)?)]).await?;
     Ok(below.len() + 1)
