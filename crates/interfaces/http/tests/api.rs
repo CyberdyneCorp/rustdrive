@@ -116,7 +116,6 @@ fn stub_requests() -> Vec<Request<Body>> {
             MEMBER,
             r#"{"parentId":"0190a5e0-0000-7000-8000-000000000009"}"#,
         ),
-        empty(Method::GET, &format!("{file}/content"), Some(MEMBER)),
         empty(Method::POST, &format!("{file}/trash"), Some(MEMBER)),
         empty(Method::POST, &format!("{file}/restore"), Some(MEMBER)),
         empty(
