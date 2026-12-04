@@ -1,10 +1,11 @@
 //! Middleware shared by every route: request IDs, header redaction, tracing.
 
 use axum::Router;
-use axum::extract::Request;
+use axum::extract::{MatchedPath, Request};
 use axum::http::{HeaderName, HeaderValue, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
+use rustdrive_api_types::headers;
 use tower::ServiceBuilder;
 use tower_http::request_id::{
     MakeRequestId, PropagateRequestIdLayer, RequestId, SetRequestIdLayer,
@@ -50,18 +51,41 @@ async fn drop_unsafe_request_id(mut request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
+/// Path prefixes whose next segment is a credential (decision B8): link and file-request tokens.
+const TOKEN_PATH_PREFIXES: [&str; 2] = ["/v1/s/", "/v1/r/"];
+
+/// The path to log: the route template when a route matched (`/v1/s/{token}`), so no path
+/// parameter is ever logged; otherwise the raw path with any public token segment redacted.
+fn loggable_path<B>(request: &axum::http::Request<B>) -> String {
+    if let Some(matched) = request.extensions().get::<MatchedPath>() {
+        return matched.as_str().to_owned();
+    }
+    redact_token_segment(request.uri().path())
+}
+
+fn redact_token_segment(path: &str) -> String {
+    for prefix in TOKEN_PATH_PREFIXES {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            let tail = rest.find('/').map_or("", |i| &rest[i..]);
+            return format!("{prefix}[redacted]{tail}");
+        }
+    }
+    path.to_owned()
+}
+
 fn request_span(request: &axum::http::Request<axum::body::Body>) -> tracing::Span {
     let id = request
         .headers()
         .get(REQUEST_ID_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    // Method and path only: no headers, no query string (it may carry tokens).
+    // Method and route only: no headers, no query string, no path parameters (they may carry
+    // tokens).
     tracing::info_span!(
         "request",
         request_id = %id,
         method = %request.method(),
-        path = %request.uri().path(),
+        path = %loggable_path(request),
     )
 }
 
@@ -73,6 +97,7 @@ pub(crate) fn apply(router: Router) -> Router {
                 header::AUTHORIZATION,
                 header::COOKIE,
                 header::PROXY_AUTHORIZATION,
+                HeaderName::from_static(headers::LINK_PASSWORD),
             ]))
             .layer(middleware::from_fn(drop_unsafe_request_id))
             .layer(SetRequestIdLayer::new(name.clone(), UuidRequestId))
@@ -83,8 +108,22 @@ pub(crate) fn apply(router: Router) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use super::is_acceptable_client_id;
+    use super::{is_acceptable_client_id, redact_token_segment};
     use axum::http::HeaderValue;
+
+    #[test]
+    fn unmatched_public_token_paths_are_redacted() {
+        assert_eq!(redact_token_segment("/v1/s/abc"), "/v1/s/[redacted]");
+        assert_eq!(
+            redact_token_segment("/v1/s/abc/content/x"),
+            "/v1/s/[redacted]/content/x"
+        );
+        assert_eq!(
+            redact_token_segment("/v1/r/abc/uploads"),
+            "/v1/r/[redacted]/uploads"
+        );
+        assert_eq!(redact_token_segment("/v1/files/abc"), "/v1/files/abc");
+    }
 
     #[test]
     fn client_request_ids_are_restricted() {
