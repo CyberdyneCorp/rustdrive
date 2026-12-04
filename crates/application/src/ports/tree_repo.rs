@@ -53,6 +53,15 @@ pub struct DeletedNode {
     pub blobs: Vec<BlobId>,
 }
 
+/// The tree of live, scanned nodes.
+///
+/// Quarantine (decision B9): a node waiting for its virus scan does not exist for
+/// [`Self::get`], [`Self::get_for_update`], [`Self::find_child`], [`Self::list_children`] and
+/// [`Self::list_subtree`], so every use case answers 404 for it, listings and copies skip it,
+/// and an upload of the same name gets `name_conflict` from the sibling-name index instead of
+/// a new version of it. Only the `virus_scan` job reads it, through
+/// [`Self::get_quarantined_for_update`]. Moves, trash and deletes of an ancestor carry it
+/// along like any other descendant.
 #[async_trait]
 pub trait TreeRepo: Send {
     async fn get(&mut self, tenant: TenantId, id: NodeId) -> Result<Option<Node>, AppError>;
@@ -146,4 +155,19 @@ pub trait TreeRepo: Send {
         cutoff: Timestamp,
         limit: u16,
     ) -> Result<Vec<(TenantId, NodeId)>, AppError>;
+
+    /// Hides `id` until its virus scan passes. A file-request upload calls it in the
+    /// transaction that inserts the node, next to enqueueing the `virus_scan` job.
+    async fn quarantine(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError>;
+
+    /// The node while it is quarantined, locked until the transaction ends; `None` once it was
+    /// released or deleted. For the `virus_scan` job only.
+    async fn get_quarantined_for_update(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+    ) -> Result<Option<Node>, AppError>;
+
+    /// Makes a quarantined node visible.
+    async fn release_quarantine(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError>;
 }

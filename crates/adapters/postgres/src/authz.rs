@@ -5,6 +5,7 @@
 //! - shared-drive organizer: `manage`
 //! - shared-drive member: `write`
 //! - anyone else, or another tenant's ID: no access (`None`, which callers turn into 404)
+//! - a quarantined node (decision B9): no access for anyone
 //!
 //! Every query is scoped to the caller's tenant, so another tenant's IDs look exactly like IDs
 //! that do not exist. Phase 2 replaces this adapter with Pyloros `ReBAC`; see `docs/authz.md`.
@@ -90,7 +91,7 @@ impl AuthzPort for PgAuthz {
                JOIN drives d ON d.tenant_id = n.tenant_id AND d.id = n.drive_id
                LEFT JOIN drive_members m
                  ON m.tenant_id = d.tenant_id AND m.drive_id = d.id AND m.subject_id = $3
-               WHERE n.tenant_id = $1 AND n.id = $2"#,
+               WHERE n.tenant_id = $1 AND n.id = $2 AND NOT n.quarantined"#,
             ctx.tenant.as_uuid(),
             node.as_uuid(),
             ctx.subject.as_str(),
@@ -114,7 +115,7 @@ impl AuthzPort for PgAuthz {
                JOIN drives d ON d.tenant_id = n.tenant_id AND d.id = n.drive_id
                LEFT JOIN drive_members m
                  ON m.tenant_id = d.tenant_id AND m.drive_id = d.id AND m.subject_id = $3
-               WHERE n.tenant_id = $1 AND n.id = ANY($2)"#,
+               WHERE n.tenant_id = $1 AND n.id = ANY($2) AND NOT n.quarantined"#,
             ctx.tenant.as_uuid(),
             &ids,
             ctx.subject.as_str(),

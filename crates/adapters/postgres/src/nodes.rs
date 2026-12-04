@@ -7,6 +7,10 @@
 //!
 //! Listings page by keyset: the cursor is the last row's sort key and ID. Names compare byte
 //! for byte (`COLLATE "C"`), like `NodeName`.
+//!
+//! Quarantined nodes (`nodes.quarantined`, decision B9) are filtered out of `get`,
+//! `get_for_update`, `find_child`, `list_children` and `list_subtree`; only
+//! `get_quarantined_for_update` reads them.
 
 use std::collections::BTreeMap;
 
@@ -283,7 +287,7 @@ impl TreeRepo for PgTx {
             r#"SELECT tenant_id, id, drive_id, parent_id, kind, shortcut_target_id, name, depth,
                       mime_type, size, current_version_id, description, confidential, revision,
                       trashed_at, trashed_by, trash_root_id, created_by, created_at, updated_at
-               FROM nodes WHERE tenant_id = $1 AND id = $2"#,
+               FROM nodes WHERE tenant_id = $1 AND id = $2 AND NOT quarantined"#,
             tenant.as_uuid(),
             id.as_uuid(),
         )
@@ -303,7 +307,7 @@ impl TreeRepo for PgTx {
             r#"SELECT tenant_id, id, drive_id, parent_id, kind, shortcut_target_id, name, depth,
                       mime_type, size, current_version_id, description, confidential, revision,
                       trashed_at, trashed_by, trash_root_id, created_by, created_at, updated_at
-               FROM nodes WHERE tenant_id = $1 AND id = $2
+               FROM nodes WHERE tenant_id = $1 AND id = $2 AND NOT quarantined
                FOR UPDATE"#,
             tenant.as_uuid(),
             id.as_uuid(),
@@ -326,7 +330,8 @@ impl TreeRepo for PgTx {
                       mime_type, size, current_version_id, description, confidential, revision,
                       trashed_at, trashed_by, trash_root_id, created_by, created_at, updated_at
                FROM nodes
-               WHERE tenant_id = $1 AND parent_id = $2 AND name = $3 AND trashed_at IS NULL"#,
+               WHERE tenant_id = $1 AND parent_id = $2 AND name = $3 AND trashed_at IS NULL
+                 AND NOT quarantined"#,
             tenant.as_uuid(),
             parent.as_uuid(),
             name.as_str(),
@@ -350,6 +355,7 @@ impl TreeRepo for PgTx {
         ));
         qb.push_bind(tenant.as_uuid());
         qb.push(" AND parent_id = ").push_bind(parent.as_uuid());
+        qb.push(" AND NOT quarantined");
         qb.push(if query.trashed {
             " AND trashed_at IS NOT NULL"
         } else {
@@ -439,7 +445,7 @@ impl TreeRepo for PgTx {
                       d.created_by, d.created_at, d.updated_at
                FROM nodes r
                JOIN nodes d ON d.tenant_id = r.tenant_id AND d.path <@ r.path AND d.id <> r.id
-               WHERE r.tenant_id = $1 AND r.id = $2
+               WHERE r.tenant_id = $1 AND r.id = $2 AND NOT d.quarantined
                  AND ($3::smallint IS NULL OR (d.depth, d.id) > ($3, $4))
                ORDER BY d.depth, d.id
                LIMIT $5"#,
@@ -714,6 +720,56 @@ impl TreeRepo for PgTx {
             .map(|r| (TenantId::from_uuid(r.tenant_id), NodeId::from_uuid(r.id)))
             .collect())
     }
+
+    async fn quarantine(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
+        set_quarantined(self.conn(), tenant, id, true).await
+    }
+
+    async fn get_quarantined_for_update(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+    ) -> Result<Option<Node>, AppError> {
+        let row = sqlx::query_as!(
+            NodeRow,
+            r#"SELECT tenant_id, id, drive_id, parent_id, kind, shortcut_target_id, name, depth,
+                      mime_type, size, current_version_id, description, confidential, revision,
+                      trashed_at, trashed_by, trash_root_id, created_by, created_at, updated_at
+               FROM nodes WHERE tenant_id = $1 AND id = $2 AND quarantined
+               FOR UPDATE"#,
+            tenant.as_uuid(),
+            id.as_uuid(),
+        )
+        .fetch_optional(self.conn())
+        .await
+        .map_err(db_err)?;
+        row.map(NodeRow::into_node).transpose()
+    }
+
+    async fn release_quarantine(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
+        set_quarantined(self.conn(), tenant, id, false).await
+    }
+}
+
+async fn set_quarantined(
+    conn: &mut PgConnection,
+    tenant: TenantId,
+    id: NodeId,
+    quarantined: bool,
+) -> Result<(), AppError> {
+    let done = sqlx::query!(
+        "UPDATE nodes SET quarantined = $3 WHERE tenant_id = $1 AND id = $2",
+        tenant.as_uuid(),
+        id.as_uuid(),
+        quarantined,
+    )
+    .execute(conn)
+    .await
+    .map_err(db_err)?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::not_found());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

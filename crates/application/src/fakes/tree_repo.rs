@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 use rustdrive_domain::{BlobId, DriveId, Node, NodeId, NodeName, TenantId, Timestamp, Trash};
@@ -13,11 +13,22 @@ use crate::ports::tree_repo::{ChildOrder, ChildOrderKey, ChildQuery, DeletedNode
 #[derive(Debug, Clone, Default)]
 pub struct NodeTable {
     pub nodes: BTreeMap<NodeId, Node>,
+    /// Nodes waiting for their virus scan (`nodes.quarantined`).
+    pub quarantined: BTreeSet<NodeId>,
 }
 
 impl NodeTable {
     fn find(&self, tenant: TenantId, id: NodeId) -> Option<&Node> {
         self.nodes.get(&id).filter(|n| n.tenant == tenant)
+    }
+
+    /// Like [`Self::find`], for a node that is not quarantined.
+    fn find_visible(&self, tenant: TenantId, id: NodeId) -> Option<&Node> {
+        self.find(tenant, id).filter(|n| self.is_visible(n))
+    }
+
+    fn is_visible(&self, node: &Node) -> bool {
+        !self.quarantined.contains(&node.id)
     }
 
     fn children(&self, tenant: TenantId, parent: NodeId) -> impl Iterator<Item = &Node> {
@@ -89,7 +100,7 @@ fn compare(a: &Node, b: &Node, order: ChildOrder) -> Ordering {
 #[async_trait]
 impl TreeRepo for FakeTx {
     async fn get(&mut self, tenant: TenantId, id: NodeId) -> Result<Option<Node>, AppError> {
-        Ok(self.state().tree.find(tenant, id).cloned())
+        Ok(self.state().tree.find_visible(tenant, id).cloned())
     }
 
     async fn get_for_update(
@@ -109,7 +120,7 @@ impl TreeRepo for FakeTx {
         let tree = &self.state().tree;
         Ok(tree
             .children(tenant, parent)
-            .find(|n| !n.is_trashed() && &n.name == name)
+            .find(|n| !n.is_trashed() && &n.name == name && tree.is_visible(n))
             .cloned())
     }
 
@@ -120,11 +131,10 @@ impl TreeRepo for FakeTx {
         query: &ChildQuery,
         page: &PageRequest,
     ) -> Result<Page<Node>, AppError> {
-        let mut children: Vec<Node> = self
-            .state()
-            .tree
+        let tree = &self.state().tree;
+        let mut children: Vec<Node> = tree
             .children(tenant, parent)
-            .filter(|n| n.is_trashed() == query.trashed)
+            .filter(|n| n.is_trashed() == query.trashed && tree.is_visible(n))
             .cloned()
             .collect();
         children.sort_by(|a, b| compare(a, b, query.order));
@@ -161,7 +171,10 @@ impl TreeRepo for FakeTx {
         id: NodeId,
         page: &PageRequest,
     ) -> Result<Page<Node>, AppError> {
-        Ok(paginate(self.state().tree.descendants(tenant, id), page))
+        let tree = &self.state().tree;
+        let mut nodes = tree.descendants(tenant, id);
+        nodes.retain(|n| tree.is_visible(n));
+        Ok(paginate(nodes, page))
     }
 
     async fn insert(&mut self, node: &Node) -> Result<(), AppError> {
@@ -311,6 +324,7 @@ impl TreeRepo for FakeTx {
                 .stars
                 .retain(|(t, _, n), _| !(*t == tenant && *n == node.id));
             state.tree.nodes.remove(&node.id);
+            state.tree.quarantined.remove(&node.id);
             deleted.push(DeletedNode {
                 node: node.id,
                 blobs,
@@ -337,6 +351,32 @@ impl TreeRepo for FakeTx {
             .take(usize::from(limit))
             .map(|n| (n.tenant, n.id))
             .collect())
+    }
+
+    async fn quarantine(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
+        let tree = &mut self.state().tree;
+        tree.find(tenant, id).ok_or_else(AppError::not_found)?;
+        tree.quarantined.insert(id);
+        Ok(())
+    }
+
+    async fn get_quarantined_for_update(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+    ) -> Result<Option<Node>, AppError> {
+        let tree = &self.state().tree;
+        Ok(tree
+            .find(tenant, id)
+            .filter(|n| !tree.is_visible(n))
+            .cloned())
+    }
+
+    async fn release_quarantine(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
+        let tree = &mut self.state().tree;
+        tree.find(tenant, id).ok_or_else(AppError::not_found)?;
+        tree.quarantined.remove(&id);
+        Ok(())
     }
 }
 
@@ -466,5 +506,53 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::NameConflict);
+    }
+
+    #[tokio::test]
+    async fn a_quarantined_node_is_hidden_until_released() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let t = world.tenant();
+        let a = child(&root, 1, NodeKind::Folder, "a");
+        let f = child(&a, 2, NodeKind::File, "f");
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.tree().insert(&a).await.unwrap();
+        tx.tree().insert(&f).await.unwrap();
+        tx.tree().quarantine(t, f.id).await.unwrap();
+
+        let tree = tx.tree();
+        assert!(tree.get(t, f.id).await.unwrap().is_none());
+        assert!(tree.get_for_update(t, f.id).await.unwrap().is_none());
+        assert!(tree.find_child(t, a.id, &f.name).await.unwrap().is_none());
+        let query = ChildQuery::default();
+        let first = PageRequest::first(10);
+        let listed = tree.list_children(t, a.id, &query, &first).await.unwrap();
+        assert_eq!(listed.items.len(), 0);
+        let subtree = tree.list_subtree(t, root.id, &first).await.unwrap();
+        assert_eq!(
+            subtree.items.iter().map(|n| n.id).collect::<Vec<_>>(),
+            [a.id]
+        );
+        let held = tree.get_quarantined_for_update(t, f.id).await.unwrap();
+        assert_eq!(held.map(|n| n.id), Some(f.id));
+        // Another tenant's ID is never someone's quarantined node.
+        let other = world.other_tenant();
+        assert!(
+            tree.get_quarantined_for_update(other, f.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        tree.release_quarantine(t, f.id).await.unwrap();
+        assert!(tree.get(t, f.id).await.unwrap().is_some());
+        assert!(
+            tree.get_quarantined_for_update(t, f.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let listed = tree.list_children(t, a.id, &query, &first).await.unwrap();
+        assert_eq!(listed.items.len(), 1);
     }
 }
