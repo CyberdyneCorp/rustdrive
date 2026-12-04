@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::usecases::download::testing::{SeededFile, corrupt_segment, seed_file};
@@ -90,7 +90,20 @@ impl Api {
     }
 
     async fn get(&self, path: &str, token: &str, headers: &[(&str, &str)]) -> Reply {
-        let mut req = Request::get(path).header("authorization", format!("Bearer {token}"));
+        self.send(Method::GET, path, token, headers).await
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        token: &str,
+        headers: &[(&str, &str)],
+    ) -> Reply {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {token}"));
         for (name, value) in headers {
             req = req.header(*name, *value);
         }
@@ -191,11 +204,47 @@ async fn if_none_match_with_the_current_tag_is_304_without_reading_storage() {
     let reply = api.download(&[("if-none-match", &etag)]).await;
     assert_eq!(reply.status, StatusCode::NOT_MODIFIED);
     assert_eq!(reply.header("etag"), etag);
+    // RFC 9110 section 15.4.5: a 304 carries the Cache-Control a 200 would have.
+    assert_eq!(reply.header("cache-control"), "private, no-cache");
     assert_eq!(reply.body.unwrap(), b"");
     assert_eq!(api.world.blobs.calls().gets, gets, "no blob read for a 304");
 
     let reply = api.download(&[("if-none-match", "\"other\"")]).await;
     assert_eq!(reply.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn head_answers_the_get_headers_without_reading_storage() {
+    let api = api().await;
+    let full = api.download(&[]).await;
+    let ranged = api.download(&[("range", "bytes=-10")]).await;
+    let gets = api.world.blobs.calls().gets;
+
+    let head = api.send(Method::HEAD, &api.path(), ALICE, &[]).await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert_eq!(head.body.as_deref().unwrap(), b"");
+    for name in ["content-length", "content-type", "etag", "cache-control"] {
+        assert_eq!(head.header(name), full.header(name), "{name}");
+    }
+
+    let head = api
+        .send(Method::HEAD, &api.path(), ALICE, &[("range", "bytes=-10")])
+        .await;
+    assert_eq!(head.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(head.header("content-range"), ranged.header("content-range"));
+    assert_eq!(head.header("content-length"), "10");
+
+    let head = api
+        .send(Method::HEAD, &api.path(), ALICE, &[("range", "bytes=100-")])
+        .await;
+    assert_eq!(head.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(head.header("content-range"), "bytes */100");
+
+    assert_eq!(
+        api.world.blobs.calls().gets,
+        gets,
+        "no blob read for a HEAD"
+    );
 }
 
 #[tokio::test]

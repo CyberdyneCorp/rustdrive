@@ -9,6 +9,7 @@
 //! - The body is streamed with its `Content-Length`. A segment that fails authentication ends
 //!   the stream with an error, so the connection is cut short and the client never sees a
 //!   complete response; the failure is logged.
+//! - `HEAD` answers the same headers from metadata alone: blob storage is not read.
 
 use std::io;
 
@@ -18,13 +19,13 @@ use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
     ETAG, IF_MATCH, IF_NONE_MATCH, X_CONTENT_TYPE_OPTIONS,
 };
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderValue, Method};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use rustdrive_api_types::files::ContentQuery;
 use rustdrive_application::ErrorCode;
 use rustdrive_application::content::PlainStream;
-use rustdrive_application::usecases::download::{self as uc, FileContent, Opened};
+use rustdrive_application::usecases::download::{self as uc, FileContent, Selection};
 use rustdrive_domain::{NodeId, Version, VersionId};
 
 use super::prelude::*;
@@ -57,6 +58,7 @@ pub(crate) async fn download(
     RequireScope { ctx, .. }: RequireScope<Read>,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<ContentQuery>,
+    method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let s = &app.services;
@@ -67,14 +69,25 @@ pub(crate) async fn download(
         return Ok(not_modified(tag));
     }
     let wanted = range::requested(&headers, &tag);
-    match uc::open(s, &content, wanted).await {
-        Ok(opened) => Ok(stream(&content, opened, &tag)),
+    let selected = if method == Method::HEAD {
+        uc::select(&content, wanted).map(|selection| (selection, Body::empty()))
+    } else {
+        uc::open(s, &content, wanted)
+            .await
+            .map(|opened| (opened.selection, Body::from_stream(counted(opened.body))))
+    };
+    match selected {
+        Ok((selection, body)) => Ok(respond(&content, &selection, body, &tag)),
         Err(err) if err.code() == ErrorCode::RangeNotSatisfiable => {
             Ok(range_not_satisfiable(err, content.size()))
         }
         Err(err) => Err(err.into()),
     }
 }
+
+/// Sent with every 200, 206 and 304: browsers may keep a copy but must revalidate it, and
+/// shared caches must not store it.
+const CACHE_POLICY: HeaderValue = HeaderValue::from_static("private, no-cache");
 
 /// The content's `ETag`: the version ID, which changes with every new content.
 fn version_tag(version: &Version) -> EntityTag {
@@ -94,7 +107,9 @@ fn is_not_modified(headers: &HeaderMap, current: &EntityTag) -> bool {
 
 fn not_modified(tag: EntityTag) -> Response {
     let mut response = StatusCode::NOT_MODIFIED.into_response();
-    response.headers_mut().insert(ETAG, tag.header_value());
+    let headers = response.headers_mut();
+    headers.insert(ETAG, tag.header_value());
+    headers.insert(CACHE_CONTROL, CACHE_POLICY);
     response
 }
 
@@ -106,19 +121,20 @@ fn range_not_satisfiable(err: rustdrive_application::AppError, size: u64) -> Res
     response
 }
 
-fn stream(content: &FileContent, opened: Opened, tag: &EntityTag) -> Response {
-    let status = if opened.partial {
+/// A 200 or 206 for `selection` with `body` (empty for `HEAD`).
+fn respond(content: &FileContent, selection: &Selection, body: Body, tag: &EntityTag) -> Response {
+    let status = if selection.partial {
         StatusCode::PARTIAL_CONTENT
     } else {
         StatusCode::OK
     };
-    let len = opened.range.end - opened.range.start;
-    let mut response = (status, Body::from_stream(counted(opened.body))).into_response();
+    let len = selection.range.end - selection.range.start;
+    let mut response = (status, body).into_response();
     let headers = response.headers_mut();
-    if opened.partial {
+    if selection.partial {
         headers.insert(
             CONTENT_RANGE,
-            range::content_range(&opened.range, opened.size),
+            range::content_range(&selection.range, selection.size),
         );
     }
     headers.insert(CONTENT_LENGTH, HeaderValue::from(len));
@@ -126,7 +142,7 @@ fn stream(content: &FileContent, opened: Opened, tag: &EntityTag) -> Response {
     headers.insert(CONTENT_DISPOSITION, disposition(content.node.name.as_str()));
     headers.insert(ETAG, tag.header_value());
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    headers.insert(CACHE_CONTROL, CACHE_POLICY);
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     response
 }

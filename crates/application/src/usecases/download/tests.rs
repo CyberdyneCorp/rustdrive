@@ -57,7 +57,10 @@ async fn whole_content_round_trips_across_segments() {
     let (world, file) = seeded(&[&data]).await;
 
     let (opened, content) = read(&world, &file, None).await.unwrap();
-    assert_eq!((opened.range.clone(), opened.partial), (0..100, false));
+    assert_eq!(
+        (opened.selection.range.clone(), opened.selection.partial),
+        (0..100, false)
+    );
     assert_eq!(content.size(), 100);
     assert_eq!(content.version.id, file.current().id);
     assert_eq!(collect(opened).await.unwrap(), data);
@@ -121,9 +124,9 @@ async fn ranges_select_the_requested_plaintext() {
     ];
     for (spec, expected) in cases {
         let (opened, _) = read(&world, &file, Some(spec)).await.unwrap();
-        assert!(opened.partial);
-        assert_eq!(opened.range, expected, "{spec:?}");
-        assert_eq!(opened.size, 100);
+        assert!(opened.selection.partial);
+        assert_eq!(opened.selection.range, expected, "{spec:?}");
+        assert_eq!(opened.selection.size, 100);
         let start = usize::try_from(expected.start).unwrap();
         let end = usize::try_from(expected.end).unwrap();
         assert_eq!(collect(opened).await.unwrap(), data[start..end], "{spec:?}");
@@ -144,6 +147,27 @@ async fn ranges_that_select_nothing_are_not_satisfiable() {
         let err = read(&world, &file, Some(spec)).await.unwrap_err();
         assert_eq!(err.code(), ErrorCode::RangeNotSatisfiable, "{spec:?}");
     }
+}
+
+#[tokio::test]
+async fn select_resolves_the_range_without_reading_storage() {
+    let (world, file) = seeded(&[&pattern(100)]).await;
+    let ctx = world.ctx("alice");
+    let content = locate(&world.services, &ctx, file.node.id, None)
+        .await
+        .unwrap();
+    let gets = world.blobs.calls().gets;
+
+    let whole = select(&content, None).unwrap();
+    assert_eq!(
+        (whole.range, whole.partial, whole.size),
+        (0..100, false, 100)
+    );
+    let suffix = select(&content, Some(RangeSpec::Suffix { len: 10 })).unwrap();
+    assert_eq!((suffix.range, suffix.partial), (90..100, true));
+    let err = select(&content, Some(RangeSpec::From { start: 100 })).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::RangeNotSatisfiable);
+    assert_eq!(world.blobs.calls().gets, gets, "select reads no blob");
 }
 
 #[tokio::test]

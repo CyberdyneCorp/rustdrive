@@ -53,23 +53,27 @@ impl fmt::Debug for FileContent {
     }
 }
 
-/// Plaintext bytes `range` of a file, as a verified stream.
-pub struct Opened {
+/// The bytes a request selects from a file, resolved before anything is read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
     /// The selected bytes: `0..size` for the whole content.
     pub range: Range<u64>,
     /// Whether a range was asked for (206 rather than 200).
     pub partial: bool,
     /// The whole content's size.
     pub size: u64,
+}
+
+/// The selected plaintext of a file, as a verified stream.
+pub struct Opened {
+    pub selection: Selection,
     pub body: PlainStream,
 }
 
 impl fmt::Debug for Opened {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Opened")
-            .field("range", &self.range)
-            .field("partial", &self.partial)
-            .field("size", &self.size)
+            .field("selection", &self.selection)
             .finish_non_exhaustive()
     }
 }
@@ -125,25 +129,39 @@ fn version_to_read(node: &Node, requested: Option<VersionId>) -> Result<VersionI
         .ok_or_else(AppError::not_found)
 }
 
-/// Opens `range` of `content` (all of it when `None`).
+/// Resolves `range` against `content` (all of it when `None`) without reading blob storage,
+/// so a `HEAD` can be answered from metadata alone.
 ///
-/// Fails with `range_not_satisfiable` when the range selects nothing, and with `integrity`
-/// when the stored header does not match the blob; later integrity failures end the stream.
-pub async fn open(
-    s: &Services,
-    content: &FileContent,
-    range: Option<RangeSpec>,
-) -> Result<Opened, AppError> {
+/// Fails with `range_not_satisfiable` when the range selects nothing.
+pub fn select(content: &FileContent, range: Option<RangeSpec>) -> Result<Selection, AppError> {
     let size = content.size();
     let selected = match range {
         Some(spec) => spec.resolve(size)?,
         None => 0..size,
     };
-    let body = read_range(&*s.blobs, &content.blob, &content.dek, selected.clone()).await?;
-    Ok(Opened {
+    Ok(Selection {
         range: selected,
         partial: range.is_some(),
         size,
-        body,
     })
+}
+
+/// Opens `range` of `content` (all of it when `None`).
+///
+/// Fails like [`select`], and with `integrity` when the stored header does not match the
+/// blob; later integrity failures end the stream.
+pub async fn open(
+    s: &Services,
+    content: &FileContent,
+    range: Option<RangeSpec>,
+) -> Result<Opened, AppError> {
+    let selection = select(content, range)?;
+    let body = read_range(
+        &*s.blobs,
+        &content.blob,
+        &content.dek,
+        selection.range.clone(),
+    )
+    .await?;
+    Ok(Opened { selection, body })
 }

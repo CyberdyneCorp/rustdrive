@@ -20,6 +20,8 @@
 | `Cache-Control` | `private, no-cache` |
 | `X-Content-Type-Options` | `nosniff` |
 
+A **304** carries the same `ETag` and `Cache-Control`. `HEAD` answers the headers a `GET` would (status, `Content-Length` and `Content-Range` included) from metadata alone, without reading blob storage.
+
 ## Ranges
 
 - One range per request: `bytes=a-b`, `bytes=a-` or `bytes=-n` (the last `n` bytes). The answer is **206** with `Content-Range: bytes a-b/size`. An end past the content is clamped; a suffix longer than the content selects all of it.
