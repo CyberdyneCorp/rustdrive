@@ -12,6 +12,7 @@ use rustdrive_application::jobs::JobRegistry;
 use rustdrive_application::outbox::{
     DeliveryTiming, OutboxPrune, OutboxRelay, RebacBackfill, Relationships,
 };
+use rustdrive_application::ports::RebacPort;
 use rustdrive_postgres::Database;
 
 use crate::config::Config;
@@ -22,9 +23,15 @@ pub fn timing(config: &Config) -> DeliveryTiming {
     DeliveryTiming::from_write_timeout(timeout)
 }
 
-pub fn relationships(config: &Config, db: &Database) -> Relationships {
+/// The request path's writes, delivered to `graph` (the API node's cached graph, see
+/// [`super::authz::graph`]) when there is one.
+pub fn relationships(
+    config: &Config,
+    db: &Database,
+    graph: Option<Arc<dyn RebacPort>>,
+) -> Relationships {
     let uow = super::postgres::unit_of_work(db);
-    match super::authz::rebac(config) {
+    match graph {
         Some(graph) => Relationships::new(graph, uow, timing(config)),
         None => Relationships::without_graph(uow),
     }
@@ -35,7 +42,7 @@ pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> a
     let uow = super::postgres::unit_of_work(db);
     registry.register_singleton(Arc::new(RebacBackfill::new(uow.clone())))?;
     registry.register_singleton(Arc::new(OutboxPrune::new(uow.clone())))?;
-    if let Some(graph) = super::authz::rebac(config) {
+    if let Some(graph) = super::authz::rebac(config)? {
         registry.register_singleton(Arc::new(OutboxRelay::new(graph, uow, timing(config))))?;
     }
     Ok(())

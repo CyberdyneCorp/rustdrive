@@ -65,6 +65,7 @@ Decision A15 decides which status a denial gets:
 Every denial also writes an `authz.denied` event (decision A5), whether it is a 404, a 403 or a missing product permission:
 
 - The event is recorded in the caller's own resolved tenant, even when the probed ID belongs to another tenant. The target is a payload field (`target_kind`, `target`, `needed`) and never a foreign key, so the event records nothing about the other tenant.
+- Node and drive denials also carry `outcome: denied` and, where the use case names it, the attempted `operation` (a download records `file.download`). They never carry file content or names.
 - It is flagged `audited`, so the audit writer appends it to the tenant's hash chain.
 - It is hidden from the change feed.
 
@@ -98,6 +99,21 @@ Phase 2 replaces the interim adapter with a Pyloros ReBAC adapter behind the sam
 - Pyloros checks stop at 16 hops. The folder tree is therefore capped at 14 levels from phase 1 on (`drive.max_depth`), which leaves room for the drive and group hops.
 - The 404/403 rule, the denial events and tenant scoping stay the same. Use cases and interfaces do not change.
 
+`RebacAuthz` (`crates/application/src/authz/rebac_authz.rs`) is that adapter's `AuthzPort`. `authz.backend` picks it (`pyloros`) or the interim rule (`postgres`, the default until the phase-2 exit gate). It asks the ReBAC port in bulk checks:
+
+| Question | Checks |
+| --- | --- |
+| One node | One bulk check of `read`, `comment`, `write` and `manage`; the highest allowed is the access |
+| Many nodes (listings) | Each parent of two or more of the nodes is checked first. A node holds at least its parent's level through its `parent` relation, so only higher levels are checked, and none below a folder the caller manages. Then bulk checks of up to 100 items |
+| A drive | The drive and its root folder in one bulk check. The drive's level is raised by the root folder's up to `write`, so a shared-drive member (`drive#member` plus an `editor` grant on the root folder) keeps `write`. `manage` comes only from the drive, and a root-folder grant alone opens no drive |
+| Readable drives | Candidates from `drive_members` and personal-drive ownership, each confirmed as above; never `lookup_resources` |
+
+An undetermined decision or an unreachable Pyloros is 503 `unavailable`, never a denial: no `authz.denied` event is written. Objects of another tenant answer "no access" without a call.
+
+The relationships that express phase-1 access are in `authz/relationships.rs`: a personal drive's owner and a shared drive's organizers are `drive#organizer`; a member is `drive#member` plus an `editor` grant on the root folder; every node has a `parent` relation to its folder, and a root folder to its drive. The outbox and `rebac_backfill` write exactly these.
+
+The phase-1 use-case and API suites run over `RebacAuthz` too: with `RUSTDRIVE_TEST_AUTHZ=rebac`, `FakeWorld` wires `RebacAuthz` over `MirroredRebac`, an in-memory graph computed from those relationships for the fake database's drives, members and nodes. CI runs it as the `test-rebac-authz` job ([ci.md](ci.md)).
+
 ### Decision cache
 
 Each API node keeps ReBAC decisions in a cache (`CachedRebac`, `crates/application/src/authz/cache.rs`) keyed by tenant, user, permission and object, for `authz.cache_ttl_seconds` (5 s). Only allows and denials are cached. A Pyloros error or timeout is never cached and answers 503: access is never granted or refused on a failed check. Clears are per tenant, so one tenant's sharing activity does not empty the other tenants' entries.
@@ -107,7 +123,7 @@ Each API node keeps ReBAC decisions in a cache (`CachedRebac`, `crates/applicati
 - **Delivery window.** The event commits before the outbox delivers the change to Pyloros, so a check on another node in between still sees the old graph. After a clear from the bus, a node therefore stores no decision of the cleared tenants for `authz.pyloros.write_timeout_ms` plus 1 s (the outbox lease margin); answers are passed through uncached. An answer to a check sent during that period is not stored either, even when it returns later.
 - **Open writers.** The watermark waits for transactions still writing events. The invalidator waits at most 200 ms; past that it clears every tenant (with the same quiet period) and reads again on the next wake-up, so a slow writer in one tenant cannot hold back a revocation in another.
 - **Lost wake-ups.** Each wake-up re-reads from the last watermark, so a lost one is made up by the next. After the listener connection drops, it reconnects and every subscriber re-reads. When the event log cannot be read, every tenant is cleared.
-- **Not covered by the bus.** Creations (`file.created`, `drive.created`) do not clear caches: a new object only adds access, so the worst case is a denial cached for an object whose tuples had not landed yet, until the TTL. A change delivered after the delivery window (a relay retry, the inverse batch of a compensation) reaches other nodes' caches when their entries expire, within `authz.cache_ttl_seconds`, until the outbox appends an invalidating event with such deliveries (design D-2.4 rule 4).
+- **Not covered by the bus.** Creations (`file.created`, `drive.created`) do not clear caches: a new object only adds access, so the worst case is a denial cached for an object whose tuples had not landed yet, until the TTL. A change the relay delivers after the delivery window is followed by a hidden `relationships.delivered` event of its tenant, which is one of the kinds above, so other nodes clear that tenant then (design D-2.4 rule 4).
 
 ### Relationship delivery (outbox)
 

@@ -90,7 +90,7 @@ pub async fn locate(
     version: Option<VersionId>,
 ) -> Result<FileContent, AppError> {
     ctx.require_scope(Scope::Read)?;
-    access::authorize_node(s, ctx, node, Access::Read).await?;
+    access::authorize_node_for(s, ctx, node, Access::Read, Some("file.download")).await?;
     let mut tx = s.uow.begin().await?;
     let node = tx
         .tree()

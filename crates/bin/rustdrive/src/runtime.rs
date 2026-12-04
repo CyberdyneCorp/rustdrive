@@ -161,7 +161,7 @@ async fn run_api(
     let blob = Arc::new(wiring::blob::blob_store(config)?);
     let issuer = config.identity.issuer.as_deref().unwrap_or_default();
     let identity = DiscoveryProbe::new(issuer).context("identity probe")?;
-    let app = wiring::app_state(config, &db, blob.clone());
+    let app = wiring::app_state(config, &db, blob.clone())?;
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(db), blob, Arc::new(identity)];
     let health = ApiState {
         probes,

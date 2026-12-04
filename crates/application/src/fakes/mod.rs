@@ -29,6 +29,7 @@ mod permission_repo;
 mod rate_limiter;
 mod rebac;
 mod rebac_backfill;
+mod rebac_mirror;
 mod relationship_outbox;
 mod share_index;
 mod share_link_repo;
@@ -73,6 +74,7 @@ pub use permission_repo::PermissionTable;
 pub use rate_limiter::FakeRateLimiter;
 pub use rebac::FakeRebac;
 pub use rebac_backfill::BackfillTable;
+pub use rebac_mirror::MirroredRebac;
 pub use relationship_outbox::OutboxTable;
 pub use share_index::ShareIndexTable;
 pub use share_link_repo::ShareLinkTable;
@@ -122,7 +124,8 @@ pub struct FakeState {
 pub struct FakeUnitOfWork {
     state: Arc<Mutex<FakeState>>,
     clock: Arc<FakeClock>,
-    fail_next_commit: AtomicBool,
+    /// Shared with open transactions: the next commit, of whichever transaction, fails.
+    fail_next_commit: Arc<AtomicBool>,
 }
 
 impl FakeUnitOfWork {
@@ -134,7 +137,7 @@ impl FakeUnitOfWork {
         Self {
             state: Arc::new(Mutex::new(state)),
             clock,
-            fail_next_commit: AtomicBool::new(false),
+            fail_next_commit: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -161,6 +164,11 @@ impl FakeUnitOfWork {
     }
 
     /// Makes the next commit fail with `unavailable`, as a lost database connection would.
+    ///
+    /// The flag is consumed by a commit only, not by `begin` or `rollback`: `RebacAuthz` reads
+    /// nodes in transactions it rolls back, and those must not use up the failure meant for the
+    /// use case's commit. A use case that fails before committing leaves the flag set for the
+    /// next commit in the test.
     pub fn fail_next_commit(&self) {
         self.fail_next_commit.store(true, Ordering::SeqCst);
     }
@@ -175,7 +183,7 @@ impl UnitOfWork for FakeUnitOfWork {
             guard,
             snapshot,
             now: self.clock.now(),
-            fail_commit: self.fail_next_commit.swap(false, Ordering::SeqCst),
+            fail_commit: self.fail_next_commit.clone(),
         }))
     }
 }
@@ -188,7 +196,7 @@ pub struct FakeTx {
     snapshot: Option<FakeState>,
     /// The transaction's time (what `now()` would be in the database).
     now: Timestamp,
-    fail_commit: bool,
+    fail_commit: Arc<AtomicBool>,
 }
 
 impl FakeTx {
@@ -267,7 +275,7 @@ impl Tx for FakeTx {
     }
 
     async fn commit(mut self: Box<Self>) -> Result<(), AppError> {
-        if self.fail_commit {
+        if self.fail_commit.swap(false, Ordering::SeqCst) {
             return Err(AppError::unavailable("injected commit failure"));
         }
         self.snapshot = None;
@@ -297,12 +305,41 @@ pub(crate) fn paginate<T>(items: Vec<T>, page: &PageRequest) -> Page<T> {
     Page { items, next }
 }
 
+/// The `AuthzPort` a [`FakeWorld`] gives its use cases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestAuthz {
+    /// [`FakeAuthz`]: the phase-1 drive-membership rule.
+    Phase1,
+    /// [`crate::authz::RebacAuthz`] over [`MirroredRebac`], whose graph holds the
+    /// relationships the outbox would have written for the fake database.
+    Rebac,
+}
+
+impl TestAuthz {
+    /// The environment variable that picks the backend of [`FakeWorld::new`].
+    pub const ENV: &'static str = "RUSTDRIVE_TEST_AUTHZ";
+
+    /// `RUSTDRIVE_TEST_AUTHZ=rebac` runs every suite over `RebacAuthz`; unset or `phase1`
+    /// keeps the phase-1 rule. Any other value panics, so a typo never passes silently.
+    pub fn from_env() -> Self {
+        match std::env::var(Self::ENV).as_deref() {
+            Err(_) | Ok("" | "phase1") => TestAuthz::Phase1,
+            Ok("rebac") => TestAuthz::Rebac,
+            Ok(other) => panic!("{} must be phase1 or rebac, not {other:?}", Self::ENV),
+        }
+    }
+}
+
 /// Every fake wired into [`Services`], with one seeded tenant.
 #[derive(Debug, Clone)]
 pub struct FakeWorld {
     pub services: Services,
     pub uow: Arc<FakeUnitOfWork>,
+    /// The phase-1 rule; with [`TestAuthz::Rebac`] it only names the candidate drives.
     pub authz: Arc<FakeAuthz>,
+    /// The `ReBAC` graph behind [`TestAuthz::Rebac`] (unused by the phase-1 rule): it mirrors
+    /// the fake database, so it proves decisions, not relationship writes.
+    pub graph: Arc<MirroredRebac>,
     pub blobs: Arc<FakeBlobStore>,
     pub kms: Arc<FakeKms>,
     pub audit: Arc<FakeAuditLog>,
@@ -321,7 +358,12 @@ impl Default for FakeWorld {
 }
 
 impl FakeWorld {
+    /// A world whose authorization backend [`TestAuthz::from_env`] picks.
     pub fn new() -> Self {
+        Self::with_authz(TestAuthz::from_env())
+    }
+
+    pub fn with_authz(backend: TestAuthz) -> Self {
         let clock = Arc::new(FakeClock::default());
         let tenant = test_tenant(TenantId::from_uuid(Uuid::from_u128(0xA)), clock.now());
         let mut state = FakeState::default();
@@ -336,9 +378,18 @@ impl FakeWorld {
         let rebac = Arc::new(FakeRebac::default());
         let relationships =
             Relationships::new(rebac.clone(), uow.clone(), DeliveryTiming::default());
+        let graph = Arc::new(MirroredRebac::new(uow.shared_state(), authz.clone()));
+        let authz_port: Arc<dyn crate::ports::AuthzPort> = match backend {
+            TestAuthz::Phase1 => authz.clone(),
+            TestAuthz::Rebac => Arc::new(crate::authz::RebacAuthz::new(
+                graph.clone(),
+                uow.clone(),
+                authz.clone(),
+            )),
+        };
         let services = Services {
             uow: uow.clone(),
-            authz: authz.clone(),
+            authz: authz_port,
             blobs: blobs.clone(),
             kms: kms.clone(),
             keys: crate::content::ContentKeys::new(kms.clone()),
@@ -353,6 +404,7 @@ impl FakeWorld {
             services,
             uow,
             authz,
+            graph,
             blobs,
             kms,
             audit,
@@ -510,6 +562,23 @@ mod tests {
             .unwrap();
         tx.commit().await.unwrap();
         assert!(!world.uow.state().await.tree.nodes.contains_key(&root.id));
+    }
+
+    /// Sentinel for the `test-rebac-authz` CI job: with `RUSTDRIVE_TEST_AUTHZ=rebac` the world's
+    /// `AuthzPort` must ask the graph, or that job silently tests the phase-1 rule again.
+    #[tokio::test]
+    async fn the_env_picks_the_authz_backend_of_every_world() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let level = world
+            .services
+            .authz
+            .node_access(&world.ctx("alice"), root.id)
+            .await
+            .unwrap();
+        assert_eq!(level, Some(rustdrive_domain::Access::Manage));
+        let asked_the_graph = world.graph.calls() > 0;
+        assert_eq!(asked_the_graph, TestAuthz::from_env() == TestAuthz::Rebac);
     }
 
     #[test]
