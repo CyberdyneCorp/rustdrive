@@ -18,10 +18,11 @@
 //! Pyloros adapter (`tests/pyloros/authz_matrix.py` creates the accounts and runs it); each
 //! cell starts its IDs at a random point and deletes the relationships it wrote.
 //!
-//! Phase-2 operations whose stream has not landed yet answer 501 for every role; such a row is
-//! reported as pending, never passed silently, and starts counting once the route is wired.
-//! A test reads the operation list from the OpenAPI document, so a new endpoint without a row
-//! (or a documented exclusion) fails.
+//! Phase-2 operations whose stream has not landed yet answer 501 for every role. Only the
+//! operations listed in [`PENDING`] may: a 501 from any other operation fails its table, and so
+//! does an operation of [`PENDING`] that no longer answers 501, so the list shrinks as each
+//! stream lands. A test reads the operation list from the OpenAPI document, so a new endpoint
+//! without a row (or a documented exclusion) fails.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::collections::{BTreeSet, HashSet};
@@ -45,8 +46,8 @@ use rustdrive_application::{RequestContext, UnitOfWork};
 use rustdrive_auth_pyloros::{PylorosRebac, PylorosRebacConfig};
 use rustdrive_domain::{
     Access, BulkCheck, Check, Drive, DriveRole, Lookup, NewNode, Node, NodeId, NodeKind, NodeName,
-    ObjectRef, Permission, Relationship, RelationshipBatch, RelationshipOp, Role, Scope,
-    ScopedSubject, ShareRole, SubjectId,
+    ObjectRef, Permission, Relationship, RelationshipBatch, RelationshipOp, Role, ScopedSubject,
+    ShareRole, SubjectId,
 };
 use rustdrive_http::{ApiState, AppState, router};
 use secrecy::SecretString;
@@ -580,10 +581,10 @@ fn tus_create(parent: NodeId) -> Call {
 enum Allowed {
     /// A 2xx.
     Success,
-    /// Anything but an authorization denial (403, or 404 when the caller cannot read): the
-    /// row's own rules may still refuse it (a transfer to the caller themselves, an unknown
-    /// job), which is not what this matrix checks.
-    NotDenied,
+    /// A 2xx or one of these statuses: the row's own rules may refuse a caller who passed the
+    /// authorization check (a transfer to the caller themselves, an unknown job), which is not
+    /// what this matrix checks. Never 403, and never 404 where the target exists.
+    Or(&'static [u16]),
 }
 
 struct NodeRow {
@@ -613,8 +614,8 @@ const fn with_setup(mut r: NodeRow, setup: Setup) -> NodeRow {
     r
 }
 
-const fn loose(mut r: NodeRow) -> NodeRow {
-    r.allowed = Allowed::NotDenied;
+const fn or(mut r: NodeRow, statuses: &'static [u16]) -> NodeRow {
+    r.allowed = Allowed::Or(statuses);
     r
 }
 
@@ -719,10 +720,14 @@ fn sharing_rows() -> Vec<NodeRow> {
             }),
             Setup::Permission,
         ),
-        loose(row("transferOwnership", Manage, |f, _| {
-            Call::new(Method::POST, f.file_path("/transfer-ownership"))
-                .json(json!({"newOwner": f.drive_owner}))
-        })),
+        // The drive owner transferring to themselves: 400.
+        or(
+            row("transferOwnership", Manage, |f, _| {
+                Call::new(Method::POST, f.file_path("/transfer-ownership"))
+                    .json(json!({"newOwner": f.drive_owner}))
+            }),
+            &[400],
+        ),
         row("listLinks", Manage, |f, _| Call::get(f.file_path("/links"))),
         row("createLink", Manage, |f, _| {
             Call::new(Method::POST, f.file_path("/links")).json(json!({"role": "view"}))
@@ -783,7 +788,7 @@ fn judge(expect: Expect, allowed: Allowed, reply: &Reply) -> Result<(), String> 
         Expect::Forbidden => s == StatusCode::FORBIDDEN,
         Expect::Allowed => match allowed {
             Allowed::Success => s.is_success(),
-            Allowed::NotDenied => s != StatusCode::FORBIDDEN && !s.is_server_error(),
+            Allowed::Or(statuses) => s.is_success() || statuses.contains(&s.as_u16()),
         },
     };
     if ok {
@@ -792,21 +797,66 @@ fn judge(expect: Expect, allowed: Allowed, reply: &Reply) -> Result<(), String> 
     Err(format!("expected {expect:?}, got {s} {}", reply.body))
 }
 
-/// Results of one table: failures and rows still answering 501.
+/// The operations whose route may still answer 501 because their stream has not landed: remove
+/// each one when its stream merges (a table fails while a listed operation answers otherwise).
+const PENDING: [&str; 19] = [
+    // W3-SHARING.
+    "listPermissions",
+    "createPermission",
+    "updatePermission",
+    "deletePermission",
+    "transferOwnership",
+    "listSharedWithMe",
+    "listGroups",
+    "createGroup",
+    "deleteGroup",
+    "listGroupMembers",
+    "putGroupMember",
+    "removeGroupMember",
+    // W3-LINKS.
+    "listLinks",
+    "createLink",
+    "revokeLink",
+    // W3-REQUESTS.
+    "listFileRequests",
+    "createFileRequest",
+    "updateFileRequest",
+    "deleteFileRequest",
+];
+
+/// Results of one table: failures, the operations run and those that answered 501.
 #[derive(Default)]
 struct Outcome {
     failures: Vec<String>,
+    ran: BTreeSet<&'static str>,
     pending: BTreeSet<&'static str>,
 }
 
 impl Outcome {
-    /// Panics on any failure; reports pending rows.
-    fn finish(self, table: &str) {
-        if !self.pending.is_empty() {
-            eprintln!(
-                "{table}: pending (501, route not wired yet): {}",
-                self.pending.iter().copied().collect::<Vec<_>>().join(", ")
-            );
+    /// Records that `op` answered `status`; `false` when it was a 501, which ends the cell.
+    fn answered(&mut self, op: &'static str, status: StatusCode) -> bool {
+        self.ran.insert(op);
+        if status == StatusCode::NOT_IMPLEMENTED {
+            self.pending.insert(op);
+            return false;
+        }
+        true
+    }
+
+    /// Panics on any failure, on a 501 outside [`PENDING`], and on an operation of
+    /// [`PENDING`] that no longer answers 501.
+    fn finish(mut self, table: &str) {
+        for op in &self.pending {
+            if !PENDING.contains(op) {
+                self.failures
+                    .push(format!("{op}: 501, but it is not pending"));
+            }
+        }
+        for op in PENDING {
+            if self.ran.contains(op) && !self.pending.contains(op) {
+                self.failures
+                    .push(format!("{op}: wired now, remove it from PENDING"));
+            }
         }
         assert!(
             self.failures.is_empty(),
@@ -820,15 +870,14 @@ impl Outcome {
 async fn node_cell(backend: &Backend, row: &NodeRow, role: NodeRole, out: &mut Outcome) {
     let f = NodeFixture::new(backend, role).await;
     let Some(id) = f.prepare(row.setup).await else {
-        out.pending.insert(row.op);
+        out.answered(row.op, StatusCode::NOT_IMPLEMENTED);
         f.graph.clean_up().await;
         return;
     };
     let call = (row.build)(&f, id.as_deref());
     let reply = send(&f.app, TOKEN, &call).await;
     f.graph.clean_up().await;
-    if reply.status == StatusCode::NOT_IMPLEMENTED {
-        out.pending.insert(row.op);
+    if !out.answered(row.op, reply.status) {
         return;
     }
     let expect = expectation(role.level(), row.needed);
@@ -979,6 +1028,9 @@ async fn drive_table(backend: &Backend) -> Outcome {
             let call = (row.build)(&f);
             let reply = send(&f.app, TOKEN, &call).await;
             f.graph.clean_up().await;
+            if !out.answered(row.op, reply.status) {
+                continue;
+            }
             let expect = expectation(caller.level(), row.needed);
             if let Err(why) = judge(expect, Allowed::Success, &reply) {
                 out.failures
@@ -1031,13 +1083,14 @@ impl TokenRole {
         }
     }
 
+    /// The access-control spec's table, written out rather than derived from the server's
+    /// role mapping: members and admins create shared drives, guests do not (task 3.5); only
+    /// admins hold the `drive.admin.*` permissions.
     fn holds(self, permission: Permission) -> bool {
-        let world = FakeWorld::new();
-        let ctx = self.ctx(&world);
-        // Admin operations also need the admin scope, which only the admin token carries.
-        let scoped =
-            !permission.as_str().starts_with("drive.admin.") || ctx.scopes.contains(&Scope::Admin);
-        scoped && ctx.has_permission(permission)
+        match permission {
+            Permission::CreateSharedDrive => self != TokenRole::Guest,
+            _ => self == TokenRole::Admin,
+        }
     }
 }
 
@@ -1057,7 +1110,8 @@ fn product_rows() -> Vec<ProductRow> {
         call,
     };
     let strict = Allowed::Success;
-    let loose = Allowed::NotDenied;
+    // An admin reaches the use case, which finds no such job or group.
+    let unknown = Allowed::Or(&[404]);
     vec![
         r("createDrive", CreateSharedDrive, strict, || {
             Call::new(Method::POST, "/v1/drives").json(json!({"name": "Team"}))
@@ -1074,7 +1128,7 @@ fn product_rows() -> Vec<ProductRow> {
         r("listJobs", AdminJobs, strict, || {
             Call::get("/v1/admin/jobs?state=dead")
         }),
-        r("requeueJob", AdminJobs, loose, || {
+        r("requeueJob", AdminJobs, unknown, || {
             Call::new(
                 Method::POST,
                 "/v1/admin/jobs/00000000-0000-0000-0000-00000000beef/requeue",
@@ -1083,10 +1137,11 @@ fn product_rows() -> Vec<ProductRow> {
         r("keyStatus", AdminKeys, strict, || {
             Call::get("/v1/admin/keys")
         }),
-        r("rotateKeys", AdminKeys, loose, || {
+        r("rotateKeys", AdminKeys, strict, || {
             Call::new(Method::POST, "/v1/admin/keys/rotate")
         }),
-        r("shredKeys", AdminKeys, loose, || {
+        // Without its confirmation a tenant shred is refused.
+        r("shredKeys", AdminKeys, Allowed::Or(&[400]), || {
             Call::new(Method::POST, "/v1/admin/keys/shred").json(json!({"target": "tenant"}))
         }),
         r("listGroups", AdminGroups, strict, || {
@@ -1095,22 +1150,22 @@ fn product_rows() -> Vec<ProductRow> {
         r("createGroup", AdminGroups, strict, || {
             Call::new(Method::POST, "/v1/admin/groups").json(json!({"name": "Finance"}))
         }),
-        r("deleteGroup", AdminGroups, loose, || {
+        r("deleteGroup", AdminGroups, unknown, || {
             Call::new(
                 Method::DELETE,
                 "/v1/admin/groups/00000000-0000-0000-0000-00000000beef",
             )
         }),
-        r("listGroupMembers", AdminGroups, loose, || {
+        r("listGroupMembers", AdminGroups, unknown, || {
             Call::get("/v1/admin/groups/00000000-0000-0000-0000-00000000beef/members")
         }),
-        r("putGroupMember", AdminGroups, loose, || {
+        r("putGroupMember", AdminGroups, unknown, || {
             Call::new(
                 Method::PUT,
                 "/v1/admin/groups/00000000-0000-0000-0000-00000000beef/members/bob",
             )
         }),
-        r("removeGroupMember", AdminGroups, loose, || {
+        r("removeGroupMember", AdminGroups, unknown, || {
             Call::new(
                 Method::DELETE,
                 "/v1/admin/groups/00000000-0000-0000-0000-00000000beef/members/bob",
@@ -1132,8 +1187,7 @@ async fn product_operations_answer_by_the_tokens_permissions() {
             auth.insert(TOKEN, role.ctx(&world));
             let app = app_for(&world, auth);
             let reply = send(&app, TOKEN, &(row.call)()).await;
-            if reply.status == StatusCode::NOT_IMPLEMENTED {
-                out.pending.insert(row.op);
+            if !out.answered(row.op, reply.status) {
                 continue;
             }
             let expect = if role.holds(row.permission) {
@@ -1222,8 +1276,7 @@ async fn caller_scoped_operations_and_upload_sessions() {
         ];
         for (op, call, expect) in rows {
             let reply = send(&f.app, TOKEN, &call).await;
-            if reply.status == StatusCode::NOT_IMPLEMENTED {
-                out.pending.insert(op);
+            if !out.answered(op, reply.status) {
                 continue;
             }
             if let Err(why) = judge(expect, Allowed::Success, &reply) {
