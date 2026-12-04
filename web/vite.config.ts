@@ -32,7 +32,7 @@ export default defineConfig({
 	plugins: [sveltekit(), svelteTesting(), runtimeConfig()],
 	server: { host: '127.0.0.1', port: 5173, strictPort: true },
 	test: {
-		include: ['src/**/*.test.ts', 'scripts/**/*.test.ts'],
+		include: ['src/**/*.test.ts', 'scripts/**/*.test.ts', 'tests/*.test.ts'],
 		environment: 'node',
 		setupFiles: ['src/vitest-setup.ts'],
 		restoreMocks: true

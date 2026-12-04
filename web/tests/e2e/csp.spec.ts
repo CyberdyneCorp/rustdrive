@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { HOSTILE_NAME } from './env.ts';
+import { APP_SERVER, HOSTILE_NAME } from './env.ts';
 
 declare global {
 	interface Window {
@@ -9,6 +9,7 @@ declare global {
 }
 
 test('the app is served with a strict CSP that allows no inline script by default', async ({ request }) => {
+	test.skip(APP_SERVER !== 'caddy', 'only deploy/web/Caddyfile sends the CSP');
 	const response = await request.get('/some/client/route');
 	const csp = response.headers()['content-security-policy'] ?? '';
 
@@ -29,6 +30,7 @@ test('a name containing a script tag renders as text', async ({ page }) => {
 });
 
 test('CSP blocks an injected inline script', async ({ page }) => {
+	test.skip(APP_SERVER !== 'caddy', 'only deploy/web/Caddyfile sends the CSP');
 	await page.goto('/');
 	await expect(page.getByTestId('user-name')).toBeVisible(); // the hashed bootstrap script ran
 
