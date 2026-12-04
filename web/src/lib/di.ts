@@ -8,6 +8,9 @@ import { createApiFetch, type ApiFetch } from './models/http/apiFetch';
 import { ChangeFeed } from './models/changes/ChangeFeed';
 import { httpChangesApi } from './models/changes/ChangesApi';
 import { httpDriveApi, type DriveApi } from './models/drive/DriveApi';
+import { httpFileRequestsApi, type FileRequestsApi } from './models/sharing/FileRequestsApi';
+import { httpLinksApi, type LinksApi } from './models/sharing/LinksApi';
+import { httpSharingApi, type SharingApi } from './models/sharing/SharingApi';
 import { browserSaveFile, createDownloader, type Downloader } from './models/drive/download';
 import { TusUploadService } from './models/upload/TusUploadService';
 import type { UploadService } from './models/upload/UploadService';
@@ -21,6 +24,9 @@ export interface Services {
 	api: ApiFetch;
 	drives: DriveApi;
 	versions: VersionsApi;
+	sharing: SharingApi;
+	links: LinksApi;
+	fileRequests: FileRequestsApi;
 	downloads: Downloader;
 	uploads: UploadService;
 	/** One change-feed poller per page load, shared by the open view models. */
@@ -74,6 +80,9 @@ async function build(): Promise<Services> {
 		api,
 		drives: httpDriveApi(api),
 		versions: httpVersionsApi(api),
+		sharing: httpSharingApi(api),
+		links: httpLinksApi(api),
+		fileRequests: httpFileRequestsApi(api),
 		downloads: createDownloader(api, browserSaveFile(document)),
 		uploads: new TusUploadService({
 			apiBaseUrl: config.apiBaseUrl,
