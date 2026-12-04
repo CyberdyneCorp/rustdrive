@@ -27,7 +27,8 @@ impl NodeName {
 
     /// The first `"<stem> (n)<ext>"` for n = 1, 2, ... that `taken` rejects, as used when a
     /// restored node's name is taken. Files keep their extension last; folders and shortcuts
-    /// get the suffix at the end. The stem is shortened if the result would exceed 255 bytes.
+    /// get the suffix at the end. The stem is shortened if the result would exceed 255 bytes; an
+    /// extension so long that no stem would remain is treated as part of the stem instead.
     #[must_use]
     pub fn first_free(&self, keep_extension: bool, taken: impl Fn(&NodeName) -> bool) -> NodeName {
         if !taken(self) {
@@ -47,8 +48,14 @@ impl NodeName {
     fn suffixed(stem: &str, ext: &str, n: u32) -> NodeName {
         let suffix = format!(" ({n}){ext}");
         let room = Self::MAX_BYTES.saturating_sub(suffix.len());
-        let stem = truncate_at_char_boundary(stem, room).trim_end();
-        NodeName(format!("{stem}{suffix}"))
+        let kept = truncate_at_char_boundary(stem, room).trim_end();
+        if kept.is_empty() && !ext.is_empty() {
+            // The extension leaves no room for the stem: suffix the whole name instead.
+            return Self::suffixed(&format!("{stem}{ext}"), "", n);
+        }
+        let name = format!("{kept}{suffix}");
+        debug_assert!(validate(&name).is_ok(), "suffixed name {name:?} is invalid");
+        NodeName(name)
     }
 }
 
@@ -171,5 +178,14 @@ mod tests {
         assert!(free.as_str().len() <= NodeName::MAX_BYTES);
         assert!(free.as_str().ends_with(" (1)"));
         assert!(NodeName::parse(free.as_str()).is_ok());
+    }
+
+    #[test]
+    fn overlong_extension_is_suffixed_as_part_of_the_stem() {
+        let long = name(&format!("a.{}", "x".repeat(253)));
+        let free = long.first_free(true, |c| c == &long);
+        assert!(NodeName::parse(free.as_str()).is_ok(), "{free:?}");
+        assert!(free.as_str().starts_with("a.x"));
+        assert!(free.as_str().ends_with(" (1)"));
     }
 }
