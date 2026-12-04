@@ -10,7 +10,7 @@
 //! The graph's `lookup_resources` is never used: it is not tenant-scoped, and a group or
 //! organization grant on a folder with more than 10,000 descendants makes its walk answer 503.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use rustdrive_domain::rebac::{MAX_BULK_CHECKS, MAX_LOOKUP_RESULTS};
 use rustdrive_domain::{DriveId, Node, NodeId, Scope, ShareRole, Subject, SubjectId, SubjectKind};
@@ -99,7 +99,8 @@ async fn reader(s: &Services, ctx: &RequestContext) -> Result<Reader, AppError> 
     })
 }
 
-/// The next `limit` index rows after `after`, with their nodes (`None`: gone, quarantined).
+/// The next `limit` index rows after `after`, with their nodes (`None`: gone, quarantined),
+/// read in one query.
 async fn batch(
     s: &Services,
     ctx: &RequestContext,
@@ -117,11 +118,22 @@ async fn batch(
         .share_index()
         .list_for(ctx.tenant, subjects, &request)
         .await?;
-    let mut out = Vec::with_capacity(page.items.len());
-    for entry in page.items {
-        let node = tx.tree().get(ctx.tenant, entry.node).await?;
-        out.push((entry, node));
-    }
+    let ids: Vec<NodeId> = page.items.iter().map(|e| e.node).collect();
+    let nodes: HashMap<NodeId, Node> = tx
+        .tree()
+        .get_many(ctx.tenant, &ids)
+        .await?
+        .into_iter()
+        .map(|n| (n.id, n))
+        .collect();
+    let out = page
+        .items
+        .into_iter()
+        .map(|entry| {
+            let node = nodes.get(&entry.node).cloned();
+            (entry, node)
+        })
+        .collect();
     Ok((out, page.next))
 }
 

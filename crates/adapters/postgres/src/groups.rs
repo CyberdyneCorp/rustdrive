@@ -38,12 +38,14 @@ struct SummaryRow {
     created_by: String,
     created_at: Timestamp,
     members: i64,
+    /// `lower(name)` as Postgres computes it: the sort key, so the cursor compares like it.
+    sort_key: String,
 }
 
 impl SummaryRow {
-    /// `<id>|<lowercased name>`: the name is last, as it may hold `|`.
+    /// `<id>|<sort key>`: the key is last, as it may hold `|`.
     fn cursor(&self) -> PageCursor {
-        PageCursor(format!("{}|{}", self.id, self.name.to_lowercase()))
+        PageCursor(format!("{}|{}", self.id, self.sort_key))
     }
 
     fn into_summary(self) -> GroupSummary {
@@ -150,7 +152,8 @@ impl GroupRepo for PgTx {
             SummaryRow,
             r#"SELECT g.tenant_id, g.id, g.name, g.created_by, g.created_at,
                       (SELECT count(*) FROM group_members m
-                        WHERE m.tenant_id = g.tenant_id AND m.group_id = g.id) AS "members!"
+                        WHERE m.tenant_id = g.tenant_id AND m.group_id = g.id) AS "members!",
+                      lower(g.name) AS "sort_key!"
                FROM groups g
                WHERE g.tenant_id = $1
                  AND ($2::text IS NULL
