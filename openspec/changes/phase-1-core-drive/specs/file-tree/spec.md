@@ -62,6 +62,10 @@ Copying a file SHALL create a new node whose current version references the same
 - **WHEN** a user copies a 2 GB file
 - **THEN** the copy SHALL appear immediately, the blob's reference count SHALL increase by one, and no bytes SHALL be rewritten in blob storage
 
+#### Scenario: Copy next to the source
+- **WHEN** a user copies a file into its own folder without naming the copy
+- **THEN** the copy SHALL get the first free suffixed name such as "Report (1).pdf"; a copy whose explicitly requested name is taken SHALL be refused with 409 `name_conflict`
+
 ### Requirement: Star
 Each user SHALL be able to star and unstar nodes they can access; stars SHALL be per user.
 
@@ -83,6 +87,10 @@ Trashing a node SHALL hide it and its subtree from listings and record who trash
 #### Scenario: Restore when the original parent is gone
 - **WHEN** a user restores a file whose original parent folder was permanently deleted or is itself in the trash
 - **THEN** the system SHALL restore the file to the drive root, with a suffixed name if its name is taken there
+
+#### Scenario: Restore an item trashed with its folder
+- **WHEN** a user restores a node that was trashed as part of a folder's subtree
+- **THEN** the system SHALL respond 409 with code `conflict` and restore nothing; restoring the folder brings the node back
 
 #### Scenario: Permanent delete by a shared-drive member
 - **WHEN** a member who is not an organizer permanently deletes a file in a shared drive
