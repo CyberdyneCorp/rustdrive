@@ -48,6 +48,17 @@ associated data: "rustdrive/v1/dek-wrap" ‖ version ‖ cipher id ‖ context
 
 `context` binds the wrapped key to where it is used (for example the tenant id and the KEK version); `Kek::unwrap` must be given the same context. A wrong KEK, a wrong context or any modification fails with `CryptoError::Integrity`. Rotation re-wraps DEKs under the new KEK without touching blob content.
 
+### Sealed upload state
+
+A resumable upload stores its SHA-256 midstate and encryptor checkpoint between chunks. The hash state is derived from the plaintext, so it is sealed under the tenant KEK with `Kek::seal(cipher, state, context)`, never under the upload's DEK (whose nonce space belongs to the blob's segments):
+
+```text
+version (1) ‖ cipher id (1) ‖ nonce (24 or 12) ‖ AEAD(KEK, state) ‖ tag (16)
+associated data: "rustdrive/v1/kek-seal" ‖ version ‖ cipher id ‖ context
+```
+
+The label differs from DEK wrapping, so sealed state never opens as a wrapped DEK or the reverse. The upload pipeline binds `context` to the tenant, the upload id and the KEK version.
+
 ## Blob format
 
 A blob is a header followed by segments.
