@@ -160,6 +160,11 @@ impl FakeUnitOfWork {
     }
 
     /// Makes the next commit fail with `unavailable`, as a lost database connection would.
+    ///
+    /// The flag is consumed by a commit only, not by `begin` or `rollback`: `RebacAuthz` reads
+    /// nodes in transactions it rolls back, and those must not use up the failure meant for the
+    /// use case's commit. A use case that fails before committing leaves the flag set for the
+    /// next commit in the test.
     pub fn fail_next_commit(&self) {
         self.fail_next_commit.store(true, Ordering::SeqCst);
     }
@@ -542,6 +547,23 @@ mod tests {
             .unwrap();
         tx.commit().await.unwrap();
         assert!(!world.uow.state().await.tree.nodes.contains_key(&root.id));
+    }
+
+    /// Sentinel for the `test-rebac-authz` CI job: with `RUSTDRIVE_TEST_AUTHZ=rebac` the world's
+    /// `AuthzPort` must ask the graph, or that job silently tests the phase-1 rule again.
+    #[tokio::test]
+    async fn the_env_picks_the_authz_backend_of_every_world() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let level = world
+            .services
+            .authz
+            .node_access(&world.ctx("alice"), root.id)
+            .await
+            .unwrap();
+        assert_eq!(level, Some(rustdrive_domain::Access::Manage));
+        let asked_the_graph = world.rebac.calls() > 0;
+        assert_eq!(asked_the_graph, TestAuthz::from_env() == TestAuthz::Rebac);
     }
 
     #[test]

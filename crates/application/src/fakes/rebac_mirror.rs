@@ -25,6 +25,12 @@ use crate::ports::{Decision, LookupPage, RebacError, RebacPort, ResourcePage};
 /// `commenter` or `editor` grant on the root folder, `manage` is `drive#organizer`.
 ///
 /// Like [`FakeAuthz`], it reads the shared fake state, so call it outside a transaction.
+///
+/// Limitation: the graph is rebuilt from the database on every call, and deleting a mirrored
+/// tuple has no effect, so the graph always agrees with the database. Suites run over it prove
+/// `RebacAuthz`'s decisions, not the relationship writes: a missing, late or misordered outbox
+/// write, or a compensation that leaves tuples behind, goes unnoticed. Test those (revocation,
+/// outbox delivery) against a plain [`FakeRebac`] fed only by the writes under test.
 #[derive(Debug)]
 pub struct MirroredRebac {
     db: Arc<Mutex<FakeState>>,
