@@ -2908,6 +2908,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustdrive-clamav"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "rustdrive-application",
+ "tokio",
+]
+
+[[package]]
 name = "rustdrive-cli"
 version = "0.1.0"
 
