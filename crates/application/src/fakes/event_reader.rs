@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use rustdrive_domain::{Event, EventKind, EventSeq, TenantId, Timestamp};
 
@@ -14,6 +16,10 @@ impl EventReader for FakeTx {
         Ok(EventSeq(self.state().events.last_seq))
     }
 
+    async fn safe_watermark_within(&mut self, _: Duration) -> Result<EventSeq, AppError> {
+        self.safe_watermark().await
+    }
+
     async fn read(&mut self, query: &EventQuery) -> Result<Vec<Event>, AppError> {
         let events = &self.state().events.events;
         Ok(events
@@ -24,16 +30,21 @@ impl EventReader for FakeTx {
             .collect())
     }
 
-    async fn any_of_kinds(
+    async fn tenants_with_kinds(
         &mut self,
         after: EventSeq,
         up_to: EventSeq,
         kinds: &[EventKind],
-    ) -> Result<bool, AppError> {
+    ) -> Result<Vec<TenantId>, AppError> {
         let events = &self.state().events.events;
-        Ok(events
+        let mut tenants: Vec<TenantId> = events
             .iter()
-            .any(|e| e.seq > after && e.seq <= up_to && kinds.contains(&e.kind)))
+            .filter(|e| e.seq > after && e.seq <= up_to && kinds.contains(&e.kind))
+            .map(|e| e.tenant)
+            .collect();
+        tenants.sort_unstable();
+        tenants.dedup();
+        Ok(tenants)
     }
 
     async fn oldest(&mut self, tenant: TenantId) -> Result<Option<EventSeq>, AppError> {

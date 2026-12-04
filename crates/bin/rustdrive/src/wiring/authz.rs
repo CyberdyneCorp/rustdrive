@@ -14,10 +14,15 @@ pub fn authz(db: &Database) -> Arc<dyn AuthzPort> {
     Arc::new(PgAuthz::new(db))
 }
 
+/// How long the outbox's request-path lease outlives `authz.pyloros.write_timeout_ms` (design
+/// D-2.4): the commit and the claim transaction come before the delivery starts. Keep it equal
+/// to the outbox's margin.
+pub const DELIVERY_MARGIN: Duration = Duration::from_secs(1);
+
 /// The decision cache (decision B7) in front of `graph`. A background task follows the event
-/// bus and clears it when another node changes the graph, with a quiet period as long as the
-/// outbox's delivery window. `authz.cache_ttl_seconds = 0` disables the cache. Needs a Tokio
-/// runtime.
+/// bus and clears a tenant when another node changes its graph, with a quiet period covering
+/// the request path's whole delivery (`write_timeout_ms` plus [`DELIVERY_MARGIN`]).
+/// `authz.cache_ttl_seconds = 0` disables the cache. Needs a Tokio runtime.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "wired over the Pyloros RebacPort by W2-AUTHZ")
@@ -32,7 +37,7 @@ pub fn decision_cache(
         return graph;
     }
     let cache = CachedRebac::new(graph, Duration::from_secs(ttl));
-    let quiet = Duration::from_millis(config.authz.pyloros.write_timeout_ms);
+    let quiet = quiet_period(config);
     let invalidator =
         CacheInvalidator::new(cache.clone(), super::postgres::unit_of_work(db), quiet);
     let bus = super::event_bus::event_bus(db);
@@ -40,6 +45,11 @@ pub fn decision_cache(
         tracing::warn!(error = %err, "decision cache invalidation failed; cache cleared");
     }));
     Arc::new(cache)
+}
+
+/// How long a tenant cleared from the bus stores no decision.
+fn quiet_period(config: &Config) -> Duration {
+    Duration::from_millis(config.authz.pyloros.write_timeout_ms) + DELIVERY_MARGIN
 }
 
 #[cfg(test)]
@@ -55,6 +65,13 @@ mod tests {
             max_connections: 1,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn the_quiet_period_covers_the_whole_delivery() {
+        let mut config = Config::default();
+        config.authz.pyloros.write_timeout_ms = 2000;
+        assert_eq!(quiet_period(&config), Duration::from_secs(3));
     }
 
     #[tokio::test]

@@ -3,30 +3,35 @@
 //! Decisions are cached per `(tenant, user, permission, object)` for `authz.cache_ttl_seconds`
 //! (5 s by default). Only allows and denials are cached; an undetermined answer or an error
 //! never is, so a Pyloros outage is never remembered as a decision. A relationship write
-//! through this cache drops every entry before it returns (same-node revocation); other nodes
-//! drop theirs when the event bus wakes them with a graph-changing event
-//! ([`super::invalidation`]).
+//! through this cache drops its tenant's entries before it returns (same-node revocation);
+//! other nodes drop theirs when the event bus wakes them with a graph-changing event of that
+//! tenant ([`super::invalidation`]). Clears are per tenant, so one busy tenant does not switch
+//! the cache off for the others.
 //!
 //! A check that was in flight while the cache was cleared does not store its answer: the
-//! answer may predate the change. Every clear bumps a generation counter, and an answer is
-//! kept only if the generation did not move while it was computed.
+//! answer may predate the change. Every clear bumps a generation counter (one for all tenants:
+//! it only costs the few answers in flight at that moment), and an answer is kept only if the
+//! generation did not move while it was computed.
 //!
-//! A clear from another node also starts a quiet period ([`CachedRebac::invalidate_for`]):
-//! the event commits before the outbox delivers the relationship write to Pyloros, so for a
-//! moment Pyloros still answers with the old graph. Answers are passed through but not stored
-//! until the delivery window has passed.
+//! A clear from another node also starts a quiet period for its tenants
+//! ([`CachedRebac::invalidate_tenants_for`]): the event commits before the outbox delivers the
+//! relationship write to Pyloros, so for a moment Pyloros still answers with the old graph.
+//! Answers are passed through but not stored while it lasts, and neither is an answer to a
+//! check *sent* during it, even if it returns after the period ended: Pyloros may have read the
+//! old graph.
 //!
-//! Dropping everything on a write is deliberately coarse: a `parent` or grant change affects
-//! every descendant's decisions, which the cache cannot enumerate, and writes are rare next to
-//! checks.
+//! Dropping a whole tenant on a write is deliberately coarse: a `parent` or grant change
+//! affects every descendant's decisions, which the cache cannot enumerate, and writes are rare
+//! next to checks.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use moka::sync::Cache;
-use rustdrive_domain::{BulkCheck, Check, Lookup, RelationshipBatch};
+use rustdrive_domain::{BulkCheck, Check, Lookup, RelationshipBatch, TenantId};
 
 use crate::ports::{Decision, LookupPage, RebacError, RebacPort, ResourcePage};
 
@@ -38,10 +43,46 @@ const MAX_ENTRIES: u64 = 100_000;
 pub struct CachedRebac {
     inner: Arc<dyn RebacPort>,
     decisions: Cache<Check, Decision>,
-    /// Bumped by every clear; shared by clones.
+    /// Bumped by every clear, whatever its tenants; shared by clones.
     generation: Arc<AtomicU64>,
-    /// Nothing is stored before this instant; shared by clones.
-    quiet_until: Arc<Mutex<Option<Instant>>>,
+    /// When the quiet periods end; shared by clones.
+    quiet: Arc<Mutex<QuietPeriods>>,
+}
+
+/// Quiet periods: one for every tenant (the log could not be read) and one per tenant.
+#[derive(Debug, Default)]
+struct QuietPeriods {
+    all: Option<Instant>,
+    tenants: HashMap<TenantId, Instant>,
+}
+
+impl QuietPeriods {
+    fn covers(&self, tenant: TenantId, now: Instant) -> bool {
+        let until = self.all.max(self.tenants.get(&tenant).copied());
+        until.is_some_and(|until| now < until)
+    }
+
+    fn extend(&mut self, tenants: Option<&[TenantId]>, until: Instant) {
+        let Some(tenants) = tenants else {
+            self.all = self.all.max(Some(until));
+            return;
+        };
+        // Ended periods are dropped so the map stays as small as the tenants recently changed.
+        let now = Instant::now();
+        self.tenants.retain(|_, end| *end > now);
+        for tenant in tenants {
+            let end = self.tenants.entry(*tenant).or_insert(until);
+            *end = (*end).max(until);
+        }
+    }
+}
+
+/// What the cache knew when a check was sent; see [`CachedRebac::remember`].
+#[derive(Debug, Clone, Copy)]
+struct Ticket {
+    generation: u64,
+    /// The check's tenant was in a quiet period.
+    quiet: bool,
 }
 
 impl CachedRebac {
@@ -51,54 +92,80 @@ impl CachedRebac {
             decisions: Cache::builder()
                 .time_to_live(ttl)
                 .max_capacity(MAX_ENTRIES)
+                .support_invalidation_closures()
                 .build(),
             generation: Arc::new(AtomicU64::new(0)),
-            quiet_until: Arc::new(Mutex::new(None)),
+            quiet: Arc::new(Mutex::new(QuietPeriods::default())),
         }
     }
 
-    /// Drops every cached decision (a relationship changed somewhere).
+    /// Drops every cached decision (relationships changed somewhere, tenants unknown).
     pub fn invalidate_all(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.decisions.invalidate_all();
     }
 
-    /// Drops every cached decision and stores none for `quiet`: the change may not have
-    /// reached the graph yet.
-    pub fn invalidate_for(&self, quiet: Duration) {
-        let until = Instant::now() + quiet;
-        {
-            let mut slot = self
-                .quiet_until
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *slot = (*slot).max(Some(until));
+    /// Drops the cached decisions of `tenants`.
+    pub fn invalidate_tenants(&self, tenants: &[TenantId]) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        let tenants: HashSet<TenantId> = tenants.iter().copied().collect();
+        let dropped = self
+            .decisions
+            .invalidate_entries_if(move |check, _| tenants.contains(&check.tenant()));
+        if dropped.is_err() {
+            // Not expected: the cache is built with invalidation closures.
+            self.decisions.invalidate_all();
         }
+    }
+
+    /// [`Self::invalidate_all`], and stores nothing for `quiet`: the change may not have
+    /// reached the graph yet.
+    pub fn invalidate_all_for(&self, quiet: Duration) {
+        self.start_quiet(None, quiet);
         self.invalidate_all();
     }
 
-    fn quiet(&self) -> bool {
-        let slot = self
-            .quiet_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        slot.is_some_and(|until| Instant::now() < until)
+    /// [`Self::invalidate_tenants`], and stores nothing of `tenants` for `quiet`: the change
+    /// may not have reached the graph yet.
+    pub fn invalidate_tenants_for(&self, tenants: &[TenantId], quiet: Duration) {
+        self.start_quiet(Some(tenants), quiet);
+        self.invalidate_tenants(tenants);
     }
 
-    /// The generation to pass to [`Self::remember`]; read it before asking the inner port.
+    /// Starts before the generation moves, so a check sent in between holds a quiet ticket.
+    fn start_quiet(&self, tenants: Option<&[TenantId]>, quiet: Duration) {
+        let until = Instant::now() + quiet;
+        self.quiet_periods().extend(tenants, until);
+    }
+
+    fn quiet_periods(&self) -> std::sync::MutexGuard<'_, QuietPeriods> {
+        self.quiet.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
 
-    /// Stores a decision computed since `asked_at`, unless the cache was cleared meanwhile.
-    /// Insert first, then re-read: a clear that lands between the two is seen and undone; one
-    /// that lands after the re-read removes the entry itself.
-    fn remember(&self, check: &Check, decision: Decision, asked_at: u64) {
-        if decision == Decision::Undetermined || self.generation() != asked_at || self.quiet() {
+    /// Take it before asking the inner port and pass it to [`Self::remember`].
+    fn ticket(&self, tenant: TenantId) -> Ticket {
+        let generation = self.generation();
+        let quiet = self.quiet_periods().covers(tenant, Instant::now());
+        Ticket { generation, quiet }
+    }
+
+    /// Stores a decision asked for with `ticket`, unless the check was sent during a quiet
+    /// period or the cache was cleared since (a quiet period that started later moved the
+    /// generation too). Insert first, then re-read: a clear that lands between the two is seen
+    /// and undone; one that lands after the re-read removes the entry itself.
+    fn remember(&self, check: &Check, decision: Decision, ticket: Ticket) {
+        if decision == Decision::Undetermined
+            || ticket.quiet
+            || self.generation() != ticket.generation
+        {
             return;
         }
         self.decisions.insert(check.clone(), decision);
-        if self.generation() != asked_at {
+        if self.generation() != ticket.generation {
             self.decisions.invalidate(check);
         }
     }
@@ -110,9 +177,9 @@ impl RebacPort for CachedRebac {
         if let Some(hit) = self.decisions.get(check) {
             return Ok(hit);
         }
-        let asked_at = self.generation();
+        let ticket = self.ticket(check.tenant());
         let decision = self.inner.check(check).await?;
-        self.remember(check, decision, asked_at);
+        self.remember(check, decision, ticket);
         Ok(decision)
     }
 
@@ -131,13 +198,13 @@ impl RebacPort for CachedRebac {
         }
         let request = BulkCheck::new(checks.tenant(), checks.user().clone(), misses)
             .map_err(|e| RebacError::Rejected(e.to_string()))?;
-        let asked_at = self.generation();
+        let ticket = self.ticket(checks.tenant());
         let mut fresh = self.inner.check_bulk(&request).await?.into_iter();
         let mut out = Vec::with_capacity(all.len());
         for (check, hit) in all.into_iter().zip(cached) {
             let decision = hit.unwrap_or_else(|| {
                 let d = fresh.next().unwrap_or(Decision::Undetermined);
-                self.remember(&check, d, asked_at);
+                self.remember(&check, d, ticket);
                 d
             });
             out.push(decision);
@@ -156,7 +223,7 @@ impl RebacPort for CachedRebac {
     async fn write(&self, batch: &RelationshipBatch) -> Result<(), RebacError> {
         let result = self.inner.write(batch).await;
         // Also on failure: the write may have landed before the error.
-        self.invalidate_all();
+        self.invalidate_tenants(&[batch.tenant()]);
         result
     }
 }
@@ -280,10 +347,10 @@ mod tests {
         assert_eq!(cache.decisions.get(&read("u")), None, "not stored");
     }
 
-    /// A Pyloros timeout reaches the cache as `Unavailable` (the adapter bounds every call by
-    /// `authz.pyloros.request_timeout_ms`): it fails closed with 503 and is never remembered.
+    /// An unavailable graph (what the Pyloros adapter answers on a timeout or a 5xx) fails
+    /// closed with 503 and is never remembered.
     #[tokio::test]
-    async fn a_timeout_fails_closed_and_is_never_cached() {
+    async fn an_unavailable_graph_fails_closed_and_is_never_cached() {
         let (fake, cache) = cached();
         fake.write(&viewer("u")).await.unwrap();
         fake.set_unavailable(true);
@@ -312,7 +379,7 @@ mod tests {
         let (fake, cache) = cached();
         fake.write(&viewer("u")).await.unwrap();
         cache.check(&read("u")).await.unwrap();
-        cache.invalidate_for(Duration::from_millis(50));
+        cache.invalidate_tenants_for(&[T], Duration::from_millis(50));
         assert_eq!(cache.check(&read("u")).await.unwrap(), Decision::Allowed);
         assert_eq!(
             cache.decisions.get(&read("u")),
@@ -322,6 +389,113 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         cache.check(&read("u")).await.unwrap();
         assert_eq!(cache.decisions.get(&read("u")), Some(Decision::Allowed));
+    }
+
+    /// An inner port that answers only after `delay`: the graph is read at once, the answer
+    /// arrives later.
+    #[derive(Debug)]
+    struct Slow {
+        fake: Arc<FakeRebac>,
+        delay: Duration,
+    }
+
+    #[async_trait]
+    impl RebacPort for Slow {
+        async fn check(&self, check: &Check) -> Result<Decision, RebacError> {
+            let decision = self.fake.check(check).await;
+            tokio::time::sleep(self.delay).await;
+            decision
+        }
+        async fn check_bulk(&self, checks: &BulkCheck) -> Result<Vec<Decision>, RebacError> {
+            let decisions = self.fake.check_bulk(checks).await;
+            tokio::time::sleep(self.delay).await;
+            decisions
+        }
+        async fn lookup_resources(
+            &self,
+            lookup: &Lookup,
+            page: &LookupPage,
+        ) -> Result<ResourcePage, RebacError> {
+            self.fake.lookup_resources(lookup, page).await
+        }
+        async fn write(&self, batch: &RelationshipBatch) -> Result<(), RebacError> {
+            self.fake.write(batch).await
+        }
+    }
+
+    /// A check sent during a quiet period reads the old graph (the revocation is not delivered
+    /// yet) and answers after the period ended: the answer must not be stored.
+    #[tokio::test]
+    async fn an_answer_to_a_check_sent_while_quiet_is_not_cached() {
+        let fake = Arc::new(FakeRebac::default());
+        fake.write(&viewer("u")).await.unwrap();
+        let slow = Arc::new(Slow {
+            fake: fake.clone(),
+            delay: Duration::from_millis(80),
+        });
+        let cache = CachedRebac::new(slow, Duration::from_secs(5));
+        let quiet = Duration::from_millis(40);
+
+        cache.invalidate_tenants_for(&[T], quiet);
+        assert_eq!(cache.check(&read("u")).await.unwrap(), Decision::Allowed);
+        assert!(!cache.ticket(T).quiet, "the period ended before the answer");
+        assert_eq!(cache.decisions.get(&read("u")), None, "not stored");
+
+        cache.invalidate_tenants_for(&[T], quiet);
+        let bulk = BulkCheck::new(T, SubjectId::new("u"), vec![(file(), Access::Read)]).unwrap();
+        assert_eq!(cache.check_bulk(&bulk).await.unwrap(), [Decision::Allowed]);
+        assert_eq!(cache.decisions.get(&read("u")), None, "not stored");
+
+        cache.check(&read("u")).await.unwrap();
+        assert_eq!(cache.decisions.get(&read("u")), Some(Decision::Allowed));
+    }
+
+    const OTHER: TenantId = TenantId::from_uuid(Uuid::from_u128(0xB));
+
+    fn other_read() -> Check {
+        let object = ObjectRef::file(OTHER, NodeId::from_uuid(Uuid::from_u128(1)));
+        Check::new(OTHER, SubjectId::new("u"), Access::Read, object).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_clear_keeps_other_tenants_cached_and_storing() {
+        let (_, cache) = cached();
+        cache.check(&read("u")).await.unwrap();
+        cache.check(&other_read()).await.unwrap();
+
+        cache.invalidate_tenants_for(&[T], Duration::from_secs(60));
+        assert_eq!(cache.decisions.get(&read("u")), None);
+        assert_eq!(cache.decisions.get(&other_read()), Some(Decision::Denied));
+
+        cache.invalidate_tenants(&[OTHER]);
+        cache.check(&other_read()).await.unwrap();
+        assert_eq!(
+            cache.decisions.get(&other_read()),
+            Some(Decision::Denied),
+            "the other tenant is not quiet"
+        );
+        cache.check(&read("u")).await.unwrap();
+        assert_eq!(cache.decisions.get(&read("u")), None, "this one is");
+    }
+
+    #[tokio::test]
+    async fn a_write_drops_only_its_tenant() {
+        let (_, cache) = cached();
+        cache.check(&read("u")).await.unwrap();
+        cache.check(&other_read()).await.unwrap();
+        cache.write(&viewer("u")).await.unwrap();
+        assert_eq!(cache.decisions.get(&read("u")), None);
+        assert_eq!(cache.decisions.get(&other_read()), Some(Decision::Denied));
+    }
+
+    #[tokio::test]
+    async fn a_clear_of_every_tenant_is_quiet_for_every_tenant() {
+        let (_, cache) = cached();
+        cache.check(&other_read()).await.unwrap();
+        cache.invalidate_all_for(Duration::from_secs(60));
+        assert_eq!(cache.decisions.get(&other_read()), None);
+        cache.check(&other_read()).await.unwrap();
+        assert_eq!(cache.decisions.get(&other_read()), None, "quiet");
     }
 
     #[tokio::test]

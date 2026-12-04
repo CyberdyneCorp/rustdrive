@@ -1,21 +1,24 @@
 //! Cross-node invalidation of the decision cache (decision B7, task 2.5).
 //!
 //! Every node follows the [`EventBus`]. On a wake-up it reads the safe watermark, asks the
-//! event log whether a graph-changing event ([`INVALIDATING_KINDS`]) committed since the last
-//! watermark it read, and if so clears its [`CachedRebac`] with a quiet period as long as the
-//! outbox's delivery window. The wake-up's `seq` only lets it skip what it has already read;
-//! [`Wake::Resync`] (a reconnect, a lagging subscriber) re-reads from the last watermark, so a
-//! lost wake-up delays a clear until the next one but never loses it. When the log cannot be
-//! read, the cache is cleared anyway and the watermark stays where it was.
+//! event log which tenants committed a graph-changing event ([`INVALIDATING_KINDS`]) since the
+//! last watermark it read, and clears those tenants in its [`CachedRebac`] with a quiet period
+//! as long as the outbox's delivery window. The wake-up's `seq` only lets it skip what it has
+//! already read; [`Wake::Resync`] (a reconnect, a lagging subscriber) re-reads from the last
+//! watermark, so a lost wake-up delays a clear until the next one but never loses it.
+//!
+//! When the log cannot be read, or the watermark does not settle within
+//! [`WATERMARK_WAIT`] (an open event writer anywhere), every tenant is cleared and the
+//! watermark stays where it was: a slow writer must not hold a revocation past the 2 s bound.
 //!
 //! The writing node does not wait for this: its relationship write goes through the cache,
-//! which clears itself (`CachedRebac::write`).
+//! which clears its tenant itself (`CachedRebac::write`).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use rustdrive_domain::{EventKind, EventSeq};
+use rustdrive_domain::{EventKind, EventSeq, TenantId};
 
 use super::CachedRebac;
 use crate::error::AppError;
@@ -27,8 +30,8 @@ use crate::uow::UnitOfWork;
 ///
 /// Creations (`file.created`, `drive.created`) are left out on purpose: a new object only adds
 /// access, so the worst stale answer is a denial cached for the new object before its tuples
-/// landed, which expires with the TTL. Including them would clear every node's cache on
-/// every upload.
+/// landed, which expires with the TTL. Including them would clear a tenant's cache on every
+/// upload.
 pub const INVALIDATING_KINDS: &[EventKind] = &[
     EventKind::PermissionAdded,
     EventKind::PermissionRemoved,
@@ -38,15 +41,28 @@ pub const INVALIDATING_KINDS: &[EventKind] = &[
     EventKind::DriveMemberRemoved,
 ];
 
+/// How long a wake-up waits for open event writers before clearing every tenant instead.
+/// Well under the 2 s bound on a cross-node revocation.
+pub const WATERMARK_WAIT: Duration = Duration::from_millis(200);
+
 /// How long to wait before subscribing again after the bus refused.
 const RESUBSCRIBE_AFTER: Duration = Duration::from_secs(1);
+
+/// What changed since the last watermark.
+#[derive(Debug, PartialEq, Eq)]
+enum Changed {
+    /// These tenants' graphs (none: nothing to clear).
+    Tenants(Vec<TenantId>),
+    /// Anything may have: the first read knows no watermark yet.
+    Unknown,
+}
 
 /// Follows the event log for one node's cache.
 #[derive(Debug)]
 pub struct CacheInvalidator {
     cache: CachedRebac,
     uow: Arc<dyn UnitOfWork>,
-    /// The outbox's delivery window (`authz.pyloros.write_timeout_ms`).
+    /// How long a cleared tenant stores nothing: the outbox's delivery window.
     quiet: Duration,
     /// The last watermark read; `None` until the first read.
     seen: Option<EventSeq>,
@@ -86,35 +102,44 @@ impl CacheInvalidator {
         }
     }
 
-    /// Handles one wake-up. When the event log cannot be read the cache is cleared anyway
-    /// and the error returned.
+    /// Handles one wake-up. When the event log cannot be read every tenant is cleared and
+    /// the error returned.
     pub async fn on_wake(&mut self, wake: Wake) -> Result<(), AppError> {
         if let (Wake::Committed(seq), Some(seen)) = (wake, self.seen)
             && seq <= seen
         {
             return Ok(());
         }
-        let changed = self.changed().await;
-        if !matches!(changed, Ok(false)) {
-            self.cache.invalidate_for(self.quiet);
+        match self.changed().await {
+            Ok(Changed::Tenants(tenants)) if tenants.is_empty() => Ok(()),
+            Ok(Changed::Tenants(tenants)) => {
+                self.cache.invalidate_tenants_for(&tenants, self.quiet);
+                Ok(())
+            }
+            Ok(Changed::Unknown) => {
+                self.cache.invalidate_all_for(self.quiet);
+                Ok(())
+            }
+            Err(err) => {
+                self.cache.invalidate_all_for(self.quiet);
+                Err(err)
+            }
         }
-        changed.map(drop)
     }
 
-    /// Whether a graph-changing event committed since the last watermark; advances it. Before
-    /// the first read the answer is `true`: nothing is known.
-    async fn changed(&mut self) -> Result<bool, AppError> {
+    /// What changed since the last watermark; advances it.
+    async fn changed(&mut self) -> Result<Changed, AppError> {
         let mut tx = self.uow.begin().await?;
         let reader = tx.event_reader();
-        let up_to = reader.safe_watermark().await?;
+        let up_to = reader.safe_watermark_within(WATERMARK_WAIT).await?;
         let changed = match self.seen {
-            None => true,
-            Some(after) if up_to > after => {
+            None => Changed::Unknown,
+            Some(after) if up_to > after => Changed::Tenants(
                 reader
-                    .any_of_kinds(after, up_to, INVALIDATING_KINDS)
-                    .await?
-            }
-            Some(_) => false,
+                    .tenants_with_kinds(after, up_to, INVALIDATING_KINDS)
+                    .await?,
+            ),
+            Some(_) => Changed::Tenants(Vec::new()),
         };
         tx.rollback().await?;
         self.seen = Some(up_to);
@@ -179,10 +204,14 @@ mod tests {
     impl Node {
         /// Another node commits an event (no wake-up yet).
         async fn commit(&self, kind: EventKind) -> EventSeq {
+            self.commit_in(T, kind).await
+        }
+
+        async fn commit_in(&self, tenant: TenantId, kind: EventKind) -> EventSeq {
             let mut tx = self.uow.begin().await.unwrap();
             let seq = tx
                 .events()
-                .append(&NewEvent::new(T, kind, None))
+                .append(&NewEvent::new(tenant, kind, None))
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -223,6 +252,18 @@ mod tests {
         let mut n = node().await;
         n.cached_allow().await;
         let seq = n.commit(EventKind::FileRenamed).await;
+        n.invalidator.on_wake(Wake::Committed(seq)).await.unwrap();
+        let calls = n.graph.calls();
+        n.cached_allow().await;
+        assert_eq!(n.graph.calls(), calls, "served from the cache");
+    }
+
+    #[tokio::test]
+    async fn a_revocation_in_another_tenant_keeps_this_tenant_cached() {
+        let mut n = node().await;
+        n.cached_allow().await;
+        let other = TenantId::from_uuid(Uuid::from_u128(0xB));
+        let seq = n.commit_in(other, EventKind::PermissionRemoved).await;
         n.invalidator.on_wake(Wake::Committed(seq)).await.unwrap();
         let calls = n.graph.calls();
         n.cached_allow().await;
@@ -312,7 +353,11 @@ mod tests {
         n.cached_allow().await;
         let bus = Arc::new(FakeEventBus::default());
         let invalidator = CacheInvalidator::new(n.cache.clone(), n.uow.clone(), QUIET);
-        let task = tokio::spawn(invalidator.run(bus.clone(), |err| panic!("{err}")));
+        let errors = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = errors.clone();
+        let task = tokio::spawn(invalidator.run(bus.clone(), move |err| {
+            seen.lock().unwrap().push(err.to_string());
+        }));
         let seq = n.revoke().await;
         // Publish until the runner has subscribed and caught up.
         let denied = async {
@@ -328,5 +373,6 @@ mod tests {
             .await
             .unwrap();
         task.abort();
+        assert!(errors.lock().unwrap().is_empty(), "{errors:?}");
     }
 }

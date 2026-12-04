@@ -18,10 +18,42 @@ use uuid::Uuid;
 
 const WAIT: Duration = Duration::from_secs(5);
 
-/// A migrated database and its URL.
-async fn fresh_db() -> Option<(Database, String)> {
+/// A migrated database of its own, dropped with the guard.
+struct TestDb {
+    db: Database,
+    url: String,
+    admin_url: String,
+    name: String,
+}
+
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        let (url, name) = (self.admin_url.clone(), self.name.clone());
+        // Drop runs inside the test's runtime, so the cleanup gets a runtime of its own.
+        let cleanup = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+                let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut admin)
+                    .await
+                    .unwrap();
+            });
+        });
+        let _ = cleanup.join();
+    }
+}
+
+async fn fresh_db() -> Option<TestDb> {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
+    let Ok(admin_url) = std::env::var("RUSTDRIVE_TEST_DATABASE_URL") else {
+        eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL unset");
+        return None;
+    };
     let name = format!(
         "rd_test_bus_{}_{}_{}",
         std::time::SystemTime::now()
@@ -41,7 +73,12 @@ async fn fresh_db() -> Option<(Database, String)> {
     let url = format!("{base}/{name}");
     let db = connect(&url);
     db.migrate().await.unwrap();
-    Some((db, url))
+    Some(TestDb {
+        db,
+        url,
+        admin_url,
+        name,
+    })
 }
 
 fn connect(url: &str) -> Database {
@@ -52,14 +89,16 @@ fn connect(url: &str) -> Database {
     .unwrap()
 }
 
-async fn seed_tenant(db: &Database) -> TenantId {
-    let id = Uuid::from_u128(1);
+async fn seed_tenant(db: &Database, n: u8) -> TenantId {
+    let id = Uuid::from_u128(u128::from(n));
     sqlx::query(
         "INSERT INTO tenants (id, org_id, name, short_id, kms_key_id, convergence_secret_wrapped,
                               locator_secret_wrapped, object_secret_wrapped)
-         VALUES ($1, 'org-1', 'Org', 'org1', 'k', '\\x00', '\\x00', '\\x00')",
+         VALUES ($1, $2, 'Org', $3, 'k', '\\x00', '\\x00', '\\x00')",
     )
     .bind(id)
+    .bind(format!("org-{n}"))
+    .bind(format!("org{n}"))
     .execute(db.pool())
     .await
     .unwrap();
@@ -85,11 +124,11 @@ async fn append(uow: &PgUnitOfWork, tenant: TenantId, kind: EventKind) -> (Box<d
 
 #[tokio::test]
 async fn a_publish_wakes_subscribers_on_every_node() {
-    let Some((db, url)) = fresh_db().await else {
+    let Some(test) = fresh_db().await else {
         return;
     };
-    let here = PgEventBus::new(&db);
-    let there = PgEventBus::new(&connect(&url));
+    let here = PgEventBus::new(&test.db);
+    let there = PgEventBus::new(&connect(&test.url));
     let mut a = here.subscribe().await.unwrap();
     let mut b = there.subscribe().await.unwrap();
     let mut a2 = here.subscribe().await.unwrap();
@@ -102,12 +141,13 @@ async fn a_publish_wakes_subscribers_on_every_node() {
 
 #[tokio::test]
 async fn a_commit_publishes_its_highest_seq_and_a_rollback_nothing() {
-    let Some((db, url)) = fresh_db().await else {
+    let Some(test) = fresh_db().await else {
         return;
     };
-    let tenant = seed_tenant(&db).await;
-    let uow = PgUnitOfWork::new(&db).with_bus(Arc::new(PgEventBus::new(&db)));
-    let other_node = PgEventBus::new(&connect(&url));
+    let db = &test.db;
+    let tenant = seed_tenant(db, 1).await;
+    let uow = PgUnitOfWork::new(db).with_bus(Arc::new(PgEventBus::new(db)));
+    let other_node = PgEventBus::new(&connect(&test.url));
     let mut wakeups = other_node.subscribe().await.unwrap();
 
     let (doomed, _) = append(&uow, tenant, EventKind::PermissionAdded).await;
@@ -131,12 +171,12 @@ async fn a_commit_publishes_its_highest_seq_and_a_rollback_nothing() {
 
 #[tokio::test]
 async fn a_dropped_listener_reconnects_and_asks_for_a_resync() {
-    let Some((db, url)) = fresh_db().await else {
+    let Some(test) = fresh_db().await else {
         return;
     };
-    let bus = PgEventBus::new(&db);
+    let bus = PgEventBus::new(&test.db);
     let mut wakeups = bus.subscribe().await.unwrap();
-    let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+    let mut admin = sqlx::PgConnection::connect(&test.url).await.unwrap();
     let killed: Vec<bool> = sqlx::query_scalar(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
          WHERE datname = current_database() AND pid <> pg_backend_pid()
@@ -158,37 +198,73 @@ async fn a_dropped_listener_reconnects_and_asks_for_a_resync() {
 }
 
 #[tokio::test]
-async fn the_invalidation_query_finds_kinds_in_any_tenant_within_the_range() {
-    let Some((db, _)) = fresh_db().await else {
+async fn the_invalidation_query_names_each_tenant_with_kinds_in_the_range() {
+    let Some(test) = fresh_db().await else {
         return;
     };
-    let tenant = seed_tenant(&db).await;
-    let uow = PgUnitOfWork::new(&db);
-    let (tx, renamed) = append(&uow, tenant, EventKind::FileRenamed).await;
-    tx.commit().await.unwrap();
-    let (tx, revoked) = append(&uow, tenant, EventKind::PermissionRemoved).await;
-    tx.commit().await.unwrap();
+    let db = &test.db;
+    let (one, two) = (seed_tenant(db, 1).await, seed_tenant(db, 2).await);
+    let uow = PgUnitOfWork::new(db);
+    let mut last = EventSeq(0);
+    let mut seqs = Vec::new();
+    for (tenant, kind) in [
+        (one, EventKind::FileRenamed),
+        (one, EventKind::PermissionRemoved),
+        (two, EventKind::FileMoved),
+        (one, EventKind::FileMoved),
+    ] {
+        let (tx, seq) = append(&uow, tenant, kind).await;
+        tx.commit().await.unwrap();
+        seqs.push(seq);
+        last = seq;
+    }
+    let [renamed, revoked, moved_two, _] = seqs[..] else {
+        unreachable!()
+    };
 
     let mut tx = uow.begin().await.unwrap();
     let reader = tx.event_reader();
     let kinds = [EventKind::PermissionRemoved, EventKind::FileMoved];
-    assert!(
-        reader
-            .any_of_kinds(EventSeq(0), revoked, &kinds)
-            .await
-            .unwrap()
-    );
-    assert!(reader.any_of_kinds(renamed, revoked, &kinds).await.unwrap());
-    assert!(
-        !reader
-            .any_of_kinds(EventSeq(0), renamed, &kinds)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !reader
-            .any_of_kinds(revoked, EventSeq(i64::MAX), &kinds)
-            .await
-            .unwrap()
-    );
+    let mut every = reader
+        .tenants_with_kinds(EventSeq(0), last, &kinds)
+        .await
+        .unwrap();
+    every.sort_unstable();
+    assert_eq!(every, [one, two], "each tenant once");
+    let found = reader.tenants_with_kinds(renamed, revoked, &kinds).await;
+    assert_eq!(found.unwrap(), [one]);
+    let found = reader.tenants_with_kinds(revoked, moved_two, &kinds).await;
+    assert_eq!(found.unwrap(), [two], "the other tenant");
+    let found = reader
+        .tenants_with_kinds(EventSeq(0), renamed, &kinds)
+        .await;
+    assert_eq!(found.unwrap(), [], "a kind outside the list");
+    let found = reader
+        .tenants_with_kinds(last, EventSeq(i64::MAX), &kinds)
+        .await;
+    assert_eq!(found.unwrap(), [], "nothing after the range");
+}
+
+/// The decision cache's invalidator bounds its wait for open writers (task 2.5).
+#[tokio::test]
+async fn the_watermark_wait_can_be_bounded() {
+    let Some(test) = fresh_db().await else {
+        return;
+    };
+    let db = &test.db;
+    let tenant = seed_tenant(db, 1).await;
+    let uow = PgUnitOfWork::new(db);
+    let (open, _) = append(&uow, tenant, EventKind::FileRenamed).await;
+
+    let mut tx = uow.begin().await.unwrap();
+    let started = std::time::Instant::now();
+    let err = tx
+        .event_reader()
+        .safe_watermark_within(Duration::from_millis(100))
+        .await
+        .unwrap_err();
+    let waited = started.elapsed();
+    assert_eq!(err.code(), rustdrive_application::ErrorCode::Unavailable);
+    assert!(waited < Duration::from_secs(1), "waited {waited:?}");
+    open.rollback().await.unwrap();
 }

@@ -5,6 +5,8 @@
 //! sequence number is in flight (see `migrations/0250_events_feed.sql` for how Postgres
 //! tracks it).
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use rustdrive_domain::{
     DriveId, Event, EventKind, EventSeq, FeedVisibility, SubjectId, TenantId, Timestamp,
@@ -64,17 +66,21 @@ pub trait EventReader: Send {
     /// briefly for in-flight writers; answers `unavailable` if they do not finish in time.
     async fn safe_watermark(&mut self) -> Result<EventSeq, AppError>;
 
+    /// [`Self::safe_watermark`], waiting at most `max_wait` for in-flight writers.
+    async fn safe_watermark_within(&mut self, max_wait: Duration) -> Result<EventSeq, AppError>;
+
     /// Matching events in sequence order.
     async fn read(&mut self, query: &EventQuery) -> Result<Vec<Event>, AppError>;
 
-    /// Whether an event of one of `kinds`, in any tenant, has a `seq` in `(after, up_to]`.
-    /// Node-local consumers of the event bus use it (the decision cache's invalidation).
-    async fn any_of_kinds(
+    /// The tenants, across the whole log, with an event of one of `kinds` whose `seq` is in
+    /// `(after, up_to]`, each once. Node-local consumers of the event bus use it (the decision
+    /// cache's invalidation).
+    async fn tenants_with_kinds(
         &mut self,
         after: EventSeq,
         up_to: EventSeq,
         kinds: &[EventKind],
-    ) -> Result<bool, AppError>;
+    ) -> Result<Vec<TenantId>, AppError>;
 
     /// The oldest event of `tenant` still retained. Informational (operations, tests): the feed
     /// does not use it to expire cursors, because a gap before it may hold only other tenants'
