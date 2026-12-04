@@ -14,7 +14,7 @@ use rustdrive_application::auth::Caller;
 use rustdrive_application::auth::TenantResolver;
 use rustdrive_application::auth::roles::permissions_for;
 use rustdrive_application::fakes::{
-    FakeAuditLog, FakeBlobStore, FakeClock, FakeHooks, FakeKms, FakeSingletonLock,
+    BlobCalls, FakeAuditLog, FakeBlobStore, FakeClock, FakeHooks, FakeKms, FakeSingletonLock,
 };
 use rustdrive_application::jobs::{SingletonRunner, Step};
 use rustdrive_application::ports::Clock;
@@ -568,14 +568,11 @@ async fn stars_are_per_user_and_listed_newest_first() {
     listed.extend(rest.items);
     let mut expected = ids.clone();
     expected.sort_unstable_by(|a, b| b.cmp(a));
-    assert_eq!(listed, expected, "same instant: newest ID first");
+    assert_eq!(listed, expected, "newest first");
     let bob = SubjectId::new("bob");
-    assert!(
-        stars
-            .starred_among(alice.tenant, &bob, &ids)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        stars.starred_among(alice.tenant, &bob, &ids).await.unwrap(),
+        []
     );
     assert!(
         stars
@@ -618,7 +615,7 @@ async fn copying_a_folder_subtree_writes_no_blob_bytes() {
         2
     );
     drop(tx);
-    assert_eq!(w.blobs.calls(), Default::default());
+    assert_eq!(w.blobs.calls(), BlobCalls::default());
 }
 
 async fn fresh_db() -> Option<Database> {
