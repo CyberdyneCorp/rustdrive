@@ -25,6 +25,10 @@ The browser SHALL let users create folders, rename, move, copy, star, trash and 
 ### Requirement: Upload queue
 Users SHALL upload files and folders by picker or drag-and-drop. Uploads SHALL be resumable, show per-file progress, support pause, resume and cancel, and resume after a page reload.
 
+#### Scenario: Upload a folder
+- **WHEN** a user drops or picks a folder that contains files and subfolders
+- **THEN** the app SHALL create the same folders under the open folder, reusing a folder of the same name that already exists there, and upload each file into its folder
+
 #### Scenario: Reload during upload
 - **WHEN** a user reloads the page while a large upload is in progress
 - **THEN** the queue SHALL list the upload and resume it from the server's offset
