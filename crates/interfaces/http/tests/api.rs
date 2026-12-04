@@ -252,6 +252,30 @@ async fn post_files_dispatches_on_upload_type_and_content_type() {
 }
 
 #[tokio::test]
+async fn post_files_authenticates_before_rejecting_the_body() {
+    let req = request(Method::POST, "/v1/files", None)
+        .header("content-type", "text/plain")
+        .body(Body::from("hello"))
+        .unwrap();
+    let (status, code) = problem(req).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (StatusCode::UNAUTHORIZED, "unauthenticated")
+    );
+
+    let req = empty(Method::POST, "/v1/files?uploadType=multipart", None);
+    let (status, _) = problem(req).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let req = empty(Method::POST, "/v1/files?uploadType=multipart", Some(READER));
+    let (status, code) = problem(req).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (StatusCode::FORBIDDEN, "insufficient_scope")
+    );
+}
+
+#[tokio::test]
 async fn malformed_input_is_a_400_problem() {
     let (status, code) = problem(empty(Method::GET, "/v1/files/not-a-uuid", Some(MEMBER))).await;
     assert_eq!(

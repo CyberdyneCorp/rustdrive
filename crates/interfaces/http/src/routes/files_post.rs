@@ -2,7 +2,7 @@
 //! (`?uploadType=media`, the body is the file). This dispatcher picks one and delegates, so the
 //! tree stream owns `files_create.rs` and the upload stream owns `files_upload.rs`.
 
-use axum::extract::{Request, State};
+use axum::extract::{FromRequestParts, Request, State};
 use axum::handler::Handler;
 use axum::http::HeaderValue;
 use axum::http::header::CONTENT_TYPE;
@@ -86,13 +86,26 @@ pub(crate) async fn post_files(State(state): State<AppState>, request: Request) 
             Handler::<_, AppState>::call(files_upload::upload_file, request, state).await
         }
         Target::UnknownUploadType => {
-            ApiError::new(ErrorCode::InvalidRequest, "uploadType must be `media`").into_response()
+            let error = ApiError::new(ErrorCode::InvalidRequest, "uploadType must be `media`");
+            reject_after_auth(&state, request, error).await
         }
-        Target::Unsupported => ApiError::new(
-            ErrorCode::UnsupportedMediaType,
-            "send a JSON body, or the file with uploadType=media",
-        )
-        .into_response(),
+        Target::Unsupported => {
+            let error = ApiError::new(
+                ErrorCode::UnsupportedMediaType,
+                "send a JSON body, or the file with uploadType=media",
+            );
+            reject_after_auth(&state, request, error).await
+        }
+    }
+}
+
+/// Answers `error` only to an authenticated caller with write scope, so an unauthenticated
+/// request gets 401 here as on every other route rather than a 400 or 415.
+async fn reject_after_auth(state: &AppState, request: Request, error: ApiError) -> Response {
+    let (mut parts, _body) = request.into_parts();
+    match RequireScope::<Write>::from_request_parts(&mut parts, state).await {
+        Ok(_) => error.into_response(),
+        Err(rejection) => rejection.into_response(),
     }
 }
 
