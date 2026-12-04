@@ -152,14 +152,6 @@ impl TenantA {
             state: Some(JobState::Dead),
             ..Default::default()
         };
-        let content = alice
-            .download(self.file, &DownloadOptions::default())
-            .await
-            .unwrap()
-            .unwrap()
-            .bytes()
-            .await
-            .unwrap();
         vec![
             format!("{:?}", alice.get_file(self.file).await.unwrap()),
             format!("{:?}", alice.get_file(self.trashed).await.unwrap()),
@@ -191,17 +183,33 @@ impl TenantA {
             ),
             format!("{:?}", admin.list_jobs(&dead).await.unwrap()),
             format!("{:?}", admin.key_status().await.unwrap()),
-            format!("{:?}", admin.list_groups(&page).await.unwrap()),
-            format!(
-                "{:?}",
-                admin.list_group_members(self.group, &page).await.unwrap()
-            ),
-            format!(
-                "{:?}",
-                alice.list_permissions(self.file, &page).await.unwrap()
-            ),
-            String::from_utf8(content.to_vec()).unwrap(),
+            self.content(alice).await,
+            self.sharing_snapshot(alice, admin).await,
         ]
+    }
+
+    /// The file's current content.
+    async fn content(&self, alice: &Client) -> String {
+        let content = alice
+            .download(self.file, &DownloadOptions::default())
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        String::from_utf8(content.to_vec()).unwrap()
+    }
+
+    /// The file's grants and A's group with its members.
+    async fn sharing_snapshot(&self, alice: &Client, admin: &Client) -> String {
+        let page = PageQuery::default();
+        format!(
+            "{:?} {:?} {:?}",
+            alice.list_permissions(self.file, &page).await.unwrap(),
+            admin.list_groups(&page).await.unwrap(),
+            admin.list_group_members(self.group, &page).await.unwrap(),
+        )
     }
 }
 
