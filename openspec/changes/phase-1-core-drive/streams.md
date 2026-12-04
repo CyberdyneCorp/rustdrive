@@ -175,3 +175,11 @@ Critical path: W1-CORE → W2-CONTENT → W3-UPLOAD → W4-E2E. Peak parallelism
 19. **Restore when the original parent is itself trashed or deleted**: not specified.
 20. **Idempotency storage**: only JSON create responses should be stored. Streamed or upload POSTs need an explicit exclusion.
 21. **4.3 versus confidential-flag and permanent-delete 403s.** The rule that needs to be written down: a caller who cannot read the node gets 404; a caller who can read it but lacks manage access gets 403.
+
+## 5. Handoffs between streams
+
+1. **Route permissions (from W2-AUTH).** The extractor enforces a permission when the handler names one (`RequireScope<Scope, Permission>`, markers in `http/src/auth/permissions.rs`), and records the denial as `authz.denied`. The stub handlers name only the scope, so no permission is enforced yet. Each route owner switches its handlers and then removes the `#[ignore]` from `permission_denials_by_endpoint_table` in `http/tests/auth.rs` (the last one to switch enables it):
+   - W2-TENANCY, `routes/drives.rs`: `POST /v1/drives` takes `RequireScope<Write, CreateSharedDrive>`.
+   - W2-AUDIT, `routes/admin_audit.rs`: all three handlers take `RequireScope<Admin, AdminAudit>`.
+   - W3-KEYS, `routes/admin_keys.rs`: all three handlers take `RequireScope<Admin, AdminKeys>`.
+   - W2-JOBS, `routes/admin_jobs.rs`: both handlers take `RequireScope<Admin, AdminJobs>`.

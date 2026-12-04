@@ -515,6 +515,29 @@ async fn role_by_endpoint_table() {
     }
 }
 
+/// With every scope, a role lacking an endpoint's permission gets 403 `forbidden`.
+///
+/// The route handlers still declare only their scope (`RequireScope<Admin>`,
+/// `RequireScope<Write>`), so the permission column is not enforced yet; the route owners
+/// switch them to `RequireScope<_, P>` (streams.md section 5) and then enable this test.
+#[tokio::test]
+#[ignore = "pending route owners adopting RequireScope<_, P> on POST /v1/drives and /v1/admin/*"]
+async fn permission_denials_by_endpoint_table() {
+    let h = Harness::new();
+    let roles = [Role::Admin, Role::Member, Role::Guest];
+    for endpoint in endpoints() {
+        for (i, role) in roles.iter().enumerate() {
+            if endpoint.allowed[i] {
+                continue;
+            }
+            let label = format!("{} as {}", endpoint.label(), role.name());
+            let (status, _, body) = call(h.api(), endpoint.request(role.name())).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{label}: {body}");
+            assert_eq!(body["code"], "forbidden", "{label}");
+        }
+    }
+}
+
 /// A read-only token reaches read endpoints only; the rest are 403 `insufficient_scope`.
 #[tokio::test]
 async fn scope_by_endpoint_table() {
