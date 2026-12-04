@@ -8,7 +8,43 @@ use rustdrive_postgres::{Database, DbSettings, PgUnitOfWork};
 use sqlx::Connection;
 use uuid::Uuid;
 
-async fn fresh_db() -> Option<Database> {
+/// A fresh database, dropped again when the test ends (pass or fail).
+struct TestDb {
+    db: Database,
+    admin_url: String,
+    name: String,
+}
+
+impl std::ops::Deref for TestDb {
+    type Target = Database;
+    fn deref(&self) -> &Database {
+        &self.db
+    }
+}
+
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        let (url, name) = (self.admin_url.clone(), self.name.clone());
+        // Drop runs inside the test's runtime, so the cleanup gets a runtime of its own.
+        let cleanup = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+                let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut admin)
+                    .await
+                    .unwrap();
+            });
+        });
+        let _ = cleanup.join();
+    }
+}
+
+async fn fresh_db() -> Option<TestDb> {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
     let name = format!(
@@ -32,6 +68,11 @@ async fn fresh_db() -> Option<Database> {
         max_connections: 4,
     })
     .unwrap();
+    let db = TestDb {
+        db,
+        admin_url,
+        name,
+    };
     db.migrate().await.unwrap();
     Some(db)
 }
@@ -309,4 +350,73 @@ async fn rotation_batches_walk_live_blobs_in_id_order() {
         .await
         .unwrap();
     assert_eq!(ids(left), [4, 5]);
+}
+
+/// Regression: a shredded blob kept its locator, so re-uploading the same content deduped onto
+/// it and every download of the new upload failed with `content_destroyed`.
+#[tokio::test]
+async fn content_uploaded_again_after_a_shred_is_a_new_blob() {
+    let Some(db) = fresh_db().await else { return };
+    let a = seed_tenant(&db, 0xA).await;
+    let mut tx = PgUnitOfWork::new(&db).begin().await.unwrap();
+    let shredded = tx
+        .blobs()
+        .insert_or_get(&blob(a, 1, Some(b"same")))
+        .await
+        .unwrap();
+    tx.blobs().destroy(a, shredded.id).await.unwrap();
+    let gone = tx.blobs().get(a, shredded.id).await.unwrap().unwrap();
+    assert_eq!(gone.locator, None, "a shred frees the locator");
+    let locator = Locator(b"same".to_vec());
+    assert_eq!(tx.blobs().find_by_locator(a, &locator).await.unwrap(), None);
+
+    // Same content: same locator and same (convergent) object key.
+    let again = Blob {
+        object_key: shredded.object_key.clone(),
+        ..blob(a, 2, Some(b"same"))
+    };
+    let stored = tx.blobs().insert_or_get(&again).await.unwrap();
+    assert_eq!(stored, again);
+    assert_eq!(stored.state, BlobState::Active);
+    let found = tx.blobs().find_by_locator(a, &locator).await.unwrap();
+    assert_eq!(found.map(|b| b.id), Some(again.id));
+    tx.commit().await.unwrap();
+}
+
+/// Regression: a live blob under a shredded KEK must not take part in dedup either.
+#[tokio::test]
+async fn blobs_under_a_destroyed_kek_never_dedup() {
+    let Some(db) = fresh_db().await else { return };
+    let a = seed_tenant(&db, 0xA).await;
+    let mut tx = PgUnitOfWork::new(&db).begin().await.unwrap();
+    let old = tx
+        .blobs()
+        .insert_or_get(&blob(a, 1, Some(b"same")))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query(
+        "UPDATE tenant_keks SET wrapped = NULL, state = 'destroyed'
+         WHERE tenant_id = $1 AND version = 1",
+    )
+    .bind(a.as_uuid())
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let mut tx = PgUnitOfWork::new(&db).begin().await.unwrap();
+    let locator = Locator(b"same".to_vec());
+    assert_eq!(tx.blobs().find_by_locator(a, &locator).await.unwrap(), None);
+    let fresh = Blob {
+        kek_version: KekVersion(2),
+        object_key: old.object_key.clone(),
+        ..blob(a, 2, Some(b"same"))
+    };
+    assert_eq!(tx.blobs().insert_or_get(&fresh).await.unwrap(), fresh);
+    let retired = tx.blobs().get(a, old.id).await.unwrap().unwrap();
+    assert_eq!(
+        (retired.state, retired.locator, retired.wrapped_dek),
+        (BlobState::Destroyed, None, None)
+    );
+    tx.commit().await.unwrap();
 }

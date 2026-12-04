@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT tenant_id, id, locator, object_key, size, refcount, wrapped_dek,\n                      kek_version, cipher, segment_size, confidential, state, created_at\n               FROM blobs WHERE tenant_id = $1 AND locator = $2\n               FOR UPDATE",
+  "query": "SELECT b.tenant_id, b.id, b.locator, b.object_key, b.size, b.refcount,\n                      b.wrapped_dek, b.kek_version, b.cipher, b.segment_size, b.confidential,\n                      b.state, b.created_at\n               FROM blobs b\n               JOIN tenant_keks k ON k.tenant_id = b.tenant_id AND k.version = b.kek_version\n               WHERE b.tenant_id = $1 AND b.locator = $2\n                 AND b.state = 'active' AND k.state <> 'destroyed'\n               FOR UPDATE OF b",
   "describe": {
     "columns": [
       {
@@ -169,5 +169,5 @@
       false
     ]
   },
-  "hash": "07234c60c6d10287137f6dbbb6033b844438f0992440ef01b19d00eb4a109147"
+  "hash": "4be8012a07f92b9b11cbea34c15a643702c451229a9a66bdca5ecc1f0ddd1297"
 }

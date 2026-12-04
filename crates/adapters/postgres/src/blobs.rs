@@ -95,6 +95,28 @@ impl PgTx {
         Ok(found)
     }
 
+    /// A live blob under a destroyed KEK can never be read again: mark it destroyed, which also
+    /// frees its locator, so the same content is stored afresh instead of deduped onto it.
+    async fn retire_unreadable_locator(
+        &mut self,
+        tenant: TenantId,
+        locator: &Locator,
+    ) -> Result<(), AppError> {
+        sqlx::query!(
+            r#"UPDATE blobs b SET wrapped_dek = NULL, state = 'destroyed', locator = NULL
+               FROM tenant_keks k
+               WHERE b.tenant_id = $1 AND b.locator = $2
+                 AND k.tenant_id = b.tenant_id AND k.version = b.kek_version
+                 AND k.state = 'destroyed'"#,
+            tenant.as_uuid(),
+            locator.0.as_slice(),
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
     async fn insert_blob(&mut self, blob: &Blob) -> Result<Option<Blob>, AppError> {
         let row = sqlx::query_as!(
             BlobRow,
@@ -143,6 +165,8 @@ impl BlobRepo for PgTx {
         to_blob(row)
     }
 
+    /// Only readable blobs: a destroyed blob has no locator, and a blob whose KEK was
+    /// destroyed is skipped.
     async fn find_by_locator(
         &mut self,
         tenant: TenantId,
@@ -150,10 +174,14 @@ impl BlobRepo for PgTx {
     ) -> Result<Option<Blob>, AppError> {
         let row = sqlx::query_as!(
             BlobRow,
-            r#"SELECT tenant_id, id, locator, object_key, size, refcount, wrapped_dek,
-                      kek_version, cipher, segment_size, confidential, state, created_at
-               FROM blobs WHERE tenant_id = $1 AND locator = $2
-               FOR UPDATE"#,
+            r#"SELECT b.tenant_id, b.id, b.locator, b.object_key, b.size, b.refcount,
+                      b.wrapped_dek, b.kek_version, b.cipher, b.segment_size, b.confidential,
+                      b.state, b.created_at
+               FROM blobs b
+               JOIN tenant_keks k ON k.tenant_id = b.tenant_id AND k.version = b.kek_version
+               WHERE b.tenant_id = $1 AND b.locator = $2
+                 AND b.state = 'active' AND k.state <> 'destroyed'
+               FOR UPDATE OF b"#,
             tenant.as_uuid(),
             locator.0.as_slice(),
         )
@@ -164,8 +192,13 @@ impl BlobRepo for PgTx {
     }
 
     /// `ON CONFLICT DO NOTHING` waits for a concurrent insert of the same locator; if that
-    /// one commits, the existing row is read back (and locked).
+    /// one commits, the existing row is read back (and locked). Unreadable blobs never take
+    /// part in dedup: a destroyed blob has no locator, and one under a destroyed KEK is marked
+    /// destroyed first.
     async fn insert_or_get(&mut self, blob: &Blob) -> Result<Blob, AppError> {
+        if let Some(locator) = &blob.locator {
+            self.retire_unreadable_locator(blob.tenant, locator).await?;
+        }
         if let Some(inserted) = self.insert_blob(blob).await? {
             return Ok(inserted);
         }
@@ -206,9 +239,11 @@ impl BlobRepo for PgTx {
         }
     }
 
+    /// Also clears the locator, so re-uploading the same content stores a new blob instead of
+    /// deduping onto the shredded one.
     async fn destroy(&mut self, tenant: TenantId, id: BlobId) -> Result<(), AppError> {
         let done = sqlx::query!(
-            r#"UPDATE blobs SET wrapped_dek = NULL, state = 'destroyed'
+            r#"UPDATE blobs SET wrapped_dek = NULL, state = 'destroyed', locator = NULL
                WHERE tenant_id = $1 AND id = $2"#,
             tenant.as_uuid(),
             id.as_uuid(),
