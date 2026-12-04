@@ -8,8 +8,10 @@
 //!
 //! - its **owner**, who reads the folder: the parent-readable shortcut, no check per child.
 //!   This is the spec's scenario, and its p99 must stay within the budget on every graph.
-//! - a **grantee** holding direct `viewer` grants on every other child and nothing on the
-//!   folder: every page is filtered, one bulk check per 100 children checked (asserted).
+//! - a **grantee** holding direct `viewer` grants on every other child (relationships and
+//!   `share_index` rows, as the sharing use cases write them) and nothing on the folder: every
+//!   page is filtered, its candidates are the 500 granted children, one bulk check per 100 of
+//!   them (asserted).
 //!
 //! The graph:
 //!
@@ -294,8 +296,15 @@ impl Bench {
 
     /// The access of the scenario: the owner organizes the drive; the grantee reads every
     /// other child through a direct grant.
-    async fn grant(&mut self, seeded: &Seeded, owner: &SubjectId, grantee: &RequestContext) {
+    async fn grant(
+        &mut self,
+        db_url: &str,
+        seeded: &Seeded,
+        owner: &SubjectId,
+        grantee: &RequestContext,
+    ) {
         let shared: Vec<&Node> = seeded.children.iter().step_by(2).collect();
+        index_shares(db_url, grantee, &shared);
         match &self.graph {
             Graph::Instant(graph) => {
                 let all = [&seeded.root, &seeded.folder]
@@ -345,6 +354,25 @@ fn nodes_of(seeded: &Seeded) -> Vec<&Node> {
         .into_iter()
         .chain(&seeded.children)
         .collect()
+}
+
+/// The `share_index` rows of the grants, written with `psql` (the sharing repositories are
+/// another stream's).
+fn index_shares(db_url: &str, grantee: &RequestContext, shared: &[&Node]) {
+    let ids: Vec<String> = shared.iter().map(|n| format!("'{}'", n.id)).collect();
+    let sql = format!(
+        "INSERT INTO share_index (tenant_id, subject_kind, subject_id, node_id, role, shared_by) \
+         SELECT '{}', 'user', '{}', id, 'viewer', 'perf' FROM unnest(ARRAY[{}]::uuid[]) AS id",
+        grantee.tenant,
+        grantee.subject.as_str(),
+        ids.join(",")
+    );
+    let status = std::process::Command::new("psql")
+        .arg(db_url)
+        .args(["-q", "-v", "ON_ERROR_STOP=1", "-c", &sql])
+        .status()
+        .expect("psql runs");
+    assert!(status.success(), "psql failed to index the shares");
 }
 
 /// The relationships [`Bench::grant`] writes to Pyloros.
@@ -437,7 +465,7 @@ async fn measure(bench: &Bench, app: &axum::Router, token: &str, folder: NodeId)
         let (latencies, seen) = walk(app, token, folder).await;
         assert_eq!(seen, expected, "{token} sees every readable child once");
         if let (0, Some(before), Some(after)) = (walk_no, before, bench.graph.calls()) {
-            // The first walk is cold: the folder, one bulk per 100 children, and at most one
+            // The first walk is cold: the folder, one bulk per 100 candidates, and at most one
             // more per page, whose filter resumes inside a batch. Never one check per child.
             let most = 1 + CHILDREN.div_ceil(PAGE_SIZE) + latencies.len();
             assert!(
@@ -470,8 +498,9 @@ async fn listing_a_folder_of_1000_children_stays_within_the_budget() {
         eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL is not set");
         return;
     };
+    let db_url = fresh_database(&admin_url);
     let db = Database::connect_lazy(&DbSettings {
-        url: fresh_database(&admin_url),
+        url: db_url.clone(),
         max_connections: 8,
     })
     .unwrap();
@@ -485,7 +514,9 @@ async fn listing_a_folder_of_1000_children_stays_within_the_budget() {
         ..owner.clone()
     };
     let seeded = bench.seed(&owner).await;
-    bench.grant(&seeded, &owner.subject, &grantee).await;
+    bench
+        .grant(&db_url, &seeded, &owner.subject, &grantee)
+        .await;
     let app = app(&bench.services, owner, grantee);
 
     let owner_pages = measure(&bench, &app, "owner", seeded.folder.id).await;

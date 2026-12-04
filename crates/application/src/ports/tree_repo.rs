@@ -5,10 +5,12 @@
 //! race between two creates cannot slip through.
 
 use async_trait::async_trait;
-use rustdrive_domain::{BlobId, DriveId, Node, NodeId, NodeName, TenantId, Timestamp, Trash};
+use rustdrive_domain::{
+    BlobId, DriveId, Node, NodeId, NodeName, SubjectId, TenantId, Timestamp, Trash,
+};
 
 use crate::error::AppError;
-use crate::ports::page::{Page, PageRequest};
+use crate::ports::page::{Page, PageCursor, PageRequest};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ChildOrderKey {
@@ -56,12 +58,14 @@ pub struct DeletedNode {
 /// The tree of live, scanned nodes.
 ///
 /// Quarantine (decision B9): a node waiting for its virus scan does not exist for
-/// [`Self::get`], [`Self::get_for_update`], [`Self::find_child`], [`Self::list_children`] and
-/// [`Self::list_subtree`], so every use case answers 404 for it, listings and copies skip it,
-/// and an upload of the same name gets `name_conflict` from the sibling-name index instead of
-/// a new version of it. Only the `virus_scan` job and the quarantine sweep read it, through
-/// [`Self::get_quarantined_for_update`] and [`Self::quarantined_before`]. Moves, trash and
-/// deletes of an ancestor carry it along like any other descendant.
+/// [`Self::get`], [`Self::get_many`], [`Self::get_for_update`], [`Self::find_child`],
+/// [`Self::list_children`], [`Self::shared_children`] and [`Self::list_subtree`], so every use
+/// case answers 404 for it, listings and copies skip it, and an upload of the same name gets
+/// `name_conflict` from the sibling-name index instead of a new version of it. Only the
+/// `virus_scan` job and the quarantine sweep read it, through
+/// [`Self::get_quarantined_for_update`] and [`Self::quarantined_before`]; the change feed asks
+/// [`Self::quarantined_among`] to hide its events. Moves, trash and deletes of an ancestor
+/// carry it along like any other descendant.
 ///
 /// So [`Self::find_child`] answering `None` does not mean the name is free: code that picks a
 /// collision-free name (e.g. `report (1).pdf`) must treat `name_conflict` from
@@ -92,6 +96,44 @@ pub trait TreeRepo: Send {
         query: &ChildQuery,
         page: &PageRequest,
     ) -> Result<Page<Node>, AppError>;
+
+    /// The position of `node` in a [`Self::list_children`] listing of `query`: a page read
+    /// after it starts with the child that follows `node`. Filtered listings continue right
+    /// after the last child they checked with it.
+    fn child_cursor(&self, query: &ChildQuery, node: &Node) -> PageCursor;
+
+    /// Like [`Self::list_children`], restricted to the children that carry a direct grant (a
+    /// `share_index` row) to user `user`, to any group or to the organization, with the same
+    /// order and cursors. A caller who cannot read `parent` can read only such children, so the
+    /// filtered listing reads its candidates here: the cost follows the grants, not the size of
+    /// the folder.
+    async fn shared_children(
+        &mut self,
+        tenant: TenantId,
+        parent: NodeId,
+        user: &SubjectId,
+        query: &ChildQuery,
+        page: &PageRequest,
+    ) -> Result<Page<Node>, AppError>;
+
+    /// The drives holding a node that carries a direct grant (a `share_index` row) to user
+    /// `user`, to any group or to the organization: with the drives the caller reads, every
+    /// drive whose events the caller may see (change feed).
+    async fn shared_drives(
+        &mut self,
+        tenant: TenantId,
+        user: &SubjectId,
+    ) -> Result<Vec<DriveId>, AppError>;
+
+    /// The nodes among `ids` that [`Self::get`] would return, in no particular order.
+    async fn get_many(&mut self, tenant: TenantId, ids: &[NodeId]) -> Result<Vec<Node>, AppError>;
+
+    /// The quarantined nodes among `ids` (decision B9).
+    async fn quarantined_among(
+        &mut self,
+        tenant: TenantId,
+        ids: &[NodeId],
+    ) -> Result<Vec<NodeId>, AppError>;
 
     /// Ancestors of `id`, drive root first, `id` itself excluded.
     async fn ancestors(&mut self, tenant: TenantId, id: NodeId) -> Result<Vec<NodeId>, AppError>;

@@ -513,9 +513,9 @@ mod tests {
         let read_only = folder(&world, "alice", root.id, "read-only").await;
         let hidden = folder(&world, "alice", root.id, "hidden").await;
         let (f, _) = file(&world, &from, "f.pdf", 1).await;
-        grant(&world, &f, ShareRole::Editor, "bob");
-        grant(&world, &to, ShareRole::Editor, "bob");
-        grant(&world, &read_only, ShareRole::Viewer, "bob");
+        grant(&world, &f, ShareRole::Editor, "bob").await;
+        grant(&world, &to, ShareRole::Editor, "bob").await;
+        grant(&world, &read_only, ShareRole::Viewer, "bob").await;
 
         let refused = |target: NodeId, code: ErrorCode| {
             let world = world.clone();
@@ -538,7 +538,7 @@ mod tests {
         );
         assert_eq!(denials.last().unwrap().payload["needed"], "write");
 
-        grant(&world, &from, ShareRole::Editor, "bob");
+        grant(&world, &from, ShareRole::Editor, "bob").await;
         let moved = patch(&world, "bob", move_to(f.id, to.id)).await.unwrap();
         assert_eq!(moved.node.parent, Some(to.id));
     }

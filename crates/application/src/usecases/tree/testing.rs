@@ -1,13 +1,14 @@
 //! Seeding helpers for the tree use cases' tests.
 
 use rustdrive_domain::{
-    Blob, BlobId, BlobState, Cipher, KekVersion, NewNode, Node, NodeId, NodeKind, NodeName,
-    ObjectRef, Relationship, ScopedSubject, ShareRole, SubjectId, Version, VersionId,
+    Blob, BlobId, BlobState, Cipher, GroupId, KekVersion, NewNode, Node, NodeId, NodeKind,
+    NodeName, ObjectRef, Relationship, ScopedSubject, ShareRole, Subject, SubjectId, Version,
+    VersionId,
 };
 
 use super::{CreateFolder, create_folder};
 use crate::fakes::FakeWorld;
-use crate::ports::{Clock, IdGen};
+use crate::ports::{Clock, IdGen, ShareEntry};
 use crate::uow::UnitOfWork;
 
 /// Creates folder `name` in `parent` as `who`.
@@ -87,12 +88,39 @@ pub(super) async fn stored(world: &FakeWorld, id: NodeId) -> Option<Node> {
     world.uow.state().await.tree.nodes.get(&id).cloned()
 }
 
-/// Grants `role` on `node` to user `who` directly in the world's `ReBAC` graph (only
-/// `TestAuthz::Rebac` worlds read it).
-pub(super) fn grant(world: &FakeWorld, node: &Node, role: ShareRole, who: &str) {
+/// Grants `role` on `node` to user `who` as the sharing use cases do: a relationship in the
+/// world's `ReBAC` graph (only `TestAuthz::Rebac` worlds read it) and a `share_index` row.
+pub(super) async fn grant(world: &FakeWorld, node: &Node, role: ShareRole, who: &str) {
     let user = ScopedSubject::caller(world.tenant(), SubjectId::new(who));
     let grant = Relationship::grant(ObjectRef::node(node), role, &user).unwrap();
     world.graph.seed([grant]);
+    let entry = ShareEntry {
+        tenant: world.tenant(),
+        subject: Subject::User(SubjectId::new(who)),
+        node: node.id,
+        role,
+        shared_by: SubjectId::new("alice"),
+        shared_at: world.clock.now(),
+    };
+    let mut tx = world.uow.begin().await.unwrap();
+    tx.share_index().upsert(&entry).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// A `share_index` row on `node` for a group nobody in the tests belongs to, without any
+/// relationship: a candidate of every filtered listing that the graph denies.
+pub(super) async fn share_with_group(world: &FakeWorld, node: &Node) {
+    let entry = ShareEntry {
+        tenant: world.tenant(),
+        subject: Subject::Group(GroupId::from_uuid(uuid::Uuid::from_u128(0x6A))),
+        node: node.id,
+        role: ShareRole::Viewer,
+        shared_by: SubjectId::new("alice"),
+        shared_at: world.clock.now(),
+    };
+    let mut tx = world.uow.begin().await.unwrap();
+    tx.share_index().upsert(&entry).await.unwrap();
+    tx.commit().await.unwrap();
 }
 
 /// Seeds `count` empty folders named `c000`, `c001`, ... in `parent`, without events.
