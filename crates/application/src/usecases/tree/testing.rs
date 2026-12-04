@@ -2,7 +2,7 @@
 
 use rustdrive_domain::{
     Blob, BlobId, BlobState, Cipher, KekVersion, NewNode, Node, NodeId, NodeKind, NodeName,
-    SubjectId, Version, VersionId,
+    ObjectRef, Relationship, ScopedSubject, ShareRole, SubjectId, Version, VersionId,
 };
 
 use super::{CreateFolder, create_folder};
@@ -85,4 +85,39 @@ pub(super) async fn refcount(world: &FakeWorld, blob: BlobId) -> u64 {
 /// The committed node.
 pub(super) async fn stored(world: &FakeWorld, id: NodeId) -> Option<Node> {
     world.uow.state().await.tree.nodes.get(&id).cloned()
+}
+
+/// Grants `role` on `node` to user `who` directly in the world's `ReBAC` graph (only
+/// `TestAuthz::Rebac` worlds read it).
+pub(super) fn grant(world: &FakeWorld, node: &Node, role: ShareRole, who: &str) {
+    let user = ScopedSubject::caller(world.tenant(), SubjectId::new(who));
+    let grant = Relationship::grant(ObjectRef::node(node), role, &user).unwrap();
+    world.graph.seed([grant]);
+}
+
+/// Seeds `count` empty folders named `c000`, `c001`, ... in `parent`, without events.
+pub(super) async fn seed_children(world: &FakeWorld, parent: &Node, count: usize) -> Vec<Node> {
+    let mut out = Vec::with_capacity(count);
+    let mut tx = world.uow.begin().await.unwrap();
+    for i in 0..count {
+        let new = NewNode {
+            id: NodeId::from_uuid(world.ids.next()),
+            kind: NodeKind::Folder,
+            name: NodeName::parse(format!("c{i:03}")).unwrap(),
+            created_by: SubjectId::new("alice"),
+            at: world.clock.now(),
+        };
+        let node = Node::child_of(parent, new, world.services.settings.max_depth).unwrap();
+        tx.tree().insert(&node).await.unwrap();
+        out.push(node);
+    }
+    tx.commit().await.unwrap();
+    out
+}
+
+/// Quarantines `node` as a file-request upload waiting for its scan (decision B9).
+pub(super) async fn quarantine(world: &FakeWorld, node: &Node) {
+    let mut tx = world.uow.begin().await.unwrap();
+    tx.tree().quarantine(node.tenant, node.id).await.unwrap();
+    tx.commit().await.unwrap();
 }
