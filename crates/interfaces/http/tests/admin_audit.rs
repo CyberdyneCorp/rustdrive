@@ -194,3 +194,23 @@ async fn every_endpoint_is_403_without_the_audit_permission() {
     let denials = f.world.uow.events_of(EventKind::AuthzDenied).await;
     assert_eq!(denials.len(), 3, "each denial is audited");
 }
+
+#[tokio::test]
+async fn a_page_token_is_bound_to_its_from_and_cannot_be_forged() {
+    let f = fixture(5).await;
+    let (_, page) = send_json(&f.app, get("/v1/admin/audit?from=2&pageSize=2", AUDITOR)).await;
+    let token = page["nextPageToken"].as_str().unwrap();
+
+    let moved = format!("/v1/admin/audit?from=1&pageSize=2&pageToken={token}");
+    let (status, body) = send_json(&f.app, get(&moved, AUDITOR)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "invalid_request");
+
+    let forged = "/v1/admin/audit?from=2&pageSize=2&pageToken=3";
+    let (status, _) = send_json(&f.app, get(forged, AUDITOR)).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a bare repository cursor is refused"
+    );
+}
