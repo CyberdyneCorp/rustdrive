@@ -516,12 +516,7 @@ async fn role_by_endpoint_table() {
 }
 
 /// With every scope, a role lacking an endpoint's permission gets 403 `forbidden`.
-///
-/// The route handlers still declare only their scope (`RequireScope<Admin>`,
-/// `RequireScope<Write>`), so the permission column is not enforced yet; the route owners
-/// switch them to `RequireScope<_, P>` (streams.md section 5) and then enable this test.
 #[tokio::test]
-#[ignore = "pending route owners adopting RequireScope<_, P> on POST /v1/drives and /v1/admin/*"]
 async fn permission_denials_by_endpoint_table() {
     let h = Harness::new();
     let roles = [Role::Admin, Role::Member, Role::Guest];

@@ -28,7 +28,7 @@ const DEFAULT_PAGE_SIZE: u16 = 100;
 )]
 pub(crate) async fn list_jobs(
     axum::extract::State(state): axum::extract::State<AppState>,
-    caller: RequireScope<Admin>,
+    caller: RequireScope<Admin, crate::auth::AdminJobs>,
     ApiQuery(query): ApiQuery<ListJobsQuery>,
 ) -> ApiResult<Json<JobList>> {
     let size = query.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
@@ -68,7 +68,7 @@ pub(crate) async fn list_jobs(
 )]
 pub(crate) async fn requeue_job(
     axum::extract::State(state): axum::extract::State<AppState>,
-    caller: RequireScope<Admin>,
+    caller: RequireScope<Admin, crate::auth::AdminJobs>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Json<Job>> {
     let job = admin::requeue_job(&state.services, &caller.ctx, JobId::from_uuid(id)).await?;

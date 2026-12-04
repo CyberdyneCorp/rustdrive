@@ -58,7 +58,7 @@ pub(crate) async fn list_drives(
 )]
 pub(crate) async fn create_drive(
     State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, .. }: RequireScope<Write, crate::auth::CreateSharedDrive>,
     ApiJson(request): ApiJson<CreateDriveRequest>,
 ) -> ApiResult<(StatusCode, Json<Drive>)> {
     let view = uc::create_shared_drive(&app.services, &ctx, request.name).await?;
