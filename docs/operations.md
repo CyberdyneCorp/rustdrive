@@ -64,6 +64,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `api.signing_key` | | | HMAC key for page tokens and change-feed cursors (secret), at least 32 bytes. Every api node must use the same key; without it each process signs with a random key (single-node development only) |
 | `api.signing_key_file` | | | File holding `api.signing_key` |
 | `api.idempotency_ttl_hours` | `24` | | How long a stored `Idempotency-Key` response is replayed |
+| `api.cors_allowed_origins` | `[]` | | Origins (`scheme://host[:port]`, no path or wildcard) of a web app served from another origin. Empty sends no CORS headers. Bearer tokens only, so credentials are never allowed. Env form: `RUSTDRIVE_API__CORS_ALLOWED_ORIGINS='["http://127.0.0.1:28080"]'` |
 | `database.url` | | api, worker | PostgreSQL connection string (secret) |
 | `database.url_file` | | | File holding `database.url` |
 | `database.audit_url` | `database.url` | | Connection of the audit writer, the only database role allowed to append to `audit_log` (secret). Use a separate role in production |

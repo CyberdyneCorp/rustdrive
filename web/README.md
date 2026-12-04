@@ -26,7 +26,7 @@ Job `e2e` (after `npm ci`):
 | `npm run build` | The build the specs run against |
 | `npx playwright test` | Same as `npm run test:e2e`: `playwright.config.ts`, `tests/e2e/` against `build/` served by `deploy/web/Caddyfile` in Docker, a fake Pyloros and a fake API. Without Docker, `E2E_APP_SERVER=preview npm run test:e2e` serves the build with `vite preview` instead (no CSP; the CSP specs skip) |
 
-Job `stack`, the drive flows against the compose stack ([below](#tests-against-the-compose-stack)). It runs only when the repository secret `PYLOROS_READ_TOKEN` (read access to the private Pyloros repository) is available; otherwise the `stack-gate` job skips it. It is expected to fail until the API answers CORS for the app origin (see [below](#tests-against-the-compose-stack)), so it is marked `continue-on-error` and is not a required check. Run from the repository root unless noted:
+Job `stack`, the drive flows against the compose stack ([below](#tests-against-the-compose-stack)). It runs only when the repository secret `PYLOROS_READ_TOKEN` (read access to the private Pyloros repository) is available; otherwise the `stack-gate` job skips it. It is marked `continue-on-error` and is not a required check until it has run green with the secret configured. Run from the repository root unless noted:
 
 | Command | What it does |
 | --- | --- |
@@ -131,4 +131,4 @@ web/tests/stack/serve-rustdrive.sh      # prints the pid and log path of the bac
 (cd web && npm run test:stack)
 ```
 
-The browser calls the API from the app's origin (`http://127.0.0.1:28080`) at another origin (`http://127.0.0.1:8080`), so the API must answer CORS for the app origin: allow `Authorization`, `Content-Type`, `Idempotency-Key`, `If-Match` and the tus headers (`Tus-Resumable`, `Upload-*`), and expose `Location`, `Upload-Offset`, `Upload-Length`, `Tus-Resumable` and `ETag`. It does not yet; until it does, these flows fail at the first API call, and the CI job is expected to fail.
+The browser calls the API (`http://127.0.0.1:8080`) from the app's origin (`http://127.0.0.1:28080`), so the API must allow that origin: `tests/stack/serve-rustdrive.sh` sets `api.cors_allowed_origins` to the compose web origin and the vite dev origin (see `docs/operations.md`).

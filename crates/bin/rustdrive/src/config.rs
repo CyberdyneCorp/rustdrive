@@ -60,6 +60,9 @@ pub struct ApiConfig {
     pub signing_key_file: Option<PathBuf>,
     /// How long a stored `Idempotency-Key` response is replayed.
     pub idempotency_ttl_hours: u64,
+    /// Origins (`scheme://host[:port]`) of a web app served from another origin; empty sends
+    /// no CORS headers.
+    pub cors_allowed_origins: Vec<String>,
 }
 
 impl Default for ApiConfig {
@@ -70,6 +73,7 @@ impl Default for ApiConfig {
             signing_key: None,
             signing_key_file: None,
             idempotency_ttl_hours: 24,
+            cors_allowed_origins: Vec::new(),
         }
     }
 }
@@ -484,11 +488,16 @@ impl Config {
         )
     }
 
+    /// `api.cors_allowed_origins`, validated; an invalid origin stops startup.
+    pub fn cors_origins(&self) -> anyhow::Result<Vec<rustdrive_http::cors::Origin>> {
+        self.api
+            .cors_allowed_origins
+            .iter()
+            .map(|origin| rustdrive_http::cors::parse_origin(origin).map_err(anyhow::Error::msg))
+            .collect()
+    }
+
     /// The audit writer's connection: `database.audit_url`, else `database.url`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the audit writer wiring (W2-AUDIT) reads it")
-    )]
     pub fn audit_database_url(&self) -> Option<&str> {
         self.database
             .audit_url
@@ -600,11 +609,44 @@ fn flatten(prefix: &str, value: &serde_json::Value, out: &mut Vec<String>) {
 #[allow(clippy::result_large_err, reason = "figment::Jail's closure signature")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cors_origins_are_validated() {
+        let mut config = Config::default();
+        assert_eq!(
+            config.cors_origins().unwrap(),
+            Vec::<rustdrive_http::cors::Origin>::new()
+        );
+        config.api.cors_allowed_origins = vec!["http://127.0.0.1:28080".into()];
+        assert_eq!(config.cors_origins().unwrap().len(), 1);
+        config
+            .api
+            .cors_allowed_origins
+            .push("https://app.example.com/".into());
+        let err = config.cors_origins().unwrap_err().to_string();
+        assert!(err.contains("https://app.example.com/"), "{err}");
+    }
     use figment::Jail;
 
     /// Runs `f` with an isolated environment and working directory.
     fn jailed(f: impl FnOnce(&mut Jail) -> figment::error::Result<()>) {
         Jail::expect_with(f);
+    }
+
+    #[test]
+    fn cors_origins_come_from_the_documented_env_form() {
+        jailed(|jail| {
+            jail.set_env(
+                "RUSTDRIVE_API__CORS_ALLOWED_ORIGINS",
+                r#"["http://127.0.0.1:28080", "http://127.0.0.1:5173"]"#,
+            );
+            let c = Config::load(None).unwrap();
+            assert_eq!(
+                c.api.cors_allowed_origins,
+                ["http://127.0.0.1:28080", "http://127.0.0.1:5173"]
+            );
+            Ok(())
+        });
     }
 
     #[test]

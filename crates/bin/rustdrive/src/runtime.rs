@@ -173,7 +173,12 @@ async fn run_api(
         .with_context(|| format!("bind api listener on {}", config.api.listen))?;
     tracing::info!(addr = %config.api.listen, "api listening");
     let page_tokens = wiring::conventions::page_tokens(config)?;
+    let cors = rustdrive_http::cors::layer(&config.cors_origins()?);
     let app = rustdrive_http::router_with_page_tokens(health, app, page_tokens);
+    let app = match cors {
+        Some(cors) => app.layer(cors),
+        None => app,
+    };
     Ok(async move {
         rustdrive_http::serve(listener, app, lifecycle.stopped())
             .await
@@ -200,7 +205,8 @@ async fn run_metrics(
     })
 }
 
-/// Runs queued jobs and singleton tasks until stopped, then drains (see `worker`).
+/// Runs queued jobs and singleton tasks until stopped, then drains (see `worker`), and the
+/// audit chain writer (decision A3), which takes its own singleton lock on every tick.
 fn run_worker(
     config: &Config,
     db: &Database,
@@ -209,6 +215,9 @@ fn run_worker(
     let runner = Arc::new(wiring::jobs::runner(config, db)?);
     let lock = wiring::jobs::singleton_lock(db);
     let settings = wiring::jobs::loop_settings(config);
+    let writer = wiring::audit::audit_writer(config, lock.clone(), wiring::kms::kms(config))
+        .context("audit chain writer")?;
+    let writer_interval = Duration::from_millis(config.jobs.poll_interval_ms);
     tracing::info!(
         worker = %runner.settings().worker_id,
         kinds = runner.registry().limits().len(),
@@ -216,7 +225,11 @@ fn run_worker(
         "worker started"
     );
     Ok(async move {
-        crate::worker::run(runner, lock, settings, lifecycle.stop).await;
+        let stop = lifecycle.stop;
+        tokio::join!(
+            crate::worker::run(runner, lock, settings, stop.clone()),
+            wiring::audit::run_writer(writer, writer_interval, stop),
+        );
         Ok(())
     })
 }

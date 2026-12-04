@@ -52,10 +52,6 @@ pub fn connect(url: Option<&str>, max_connections: u32) -> anyhow::Result<PgAudi
 }
 
 /// The singleton chain writer over `database.audit_url` (else `database.url`).
-#[allow(
-    dead_code,
-    reason = "started by the worker runtime once the Postgres SingletonLock lands (W2-JOBS)"
-)]
 pub fn audit_writer(
     config: &Config,
     lock: Arc<dyn SingletonLock>,
@@ -79,10 +75,6 @@ pub fn audit_writer(
 
 /// Ticks `writer` every `interval` until `stop` turns true. A failed tick is logged and
 /// retried at the next one; the chain itself refuses gaps and forks.
-#[allow(
-    dead_code,
-    reason = "started by the worker runtime once the Postgres SingletonLock lands (W2-JOBS)"
-)]
 pub async fn run_writer(writer: AuditWriter, interval: Duration, mut stop: watch::Receiver<bool>) {
     loop {
         if let Err(err) = writer.tick().await {

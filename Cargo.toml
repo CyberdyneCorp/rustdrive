@@ -60,7 +60,7 @@ vaultrs = "0.8.0"
 # HTTP interface and API contract
 axum = "0.8.9"
 tower = "0.5.3"
-tower-http = { version = "0.7.1", features = ["request-id", "trace", "sensitive-headers", "util"] }
+tower-http = { version = "0.7.1", features = ["cors", "request-id", "trace", "sensitive-headers", "util"] }
 http-body-util = "0.1.5"
 utoipa = { version = "6.0.0", features = ["uuid", "time"] }
 utoipa-axum = "0.3.0"

@@ -1,12 +1,12 @@
 //! REST interface of the `api` role.
 //!
-//! Health and readiness, the `/v1` drive API (contract-first: every phase-1 endpoint exists and
-//! answers 501 until its stream lands), `/openapi.json`, and the metrics endpoint served on a
-//! separate listener. Every route gets the same middleware: request IDs, sensitive-header
+//! Health and readiness, the `/v1` drive API, `/openapi.json`, and the metrics endpoint served
+//! on a separate listener; optional CORS for a web app on another origin (`cors`). Every route gets the same middleware: request IDs, sensitive-header
 //! redaction and request tracing. Every error is problem+json with a stable `code`.
 
 pub mod auth;
 pub mod conventions;
+pub mod cors;
 mod error;
 mod extract;
 mod health;

@@ -78,7 +78,6 @@ jobs:
         run: |
           if [ -n "$PYLOROS_READ_TOKEN" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::The stack job is expected to fail until the API answers CORS for the web app origin (see web/README.md)"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "::notice::PYLOROS_READ_TOKEN is not available; skipping the Playwright flows against the compose stack"
@@ -87,9 +86,9 @@ jobs:
   # Playwright drive flows (web/tests/stack) against the compose stack with a real Pyloros,
   # RustFS and Postgres, and rustdrive running on the host. See web/README.md.
   #
-  # Expected to fail, and so not a required check, until the API answers CORS for the app origin
-  # (http://127.0.0.1:28080 calls http://127.0.0.1:8080): the browser blocks the first API call.
-  # continue-on-error keeps that from failing the workflow; remove it once CORS lands.
+  # The app (http://127.0.0.1:28080) calls the API (http://127.0.0.1:8080) cross-origin, allowed
+  # by api.cors_allowed_origins in serve-rustdrive.sh. Not a required check until it has run
+  # green with the secret configured; continue-on-error keeps a first failure from blocking PRs.
   stack:
     needs: stack-gate
     if: needs.stack-gate.outputs.enabled == 'true'

@@ -25,6 +25,8 @@ export RUSTDRIVE_BLOB__ALLOW_HTTP=true
 export RUSTDRIVE_BLOB__ACCESS_KEY_ID=rustdrive
 export RUSTDRIVE_BLOB__SECRET_ACCESS_KEY=rustdrive-dev-secret
 export RUSTDRIVE_API__LISTEN="${RUSTDRIVE_API__LISTEN:-127.0.0.1:8080}"
+# The web app is served from another origin (compose web profile on 28080, vite dev on 5173).
+export RUSTDRIVE_API__CORS_ALLOWED_ORIGINS="${RUSTDRIVE_API__CORS_ALLOWED_ORIGINS:-[\"http://127.0.0.1:28080\", \"http://127.0.0.1:5173\"]}"
 # Pyloros tokens carry aud rustdrive-api and roles prefixed with the service client's id.
 export RUSTDRIVE_IDENTITY__AUDIENCE="$RUSTDRIVE_PYLOROS_AUDIENCE"
 export RUSTDRIVE_IDENTITY__ROLES_CLIENT_ID="$RUSTDRIVE_PYLOROS_SERVICE_CLIENT_ID"
