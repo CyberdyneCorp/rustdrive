@@ -6,7 +6,7 @@ use rustdrive_domain::{JobId, TenantId, Timestamp};
 use super::{FakeTx, paginate};
 use crate::error::AppError;
 use crate::ports::JobQueue;
-use crate::ports::job_queue::{Claim, Job, JobState, NewJob};
+use crate::ports::job_queue::{Claim, Job, JobKey, JobState, NewJob};
 use crate::ports::page::{Page, PageRequest};
 
 #[derive(Debug, Clone, Default)]
@@ -16,11 +16,12 @@ pub struct JobTable {
 }
 
 impl JobTable {
-    /// A queued or running job of `kind` enqueued with `key`.
-    fn pending_with_key(&self, kind: &str, key: &str) -> Option<JobId> {
+    /// The same tenant's queued or running job of the same kind enqueued with `key`.
+    fn pending_with_key(&self, job: &NewJob, key: &str) -> Option<JobId> {
         self.jobs
             .values()
-            .filter(|j| j.kind == kind && matches!(j.state, JobState::Queued | JobState::Running))
+            .filter(|j| j.tenant == job.tenant && j.kind == job.kind)
+            .filter(|j| matches!(j.state, JobState::Queued | JobState::Running))
             .find(|j| self.dedup_keys.get(&j.id).is_some_and(|k| k == key))
             .map(|j| j.id)
     }
@@ -32,10 +33,12 @@ impl JobTable {
             .count()
     }
 
-    fn held_by(&mut self, id: JobId, worker: &str) -> Option<&mut Job> {
-        self.jobs
-            .get_mut(&id)
-            .filter(|j| j.state == JobState::Running && j.locked_by.as_deref() == Some(worker))
+    fn held_by(&mut self, key: JobKey, worker: &str) -> Option<&mut Job> {
+        self.jobs.get_mut(&key.id).filter(|j| {
+            j.tenant == key.tenant
+                && j.state == JobState::Running
+                && j.locked_by.as_deref() == Some(worker)
+        })
     }
 }
 
@@ -58,7 +61,7 @@ impl JobQueue for FakeTx {
         let now = self.now();
         let table = &mut self.state().jobs;
         if let Some(key) = &job.dedup_key
-            && let Some(existing) = table.pending_with_key(&job.kind, key)
+            && let Some(existing) = table.pending_with_key(job, key)
         {
             return Ok(existing);
         }
@@ -113,11 +116,11 @@ impl JobQueue for FakeTx {
 
     async fn heartbeat(
         &mut self,
-        id: JobId,
+        key: JobKey,
         worker: &str,
         lease_until: Timestamp,
     ) -> Result<bool, AppError> {
-        Ok(match self.state().jobs.held_by(id, worker) {
+        Ok(match self.state().jobs.held_by(key, worker) {
             Some(job) => {
                 job.locked_until = Some(lease_until);
                 true
@@ -126,8 +129,13 @@ impl JobQueue for FakeTx {
         })
     }
 
-    async fn succeed(&mut self, id: JobId, worker: &str, now: Timestamp) -> Result<bool, AppError> {
-        Ok(match self.state().jobs.held_by(id, worker) {
+    async fn succeed(
+        &mut self,
+        key: JobKey,
+        worker: &str,
+        now: Timestamp,
+    ) -> Result<bool, AppError> {
+        Ok(match self.state().jobs.held_by(key, worker) {
             Some(job) => {
                 job.state = JobState::Succeeded;
                 job.locked_by = None;
@@ -141,19 +149,21 @@ impl JobQueue for FakeTx {
 
     async fn fail(
         &mut self,
-        id: JobId,
+        key: JobKey,
         worker: &str,
         error: &str,
         retry_at: Option<Timestamp>,
+        now: Timestamp,
     ) -> Result<JobState, AppError> {
         let job = self
             .state()
             .jobs
-            .held_by(id, worker)
+            .held_by(key, worker)
             .ok_or_else(AppError::not_found)?;
         job.last_error = Some(error.to_owned());
         job.locked_by = None;
         job.locked_until = None;
+        job.updated_at = now;
         match retry_at.filter(|_| job.attempts < job.max_attempts) {
             Some(at) => {
                 job.state = JobState::Queued;
@@ -252,7 +262,7 @@ mod tests {
 
         let state = tx
             .jobs()
-            .fail(first.id, "w1", "boom", Some(now))
+            .fail(first.key(), "w1", "boom", Some(now), now)
             .await
             .unwrap();
         assert_eq!(state, JobState::Queued);
@@ -260,9 +270,58 @@ mod tests {
         assert_eq!((again.id, again.attempts), (first.id, 2));
         let state = tx
             .jobs()
-            .fail(first.id, "w1", "boom", Some(now))
+            .fail(first.key(), "w1", "boom", Some(now), now)
             .await
             .unwrap();
         assert_eq!(state, JobState::Dead, "attempts used up");
+    }
+
+    #[tokio::test]
+    async fn dedup_keys_are_scoped_to_the_tenant() {
+        let world = FakeWorld::new();
+        let other = TenantId::from_uuid(Uuid::from_u128(0xB));
+        let keyed = |n, tenant| NewJob {
+            tenant,
+            dedup_key: Some("rotate".into()),
+            ..job(&world, n)
+        };
+        let mut tx = world.uow.begin().await.unwrap();
+        let a = tx.jobs().enqueue(&keyed(1, world.tenant())).await.unwrap();
+        let again = tx.jobs().enqueue(&keyed(2, world.tenant())).await.unwrap();
+        let b = tx.jobs().enqueue(&keyed(3, other)).await.unwrap();
+
+        assert_eq!(again, a, "same tenant, kind and key is merged");
+        assert_eq!(
+            b,
+            JobId::from_uuid(Uuid::from_u128(3)),
+            "other tenant gets its own job"
+        );
+    }
+
+    #[tokio::test]
+    async fn acknowledgements_need_the_owning_tenant() {
+        let world = FakeWorld::new();
+        let now = world.clock.now();
+        let kinds = [KindLimit {
+            kind: "k".into(),
+            max_running: 1,
+        }];
+        let claim = Claim {
+            worker: "w1",
+            kinds: &kinds,
+            now,
+            lease_until: now,
+        };
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.jobs().enqueue(&job(&world, 1)).await.unwrap();
+        let held = tx.jobs().claim(&claim).await.unwrap().unwrap();
+        let foreign = JobKey {
+            tenant: TenantId::from_uuid(Uuid::from_u128(0xB)),
+            ..held.key()
+        };
+
+        assert!(!tx.jobs().heartbeat(foreign, "w1", now).await.unwrap());
+        assert!(!tx.jobs().succeed(foreign, "w1", now).await.unwrap());
+        assert!(tx.jobs().succeed(held.key(), "w1", now).await.unwrap());
     }
 }

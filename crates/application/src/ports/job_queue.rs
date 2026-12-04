@@ -41,7 +41,8 @@ pub struct NewJob {
     pub payload: Value,
     pub run_at: Timestamp,
     pub max_attempts: u32,
-    /// At most one queued or running job per `(kind, dedup_key)`.
+    /// At most one queued or running job per `(tenant, kind, dedup_key)`; another tenant's job
+    /// with the same key never absorbs this one.
     pub dedup_key: Option<String>,
 }
 
@@ -62,6 +63,24 @@ pub struct Job {
     pub updated_at: Timestamp,
 }
 
+impl Job {
+    /// The key a worker acknowledges this job by.
+    pub fn key(&self) -> JobKey {
+        JobKey {
+            tenant: self.tenant,
+            id: self.id,
+        }
+    }
+}
+
+/// A job's primary key. Acknowledgements carry the tenant so they hit `(tenant_id, id)`
+/// instead of scanning for the ID across tenants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobKey {
+    pub tenant: TenantId,
+    pub id: JobId,
+}
+
 /// A kind a worker handles, with the cluster-wide cap on its running jobs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KindLimit {
@@ -80,7 +99,8 @@ pub struct Claim<'a> {
 
 #[async_trait]
 pub trait JobQueue: Send {
-    /// Enqueues `job`; with a `dedup_key` already queued or running, returns that job's ID.
+    /// Enqueues `job`; when the same tenant already has a queued or running job of this kind
+    /// with the same `dedup_key`, returns that job's ID instead.
     async fn enqueue(&mut self, job: &NewJob) -> Result<JobId, AppError>;
 
     /// Claims the oldest due job of the given kinds whose kind is under its running cap (an
@@ -90,22 +110,29 @@ pub trait JobQueue: Send {
     /// Extends the lease; `false` if the job is no longer held by `worker`.
     async fn heartbeat(
         &mut self,
-        id: JobId,
+        job: JobKey,
         worker: &str,
         lease_until: Timestamp,
     ) -> Result<bool, AppError>;
 
     /// Marks the job done; `false` if the job is no longer held by `worker`.
-    async fn succeed(&mut self, id: JobId, worker: &str, now: Timestamp) -> Result<bool, AppError>;
+    async fn succeed(
+        &mut self,
+        job: JobKey,
+        worker: &str,
+        now: Timestamp,
+    ) -> Result<bool, AppError>;
 
     /// Records a failed attempt: queued again at `retry_at`, or dead when `retry_at` is `None`
-    /// or the attempts are used up. Returns the new state.
+    /// or the attempts are used up. Returns the new state; `NotFound` if the job is no longer
+    /// held by `worker`.
     async fn fail(
         &mut self,
-        id: JobId,
+        job: JobKey,
         worker: &str,
         error: &str,
         retry_at: Option<Timestamp>,
+        now: Timestamp,
     ) -> Result<JobState, AppError>;
 
     async fn list(

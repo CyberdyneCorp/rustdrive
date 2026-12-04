@@ -12,7 +12,7 @@ CREATE TABLE jobs (
     locked_by    text,
     locked_until timestamptz,
     last_error   text,
-    -- At most one queued or running job per (kind, dedup_key).
+    -- At most one queued or running job per (tenant_id, kind, dedup_key).
     dedup_key    text,
     created_at   timestamptz NOT NULL DEFAULT now(),
     updated_at   timestamptz NOT NULL DEFAULT now(),
@@ -23,5 +23,5 @@ CREATE TABLE jobs (
 CREATE INDEX jobs_due ON jobs (run_at) WHERE state = 'queued';
 CREATE INDEX jobs_leases ON jobs (kind, locked_until) WHERE state = 'running';
 CREATE INDEX jobs_listing ON jobs (tenant_id, state, kind);
-CREATE UNIQUE INDEX jobs_dedup ON jobs (kind, dedup_key)
+CREATE UNIQUE INDEX jobs_dedup ON jobs (tenant_id, kind, dedup_key)
     WHERE dedup_key IS NOT NULL AND state IN ('queued', 'running');

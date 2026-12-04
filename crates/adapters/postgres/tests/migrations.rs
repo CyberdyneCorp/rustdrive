@@ -10,13 +10,18 @@ use uuid::Uuid;
 
 /// Inserts a bare tenant row (the tenant repository is not part of this crate yet).
 async fn seed_tenant(db: &Database) -> TenantId {
-    let id = Uuid::from_u128(0xA);
+    seed_tenant_n(db, 0xA).await
+}
+
+async fn seed_tenant_n(db: &Database, n: u128) -> TenantId {
+    let id = Uuid::from_u128(n);
     sqlx::query(
         "INSERT INTO tenants (id, org_id, name, short_id, kms_key_id, convergence_secret_wrapped,
                               locator_secret_wrapped, object_secret_wrapped)
-         VALUES ($1, 'org-a', 'Org A', 'a', 'k', '\\x00', '\\x00', '\\x00')",
+         VALUES ($1, 'org-' || $2, 'Org', $2, 'k', '\\x00', '\\x00', '\\x00')",
     )
     .bind(id)
+    .bind(format!("{n:x}"))
     .execute(db.pool())
     .await
     .unwrap();
@@ -62,6 +67,30 @@ async fn every_phase_1_table_is_tenant_scoped() {
         .unwrap();
         assert!(has_tenant, "{table} lacks a NOT NULL tenant_id");
     }
+}
+
+#[tokio::test]
+async fn job_dedup_keys_are_scoped_to_the_tenant() {
+    let Some(db) = fresh_db().await else { return };
+    db.migrate().await.unwrap();
+    let insert = |tenant: TenantId, id: u128| {
+        sqlx::query(
+            "INSERT INTO jobs (tenant_id, id, kind, max_attempts, dedup_key)
+             VALUES ($1, $2, 'keys.rotate', 3, 'rotate')",
+        )
+        .bind(tenant.as_uuid())
+        .bind(Uuid::from_u128(id))
+        .execute(db.pool())
+    };
+    let a = seed_tenant_n(&db, 0xA).await;
+    let b = seed_tenant_n(&db, 0xB).await;
+
+    insert(a, 1).await.unwrap();
+    insert(b, 2)
+        .await
+        .expect("another tenant may use the same key");
+    let dup = insert(a, 3).await.unwrap_err();
+    assert!(dup.to_string().contains("jobs_dedup"), "{dup}");
 }
 
 #[tokio::test]

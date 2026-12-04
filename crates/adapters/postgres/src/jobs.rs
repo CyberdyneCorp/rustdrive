@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::JobQueue;
-use rustdrive_application::ports::job_queue::{Claim, Job, JobState, NewJob};
+use rustdrive_application::ports::job_queue::{Claim, Job, JobKey, JobState, NewJob};
 use rustdrive_application::ports::page::{Page, PageRequest};
 use rustdrive_domain::{JobId, TenantId, Timestamp};
 
@@ -22,7 +22,7 @@ impl JobQueue for PgTx {
 
     async fn heartbeat(
         &mut self,
-        _id: JobId,
+        _job: JobKey,
         _worker: &str,
         _lease_until: Timestamp,
     ) -> Result<bool, AppError> {
@@ -31,7 +31,7 @@ impl JobQueue for PgTx {
 
     async fn succeed(
         &mut self,
-        _id: JobId,
+        _job: JobKey,
         _worker: &str,
         _now: Timestamp,
     ) -> Result<bool, AppError> {
@@ -40,10 +40,11 @@ impl JobQueue for PgTx {
 
     async fn fail(
         &mut self,
-        _id: JobId,
+        _job: JobKey,
         _worker: &str,
         _error: &str,
         _retry_at: Option<Timestamp>,
+        _now: Timestamp,
     ) -> Result<JobState, AppError> {
         Err(pending("JobQueue::fail"))
     }
