@@ -73,6 +73,12 @@ fn quiet_period(config: &Config) -> Duration {
     Duration::from_millis(config.authz.pyloros.write_timeout_ms) + DELIVERY_MARGIN
 }
 
+/// The `ReBAC` graph relationship writes are delivered to: the Pyloros adapter when
+/// `authz.backend = "pyloros"`. `None` until that adapter is wired here.
+pub fn rebac(_config: &Config) -> Option<Arc<dyn RebacPort>> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use rustdrive_application::fakes::FakeRebac;

@@ -51,6 +51,7 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
         Arc::new(RotationJob::new(admin::keys::manager(config, db))),
         2,
     )?;
+    super::outbox::register(registry, config, db)?;
     Ok(())
 }
 
@@ -212,6 +213,20 @@ mod tests {
         let registry = registry(&worker_config(), &db).unwrap();
         let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
         assert!(names.contains(&TrashPurge::NAME), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn the_backfill_is_registered_and_the_relay_needs_a_graph() {
+        use rustdrive_application::outbox::{OutboxRelay, RebacBackfill};
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://localhost/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&worker_config(), &db).unwrap();
+        let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
+        assert!(names.contains(&RebacBackfill::NAME), "{names:?}");
+        assert!(!names.contains(&OutboxRelay::NAME), "{names:?}");
     }
 
     #[test]

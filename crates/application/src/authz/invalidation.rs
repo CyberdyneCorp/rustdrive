@@ -39,6 +39,7 @@ pub const INVALIDATING_KINDS: &[EventKind] = &[
     EventKind::FileRestored,
     EventKind::DriveMemberAdded,
     EventKind::DriveMemberRemoved,
+    EventKind::RelationshipsDelivered,
 ];
 
 /// How long a wake-up waits for open event writers before clearing every tenant instead.

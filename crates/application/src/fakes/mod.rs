@@ -28,6 +28,7 @@ mod kms;
 mod permission_repo;
 mod rate_limiter;
 mod rebac;
+mod rebac_backfill;
 mod relationship_outbox;
 mod share_index;
 mod share_link_repo;
@@ -71,6 +72,7 @@ pub use kms::FakeKms;
 pub use permission_repo::PermissionTable;
 pub use rate_limiter::FakeRateLimiter;
 pub use rebac::FakeRebac;
+pub use rebac_backfill::BackfillTable;
 pub use relationship_outbox::OutboxTable;
 pub use share_index::ShareIndexTable;
 pub use share_link_repo::ShareLinkTable;
@@ -84,11 +86,12 @@ pub use virus_scan::{EICAR, FakeVirusScan};
 
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::outbox::{DeliveryTiming, Relationships};
 use crate::ports::page::{Page, PageCursor, PageRequest};
 use crate::ports::{
     BlobRepo, Clock, DriveRepo, EventReader, EventWriter, FileRequestRepo, IdempotencyStore,
-    JobQueue, PermissionRepo, RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo, TenantRepo,
-    TreeRepo, UploadRepo, VersionHistory, VersionWriter,
+    JobQueue, PermissionRepo, RebacBackfillRepo, RelationshipOutbox, ShareIndex, ShareLinkRepo,
+    StarRepo, TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
 };
 use crate::uow::{Tx, UnitOfWork};
 use crate::usecases::{Services, Settings};
@@ -107,6 +110,7 @@ pub struct FakeState {
     pub jobs: JobTable,
     pub idempotency: IdempotencyTable,
     pub outbox: OutboxTable,
+    pub backfill: BackfillTable,
     pub permissions: PermissionTable,
     pub share_index: ShareIndexTable,
     pub share_links: ShareLinkTable,
@@ -243,6 +247,9 @@ impl Tx for FakeTx {
     fn idempotency(&mut self) -> &mut dyn IdempotencyStore {
         self
     }
+    fn rebac_backfill(&mut self) -> &mut dyn RebacBackfillRepo {
+        self
+    }
     fn outbox(&mut self) -> &mut dyn RelationshipOutbox {
         self
     }
@@ -302,6 +309,8 @@ pub struct FakeWorld {
     pub hooks: Arc<FakeHooks>,
     pub clock: Arc<FakeClock>,
     pub ids: Arc<FakeIds>,
+    /// The graph the use cases' relationship writes are delivered to.
+    pub rebac: Arc<FakeRebac>,
     tenant: TenantId,
 }
 
@@ -324,6 +333,9 @@ impl FakeWorld {
         let audit = Arc::new(FakeAuditLog::default());
         let hooks = Arc::new(FakeHooks::default());
         let ids = Arc::new(FakeIds::default());
+        let rebac = Arc::new(FakeRebac::default());
+        let relationships =
+            Relationships::new(rebac.clone(), uow.clone(), DeliveryTiming::default());
         let services = Services {
             uow: uow.clone(),
             authz: authz.clone(),
@@ -334,6 +346,7 @@ impl FakeWorld {
             hooks: hooks.clone(),
             clock: clock.clone(),
             ids: ids.clone(),
+            relationships,
             settings: Settings::default(),
         };
         Self {
@@ -346,6 +359,7 @@ impl FakeWorld {
             hooks,
             clock,
             ids,
+            rebac,
             tenant: tenant.id,
         }
     }

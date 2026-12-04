@@ -25,8 +25,8 @@ use crate::error::AppError;
 use crate::not_wired::NotWired;
 use crate::ports::{
     BlobRepo, DriveRepo, EventReader, EventWriter, FileRequestRepo, IdempotencyStore, JobQueue,
-    PermissionRepo, RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo, TenantRepo, TreeRepo,
-    UploadRepo, VersionHistory, VersionWriter,
+    PermissionRepo, RebacBackfillRepo, RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo,
+    TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
 };
 
 #[async_trait]
@@ -50,6 +50,8 @@ pub trait Tx: Send {
     fn event_reader(&mut self) -> &mut dyn EventReader;
     fn jobs(&mut self) -> &mut dyn JobQueue;
     fn idempotency(&mut self) -> &mut dyn IdempotencyStore;
+    /// Progress and page reads of the one-off `rebac_backfill` job.
+    fn rebac_backfill(&mut self) -> &mut dyn RebacBackfillRepo;
 
     // Phase 2. The defaults answer 501 until the stream owning each adapter overrides them
     // (see `crate::not_wired`).

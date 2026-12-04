@@ -127,6 +127,8 @@ async fn every_phase_2_table_is_tenant_scoped() {
             "file_requests_token",
             "relationship_outbox_done",
             "relationship_outbox_pending",
+            // Objects are `type:uuid`, unique across tenants (migration 0350).
+            "relationship_outbox_pending_objects",
             "relationship_outbox_pkey",
             "share_links_token",
         ]

@@ -13,6 +13,8 @@ use rustdrive_domain::{
 
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::outbox::tuples::{enqueue, membership_change, new_drive, writes};
+use crate::outbox::undo::{KeepDrive, RestoreMember};
 use crate::ports::page::{Page, PageRequest};
 use crate::uow::Tx;
 use crate::usecases::tenancy::drive_created;
@@ -103,7 +105,11 @@ pub async fn create_shared_drive(
     }
     tx.drives().put_member(&organizer).await?;
     tx.events().append(&drive_created(&drive)).await?;
+    let pending = enqueue(tx.as_mut(), writes(new_drive(&drive)?)).await?;
     tx.commit().await?;
+    s.relationships
+        .deliver(ctx.tenant, &pending, &KeepDrive)
+        .await?;
     Ok(DriveView {
         drive,
         access: Access::Manage,
@@ -165,7 +171,7 @@ pub async fn put_member(
     ctx.require_scope(Scope::Write)?;
     validate_subject(&subject)?;
     access::authorize_drive(s, ctx, id, Access::Manage).await?;
-    let (mut tx, _) = begin_organizing(s, ctx, id).await?;
+    let (mut tx, drive) = begin_organizing(s, ctx, id).await?;
     let previous = tx.drives().member(ctx.tenant, id, &subject).await?;
     if let Some(existing) = previous.as_ref().filter(|m| m.role == role) {
         return Ok(existing.clone());
@@ -184,11 +190,23 @@ pub async fn put_member(
     tx.drives().put_member(&member).await?;
     let mut event = member_event(ctx, EventKind::DriveMemberAdded, &member.subject, id)
         .field("role", role.as_str());
-    if let Some(previous) = previous {
+    if let Some(previous) = &previous {
         event = event.field("previous_role", previous.role.as_str());
     }
     tx.events().append(&event).await?;
+    let before = previous.as_ref().map(|m| m.role);
+    let ops = membership_change(&drive, &member.subject, before, Some(role))?;
+    let pending = enqueue(tx.as_mut(), ops).await?;
     tx.commit().await?;
+    let undo = RestoreMember {
+        tenant: ctx.tenant,
+        drive: id,
+        subject: member.subject.clone(),
+        previous,
+        after: Some(member.clone()),
+        actor: ctx.subject.clone(),
+    };
+    s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(member)
 }
 
@@ -203,7 +221,7 @@ pub async fn remove_member(
 ) -> Result<(), AppError> {
     ctx.require_scope(Scope::Write)?;
     access::authorize_drive(s, ctx, id, Access::Manage).await?;
-    let (mut tx, _) = begin_organizing(s, ctx, id).await?;
+    let (mut tx, drive) = begin_organizing(s, ctx, id).await?;
     let member = tx
         .drives()
         .member(ctx.tenant, id, subject)
@@ -216,7 +234,18 @@ pub async fn remove_member(
     let event = member_event(ctx, EventKind::DriveMemberRemoved, subject, id)
         .field("role", member.role.as_str());
     tx.events().append(&event).await?;
-    tx.commit().await
+    let ops = membership_change(&drive, subject, Some(member.role), None)?;
+    let pending = enqueue(tx.as_mut(), ops).await?;
+    tx.commit().await?;
+    let undo = RestoreMember {
+        tenant: ctx.tenant,
+        drive: id,
+        subject: subject.clone(),
+        previous: Some(member),
+        after: None,
+        actor: ctx.subject.clone(),
+    };
+    s.relationships.deliver(ctx.tenant, &pending, &undo).await
 }
 
 /// Begins a membership or name change: locks the shared drive row, then re-checks under that

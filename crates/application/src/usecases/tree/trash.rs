@@ -5,6 +5,8 @@ use rustdrive_domain::{Access, DomainError, EventKind, NewEvent, Node, NodeId, S
 use super::{NodeView, drive_root, free_name, lock_node, reload, view};
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::outbox::tuples::{enqueue, reparent};
+use crate::outbox::undo::Retrash;
 use crate::uow::Tx;
 use crate::usecases::{Services, access};
 
@@ -60,15 +62,15 @@ pub async fn restore_node(
     access::authorize_node(s, ctx, id, Access::Write).await?;
     let mut tx = s.uow.begin().await?;
     let node = lock_node(tx.as_mut(), ctx.tenant, id).await?;
-    match &node.trash {
-        Some(trash) if trash.root == id => {}
+    let trash = match &node.trash {
+        Some(trash) if trash.root == id => trash.clone(),
         Some(_) => {
             return Err(AppError::conflict(
                 "this item was trashed with its folder; restore that folder",
             ));
         }
         None => return Err(DomainError::TrashState.into()),
-    }
+    };
     let parent = restore_parent(tx.as_mut(), &node).await?;
     let name = free_name(tx.as_mut(), ctx.tenant, parent.id, &node.name, node.kind).await?;
     tx.tree()
@@ -87,7 +89,20 @@ pub async fn restore_node(
     .field("name", restored.name.as_str())
     .field("to_root", Some(parent.id) != node.parent);
     tx.events().append(&event).await?;
-    finish(tx, ctx, id).await
+    let pending = match node.parent {
+        Some(old) if old != parent.id => enqueue(tx.as_mut(), reparent(&restored, old)?).await?,
+        _ => Vec::new(),
+    };
+    let result = finish(tx, ctx, id).await?;
+    let undo = Retrash {
+        tenant: ctx.tenant,
+        node: id,
+        restored: restored.revision,
+        trash,
+        at: s.clock.now(),
+    };
+    s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
+    Ok(result)
 }
 
 /// The original parent if it is still a live folder, else the drive root.

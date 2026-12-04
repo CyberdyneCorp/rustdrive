@@ -17,6 +17,7 @@ use rustdrive_application::fakes::{
     BlobCalls, FakeAuditLog, FakeBlobStore, FakeClock, FakeHooks, FakeKms, FakeSingletonLock,
 };
 use rustdrive_application::jobs::{SingletonRunner, Step};
+use rustdrive_application::outbox::Relationships;
 use rustdrive_application::ports::Clock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
@@ -64,6 +65,7 @@ async fn world_with(max_depth: DepthLimit) -> Option<World> {
         hooks: Arc::new(FakeHooks::default()),
         clock: clock.clone(),
         ids: Arc::new(UuidV7Ids),
+        relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db))),
         settings: Settings {
             max_depth,
             ..Settings::default()

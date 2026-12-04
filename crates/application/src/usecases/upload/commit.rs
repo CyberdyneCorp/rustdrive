@@ -8,7 +8,9 @@ use rustdrive_domain::{
 use super::target::Placement;
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::outbox::tuples::enqueue_parents;
 use crate::ports::BlobStore;
+use crate::ports::OutboxId;
 use crate::ports::hook_runner::{PreCommit, Verdict};
 use crate::uow::Tx;
 use crate::usecases::Services;
@@ -21,14 +23,14 @@ pub(super) struct NewContent<'a> {
 }
 
 /// Adds a version referencing `content.blob` (one more reference), makes it the current
-/// version of a new or existing file, appends the event and asks the pre-commit hook. The
-/// caller commits.
+/// version of a new or existing file, appends the event and asks the pre-commit hook. A new
+/// file's `parent` relationship is enqueued; the caller commits and delivers it.
 pub(super) async fn record_version(
     s: &Services,
     ctx: &RequestContext,
     tx: &mut dyn Tx,
     content: NewContent<'_>,
-) -> Result<(Node, Version), AppError> {
+) -> Result<(Node, Version, Vec<OutboxId>), AppError> {
     let NewContent {
         placement,
         blob,
@@ -36,7 +38,7 @@ pub(super) async fn record_version(
     } = content;
     tx.blobs().add_refs(ctx.tenant, blob.id, 1).await?;
     let at = s.clock.now();
-    let (node, version) = match placement {
+    let (node, version, pending) = match placement {
         Placement::NewFile { parent, name } => {
             let new = NewNode {
                 id: NodeId::from_uuid(s.ids.next()),
@@ -51,7 +53,8 @@ pub(super) async fn record_version(
             tx.versions().insert(&version).await?;
             let event = created_event(ctx, &node, &version).field("parent", parent.id.to_string());
             tx.events().append(&event).await?;
-            (node, version)
+            let pending = enqueue_parents(tx, std::slice::from_ref(&node)).await?;
+            (node, version, pending)
         }
         Placement::NewVersion { file } => {
             let mut node = file;
@@ -63,11 +66,11 @@ pub(super) async fn record_version(
             tx.events()
                 .append(&version_event(ctx, &node, &version))
                 .await?;
-            (node, version)
+            (node, version, Vec::new())
         }
     };
     pre_commit(s, &node, &version).await?;
-    Ok((node, version))
+    Ok((node, version, pending))
 }
 
 /// Version `number` of `node`, created `at`, made the node's current version.

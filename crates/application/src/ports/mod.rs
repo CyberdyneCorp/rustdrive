@@ -2,7 +2,7 @@
 //!
 //! Two kinds:
 //! - **Transactional repositories** (`*_repo`, `version_*`, `event_*`, `job_queue`,
-//!   `idempotency_store`, `relationship_outbox`, `share_index`): methods take `&mut self` and
+//!   `idempotency_store`, `relationship_outbox`, `rebac_backfill`, `share_index`): methods take `&mut self` and
 //!   run inside one database transaction, reached through [`crate::uow::Tx`]. Every method
 //!   takes the [`TenantId`] it acts on, except the few cross-tenant work lists of singletons
 //!   and the token lookups of public links, which say so.
@@ -36,6 +36,7 @@ pub mod page;
 pub mod permission_repo;
 pub mod rate_limiter;
 pub mod rebac;
+pub mod rebac_backfill;
 pub mod relationship_outbox;
 pub mod share_index;
 pub mod share_link_repo;
@@ -69,6 +70,7 @@ pub use page::{Page, PageCursor, PageRequest};
 pub use permission_repo::PermissionRepo;
 pub use rate_limiter::{RateKey, RateLimiter};
 pub use rebac::{Decision, LookupPage, RebacError, RebacPort, ResourcePage};
+pub use rebac_backfill::{BackfillProgress, BackfillStep, NodeLink, RebacBackfillRepo};
 pub use relationship_outbox::{
     Lease, LeaseToken, OutboxClaim, OutboxEntry, OutboxId, OutboxState, RelationshipOutbox,
 };
