@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT tenant_id, id, drive_id, parent_id, kind, shortcut_target_id, name, depth,\n                      mime_type, size, current_version_id, description, confidential, revision,\n                      trashed_at, trashed_by, trash_root_id, created_by, created_at, updated_at\n               FROM nodes WHERE tenant_id = $1 AND id = $2",
+  "query": "SELECT d.tenant_id, d.id, d.drive_id, d.parent_id, d.kind, d.shortcut_target_id,\n                      d.name, d.depth, d.mime_type, d.size, d.current_version_id, d.description,\n                      d.confidential, d.revision, d.trashed_at, d.trashed_by, d.trash_root_id,\n                      d.created_by, d.created_at, d.updated_at\n               FROM nodes r\n               JOIN nodes d ON d.tenant_id = r.tenant_id AND d.path <@ r.path AND d.id <> r.id\n               WHERE r.tenant_id = $1 AND r.id = $2 AND NOT d.quarantined\n                 AND ($3::smallint IS NULL OR (d.depth, d.id) > ($3, $4))\n               ORDER BY d.depth, d.id\n               LIMIT $5",
   "describe": {
     "columns": [
       {
@@ -227,7 +227,10 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid"
+        "Uuid",
+        "Int2",
+        "Uuid",
+        "Int8"
       ]
     },
     "nullable": [
@@ -253,5 +256,5 @@
       false
     ]
   },
-  "hash": "0ad758ed64ddbf0d6f2a4f8be9fc5272e53c757804476ee7a1671545d177c1d0"
+  "hash": "9189a65c2d874c7610ddcb8341ad7a9df5aec8b64ff2dc93ddfd3ca787411a1f"
 }

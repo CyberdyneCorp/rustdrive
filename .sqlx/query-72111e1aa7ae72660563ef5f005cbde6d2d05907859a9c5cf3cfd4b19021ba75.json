@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT tenant_id, id, drive_id, parent_id, kind, shortcut_target_id, name, depth,\n                      mime_type, size, current_version_id, description, confidential, revision,\n                      trashed_at, trashed_by, trash_root_id, created_by, created_at, updated_at\n               FROM nodes\n               WHERE tenant_id = $1 AND parent_id = $2 AND name = $3 AND trashed_at IS NULL",
+  "query": "SELECT tenant_id, id, drive_id, parent_id, kind, shortcut_target_id, name, depth,\n                      mime_type, size, current_version_id, description, confidential, revision,\n                      trashed_at, trashed_by, trash_root_id, created_by, created_at, updated_at\n               FROM nodes\n               WHERE tenant_id = $1 AND parent_id = $2 AND name = $3 AND trashed_at IS NULL\n                 AND NOT quarantined",
   "describe": {
     "columns": [
       {
@@ -254,5 +254,5 @@
       false
     ]
   },
-  "hash": "4d2c20917168bda539f82d446ef3fcfa608bf78d5dd05774c265ca76fdb60cc6"
+  "hash": "72111e1aa7ae72660563ef5f005cbde6d2d05907859a9c5cf3cfd4b19021ba75"
 }

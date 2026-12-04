@@ -14,6 +14,7 @@ pub mod jobs;
 pub mod kms;
 pub mod outbox;
 pub mod postgres;
+pub mod virus_scan;
 
 use std::sync::Arc;
 

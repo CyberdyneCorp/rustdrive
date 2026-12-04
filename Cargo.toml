@@ -9,6 +9,7 @@ members = [
     "crates/adapters/rustfs",
     "crates/adapters/auth-pyloros",
     "crates/adapters/kms",
+    "crates/adapters/clamav",
     "crates/interfaces/http",
     "crates/bin/rustdrive",
     "crates/client",
@@ -34,6 +35,7 @@ rustdrive-postgres = { version = "0.1.0", path = "crates/adapters/postgres" }
 rustdrive-rustfs = { version = "0.1.0", path = "crates/adapters/rustfs" }
 rustdrive-auth-pyloros = { version = "0.1.0", path = "crates/adapters/auth-pyloros" }
 rustdrive-kms = { version = "0.1.0", path = "crates/adapters/kms" }
+rustdrive-clamav = { version = "0.1.0", path = "crates/adapters/clamav" }
 rustdrive-http = { version = "0.1.0", path = "crates/interfaces/http" }
 rustdrive-client = { version = "0.1.0", path = "crates/client" }
 rustdrive-blob-conformance = { version = "0.1.0", path = "crates/blob-conformance" }
