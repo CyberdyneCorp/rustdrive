@@ -8,7 +8,8 @@
 //! - `RUSTDRIVE_CONFORMANCE_ENDPOINT`: an S3 store with the dev credentials (`rustdrive` /
 //!   `rustdrive-dev-secret`), e.g. RustFS;
 //! - `RUSTDRIVE_RESUMABLE_TEST_BYTES` (optional): the upload size, 5 GiB by default. At least
-//!   two chunk multiples (10 MiB); a small size such as `31457280` runs in seconds.
+//!   two chunk multiples (10 MiB). A small size such as `31457280` takes about a minute and a
+//!   half, mostly waiting for the killed node's 60 s chunk lease to lapse.
 //!
 //! ```text
 //! cargo test --release -p rustdrive --test resumable_5gb -- --ignored --nocapture

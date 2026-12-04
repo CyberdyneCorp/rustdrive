@@ -9,7 +9,7 @@ Three GitHub Actions workflows gate the code. Every action is pinned by commit S
 | `fmt` | `cargo fmt --all --check` |
 | `clippy` | `cargo clippy --locked --workspace --all-targets -- -D warnings`, which includes the backend cognitive-complexity limit (below) |
 | `complexity-gate` | `scripts/check_complexity_gate.py`: the complexity limits are configured and not loosened (below) |
-| `test` | The whole workspace test suite against PostgreSQL, RustFS and a dev-mode Vault, after named steps for the KMS vault-transit leg, audit tamper detection and crypto-shredding |
+| `test` | The whole workspace test suite against PostgreSQL, RustFS and a dev-mode Vault, after named steps for the KMS vault-transit leg, audit tamper detection (component level) and crypto-shredding |
 | `smoke` | A real server runs the documented API examples (below) |
 | `migrate-check` | A second `rustdrive migrate` applies nothing |
 | `blob-conformance` | The `BlobStore` suite on RustFS and MinIO, including a 2 GiB object |
@@ -19,21 +19,25 @@ Three GitHub Actions workflows gate the code. Every action is pinned by commit S
 
 ### Named test steps
 
-Tests that need a service skip by returning early when it is not configured, which counts as a pass. So the `test` job first checks that PostgreSQL and Vault answer, then runs the tests the phase-1 exit gate names through `scripts/run_named_tests.sh <package> <test target> <name>...`, which fails unless every named test ran and passed:
+Tests that need a service return early when its environment variable is unset, and an early return counts as a pass; a service that is configured but unreachable makes them panic instead. So the `test` job first checks that PostgreSQL and Vault answer, then runs the tests the phase-1 exit gate names through `scripts/run_named_tests.sh [--require VAR]... <package> <test target> <name>...`. It fails if a `--require`d variable is empty, if a test prints a line starting with `skipping`, or unless every named test ran and passed:
 
 | Step | Tests |
 | --- | --- |
 | KMS suite on vault-transit (task 3.1) | `rustdrive-kms` `suite`: every `vault_transit_*` case, against the Vault service (`RUSTDRIVE_TEST_VAULT_ADDR`, `RUSTDRIVE_TEST_VAULT_TOKEN`) |
-| Audit tamper detection (task 14.2) | `rustdrive-postgres` `audit`: a row edited in the database, and a rehashed rewrite without its checkpoints, fail verification; `rustdrive-http` `admin_audit`: the verify endpoint reports the tampered sequence |
+| Audit tamper detection, component level (task 14.2) | `rustdrive-postgres` `audit`: a row edited in the database, and a rehashed rewrite without its checkpoints, fail verification; `rustdrive-http` `admin_audit`: the verify endpoint reports the tampered sequence |
 | Crypto-shredding (task 14.2) | `rustdrive-postgres` `key_rotation`: a shredded tenant's old content is unreadable and writes keep working; `rustdrive-http` `admin_keys` and `content`: a shredded blob answers 410 `content_destroyed`, and a tenant shred needs its confirmation |
 
 Rename one of these tests and the step fails until the workflow names the new test.
+
+The audit step is component level: its tests drive `AuditWriter` and the verifier (or the fake audit log) directly. It proves that tampering is detected, not that a running server chains its audit events: `serve` does not start the chain writer yet (`wiring::audit::run_writer` is unused; it is to run as a worker singleton under the PostgreSQL `SingletonLock`). Once it does, an end-to-end check belongs in the smoke job: a `serve --role api,worker` node writes entries and `POST /v1/admin/audit/verify` reports `entriesChecked > 0`.
+
+The named tests also run again in the full `cargo test --workspace`, and the package-scoped builds can compile shared dependencies with different features than the workspace build. That costs a few minutes of CI time and is accepted, so each exit-gate check stays a separate, visible step.
 
 ### Smoke tests
 
 `scripts/smoke/run.sh` builds nothing itself; the job builds `rustdrive` and the `test_issuer` example first. It then creates the bucket, starts the test issuer, migrates, serves `--role api,worker`, and runs:
 
-- `scripts/smoke/files.sh`: the examples of [api/files.md](api/files.md) (simple upload, new version, tus upload, download, ranges, a resumed download), then 401, 416 and 409 answers.
+- `scripts/smoke/files.sh`: the examples of [api/files.md](api/files.md) (simple upload, new version, tus upload, download, ranges, a resumed download), then 401 and 416 answers, `If-Range` with a stale validator sending the whole file (200), and 409 for a duplicate name.
 - `scripts/smoke/changes.sh`: the resume example of [api/changes.md](api/changes.md), then 400 for a tampered cursor.
 
 The scripts do not copy the documented commands: `scripts/smoke/lib.sh` extracts the fenced blocks between `<!-- smoke:NAME:begin -->` and `<!-- smoke:NAME:end -->`, runs them with `bash -euo pipefail` in a scratch directory, and compares what they print with the `NAME-output` block of the same document. Editing an example without updating its output fails the job.
@@ -56,7 +60,7 @@ The project limits are 15 per function for the backend and 12 for the frontend (
 
 - Rust: the workspace lints turn on `clippy::cognitive_complexity`, every crate inherits them (`[lints] workspace = true`), and `clippy.toml` sets `cognitive-complexity-threshold = 15`. The `clippy` job's `-D warnings` fails any function above it. Clippy counts the expansion of `tracing` macros, so a few logging-heavy functions carry `#[allow(clippy::cognitive_complexity, reason = "...")]` with their real score in the reason.
 - Web: `web/eslint.config.js` sets `sonarjs/cognitive-complexity` to an error at 12, enforced by `npm run lint`.
-- `scripts/check_complexity_gate.py` keeps both in force: it fails if a threshold rises above its limit, a crate stops inheriting the workspace lints, or an exemption has no reason (Rust) or description (eslint).
+- `scripts/check_complexity_gate.py` keeps both in force: it fails if a threshold rises above its limit, a crate stops inheriting the workspace lints, any setting of the eslint rule (including a later block or per-file override) is not `['error', n]` with `n <= 12`, or an exemption has no reason (a Rust `allow` or `expect`, also inside `cfg_attr`) or description (eslint). Its unit tests (`python3 -m unittest discover -s scripts`) run in the same job.
 
 ## `nightly.yml` (daily, and on demand)
 
@@ -70,4 +74,8 @@ RUSTDRIVE_CONFORMANCE_ENDPOINT=http://127.0.0.1:29000 RUSTDRIVE_RESUMABLE_TEST_B
 cargo test -p rustdrive --test resumable_5gb -- --ignored --nocapture
 ```
 
-A manual run (`workflow_dispatch`) takes the size in bytes as input.
+It takes about a minute and a half at that size, mostly waiting for the killed node's 60 s chunk lease to lapse. A manual run (`workflow_dispatch`) takes the size in bytes as input.
+
+RustFS stores its data on the runner's temp disk (`/mnt`), since the staged parts and the committed copy take two to three times the upload size.
+
+When a scheduled run fails, the `report-failure` job opens an issue titled "Nightly: resumable upload test failed", or comments on it while it is open, so a regression does not depend on who last edited the cron. GitHub disables scheduled workflows after 60 days without repository activity; re-enable `nightly.yml` from the Actions tab if the repository goes quiet.
