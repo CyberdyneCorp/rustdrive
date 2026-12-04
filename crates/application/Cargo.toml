@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 # In-memory fakes of every port, for this crate's tests and for other crates' tests.
-fakes = ["dep:tokio"]
+fakes = []
 
 [dependencies]
 async-trait.workspace = true
@@ -22,9 +22,14 @@ rustdrive-domain.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true
-tokio = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt"] }
 uuid = { workspace = true, features = ["v7"] }
+rustdrive-crypto.workspace = true
+futures.workspace = true
+zeroize.workspace = true
+ed25519-dalek.workspace = true
+serde_json_canonicalizer.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
-futures.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

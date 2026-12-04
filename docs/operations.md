@@ -25,7 +25,7 @@ One binary runs every role. Each node is stateless, so roles scale independently
 | Role | Status in this build | What it serves |
 | --- | --- | --- |
 | `api` | Available | REST API (`/v1`, `/openapi.json`), `/healthz`, `/readyz` |
-| `worker` | Available | Background jobs (idle until phase 1) |
+| `worker` | Available | Background jobs and singleton tasks (see [Background jobs](#background-jobs)) |
 | `s3` | Phase 4a | S3-compatible API |
 | `dav` | Phase 4a | WebDAV |
 | `mcp` | Phase 4b | MCP server |
@@ -59,7 +59,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | --- | --- | --- | --- |
 | `api.listen` | `0.0.0.0:8080` | | Address the api role listens on |
 | `api.probe_timeout_ms` | `2000` | | Upper bound for one readiness probe |
-| `api.signing_key` | | | HMAC key for page tokens and change-feed cursors (secret). Every api node must use the same key |
+| `api.signing_key` | | | HMAC key for page tokens and change-feed cursors (secret), at least 32 bytes. Every api node must use the same key; without it each process signs with a random key (single-node development only) |
 | `api.signing_key_file` | | | File holding `api.signing_key` |
 | `api.idempotency_ttl_hours` | `24` | | How long a stored `Idempotency-Key` response is replayed |
 | `database.url` | | api, worker | PostgreSQL connection string (secret) |
@@ -100,9 +100,12 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `jobs.concurrency` | `4` | | Jobs one worker process runs at once |
 | `jobs.lease_seconds` | `60` | | How long a claimed job is leased before another worker may take it |
 | `jobs.poll_interval_ms` | `1000` | | Pause between polls of an empty queue |
-| `jobs.max_attempts` | `5` | | Attempts before a job is dead-lettered |
+| `jobs.max_attempts` | `5` | | Attempts before a job is dead-lettered, for kinds without their own limit |
+| `jobs.kinds.<kind>.max_running` | set in code | | Cluster-wide cap on running jobs of one kind, e.g. `[jobs.kinds."trash.purge"]` in the TOML file. Naming a kind no handler is registered for fails startup |
+| `jobs.kinds.<kind>.max_attempts` | `jobs.max_attempts` | | Attempts before a job of that kind is dead-lettered |
 | `audit.checkpoint_every_entries` | `1000` | | Write a signed checkpoint after this many new entries of a tenant... |
 | `audit.checkpoint_every_seconds` | `300` | | ...or after this many seconds, whichever comes first |
+| `audit.retired_signing_key_ids` | `[]` | | Former `kms.signing_key_id` values whose checkpoints verification still accepts. A checkpoint signed by any other key fails verification |
 | `observability.metrics_addr` | `127.0.0.1:9464` | | Address of the Prometheus `/metrics` listener, served by every role |
 | `shutdown.readiness_grace_seconds` | `5` | | After a stop signal, keep serving with `/readyz` at 503 for this long |
 | `shutdown.drain_seconds` | `30` | | Then wait at most this long for in-flight requests |
@@ -132,6 +135,8 @@ The api role serves the REST API under `/v1` and its OpenAPI 3.1 document at `GE
 
 `serve` refuses to start when the database schema is behind the binary and tells you to run `rustdrive migrate`. If the database is unreachable at startup, the process starts anyway; `/readyz` reports `database` as failing until it is reachable and current.
 
+Both `rustdrive migrate` and `--migrate-on-start` connect with `database.url`, and the role that runs the migrations owns the tables. In production `database.url` is the `rustdrive_api` login, which must not own the tables: an owner is not bound by grants and can disable the audit triggers ([audit.md](audit.md#database-roles)). Run `rustdrive migrate` with `RUSTDRIVE_DATABASE__URL` set to a separate schema-owner credential, and do not use `--migrate-on-start` there.
+
 ## Shutdown
 
 On SIGTERM or SIGINT:
@@ -144,3 +149,51 @@ On SIGTERM or SIGINT:
 ## Logs
 
 Logs go to stderr, one JSON object per line by default, with timestamp, level, message, the role span and, for requests, the request ID. Every response carries an `x-request-id` header. A client may send its own (up to 64 characters of letters, digits, `-`, `_`, `.`); anything else is replaced. Logs never contain `Authorization` or `Cookie` header values, query strings, secrets or file content.
+
+## KMS
+
+The KMS holds the master key. It wraps each tenant's KEK and secrets (`kms.key_id`) and signs audit checkpoints with Ed25519 (`kms.signing_key_id`). Key material and tokens never appear in logs, errors or debug output.
+
+If the KMS settings are unusable (a missing setting, an unreadable key file, a key file others can read), the api role still starts: it logs the problem once at startup, and every request that needs the KMS answers `503 unavailable`. The same happens while Vault is unreachable.
+
+### `vault-transit` (production)
+
+Settings: `kms.backend = "vault-transit"`, `kms.vault_addr`, `kms.vault_mount` (default `transit`), and the token in `RUSTDRIVE_KMS__VAULT_TOKEN` or the file named by `kms.vault_token_file`. Works with HashiCorp Vault and OpenBao.
+
+Rustdrive does not create mounts or keys. Provision them once:
+
+```sh
+vault secrets enable -path=transit transit
+vault write -f transit/keys/rustdrive-master type=aes256-gcm96   # kms.key_id
+vault write -f transit/keys/rustdrive-audit type=ed25519         # kms.signing_key_id
+```
+
+The token's policy needs `update` on `transit/encrypt/rustdrive-master`, `transit/decrypt/rustdrive-master`, `transit/sign/rustdrive-audit` and `transit/random/*`, and `read` on `transit/keys/rustdrive-audit`. Wrapped values are Vault ciphertexts (`vault:v<N>:...`), so rotating the master key in Vault (`vault write -f transit/keys/rustdrive-master/rotate`) keeps older wrapped values readable. Never delete a key version that wrapped values still use; that destroys every tenant whose KEK it wraps.
+
+The signing key works differently. Audit checkpoints store a bare signature with no key version, so Rustdrive always signs with version 1 of `kms.signing_key_id` and returns that version's public key for verification. Rotating the signing key in Vault has no effect, and trimming version 1 (`min_available_version`) breaks signing and `admin audit verify`. To replace the signing key, create a new key under a new name and set `kms.signing_key_id`, but only after you have recorded the old public key: checkpoints signed by the old key verify only against it.
+
+`kms.vault_addr` must point straight at a node that answers requests, normally the active node or a load balancer in front of it. Rustdrive never follows HTTP redirects, because a redirect would carry the token and the key material to another host. A standby node's `307` redirect therefore fails with `500 internal`. A decrypt that names a key Vault does not have (for example a mistyped `kms.key_id`) also fails with `500 internal`, while altered or foreign ciphertext fails with `integrity`.
+
+### `local-file` (development and tests only)
+
+Settings: `kms.backend = "local-file"` (the default) and `kms.local_key_file`. The file holds 32 random bytes as 64 hex characters and must be readable by its owner only (mode `0600` or stricter); a file others can read or write is refused. The permission check and the read use the same open handle, so the file can't be swapped between them. Create one with:
+
+```sh
+(umask 077 && openssl rand -hex 32 > rustdrive-master.key)
+```
+
+The wrapping and Ed25519 signing keys for every key id are derived from that one secret, so losing the file loses every tenant's data, and anyone who can read it can decrypt everything. Do not use it in production.
+
+### Testing the adapters
+
+`cargo test -p rustdrive-kms` runs the shared adapter suite on `local-file`. It also runs on `vault-transit` when `RUSTDRIVE_TEST_VAULT_ADDR` and `RUSTDRIVE_TEST_VAULT_TOKEN` are set, e.g. to the compose Vault (`http://127.0.0.1:28200`, token `rustdrive-dev-root`). The suite mounts its own transit engine at `rustdrive-kms-test` and creates its keys if they are missing, so the token must be allowed to do that.
+## Background jobs
+
+Worker nodes (`--role worker`) run durable jobs from the `jobs` table and the periodic singleton tasks. Any number of worker nodes may run; they coordinate only through PostgreSQL.
+
+- **Claims and leases.** A worker claims the oldest due job with `FOR UPDATE SKIP LOCKED`, so each job is claimed by one worker. The claim is a lease of `jobs.lease_seconds`, renewed by a heartbeat every third of the lease while the job runs. If a worker dies, its job becomes claimable again once the lease expires; if a worker finds its job taken over, it abandons it without recording anything. A worker whose heartbeats fail (database unreachable) abandons the job once less than one heartbeat interval of the lease is left, before another worker may reclaim it, so a job never runs on two workers at once. Handlers must still be idempotent: an abandoned attempt may have done part of its work.
+- **Concurrency.** A worker runs at most `jobs.concurrency` jobs at once. Each job kind also has a cluster-wide cap on running jobs, set where its handler is registered (`crates/bin/rustdrive/src/wiring/jobs.rs`) and overridable with `jobs.kinds.<kind>.max_running`; claims of the same kinds are serialized with a transaction-scoped advisory lock, so the cap holds across nodes.
+- **Retries.** A failed attempt is retried with exponential backoff (10 s, doubling, at most 1 h) until the kind's maximum attempts (`jobs.kinds.<kind>.max_attempts`, else `jobs.max_attempts`) are used up; then the job is dead-lettered with its last error. Code that enqueues a job may set a lower limit for it. A failure the handler marks permanent dead-letters at once, and a job whose lease expires on its last attempt (its worker crashed or was cut off) is dead-lettered with the error `lease expired on the last attempt` instead of being retried.
+- **Dead letters.** `GET /v1/admin/jobs?state=dead` lists dead jobs and `POST /v1/admin/jobs/{jobId}/requeue` puts one back in the queue with fresh attempts. Both need the `rustdrive:admin` scope and the `drive.admin.jobs` permission; a requeue is audited (`admin.job_requeued`).
+- **Singletons.** Each singleton task (trash purge, upload expiry, audit writer, checkpoints) runs on the one worker node that holds its PostgreSQL session-level advisory lock; the others stand by and take over at their next interval once the holder stops or its database session ends. A held singleton keeps one pooled connection checked out, so size `database.max_connections` for `jobs.concurrency` plus the number of singletons.
+- **Shutdown.** On a stop signal a worker claims nothing more, lets running jobs and ticks finish within `shutdown.drain_seconds`, and releases its singleton locks. A job cut off by the drain deadline is picked up by another worker after its lease expires.

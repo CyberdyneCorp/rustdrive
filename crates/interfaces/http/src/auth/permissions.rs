@@ -1,0 +1,41 @@
+//! Type-level product permissions for [`super::RequireScope`]'s second parameter.
+
+use rustdrive_domain::Permission;
+
+/// A permission a route requires, or none.
+pub trait PermissionMarker: Send + Sync + 'static {
+    const PERMISSION: Option<Permission>;
+}
+
+macro_rules! permission_marker {
+    ($(#[$doc:meta])* $name:ident => $value:expr) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy)]
+        pub struct $name;
+
+        impl PermissionMarker for $name {
+            const PERMISSION: Option<Permission> = $value;
+        }
+    };
+}
+
+permission_marker!(
+    /// No product permission beyond the scope.
+    NoPermission => None
+);
+permission_marker!(
+    /// `drive.create_shared`.
+    CreateSharedDrive => Some(Permission::CreateSharedDrive)
+);
+permission_marker!(
+    /// `drive.admin.audit`.
+    AdminAudit => Some(Permission::AdminAudit)
+);
+permission_marker!(
+    /// `drive.admin.keys`.
+    AdminKeys => Some(Permission::AdminKeys)
+);
+permission_marker!(
+    /// `drive.admin.jobs`.
+    AdminJobs => Some(Permission::AdminJobs)
+);

@@ -2,6 +2,7 @@
 #
 #   docker compose -f deploy/compose.yaml up -d --wait                    # 4-node RustFS (default)
 #   docker compose -f deploy/compose.yaml --profile single up -d --wait   # 1-node RustFS
+#   docker compose -f deploy/compose.yaml --profile cluster --profile web up -d --wait   # + web app (needs web/build)
 #
 # Every image is pinned by tag and digest, except Pyloros: its repository and registry image are
 # private, so deploy/pyloros/build-image.sh builds the tag locally from a pinned commit.
@@ -169,6 +170,9 @@ services:
       RATELIMIT_LOGIN_PER_MIN: ${RUSTDRIVE_PYLOROS_LOGIN_RATE:-300}
       # JSON map of https resource URL -> {scopes, audience}; empty means "registered in the DB".
       OAUTH_PROTECTED_RESOURCES: ${RUSTDRIVE_PYLOROS_PROTECTED_RESOURCES:-}
+      # Browser origins of the web app (dev server and the `web` profile): the SPA calls discovery,
+      # token and revocation endpoints directly. Comma-separated or a JSON array; never "*".
+      CORS_ALLOWED_ORIGINS: ${RUSTDRIVE_PYLOROS_CORS_ORIGINS:-http://127.0.0.1:5173,http://127.0.0.1:${RUSTDRIVE_WEB_HOST_PORT:-28080}}
       LOG_LEVEL: info
     ports:
       - "127.0.0.1:${RUSTDRIVE_PYLOROS_PORT:-28000}:8000"
@@ -241,6 +245,38 @@ services:
       timeout: 5s
       retries: 30
       start_period: 240s
+    restart: unless-stopped
+
+  # Static server for the built web app (profile "web"); see deploy/web/README.md.
+  # Build it first (`cd web && npm ci && npm run build`): a missing web/build fails the start.
+  web:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    profiles: [web]
+    environment:
+      RUSTDRIVE_IDENTITY__ISSUER: http://127.0.0.1:${RUSTDRIVE_PYLOROS_PORT:-28000}
+      # From deploy/.env.local (written by deploy/pyloros/setup.sh): export it before `up`.
+      RUSTDRIVE_PYLOROS_WEB_CLIENT_ID: ${RUSTDRIVE_PYLOROS_WEB_CLIENT_ID:-}
+      RUSTDRIVE_API_URL: ${RUSTDRIVE_API_URL:-http://127.0.0.1:8080}
+      RUSTDRIVE_WEB_PORT: "8080"
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_WEB_HOST_PORT:-28080}:8080"
+    volumes:
+      - type: bind
+        source: ../web/build
+        target: /srv
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./web/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+    healthcheck:
+      # Fails while the client ID is empty (not exported), so `up --wait` reports it.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/config.json | grep -q '\"clientId\":\"[^\"]'"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
     restart: unless-stopped
 
   # MinIO runs only for the blob-store conformance suite (`--profile cluster --profile conformance`).

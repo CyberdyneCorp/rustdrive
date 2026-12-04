@@ -1,0 +1,466 @@
+//! The `worker` role: runs queued jobs and the singleton tasks (tasks 9.1, 9.2).
+//!
+//! - **Jobs**: up to `jobs.concurrency` jobs run at once. Each running job is heartbeated every
+//!   third of its lease; when a heartbeat finds the job taken over (the lease had expired), the
+//!   handler is dropped and nothing is recorded, since the new holder owns the job now. When
+//!   heartbeats keep failing (database unreachable) and less than one beat of the lease is
+//!   left, the handler is dropped too, before another worker can reclaim the job: a job never
+//!   runs on two workers at once, and the kind's running cap holds.
+//! - **Singletons**: every registered task gets a loop that steps its `SingletonRunner` every
+//!   `interval`, so the task runs on whichever worker node holds its lock.
+//! - **Shutdown**: on stop the worker claims nothing more, lets running jobs and ticks finish
+//!   (bounded by the runtime's drain period), then releases its singleton locks so another node
+//!   takes over at once. A job cut off by the drain deadline is reclaimed after its lease.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustdrive_application::AppError;
+use rustdrive_application::jobs::{Finished, JobError, JobRunner, SingletonRunner};
+use rustdrive_application::ports::SingletonLock;
+use rustdrive_application::ports::job_queue::{Job, JobKey};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+
+/// How the job loop paces itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoopSettings {
+    /// Jobs this process runs at once.
+    pub concurrency: usize,
+    /// Pause between polls of an empty queue (or after a failed claim).
+    pub poll_interval: Duration,
+}
+
+/// Runs jobs and singletons until `stop` turns true, then drains.
+pub async fn run(
+    runner: Arc<JobRunner>,
+    lock: Arc<dyn SingletonLock>,
+    settings: LoopSettings,
+    stop: watch::Receiver<bool>,
+) {
+    let mut loops = JoinSet::new();
+    for task in runner.registry().singletons() {
+        let singleton = SingletonRunner::new(lock.clone(), task.clone());
+        loops.spawn(run_singleton(singleton, stop.clone()));
+    }
+    loops.spawn(run_jobs(runner, settings, stop));
+    while loops.join_next().await.is_some() {}
+}
+
+/// Claims and runs jobs until stopped, then waits for the running ones.
+pub async fn run_jobs(
+    runner: Arc<JobRunner>,
+    settings: LoopSettings,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut running = JoinSet::new();
+    while !*stop.borrow() {
+        let free = running.len() < settings.concurrency.max(1);
+        if free && claim_into(&runner, &mut running).await {
+            continue;
+        }
+        wait(&mut running, &mut stop, settings.poll_interval).await;
+    }
+    tracing::info!(running = running.len(), "worker draining");
+    while running.join_next().await.is_some() {}
+}
+
+/// Claims one job and starts it; `false` when nothing was claimed.
+async fn claim_into(runner: &Arc<JobRunner>, running: &mut JoinSet<()>) -> bool {
+    match runner.claim().await {
+        Ok(Some(job)) => {
+            running.spawn(process(runner.clone(), job));
+            true
+        }
+        Ok(None) => false,
+        Err(err) => {
+            tracing::warn!(error = ?err, "claiming a job failed");
+            false
+        }
+    }
+}
+
+/// Waits for the poll interval, a finished job (a free slot, possibly under a capped kind) or
+/// stop, whichever comes first.
+async fn wait(running: &mut JoinSet<()>, stop: &mut watch::Receiver<bool>, poll: Duration) {
+    tokio::select! {
+        () = tokio::time::sleep(poll) => {}
+        Some(_) = running.join_next() => {}
+        _ = stop.changed() => {}
+    }
+}
+
+/// Runs one claimed job while keeping its lease, then records the outcome.
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 2"
+)]
+pub async fn process(runner: Arc<JobRunner>, job: Job) {
+    let Some(outcome) = run_leased(&runner, &job).await else {
+        tracing::warn!(job = %job.id, kind = %job.kind, "lease lost; abandoning the job");
+        return;
+    };
+    if let Err(err) = &outcome {
+        tracing::warn!(job = %job.id, kind = %job.kind, error = %err, "job attempt failed");
+    }
+    let finished = runner.finish(&job, outcome).await;
+    log_finished(&job, finished);
+}
+
+/// The handler's outcome, or `None` once the lease is lost (see [`keep_leased`]).
+async fn run_leased(runner: &JobRunner, job: &Job) -> Option<Result<(), JobError>> {
+    let every = runner.settings().lease / 3;
+    tokio::select! {
+        outcome = runner.execute(job) => Some(outcome),
+        () = keep_leased(runner, job, every) => None,
+    }
+}
+
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 1"
+)]
+fn log_finished(job: &Job, finished: Result<Finished, AppError>) {
+    match finished {
+        Ok(Finished::Dead) => tracing::error!(job = %job.id, kind = %job.kind, "job dead-lettered"),
+        Ok(finished) => tracing::debug!(job = %job.id, ?finished, "job finished"),
+        Err(err) => tracing::warn!(job = %job.id, error = ?err, "recording the job outcome failed"),
+    }
+}
+
+/// Heartbeats every `every`; returns only once the job is no longer ours. A failed heartbeat
+/// (database briefly down) is retried at the next beat while the lease lasts; once less than
+/// one beat of it is left without a renewal, the job counts as lost.
+async fn keep_leased(runner: &JobRunner, job: &Job, every: Duration) {
+    let mut lease_end = job.locked_until.unwrap_or_else(|| runner.now());
+    loop {
+        tokio::time::sleep(every).await;
+        let sent = runner.now();
+        match runner.heartbeat(job.key()).await {
+            Ok(true) => lease_end = sent + runner.settings().lease,
+            Ok(false) => return,
+            Err(err) if runner.now() + every >= lease_end => {
+                log_heartbeat_failed(job.key(), &err);
+                return;
+            }
+            Err(err) => log_heartbeat_failed(job.key(), &err),
+        }
+    }
+}
+
+fn log_heartbeat_failed(job: JobKey, err: &AppError) {
+    tracing::warn!(job = %job.id, error = ?err, "heartbeat failed");
+}
+
+/// Steps one singleton every interval until stopped, then releases its lock.
+pub async fn run_singleton(mut singleton: SingletonRunner, mut stop: watch::Receiver<bool>) {
+    let interval = singleton.task().interval();
+    while !*stop.borrow() {
+        let stepped = singleton.step().await;
+        log_singleton(&singleton, "singleton tick failed", stepped.err());
+        tokio::select! {
+            () = tokio::time::sleep(interval) => {}
+            _ = stop.changed() => {}
+        }
+    }
+    let released = singleton.release().await;
+    log_singleton(
+        &singleton,
+        "releasing the singleton lock failed",
+        released.err(),
+    );
+}
+
+fn log_singleton(singleton: &SingletonRunner, what: &str, err: Option<AppError>) {
+    if let Some(err) = err {
+        tracing::warn!(singleton = %singleton.task().name(), error = ?err, "{what}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustdrive_application::fakes::{FakeSingletonLock, FakeWorld};
+    use rustdrive_application::jobs::testing::{CountingTask, RecordingHandler, enqueue};
+    use rustdrive_application::jobs::{Backoff, JobRegistry, WorkerSettings};
+    use rustdrive_application::ports::job_queue::JobState;
+    use rustdrive_application::uow::{Tx, UnitOfWork};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn runner(world: &FakeWorld, registry: JobRegistry, worker: &str) -> Arc<JobRunner> {
+        Arc::new(JobRunner::new(
+            world.uow.clone(),
+            world.clock.clone(),
+            Arc::new(registry),
+            WorkerSettings {
+                worker_id: worker.into(),
+                lease: Duration::from_secs(30),
+                backoff: Backoff::default(),
+            },
+        ))
+    }
+
+    fn registry(handler: &Arc<RecordingHandler>, cap: u32) -> JobRegistry {
+        let mut registry = JobRegistry::new();
+        registry.register(handler.clone(), cap).unwrap();
+        registry
+    }
+
+    const FAST: LoopSettings = LoopSettings {
+        concurrency: 4,
+        poll_interval: Duration::from_millis(5),
+    };
+
+    async fn states(world: &FakeWorld) -> Vec<JobState> {
+        world
+            .uow
+            .state()
+            .await
+            .jobs
+            .jobs
+            .values()
+            .map(|j| j.state)
+            .collect()
+    }
+
+    async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+        for _ in 0..400 {
+            if done().await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[tokio::test]
+    async fn runs_every_queued_job_once_within_the_kind_cap() {
+        let world = FakeWorld::new();
+        let handler = Arc::new(RecordingHandler::new("k").with_delay(Duration::from_millis(20)));
+        for _ in 0..6 {
+            enqueue(&world, "k", 3).await;
+        }
+        let (stop_tx, stop) = watch::channel(false);
+        let worker = tokio::spawn(run_jobs(
+            runner(&world, registry(&handler, 2), "w1"),
+            FAST,
+            stop,
+        ));
+
+        until("all jobs to succeed", async || {
+            states(&world)
+                .await
+                .iter()
+                .all(|s| *s == JobState::Succeeded)
+        })
+        .await;
+        stop_tx.send(true).unwrap();
+        worker.await.unwrap();
+        assert_eq!(handler.runs(), 6);
+        assert_eq!(
+            handler.peak(),
+            2,
+            "four slots, but the kind is capped at two"
+        );
+    }
+
+    #[tokio::test]
+    async fn stopping_lets_the_running_job_finish() {
+        let world = FakeWorld::new();
+        let handler = Arc::new(RecordingHandler::new("k").with_delay(Duration::from_millis(100)));
+        enqueue(&world, "k", 3).await;
+        let (stop_tx, stop) = watch::channel(false);
+        let worker = tokio::spawn(run_jobs(
+            runner(&world, registry(&handler, 1), "w1"),
+            FAST,
+            stop,
+        ));
+
+        until("the job to start", async || handler.runs() == 1).await;
+        stop_tx.send(true).unwrap();
+        worker.await.unwrap();
+        assert_eq!(
+            states(&world).await,
+            [JobState::Succeeded],
+            "drained, not abandoned"
+        );
+
+        enqueue(&world, "k", 3).await;
+        assert_eq!(handler.runs(), 1, "nothing claimed after stop");
+    }
+
+    #[tokio::test]
+    async fn a_job_whose_lease_was_taken_over_is_abandoned() {
+        let world = FakeWorld::new();
+        let handler = Arc::new(RecordingHandler::new("k").with_delay(Duration::from_secs(30)));
+        enqueue(&world, "k", 3).await;
+        // A 30 ms lease, so the first heartbeat comes after 10 ms.
+        let slow = Arc::new(JobRunner::new(
+            world.uow.clone(),
+            world.clock.clone(),
+            Arc::new(registry(&handler, 1)),
+            WorkerSettings {
+                worker_id: "w1".into(),
+                lease: Duration::from_millis(30),
+                backoff: Backoff::default(),
+            },
+        ));
+        let job = slow.claim().await.unwrap().unwrap();
+        world.clock.advance(Duration::from_secs(1));
+        let other = runner(&world, registry(&handler, 1), "w2");
+        let taken = other.claim().await.unwrap().unwrap();
+        assert_eq!(taken.id, job.id);
+
+        tokio::time::timeout(Duration::from_secs(5), process(slow, job))
+            .await
+            .expect("the failed heartbeat stops the job");
+        let state = world.uow.state().await;
+        let held = state.jobs.jobs.values().next().unwrap();
+        assert_eq!(
+            (held.state, held.locked_by.as_deref()),
+            (JobState::Running, Some("w2"))
+        );
+    }
+
+    /// A unit of work whose database can be switched off: `begin` fails while it is down.
+    #[derive(Debug)]
+    struct Flaky {
+        inner: Arc<dyn UnitOfWork>,
+        down: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl UnitOfWork for Flaky {
+        async fn begin(&self) -> Result<Box<dyn Tx>, AppError> {
+            if self.down.load(Ordering::SeqCst) {
+                return Err(AppError::unavailable("database down"));
+            }
+            self.inner.begin().await
+        }
+    }
+
+    /// A runner with a 30 ms lease (a heartbeat every 10 ms) over a switchable database.
+    fn flaky_runner(
+        world: &FakeWorld,
+        handler: &Arc<RecordingHandler>,
+    ) -> (Arc<JobRunner>, Arc<Flaky>) {
+        let db = Arc::new(Flaky {
+            inner: world.uow.clone(),
+            down: AtomicBool::new(false),
+        });
+        let runner = Arc::new(JobRunner::new(
+            db.clone(),
+            world.clock.clone(),
+            Arc::new(registry(handler, 1)),
+            WorkerSettings {
+                worker_id: "w1".into(),
+                lease: Duration::from_millis(30),
+                backoff: Backoff::default(),
+            },
+        ));
+        (runner, db)
+    }
+
+    #[tokio::test]
+    async fn failing_heartbeats_abandon_the_job_before_its_lease_runs_out() {
+        let world = FakeWorld::new();
+        let handler = Arc::new(RecordingHandler::new("k").with_delay(Duration::from_secs(30)));
+        enqueue(&world, "k", 3).await;
+        let (runner, db) = flaky_runner(&world, &handler);
+        let job = runner.claim().await.unwrap().unwrap();
+        db.down.store(true, Ordering::SeqCst);
+        // 25 of the 30 ms are gone: the next beat would come after the lease ended.
+        world.clock.advance(Duration::from_millis(25));
+
+        tokio::time::timeout(Duration::from_secs(5), process(runner, job))
+            .await
+            .expect("an unrenewable lease stops the job");
+        let state = world.uow.state().await;
+        let held = state.jobs.jobs.values().next().unwrap();
+        assert_eq!(
+            (held.state, held.locked_by.as_deref()),
+            (JobState::Running, Some("w1")),
+            "nothing recorded; the job is reclaimed after its lease"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_brief_heartbeat_outage_within_the_lease_keeps_the_job() {
+        let world = FakeWorld::new();
+        let handler = Arc::new(RecordingHandler::new("k").with_delay(Duration::from_millis(100)));
+        enqueue(&world, "k", 3).await;
+        let (runner, db) = flaky_runner(&world, &handler);
+        let job = runner.claim().await.unwrap().unwrap();
+        db.down.store(true, Ordering::SeqCst);
+
+        let running = tokio::spawn(process(runner, job));
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        db.down.store(false, Ordering::SeqCst);
+        running.await.unwrap();
+        assert_eq!(states(&world).await, [JobState::Succeeded]);
+    }
+
+    #[tokio::test]
+    async fn heartbeats_keep_a_long_job_leased() {
+        let world = FakeWorld::new();
+        let handler = Arc::new(RecordingHandler::new("k").with_delay(Duration::from_millis(100)));
+        enqueue(&world, "k", 3).await;
+        let r = runner(&world, registry(&handler, 1), "w1");
+        let job = r.claim().await.unwrap().unwrap();
+        let first_lease = job.locked_until.unwrap();
+        world.clock.advance(Duration::from_secs(20));
+        let beat = r.heartbeat(job.key()).await.unwrap();
+        assert!(beat);
+        let state = world.uow.state().await;
+        assert!(
+            state
+                .jobs
+                .jobs
+                .values()
+                .next()
+                .unwrap()
+                .locked_until
+                .unwrap()
+                > first_lease
+        );
+        process(r, job).await;
+        assert_eq!(states(&world).await, [JobState::Succeeded]);
+    }
+
+    #[tokio::test]
+    async fn two_worker_nodes_run_each_singleton_on_one_only() {
+        let world = FakeWorld::new();
+        let lock: Arc<dyn SingletonLock> = Arc::new(FakeSingletonLock::default());
+        // Each node has its own instance of the same-named task, so ticks show which node ran.
+        let tasks = [
+            Arc::new(CountingTask::new("trash.purge")),
+            Arc::new(CountingTask::new("trash.purge")),
+        ];
+        let (stop_tx, stop) = watch::channel(false);
+        let nodes: Vec<_> = tasks
+            .iter()
+            .enumerate()
+            .map(|(n, task)| {
+                let mut registry = JobRegistry::new();
+                registry.register_singleton(task.clone()).unwrap();
+                let node = runner(&world, registry, &format!("n{n}"));
+                tokio::spawn(run(node, lock.clone(), FAST, stop.clone()))
+            })
+            .collect();
+
+        until("ticks", async || {
+            tasks.iter().map(|t| t.ticks()).sum::<usize>() >= 5
+        })
+        .await;
+        let ticks: Vec<usize> = tasks.iter().map(|t| t.ticks()).collect();
+        assert!(ticks.contains(&0), "one node only: {ticks:?}");
+        stop_tx.send(true).unwrap();
+        for node in nodes {
+            node.await.unwrap();
+        }
+        assert!(
+            lock.try_acquire("trash.purge").await.unwrap().is_some(),
+            "released on stop"
+        );
+    }
+}

@@ -1,6 +1,6 @@
 # Development stack
 
-`deploy/compose.yaml` runs everything Rustdrive talks to: PostgreSQL, a 4-node RustFS cluster, Pyloros, Vault (dev mode), Kubo and ClamAV. The compose project is named `rustdrive-dev`. Every port is bound to `127.0.0.1`, and every credential below is for local development only.
+`deploy/compose.yaml` runs everything Rustdrive talks to: PostgreSQL, a 4-node RustFS cluster, Pyloros, Vault (dev mode), Kubo and ClamAV. The `web` profile adds a static server for the built web app. The compose project is named `rustdrive-dev`. Every port is bound to `127.0.0.1`, and every credential below is for local development only.
 
 Requirements: Docker with Compose v2.20 or later, and about 2 GB of free RAM.
 
@@ -13,11 +13,12 @@ Run these from the repository root.
 | Start (4-node RustFS) and wait until every service is healthy | `docker compose -f deploy/compose.yaml up -d --wait` |
 | Start with a single RustFS node (laptops) | `docker compose -f deploy/compose.yaml --profile single up -d --wait` |
 | Add MinIO for the blob-store conformance suite | `docker compose -f deploy/compose.yaml --profile cluster --profile conformance up -d --wait` |
+| Add the web app on `http://127.0.0.1:28080` (see [Web app](#web-app)) | `docker compose -f deploy/compose.yaml --profile cluster --profile web up -d --wait` |
 | Status | `docker compose -f deploy/compose.yaml ps -a` |
 | Logs of one service | `docker compose -f deploy/compose.yaml logs -f pyloros` |
 | Stop, keep data | `docker compose -f deploy/compose.yaml stop` |
-| Remove containers, keep data | `docker compose -f deploy/compose.yaml --profile cluster --profile single --profile conformance down` |
-| Reset: remove containers and all data | `docker compose -f deploy/compose.yaml --profile cluster --profile single --profile conformance down -v` |
+| Remove containers, keep data | `docker compose -f deploy/compose.yaml --profile cluster --profile single --profile conformance --profile web down` |
+| Reset: remove containers and all data | `docker compose -f deploy/compose.yaml --profile cluster --profile single --profile conformance --profile web down -v` |
 
 A first start from a clean Docker state takes about 1–2 minutes plus image downloads.
 
@@ -32,16 +33,17 @@ Two one-shot containers run before Pyloros on every start and exit with status 0
 | PostgreSQL | `127.0.0.1:25432` | Rustdrive: user `rustdrive`, password `rustdrive`, database `rustdrive`. Pyloros has its own role and database (`pyloros` / `pyloros`), created on first start by `postgres/initdb/` |
 | RustFS S3 API | `http://127.0.0.1:29000` | Access key `rustdrive`, secret `rustdrive-dev-secret`. Bucket `rustdrive` is created on start (`rustfs/buckets.json`), with public access blocked |
 | RustFS console | `http://127.0.0.1:29001` | Same credentials |
-| Pyloros | `http://127.0.0.1:28000` | Issuer `http://127.0.0.1:28000`. Health: `/api/v1/health`, `/api/v1/health/ready`. Discovery: `/.well-known/openid-configuration`. Bootstrap admin email: `admin@rustdrive.example.com` (Pyloros rejects reserved TLDs such as `.test`) |
+| Pyloros | `http://127.0.0.1:28000` | Issuer `http://127.0.0.1:28000`. Health: `/api/v1/health`, `/api/v1/health/ready`. Discovery: `/.well-known/openid-configuration`. Bootstrap admin email: `admin@rustdrive.example.com` (Pyloros rejects reserved TLDs such as `.test`). CORS allows the web app origins `http://127.0.0.1:5173` and `http://127.0.0.1:28080` |
 | Vault (dev mode, in-memory) | `http://127.0.0.1:28200` | Root token `rustdrive-dev-root`. Data is lost on every restart |
 | Kubo RPC API | `http://127.0.0.1:25001` | No auth; never publish this port |
 | Kubo gateway | `http://127.0.0.1:28081` | |
 | ClamAV (clamd) | `127.0.0.1:23310` | Signatures are kept in the `clamav` volume |
 | MinIO (profile `conformance`) | `http://127.0.0.1:29100` | Same credentials as RustFS. The conformance suite creates its own bucket |
+| Web app (profile `web`) | `http://127.0.0.1:28080` | Caddy serving `web/build` with the strict CSP; see [web/README.md](web/README.md) |
 
 The 4 RustFS nodes (`rustfs1`…`rustfs4`) each hold one drive (erasure coding 2+2). Only `rustfs1` is published on the host. Inside the compose network it is also reachable as `rustfs:9000` (an alias on `rustfs1`, or on `rustfs-single` with `--profile single`).
 
-Every host port can be changed with an environment variable when you start the stack: `RUSTDRIVE_PG_PORT`, `RUSTDRIVE_S3_PORT`, `RUSTDRIVE_S3_CONSOLE_PORT`, `RUSTDRIVE_PYLOROS_PORT`, `RUSTDRIVE_VAULT_PORT`, `RUSTDRIVE_KUBO_API_PORT`, `RUSTDRIVE_KUBO_GATEWAY_PORT`, `RUSTDRIVE_CLAMAV_PORT`, `RUSTDRIVE_MINIO_PORT`. Pyloros' issuer follows `RUSTDRIVE_PYLOROS_PORT`, so use the same port in `identity.issuer`. `RUSTDRIVE_PYLOROS_ADMINS` (comma-separated emails) and `RUSTDRIVE_PYLOROS_PROTECTED_RESOURCES` (Pyloros' `OAUTH_PROTECTED_RESOURCES` JSON) are passed through to Pyloros.
+Every host port can be changed with an environment variable when you start the stack: `RUSTDRIVE_PG_PORT`, `RUSTDRIVE_S3_PORT`, `RUSTDRIVE_S3_CONSOLE_PORT`, `RUSTDRIVE_PYLOROS_PORT`, `RUSTDRIVE_VAULT_PORT`, `RUSTDRIVE_KUBO_API_PORT`, `RUSTDRIVE_KUBO_GATEWAY_PORT`, `RUSTDRIVE_CLAMAV_PORT`, `RUSTDRIVE_MINIO_PORT`, `RUSTDRIVE_WEB_HOST_PORT`. Pyloros' issuer follows `RUSTDRIVE_PYLOROS_PORT`, so use the same port in `identity.issuer`. `RUSTDRIVE_PYLOROS_ADMINS` (comma-separated emails) and `RUSTDRIVE_PYLOROS_PROTECTED_RESOURCES` (Pyloros' `OAUTH_PROTECTED_RESOURCES` JSON) are passed through to Pyloros. `RUSTDRIVE_PYLOROS_CORS_ORIGINS` replaces Pyloros' `CORS_ALLOWED_ORIGINS` (default `http://127.0.0.1:5173,http://127.0.0.1:${RUSTDRIVE_WEB_HOST_PORT:-28080}`, so the default follows a moved web app); if you move the web app to another port, also register its callback with `setup.sh --web-redirect-uri`.
 
 ### Why the issuer is `127.0.0.1`
 
@@ -60,6 +62,7 @@ Pyloros puts its configured issuer into tokens and its discovery document, and R
 | kubo | `ipfs/kubo:v0.43.2` | `sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b` |
 | clamav | `clamav/clamav:1.5.5-debian` | `sha256:5d5e5c417136d53eb326985c8cb7b39427e8cd70f1d8d1ab039622d80322e7cf` |
 | minio | `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` | `sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372` |
+| web | `caddy:2.11.9-alpine` | `sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0` |
 
 The Pyloros image is pinned by tag only. The Pyloros repository and its ghcr image are private, so build the image locally before the first `up`. This needs GitHub access to `CyberdyneCorp/pyloros`. The script checks out the pinned commit of tag `v0.1.0` (`7b0b5ffa29352d2f4fa98391933fec0d6a111006`) and refuses to build if the tag has moved:
 
@@ -94,6 +97,19 @@ curl -i http://127.0.0.1:8080/readyz
 ```
 
 A `503` names the failing dependency in `"failing"`; the reason is in the Rustdrive log. Common causes: the stack is not healthy yet (`docker compose -f deploy/compose.yaml ps`), `migrate` was not run, or `identity.issuer` does not match Pyloros' issuer exactly (including the port).
+
+## Web app
+
+The `web` profile serves the built SvelteKit app with Caddy and the Content-Security-Policy from `deploy/web/Caddyfile`. Build the app first and export the web client ID that `setup.sh` wrote; the start fails if `web/build` does not exist.
+
+```sh
+(cd web && npm ci && npm run build)
+set -a; . deploy/.env.local; set +a
+docker compose -f deploy/compose.yaml --profile cluster --profile web up -d --wait
+curl -s http://127.0.0.1:28080/config.json
+```
+
+The container reads `RUSTDRIVE_PYLOROS_WEB_CLIENT_ID` (its healthcheck fails while it is empty, so a missing export makes `up --wait` fail instead of serving an unusable login) and `RUSTDRIVE_API_URL` (default `http://127.0.0.1:8080`) from your shell; the issuer follows `RUSTDRIVE_PYLOROS_PORT`. After rebuilding `web/build`, restart the server (`docker compose -f deploy/compose.yaml restart web`): the build replaces the directory, and Caddy reads the CSP script hash at start. The paths, headers and variables are described in [web/README.md](web/README.md).
 
 ## Pyloros setup and login
 
@@ -131,7 +147,7 @@ Generated passwords are printed once and kept in `deploy/.env.local`.
 | --- | --- |
 | Scopes | `rustdrive:read`, `rustdrive:write`, `rustdrive:share`, `rustdrive:admin`, `rebac:manage`, `rebac:check`, `rebac:read` (`roles:read` is built in) |
 | Protected resources | `https://rustdrive.localhost/api` (audience `rustdrive-api`) and `https://rustdrive.localhost/mcp` (audience `rustdrive-mcp`), both with the four `rustdrive:*` scopes. Pyloros only accepts `https` resource URIs; change the base with `--public-url` |
-| `rustdrive-web` | Public client, trusted (no consent screen), `authorization_code` + `refresh_token` with PKCE. Redirect `http://127.0.0.1:5173/auth/callback` (`--web-redirect-uri`). Access-token audience `rustdrive-api` |
+| `rustdrive-web` | Public client, trusted (no consent screen), `authorization_code` + `refresh_token` with PKCE. Redirects `http://127.0.0.1:5173/auth/callback` (dev server) and `http://127.0.0.1:28080/auth/callback` (`web` profile); `--web-redirect-uri` (repeatable) replaces both. Post-logout redirect `<origin>/signed-out` for the origin of each redirect URI. Access-token audience `rustdrive-api` |
 | `rustdrive-cli` | Public client, device grant (RFC 8628) + `refresh_token`. Access-token audience `rustdrive-api` |
 | `rustdrive-service` | Confidential client, `client_credentials`, scopes `rebac:manage rebac:check rebac:read roles:read`. Access-token audience `rustdrive-api` |
 | Role catalog | Roles `admin`, `member`, `guest` on `rustdrive-service` |
@@ -188,6 +204,9 @@ It takes about 20 s and leaves nothing behind. The test starts its own compose p
 - runs `seed-dev.sh` on the empty tenant;
 - asserts that a second `setup.sh` run reports no changes and keeps the env file and secret byte for byte;
 - checks that a non-admin run fails without changing anything;
+- checks the web client's callback and post-logout redirect URIs for both web origins;
+- sends a CORS preflight to the token endpoint from both web origins (allowed) and from another one (refused);
+- checks that the default CORS origins follow `RUSTDRIVE_WEB_HOST_PORT` (from `docker compose config`, before the stack starts);
 - decodes each seeded user's token and checks its audience and role.
 
 Finally it removes the project with `down -v`.

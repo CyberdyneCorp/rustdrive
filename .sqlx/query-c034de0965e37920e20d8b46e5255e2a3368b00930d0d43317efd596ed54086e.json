@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM idempotency_keys\n               WHERE tenant_id = $1 AND actor_id = $2 AND key = $3 AND pending\n                 AND request_hash = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c034de0965e37920e20d8b46e5255e2a3368b00930d0d43317efd596ed54086e"
+}

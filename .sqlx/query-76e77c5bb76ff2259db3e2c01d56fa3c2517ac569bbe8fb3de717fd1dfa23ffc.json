@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE key_rotations\n               SET state = $3, resume_after = $4, rewrapped = $5, finished_at = $6, error = $7\n               WHERE tenant_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Int8",
+        "Timestamptz",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "76e77c5bb76ff2259db3e2c01d56fa3c2517ac569bbe8fb3de717fd1dfa23ffc"
+}

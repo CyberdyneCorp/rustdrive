@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM drive_members WHERE tenant_id = $1 AND drive_id = $2 AND subject_id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7e51e92518f64418b5d59deca55540da60ba9f160964231de516abc15801d864"
+}

@@ -1,8 +1,17 @@
-//! Background jobs: list and requeue dead jobs (owned by W2-JOBS). Needs `drive.admin.jobs`.
+//! Background jobs: list jobs and requeue dead ones. Needs scope `rustdrive:admin` and the
+//! `drive.admin.jobs` permission (403 otherwise, recorded as an `authz.denied` event).
 
-use rustdrive_api_types::admin::{Job, JobList, ListJobsQuery};
+use rustdrive_api_types::admin::{Job, JobList, JobState, ListJobsQuery};
+use rustdrive_application::jobs::admin;
+use rustdrive_application::ports::job_queue as port;
+use rustdrive_application::ports::page::{PageCursor, PageRequest};
+use rustdrive_domain::JobId;
 
 use super::prelude::*;
+use crate::state::AppState;
+
+/// Page size when `pageSize` is absent.
+const DEFAULT_PAGE_SIZE: u16 = 100;
 
 /// List the tenant's jobs in one state.
 #[utoipa::path(
@@ -18,10 +27,30 @@ use super::prelude::*;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn list_jobs(
-    _caller: RequireScope<Admin>,
-    ApiQuery(_query): ApiQuery<ListJobsQuery>,
+    axum::extract::State(state): axum::extract::State<AppState>,
+    caller: RequireScope<Admin>,
+    ApiQuery(query): ApiQuery<ListJobsQuery>,
 ) -> ApiResult<Json<JobList>> {
-    Err(ApiError::not_implemented("jobs.list"))
+    let size = query.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
+    // TODO(W2-CONV): sign the cursor once the shared page-token convention lands; until then
+    // the token is the repository cursor (a job ID within the caller's own tenant).
+    let page = match query.page_token {
+        Some(token) => PageRequest::after(PageCursor(token), size),
+        None => PageRequest::first(size),
+    };
+    let job_state = port_state(query.state.unwrap_or(JobState::Dead));
+    let found = admin::list_jobs(
+        &state.services,
+        &caller.ctx,
+        job_state,
+        query.kind.as_deref(),
+        &page,
+    )
+    .await?;
+    Ok(Json(JobList {
+        jobs: found.items.into_iter().map(to_dto).collect(),
+        next_page_token: found.next.map(|c| c.0),
+    }))
 }
 
 /// Move a dead job back to the queue with fresh attempts.
@@ -38,8 +67,42 @@ pub(crate) async fn list_jobs(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn requeue_job(
-    _caller: RequireScope<Admin>,
-    ApiPath(_id): ApiPath<Uuid>,
+    axum::extract::State(state): axum::extract::State<AppState>,
+    caller: RequireScope<Admin>,
+    ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Json<Job>> {
-    Err(ApiError::not_implemented("jobs.requeue"))
+    let job = admin::requeue_job(&state.services, &caller.ctx, JobId::from_uuid(id)).await?;
+    Ok(Json(to_dto(job)))
+}
+
+fn port_state(state: JobState) -> port::JobState {
+    match state {
+        JobState::Queued => port::JobState::Queued,
+        JobState::Running => port::JobState::Running,
+        JobState::Succeeded => port::JobState::Succeeded,
+        JobState::Dead => port::JobState::Dead,
+    }
+}
+
+fn dto_state(state: port::JobState) -> JobState {
+    match state {
+        port::JobState::Queued => JobState::Queued,
+        port::JobState::Running => JobState::Running,
+        port::JobState::Succeeded => JobState::Succeeded,
+        port::JobState::Dead => JobState::Dead,
+    }
+}
+
+fn to_dto(job: port::Job) -> Job {
+    Job {
+        id: job.id.as_uuid(),
+        kind: job.kind,
+        state: dto_state(job.state),
+        attempts: job.attempts,
+        max_attempts: job.max_attempts,
+        run_at: job.run_at,
+        last_error: job.last_error,
+        created_at: job.created_at,
+        updated_at: job.updated_at,
+    }
 }

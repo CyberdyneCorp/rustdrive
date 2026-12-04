@@ -11,4 +11,21 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# tus `Upload-Metadata` values. Declared here, not in the workspace, so the shared manifest
+# stays untouched; the version is the one already in Cargo.lock.
+base64.workspace = true
+bytes.workspace = true
+reqwest = { workspace = true, features = ["query"] }
 rustdrive-api-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+futures.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
+rustdrive-domain.workspace = true
+rustdrive-http.workspace = true
+tokio = { workspace = true, features = ["full"] }

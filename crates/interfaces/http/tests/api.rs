@@ -87,7 +87,6 @@ fn stub_requests() -> Vec<Request<Body>> {
     let file = FILE;
     let version = format!("{FILE}/versions/0190a5e0-0000-7000-8000-000000000002");
     let upload = "/v1/uploads/0190a5e0-0000-7000-8000-000000000003";
-    let drive = "/v1/drives/0190a5e0-0000-7000-8000-000000000004";
     vec![
         json(
             Method::POST,
@@ -140,27 +139,8 @@ fn stub_requests() -> Vec<Request<Body>> {
         json(Method::PATCH, &version, MEMBER, r#"{"label":"final"}"#),
         empty(Method::DELETE, &version, Some(MEMBER)),
         empty(Method::POST, &format!("{version}/restore"), Some(MEMBER)),
-        empty(Method::GET, "/v1/drives", Some(MEMBER)),
-        json(Method::POST, "/v1/drives", MEMBER, r#"{"name":"Team"}"#),
-        empty(Method::GET, drive, Some(MEMBER)),
-        json(Method::PATCH, drive, MEMBER, r#"{"name":"Team 2"}"#),
-        empty(Method::GET, &format!("{drive}/members"), Some(MEMBER)),
-        json(
-            Method::PUT,
-            &format!("{drive}/members/carol"),
-            MEMBER,
-            r#"{"role":"member"}"#,
-        ),
-        empty(
-            Method::DELETE,
-            &format!("{drive}/members/carol"),
-            Some(MEMBER),
-        ),
         empty(Method::GET, "/v1/changes/start-cursor", Some(MEMBER)),
         empty(Method::GET, "/v1/changes?cursor=abc", Some(MEMBER)),
-        empty(Method::GET, "/v1/admin/audit", Some(ADMIN)),
-        empty(Method::GET, "/v1/admin/audit/export", Some(ADMIN)),
-        json(Method::POST, "/v1/admin/audit/verify", ADMIN, "{}"),
         empty(Method::GET, "/v1/admin/keys", Some(ADMIN)),
         empty(Method::POST, "/v1/admin/keys/rotate", Some(ADMIN)),
         json(
@@ -169,19 +149,17 @@ fn stub_requests() -> Vec<Request<Body>> {
             ADMIN,
             r#"{"target":"blob","versionId":"0190a5e0-0000-7000-8000-000000000002"}"#,
         ),
-        empty(Method::GET, "/v1/admin/jobs?state=dead", Some(ADMIN)),
-        empty(
-            Method::POST,
-            "/v1/admin/jobs/0190a5e0-0000-7000-8000-000000000005/requeue",
-            Some(ADMIN),
-        ),
     ]
 }
 
 #[tokio::test]
 async fn every_stub_answers_501_with_a_code() {
     let cases = stub_requests();
-    assert_eq!(cases.len(), 39);
+    // No count: each stream that implements a route drops its request from the list.
+    assert!(
+        !cases.is_empty(),
+        "drop this test once every route is implemented"
+    );
     for req in cases {
         let label = format!("{} {}", req.method(), req.uri());
         let res = app().oneshot(req).await.unwrap();

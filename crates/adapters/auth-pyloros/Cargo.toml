@@ -1,6 +1,6 @@
 [package]
 name = "rustdrive-auth-pyloros"
-description = "Pyloros identity adapter: discovery probe now; token verification and ReBAC client later."
+description = "Pyloros identity adapter: discovery probe and access-token verification (JWKS, introspection)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,10 +12,19 @@ workspace = true
 
 [dependencies]
 async-trait = "0.1.92"
-reqwest = { version = "0.13.5", features = ["rustls", "json"] }
+jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
+reqwest = { version = "0.13.5", features = ["rustls", "json", "form"] }
 rustdrive-application = { version = "0.1.0", path = "../../application" }
+rustdrive-domain.workspace = true
+secrecy.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing.workspace = true
 
 [dev-dependencies]
+aws-lc-rs = "1.19.0"
 axum = "0.8.9"
+base64.workspace = true
 tokio = { version = "1.54.1", features = ["full"] }

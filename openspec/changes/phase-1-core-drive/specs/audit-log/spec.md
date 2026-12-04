@@ -30,10 +30,10 @@ Each tenant's audit entries SHALL form an ordered chain where each entry's hash 
 - **THEN** the database SHALL refuse it
 
 ### Requirement: Signed checkpoints
-At a configurable interval (hourly by default) the system SHALL sign the chain head of each tenant with a KMS-held Ed25519 key and store the checkpoint.
+The system SHALL sign the chain head of each tenant with a KMS-held Ed25519 key and store the checkpoint after a configurable number of new entries (1000 by default) or once the oldest unsigned entry reaches a configurable age (5 minutes by default), whichever comes first.
 
 #### Scenario: Checkpoint created
-- **WHEN** the checkpoint interval elapses with new entries
+- **WHEN** the checkpoint entry count or interval is reached with new entries
 - **THEN** a checkpoint SHALL exist with the head sequence, head hash and a valid signature
 
 ### Requirement: Verification
@@ -46,6 +46,17 @@ Admins SHALL be able to verify a tenant's chain from the start or from a given s
 #### Scenario: Verify without permission
 - **WHEN** a user without `drive.admin.audit` calls the verify endpoint
 - **THEN** the system SHALL respond 403
+
+### Requirement: Checkpoint coverage
+Verification SHALL accept only checkpoints signed by the configured signing key or a configured retired one. It SHALL fail when more entries, or older entries, follow the newest checkpoint than the checkpoint policy lets the writer leave unsigned.
+
+#### Scenario: Rewrite that drops later checkpoints
+- **WHEN** an owner rehashes the chain from an edited entry and deletes every checkpoint after it
+- **THEN** verification SHALL fail at the first entry after the newest remaining checkpoint
+
+#### Scenario: Untrusted signing key
+- **WHEN** a checkpoint names a key that is neither the signing key nor a retired one
+- **THEN** verification SHALL fail at that checkpoint's sequence without asking the KMS for that key
 
 ### Requirement: Audit read and export
 Admins with `drive.admin.audit` SHALL be able to page through the audit log and export it as JSONL.

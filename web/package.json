@@ -15,7 +15,9 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "api:generate": "openapi-typescript ../openapi/rustdrive.json --output src/lib/api/generated/schema.d.ts",
+    "precheck": "npm run api:generate"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -32,6 +34,7 @@
     "eslint-plugin-svelte": "^3.24.1",
     "globals": "^17.15.0",
     "jsdom": "^31.0.1",
+    "openapi-typescript": "7.13.0",
     "svelte": "^5.60.2",
     "svelte-check": "^4.7.9",
     "typescript": "~6.0.3",
@@ -41,5 +44,10 @@
   },
   "dependencies": {
     "oauth4webapi": "^3.8.9"
+  },
+  "overrides": {
+    "openapi-typescript": {
+      "typescript": "$typescript"
+    }
   }
 }

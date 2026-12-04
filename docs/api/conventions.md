@@ -1,0 +1,51 @@
+# API conventions
+
+Rules every `/v1` endpoint follows. The code lives in `crates/interfaces/http/src/conventions/`; the spec is `api-conventions`.
+
+## Errors
+
+Every error is `application/problem+json` (RFC 9457) with `type`, `title`, `status` and a stable `code` (`not_found`, `precondition_failed`, `cursor_expired`, ...). Internal errors never carry their cause.
+
+## Pagination
+
+List endpoints take `pageSize` (1 to 1000, default 100) and `pageToken`, and return `nextPageToken` until the last page.
+
+A page token is opaque. The server signs it with HMAC-SHA256 under `api.signing_key` and binds it to the caller's tenant and to the listing's query (for example the folder and `orderBy`, but not `pageSize`). A token used with another tenant, another query or after any change to its bytes answers **400** `invalid_request`. Tokens are valid for 24 hours; an expired one answers **410** `cursor_expired`, and the client starts the listing again.
+
+Every api node must share `api.signing_key`, at least 32 bytes long; a shorter key stops the api role at startup (see [operations](../operations.md#settings)). Without it, each process signs with a random key, so tokens fail on other nodes and after a restart.
+
+Handlers use `PageTokens` (an extractor) with a `QueryBinding`:
+
+```rust
+let binding = QueryBinding::new("files.list").param("parentId", &parent.to_string());
+let after = tokens.verify_opt(ctx.tenant, &binding, query.page_token.as_deref(), now)?;
+// ... list ...
+let next = page.next.map(|c| tokens.sign(ctx.tenant, &binding, &c, now)).transpose()?;
+```
+
+A repository cursor may be at most `MAX_CURSOR_LEN` (1024) bytes; `sign` answers an internal error for a longer one, since its token could never verify.
+
+## Partial responses
+
+Resource endpoints accept `fields`, a comma-separated list of top-level property names: `fields=id,name` returns only those properties. On a list the selection applies to each item, and the list's own properties such as `nextPageToken` are always present. Unknown names are ignored; a malformed list (empty names, characters other than letters, digits and `_`) answers 400. Handlers keep their typed DTO and call `Fields::respond` or `Fields::respond_items`.
+
+## ETags and conditional requests
+
+Files and folders carry an `etag` property and an `ETag` header that change on every state change (`EntityTag::for_revision`). Tags hold visible ASCII only (`EntityTag::strong` refuses anything else).
+
+- `GET` and `HEAD` with `If-None-Match` matching the current tag (weak comparison, or `*`) answer **304** with no body. A failing `If-Match` on a read answers **412**. Both are handled by middleware from the response's `ETag`.
+- Updates (`PATCH`, `DELETE`, restore) honor `If-Match` with strong comparison: a stale tag answers **412** `precondition_failed` and changes nothing. The handler takes `IfMatch` and checks it against the current tag inside the transaction that applies the change.
+- A malformed `If-Match` or `If-None-Match` answers 400.
+
+## Idempotent creates
+
+A `POST` with a JSON body may carry `Idempotency-Key` (1 to 255 visible ASCII characters). Keys are scoped to the tenant and the caller. A keyed request needs a token with the `write` or `admin` scope; a read-only token answers **403** `insufficient_scope`, even when a stored response exists.
+
+- The first request reserves the key before it runs. A successful JSON response of at most 64 KiB is then stored for `api.idempotency_ttl_hours` (24 by default).
+- A retry with the same key and the same method, path, query and body returns the stored status, body and headers (`ETag`, `Location`, `Content-Location`, `Cache-Control`, `Last-Modified`) without running again, with `Idempotent-Replayed: true`.
+- A retry while the first request is still running answers **409** `conflict` with `Retry-After: 1`; the effect happens once.
+- The same key with a different request answers **422** `idempotency_mismatch`.
+- Error responses, non-JSON responses and responses over 64 KiB are not stored and free the key, so a failed request can be retried with its key.
+- Simple uploads (`uploadType=media`) and tus requests (`/v1/uploads`) ignore the header (decision A14).
+
+The handler runs to completion and its response is stored even if the client disconnects. If the process dies mid-request, the reservation lapses after 5 minutes (`CLAIM_LEASE`) and the key can be used again. Expired keys and lapsed reservations are deleted by `IdempotencyStore::purge_expired`.

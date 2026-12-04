@@ -37,6 +37,8 @@ The same variables feed `/config.json` under `npm run dev` (see `web/vite.config
 
 ## Run it
 
+With the development stack, use the compose profile `web`, which serves on `http://127.0.0.1:28080` (see [deploy/README.md](../README.md#web-app)). To run the container by hand:
+
 ```sh
 (cd web && npm ci && npm run build)
 set -a; . deploy/.env.local; set +a
@@ -47,9 +49,9 @@ docker run --rm -p 127.0.0.1:5173:8080 \
   caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 ```
 
-Port 5173 matches the redirect URI that `setup.sh` registers by default (`http://127.0.0.1:5173/auth/callback`). To serve on another port, register its callback too: `setup.sh --web-redirect-uri http://127.0.0.1:5173/auth/callback --web-redirect-uri http://127.0.0.1:<port>/auth/callback`.
+`setup.sh` registers the callback (`/auth/callback`) and the post-logout page (`/signed-out`) for ports 5173 and 28080. To serve on another port, register it too: `setup.sh --web-redirect-uri http://127.0.0.1:5173/auth/callback --web-redirect-uri http://127.0.0.1:28080/auth/callback --web-redirect-uri http://127.0.0.1:<port>/auth/callback`.
 
-Pyloros must allow the app origin for CORS (`CORS_ALLOWED_ORIGINS`), because the browser calls its discovery, token and revocation endpoints directly.
+Pyloros must allow the app origin for CORS, because the browser calls its discovery, token and revocation endpoints directly. The dev stack allows both origins above (the second follows `RUSTDRIVE_WEB_HOST_PORT`); add another with `RUSTDRIVE_PYLOROS_CORS_ORIGINS` (Pyloros' `CORS_ALLOWED_ORIGINS`: comma-separated or a JSON array, never `*`).
 
 ## Tests
 

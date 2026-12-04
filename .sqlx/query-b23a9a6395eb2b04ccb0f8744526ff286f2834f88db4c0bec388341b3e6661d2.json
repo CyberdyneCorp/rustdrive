@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM pg_locks\n                   WHERE locktype = 'advisory' AND granted AND pid = pg_backend_pid()\n                     AND classid::int8 = $1 AND objid::int8 = $2 AND objsubid = 2\n               ) AS \"held!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "held!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b23a9a6395eb2b04ccb0f8744526ff286f2834f88db4c0bec388341b3e6661d2"
+}

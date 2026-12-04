@@ -98,7 +98,8 @@ async fn start_roles(
                 tasks.spawn(fut.instrument(span));
             }
             Role::Worker => {
-                tasks.spawn(run_worker(lifecycle.clone()).instrument(span));
+                let fut = run_worker(config, db, lifecycle.clone())?;
+                tasks.spawn(fut.instrument(span));
             }
             other => bail!("role `{other}` has no runner"),
         }
@@ -171,7 +172,8 @@ async fn run_api(
         .await
         .with_context(|| format!("bind api listener on {}", config.api.listen))?;
     tracing::info!(addr = %config.api.listen, "api listening");
-    let app = rustdrive_http::router(health, app);
+    let page_tokens = wiring::conventions::page_tokens(config)?;
+    let app = rustdrive_http::router_with_page_tokens(health, app, page_tokens);
     Ok(async move {
         rustdrive_http::serve(listener, app, lifecycle.stopped())
             .await
@@ -198,15 +200,25 @@ async fn run_metrics(
     })
 }
 
-/// Phase 0 worker: idles until stopped. The job queue arrives in phase 1.
-async fn run_worker(lifecycle: Lifecycle) -> anyhow::Result<()> {
-    let mut stop = lifecycle.stop.clone();
-    loop {
-        tokio::select! {
-            _ = stop.wait_for(|s| *s) => return Ok(()),
-            () = tokio::time::sleep(Duration::from_secs(30)) => tracing::debug!("worker idle"),
-        }
-    }
+/// Runs queued jobs and singleton tasks until stopped, then drains (see `worker`).
+fn run_worker(
+    config: &Config,
+    db: &Database,
+    lifecycle: Lifecycle,
+) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
+    let runner = Arc::new(wiring::jobs::runner(config, db)?);
+    let lock = wiring::jobs::singleton_lock(db);
+    let settings = wiring::jobs::loop_settings(config);
+    tracing::info!(
+        worker = %runner.settings().worker_id,
+        kinds = runner.registry().limits().len(),
+        singletons = runner.registry().singletons().len(),
+        "worker started"
+    );
+    Ok(async move {
+        crate::worker::run(runner, lock, settings, lifecycle.stop).await;
+        Ok(())
+    })
 }
 
 async fn wait_for_signal() {

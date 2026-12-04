@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO jobs (tenant_id, id, kind, payload, max_attempts, run_at, dedup_key,\n                                 created_at, updated_at)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)\n               ON CONFLICT (tenant_id, kind, dedup_key)\n                   WHERE dedup_key IS NOT NULL AND state IN ('queued', 'running')\n                   DO NOTHING\n               RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Int4",
+        "Timestamptz",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8551b7983586f8be3b575209d8b6e633e3f05e4a33e4dcef3423ea916c02ff61"
+}

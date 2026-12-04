@@ -1,3 +1,94 @@
-//! The content pipeline shared by upload, download, copy, versions and keys: encrypt to
-//! staging, decrypt ranges, DEK wrap and unwrap through the KMS and the tenant KEK cache, and
-//! object-key derivation.
+//! The content pipeline shared by upload, download, copy, versions and keys.
+//!
+//! Nothing here touches the database except through the repositories it is handed, and nothing
+//! here decides policy (dedup, confidential folders, quotas): the use cases do. This module only
+//! turns plaintext into stored ciphertext and back, with the tenant's keys.
+//!
+//! | Piece | What it does |
+//! | --- | --- |
+//! | [`ContentKeys`] | Unwraps tenant secrets and KEKs through the [`Kms`](crate::ports::Kms) port, caches them per tenant, and wraps/unwraps DEKs under the KEK |
+//! | [`WriteKeys`] | One tenant's keys for writing: locator, object key, staging key, convergent or random DEK, wrapped DEK, blob header |
+//! | [`naming`] | Object-key and staging-key conventions (decision A8) |
+//! | [`StagingWriter`], [`encrypt_to_staging`] | Streams plaintext → segmented AEAD → a multipart upload, with bounded memory; resumable across requests and nodes |
+//! | [`read_range`], [`read_plan`] | Plaintext range → ciphertext segments → verified plaintext stream that fails on any integrity error |
+//! | [`RangeSpec`] | HTTP-style byte ranges (`a-b`, `a-`, `-n`) resolved against a blob's plaintext size, with 416 |
+//!
+//! # Keys
+//!
+//! - Locator = `HMAC(locator secret, "rustdrive/v1/locator" ‖ SHA-256(plaintext))`, object name =
+//!   `HMAC(object secret, "rustdrive/v1/object-name" ‖ SHA-256(plaintext))`: distinct HMACs under
+//!   distinct tenant secrets (A8). The convergent DEK is derived from a third secret, the
+//!   convergence secret.
+//! - DEKs are wrapped under the tenant's active KEK with the associated data
+//!   `"rustdrive/v1/tenant/" ‖ tenant id ‖ KEK version`, so a wrapped DEK cannot be replayed
+//!   into another tenant or under another KEK version.
+//! - The KEK version that unwraps a DEK is the one stored next to it (`blobs.kek_version`),
+//!   never the informational version in the blob header.
+//!
+//! # Cache and rotation
+//!
+//! Unwrapped tenant secrets and KEKs are cached in memory (bounded, with a time-to-live), keyed
+//! by tenant and slot and checked against the wrapped bytes they came from. Which KEK is active,
+//! and whether a KEK or blob was destroyed, is always read from the database, never from the
+//! cache: a rotation or shred on another node takes effect at once. The node that rotates or
+//! shreds calls [`ContentKeys::invalidate`] to drop the old plaintext keys from its memory.
+//! Elsewhere an old key is removed (and zeroized) when a lookup finds it expired or stale, or
+//! when caching another key prunes expired entries; an idle node can hold it past the TTL.
+//!
+//! # Object keys
+//!
+//! - Blob: `t/{tenant short id}/{object name}`. Convergent content uses the keyed object name;
+//!   confidential and random-DEK content may use a random name.
+//! - Staging: `staging/{tenant short id}/{token}` (an upload ID, or random for simple uploads).
+//!   A staging object is never referenced by a blob row: on commit it is promoted to its blob
+//!   key with a server-side copy ([`promote_staged`], streamed in parts above
+//!   [`MAX_SINGLE_COPY`]) or discarded ([`discard_staged`]) when the locator already exists.
+
+mod keys;
+pub mod naming;
+mod read;
+mod staging;
+
+#[cfg(test)]
+mod tests;
+
+pub use keys::{ContentKeys, DEFAULT_KEY_TTL, WriteKeys, cipher_kind};
+pub use read::{PlainStream, RangeSpec, read_plan, read_range};
+pub use staging::{
+    MAX_SINGLE_COPY, MIN_PART_SIZE, StagedBlob, StagingCheckpoint, StagingWriter, discard_staged,
+    encrypt_to_staging, promote_staged,
+};
+
+/// Re-exported so callers need not depend on the crypto crate for the values they pass around.
+pub use rustdrive_crypto::{ContentHash, Dek, Header, Layout, SegmentSpan};
+
+use rustdrive_crypto::CryptoError;
+
+use crate::error::{AppError, ErrorCode};
+
+/// Maps a crypto failure to the error a client sees. Anything that means "the stored bytes or
+/// keys do not verify" is `integrity`; misuse is `internal`.
+pub(crate) fn crypto_err(err: CryptoError) -> AppError {
+    match err {
+        CryptoError::Integrity
+        | CryptoError::MalformedHeader(_)
+        | CryptoError::UnsupportedVersion(_)
+        | CryptoError::UnknownCipher(_)
+        | CryptoError::InvalidSegmentSize(_)
+        | CryptoError::MalformedWrappedKey => AppError::new(
+            ErrorCode::Integrity,
+            "stored content failed integrity checks",
+        ),
+        CryptoError::OffsetMismatch { .. } => AppError::new(
+            ErrorCode::OffsetMismatch,
+            "the offset does not match the stored state",
+        ),
+        CryptoError::UnalignedCheckpoint { .. } => {
+            AppError::invalid("a chunk that does not end the upload must end on a segment boundary")
+        }
+        CryptoError::RangeNotSatisfiable | CryptoError::EmptyRange => {
+            AppError::new(ErrorCode::RangeNotSatisfiable, "range not satisfiable")
+        }
+        other => AppError::internal(other),
+    }
+}

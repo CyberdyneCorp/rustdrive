@@ -80,7 +80,7 @@ fn openapi_prints_the_committed_document() {
 }
 
 #[test]
-fn admin_commands_exist_but_are_not_implemented_yet() {
+fn key_commands_exist_but_are_not_implemented_yet() {
     for args in [
         &["admin", "keys", "rotate", "--tenant", "org-a"][..],
         &[
@@ -91,9 +91,6 @@ fn admin_commands_exist_but_are_not_implemented_yet() {
             "org-a",
             "--version-id",
             "v",
-        ][..],
-        &[
-            "admin", "audit", "verify", "--tenant", "org-a", "--from", "5",
         ][..],
     ] {
         let out = run(args, &[]);
@@ -106,6 +103,13 @@ fn admin_commands_exist_but_are_not_implemented_yet() {
     );
     assert!(!out.status.success());
     assert!(stderr(&out).contains("--confirm"), "{}", stderr(&out));
+}
+
+#[test]
+fn audit_verify_needs_the_database_url() {
+    let out = run(&["admin", "audit", "verify", "--tenant", "org-a"], &[]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("database.url"), "{}", stderr(&out));
 }
 
 // ---- cases with services ----
@@ -414,4 +418,32 @@ fn database_down_reports_not_ready_but_alive() {
     });
     assert_eq!(alive, 200);
     drop(child);
+}
+
+#[test]
+fn audit_verify_reports_on_a_tenant_chain() {
+    let Some(db) = fresh_database() else { return };
+    let env = [("RUSTDRIVE_DATABASE__URL", db.as_str())];
+    assert!(run(&["migrate"], &env).status.success());
+    let seed = "INSERT INTO tenants (id, org_id, name, short_id, kms_key_id,
+                    convergence_secret_wrapped, locator_secret_wrapped, object_secret_wrapped)
+                VALUES (gen_random_uuid(), 'org-a', 'Org', 'a', 'k', '\\x00', '\\x00', '\\x00')";
+    let status = Command::new("psql")
+        .arg(&db)
+        .args(["-q", "-c", seed])
+        .status()
+        .unwrap();
+    assert!(status.success(), "seed tenant");
+
+    let out = run(&["admin", "audit", "verify", "--tenant", "org-a"], &env);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.starts_with("audit chain of tenant org-a: OK\n"),
+        "{stdout}"
+    );
+
+    let out = run(&["admin", "audit", "verify", "--tenant", "org-b"], &env);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("no tenant"), "{}", stderr(&out));
 }

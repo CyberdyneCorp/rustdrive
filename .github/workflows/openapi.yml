@@ -1,0 +1,56 @@
+name: OpenAPI
+
+# openapi/rustdrive.json and the web's generated API types are generated, never hand-edited.
+# This regenerates both from the code and fails when the committed copies differ.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openapi-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  document:
+    name: document is current
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Regenerate openapi/rustdrive.json from the route annotations and DTOs
+        run: cargo test --locked -p rustdrive-http --test openapi committed_document_is_current
+        env:
+          RUSTDRIVE_UPDATE_OPENAPI: "1"
+      - name: Fail on a stale document
+        run: |
+          if ! git diff --exit-code -- openapi/rustdrive.json; then
+            echo "::error file=openapi/rustdrive.json::stale; regenerate it with RUSTDRIVE_UPDATE_OPENAPI=1 cargo test -p rustdrive-http --test openapi and commit the result"
+            exit 1
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Regenerate the web API types from the document
+        working-directory: web
+        run: |
+          npm ci
+          npm run api:generate
+      - name: Fail on stale web API types
+        run: |
+          if ! git diff --exit-code -- web/src/lib/api/generated; then
+            echo "::error file=web/src/lib/api/generated/schema.d.ts::stale; run npm run api:generate in web/ and commit the result"
+            exit 1
+          fi

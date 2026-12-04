@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use rustdrive_domain::{Drive, DriveId, DriveMember, SubjectId, TenantId};
+use rustdrive_domain::{
+    Drive, DriveId, DriveKind, DriveMember, DriveRole, NewNode, Node, NodeKind, NodeName,
+    SubjectId, TenantId,
+};
 
 use super::{FakeTx, paginate};
 use crate::error::AppError;
@@ -24,6 +27,15 @@ impl DriveTable {
 impl DriveRepo for FakeTx {
     async fn get(&mut self, tenant: TenantId, id: DriveId) -> Result<Option<Drive>, AppError> {
         Ok(self.state().drives.find(tenant, id).cloned())
+    }
+
+    async fn get_for_update(
+        &mut self,
+        tenant: TenantId,
+        id: DriveId,
+    ) -> Result<Option<Drive>, AppError> {
+        // Fake transactions are serializable already.
+        self.get(tenant, id).await
     }
 
     async fn get_many(
@@ -51,12 +63,15 @@ impl DriveRepo for FakeTx {
     }
 
     async fn insert_if_absent(&mut self, drive: &Drive) -> Result<bool, AppError> {
-        if let rustdrive_domain::DriveKind::Personal { owner } = &drive.kind
+        if let DriveKind::Personal { owner } = &drive.kind
             && self.personal(drive.tenant, owner).await?.is_some()
         {
             return Ok(false);
         }
-        self.state().drives.drives.insert(drive.id, drive.clone());
+        let root = root_of(drive)?;
+        let state = self.state();
+        state.drives.drives.insert(drive.id, drive.clone());
+        state.tree.nodes.insert(root.id, root);
         Ok(true)
     }
 
@@ -102,6 +117,20 @@ impl DriveRepo for FakeTx {
             .cloned())
     }
 
+    async fn has_other_organizer(
+        &mut self,
+        tenant: TenantId,
+        drive: DriveId,
+        except: &SubjectId,
+    ) -> Result<bool, AppError> {
+        Ok(self.state().drives.members.values().any(|m| {
+            m.tenant == tenant
+                && m.drive == drive
+                && m.role == DriveRole::Organizer
+                && &m.subject != except
+        }))
+    }
+
     async fn put_member(&mut self, member: &DriveMember) -> Result<(), AppError> {
         if self
             .state()
@@ -130,4 +159,16 @@ impl DriveRepo for FakeTx {
         }
         Ok(false)
     }
+}
+
+/// The root folder [`DriveRepo::insert_if_absent`] creates with a drive.
+fn root_of(drive: &Drive) -> Result<Node, AppError> {
+    let new = NewNode {
+        id: drive.root,
+        kind: NodeKind::Folder,
+        name: NodeName::parse(drive.name.clone())?,
+        created_by: drive.created_by.clone(),
+        at: drive.created_at,
+    };
+    Ok(Node::root(drive.tenant, drive.id, new))
 }
