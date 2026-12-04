@@ -37,6 +37,10 @@ pub struct ChangeList {
     pub changes: Vec<Change>,
     /// Resume from here; always present.
     pub next_cursor: String,
+    /// `true`: the feed has nothing more for now; poll again later. `false`: more changes,
+    /// visible to you or not, are waiting after `nextCursor`, even when this page is short or
+    /// empty; call again at once.
+    pub up_to_date: bool,
 }
 
 /// `GET /v1/changes`.

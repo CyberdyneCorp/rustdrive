@@ -8,10 +8,10 @@
 //!   signs positions into opaque cursors that expire `retention` after that time (410
 //!   `cursor_expired`), however recently they were handed out.
 //! - **Read-time authorization**: only events the caller can read *now* are returned: those of
-//!   drives they read, and those of nodes they read through a share (task 3.3). Hidden events
-//!   are skipped and the position still advances past them. Kinds hidden from the feed
-//!   (denials, keys, admin actions; decision A5) never are, and actor-only kinds (stars) only
-//!   to their actor.
+//!   drives they read, and those of nodes they read through a share (task 3.3). Events of a
+//!   quarantined node are hidden from everyone (decision B9). Hidden events are skipped and the
+//!   position still advances past them. Kinds hidden from the feed (denials, keys, admin
+//!   actions; decision A5) never are, and actor-only kinds (stars) only to their actor.
 //! - **Retention**: [`purge::EventPurge`] deletes events past the window.
 
 pub mod purge;
@@ -58,9 +58,12 @@ pub struct FeedPosition {
 pub struct ChangePage {
     /// In commit order.
     pub events: Vec<Event>,
-    /// Where the next listing resumes. A full page (`limit` events) means more may follow at
-    /// once; a shorter one means the caller is up to date.
+    /// Where the next listing resumes.
     pub next: FeedPosition,
+    /// Nothing is left before the watermark: poll again later. Otherwise more events, visible
+    /// or not, wait after `next`, even when the page is short or empty (the call stopped at
+    /// [`SCAN_BUDGET`]): call again at once.
+    pub up_to_date: bool,
 }
 
 /// The current end of the feed: listing from here returns only later changes.
@@ -74,11 +77,11 @@ pub async fn start_cursor(s: &Services, _ctx: &RequestContext) -> Result<FeedPos
 
 /// Events after `cmd.after` that the caller may see, in commit order.
 ///
-/// Events are read in batches of `limit` up to the safe watermark and filtered by what the
-/// caller may read now ([`Visibility`]); hidden events are skipped, and the position still
-/// advances past them. Reading stops when the page is full, at the watermark, or after
-/// [`SCAN_BUDGET`] events, so one call never walks an unbounded backlog of changes the caller
-/// cannot see.
+/// Events are read in batches of [`FEED_BATCH`] up to the safe watermark, only from the drives
+/// whose events the caller may see ([`Visibility`]), and filtered by what the caller may read
+/// now; hidden events are skipped, and the position still advances past them. Reading stops
+/// when the page is full, at the watermark, or after [`SCAN_BUDGET`] events, so one call never
+/// walks an unbounded backlog of changes the caller cannot see.
 pub async fn list_changes(
     s: &Services,
     ctx: &RequestContext,
@@ -89,13 +92,21 @@ pub async fn list_changes(
     let now = s.clock.now();
     let up_to = watermark(s).await?;
     let mut page = PageBuilder::new(cmd.after, up_to, usize::from(limit), now);
+    if visibility.drives.is_empty() {
+        // No drive whose events the caller may see: nothing to read.
+        page.at_end = true;
+    }
     while let Some(after) = page.resume_from() {
-        let batch = read_batch(s, ctx, &visibility, after, up_to, limit).await?;
+        let batch = read_batch(s, ctx, &visibility, after, up_to).await?;
         let shown = visibility.filter(s, ctx, &batch).await?;
         page.add(batch, &shown);
     }
     Ok(page.finish())
 }
+
+/// Events read per round, whatever the page size, so a small page over a hidden backlog does
+/// not cost one round trip per event.
+pub const FEED_BATCH: u16 = 1000;
 
 /// Most events one call reads, visible or not.
 pub const SCAN_BUDGET: usize = 10_000;
@@ -108,22 +119,22 @@ async fn watermark(s: &Services) -> Result<EventSeq, AppError> {
     Ok(up_to)
 }
 
-/// Up to `limit` feed-visible events in `(after, up_to]` of the drives `visibility` may show.
+/// Up to [`FEED_BATCH`] feed-visible events in `(after, up_to]` of the drives `visibility`
+/// may show.
 async fn read_batch(
     s: &Services,
     ctx: &RequestContext,
     visibility: &Visibility,
     after: EventSeq,
     up_to: EventSeq,
-    limit: u16,
 ) -> Result<Vec<Event>, AppError> {
     let query = EventQuery {
         tenant: ctx.tenant,
         after,
         up_to,
-        drives: visibility.only.map(|drive| vec![drive]),
+        drives: Some(visibility.drives.iter().copied().collect()),
         visible_to: Some(ctx.subject.clone()),
-        limit,
+        limit: FEED_BATCH,
     };
     let mut tx = s.uow.begin().await?;
     let events = tx.event_reader().read(&query).await?;
@@ -134,18 +145,21 @@ async fn read_batch(
 /// What the caller may see of the feed now (access-control spec, "Change feed filtered by
 /// current access").
 ///
+/// - Events are read only from the drives the caller reads and the drives holding a node
+///   shared with them ([`TreeRepo::shared_drives`](crate::ports::TreeRepo::shared_drives)), so
+///   other drives' events are never read. Tenant-level events are hidden.
+/// - An event of a quarantined node is hidden (decision B9).
 /// - An event of a drive the caller reads is shown: reading a drive means reading every node
-///   in it.
+///   in it, including deleted ones.
 /// - Otherwise an event of a node is shown while the caller can read that node now (one bulk
-///   check per batch of distinct nodes). A node that no longer exists or is quarantined
-///   (decision B9) is unreadable.
-/// - Anything else, including tenant-level events, is hidden.
+///   check per batch of distinct nodes). A node that no longer exists is unreadable, so the
+///   deletion of a node read only through a share is not shown (`docs/api/changes.md`).
 #[derive(Debug)]
 struct Visibility {
     /// Drives read whole.
+    whole: BTreeSet<DriveId>,
+    /// Every drive whose events may be shown: `whole` and the drives of shared nodes.
     drives: BTreeSet<DriveId>,
-    /// The `driveId` filter, which the caller reads whole.
-    only: Option<DriveId>,
 }
 
 impl Visibility {
@@ -157,16 +171,23 @@ impl Visibility {
     ) -> Result<Self, AppError> {
         if let Some(drive) = only {
             authorize_drive(s, ctx, drive, Access::Read).await?;
-            let drives = BTreeSet::from([drive]);
-            return Ok(Self { drives, only });
+            let whole = BTreeSet::from([drive]);
+            return Ok(Self {
+                drives: whole.clone(),
+                whole,
+            });
         }
         let readable = s.authz.readable_drives(ctx).await?;
-        let drives = readable.into_iter().map(|(drive, _)| drive).collect();
-        Ok(Self { drives, only })
+        let whole: BTreeSet<DriveId> = readable.into_iter().map(|(drive, _)| drive).collect();
+        let mut tx = s.uow.begin().await?;
+        let shared = tx.tree().shared_drives(ctx.tenant, &ctx.subject).await?;
+        tx.rollback().await?;
+        let drives = whole.iter().copied().chain(shared).collect();
+        Ok(Self { whole, drives })
     }
 
     fn whole(&self, event: &Event) -> bool {
-        event.drive.is_some_and(|d| self.drives.contains(&d))
+        event.drive.is_some_and(|d| self.whole.contains(&d))
     }
 
     /// Whether each event of `batch` is shown, in order.
@@ -176,11 +197,13 @@ impl Visibility {
         ctx: &RequestContext,
         batch: &[Event],
     ) -> Result<Vec<bool>, AppError> {
-        let nodes: BTreeSet<NodeId> = batch.iter().filter_map(|e| self.node_to_check(e)).collect();
-        let readable = readable_nodes(s, ctx, &nodes).await?;
+        let nodes: BTreeSet<NodeId> = batch.iter().filter_map(|e| e.node).collect();
+        let to_check: BTreeSet<NodeId> =
+            batch.iter().filter_map(|e| self.node_to_check(e)).collect();
+        let states = node_states(s, ctx, &nodes, &to_check).await?;
         Ok(batch
             .iter()
-            .map(|e| self.whole(e) || self.node_to_check(e).is_some_and(|n| readable.contains(&n)))
+            .map(|e| !states.quarantined(e) && (self.whole(e) || states.readable(e)))
             .collect())
     }
 
@@ -194,27 +217,55 @@ impl Visibility {
     }
 }
 
-/// The subset of `ids` the caller can read now; missing and quarantined nodes are not.
-async fn readable_nodes(
+/// What a batch's events need to know about their nodes now.
+struct NodeStates {
+    quarantined: BTreeSet<NodeId>,
+    readable: BTreeSet<NodeId>,
+}
+
+impl NodeStates {
+    fn quarantined(&self, event: &Event) -> bool {
+        event.node.is_some_and(|n| self.quarantined.contains(&n))
+    }
+
+    fn readable(&self, event: &Event) -> bool {
+        event.node.is_some_and(|n| self.readable.contains(&n))
+    }
+}
+
+/// Which of `nodes` are quarantined, and which of `to_check` the caller can read now (missing
+/// and quarantined nodes are not): one read of each kind and one bulk check per batch.
+async fn node_states(
     s: &Services,
     ctx: &RequestContext,
-    ids: &BTreeSet<NodeId>,
-) -> Result<BTreeSet<NodeId>, AppError> {
-    if ids.is_empty() {
-        return Ok(BTreeSet::new());
+    nodes: &BTreeSet<NodeId>,
+    to_check: &BTreeSet<NodeId>,
+) -> Result<NodeStates, AppError> {
+    if nodes.is_empty() {
+        return Ok(NodeStates {
+            quarantined: BTreeSet::new(),
+            readable: BTreeSet::new(),
+        });
     }
-    let mut nodes = Vec::with_capacity(ids.len());
+    let ids: Vec<NodeId> = nodes.iter().copied().collect();
+    let checked: Vec<NodeId> = to_check.iter().copied().collect();
     let mut tx = s.uow.begin().await?;
-    for id in ids {
-        nodes.extend(tx.tree().get(ctx.tenant, *id).await?);
-    }
+    let quarantined = tx.tree().quarantined_among(ctx.tenant, &ids).await?;
+    let live = if checked.is_empty() {
+        Vec::new()
+    } else {
+        tx.tree().get_many(ctx.tenant, &checked).await?
+    };
     tx.rollback().await?;
-    let readable = s.authz.readable_nodes(ctx, &nodes).await?;
-    Ok(nodes
-        .iter()
-        .zip(readable)
-        .filter_map(|(node, ok)| ok.then_some(node.id))
-        .collect())
+    let allowed = s.authz.readable_nodes(ctx, &live).await?;
+    Ok(NodeStates {
+        quarantined: quarantined.into_iter().collect(),
+        readable: live
+            .iter()
+            .zip(allowed)
+            .filter_map(|(node, ok)| ok.then_some(node.id))
+            .collect(),
+    })
 }
 
 /// Collects one page and decides where the next one resumes.
@@ -253,8 +304,7 @@ impl PageBuilder {
 
     /// Takes the shown events of `batch` until the page is full.
     fn add(&mut self, batch: Vec<Event>, shown: &[bool]) {
-        let read = batch.len();
-        self.at_end = read < self.limit;
+        self.at_end = batch.len() < usize::from(FEED_BATCH);
         for (event, show) in batch.into_iter().zip(shown) {
             if self.events.len() == self.limit {
                 // The rest of the batch is read again by the next call.
@@ -286,6 +336,7 @@ impl PageBuilder {
         ChangePage {
             events: self.events,
             next,
+            up_to_date: self.at_end,
         }
     }
 }

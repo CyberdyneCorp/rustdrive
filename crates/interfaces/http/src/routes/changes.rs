@@ -42,8 +42,9 @@ pub(crate) async fn start_cursor(
     }))
 }
 
-/// Changes after `cursor` in commit order, limited to drives the caller can read. An expired
-/// cursor answers 410 `cursor_expired`.
+/// Changes after `cursor` in commit order, limited to what the caller can read now. A page can
+/// be short, even empty, while more changes wait: only `upToDate` says the feed is caught up.
+/// An expired cursor answers 410 `cursor_expired`.
 #[utoipa::path(
     get,
     path = "/v1/changes",
@@ -72,6 +73,7 @@ pub(crate) async fn list_changes(
     Ok(Json(ChangeList {
         changes: page.events.into_iter().map(change_dto).collect(),
         next_cursor: cursors.sign(&ctx, page.next)?,
+        up_to_date: page.up_to_date,
     }))
 }
 
