@@ -4,10 +4,9 @@
 //! accepts, and that auth failures come back as typed errors.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+mod support;
+
 use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_client::types::admin::{
@@ -24,14 +23,13 @@ use rustdrive_client::types::versions::{ListVersionsQuery, UpdateVersionRequest}
 use rustdrive_client::types::{ErrorCode, PageQuery};
 use rustdrive_client::{Client, DownloadOptions, Error, NewUpload, Result, UploadTarget};
 use rustdrive_domain::Scope;
-use rustdrive_http::{ApiState, AppState, router};
 use uuid::Uuid;
 
 const MEMBER: &str = "member-token";
 const READER: &str = "read-only-token";
 const ADMIN: &str = "admin-token";
 
-/// Serves the api router on a loopback port; returns its base URL.
+/// Serves the api router over fresh fakes; returns its base URL.
 async fn serve() -> String {
     let world = FakeWorld::new();
     let auth = FakeAuthenticator::default();
@@ -40,20 +38,7 @@ async fn serve() -> String {
     reader.scopes = BTreeSet::from([Scope::Read]);
     auth.insert(READER, reader);
     auth.insert(ADMIN, world.admin_ctx("root"));
-    let health = ApiState {
-        probes: Vec::new(),
-        draining: Arc::new(AtomicBool::new(false)),
-        probe_timeout: Duration::from_secs(1),
-    };
-    let state = AppState {
-        auth: Arc::new(auth),
-        services: Arc::new(world.services),
-    };
-    let app = router(health, state);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    format!("http://{addr}")
+    support::serve(world.services, auth).await
 }
 
 fn id(n: u128) -> Uuid {
@@ -71,20 +56,6 @@ fn list_files_query() -> ListFilesQuery {
         page_token: None,
         fields: None,
     }
-}
-
-/// Every operation ID of the committed OpenAPI document.
-fn documented_operations() -> BTreeSet<String> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../openapi/rustdrive.json");
-    let doc: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    doc["paths"]
-        .as_object()
-        .unwrap()
-        .values()
-        .flat_map(|item| item.as_object().unwrap().values())
-        .map(|op| op["operationId"].as_str().unwrap().to_owned())
-        .collect()
 }
 
 /// Calls the file and trash operations; each result is labeled with the operation ID it
@@ -305,7 +276,7 @@ async fn every_documented_operation_reaches_its_route() {
     let called: BTreeSet<String> = calls.iter().map(|(op, _)| (*op).to_owned()).collect();
     assert_eq!(
         called,
-        documented_operations(),
+        support::documented_operations(),
         "the client must cover exactly the documented operations"
     );
 }

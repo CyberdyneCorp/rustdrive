@@ -1,0 +1,44 @@
+//! Shared by the client's integration tests that run against the real `/v1` router: serving it
+//! in process and reading the committed OpenAPI document.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use rustdrive_application::Services;
+use rustdrive_application::fakes::FakeAuthenticator;
+use rustdrive_http::{ApiState, AppState, router};
+
+/// Serves the api router over `services`, with `auth`'s tokens, on a loopback port; returns
+/// its base URL.
+pub async fn serve(services: Services, auth: FakeAuthenticator) -> String {
+    let health = ApiState {
+        probes: Vec::new(),
+        draining: Arc::new(AtomicBool::new(false)),
+        probe_timeout: Duration::from_secs(1),
+    };
+    let state = AppState {
+        auth: Arc::new(auth),
+        services: Arc::new(services),
+    };
+    let app = router(health, state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// Every operation ID of the committed OpenAPI document.
+pub fn documented_operations() -> BTreeSet<String> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../openapi/rustdrive.json");
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    doc["paths"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|item| item.as_object().unwrap().values())
+        .map(|op| op["operationId"].as_str().unwrap().to_owned())
+        .collect()
+}
