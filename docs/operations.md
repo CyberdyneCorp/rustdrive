@@ -165,9 +165,13 @@ vault write -f transit/keys/rustdrive-audit type=ed25519         # kms.signing_k
 
 The token's policy needs `update` on `transit/encrypt/rustdrive-master`, `transit/decrypt/rustdrive-master`, `transit/sign/rustdrive-audit` and `transit/random/*`, and `read` on `transit/keys/rustdrive-audit`. Wrapped values are Vault ciphertexts (`vault:v<N>:...`), so rotating the master key in Vault (`vault write -f transit/keys/rustdrive-master/rotate`) keeps older wrapped values readable. Never delete a key version that wrapped values still use; that destroys every tenant whose KEK it wraps.
 
+The signing key works differently. Audit checkpoints store a bare signature with no key version, so Rustdrive always signs with version 1 of `kms.signing_key_id` and returns that version's public key for verification. Rotating the signing key in Vault has no effect, and trimming version 1 (`min_available_version`) breaks signing and `admin audit verify`. To replace the signing key, create a new key under a new name and set `kms.signing_key_id`, but only after you have recorded the old public key: checkpoints signed by the old key verify only against it.
+
+`kms.vault_addr` must point straight at a node that answers requests, normally the active node or a load balancer in front of it. Rustdrive never follows HTTP redirects, because a redirect would carry the token and the key material to another host. A standby node's `307` redirect therefore fails with `500 internal`. A decrypt that names a key Vault does not have (for example a mistyped `kms.key_id`) also fails with `500 internal`, while altered or foreign ciphertext fails with `integrity`.
+
 ### `local-file` (development and tests only)
 
-Settings: `kms.backend = "local-file"` (the default) and `kms.local_key_file`. The file holds 32 random bytes as 64 hex characters and must be readable by its owner only (mode `0600` or stricter); a file others can read or write is refused. Create one with:
+Settings: `kms.backend = "local-file"` (the default) and `kms.local_key_file`. The file holds 32 random bytes as 64 hex characters and must be readable by its owner only (mode `0600` or stricter); a file others can read or write is refused. The permission check and the read use the same open handle, so the file can't be swapped between them. Create one with:
 
 ```sh
 (umask 077 && openssl rand -hex 32 > rustdrive-master.key)
