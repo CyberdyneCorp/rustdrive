@@ -68,10 +68,8 @@ Each route declares its scope and, where needed, its permission in the handler s
 | `/v1/admin/keys/*` | `rustdrive:admin` | `drive.admin.keys` |
 | `/v1/admin/jobs/*` | `rustdrive:admin` | `drive.admin.jobs` |
 
-**Pending:** the permission column is not enforced yet. The extractor supports it, but the route handlers still declare only the scope (`RequireScope<Write>` on `POST /v1/drives`, `RequireScope<Admin>` on the admin routes), so today a member or guest whose token carries `rustdrive:admin` passes authentication on the admin endpoints. Each route owner switches its handlers to the permission form (see the handoff in `openspec/changes/phase-1-core-drive/streams.md`, section 5). The ignored test `permission_denials_by_endpoint_table` in `crates/interfaces/http/tests/auth.rs` checks the denials and is to be enabled once every route has switched.
-
 ## Tests
 
 - `cargo test -p rustdrive-auth-pyloros` runs the verifier against a local fake issuer with generated keys: valid, expired, not yet valid, wrong audience or issuer, bad signature, `alg` confusion, rotated key, throttled unknown-kid refreshes, JWKS outage (failing and hanging), a moved JWKS, introspection, and the discovery and introspection back-off.
-- `crates/interfaces/http/tests/auth.rs` covers tenant selection (primary, second and non-member organization), absent role claims, the role × endpoint table and the scope × endpoint table. The permission denials of that table are an ignored test until the routes adopt their permissions (see above).
+- `crates/interfaces/http/tests/auth.rs` covers tenant selection (primary, second and non-member organization), absent role claims, the role × endpoint table (including the permission denials) and the scope × endpoint table.
 - Against a running Pyloros (skipped unless set): `RUSTDRIVE_TEST_PYLOROS_ISSUER=http://127.0.0.1:28000` checks that the live JWKS is fetched and a forged token is rejected. Add `RUSTDRIVE_TEST_PYLOROS_TOKEN=$(deploy/pyloros/login.sh member)` and `RUSTDRIVE_TEST_PYLOROS_ROLES_CLIENT_ID` (the service client ID) to verify a real token and its role. `RUSTDRIVE_TEST_PYLOROS_AUDIENCE` overrides the audience (default `rustdrive-api`).

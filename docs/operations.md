@@ -8,8 +8,10 @@ How to run the `rustdrive` binary: commands, roles, configuration, health checks
 | --- | --- |
 | `rustdrive serve --role <roles>` | Runs the listed roles in this process. Add `--migrate-on-start` to apply pending migrations instead of refusing to start. |
 | `rustdrive migrate` | Applies pending database migrations in order. Running it again applies nothing. Migrations are forward-only: there is no revert. |
-| `rustdrive admin keys rotate --tenant <org>` | Starts or resumes rotating a tenant's KEK (every DEK is re-wrapped by a resumable job). |
-| `rustdrive admin keys shred --tenant <org> (--version-id <id> \| --all --confirm <org>)` | Crypto-shreds one blob's DEK, or the tenant's KEK. Irreversible and audited. |
+| `rustdrive admin keys rotate --tenant <org> [--wait]` | Starts or resumes rotating a tenant's KEK (every DEK is re-wrapped by the worker role's resumable `keys.rotate` job); `--wait` follows the progress until it ends. See [keys.md](keys.md). |
+| `rustdrive admin keys status --tenant <org>` | Prints the tenant's active KEK version, cipher and latest rotation. |
+| `rustdrive admin keys abort --tenant <org>` | Marks the tenant's running rotation failed when its job keeps failing, so a new rotation can start. Audited. |
+| `rustdrive admin keys shred --tenant <org> (--version-id <id> \| --all --confirm <org>)` | Crypto-shreds one blob's DEK, or every KEK of the tenant (a fresh KEK keeps new uploads working). Irreversible and audited. |
 | `rustdrive admin audit verify --tenant <org> [--from <seq>]` | Re-computes a tenant's audit hash chain and checks its signed checkpoints; exits non-zero at the first failing entry. |
 | `rustdrive openapi` | Prints the OpenAPI 3.1 document of the REST API (the committed `openapi/rustdrive.json`). |
 | `rustdrive version` | Prints the version. |
@@ -67,11 +69,11 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `database.audit_url` | `database.url` | | Connection of the audit writer, the only database role allowed to append to `audit_log` (secret). Use a separate role in production |
 | `database.audit_url_file` | | | File holding `database.audit_url` |
 | `database.max_connections` | `10` | | Pool size per process |
-| `blob.endpoint` | | api | S3 endpoint of RustFS (or another S3-compatible store). Must be `https://` unless `blob.allow_http` is set |
+| `blob.endpoint` | | api, worker | S3 endpoint of RustFS (or another S3-compatible store). Must be `https://` unless `blob.allow_http` is set |
 | `blob.region` | `us-east-1` | | S3 region |
 | `blob.bucket` | `rustdrive` | | Bucket holding blobs |
-| `blob.access_key_id` | | api | S3 access key ID |
-| `blob.secret_access_key` | | api | S3 secret key (secret) |
+| `blob.access_key_id` | | api, worker | S3 access key ID |
+| `blob.secret_access_key` | | api, worker | S3 secret key (secret) |
 | `blob.secret_access_key_file` | | | File holding `blob.secret_access_key` |
 | `blob.force_path_style` | `true` | | Path-style addressing; RustFS and MinIO need it |
 | `blob.allow_http` | `false` | | Allow a plain `http://` endpoint. Development only |
@@ -96,7 +98,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `upload.simple_max_bytes` | `33554432` | | Largest simple upload (32 MiB); larger files use resumable uploads |
 | `upload.max_bytes` | `1099511627776` | | Largest resumable upload (1 TiB), advertised as `Tus-Max-Size` |
 | `upload.expiry_hours` | `24` | | Hours an unfinished resumable upload lives before it is removed |
-| `changes.retention_days` | `30` | | Days events stay readable through the change feed; older cursors get 410 |
+| `changes.retention_days` | `30` | | Days a change-feed cursor stays valid (older ones get 410); the `changes.purge` singleton deletes events a day after that ([change feed](api/changes.md#retention)) |
 | `jobs.concurrency` | `4` | | Jobs one worker process runs at once |
 | `jobs.lease_seconds` | `60` | | How long a claimed job is leased before another worker may take it |
 | `jobs.poll_interval_ms` | `1000` | | Pause between polls of an empty queue |
@@ -195,5 +197,14 @@ Worker nodes (`--role worker`) run durable jobs from the `jobs` table and the pe
 - **Concurrency.** A worker runs at most `jobs.concurrency` jobs at once. Each job kind also has a cluster-wide cap on running jobs, set where its handler is registered (`crates/bin/rustdrive/src/wiring/jobs.rs`) and overridable with `jobs.kinds.<kind>.max_running`; claims of the same kinds are serialized with a transaction-scoped advisory lock, so the cap holds across nodes.
 - **Retries.** A failed attempt is retried with exponential backoff (10 s, doubling, at most 1 h) until the kind's maximum attempts (`jobs.kinds.<kind>.max_attempts`, else `jobs.max_attempts`) are used up; then the job is dead-lettered with its last error. Code that enqueues a job may set a lower limit for it. A failure the handler marks permanent dead-letters at once, and a job whose lease expires on its last attempt (its worker crashed or was cut off) is dead-lettered with the error `lease expired on the last attempt` instead of being retried.
 - **Dead letters.** `GET /v1/admin/jobs?state=dead` lists dead jobs and `POST /v1/admin/jobs/{jobId}/requeue` puts one back in the queue with fresh attempts. Both need the `rustdrive:admin` scope and the `drive.admin.jobs` permission; a requeue is audited (`admin.job_requeued`).
-- **Singletons.** Each singleton task (trash purge, upload expiry, audit writer, checkpoints) runs on the one worker node that holds its PostgreSQL session-level advisory lock; the others stand by and take over at their next interval once the holder stops or its database session ends. A held singleton keeps one pooled connection checked out, so size `database.max_connections` for `jobs.concurrency` plus the number of singletons.
+- **Singletons.** Each singleton task (trash purge, upload expiry, change-feed event purge, audit writer, checkpoints) runs on the one worker node that holds its PostgreSQL session-level advisory lock; the others stand by and take over at their next interval once the holder stops or its database session ends. A held singleton keeps one pooled connection checked out, so size `database.max_connections` for `jobs.concurrency` plus the number of singletons.
+- **Trash purge.** The `trash.purge` singleton runs every 15 minutes. It permanently deletes what was trashed more than `drive.trash_retention_days` ago, oldest first and one trashed item (with its subtree) per transaction, releases the deleted versions' blob references, and records an audited `file.deleted` with no actor and `reason: trash_retention`. An item restored in the meantime is skipped. An item inside a purged folder that was trashed on its own is not deleted with the folder: it stays in the trash, moved to the drive root, until its own retention expires.
 - **Shutdown.** On a stop signal a worker claims nothing more, lets running jobs and ticks finish within `shutdown.drain_seconds`, and releases its singleton locks. A job cut off by the drain deadline is picked up by another worker after its lease expires.
+
+## Uploads
+
+- **Simple uploads** (`POST /v1/files?uploadType=media`) take at most `upload.simple_max_bytes` (413 above, pointing to resumable uploads). The body is hashed, encrypted under the convergent DEK (a random DEK below a confidential folder), staged, and committed with the blob, version, node and event in one transaction. Content the tenant already stores is not written again (dedup by tenant locator).
+- **Resumable uploads** (tus 1.0 with `creation` and `termination`, `/v1/uploads`) take at most `upload.max_bytes`. Every chunk but the last must be a multiple of 5 MiB (`Rustdrive-Chunk-Multiple`); a chunk at the wrong offset is 409 `offset_mismatch`, and another user's upload is 404. Upload state (offset, multipart parts, and the SHA-256 and encryptor checkpoints sealed under the tenant KEK) is in PostgreSQL, so any API node takes the next chunk. One request at a time appends to an upload: a second `PATCH` while a chunk streams gets 409 `conflict`. A chunk streams under a short lease (60 seconds, renewed while it streams), not under a row lock or an open transaction, so a slow client holds no database connection; a client that stalls for longer than the lease loses the upload to its retry. The final chunk uploads the last part and saves the upload as committing; if that save fails, the previous offset stands and the client resends the final chunk. The commit then completes the staging object, copies it to the upload's blob key and commits in a short transaction; if the commit fails (for example a name conflict, the depth limit, a rejecting hook or a database error), the copy is deleted, the bytes stay staged, and `HEAD` or an empty `PATCH` at the final offset retries the commit. Once committed, `HEAD` and the final `PATCH` carry `Rustdrive-File-Id`.
+- **Expiry.** The `upload.expiry` singleton (worker role, every 5 minutes) removes uploads older than `upload.expiry_hours`, whatever their state: it aborts the multipart upload, deletes the staging object and any copy a failed commit left behind, and deletes the row. An upload whose cleanup fails is reported in the singleton's error log (upload and tenant ids) and retried at the next run; it does not hold up the others. A completed upload's row is kept until then so a client can still read its result with `HEAD`. The worker role therefore needs the `blob.*` settings.
+- **Metrics.** `rustdrive_upload_bytes_total` counts the request body bytes upload handlers read on the node, simple and resumable.
+- **Failed commits.** A simple upload copies its staged object to the blob key only after every check that can refuse it passed, right before committing. If the commit itself then fails, a copy of confidential content is deleted; a copy at a keyed (content-derived) key stays, because a concurrent upload of the same content may be writing the same key, and the next upload of that content overwrites and reuses it.

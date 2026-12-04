@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (MAX(d.depth) - n.depth)::int4 AS \"height!\"\n               FROM nodes n\n               JOIN nodes d ON d.tenant_id = n.tenant_id AND d.path <@ n.path\n               WHERE n.tenant_id = $1 AND n.id = $2\n               GROUP BY n.depth",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "height!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "330185280ca9b9fd6e5090621b3d2f0def1be0b3469b6f10d764e851f4ce50c3"
+}

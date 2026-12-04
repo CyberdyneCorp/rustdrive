@@ -319,3 +319,41 @@ async fn a_malformed_drive_id_is_400() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn a_member_page_token_only_continues_its_own_drive() {
+    let api = api();
+    let team = api.create_team().await;
+    let other = api.create_team().await;
+    let (_, body) = api
+        .call(
+            Method::PUT,
+            &format!("/v1/drives/{team}/members/bob"),
+            ALICE,
+            Some(json!({"role": "member"})),
+        )
+        .await;
+    assert_eq!(body["subject"], "bob");
+    let (_, body) = api
+        .call(
+            Method::GET,
+            &format!("/v1/drives/{team}/members?pageSize=1"),
+            ALICE,
+            None,
+        )
+        .await;
+    let token = body["nextPageToken"].as_str().unwrap();
+
+    let elsewhere = format!("/v1/drives/{other}/members?pageSize=1&pageToken={token}");
+    let (status, body) = api.call(Method::GET, &elsewhere, ALICE, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "invalid_request");
+
+    let forged = format!("/v1/drives/{team}/members?pageSize=1&pageToken=alice");
+    let (status, _) = api.call(Method::GET, &forged, ALICE, None).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a bare repository cursor is refused"
+    );
+}

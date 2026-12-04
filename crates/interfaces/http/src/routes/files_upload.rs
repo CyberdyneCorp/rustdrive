@@ -2,14 +2,112 @@
 //! Reached through [`super::files_post`], which carries the OpenAPI annotation.
 
 use axum::body::Body;
-use rustdrive_api_types::files::{File, SimpleUploadQuery};
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::http::header::CONTENT_TYPE;
+use futures::TryStreamExt;
+use rustdrive_api_types::files::{File, FileKind, SimpleUploadQuery};
+use rustdrive_application::ports::blob_store::{BlobError, ByteStream};
+use rustdrive_application::usecases::upload::{self as uc, SimpleUpload, Uploaded};
+use rustdrive_domain::{Node, NodeId, NodeKind};
 
 use super::prelude::*;
+use crate::conventions::{EntityTag, Tagged};
+use crate::metrics::UPLOAD_BYTES;
+use crate::state::AppState;
+
+/// MIME type of content sent without a `Content-Type`.
+const DEFAULT_MIME_TYPE: &str = "application/octet-stream";
 
 pub(crate) async fn upload_file(
-    _caller: RequireScope<Write>,
-    ApiQuery(_query): ApiQuery<SimpleUploadQuery>,
-    _body: Body,
-) -> ApiResult<(StatusCode, Json<File>)> {
-    Err(ApiError::not_implemented("files.upload"))
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiQuery(query): ApiQuery<SimpleUploadQuery>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<(StatusCode, Tagged<Json<File>>)> {
+    let target = uc::target_from(
+        query.parent_id.map(NodeId::from_uuid),
+        query.name,
+        query.file_id.map(NodeId::from_uuid),
+    )?;
+    let cmd = SimpleUpload {
+        target,
+        mime_type: mime_type(headers.get(CONTENT_TYPE)),
+        body: counted(body),
+    };
+    let uploaded = uc::simple_upload(&app.services, &ctx, cmd).await?;
+    let tag = EntityTag::for_revision(uploaded.node.id.as_uuid(), uploaded.node.revision);
+    Ok((StatusCode::CREATED, Tagged(tag, Json(file_dto(uploaded)))))
+}
+
+/// The content's MIME type: the request's `Content-Type` as sent, or `application/octet-stream`.
+pub(crate) fn mime_type(value: Option<&axum::http::HeaderValue>) -> String {
+    value
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(DEFAULT_MIME_TYPE)
+        .to_owned()
+}
+
+/// The request body as a blob stream, counting the bytes read in `rustdrive_upload_bytes_total`.
+pub(crate) fn counted(body: Body) -> ByteStream {
+    Box::pin(
+        body.into_data_stream()
+            .inspect_ok(|chunk| metrics::counter!(UPLOAD_BYTES).increment(chunk.len() as u64))
+            .map_err(|e| BlobError::Transport(format!("reading the request body: {e}"))),
+    )
+}
+
+/// The file an upload wrote, as the API shows it.
+// TODO(W3-TREE): merge with the tree stream's node mapping once both have landed.
+fn file_dto(uploaded: Uploaded) -> File {
+    let Uploaded { node, starred, .. } = uploaded;
+    let Node {
+        id,
+        drive,
+        parent,
+        kind,
+        name,
+        mime_type,
+        size,
+        current_version,
+        description,
+        confidential,
+        revision,
+        trash,
+        created_by,
+        created_at,
+        updated_at,
+        ..
+    } = node;
+    let shortcut_target_id = match kind {
+        NodeKind::Shortcut { target } => Some(target.as_uuid()),
+        NodeKind::File | NodeKind::Folder => None,
+    };
+    File {
+        id: id.as_uuid(),
+        name: name.as_str().to_owned(),
+        kind: match kind {
+            NodeKind::File => FileKind::File,
+            NodeKind::Folder => FileKind::Folder,
+            NodeKind::Shortcut { .. } => FileKind::Shortcut,
+        },
+        drive_id: drive.as_uuid(),
+        parent_id: parent.map(|p| p.as_uuid()),
+        mime_type,
+        size,
+        etag: EntityTag::for_revision(id.as_uuid(), revision).to_string(),
+        current_version_id: current_version.map(|v| v.as_uuid()),
+        shortcut_target_id,
+        description,
+        starred,
+        trashed: trash.is_some(),
+        trashed_at: trash.map(|t| t.at),
+        confidential,
+        created_by: created_by.as_str().to_owned(),
+        created_at,
+        modified_at: updated_at,
+    }
 }

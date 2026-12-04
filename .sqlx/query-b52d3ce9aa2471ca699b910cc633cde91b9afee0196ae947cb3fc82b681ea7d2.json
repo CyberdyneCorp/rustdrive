@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM events WHERE seq IN (\n                   SELECT e.seq FROM events e\n                   WHERE e.at < $1\n                     AND (NOT e.audited\n                          OR EXISTS (SELECT 1 FROM audit_log a WHERE a.event_seq = e.seq))\n                   ORDER BY e.at\n                   LIMIT $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b52d3ce9aa2471ca699b910cc633cde91b9afee0196ae947cb3fc82b681ea7d2"
+}

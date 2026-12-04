@@ -7,11 +7,13 @@ use rustdrive_api_types::drives::{
     self as dto, CreateDriveRequest, Drive, DriveList, DriveMember, DriveMemberList,
     PutDriveMemberRequest, UpdateDriveRequest,
 };
-use rustdrive_application::ports::page::{PageCursor, PageRequest};
+use rustdrive_application::RequestContext;
+use rustdrive_application::ports::page::PageRequest;
 use rustdrive_application::usecases::drives::{self as uc, DriveView};
-use rustdrive_domain::{self as domain, DriveId, SubjectId};
+use rustdrive_domain::{self as domain, DriveId, SubjectId, Timestamp};
 
 use super::prelude::*;
+use crate::conventions::{PageTokens, QueryBinding};
 use crate::state::AppState;
 
 /// Items per page when the client does not say.
@@ -58,7 +60,7 @@ pub(crate) async fn list_drives(
 )]
 pub(crate) async fn create_drive(
     State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, .. }: RequireScope<Write, crate::auth::CreateSharedDrive>,
     ApiJson(request): ApiJson<CreateDriveRequest>,
 ) -> ApiResult<(StatusCode, Json<Drive>)> {
     let view = uc::create_shared_drive(&app.services, &ctx, request.name).await?;
@@ -131,13 +133,19 @@ pub(crate) async fn update_drive(
 pub(crate) async fn list_members(
     State(app): State<AppState>,
     RequireScope { ctx, .. }: RequireScope<Read>,
+    tokens: PageTokens,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<DriveMemberList>> {
-    let page = page_request(query);
+    let binding = QueryBinding::new("drives.members.list").param("driveId", &id.to_string());
+    let now = app.services.clock.now();
+    let page = page_request(&tokens, &ctx, &binding, query, now)?;
     let members = uc::list_members(&app.services, &ctx, DriveId::from_uuid(id), &page).await?;
     Ok(Json(DriveMemberList {
-        next_page_token: members.next.map(|c| c.0),
+        next_page_token: members
+            .next
+            .map(|c| tokens.sign(ctx.tenant, &binding, &c, now))
+            .transpose()?,
         members: members.items.into_iter().map(member_dto).collect(),
     }))
 }
@@ -194,18 +202,20 @@ pub(crate) async fn remove_member(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The repository's member cursor is the last subject listed. It is passed through as the page
-/// token: it only positions a listing the caller may already read.
-///
-/// TODO(W2-CONV): once the page-token signer lands, verify the `pageToken` here and sign the
-/// cursor that `list_members` returns as `next_page_token`, as `ports/page.rs` requires. This
-/// changes the token's wire format.
-fn page_request(query: PageQuery) -> PageRequest {
+/// The page a member listing asks for; its `pageToken` must have been signed for this drive.
+fn page_request(
+    tokens: &PageTokens,
+    ctx: &RequestContext,
+    binding: &QueryBinding,
+    query: PageQuery,
+    now: Timestamp,
+) -> ApiResult<PageRequest> {
     let limit = query.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
-    match query.page_token {
-        Some(token) => PageRequest::after(PageCursor(token), limit),
+    let after = tokens.verify_opt(ctx.tenant, binding, query.page_token.as_deref(), now)?;
+    Ok(match after {
+        Some(cursor) => PageRequest::after(cursor, limit),
         None => PageRequest::first(limit),
-    }
+    })
 }
 
 fn drive_dto(view: DriveView) -> Drive {

@@ -10,10 +10,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_application::jobs::{Backoff, JobRegistry, JobRunner, KindOverrides, WorkerSettings};
-use rustdrive_application::ports::SingletonLock;
 use rustdrive_application::ports::clock::SystemClock;
+use rustdrive_application::ports::{BlobStore, Clock, SingletonLock};
+use rustdrive_application::usecases::changes::purge::EventPurge;
+use rustdrive_application::usecases::keys::RotationJob;
+use rustdrive_application::usecases::tree::TrashPurge;
+use rustdrive_application::usecases::upload::UploadExpiry;
 use rustdrive_postgres::{Database, PgSingletonLock};
 
+use crate::admin;
 use crate::config::{Config, JobsConfig};
 use crate::worker::LoopSettings;
 
@@ -26,12 +31,26 @@ pub fn registry(config: &Config, db: &Database) -> anyhow::Result<JobRegistry> {
 }
 
 /// Registers every job handler and singleton task (one line per kind or task).
-#[allow(
-    clippy::unnecessary_wraps,
-    clippy::needless_pass_by_ref_mut,
-    reason = "registration is fallible and mutates the registry once handlers are added"
-)]
-fn register(_registry: &mut JobRegistry, _config: &Config, _db: &Database) -> anyhow::Result<()> {
+fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyhow::Result<()> {
+    let settings = config.app_settings();
+    registry.register_singleton(Arc::new(TrashPurge::new(
+        super::postgres::unit_of_work(db),
+        Arc::new(SystemClock),
+        settings.trash_retention,
+    )))?;
+    let uow = super::postgres::unit_of_work(db);
+    let blobs: Arc<dyn BlobStore> = Arc::new(super::blob::blob_store(config)?);
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    registry.register_singleton(Arc::new(UploadExpiry::new(uow, blobs, clock)))?;
+    registry.register_singleton(Arc::new(EventPurge::new(
+        super::postgres::unit_of_work(db),
+        Arc::new(SystemClock),
+        settings.event_retention,
+    )))?;
+    registry.register(
+        Arc::new(RotationJob::new(admin::keys::manager(config, db))),
+        2,
+    )?;
     Ok(())
 }
 
@@ -87,6 +106,45 @@ fn worker_id() -> String {
 mod tests {
     use super::*;
 
+    /// A worker's config: the worker role needs the `blob.*` settings (upload expiry cleans
+    /// staging objects), so registration fails without them.
+    fn worker_config() -> Config {
+        let mut config = Config::default();
+        config.blob.endpoint = Some("http://127.0.0.1:9".into());
+        config.blob.allow_http = true;
+        config.blob.access_key_id = Some("test".into());
+        config.blob.secret_access_key = Some("test".to_owned().into());
+        config
+    }
+
+    #[tokio::test]
+    async fn registration_needs_the_blob_settings() {
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://127.0.0.1:1/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let err = registry(&Config::default(), &db).unwrap_err();
+        assert!(err.to_string().contains("blob.endpoint"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_event_purge_runs_as_a_singleton() {
+        let config = worker_config();
+        let db = rustdrive_postgres::Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://localhost/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&config, &db).unwrap();
+        let names: Vec<_> = registry
+            .singletons()
+            .iter()
+            .map(|t| t.name().to_owned())
+            .collect();
+        assert!(names.contains(&"changes.purge".to_owned()), "{names:?}");
+    }
+
     #[test]
     fn worker_ids_name_the_process() {
         let id = worker_id();
@@ -122,6 +180,17 @@ mod tests {
         assert_eq!(limits, [("a".into(), 1, 9), ("b".into(), 4, 2)]);
     }
 
+    #[tokio::test]
+    async fn the_key_rotation_job_is_registered() {
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://127.0.0.1:1/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&worker_config(), &db).unwrap();
+        assert!(registry.handler("keys.rotate").is_some());
+    }
+
     #[test]
     fn a_configured_kind_without_a_handler_is_rejected() {
         let mut config = Config::default();
@@ -131,6 +200,18 @@ mod tests {
             .insert("typo".into(), crate::config::JobKindConfig::default());
         let err = apply_overrides(&mut JobRegistry::new(), &config.jobs).unwrap_err();
         assert!(err.to_string().contains("jobs.kinds.typo"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_trash_purge_is_a_registered_singleton() {
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://localhost/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&worker_config(), &db).unwrap();
+        let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
+        assert!(names.contains(&TrashPurge::NAME), "{names:?}");
     }
 
     #[test]

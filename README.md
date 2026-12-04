@@ -15,10 +15,13 @@ Status: phase 0 (foundations). The workspace, the role-based binary with health 
 | [docs/operations.md](docs/operations.md) | Commands, roles, configuration, health checks, shutdown |
 | [docs/blob-store.md](docs/blob-store.md) | The `BlobStore` contract and how to run its conformance suite |
 | [docs/api/conventions.md](docs/api/conventions.md) | Pagination, `fields=`, ETags and `Idempotency-Key` rules of the REST API |
+| [docs/api/changes.md](docs/api/changes.md) | Change feed: cursors, resume, ordering, read-time authorization, retention |
 | [docs/authentication.md](docs/authentication.md) | Token verification, role claims, tenant selection, scopes and permissions |
 | [docs/authz.md](docs/authz.md) | Tenants, permissions, the phase-1 access rule, 404 vs 403, denial audit, phase-2 ReBAC |
 | [docs/encryption.md](docs/encryption.md) | Blob encryption format and key hierarchy |
 | [docs/audit.md](docs/audit.md) | Hash-chained audit log, checkpoints and verification |
+| [docs/api/downloads.md](docs/api/downloads.md) | Streamed downloads: ranges, `If-Range`, 410 for shredded content, integrity aborts |
+| [docs/keys.md](docs/keys.md) | KEK rotation and crypto-shredding |
 | [deploy/README.md](deploy/README.md) | Local development stack: start, stop, reset, login |
 | [openspec/](openspec/) | Specs and change proposals (OpenSpec) |
 

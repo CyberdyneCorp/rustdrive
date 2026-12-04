@@ -18,7 +18,9 @@ use rustdrive_domain::CHUNK_MULTIPLE;
 use super::crypto_err;
 use crate::error::{AppError, ErrorCode};
 use crate::ports::BlobStore;
-use crate::ports::blob_store::{ByteRange, ByteStream, CompletedPart, UploadId as MultipartId};
+use crate::ports::blob_store::{
+    BlobError, ByteRange, ByteStream, CompletedPart, UploadId as MultipartId,
+};
 
 /// Smallest part the blob store accepts, except for the last one (the S3 minimum).
 #[allow(
@@ -37,6 +39,16 @@ pub struct StagedBlob {
     /// Stored size: header, segments and tags.
     pub ciphertext_len: u64,
     pub segment_size: u32,
+}
+
+/// A blob whose parts are all uploaded but whose multipart upload is not completed yet, from
+/// [`StagingWriter::finish_parts`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedParts {
+    /// What the staging key holds once [`complete_parts`] ran.
+    pub blob: StagedBlob,
+    pub multipart: MultipartId,
+    pub parts: Vec<CompletedPart>,
 }
 
 /// Where a writer stopped, so the next chunk can continue the same blob on any node.
@@ -275,9 +287,31 @@ impl StagingWriter {
     /// multipart upload, which makes the object visible under the staging key. If that fails,
     /// a writer that owns its multipart upload (see the type docs) aborts it.
     pub async fn finish(self) -> Result<StagedBlob, AppError> {
+        let owned = self.guard.armed;
+        let store = self.guard.store.clone();
+        let staged = self.finish_parts().await?;
+        match complete_parts(&*store, &staged).await {
+            Ok(()) => Ok(staged.blob),
+            Err(err) => {
+                if owned {
+                    // The original error matters more than a failed cleanup.
+                    let _ = store
+                        .abort_multipart(&staged.blob.key, &staged.multipart)
+                        .await;
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Ends the blob like [`Self::finish`] but leaves the multipart upload open: every part is
+    /// uploaded and [`complete_parts`] makes the object visible. A resumable upload persists
+    /// the result first, so a failure between the two steps can be retried. From here on the
+    /// caller owns the multipart upload; if this fails, a writer that owned it aborts it.
+    pub async fn finish_parts(self) -> Result<StagedParts, AppError> {
         let Self {
             mut guard,
-            parts,
+            mut parts,
             encryptor,
             hasher,
             pending,
@@ -285,15 +319,19 @@ impl StagingWriter {
             ..
         } = self;
         let segment_size = encryptor.header().segment_size();
-        match complete(&guard, parts, encryptor, pending).await {
+        match upload_last(&guard, &mut parts, encryptor, pending).await {
             Ok(last_part) => {
                 guard.armed = false;
-                Ok(StagedBlob {
-                    key: mem::take(&mut guard.key),
-                    plaintext_len: hasher.len(),
-                    hash: hasher.finalize(),
-                    ciphertext_len: uploaded + last_part,
-                    segment_size,
+                Ok(StagedParts {
+                    blob: StagedBlob {
+                        key: mem::take(&mut guard.key),
+                        plaintext_len: hasher.len(),
+                        hash: hasher.finalize(),
+                        ciphertext_len: uploaded + last_part,
+                        segment_size,
+                    },
+                    multipart: guard.id.clone(),
+                    parts,
                 })
             }
             Err(err) if guard.armed => {
@@ -339,22 +377,35 @@ impl StagingWriter {
     }
 }
 
-/// Emits the final segment, uploads the last part and completes the multipart upload.
-/// Returns the size of the last part.
-async fn complete(
+/// Emits the final segment and uploads it as the last part. Returns the part's size.
+async fn upload_last(
     guard: &MultipartGuard,
-    mut parts: Vec<CompletedPart>,
+    parts: &mut Vec<CompletedPart>,
     encryptor: Encryptor,
     mut last: Vec<u8>,
 ) -> Result<u64, AppError> {
     encryptor.finish(&mut last).map_err(crypto_err)?;
     let len = last.len() as u64;
-    let store = &*guard.store;
-    parts.push(upload(store, &guard.key, &guard.id, parts.len(), last).await?);
-    store
-        .complete_multipart(&guard.key, &guard.id, parts)
-        .await?;
+    parts.push(upload(&*guard.store, &guard.key, &guard.id, parts.len(), last).await?);
     Ok(len)
+}
+
+/// Completes the multipart upload of `staged`. Safe to retry: when the store no longer
+/// knows the multipart upload but holds an object of the staged size, an earlier try
+/// completed it.
+pub async fn complete_parts(store: &dyn BlobStore, staged: &StagedParts) -> Result<(), AppError> {
+    let key = &staged.blob.key;
+    let completed = store
+        .complete_multipart(key, &staged.multipart, staged.parts.clone())
+        .await;
+    match completed {
+        Ok(()) => Ok(()),
+        Err(BlobError::UploadNotFound) => match store.head(key).await {
+            Ok(info) if info.size == staged.blob.ciphertext_len => Ok(()),
+            _ => Err(BlobError::UploadNotFound.into()),
+        },
+        Err(err) => Err(err.into()),
+    }
 }
 
 /// Largest the ciphertext buffer gets: just under two parts, plus one sealed segment and the
@@ -428,8 +479,30 @@ pub async fn promote_staged(
     promote_with(store, staged, blob_key, MAX_SINGLE_COPY, COPY_PART_LEN).await
 }
 
+/// Copies the staged object to the blob object `blob_key` like [`promote_staged`], but keeps
+/// the staging object: a commit that may still roll back copies first and discards staging
+/// only once its transaction committed, so a retry finds the staged content again.
+pub async fn copy_staged(
+    store: &dyn BlobStore,
+    staged: &StagedBlob,
+    blob_key: &str,
+) -> Result<(), AppError> {
+    copy_with(store, staged, blob_key, MAX_SINGLE_COPY, COPY_PART_LEN).await
+}
+
 /// [`promote_staged`] with explicit limits, so tests can cross them with small objects.
 pub(super) async fn promote_with(
+    store: &dyn BlobStore,
+    staged: &StagedBlob,
+    blob_key: &str,
+    single_copy_max: u64,
+    min_part_len: u64,
+) -> Result<(), AppError> {
+    copy_with(store, staged, blob_key, single_copy_max, min_part_len).await?;
+    Ok(store.delete(&staged.key).await?)
+}
+
+async fn copy_with(
     store: &dyn BlobStore,
     staged: &StagedBlob,
     blob_key: &str,
@@ -443,7 +516,7 @@ pub(super) async fn promote_with(
         let part_len = min_part_len.max(len.div_ceil(MAX_PARTS));
         copy_in_parts(store, &staged.key, blob_key, len, part_len).await?;
     }
-    Ok(store.delete(&staged.key).await?)
+    Ok(())
 }
 
 /// Copies `len` bytes of `from` to `to` as a multipart upload, aborting it on failure.

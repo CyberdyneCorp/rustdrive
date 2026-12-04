@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO node_stars (tenant_id, subject_id, node_id)\n                   VALUES ($1, $2, $3)\n                   ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "757f077ab07e40337f9d94edfe19cfa614549b66c8b4b41248510fb48ec8a0cc"
+}

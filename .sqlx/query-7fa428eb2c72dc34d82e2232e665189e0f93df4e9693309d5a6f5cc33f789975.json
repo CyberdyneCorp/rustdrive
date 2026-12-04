@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE nodes d\n           SET path = np.path || subpath(d.path, nlevel(o.path) - 1),\n               depth = d.depth - o.depth + np.depth + 1\n           FROM nodes o, nodes np\n           WHERE o.tenant_id = $1 AND o.id = $2\n             AND np.tenant_id = $1 AND np.id = $3\n             AND d.tenant_id = $1 AND d.path <@ o.path",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7fa428eb2c72dc34d82e2232e665189e0f93df4e9693309d5a6f5cc33f789975"
+}

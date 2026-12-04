@@ -4,10 +4,11 @@
 use rustdrive_api_types::admin::{Job, JobList, JobState, ListJobsQuery};
 use rustdrive_application::jobs::admin;
 use rustdrive_application::ports::job_queue as port;
-use rustdrive_application::ports::page::{PageCursor, PageRequest};
+use rustdrive_application::ports::page::PageRequest;
 use rustdrive_domain::JobId;
 
 use super::prelude::*;
+use crate::conventions::{PageTokens, QueryBinding};
 use crate::state::AppState;
 
 /// Page size when `pageSize` is absent.
@@ -28,17 +29,21 @@ const DEFAULT_PAGE_SIZE: u16 = 100;
 )]
 pub(crate) async fn list_jobs(
     axum::extract::State(state): axum::extract::State<AppState>,
-    caller: RequireScope<Admin>,
+    caller: RequireScope<Admin, crate::auth::AdminJobs>,
+    tokens: PageTokens,
     ApiQuery(query): ApiQuery<ListJobsQuery>,
 ) -> ApiResult<Json<JobList>> {
     let size = query.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
-    // TODO(W2-CONV): sign the cursor once the shared page-token convention lands; until then
-    // the token is the repository cursor (a job ID within the caller's own tenant).
-    let page = match query.page_token {
-        Some(token) => PageRequest::after(PageCursor(token), size),
+    let job_state = port_state(query.state.unwrap_or(JobState::Dead));
+    let binding = QueryBinding::new("admin.jobs.list")
+        .param("state", job_state.as_str())
+        .param("kind", query.kind.as_deref().unwrap_or(""));
+    let (tenant, now) = (caller.ctx.tenant, state.services.clock.now());
+    let after = tokens.verify_opt(tenant, &binding, query.page_token.as_deref(), now)?;
+    let page = match after {
+        Some(cursor) => PageRequest::after(cursor, size),
         None => PageRequest::first(size),
     };
-    let job_state = port_state(query.state.unwrap_or(JobState::Dead));
     let found = admin::list_jobs(
         &state.services,
         &caller.ctx,
@@ -49,7 +54,10 @@ pub(crate) async fn list_jobs(
     .await?;
     Ok(Json(JobList {
         jobs: found.items.into_iter().map(to_dto).collect(),
-        next_page_token: found.next.map(|c| c.0),
+        next_page_token: found
+            .next
+            .map(|c| tokens.sign(tenant, &binding, &c, now))
+            .transpose()?,
     }))
 }
 
@@ -68,7 +76,7 @@ pub(crate) async fn list_jobs(
 )]
 pub(crate) async fn requeue_job(
     axum::extract::State(state): axum::extract::State<AppState>,
-    caller: RequireScope<Admin>,
+    caller: RequireScope<Admin, crate::auth::AdminJobs>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Json<Job>> {
     let job = admin::requeue_job(&state.services, &caller.ctx, JobId::from_uuid(id)).await?;

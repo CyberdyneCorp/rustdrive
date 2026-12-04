@@ -288,6 +288,46 @@ impl Kek {
         bytes.zeroize();
         Ok(dek)
     }
+
+    /// Seals small state (a resumable upload's hash and encryptor checkpoint) with a fresh
+    /// random nonce: `version ‖ cipher id ‖ nonce ‖ AEAD(KEK, plaintext) ‖ tag`, with
+    /// `"rustdrive/v1/kek-seal" ‖ version ‖ cipher id ‖ context` as associated data. The label
+    /// differs from DEK wrapping, so sealed state never opens as a wrapped DEK or the reverse.
+    pub fn seal(
+        &self,
+        cipher: CipherKind,
+        plaintext: &[u8],
+        context: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
+        let mut nonce = vec![0u8; cipher.nonce_len()];
+        fill_random(&mut nonce)?;
+        let mut sealed = plaintext.to_vec();
+        Aead::new(cipher, &self.0).seal(&nonce, &seal_aad(cipher, context), &mut sealed);
+        Ok([&[SEAL_VERSION, cipher.id()], nonce.as_slice(), &sealed].concat())
+    }
+
+    /// Opens what [`Kek::seal`] produced, failing with [`CryptoError::Integrity`] for a wrong
+    /// KEK or context or any modification.
+    pub fn open(&self, sealed: &[u8], context: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+        let [SEAL_VERSION, cipher, rest @ ..] = sealed else {
+            return Err(CryptoError::MalformedState);
+        };
+        let cipher = CipherKind::from_id(*cipher)?;
+        if rest.len() < cipher.nonce_len() + TAG_LEN {
+            return Err(CryptoError::MalformedState);
+        }
+        let (nonce, body) = rest.split_at(cipher.nonce_len());
+        let mut buf = Zeroizing::new(body.to_vec());
+        Aead::new(cipher, &self.0).open(nonce, &seal_aad(cipher, context), &mut buf)?;
+        Ok(buf)
+    }
+}
+
+const SEAL_LABEL: &[u8] = b"rustdrive/v1/kek-seal";
+const SEAL_VERSION: u8 = 1;
+
+fn seal_aad(cipher: CipherKind, context: &[u8]) -> Vec<u8> {
+    [SEAL_LABEL, &[SEAL_VERSION, cipher.id()], context].concat()
 }
 
 #[cfg(test)]
@@ -503,6 +543,53 @@ mod tests {
         let tampered = WrappedDek::from_bytes(bytes).unwrap();
         assert_eq!(
             kek.unwrap(&tampered, b"ctx").unwrap_err(),
+            CryptoError::Integrity
+        );
+    }
+
+    #[test]
+    fn sealed_state_round_trips_and_rejects_wrong_kek_context_or_tampering() {
+        let kek = Kek::generate().unwrap();
+        for cipher in [CipherKind::XChaCha20Poly1305, CipherKind::Aes256Gcm] {
+            let sealed = kek.seal(cipher, b"hash state", b"ctx").unwrap();
+            assert_eq!(&kek.open(&sealed, b"ctx").unwrap()[..], b"hash state");
+            assert_ne!(sealed, kek.seal(cipher, b"hash state", b"ctx").unwrap());
+            assert!(!sealed.windows(10).any(|w| w == b"hash state"));
+            assert_eq!(
+                kek.open(&sealed, b"other").unwrap_err(),
+                CryptoError::Integrity
+            );
+            let other = Kek::generate().unwrap();
+            assert_eq!(
+                other.open(&sealed, b"ctx").unwrap_err(),
+                CryptoError::Integrity
+            );
+            let mut tampered = sealed.clone();
+            *tampered.last_mut().unwrap() ^= 1;
+            assert_eq!(
+                kek.open(&tampered, b"ctx").unwrap_err(),
+                CryptoError::Integrity
+            );
+        }
+        for bad in [&[][..], &[1], &[1, 1, 0], &[2, 1, 0, 0]] {
+            assert!(kek.open(bad, b"ctx").is_err());
+        }
+    }
+
+    /// Sealing and wrapping use distinct labels: a wrapped DEK never opens as sealed state.
+    #[test]
+    fn sealed_state_and_wrapped_deks_do_not_mix() {
+        let kek = Kek::generate().unwrap();
+        let cipher = CipherKind::XChaCha20Poly1305;
+        let wrapped = kek.wrap(&Dek::generate().unwrap(), cipher, b"ctx").unwrap();
+        assert_eq!(
+            kek.open(wrapped.as_bytes(), b"ctx").unwrap_err(),
+            CryptoError::Integrity
+        );
+        let sealed = kek.seal(cipher, &[7; KEY_LEN], b"ctx").unwrap();
+        let as_wrapped = WrappedDek::from_bytes(sealed).unwrap();
+        assert_eq!(
+            kek.unwrap(&as_wrapped, b"ctx").unwrap_err(),
             CryptoError::Integrity
         );
     }

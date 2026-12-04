@@ -456,6 +456,7 @@ impl Config {
             max_depth: DepthLimit::new(self.drive.max_depth),
             trash_retention: Duration::from_secs(self.drive.trash_retention_days * DAY),
             simple_upload_max_bytes: self.upload.simple_max_bytes,
+            upload_max_bytes: self.upload.max_bytes,
             upload_expiry: Duration::from_secs(self.upload.expiry_hours * HOUR),
             event_retention: Duration::from_secs(self.changes.retention_days * DAY),
             idempotency_ttl: Duration::from_secs(self.api.idempotency_ttl_hours * HOUR),
@@ -503,7 +504,8 @@ impl Config {
         if needs_db && self.database.url.is_none() {
             missing.push("database.url");
         }
-        if roles.contains(Role::Api) {
+        // The worker needs blob storage too: the upload expiry task deletes staged objects.
+        if needs_db {
             if self.blob.endpoint.is_none() {
                 missing.push("blob.endpoint");
             }
@@ -513,9 +515,9 @@ impl Config {
             if self.blob.secret_access_key.is_none() {
                 missing.push("blob.secret_access_key");
             }
-            if self.identity.issuer.is_none() {
-                missing.push("identity.issuer");
-            }
+        }
+        if roles.contains(Role::Api) && self.identity.issuer.is_none() {
+            missing.push("identity.issuer");
         }
         if missing.is_empty() {
             Ok(())
@@ -733,7 +735,9 @@ mod tests {
         let worker_only: RoleSet = "worker".parse().unwrap();
         let err = c.validate_for(&worker_only).unwrap_err().to_string();
         assert!(
-            err.contains("database.url") && !err.contains("blob.endpoint"),
+            err.contains("database.url")
+                && err.contains("blob.endpoint")
+                && !err.contains("identity.issuer"),
             "{err}"
         );
     }
@@ -781,6 +785,7 @@ mod tests {
         assert_eq!(ours.max_depth, app.max_depth);
         assert_eq!(ours.trash_retention, app.trash_retention);
         assert_eq!(ours.simple_upload_max_bytes, app.simple_upload_max_bytes);
+        assert_eq!(ours.upload_max_bytes, app.upload_max_bytes);
         assert_eq!(ours.upload_expiry, app.upload_expiry);
         assert_eq!(ours.event_retention, app.event_retention);
         assert_eq!(ours.idempotency_ttl, app.idempotency_ttl);

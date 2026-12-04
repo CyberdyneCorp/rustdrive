@@ -173,8 +173,9 @@ async fn drive_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
         label: Some("final".into()),
         keep_forever: None,
     };
+    let start = c.start_cursor().await;
     let changes = ListChangesQuery {
-        cursor: "abc".into(),
+        cursor: start.as_ref().map(|s| s.cursor.clone()).unwrap_or_default(),
         drive_id: None,
         page_size: None,
     };
@@ -224,7 +225,7 @@ async fn drive_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
             "removeDriveMember",
             c.remove_drive_member(id(4), "carol").await,
         ),
-        ("startCursor", c.start_cursor().await.map(drop)),
+        ("startCursor", start.map(drop)),
         ("listChanges", c.list_changes(&changes).await.map(drop)),
     ]
 }
@@ -275,8 +276,13 @@ fn assert_reaches_route(operation: &str, result: &Result<()>) {
             ),
             "{operation}: the route rejected the client's request: {e:?}"
         ),
-        Err(Error::UnexpectedStatus { status: 501, body }) if operation == "uploadOffset" => {
+        // HEAD answers carry no problem body, so only the status tells what happened.
+        Err(Error::UnexpectedStatus { status, body }) if operation == "uploadOffset" => {
             assert!(body.is_empty(), "HEAD answers carry no body");
+            assert!(
+                !matches!(status, 400 | 401 | 403 | 415),
+                "{operation}: the route rejected the client's request: {status}"
+            );
         }
         other => panic!("{operation}: expected the route's answer, got {other:?}"),
     }

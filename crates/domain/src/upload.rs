@@ -67,8 +67,9 @@ pub struct Upload {
     pub wrapped_dek: Vec<u8>,
     pub kek_version: KekVersion,
     pub cipher: Cipher,
-    /// Serialized encryptor and SHA-256 state, sealed under the upload's DEK so the database
-    /// never holds plaintext-derived state in the clear.
+    /// Serialized encryptor and SHA-256 state, sealed under the tenant KEK `kek_version` (never
+    /// under the upload's DEK, whose nonce space belongs to the blob), so the database never
+    /// holds plaintext-derived state in the clear.
     pub sealed_state: Vec<u8>,
     pub state: UploadState,
     pub created_at: Timestamp,

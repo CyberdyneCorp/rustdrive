@@ -1,11 +1,23 @@
-//! File versions (owned by W3-VERSIONS). Download an old version with
-//! `GET /v1/files/{fileId}/content?versionId=`.
+//! File versions (owned by W3-VERSIONS). The rules live in
+//! `rustdrive_application::usecases::versions`; this file maps HTTP to them. Download an old
+//! version with `GET /v1/files/{fileId}/content?versionId=`.
 
+use axum::extract::State;
 use rustdrive_api_types::versions::{
     ListVersionsQuery, UpdateVersionRequest, Version, VersionList,
 };
+use rustdrive_application::ports::page::PageRequest;
+use rustdrive_application::usecases::versions::{
+    self as uc, UpdateVersion, VersionRef, VersionView,
+};
+use rustdrive_domain::{NodeId, VersionId};
 
 use super::prelude::*;
+use crate::conventions::{PageTokens, QueryBinding};
+use crate::state::AppState;
+
+/// Versions per page when the client does not say.
+const DEFAULT_PAGE_SIZE: u16 = 100;
 
 /// List a file's versions, newest first.
 #[utoipa::path(
@@ -21,11 +33,28 @@ use super::prelude::*;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_versions(
-    _caller: RequireScope<Read>,
-    ApiPath(_id): ApiPath<Uuid>,
-    ApiQuery(_query): ApiQuery<ListVersionsQuery>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Read>,
+    tokens: PageTokens,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<ListVersionsQuery>,
 ) -> ApiResult<Json<VersionList>> {
-    Err(ApiError::not_implemented("versions.list"))
+    let binding = QueryBinding::new("versions.list").param("fileId", &id.to_string());
+    let now = app.services.clock.now();
+    let after = tokens.verify_opt(ctx.tenant, &binding, query.page_token.as_deref(), now)?;
+    let page = PageRequest {
+        after,
+        ..PageRequest::first(query.page_size.unwrap_or(DEFAULT_PAGE_SIZE))
+    };
+    let versions = uc::list_versions(&app.services, &ctx, NodeId::from_uuid(id), &page).await?;
+    let next_page_token = versions
+        .next
+        .map(|cursor| tokens.sign(ctx.tenant, &binding, &cursor, now))
+        .transpose()?;
+    Ok(Json(VersionList {
+        versions: versions.items.into_iter().map(version_dto).collect(),
+        next_page_token,
+    }))
 }
 
 /// Get one version.
@@ -42,10 +71,12 @@ pub(crate) async fn list_versions(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_version(
-    _caller: RequireScope<Read>,
-    ApiPath(_ids): ApiPath<(Uuid, Uuid)>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Read>,
+    ApiPath(ids): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<Json<Version>> {
-    Err(ApiError::not_implemented("versions.get"))
+    let view = uc::get_version(&app.services, &ctx, version_ref(ids)).await?;
+    Ok(Json(version_dto(view)))
 }
 
 /// Label a version or keep it forever.
@@ -63,11 +94,17 @@ pub(crate) async fn get_version(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn update_version(
-    _caller: RequireScope<Write>,
-    ApiPath(_ids): ApiPath<(Uuid, Uuid)>,
-    ApiJson(_request): ApiJson<UpdateVersionRequest>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiPath(ids): ApiPath<(Uuid, Uuid)>,
+    ApiJson(request): ApiJson<UpdateVersionRequest>,
 ) -> ApiResult<Json<Version>> {
-    Err(ApiError::not_implemented("versions.update"))
+    let change = UpdateVersion {
+        label: request.label,
+        keep_forever: request.keep_forever,
+    };
+    let view = uc::update_version(&app.services, &ctx, version_ref(ids), change).await?;
+    Ok(Json(version_dto(view)))
 }
 
 /// Delete a version that is not the current one (manage access only; 409 for the current).
@@ -84,10 +121,12 @@ pub(crate) async fn update_version(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn delete_version(
-    _caller: RequireScope<Write>,
-    ApiPath(_ids): ApiPath<(Uuid, Uuid)>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiPath(ids): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented("versions.delete"))
+    uc::delete_version(&app.services, &ctx, version_ref(ids)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Make an old version current again by copying it into a new version.
@@ -104,8 +143,33 @@ pub(crate) async fn delete_version(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn restore_version(
-    _caller: RequireScope<Write>,
-    ApiPath(_ids): ApiPath<(Uuid, Uuid)>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiPath(ids): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<(StatusCode, Json<Version>)> {
-    Err(ApiError::not_implemented("versions.restore"))
+    let view = uc::restore_version(&app.services, &ctx, version_ref(ids)).await?;
+    Ok((StatusCode::CREATED, Json(version_dto(view))))
+}
+
+fn version_ref((file, version): (Uuid, Uuid)) -> VersionRef {
+    VersionRef {
+        file: NodeId::from_uuid(file),
+        version: VersionId::from_uuid(version),
+    }
+}
+
+fn version_dto(view: VersionView) -> Version {
+    let VersionView { version, current } = view;
+    Version {
+        id: version.id.as_uuid(),
+        file_id: version.node.as_uuid(),
+        number: version.number,
+        size: version.size,
+        mime_type: version.mime_type,
+        label: version.label,
+        keep_forever: version.keep_forever,
+        current,
+        created_by: version.created_by.as_str().to_owned(),
+        created_at: version.created_at,
+    }
 }

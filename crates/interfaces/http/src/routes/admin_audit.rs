@@ -11,9 +11,10 @@ use rustdrive_application::AppError;
 use rustdrive_application::audit::admin::{self as audit, AuditExport};
 use rustdrive_application::audit::verify::VerifyReport;
 use rustdrive_application::ports::audit_log::AuditEntry as Entry;
-use rustdrive_application::ports::page::{PageCursor, PageRequest};
+use rustdrive_application::ports::page::PageRequest;
 
 use super::prelude::*;
+use crate::conventions::{PageTokens, QueryBinding};
 use crate::state::AppState;
 
 /// Entries per page when `pageSize` is not given.
@@ -34,19 +35,25 @@ const DEFAULT_PAGE_SIZE: u16 = 100;
 )]
 pub(crate) async fn list_audit(
     State(state): State<AppState>,
-    caller: RequireScope<Admin>,
+    caller: RequireScope<Admin, crate::auth::AdminAudit>,
+    tokens: PageTokens,
     ApiQuery(query): ApiQuery<AuditQuery>,
 ) -> ApiResult<Json<AuditPage>> {
     let size = query.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
-    let page = match query.page_token {
-        Some(token) => PageRequest::after(PageCursor(token), size),
+    let from = query.from.unwrap_or(1);
+    let binding = QueryBinding::new("admin.audit.list").param("from", &from.to_string());
+    let (tenant, now) = (caller.ctx.tenant, state.services.clock.now());
+    let page = match tokens.verify_opt(tenant, &binding, query.page_token.as_deref(), now)? {
+        Some(cursor) => PageRequest::after(cursor, size),
         None => PageRequest::first(size),
     };
-    let from = query.from.unwrap_or(1);
     let page = audit::list(&state.services, &caller.ctx, from, &page).await?;
     Ok(Json(AuditPage {
         entries: page.items.iter().map(to_dto).collect(),
-        next_page_token: page.next.map(|c| c.0),
+        next_page_token: page
+            .next
+            .map(|c| tokens.sign(tenant, &binding, &c, now))
+            .transpose()?,
     }))
 }
 
@@ -65,7 +72,7 @@ pub(crate) async fn list_audit(
 )]
 pub(crate) async fn export_audit(
     State(state): State<AppState>,
-    caller: RequireScope<Admin>,
+    caller: RequireScope<Admin, crate::auth::AdminAudit>,
     ApiQuery(query): ApiQuery<AuditQuery>,
 ) -> ApiResult<Response> {
     let from = query.from.unwrap_or(1);
@@ -89,7 +96,7 @@ pub(crate) async fn export_audit(
 )]
 pub(crate) async fn verify_audit(
     State(state): State<AppState>,
-    caller: RequireScope<Admin>,
+    caller: RequireScope<Admin, crate::auth::AdminAudit>,
     ApiJson(request): ApiJson<VerifyAuditRequest>,
 ) -> ApiResult<Json<VerifyAuditReport>> {
     let from = request.from.unwrap_or(1);

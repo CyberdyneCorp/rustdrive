@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE uploads\n               SET target_kind = $3, parent_id = $4, name = $5, file_id = $6, \"offset\" = $7,\n                   multipart_id = $8, parts = $9, sealed_state = $10, state = $11,\n                   updated_at = $12, expires_at = $13\n               WHERE tenant_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Int8",
+        "Text",
+        "Jsonb",
+        "Bytea",
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "148c7bada65fe8c355dd5706c17a856840ee74e03c9897fb101d73bcee3b54d7"
+}

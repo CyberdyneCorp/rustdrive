@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT virtualtransaction AS \"vxid!\" FROM pg_locks\n               WHERE locktype = 'advisory' AND granted\n                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())\n                 AND classid = $1::int::oid AND objid = 0 AND objsubid = 2\n                 AND ($2::text[] IS NULL OR virtualtransaction = ANY($2))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "vxid!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "pg_locks",
+            "name": "virtualtransaction"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "d9ab82c1fdbc638f8823084ee553c98bff97f0ed71e91fd68418f127181d8f09"
+}

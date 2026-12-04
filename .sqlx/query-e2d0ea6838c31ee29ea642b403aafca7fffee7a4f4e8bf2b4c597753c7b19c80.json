@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT node_id, starred_at FROM node_stars\n               WHERE tenant_id = $1 AND subject_id = $2\n                 AND ($3::timestamptz IS NULL OR (starred_at, node_id) < ($3, $4))\n               ORDER BY starred_at DESC, node_id DESC\n               LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "node_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "node_stars",
+            "name": "node_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "starred_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "node_stars",
+            "name": "starred_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Timestamptz",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e2d0ea6838c31ee29ea642b403aafca7fffee7a4f4e8bf2b4c597753c7b19c80"
+}

@@ -56,11 +56,15 @@ The system SHALL rename a node or move it to another folder in the same drive in
 - **THEN** the system SHALL respond 409 with code `cycle`
 
 ### Requirement: Copy
-Copying a file SHALL create a new node whose current version references the same blob, without copying bytes. Copying a folder SHALL copy its subtree.
+Copying a file SHALL create a new node whose current version references the same blob, without copying bytes. Copying a folder SHALL copy its subtree. Copies into or out of a confidential folder SHALL also share the source's blob (the confidential flag applies to new uploads only), and a copied folder SHALL keep the source's confidential flag.
 
 #### Scenario: Copy a large file
 - **WHEN** a user copies a 2 GB file
 - **THEN** the copy SHALL appear immediately, the blob's reference count SHALL increase by one, and no bytes SHALL be rewritten in blob storage
+
+#### Scenario: Copy next to the source
+- **WHEN** a user copies a file into its own folder without naming the copy
+- **THEN** the copy SHALL get the first free suffixed name such as "Report (1).pdf"; a copy whose explicitly requested name is taken SHALL be refused with 409 `name_conflict`
 
 ### Requirement: Star
 Each user SHALL be able to star and unstar nodes they can access; stars SHALL be per user.
@@ -83,6 +87,18 @@ Trashing a node SHALL hide it and its subtree from listings and record who trash
 #### Scenario: Restore when the original parent is gone
 - **WHEN** a user restores a file whose original parent folder was permanently deleted or is itself in the trash
 - **THEN** the system SHALL restore the file to the drive root, with a suffixed name if its name is taken there
+
+#### Scenario: Permanently delete a folder holding an item trashed on its own
+- **WHEN** a user trashes a file, then permanently deletes its folder (directly, by emptying the trash, or through the retention purge)
+- **THEN** the file SHALL stay in the trash, now under the drive root, and restoring it SHALL bring it back at the drive root
+
+#### Scenario: Empty a trash holding an item trashed before its folder
+- **WHEN** a user trashes a file, then its folder, then empties the trash
+- **THEN** both items SHALL be deleted permanently and the trash SHALL be empty
+
+#### Scenario: Restore an item trashed with its folder
+- **WHEN** a user restores a node that was trashed as part of a folder's subtree
+- **THEN** the system SHALL respond 409 with code `conflict` and restore nothing; restoring the folder brings the node back
 
 #### Scenario: Permanent delete by a shared-drive member
 - **WHEN** a member who is not an organizer permanently deletes a file in a shared drive
