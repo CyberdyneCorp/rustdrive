@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE relationship_outbox\n               SET state = 'failed', attempts = attempts + 1,\n                   last_error = left('undecodable entry: ' || $2, 2000),\n                   lease_token = NULL, lease_until = NULL\n               WHERE id = $1 AND state = 'pending'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "de323e68f82e15fa5ea03db3da025bf0a757f6497c2819c0847d08cfdc11e84f"
+}

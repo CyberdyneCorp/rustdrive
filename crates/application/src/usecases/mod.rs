@@ -14,6 +14,7 @@ pub mod tenancy;
 pub mod tree;
 pub mod upload;
 pub mod versions;
+pub mod virus_scan;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +23,7 @@ use rustdrive_domain::DepthLimit;
 
 use crate::audit::VerifyPolicy;
 use crate::content::ContentKeys;
+use crate::outbox::Relationships;
 use crate::ports::{AuditLog, AuthzPort, BlobStore, Clock, HookRunner, IdGen, Kms};
 use crate::uow::UnitOfWork;
 
@@ -77,5 +79,7 @@ pub struct Services {
     pub hooks: Arc<dyn HookRunner>,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
+    /// Delivers the relationship writes use cases enqueue (design D-2.4).
+    pub relationships: Relationships,
     pub settings: Settings,
 }

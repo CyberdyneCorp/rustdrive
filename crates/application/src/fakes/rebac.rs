@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use async_trait::async_trait;
-use rustdrive_domain::rebac::MAX_HOPS;
+use rustdrive_domain::rebac::{MAX_HOPS, MAX_LOOKUP_PAGE};
 use rustdrive_domain::{
     Access, BulkCheck, Check, Lookup, ObjectRef, ObjectType, OrgId, RelSubject, Relation,
     Relationship, RelationshipBatch, RelationshipOp, SubjectId,
@@ -23,7 +23,8 @@ pub const LOOKUP_MAX_EDGES: usize = 20_000;
 ///
 /// It stores relationships and organization memberships and answers checks the way Pyloros
 /// does: a permission holds through a direct relation or `via` another object's permission;
-/// an organization's only permission is `member`; following a `via` costs one hop, and a check
+/// an organization's only permission is `member`, resolved on the object that names it;
+/// following a `via` to another object costs one hop, and a check
 /// that would need more than [`MAX_HOPS`] hops (or 1,024 work units, charged per rule and per
 /// relationship row followed) is [`Decision::Undetermined`], never a denial. Only an explicit
 /// allow grants access.
@@ -185,14 +186,21 @@ impl Eval<'_> {
         }
     }
 
+    /// Follows `relation` to other objects, one hop and one work unit per row. Organization
+    /// membership is resolved on `object` itself, as Pyloros does: no hop, no row charged.
     fn via(&mut self, object: ObjectRef, relation: Relation, perm: Perm, hops: u32) -> Outcome {
         let targets: Vec<RelSubject> = self.subjects(object, relation).cloned().collect();
         let mut outcome = Outcome::Deny;
         for target in targets {
-            if hops >= MAX_HOPS || !self.spend() {
-                return outcome.or(Outcome::Limit);
-            }
-            outcome = outcome.or(self.target(&target, perm, hops + 1));
+            let step = match &target {
+                RelSubject::Org(org) => self.org_member(org, perm),
+                RelSubject::User(_) => Outcome::Deny,
+                RelSubject::Object(_) if hops >= MAX_HOPS || !self.spend() => {
+                    return outcome.or(Outcome::Limit);
+                }
+                RelSubject::Object(next) => self.permission(*next, perm, hops + 1),
+            };
+            outcome = outcome.or(step);
             if outcome == Outcome::Allow {
                 break;
             }
@@ -200,22 +208,16 @@ impl Eval<'_> {
         outcome
     }
 
-    fn target(&mut self, target: &RelSubject, perm: Perm, hops: u32) -> Outcome {
-        match target {
-            RelSubject::Object(next) => self.permission(*next, perm, hops),
-            RelSubject::Org(org) => {
-                let member = perm == Perm::Member
-                    && self
-                        .graph
-                        .org_members
-                        .contains(&(org.clone(), self.user.clone()));
-                if member {
-                    Outcome::Allow
-                } else {
-                    Outcome::Deny
-                }
-            }
-            RelSubject::User(_) => Outcome::Deny,
+    fn org_member(&self, org: &OrgId, perm: Perm) -> Outcome {
+        let member = perm == Perm::Member
+            && self
+                .graph
+                .org_members
+                .contains(&(org.clone(), self.user.clone()));
+        if member {
+            Outcome::Allow
+        } else {
+            Outcome::Deny
         }
     }
 
@@ -295,6 +297,11 @@ impl RebacPort for FakeRebac {
         lookup: &Lookup,
         page: &LookupPage,
     ) -> Result<ResourcePage, RebacError> {
+        if !(1..=MAX_LOOKUP_PAGE).contains(&page.limit) {
+            return Err(RebacError::Rejected(
+                "a lookup page holds 1 to 1,000 objects".into(),
+            ));
+        }
         self.enter()?;
         let candidates = self.candidates(lookup, page.after.as_deref())?;
         let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
@@ -570,8 +577,9 @@ mod tests {
         assert_eq!(levels(&rebac, "oscar", file(4)).await, Vec::<Access>::new());
     }
 
-    /// The longest path the 14-level nesting cap allows: a file at depth 14 → 14 folders →
-    /// drive → organization is 16 hops and decides; one level deeper is undetermined.
+    /// Organization membership is resolved on the drive, so the organization path ends one
+    /// folder deeper than a group's (docs/pyloros.md): a file below 15 folders is 16 hops from
+    /// the drive and decides; one level deeper is undetermined.
     #[tokio::test]
     async fn the_hop_limit_is_undetermined_not_a_denial() {
         let rebac = FakeRebac::default();
@@ -582,10 +590,10 @@ mod tests {
             Relationship::drive_role(drive(), DriveRole::Member, &org).unwrap(),
             parent(folder(100), drive()),
         ]);
-        for depth in 1..=14 {
+        for depth in 1..=15 {
             rebac.seed([parent(folder(100 + depth), folder(99 + depth))]);
         }
-        rebac.seed([parent(file(1), folder(113)), parent(file(2), folder(114))]);
+        rebac.seed([parent(file(1), folder(114)), parent(file(2), folder(115))]);
 
         assert_eq!(
             decide(&rebac, "oscar", Access::Read, file(1)).await,
@@ -670,9 +678,25 @@ mod tests {
     }
 
     /// Following a relationship row costs a work unit, as in Pyloros: a node shared with more
-    /// organizations than the budget allows is undetermined, never denied.
+    /// groups than the budget allows is undetermined, never denied.
     #[tokio::test]
     async fn relationship_rows_count_against_the_work_budget() {
+        let rebac = FakeRebac::default();
+        let groups = (0..=u128::from(MAX_WORK)).map(|n| {
+            let group = scoped(Subject::Group(GroupId::from_uuid(Uuid::from_u128(n))));
+            grant(file(1), ShareRole::Viewer, &group)
+        });
+        rebac.seed(groups);
+        assert_eq!(
+            decide(&rebac, "stranger", Access::Read, file(1)).await,
+            Decision::Undetermined
+        );
+    }
+
+    /// Pyloros resolves organization membership without following rows, so organization
+    /// grants cost no work units and the check still decides.
+    #[tokio::test]
+    async fn organization_grants_cost_no_rows() {
         let rebac = FakeRebac::default();
         let orgs = (0..=MAX_WORK).map(|n| {
             let org = scoped(Subject::Org(OrgId::new(format!("org-{n}"))));
@@ -681,7 +705,7 @@ mod tests {
         rebac.seed(orgs);
         assert_eq!(
             decide(&rebac, "stranger", Access::Read, file(1)).await,
-            Decision::Undetermined
+            Decision::Denied
         );
     }
 

@@ -1,39 +1,35 @@
-//! The phase-2 operations that are still contract stubs (no client method yet), called raw with
-//! tenant A's IDs. Each answers [`Expect::Pending`] until its stream lands; that stream turns
-//! its cases into client calls with the real expectation (`NotFound` for A's nodes, links,
-//! requests and groups; `NoLeak` for `listSharedWithMe` and `listGroups`).
+//! The phase-2 operations that are still contract stubs, called through the client with tenant
+//! A's IDs. Each answers [`Expect::Pending`] until its stream lands; that stream replaces
+//! `pending` with the real expectation (`not_found` for A's nodes, links, requests and groups;
+//! `no_leak` for `listSharedWithMe` and `listGroups`).
 
-use reqwest::Method;
+use std::fmt::Debug;
+
+use rustdrive_client::Result;
+use rustdrive_client::types::PageQuery;
+use rustdrive_client::types::file_requests::{
+    CreateFileRequestRequest, RequestUploadQuery, UpdateFileRequestRequest,
+};
+use rustdrive_client::types::links::{
+    CreateLinkRequest, LinkRole, PublicContentQuery, PublicShareQuery,
+};
+use rustdrive_client::types::sharing::{
+    CreateGroupRequest, CreatePermissionRequest, ShareRole, Subject, SubjectType,
+    TransferOwnershipRequest, UpdatePermissionRequest,
+};
 use uuid::Uuid;
 
 use super::{Attacker, Case, Expect, admin, case};
 use crate::tenant_a::TenantA;
-use rustdrive_client::Result;
 
 /// A well-formed public token that resolves to nothing (32 bytes, base64url).
 const UNKNOWN_TOKEN: &str = "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio";
 
+fn pending<T: Debug>(operation: &'static str, result: Result<T>) -> Case {
+    case(operation, "pending stub", Expect::Pending, result)
+}
+
 impl Attacker {
-    /// `method path` with an optional JSON body, raw.
-    async fn call(&self, method: Method, path: &str, json: Option<&str>) -> Result<String> {
-        let mut request = self.http.request(method, format!("{}{path}", self.base));
-        if let Some(body) = json {
-            request = request
-                .header("content-type", "application/json")
-                .body(body.to_owned());
-        }
-        self.send(request).await
-    }
-
-    async fn stub(&self, op: &'static str, method: Method, path: &str, json: Option<&str>) -> Case {
-        case(
-            op,
-            "pending stub",
-            Expect::Pending,
-            self.call(method, path, json).await,
-        )
-    }
-
     pub(super) async fn pending(&self, a: &TenantA) -> Vec<Case> {
         let mut cases = self.pending_sharing(a).await;
         cases.extend(self.pending_links(a).await);
@@ -43,149 +39,127 @@ impl Attacker {
     }
 
     async fn pending_sharing(&self, a: &TenantA) -> Vec<Case> {
-        let file = format!("/v1/files/{}", a.file);
-        let grant = format!("{file}/permissions/{}", Uuid::now_v7());
-        let to_self = format!(
-            r#"{{"subject":{{"type":"user","id":"{}"}},"role":"owner"}}"#,
-            self.subject
-        );
-        let transfer = format!(r#"{{"newOwner":"{}"}}"#, self.subject);
+        let c = &self.c;
+        let page = PageQuery::default();
+        let grant = Uuid::now_v7();
+        let to_self = CreatePermissionRequest {
+            subject: Subject {
+                kind: SubjectType::User,
+                id: self.subject.to_owned(),
+            },
+            role: ShareRole::Owner,
+        };
+        let owner = UpdatePermissionRequest {
+            role: ShareRole::Owner,
+        };
+        let transfer = TransferOwnershipRequest {
+            new_owner: self.subject.to_owned(),
+            previous_owner_role: None,
+        };
         vec![
-            self.stub(
-                "listPermissions",
-                Method::GET,
-                &format!("{file}/permissions"),
-                None,
-            )
-            .await,
-            self.stub(
+            pending("listPermissions", c.list_permissions(a.file, &page).await),
+            pending(
                 "createPermission",
-                Method::POST,
-                &format!("{file}/permissions"),
-                Some(&to_self),
-            )
-            .await,
-            self.stub(
+                c.create_permission(a.file, &to_self).await,
+            ),
+            pending(
                 "updatePermission",
-                Method::PATCH,
-                &grant,
-                Some(r#"{"role":"owner"}"#),
-            )
-            .await,
-            self.stub("deletePermission", Method::DELETE, &grant, None)
-                .await,
-            self.stub(
+                c.update_permission(a.file, grant, &owner).await,
+            ),
+            pending("deletePermission", c.delete_permission(a.file, grant).await),
+            pending(
                 "transferOwnership",
-                Method::POST,
-                &format!("{file}/transfer-ownership"),
-                Some(&transfer),
-            )
-            .await,
-            self.stub("listSharedWithMe", Method::GET, "/v1/shared-with-me", None)
-                .await,
+                c.transfer_ownership(a.file, &transfer).await,
+            ),
+            pending("listSharedWithMe", c.list_shared_with_me(&page).await),
         ]
     }
 
     async fn pending_links(&self, a: &TenantA) -> Vec<Case> {
-        let links = format!("/v1/files/{}/links", a.file);
+        let c = &self.c;
+        let edit = CreateLinkRequest {
+            role: LinkRole::Edit,
+            expires_at: None,
+            password: None,
+            max_downloads: None,
+        };
+        let download = c
+            .download_link_content(UNKNOWN_TOKEN, None, &PublicContentQuery::default())
+            .await;
         vec![
-            self.stub("listLinks", Method::GET, &links, None).await,
-            self.stub(
-                "createLink",
-                Method::POST,
-                &links,
-                Some(r#"{"role":"edit"}"#),
-            )
-            .await,
-            self.stub(
-                "revokeLink",
-                Method::DELETE,
-                &format!("/v1/links/{}", Uuid::now_v7()),
-                None,
-            )
-            .await,
-            self.stub(
+            pending(
+                "listLinks",
+                c.list_links(a.file, &PageQuery::default()).await,
+            ),
+            pending("createLink", c.create_link(a.file, &edit).await),
+            pending("revokeLink", c.revoke_link(Uuid::now_v7()).await),
+            pending(
                 "openLink",
-                Method::GET,
-                &format!("/v1/s/{UNKNOWN_TOKEN}"),
-                None,
-            )
-            .await,
-            self.stub(
-                "downloadLinkContent",
-                Method::GET,
-                &format!("/v1/s/{UNKNOWN_TOKEN}/content"),
-                None,
-            )
-            .await,
+                c.open_link(UNKNOWN_TOKEN, None, &PublicShareQuery::default())
+                    .await,
+            ),
+            pending("downloadLinkContent", download.map(drop)),
         ]
     }
 
     async fn pending_requests(&self, a: &TenantA) -> Vec<Case> {
-        let requests = format!("/v1/folders/{}/requests", a.folder);
-        let request = format!("/v1/requests/{}", Uuid::now_v7());
-        let upload = format!("/v1/r/{UNKNOWN_TOKEN}/uploads?name=probe.txt&uploaderName=x");
+        let c = &self.c;
+        let request = Uuid::now_v7();
+        let probe = CreateFileRequestRequest {
+            title: "probe".into(),
+            ..CreateFileRequestRequest::default()
+        };
+        let upload = RequestUploadQuery {
+            name: "probe.txt".into(),
+            uploader_name: Some("x".into()),
+        };
         vec![
-            self.stub("listFileRequests", Method::GET, &requests, None)
-                .await,
-            self.stub(
+            pending(
+                "listFileRequests",
+                c.list_file_requests(a.folder, &PageQuery::default()).await,
+            ),
+            pending(
                 "createFileRequest",
-                Method::POST,
-                &requests,
-                Some(r#"{"title":"probe"}"#),
-            )
-            .await,
-            self.stub("updateFileRequest", Method::PATCH, &request, Some("{}"))
-                .await,
-            self.stub("deleteFileRequest", Method::DELETE, &request, None)
-                .await,
-            self.stub(
-                "openFileRequest",
-                Method::GET,
-                &format!("/v1/r/{UNKNOWN_TOKEN}"),
-                None,
-            )
-            .await,
-            self.stub("uploadToFileRequest", Method::POST, &upload, None)
-                .await,
+                c.create_file_request(a.folder, &probe).await,
+            ),
+            pending(
+                "updateFileRequest",
+                c.update_file_request(request, &UpdateFileRequestRequest::default())
+                    .await,
+            ),
+            pending("deleteFileRequest", c.delete_file_request(request).await),
+            pending("openFileRequest", c.open_file_request(UNKNOWN_TOKEN).await),
+            pending(
+                "uploadToFileRequest",
+                c.upload_to_file_request(UNKNOWN_TOKEN, &upload, "probe")
+                    .await,
+            ),
         ]
     }
 
     async fn pending_groups(&self) -> Vec<Case> {
-        let group = format!("/v1/admin/groups/{}", Uuid::now_v7());
-        let member = format!("{group}/members/{}", self.subject);
+        let c = &self.c;
+        let page = PageQuery::default();
+        let group = Uuid::now_v7();
+        let probe = CreateGroupRequest {
+            name: "probe".into(),
+        };
         vec![
-            admin(
-                self.stub("listGroups", Method::GET, "/v1/admin/groups", None)
-                    .await,
-            ),
-            admin(
-                self.stub(
-                    "createGroup",
-                    Method::POST,
-                    "/v1/admin/groups",
-                    Some(r#"{"name":"probe"}"#),
-                )
-                .await,
-            ),
-            admin(self.stub("deleteGroup", Method::DELETE, &group, None).await),
-            admin(
-                self.stub(
-                    "listGroupMembers",
-                    Method::GET,
-                    &format!("{group}/members"),
-                    None,
-                )
-                .await,
-            ),
-            admin(
-                self.stub("putGroupMember", Method::PUT, &member, None)
-                    .await,
-            ),
-            admin(
-                self.stub("removeGroupMember", Method::DELETE, &member, None)
-                    .await,
-            ),
+            admin(pending("listGroups", c.list_groups(&page).await)),
+            admin(pending("createGroup", c.create_group(&probe).await)),
+            admin(pending("deleteGroup", c.delete_group(group).await)),
+            admin(pending(
+                "listGroupMembers",
+                c.list_group_members(group, &page).await,
+            )),
+            admin(pending(
+                "putGroupMember",
+                c.put_group_member(group, self.subject).await,
+            )),
+            admin(pending(
+                "removeGroupMember",
+                c.remove_group_member(group, self.subject).await,
+            )),
         ]
     }
 }

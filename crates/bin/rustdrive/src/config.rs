@@ -455,11 +455,18 @@ pub struct VirusScanConfig {
     pub backend: VirusScanBackend,
     /// `clamav`: `host:port` of clamd.
     pub clamd_addr: String,
-    /// Upper bound for one scan; a timeout retries the `virus_scan` job.
+    /// Deadline for each step of a scan (connecting, sending each chunk, the verdict after the
+    /// last byte); a timeout retries the `virus_scan` job. Keep it above clamd's `MaxScanTime`.
     pub timeout_seconds: u64,
+    /// `clamav`: largest content sent to clamd; larger files stay quarantined. At most clamd's
+    /// `StreamMaxLength`, and at least `file_requests.max_file_bytes`.
+    pub max_stream_bytes: u64,
     /// Accepts `backend = "fake"`, which releases everything but the EICAR test string from
     /// quarantine. Development and tests only.
     pub allow_fake: bool,
+    /// Age at which an upload still quarantined (its scan job dead-lettered and not requeued)
+    /// is deleted by the quarantine sweep.
+    pub quarantine_max_age_hours: u64,
 }
 
 impl Default for VirusScanConfig {
@@ -467,8 +474,10 @@ impl Default for VirusScanConfig {
         Self {
             backend: VirusScanBackend::Clamav,
             clamd_addr: "127.0.0.1:3310".into(),
-            timeout_seconds: 120,
+            timeout_seconds: 360,
+            max_stream_bytes: 1024 * 1024 * 1024,
             allow_fake: false,
+            quarantine_max_age_hours: 72,
         }
     }
 }
@@ -539,11 +548,6 @@ fn redacted<S: Serializer>(value: &Option<SecretString>, s: S) -> Result<S::Ok, 
         None => s.serialize_none(),
     }
 }
-
-/// Whether the Pyloros `AuthzPort` is wired into the server. W2-AUTHZ sets it when it wires
-/// `RebacAuthz`; until then `authz.backend = "pyloros"` stops startup instead of running with
-/// the phase-1 checks.
-const PYLOROS_AUTHZ_WIRED: bool = false;
 
 /// Configuration errors. Messages name settings, never their values.
 #[derive(Debug, thiserror::Error)]
@@ -709,19 +713,31 @@ impl Config {
         Ok(())
     }
 
-    /// Refuses backends that would silently weaken security: the Pyloros authorization
-    /// backend until its adapter is wired (the server would keep the phase-1 drive-membership
-    /// checks), and the fake virus scanner unless `virus_scan.allow_fake` is set.
+    /// Refuses backends that would silently weaken security: the fake virus scanner unless
+    /// `virus_scan.allow_fake` is set. Also refuses a clamd stream limit below the
+    /// file-request size limit, which would keep the larger uploads quarantined for good.
     fn ensure_safe_backends(&self) -> Result<(), ConfigError> {
-        if self.authz.backend == AuthzBackend::Pyloros && !PYLOROS_AUTHZ_WIRED {
-            return Err(ConfigError::Invalid(
-                "authz.backend = \"pyloros\" is not available in this build".into(),
-            ));
-        }
-        if self.virus_scan.backend == VirusScanBackend::Fake && !self.virus_scan.allow_fake {
+        let scan = &self.virus_scan;
+        if scan.backend == VirusScanBackend::Fake && !scan.allow_fake {
             return Err(ConfigError::Invalid(
                 "virus_scan.backend = \"fake\" detects only the EICAR test string; \
                  set virus_scan.allow_fake for development or tests"
+                    .into(),
+            ));
+        }
+        if scan.backend == VirusScanBackend::Clamav
+            && scan.max_stream_bytes < self.file_requests.max_file_bytes
+        {
+            return Err(ConfigError::Invalid(
+                "virus_scan.max_stream_bytes is below file_requests.max_file_bytes, \
+                 so larger uploads could never be scanned"
+                    .into(),
+            ));
+        }
+        if scan.quarantine_max_age_hours == 0 {
+            return Err(ConfigError::Invalid(
+                "virus_scan.quarantine_max_age_hours must be at least 1, \
+                 or uploads would be deleted before their scan"
                     .into(),
             ));
         }
@@ -1142,10 +1158,7 @@ mod tests {
         c.authz.pyloros.url = Some("http://pyloros".into());
         c.authz.pyloros.client_id = Some("rustdrive".into());
         c.authz.pyloros.client_secret = Some(SecretString::from("s".to_owned()));
-        // Complete, but the adapter is not wired yet: startup stops rather than silently
-        // keeping the phase-1 checks.
-        let err = c.validate_for(&roles).unwrap_err().to_string();
-        assert!(err.contains("not available in this build"), "{err}");
+        c.validate_for(&roles).unwrap();
     }
 
     #[test]
@@ -1162,6 +1175,61 @@ mod tests {
         assert!(err.contains("virus_scan.allow_fake"), "{err}");
         c.virus_scan.allow_fake = true;
         c.validate_for(&roles).unwrap();
+    }
+
+    #[test]
+    fn a_fake_scanner_set_from_the_environment_stops_every_role_without_the_opt_in() {
+        jailed(|jail| {
+            jail.set_env("RUSTDRIVE_DATABASE__URL", "postgres://h/db");
+            jail.set_env("RUSTDRIVE_BLOB__ENDPOINT", "https://s3");
+            jail.set_env("RUSTDRIVE_BLOB__ACCESS_KEY_ID", "k");
+            jail.set_env("RUSTDRIVE_BLOB__SECRET_ACCESS_KEY", "s");
+            jail.set_env("RUSTDRIVE_IDENTITY__ISSUER", "https://id");
+            jail.set_env("RUSTDRIVE_VIRUS_SCAN__BACKEND", "fake");
+            let c = Config::load(None).unwrap();
+            for roles in ["api", "worker", "api,worker"] {
+                let roles: RoleSet = roles.parse().unwrap();
+                let err = c.validate_for(&roles).unwrap_err().to_string();
+                assert!(err.contains("virus_scan.allow_fake"), "{err}");
+            }
+            jail.set_env("RUSTDRIVE_VIRUS_SCAN__ALLOW_FAKE", "true");
+            let c = Config::load(None).unwrap();
+            c.validate_for(&"api,worker".parse().unwrap()).unwrap();
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn clamd_must_accept_the_largest_file_request_upload() {
+        let roles: RoleSet = "worker".parse().unwrap();
+        let mut c = Config::default();
+        c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+        c.blob.endpoint = Some("https://s3".into());
+        c.blob.access_key_id = Some("k".into());
+        c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+        assert_eq!(
+            c.virus_scan.max_stream_bytes,
+            c.file_requests.max_file_bytes
+        );
+        c.virus_scan.max_stream_bytes = 100 << 20;
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        assert!(err.contains("virus_scan.max_stream_bytes"), "{err}");
+        c.file_requests.max_file_bytes = 100 << 20;
+        c.validate_for(&roles).unwrap();
+    }
+
+    #[test]
+    fn the_quarantine_sweep_needs_a_positive_age() {
+        let roles: RoleSet = "worker".parse().unwrap();
+        let mut c = Config::default();
+        c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+        c.blob.endpoint = Some("https://s3".into());
+        c.blob.access_key_id = Some("k".into());
+        c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+        c.validate_for(&roles).unwrap();
+        c.virus_scan.quarantine_max_age_hours = 0;
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        assert!(err.contains("virus_scan.quarantine_max_age_hours"), "{err}");
     }
 
     #[test]

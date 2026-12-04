@@ -20,6 +20,8 @@ use crate::content::{
 };
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::outbox::undo::RemoveCreated;
+use crate::ports::OutboxId;
 use crate::ports::blob_store::UploadId as MultipartId;
 use crate::uow::Tx;
 use crate::usecases::Services;
@@ -53,7 +55,12 @@ pub(super) async fn complete(
         copy_staged(&*s.blobs, &ready.staged, &ready.object_key).await?;
     }
     match commit(s, ctx, &ready, copied).await {
-        Ok((progress, copy_used)) => {
+        Ok((progress, copy_used, delivery)) => {
+            if let Some((pending, undo)) = delivery {
+                // On failure the upload is committing again and keeps what it staged, so the
+                // client's retry commits it anew.
+                s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
+            }
             discard(&*s.blobs, &ready.staged.key).await;
             if copied && !copy_used {
                 // A blob of the same content won; the copy is this upload's alone.
@@ -143,20 +150,24 @@ async fn finish_staging(s: &Services, ready: &Ready) -> Result<(), AppError> {
     complete_parts(&*s.blobs, &parts).await
 }
 
-/// The commit transaction. Returns the progress and whether the committed blob is this
-/// upload's copy.
+/// The relationship entries of a commit and how to undo it.
+type Delivery = (Vec<OutboxId>, RemoveCreated);
+
+/// The commit transaction. Returns the progress, whether the committed blob is this upload's
+/// copy, and the new file's relationships to deliver.
 async fn commit(
     s: &Services,
     ctx: &RequestContext,
     ready: &Ready,
     copied: bool,
-) -> Result<(Progress, bool), AppError> {
+) -> Result<(Progress, bool, Option<Delivery>), AppError> {
     let mut tx = s.uow.begin().await?;
     let mut upload = locked(tx.as_mut(), ctx, ready.upload.id).await?;
     if upload.state != UploadState::Committing {
         // A concurrent retry committed, possibly with the copy: leave it.
-        return Ok((progress(&upload), true));
+        return Ok((progress(&upload), true, None));
     }
+    let before = upload.clone();
     let limit = s.settings.max_depth;
     let placement = target::locate(tx.tree(), ctx.tenant, &upload.target, limit).await?;
     let blob = blob_for(s, ctx, tx.as_mut(), (ready, copied), &placement).await?;
@@ -165,7 +176,7 @@ async fn commit(
         blob: &blob,
         mime_type: &upload.mime_type,
     };
-    let (node, _) = record_version(s, ctx, tx.as_mut(), content).await?;
+    let (node, _, pending) = record_version(s, ctx, tx.as_mut(), content).await?;
     upload.state = UploadState::Completed;
     upload.target = UploadTarget::NewVersion { file: node.id };
     upload.multipart_id = None;
@@ -173,7 +184,13 @@ async fn commit(
     upload.updated_at = s.clock.now();
     tx.uploads().update(&upload).await?;
     tx.commit().await?;
-    Ok((progress(&upload), blob.object_key == ready.object_key))
+    let undo = RemoveCreated::new(ctx, vec![node], Some(before));
+    let delivery = (!pending.is_empty()).then_some((pending, undo));
+    Ok((
+        progress(&upload),
+        blob.object_key == ready.object_key,
+        delivery,
+    ))
 }
 
 /// Whether the content dedups where it lands, and the blob that already holds it.

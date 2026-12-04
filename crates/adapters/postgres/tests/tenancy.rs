@@ -10,6 +10,7 @@ use std::sync::Arc;
 use rustdrive_application::auth::roles::permissions_for;
 use rustdrive_application::auth::{Caller, TenantResolver};
 use rustdrive_application::fakes::{FakeAuditLog, FakeBlobStore, FakeHooks, FakeKms};
+use rustdrive_application::outbox::Relationships;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
@@ -45,6 +46,7 @@ async fn world() -> Option<World> {
         hooks: Arc::new(FakeHooks::default()),
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
+        relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db))),
         settings: Settings::default(),
     };
     let provisioner = Provisioner::new(&services, KmsKeyId("test-master".into()));

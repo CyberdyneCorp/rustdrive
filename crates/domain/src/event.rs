@@ -104,6 +104,14 @@ event_kinds! {
     FileRequestCreated => "file_request.created", Readers, true;
     FileRequestClosed => "file_request.closed", Readers, true;
     FileRequestUploadReceived => "file_request.upload_received", Readers, false;
+    // Relationship batches reached the ReBAC graph after the domain change's own event, so
+    // other nodes drop their cached decisions again (decision B7).
+    RelationshipsDelivered => "relationships.delivered", Hidden, false;
+    // A quarantined upload the virus scan flagged, deleted before anyone could see it.
+    FileInfected => "file.infected", Hidden, true;
+    // A quarantined upload never scanned in time (scanner down, unscannable content), deleted
+    // by the quarantine sweep before anyone could see it.
+    FileQuarantineExpired => "file.quarantine_expired", Hidden, true;
 }
 
 impl fmt::Display for EventKind {
@@ -275,6 +283,18 @@ mod tests {
             EventKind::FileStarred.feed_visibility(),
             FeedVisibility::Actor
         );
+    }
+
+    #[test]
+    fn deleted_quarantined_uploads_are_audited_and_never_in_the_feed() {
+        for (k, name) in [
+            (EventKind::FileInfected, "file.infected"),
+            (EventKind::FileQuarantineExpired, "file.quarantine_expired"),
+        ] {
+            assert_eq!(EventKind::parse(name), Some(k));
+            assert!(k.always_audited());
+            assert_eq!(k.feed_visibility(), FeedVisibility::Hidden);
+        }
     }
 
     #[test]

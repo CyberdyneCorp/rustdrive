@@ -101,6 +101,7 @@ rustdrive/
       rustfs/          # aws-sdk-s3 / object_store BlobStore
       kms/             # vault-transit, aws-kms, local-file
       auth-pyloros/    # JWKS verify, ReBAC client
+      clamav/          # clamd INSTREAM VirusScanPort (file-request quarantine)
       ipfs-kubo/
       arweave/
       hooks-wasmtime/  # host side of the hook WIT world

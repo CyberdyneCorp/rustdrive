@@ -23,6 +23,10 @@
 //! retrying it if needed. If the claim is refused because an older change to the same object
 //! is still pending, the request path leaves the entry to the relay, which delivers both in
 //! order.
+//!
+//! A batch the graph rejects is never sent again: it becomes `failed`, leaves the pending set
+//! and so stops holding back later changes to its objects. Delivered and cancelled entries
+//! are pruned by age.
 
 use std::time::Duration;
 
@@ -42,6 +46,9 @@ pub enum OutboxState {
     Delivered,
     /// Compensated: the domain change was rolled back and the batch must never be sent.
     Cancelled,
+    /// Dead: the graph rejected the batch, or it no longer decodes. It no longer holds back
+    /// later changes to its objects; an operator decides what to do with it.
+    Failed,
 }
 
 impl OutboxState {
@@ -50,6 +57,7 @@ impl OutboxState {
             OutboxState::Pending => "pending",
             OutboxState::Delivered => "delivered",
             OutboxState::Cancelled => "cancelled",
+            OutboxState::Failed => "failed",
         }
     }
 }
@@ -77,6 +85,8 @@ pub struct OutboxEntry {
     pub created_at: Timestamp,
     /// Set while a deliverer holds the entry.
     pub lease: Option<Lease>,
+    /// After a failed attempt: the relay leaves the entry alone until then.
+    pub retry_at: Option<Timestamp>,
 }
 
 /// A claimed entry: the right to deliver it and then finish it.
@@ -109,11 +119,12 @@ pub trait RelationshipOutbox: Send {
     ) -> Result<Option<OutboxClaim>, AppError>;
 
     /// The relay's work list across tenants, oldest first, up to `limit` entries, each leased
-    /// for `lease_for`. Takes an unleased entry only once it is older than `older_than`, a
-    /// leased one only once its lease has expired, and never an entry behind an older pending
-    /// entry of its tenant that changes a common object and is not in the same list. The
-    /// relay delivers the list in order and, at the first failure, releases the claims of
-    /// later entries.
+    /// for `lease_for`. Takes an unleased entry only once it is older than `older_than` and
+    /// past its `retry_at`, a leased one only once its lease has expired, and never an entry
+    /// behind an older pending entry of its tenant that changes a common object and is not in
+    /// the same list. A pending entry that no longer decodes is marked failed instead of
+    /// failing the call. The relay delivers the list in order and, at the first failure,
+    /// releases the claims of later entries that change one of its objects.
     async fn claim_pending(
         &mut self,
         older_than: Duration,
@@ -127,10 +138,24 @@ pub trait RelationshipOutbox: Send {
     /// Pending → cancelled (compensation). `false` like [`Self::mark_delivered`].
     async fn cancel(&mut self, claim: &OutboxClaim) -> Result<bool, AppError>;
 
-    /// Counts a failed attempt, keeps the entry pending and releases the lease.
-    async fn record_failure(&mut self, claim: &OutboxClaim, error: &str) -> Result<bool, AppError>;
+    /// Counts a failed attempt, keeps the entry pending, releases the lease and leaves the
+    /// entry to the relay no sooner than `retry_after` from now.
+    async fn record_failure(
+        &mut self,
+        claim: &OutboxClaim,
+        error: &str,
+        retry_after: Duration,
+    ) -> Result<bool, AppError>;
+
+    /// Pending → failed, counting the attempt. `false` like [`Self::mark_delivered`].
+    async fn mark_failed(&mut self, claim: &OutboxClaim, error: &str) -> Result<bool, AppError>;
 
     /// Releases the lease without counting an attempt (the relay skipping entries behind a
     /// failure).
     async fn release(&mut self, claim: &OutboxClaim) -> Result<bool, AppError>;
+
+    /// Deletes up to `limit` delivered or cancelled entries created more than `older_than`
+    /// ago, across tenants (the prune singleton). Pending and failed entries stay. Returns how
+    /// many were deleted.
+    async fn prune(&mut self, older_than: Duration, limit: u32) -> Result<u64, AppError>;
 }

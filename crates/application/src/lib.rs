@@ -9,6 +9,7 @@
 //! - [`usecases`]: what interfaces call, with [`usecases::Services`] holding the ports.
 //! - [`context`], [`error`], [`auth`]: the caller, the error type, token → context.
 //! - `fakes` (feature `fakes`): in-memory implementations of every port.
+//! - `rebac_contract` (feature `fakes`): the contract suite every `RebacPort` adapter passes.
 
 pub mod audit;
 pub mod auth;
@@ -18,7 +19,10 @@ pub mod context;
 pub mod error;
 pub mod jobs;
 pub mod not_wired;
+pub mod outbox;
 pub mod ports;
+#[cfg(any(test, feature = "fakes"))]
+pub mod rebac_contract;
 pub mod uow;
 pub mod usecases;
 

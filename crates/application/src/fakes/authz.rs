@@ -37,6 +37,16 @@ impl FakeAuthz {
             .insert((SubjectId::new(subject), drive), access);
     }
 
+    /// Every [`Self::grant_drive`] override, for fakes that mirror this rule.
+    pub(crate) fn overrides(&self) -> Vec<(SubjectId, DriveId, Access)> {
+        self.overrides
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|((who, drive), access)| (who.clone(), *drive, *access))
+            .collect()
+    }
+
     fn decide(
         &self,
         state: &FakeState,
@@ -71,11 +81,12 @@ impl AuthzPort for FakeAuthz {
         node: NodeId,
     ) -> Result<Option<Access>, AppError> {
         let state = self.db.lock().await;
+        // Like the Postgres adapter, a quarantined node (decision B9) gives no access.
         let drive = state
             .tree
             .nodes
             .get(&node)
-            .filter(|n| n.tenant == ctx.tenant)
+            .filter(|n| n.tenant == ctx.tenant && !state.tree.quarantined.contains(&n.id))
             .map(|n| n.drive);
         Ok(drive.and_then(|d| self.decide(&state, ctx.tenant, &ctx.subject, d)))
     }
@@ -103,5 +114,43 @@ impl AuthzPort for FakeAuthz {
                     .map(|a| (*d, a))
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustdrive_domain::Access;
+
+    use crate::fakes::FakeWorld;
+    use crate::ports::AuthzPort;
+    use crate::uow::UnitOfWork;
+
+    #[tokio::test]
+    async fn a_quarantined_node_gives_no_access_until_released() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("alice");
+        let authz = &world.authz;
+        assert_eq!(
+            authz.node_access(&ctx, root.id).await.unwrap(),
+            Some(Access::Manage)
+        );
+
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.tree().quarantine(world.tenant(), root.id).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(authz.node_access(&ctx, root.id).await.unwrap(), None);
+        assert_eq!(authz.nodes_access(&ctx, &[root.id]).await.unwrap(), [None]);
+
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.tree()
+            .release_quarantine(world.tenant(), root.id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            authz.node_access(&ctx, root.id).await.unwrap(),
+            Some(Access::Manage)
+        );
     }
 }

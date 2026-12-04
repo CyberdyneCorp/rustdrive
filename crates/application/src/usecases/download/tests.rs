@@ -230,6 +230,33 @@ async fn a_caller_without_access_gets_not_found_and_the_denial_is_recorded() {
     assert_eq!(denials[0].payload["target"], file.node.id.to_string());
 }
 
+/// Task 3.6: a denied download becomes an audit entry naming the actor, the operation, the
+/// target and the `denied` outcome, with nothing of the file's content.
+#[tokio::test]
+async fn a_denied_download_is_audited_without_content() {
+    let (world, file) = seeded(&[b"top secret payload"]).await;
+    let err = locate(&world.services, &world.ctx("mallory"), file.node.id, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotFound);
+
+    let denial = world.uow.events_of(EventKind::AuthzDenied).await.remove(0);
+    assert!(denial.audited);
+    let entry = crate::audit::chain::next_entry(None, &(&denial).into()).unwrap();
+    assert_eq!(entry.action, "authz.denied");
+    assert_eq!(entry.actor.unwrap().as_str(), "mallory");
+    assert_eq!(entry.target.unwrap(), format!("node:{}", file.node.id));
+    assert_eq!(entry.payload["operation"], "file.download");
+    assert_eq!(entry.payload["outcome"], "denied");
+    assert_eq!(entry.payload["needed"], "read");
+    let recorded = serde_json::to_string(&entry.payload).unwrap();
+    assert!(!recorded.contains("secret"), "no content: {recorded}");
+    assert!(
+        !recorded.contains("data.bin"),
+        "not even the name: {recorded}"
+    );
+}
+
 #[tokio::test]
 async fn a_caller_without_the_read_scope_is_refused() {
     let (world, file) = seeded(&[b"data"]).await;

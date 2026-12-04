@@ -9,9 +9,12 @@ pub mod auth;
 pub mod authz;
 pub mod blob;
 pub mod conventions;
+pub mod event_bus;
 pub mod jobs;
 pub mod kms;
+pub mod outbox;
 pub mod postgres;
+pub mod virus_scan;
 
 use std::sync::Arc;
 
@@ -29,11 +32,17 @@ use rustdrive_postgres::Database;
 use crate::config::Config;
 
 /// The `/v1` routes' state: every port the use cases need, plus the request authenticator.
-pub fn app_state(config: &Config, db: &Database, blobs: Arc<dyn BlobStore>) -> AppState {
+pub fn app_state(
+    config: &Config,
+    db: &Database,
+    blobs: Arc<dyn BlobStore>,
+) -> anyhow::Result<AppState> {
     let kms = kms::kms(config);
+    let uow = postgres::unit_of_work(db);
+    let graph = authz::graph(config, db)?;
     let services = Services {
-        uow: postgres::unit_of_work(db),
-        authz: authz::authz(db),
+        authz: authz::authz(db, uow.clone(), graph.clone()),
+        uow,
         blobs,
         keys: ContentKeys::new(kms.clone()),
         kms,
@@ -41,13 +50,14 @@ pub fn app_state(config: &Config, db: &Database, blobs: Arc<dyn BlobStore>) -> A
         hooks: Arc::new(AcceptAll),
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
+        relationships: outbox::relationships(config, db, graph),
         settings: config.app_settings(),
     };
     let tenants = Provisioner::new(&services, KmsKeyId(config.kms.key_id.clone()));
-    AppState {
+    Ok(AppState {
         auth: auth::authenticator(config, Arc::new(tenants)),
         services: Arc::new(services),
-    }
+    })
 }
 
 /// The error placeholders answer with.

@@ -68,10 +68,21 @@ impl RelationshipOutbox for NotWired {
     async fn cancel(&mut self, _: &OutboxClaim) -> Result<bool, AppError> {
         fail()
     }
-    async fn record_failure(&mut self, _: &OutboxClaim, _: &str) -> Result<bool, AppError> {
+    async fn record_failure(
+        &mut self,
+        _: &OutboxClaim,
+        _: &str,
+        _: Duration,
+    ) -> Result<bool, AppError> {
+        fail()
+    }
+    async fn mark_failed(&mut self, _: &OutboxClaim, _: &str) -> Result<bool, AppError> {
         fail()
     }
     async fn release(&mut self, _: &OutboxClaim) -> Result<bool, AppError> {
+        fail()
+    }
+    async fn prune(&mut self, _: Duration, _: u32) -> Result<u64, AppError> {
         fail()
     }
 }

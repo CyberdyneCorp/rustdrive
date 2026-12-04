@@ -4,13 +4,20 @@
 //! (`nodes.rs` holds `impl TreeRepo for PgTx`, and so on), so each accessor returns the
 //! transaction itself. Dropping a `PgTx` without committing rolls it back (sqlx issues the
 //! ROLLBACK when the connection returns to the pool).
+//!
+//! With an [`EventBus`], a transaction that appended events publishes the highest `seq` it
+//! wrote once it has committed (decision B4); a failed publish only loses the wake-up.
+
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use rustdrive_application::ports::{
-    BlobRepo, DriveRepo, EventReader, EventWriter, IdempotencyStore, JobQueue, StarRepo,
-    TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
+    BlobRepo, DriveRepo, EventBus, EventReader, EventWriter, IdempotencyStore, JobQueue,
+    RebacBackfillRepo, RelationshipOutbox, StarRepo, TenantRepo, TreeRepo, UploadRepo,
+    VersionHistory, VersionWriter,
 };
 use rustdrive_application::{AppError, Tx, UnitOfWork};
+use rustdrive_domain::EventSeq;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use crate::Database;
@@ -20,13 +27,22 @@ use crate::error::db_err;
 #[derive(Debug, Clone)]
 pub struct PgUnitOfWork {
     pool: PgPool,
+    bus: Option<Arc<dyn EventBus>>,
 }
 
 impl PgUnitOfWork {
     pub fn new(db: &Database) -> Self {
         Self {
             pool: db.pool().clone(),
+            bus: None,
         }
+    }
+
+    /// Publishes committed events on `bus`.
+    #[must_use]
+    pub fn with_bus(mut self, bus: Arc<dyn EventBus>) -> Self {
+        self.bus = Some(bus);
+        self
     }
 }
 
@@ -34,13 +50,20 @@ impl PgUnitOfWork {
 impl UnitOfWork for PgUnitOfWork {
     async fn begin(&self) -> Result<Box<dyn Tx>, AppError> {
         let tx = self.pool.begin().await.map_err(db_err)?;
-        Ok(Box::new(PgTx { tx }))
+        Ok(Box::new(PgTx {
+            tx,
+            bus: self.bus.clone(),
+            last_event: None,
+        }))
     }
 }
 
 /// An open READ COMMITTED transaction.
 pub struct PgTx {
     tx: Transaction<'static, Postgres>,
+    bus: Option<Arc<dyn EventBus>>,
+    /// The highest `seq` appended, published after commit.
+    last_event: Option<EventSeq>,
 }
 
 impl std::fmt::Debug for PgTx {
@@ -53,6 +76,11 @@ impl PgTx {
     /// The connection the repository files run their queries on.
     pub(crate) fn conn(&mut self) -> &mut PgConnection {
         &mut self.tx
+    }
+
+    /// Remembers an appended event for the post-commit wake-up.
+    pub(crate) fn appended(&mut self, seq: EventSeq) {
+        self.last_event = self.last_event.max(Some(seq));
     }
 }
 
@@ -106,8 +134,22 @@ impl Tx for PgTx {
         self
     }
 
+    fn rebac_backfill(&mut self) -> &mut dyn RebacBackfillRepo {
+        self
+    }
+
+    fn outbox(&mut self) -> &mut dyn RelationshipOutbox {
+        self
+    }
+
     async fn commit(self: Box<Self>) -> Result<(), AppError> {
-        self.tx.commit().await.map_err(db_err)
+        self.tx.commit().await.map_err(db_err)?;
+        if let (Some(bus), Some(seq)) = (self.bus, self.last_event)
+            && let Err(err) = bus.publish(seq).await
+        {
+            tracing::warn!(error = %err, seq = seq.0, "event wake-up not published");
+        }
+        Ok(())
     }
 
     async fn rollback(self: Box<Self>) -> Result<(), AppError> {

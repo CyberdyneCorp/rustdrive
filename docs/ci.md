@@ -10,9 +10,11 @@ Three GitHub Actions workflows gate the code. Every action is pinned by commit S
 | `clippy` | `cargo clippy --locked --workspace --all-targets -- -D warnings`, which includes the backend cognitive-complexity limit (below) |
 | `complexity-gate` | `scripts/check_complexity_gate.py`: the complexity limits are configured and not loosened (below) |
 | `test` | The whole workspace test suite against PostgreSQL, RustFS and a dev-mode Vault, after named steps for the KMS vault-transit leg, audit tamper detection (component level) and crypto-shredding |
+| `test-rebac-authz` | The application, API and client suites again with `RUSTDRIVE_TEST_AUTHZ=rebac`: `RebacAuthz` decides over the in-memory ReBAC graph that mirrors the fake database ([authz.md](authz.md#phase-2-pyloros-rebac)). It has no database, so it skips the PostgreSQL tenant-isolation sweep (`test` runs it) |
 | `smoke` | A real server runs the documented API examples (below) |
 | `migrate-check` | A second `rustdrive migrate` applies nothing |
 | `blob-conformance` | The `BlobStore` suite on RustFS and MinIO, including a 2 GiB object |
+| `clamav` | The clamd adapter against a real clamd (`scripts/start_test_clamd.sh`, an EICAR-only signature database, no `freshclam`): EICAR is flagged whole and split over frames, a clean multi-MiB stream passes, a stream over clamd's `StreamMaxLength` is refused, a file over its `MaxFileSize` is unscannable (`AlertExceedsMax`) rather than clean |
 | `image-pins`, `dependency-direction`, `openspec` | Image digests in `deploy/compose.yaml`, the hexagonal dependency rules, `openspec validate --all --strict` |
 
 `openapi.yml` checks the committed OpenAPI document, and `web.yml` runs the web app's type check, lint (with its complexity limit), unit tests, build and Playwright tests. `pyloros.yml` checks the ReBAC model offline and, when the `PYLOROS_READ_TOKEN` secret exists, runs the model contract test and the setup script test against the pinned Pyloros image ([pyloros.md](pyloros.md#ci)).
@@ -26,6 +28,7 @@ Tests that need a service return early when its environment variable is unset, a
 | KMS suite on vault-transit (task 3.1) | `rustdrive-kms` `suite`: every `vault_transit_*` case, against the Vault service (`RUSTDRIVE_TEST_VAULT_ADDR`, `RUSTDRIVE_TEST_VAULT_TOKEN`) |
 | Audit tamper detection, component level (task 14.2) | `rustdrive-postgres` `audit`: a row edited in the database, and a rehashed rewrite without its checkpoints, fail verification; `rustdrive-http` `admin_audit`: the verify endpoint reports the tampered sequence |
 | Crypto-shredding (task 14.2) | `rustdrive-postgres` `key_rotation`: a shredded tenant's old content is unreadable and writes keep working; `rustdrive-http` `admin_keys` and `content`: a shredded blob answers 410 `content_destroyed`, and a tenant shred needs its confirmation |
+| Event bus and cross-node decision cache invalidation (task 2.5) | `rustdrive-postgres` `event_bus`: wake-ups reach every node, a commit publishes its highest `seq`, a dropped listener resyncs, the invalidation query names each changed tenant, the watermark wait is bounded; `rustdrive` `decision_cache`: two nodes in one process over the in-memory graph deny a revocation at once on the writing node and within 2 s on the other, also across a reconnect and with a writer left open, and keep other tenants cached |
 
 Rename one of these tests and the step fails until the workflow names the new test.
 

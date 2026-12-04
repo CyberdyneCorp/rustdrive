@@ -7,6 +7,8 @@ use rustdrive_domain::{
 use super::{description, ensure_name_free, lock_node};
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::outbox::tuples::enqueue_parents;
+use crate::outbox::undo::RemoveCreated;
 use crate::usecases::{Services, access};
 
 /// What [`create_node`] creates.
@@ -86,7 +88,10 @@ pub async fn create_node(
     tx.events()
         .append(&created_event(ctx, &node, &parent))
         .await?;
+    let pending = enqueue_parents(tx.as_mut(), std::slice::from_ref(&node)).await?;
     tx.commit().await?;
+    let undo = RemoveCreated::new(ctx, vec![node.clone()], None);
+    s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(node)
 }
 

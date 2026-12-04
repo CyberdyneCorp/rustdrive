@@ -113,6 +113,10 @@ pub trait RebacPort: Send + Sync + fmt::Debug {
     /// list, once its walk from the user's relationships passes 10,000 objects or 20,000
     /// relationship rows; one membership of a large drive does. Listings therefore take
     /// candidates from Postgres and confirm them with [`Self::check_bulk`] (design D-2.5).
+    ///
+    /// The ids are not tenant-scoped: one Pyloros graph holds every tenant's objects, and the
+    /// result labels each id with the lookup's tenant. Re-scope ids against Postgres before
+    /// using them; never trust a lookup result for tenancy.
     async fn lookup_resources(
         &self,
         lookup: &Lookup,
@@ -121,6 +125,10 @@ pub trait RebacPort: Send + Sync + fmt::Debug {
 
     /// Writes and deletes up to 100 relationships atomically. Writing an existing
     /// relationship or deleting a missing one succeeds, so a retried delivery is harmless.
+    ///
+    /// [`RebacError::Unavailable`] means the outcome is unknown, not that nothing was
+    /// applied: after a timeout the backend may still commit the batch. A compensating
+    /// (inverse) batch sent at once can arrive first and be overtaken by the original.
     async fn write(&self, batch: &RelationshipBatch) -> Result<(), RebacError>;
 }
 

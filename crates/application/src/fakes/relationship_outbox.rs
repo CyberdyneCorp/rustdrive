@@ -56,12 +56,12 @@ fn lease_free(entry: &OutboxEntry, now: Timestamp) -> bool {
     entry.lease.is_none_or(|l| l.until <= now)
 }
 
-/// The relay may take `entry`: its lease expired, or it is unleased and past the request
-/// path's delivery window.
+/// The relay may take `entry`: its lease expired, or it is unleased, past the request path's
+/// delivery window and past its retry time.
 fn relay_may_take(entry: &OutboxEntry, now: Timestamp, older_than: Duration) -> bool {
     match entry.lease {
         Some(lease) => lease.until <= now,
-        None => entry.created_at + older_than <= now,
+        None => entry.created_at + older_than <= now && entry.retry_at.is_none_or(|t| t <= now),
     }
 }
 
@@ -96,6 +96,7 @@ impl RelationshipOutbox for FakeTx {
                 last_error: None,
                 created_at,
                 lease: None,
+                retry_at: None,
             },
         );
         Ok(id)
@@ -171,7 +172,13 @@ impl RelationshipOutbox for FakeTx {
         Ok(self.finish(claim, OutboxState::Cancelled))
     }
 
-    async fn record_failure(&mut self, claim: &OutboxClaim, error: &str) -> Result<bool, AppError> {
+    async fn record_failure(
+        &mut self,
+        claim: &OutboxClaim,
+        error: &str,
+        retry_after: Duration,
+    ) -> Result<bool, AppError> {
+        let retry_at = self.now() + retry_after;
         Ok(self
             .state()
             .outbox
@@ -180,6 +187,21 @@ impl RelationshipOutbox for FakeTx {
                 e.attempts += 1;
                 e.last_error = Some(error.to_owned());
                 e.lease = None;
+                e.retry_at = Some(retry_at);
+            })
+            .is_some())
+    }
+
+    async fn mark_failed(&mut self, claim: &OutboxClaim, error: &str) -> Result<bool, AppError> {
+        Ok(self
+            .state()
+            .outbox
+            .held(claim)
+            .map(|e| {
+                e.attempts += 1;
+                e.last_error = Some(error.to_owned());
+                e.lease = None;
+                e.state = OutboxState::Failed;
             })
             .is_some())
     }
@@ -191,6 +213,22 @@ impl RelationshipOutbox for FakeTx {
             .held(claim)
             .map(|e| e.lease = None)
             .is_some())
+    }
+
+    async fn prune(&mut self, older_than: Duration, limit: u32) -> Result<u64, AppError> {
+        let cutoff = self.now() - older_than;
+        let entries = &mut self.state().outbox.entries;
+        let doomed: Vec<OutboxId> = entries
+            .values()
+            .filter(|e| matches!(e.state, OutboxState::Delivered | OutboxState::Cancelled))
+            .filter(|e| e.created_at < cutoff)
+            .map(|e| e.id)
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .collect();
+        for id in &doomed {
+            entries.remove(id);
+        }
+        Ok(u64::try_from(doomed.len()).unwrap_or(u64::MAX))
     }
 }
 
@@ -266,7 +304,12 @@ mod tests {
         assert_eq!(relay(&world).await, [], "the relay waits for the lease");
 
         let mut tx = world.uow.begin().await.unwrap();
-        assert!(tx.outbox().record_failure(&held, "timeout").await.unwrap());
+        assert!(
+            tx.outbox()
+                .record_failure(&held, "timeout", Duration::ZERO)
+                .await
+                .unwrap()
+        );
         assert!(
             !tx.outbox().mark_delivered(&held).await.unwrap(),
             "lease released"

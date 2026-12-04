@@ -51,6 +51,12 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
         Arc::new(RotationJob::new(admin::keys::manager(config, db))),
         2,
     )?;
+    super::outbox::register(registry, config, db)?;
+    registry.register(
+        Arc::new(super::virus_scan::job(config, db)?),
+        super::virus_scan::MAX_RUNNING_SCANS,
+    )?;
+    registry.register_singleton(Arc::new(super::virus_scan::sweep(config, db)))?;
     Ok(())
 }
 
@@ -105,6 +111,7 @@ fn worker_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustdrive_application::usecases::virus_scan::QuarantineSweep;
 
     /// A worker's config: the worker role needs the `blob.*` settings (upload expiry cleans
     /// staging objects), so registration fails without them.
@@ -191,6 +198,26 @@ mod tests {
         assert!(registry.handler("keys.rotate").is_some());
     }
 
+    #[tokio::test]
+    async fn the_virus_scan_job_is_registered() {
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://127.0.0.1:1/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&worker_config(), &db).unwrap();
+        assert!(registry.handler("virus_scan").is_some());
+        let limit = registry
+            .limits()
+            .into_iter()
+            .find(|l| l.kind == "virus_scan")
+            .unwrap();
+        assert_eq!(
+            limit.max_running,
+            super::super::virus_scan::MAX_RUNNING_SCANS
+        );
+    }
+
     #[test]
     fn a_configured_kind_without_a_handler_is_rejected() {
         let mut config = Config::default();
@@ -203,7 +230,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_trash_purge_is_a_registered_singleton() {
+    async fn the_trash_purge_and_quarantine_sweep_are_registered_singletons() {
         let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
             url: "postgres://localhost/unused".into(),
             max_connections: 1,
@@ -212,6 +239,21 @@ mod tests {
         let registry = registry(&worker_config(), &db).unwrap();
         let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
         assert!(names.contains(&TrashPurge::NAME), "{names:?}");
+        assert!(names.contains(&QuarantineSweep::NAME), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn the_backfill_is_registered_and_the_relay_needs_a_graph() {
+        use rustdrive_application::outbox::{OutboxRelay, RebacBackfill};
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://localhost/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&worker_config(), &db).unwrap();
+        let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
+        assert!(names.contains(&RebacBackfill::NAME), "{names:?}");
+        assert!(!names.contains(&OutboxRelay::NAME), "{names:?}");
     }
 
     #[test]

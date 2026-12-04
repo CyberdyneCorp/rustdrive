@@ -2,6 +2,8 @@
 //! (`GET /v1/files/{fileId}/content`), plus the streamed body both downloads and the audit
 //! export return.
 
+use std::fmt;
+
 use bytes::Bytes;
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HeaderMap, IF_NONE_MATCH};
 use reqwest::header::{IF_RANGE, RANGE};
@@ -10,7 +12,7 @@ use rustdrive_api_types::files::{ContentQuery, File, SimpleUploadQuery, UploadTy
 use uuid::Uuid;
 
 use crate::client::{Client, etag, header_str};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::files::file_path;
 
 /// Where uploaded content goes: a new file in a folder, or a new version of an existing file.
@@ -55,11 +57,22 @@ pub struct DownloadOptions {
 
 /// A streamed response body with its HTTP metadata. Read it chunk by chunk to keep memory
 /// bounded, or whole with [`ByteStream::bytes`].
-#[derive(Debug)]
 pub struct ByteStream {
     status: StatusCode,
     headers: HeaderMap,
     response: Response,
+    /// The request URL holds a public token, so errors while reading the body drop it.
+    secret_url: bool,
+}
+
+/// Leaves out the response and its URL, which may hold a public token.
+impl fmt::Debug for ByteStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ByteStream")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ByteStream {
@@ -68,6 +81,15 @@ impl ByteStream {
             status: response.status(),
             headers: response.headers().clone(),
             response,
+            secret_url: false,
+        }
+    }
+
+    /// The body of a public token route (`/v1/s/{token}/content`).
+    pub(crate) fn public(response: Response) -> Self {
+        Self {
+            secret_url: true,
+            ..Self::new(response)
         }
     }
 
@@ -103,12 +125,26 @@ impl ByteStream {
 
     /// The next chunk of the body; `None` at the end.
     pub async fn chunk(&mut self) -> Result<Option<Bytes>> {
-        Ok(self.response.chunk().await?)
+        let secret_url = self.secret_url;
+        let chunk = self.response.chunk().await;
+        chunk.map_err(|e| body_error(e, secret_url))
     }
 
     /// The whole remaining body.
     pub async fn bytes(self) -> Result<Bytes> {
-        Ok(self.response.bytes().await?)
+        let secret_url = self.secret_url;
+        let body = self.response.bytes().await;
+        body.map_err(|e| body_error(e, secret_url))
+    }
+}
+
+/// A body read error, without the request URL when it holds a secret.
+fn body_error(error: reqwest::Error, secret_url: bool) -> Error {
+    let error = Error::from(error);
+    if secret_url {
+        error.without_url()
+    } else {
+        error
     }
 }
 

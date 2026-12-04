@@ -4,7 +4,9 @@
 //! - A caller who can read it but lacks the needed access gets 403.
 //! - Every denial writes an `authz.denied` event in the caller's tenant, flagged for the audit
 //!   log and hidden from the change feed. The event's target is a payload field, never a
-//!   foreign key, so a probe for another tenant's ID records nothing about that tenant.
+//!   foreign key, so a probe for another tenant's ID records nothing about that tenant. Its
+//!   payload says `outcome: denied`, the access that was needed and, where the use case names
+//!   it, the attempted operation (`file.download`); never any content (task 3.6).
 
 use rustdrive_domain::{Access, DriveId, EventKind, NewEvent, NodeId, Permission};
 
@@ -19,8 +21,20 @@ pub async fn authorize_node(
     node: NodeId,
     needed: Access,
 ) -> Result<Access, AppError> {
+    authorize_node_for(s, ctx, node, needed, None).await
+}
+
+/// Like [`authorize_node`], naming `operation` (such as `file.download`) in a denial's audit
+/// entry.
+pub async fn authorize_node_for(
+    s: &Services,
+    ctx: &RequestContext,
+    node: NodeId,
+    needed: Access,
+    operation: Option<&'static str>,
+) -> Result<Access, AppError> {
     let access = s.authz.node_access(ctx, node).await?;
-    decide(s, ctx, Target::Node(node), access, needed).await
+    decide(s, ctx, (Target::Node(node), operation), access, needed).await
 }
 
 /// Fails unless the caller has at least `needed` on `drive`; returns the caller's access.
@@ -31,7 +45,7 @@ pub async fn authorize_drive(
     needed: Access,
 ) -> Result<Access, AppError> {
     let access = s.authz.drive_access(ctx, drive).await?;
-    decide(s, ctx, Target::Drive(drive), access, needed).await
+    decide(s, ctx, (Target::Drive(drive), None), access, needed).await
 }
 
 /// Fails with 403 `forbidden` unless the caller holds the product `permission`, and records
@@ -56,6 +70,9 @@ enum Target {
     Drive(DriveId),
 }
 
+/// What was denied: the target and, when the use case names it, the attempted operation.
+type Denied = (Target, Option<&'static str>);
+
 /// Records the denial of `needed` on `drive` and returns its error: 403 `forbidden` when the
 /// caller can still read the drive, 404 `not_found` otherwise. For a decision made from an
 /// access level the use case looked up itself, such as the organizer re-check under the drive's
@@ -67,30 +84,30 @@ pub async fn deny_drive(
     readable: bool,
     needed: Access,
 ) -> AppError {
-    deny(s, ctx, Target::Drive(drive), readable, needed).await
+    deny(s, ctx, (Target::Drive(drive), None), readable, needed).await
 }
 
 async fn decide(
     s: &Services,
     ctx: &RequestContext,
-    target: Target,
+    denied: Denied,
     access: Option<Access>,
     needed: Access,
 ) -> Result<Access, AppError> {
     match access {
         Some(a) if a.allows(needed) => Ok(a),
-        _ => Err(deny(s, ctx, target, access.is_some(), needed).await),
+        _ => Err(deny(s, ctx, denied, access.is_some(), needed).await),
     }
 }
 
 async fn deny(
     s: &Services,
     ctx: &RequestContext,
-    target: Target,
+    denied: Denied,
     readable: bool,
     needed: Access,
 ) -> AppError {
-    if let Err(e) = record_denial(s, ctx, target, needed).await {
+    if let Err(e) = record_denial(s, ctx, denied, needed).await {
         return e;
     }
     if readable {
@@ -103,14 +120,17 @@ async fn deny(
 async fn record_denial(
     s: &Services,
     ctx: &RequestContext,
-    target: Target,
+    (target, operation): Denied,
     needed: Access,
 ) -> Result<(), AppError> {
     let (kind, id) = match target {
         Target::Node(id) => ("node", id.to_string()),
         Target::Drive(id) => ("drive", id.to_string()),
     };
-    let event = denial(ctx, kind, id).field("needed", needed.as_str());
+    let mut event = denial(ctx, kind, id).field("needed", needed.as_str());
+    if let Some(operation) = operation {
+        event = event.field("operation", operation);
+    }
     append(s, &event).await
 }
 
@@ -122,6 +142,7 @@ fn denial(ctx: &RequestContext, target_kind: &str, target: String) -> NewEvent {
     )
     .field("target_kind", target_kind)
     .field("target", target)
+    .field("outcome", "denied")
 }
 
 async fn append(s: &Services, event: &NewEvent) -> Result<(), AppError> {

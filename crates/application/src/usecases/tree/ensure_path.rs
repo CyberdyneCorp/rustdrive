@@ -10,6 +10,8 @@ use super::create::created_event;
 use super::lock_node;
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::outbox::tuples::enqueue_parents;
+use crate::outbox::undo::RemoveCreated;
 use crate::usecases::{Services, access};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +64,7 @@ pub async fn ensure_path(
     current.ensure_live_folder()?;
     let levels = names.len() + usize::from(cmd.for_file);
     check_depth(s.settings.max_depth, current.depth, levels)?;
+    let mut created = Vec::new();
     for name in names {
         let existing = tx.tree().find_child(ctx.tenant, current.id, &name).await?;
         current = if let Some(folder) = existing {
@@ -79,10 +82,14 @@ pub async fn ensure_path(
             tx.tree().insert(&folder).await?;
             let event = created_event(ctx, &folder, &current);
             tx.events().append(&event).await?;
+            created.push(folder.clone());
             folder
         };
     }
+    let pending = enqueue_parents(tx.as_mut(), &created).await?;
     tx.commit().await?;
+    let undo = RemoveCreated::new(ctx, created, None);
+    s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(current)
 }
 

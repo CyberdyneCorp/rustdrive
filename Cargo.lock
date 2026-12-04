@@ -2824,6 +2824,7 @@ dependencies = [
  "reqwest",
  "rustdrive-application",
  "rustdrive-auth-pyloros",
+ "rustdrive-clamav",
  "rustdrive-client",
  "rustdrive-domain",
  "rustdrive-http",
@@ -2884,6 +2885,7 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
+ "futures",
  "jsonwebtoken",
  "reqwest",
  "rustdrive-application",
@@ -2894,10 +2896,22 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
 name = "rustdrive-blob-conformance"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "rustdrive-application",
+ "tokio",
+]
+
+[[package]]
+name = "rustdrive-clamav"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -3018,6 +3032,8 @@ name = "rustdrive-postgres"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
+ "futures",
  "rustdrive-application",
  "rustdrive-domain",
  "serde_json",
