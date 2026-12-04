@@ -28,6 +28,7 @@ impl EventWriter for PgTx {
         .fetch_one(self.conn())
         .await
         .map_err(db_err)?;
+        self.appended(EventSeq(seq));
         Ok(EventSeq(seq))
     }
 }

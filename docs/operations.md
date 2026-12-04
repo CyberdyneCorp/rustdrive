@@ -222,6 +222,10 @@ Worker nodes (`--role worker`) run durable jobs from the `jobs` table and the pe
 - **Trash purge.** The `trash.purge` singleton runs every 15 minutes. It permanently deletes what was trashed more than `drive.trash_retention_days` ago, oldest first and one trashed item (with its subtree) per transaction, releases the deleted versions' blob references, and records an audited `file.deleted` with no actor and `reason: trash_retention`. An item restored in the meantime is skipped. An item inside a purged folder that was trashed on its own is not deleted with the folder: it stays in the trash, moved to the drive root, until its own retention expires.
 - **Shutdown.** On a stop signal a worker claims nothing more, lets running jobs and ticks finish within `shutdown.drain_seconds`, and releases its singleton locks. A job cut off by the drain deadline is picked up by another worker after its lease expires.
 
+## Event bus
+
+A transaction that appends events sends a Postgres `NOTIFY` on the `rustdrive_events` channel after it commits, carrying only the highest event `seq` it wrote; a failed `NOTIFY` is logged and loses only that wake-up. A process that follows the bus (the API's ReBAC decision cache, see [authz.md](authz.md#decision-cache)) holds one `LISTEN` connection from its pool for its lifetime, so count it in `database.max_connections`. When that connection drops, the process reconnects with a backoff of 100 ms doubling to 5 s and re-reads the event log from the last position it read, so no change is missed. A connection pooler in front of PostgreSQL must run in session mode for `LISTEN` to work.
+
 ## Uploads
 
 - **Simple uploads** (`POST /v1/files?uploadType=media`) take at most `upload.simple_max_bytes` (413 above, pointing to resumable uploads). The body is hashed, encrypted under the convergent DEK (a random DEK below a confidential folder), staged, and committed with the blob, version, node and event in one transaction. Content the tenant already stores is not written again (dedup by tenant locator).

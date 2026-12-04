@@ -111,6 +111,10 @@ impl PgTx {
 #[async_trait]
 impl EventReader for PgTx {
     async fn safe_watermark(&mut self) -> Result<EventSeq, AppError> {
+        self.safe_watermark_within(MAX_WAIT).await
+    }
+
+    async fn safe_watermark_within(&mut self, max_wait: Duration) -> Result<EventSeq, AppError> {
         // Order matters: the number first, then the writers that may still hold lower ones.
         let last = self.last_drawn().await?;
         let mut writers = self.writers(None).await?;
@@ -126,7 +130,7 @@ impl EventReader for PgTx {
                 );
                 warned = true;
             }
-            if waited >= MAX_WAIT {
+            if waited >= max_wait {
                 return Err(
                     AppError::unavailable("the change feed is busy; retry shortly")
                         .with_retry_after(Duration::from_secs(1)),
@@ -167,6 +171,26 @@ impl EventReader for PgTx {
         .await
         .map_err(db_err)?;
         rows.into_iter().map(EventRow::into_event).collect()
+    }
+
+    async fn tenants_with_kinds(
+        &mut self,
+        after: EventSeq,
+        up_to: EventSeq,
+        kinds: &[EventKind],
+    ) -> Result<Vec<TenantId>, AppError> {
+        let kinds: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
+        let tenants = sqlx::query_scalar!(
+            "SELECT DISTINCT tenant_id FROM events
+             WHERE seq > $1 AND seq <= $2 AND kind = ANY($3)",
+            after.0,
+            up_to.0,
+            &kinds as &[&str],
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(tenants.into_iter().map(TenantId::from_uuid).collect())
     }
 
     async fn oldest(&mut self, tenant: TenantId) -> Result<Option<EventSeq>, AppError> {

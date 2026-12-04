@@ -3020,6 +3020,7 @@ name = "rustdrive-postgres"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures",
  "rustdrive-application",
  "rustdrive-domain",
  "serde_json",
