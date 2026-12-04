@@ -34,11 +34,13 @@ struct World {
 async fn world() -> Option<World> {
     let db = fresh_db().await?;
     db.migrate().await.unwrap();
+    let kms = Arc::new(FakeKms);
     let services = Services {
         uow: Arc::new(PgUnitOfWork::new(&db)),
         authz: Arc::new(PgAuthz::new(&db)),
         blobs: Arc::new(FakeBlobStore::default()),
-        kms: Arc::new(FakeKms),
+        keys: rustdrive_application::content::ContentKeys::new(kms.clone()),
+        kms,
         audit: Arc::new(FakeAuditLog::default()),
         hooks: Arc::new(FakeHooks::default()),
         clock: Arc::new(SystemClock),
