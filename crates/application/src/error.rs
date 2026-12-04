@@ -8,11 +8,12 @@ use std::borrow::Cow;
 use std::fmt;
 use std::time::Duration;
 
-use rustdrive_domain::DomainError;
+use rustdrive_domain::{DomainError, LinkGone, RequestGone};
 
 use crate::ports::blob_store::BlobError;
 
-/// Every error code of phase 1. The wire names are stable.
+/// Every error code of phases 1 and 2. The wire names are stable. [`ErrorCode::Quarantined`]
+/// is internal: it never reaches a client, which sees `not_found` instead (decision B9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
     InvalidRequest,
@@ -38,10 +39,17 @@ pub enum ErrorCode {
     NotImplemented,
     RoleClaimsMissing,
     Unavailable,
+    LastOwner,
+    InvalidRoleForSubject,
+    InvalidSubject,
+    LinkGone,
+    RateLimited,
+    PasswordRequired,
+    Quarantined,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 23] = [
+    pub const ALL: [ErrorCode; 30] = [
         ErrorCode::InvalidRequest,
         ErrorCode::Unauthenticated,
         ErrorCode::InsufficientScope,
@@ -65,6 +73,13 @@ impl ErrorCode {
         ErrorCode::NotImplemented,
         ErrorCode::RoleClaimsMissing,
         ErrorCode::Unavailable,
+        ErrorCode::LastOwner,
+        ErrorCode::InvalidRoleForSubject,
+        ErrorCode::InvalidSubject,
+        ErrorCode::LinkGone,
+        ErrorCode::RateLimited,
+        ErrorCode::PasswordRequired,
+        ErrorCode::Quarantined,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -92,6 +107,13 @@ impl ErrorCode {
             ErrorCode::NotImplemented => "not_implemented",
             ErrorCode::RoleClaimsMissing => "role_claims_missing",
             ErrorCode::Unavailable => "unavailable",
+            ErrorCode::LastOwner => "last_owner",
+            ErrorCode::InvalidRoleForSubject => "invalid_role_for_subject",
+            ErrorCode::InvalidSubject => "invalid_subject",
+            ErrorCode::LinkGone => "link_gone",
+            ErrorCode::RateLimited => "rate_limited",
+            ErrorCode::PasswordRequired => "password_required",
+            ErrorCode::Quarantined => "quarantined",
         }
     }
 }
@@ -156,6 +178,33 @@ impl AppError {
         Self::new(ErrorCode::Unavailable, detail)
     }
 
+    /// 410: a share link that no longer works, for `reason`.
+    pub fn link_gone(reason: LinkGone) -> Self {
+        let detail = match reason {
+            LinkGone::DownloadCapReached => "the link's download limit is reached",
+            LinkGone::Expired
+            | LinkGone::Revoked
+            | LinkGone::CreatorLostAccess
+            | LinkGone::NodeGone => "the link is no longer available",
+        };
+        Self::new(ErrorCode::LinkGone, detail)
+    }
+
+    /// 410: a file request that no longer accepts uploads.
+    pub fn request_gone(reason: RequestGone) -> Self {
+        let detail = match reason {
+            RequestGone::Expired => "the file request has expired",
+            RequestGone::Closed => "the file request is closed",
+        };
+        Self::new(ErrorCode::LinkGone, detail)
+    }
+
+    /// 429 with `Retry-After`.
+    pub fn rate_limited(retry_after: Duration) -> Self {
+        Self::new(ErrorCode::RateLimited, "too many requests; retry later")
+            .with_retry_after(retry_after)
+    }
+
     /// An unexpected failure. The client sees a generic message; `source` goes to the logs.
     pub fn internal(source: impl Into<Source>) -> Self {
         Self::new(ErrorCode::Internal, "internal error").with_source(source)
@@ -198,10 +247,14 @@ impl From<DomainError> for AppError {
             DomainError::Cycle => ErrorCode::Cycle,
             DomainError::DepthLimit { .. } => ErrorCode::DepthLimit,
             DomainError::TrashState => ErrorCode::Conflict,
+            DomainError::CrossTenant => ErrorCode::InvalidSubject,
+            DomainError::InvalidRoleForSubject { .. } => ErrorCode::InvalidRoleForSubject,
+            DomainError::LastOwner => ErrorCode::LastOwner,
             DomainError::InvalidName(_)
             | DomainError::NotAFolder(_)
             | DomainError::CrossDrive
-            | DomainError::DriveRoot => ErrorCode::InvalidRequest,
+            | DomainError::DriveRoot
+            | DomainError::RebacRequest(_) => ErrorCode::InvalidRequest,
         };
         let detail = match &err {
             // The node ID is the caller's own; still, keep details generic.
@@ -268,6 +321,50 @@ mod tests {
         assert!(e.detail().contains("14"));
         let e: AppError = DomainError::Cycle.into();
         assert_eq!(e.code(), ErrorCode::Cycle);
+    }
+
+    #[test]
+    fn phase_two_codes_are_present_and_sharing_rules_map_to_them() {
+        for name in [
+            "unavailable",
+            "last_owner",
+            "invalid_role_for_subject",
+            "invalid_subject",
+            "link_gone",
+            "rate_limited",
+            "password_required",
+            "quarantined",
+        ] {
+            assert!(ErrorCode::ALL.iter().any(|c| c.as_str() == name), "{name}");
+        }
+        let e: AppError = DomainError::LastOwner.into();
+        assert_eq!(e.code(), ErrorCode::LastOwner);
+        let e: AppError = DomainError::CrossTenant.into();
+        assert_eq!(e.code(), ErrorCode::InvalidSubject);
+        let e: AppError = DomainError::InvalidRoleForSubject {
+            subject: "org",
+            allowed: &[rustdrive_domain::ShareRole::Viewer],
+        }
+        .into();
+        assert_eq!(e.code(), ErrorCode::InvalidRoleForSubject);
+        assert!(e.detail().contains("viewer"), "names the allowed roles");
+    }
+
+    #[test]
+    fn link_and_rate_errors_carry_their_code_and_retry_time() {
+        assert_eq!(
+            AppError::link_gone(LinkGone::Expired).code(),
+            ErrorCode::LinkGone
+        );
+        assert_eq!(
+            AppError::request_gone(RequestGone::Closed).code(),
+            ErrorCode::LinkGone
+        );
+        let e = AppError::rate_limited(Duration::from_secs(7));
+        assert_eq!(
+            (e.code(), e.retry_after()),
+            (ErrorCode::RateLimited, Some(Duration::from_secs(7)))
+        );
     }
 
     #[test]

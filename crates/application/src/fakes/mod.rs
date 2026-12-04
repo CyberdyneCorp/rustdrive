@@ -16,13 +16,21 @@ mod blob_repo;
 mod blob_store;
 mod clock;
 mod drive_repo;
+mod event_bus;
 mod event_reader;
 mod event_writer;
+mod file_request_repo;
 mod hook_runner;
 mod id_gen;
 mod idempotency_store;
 mod job_queue;
 mod kms;
+mod permission_repo;
+mod rate_limiter;
+mod rebac;
+mod relationship_outbox;
+mod share_index;
+mod share_link_repo;
 mod singleton_lock;
 mod star_repo;
 mod tenant_repo;
@@ -30,6 +38,7 @@ mod tree_repo;
 mod upload_repo;
 mod version_history;
 mod version_writer;
+mod virus_scan;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -51,25 +60,35 @@ pub use blob_repo::BlobTable;
 pub use blob_store::{BlobCalls, FakeBlobStore};
 pub use clock::FakeClock;
 pub use drive_repo::DriveTable;
+pub use event_bus::FakeEventBus;
 pub use event_writer::EventTable;
+pub use file_request_repo::FileRequestTable;
 pub use hook_runner::FakeHooks;
 pub use id_gen::FakeIds;
 pub use idempotency_store::IdempotencyTable;
 pub use job_queue::JobTable;
 pub use kms::FakeKms;
+pub use permission_repo::PermissionTable;
+pub use rate_limiter::FakeRateLimiter;
+pub use rebac::FakeRebac;
+pub use relationship_outbox::OutboxTable;
+pub use share_index::ShareIndexTable;
+pub use share_link_repo::ShareLinkTable;
 pub use singleton_lock::FakeSingletonLock;
 pub use star_repo::StarTable;
 pub use tenant_repo::TenantTable;
 pub use tree_repo::NodeTable;
 pub use upload_repo::UploadTable;
 pub use version_writer::VersionTable;
+pub use virus_scan::{EICAR, FakeVirusScan};
 
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::ports::page::{Page, PageCursor, PageRequest};
 use crate::ports::{
-    BlobRepo, Clock, DriveRepo, EventReader, EventWriter, IdempotencyStore, JobQueue, StarRepo,
-    TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
+    BlobRepo, Clock, DriveRepo, EventReader, EventWriter, FileRequestRepo, IdempotencyStore,
+    JobQueue, PermissionRepo, RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo, TenantRepo,
+    TreeRepo, UploadRepo, VersionHistory, VersionWriter,
 };
 use crate::uow::{Tx, UnitOfWork};
 use crate::usecases::{Services, Settings};
@@ -87,6 +106,11 @@ pub struct FakeState {
     pub events: EventTable,
     pub jobs: JobTable,
     pub idempotency: IdempotencyTable,
+    pub outbox: OutboxTable,
+    pub permissions: PermissionTable,
+    pub share_index: ShareIndexTable,
+    pub share_links: ShareLinkTable,
+    pub file_requests: FileRequestTable,
 }
 
 /// The fake database.
@@ -217,6 +241,21 @@ impl Tx for FakeTx {
         self
     }
     fn idempotency(&mut self) -> &mut dyn IdempotencyStore {
+        self
+    }
+    fn outbox(&mut self) -> &mut dyn RelationshipOutbox {
+        self
+    }
+    fn permissions(&mut self) -> &mut dyn PermissionRepo {
+        self
+    }
+    fn share_index(&mut self) -> &mut dyn ShareIndex {
+        self
+    }
+    fn share_links(&mut self) -> &mut dyn ShareLinkRepo {
+        self
+    }
+    fn file_requests(&mut self) -> &mut dyn FileRequestRepo {
         self
     }
 

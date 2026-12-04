@@ -12,10 +12,12 @@
 
 pub mod audit;
 pub mod auth;
+pub mod authz;
 pub mod content;
 pub mod context;
 pub mod error;
 pub mod jobs;
+pub mod not_wired;
 pub mod ports;
 pub mod uow;
 pub mod usecases;
