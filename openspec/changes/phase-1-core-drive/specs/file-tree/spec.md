@@ -56,7 +56,7 @@ The system SHALL rename a node or move it to another folder in the same drive in
 - **THEN** the system SHALL respond 409 with code `cycle`
 
 ### Requirement: Copy
-Copying a file SHALL create a new node whose current version references the same blob, without copying bytes. Copying a folder SHALL copy its subtree.
+Copying a file SHALL create a new node whose current version references the same blob, without copying bytes. Copying a folder SHALL copy its subtree. Copies into or out of a confidential folder SHALL also share the source's blob (the confidential flag applies to new uploads only), and a copied folder SHALL keep the source's confidential flag.
 
 #### Scenario: Copy a large file
 - **WHEN** a user copies a 2 GB file

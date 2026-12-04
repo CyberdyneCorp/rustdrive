@@ -1,6 +1,11 @@
 //! Copy a file, shortcut or folder subtree. Content is shared by reference: each copied
 //! version points at the source's blob and adds one to its reference count, so no bytes are
 //! read or written in blob storage.
+//!
+//! Confidential folders are no exception: their flag governs new uploads only, so a copy into
+//! or out of one shares the source's blob and is not re-encrypted. A copied folder keeps the
+//! source's flag; the flag only tightens how later uploads are stored and grants no access, so
+//! carrying it over needs no manage access.
 
 use std::collections::HashMap;
 
@@ -256,6 +261,30 @@ mod tests {
             events.last().unwrap().payload["copy_of"],
             big.id.to_string()
         );
+    }
+
+    #[tokio::test]
+    async fn a_confidential_folder_copies_by_reference_and_keeps_its_flag() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let secret = folder(&world, "alice", root.id, "secret").await;
+        world
+            .uow
+            .shared_state()
+            .lock()
+            .await
+            .tree
+            .nodes
+            .get_mut(&secret.id)
+            .unwrap()
+            .confidential = true;
+        let (_, blob) = file(&world, &secret, "plan.pdf", 4).await;
+
+        let copied = copy(&world, into(secret.id, root.id)).await.unwrap().node;
+
+        assert!(copied.confidential);
+        assert_eq!(world.blobs.calls(), BlobCalls::default());
+        assert_eq!(refcount(&world, blob).await, 2, "shared, not re-encrypted");
     }
 
     #[tokio::test]

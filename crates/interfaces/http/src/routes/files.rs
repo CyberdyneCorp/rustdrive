@@ -17,9 +17,6 @@ use super::prelude::*;
 use crate::conventions::{EntityTag, Fields, IfMatch, PageTokens, QueryBinding, Tagged};
 use crate::state::AppState;
 
-/// Items per page when the client does not say.
-pub(crate) const DEFAULT_PAGE_SIZE: u16 = 100;
-
 /// List a folder's children.
 ///
 /// Folders first by default, then by `orderBy`; trashed children only with `trashed=true`.
@@ -86,7 +83,7 @@ fn list_binding(query: &ListFilesQuery, child: ChildQuery) -> QueryBinding {
 
 /// The page after `after` (the first without one) with `size` items, 100 by default.
 pub(crate) fn page_request(after: Option<PageCursor>, size: Option<u16>) -> PageRequest {
-    let limit = size.unwrap_or(DEFAULT_PAGE_SIZE);
+    let limit = size.unwrap_or(rustdrive_api_types::DEFAULT_PAGE_SIZE);
     match after {
         Some(cursor) => PageRequest::after(cursor, limit),
         None => PageRequest::first(limit),
