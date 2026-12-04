@@ -169,19 +169,17 @@ fn stub_requests() -> Vec<Request<Body>> {
             ADMIN,
             r#"{"target":"blob","versionId":"0190a5e0-0000-7000-8000-000000000002"}"#,
         ),
-        empty(Method::GET, "/v1/admin/jobs?state=dead", Some(ADMIN)),
-        empty(
-            Method::POST,
-            "/v1/admin/jobs/0190a5e0-0000-7000-8000-000000000005/requeue",
-            Some(ADMIN),
-        ),
     ]
 }
 
 #[tokio::test]
 async fn every_stub_answers_501_with_a_code() {
     let cases = stub_requests();
-    assert_eq!(cases.len(), 39);
+    // No count: each stream that implements a route drops its request from the list.
+    assert!(
+        !cases.is_empty(),
+        "drop this test once every route is implemented"
+    );
     for req in cases {
         let label = format!("{} {}", req.method(), req.uri());
         let res = app().oneshot(req).await.unwrap();

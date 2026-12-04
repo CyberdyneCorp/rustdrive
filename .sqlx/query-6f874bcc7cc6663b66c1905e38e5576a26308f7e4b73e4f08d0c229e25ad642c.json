@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs SET locked_until = $4\n               WHERE tenant_id = $1 AND id = $2 AND state = 'running' AND locked_by = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6f874bcc7cc6663b66c1905e38e5576a26308f7e4b73e4f08d0c229e25ad642c"
+}

@@ -6,6 +6,7 @@ mod logging;
 mod roles;
 mod runtime;
 mod wiring;
+mod worker;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

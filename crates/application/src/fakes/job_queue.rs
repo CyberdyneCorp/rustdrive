@@ -6,7 +6,7 @@ use rustdrive_domain::{JobId, TenantId, Timestamp};
 use super::{FakeTx, paginate};
 use crate::error::AppError;
 use crate::ports::JobQueue;
-use crate::ports::job_queue::{Claim, Job, JobKey, JobState, NewJob};
+use crate::ports::job_queue::{Claim, Job, JobKey, JobState, KindLimit, NewJob};
 use crate::ports::page::{Page, PageRequest};
 
 #[derive(Debug, Clone, Default)]
@@ -33,6 +33,23 @@ impl JobTable {
             .count()
     }
 
+    /// Dead-letters the kind's running jobs whose lease expired on their last attempt.
+    fn bury_expired(&mut self, limit: &KindLimit, now: Timestamp) {
+        let expired = self.jobs.values_mut().filter(|j| {
+            j.kind == limit.kind
+                && j.state == JobState::Running
+                && !holds_lease(j, now)
+                && j.attempts >= j.max_attempts.min(limit.max_attempts)
+        });
+        for job in expired {
+            job.state = JobState::Dead;
+            job.last_error = Some(LEASE_EXPIRED_ON_LAST_ATTEMPT.to_owned());
+            job.locked_by = None;
+            job.locked_until = None;
+            job.updated_at = now;
+        }
+    }
+
     fn held_by(&mut self, key: JobKey, worker: &str) -> Option<&mut Job> {
         self.jobs.get_mut(&key.id).filter(|j| {
             j.tenant == key.tenant
@@ -41,6 +58,9 @@ impl JobTable {
         })
     }
 }
+
+/// The error recorded on a job dead-lettered because its lease expired on its last attempt.
+const LEASE_EXPIRED_ON_LAST_ATTEMPT: &str = "lease expired on the last attempt";
 
 fn holds_lease(job: &Job, now: Timestamp) -> bool {
     job.state == JobState::Running && job.locked_until.is_some_and(|until| until >= now)
@@ -91,23 +111,30 @@ impl JobQueue for FakeTx {
 
     async fn claim(&mut self, claim: &Claim<'_>) -> Result<Option<Job>, AppError> {
         let table = &mut self.state().jobs;
+        for limit in claim.kinds {
+            table.bury_expired(limit, claim.now);
+        }
         let open = |kind: &str| {
             claim
                 .kinds
                 .iter()
                 .find(|k| k.kind == kind)
-                .is_some_and(|k| table.running(kind, claim.now) < k.max_running as usize)
+                .filter(|k| table.running(kind, claim.now) < k.max_running as usize)
         };
         let next = table
             .jobs
             .values()
-            .filter(|j| claimable(j, claim.now) && open(&j.kind))
-            .min_by_key(|j| (j.run_at, j.id))
-            .map(|j| j.id);
-        let Some(id) = next else { return Ok(None) };
+            .filter(|j| claimable(j, claim.now))
+            .filter_map(|j| open(&j.kind).map(|k| (j, k.max_attempts)))
+            .min_by_key(|(j, _)| (j.run_at, j.id))
+            .map(|(j, max_attempts)| (j.id, max_attempts));
+        let Some((id, kind_max_attempts)) = next else {
+            return Ok(None);
+        };
         let job = table.jobs.get_mut(&id).ok_or_else(AppError::not_found)?;
         job.state = JobState::Running;
         job.attempts += 1;
+        job.max_attempts = job.max_attempts.min(kind_max_attempts);
         job.locked_by = Some(claim.worker.to_owned());
         job.locked_until = Some(claim.lease_until);
         job.updated_at = claim.now;
@@ -243,6 +270,7 @@ mod tests {
         let kinds = [KindLimit {
             kind: "k".into(),
             max_running: 1,
+            max_attempts: 5,
         }];
         let claim = |w: &'static str| Claim {
             worker: w,
@@ -305,6 +333,7 @@ mod tests {
         let kinds = [KindLimit {
             kind: "k".into(),
             max_running: 1,
+            max_attempts: 5,
         }];
         let claim = Claim {
             worker: "w1",
@@ -323,5 +352,40 @@ mod tests {
         assert!(!tx.jobs().heartbeat(foreign, "w1", now).await.unwrap());
         assert!(!tx.jobs().succeed(foreign, "w1", now).await.unwrap());
         assert!(tx.jobs().succeed(held.key(), "w1", now).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_expired_lease_on_the_last_attempt_is_dead_lettered_not_reclaimed() {
+        let world = FakeWorld::new();
+        let now = world.clock.now();
+        let later = now + time::Duration::seconds(60);
+        let kinds = [KindLimit {
+            kind: "k".into(),
+            max_running: 1,
+            max_attempts: 1,
+        }];
+        let claim = |at| Claim {
+            worker: "w1",
+            kinds: &kinds,
+            now: at,
+            lease_until: at + time::Duration::seconds(30),
+        };
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.jobs().enqueue(&job(&world, 1)).await.unwrap();
+        let held = tx.jobs().claim(&claim(now)).await.unwrap().unwrap();
+        assert_eq!(held.max_attempts, 1, "lowered to the kind's limit");
+
+        assert!(tx.jobs().claim(&claim(later)).await.unwrap().is_none());
+        let page = PageRequest::first(10);
+        let dead = tx
+            .jobs()
+            .list(world.tenant(), JobState::Dead, None, &page)
+            .await
+            .unwrap();
+        assert_eq!(dead.items.len(), 1);
+        assert_eq!(
+            dead.items[0].last_error.as_deref(),
+            Some(LEASE_EXPIRED_ON_LAST_ATTEMPT)
+        );
     }
 }

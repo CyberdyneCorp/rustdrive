@@ -4,6 +4,7 @@
 //! Secrets come only from the environment or from files named by `*_file` settings, never from the
 //! TOML file itself and never from command-line arguments.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -267,8 +268,20 @@ pub struct JobsConfig {
     pub lease_seconds: u64,
     /// Pause between polls when the queue is empty.
     pub poll_interval_ms: u64,
-    /// Attempts before a job is dead-lettered.
+    /// Attempts before a job is dead-lettered, for kinds without their own limit.
     pub max_attempts: u32,
+    /// Per-kind limits that replace the defaults set in code, by job kind.
+    pub kinds: BTreeMap<String, JobKindConfig>,
+}
+
+/// `jobs.kinds.<kind>`: limits of one job kind.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JobKindConfig {
+    /// Cluster-wide cap on the kind's running jobs.
+    pub max_running: Option<u32>,
+    /// Attempts before a job of the kind is dead-lettered.
+    pub max_attempts: Option<u32>,
 }
 
 impl Default for JobsConfig {
@@ -278,6 +291,7 @@ impl Default for JobsConfig {
             lease_seconds: 60,
             poll_interval_ms: 1000,
             max_attempts: 5,
+            kinds: BTreeMap::new(),
         }
     }
 }
@@ -572,6 +586,20 @@ mod tests {
             let c = Config::load(None).unwrap();
             assert_eq!(c.api.listen.port(), 8080);
             assert_eq!(c.shutdown.drain_seconds, 30);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn job_kind_limits_are_read_by_kind_name() {
+        jailed(|jail| {
+            jail.create_file(
+                "rd.toml",
+                "[jobs.kinds.\"trash.purge\"]\nmax_running = 2\nmax_attempts = 3\n",
+            )?;
+            let c = Config::load(Some(Path::new("rd.toml"))).unwrap();
+            let purge = &c.jobs.kinds["trash.purge"];
+            assert_eq!((purge.max_running, purge.max_attempts), (Some(2), Some(3)));
             Ok(())
         });
     }

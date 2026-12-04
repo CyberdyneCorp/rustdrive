@@ -1,0 +1,177 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH caps AS (\n                   SELECT kind, cap, max_attempts\n                   FROM unnest($1::text[], $2::int4[], $6::int4[]) AS c (kind, cap, max_attempts)\n               ),\n               busy AS (\n                   SELECT kind, count(*) AS running FROM jobs\n                   WHERE state = 'running' AND locked_until >= $3 AND kind = ANY ($1)\n                   GROUP BY kind\n               ),\n               next AS (\n                   SELECT j.tenant_id, j.id, c.max_attempts AS kind_max_attempts FROM jobs j\n                   JOIN caps c ON c.kind = j.kind\n                   LEFT JOIN busy b ON b.kind = j.kind\n                   WHERE COALESCE(b.running, 0) < c.cap\n                     AND ((j.state = 'queued' AND j.run_at <= $3)\n                          OR (j.state = 'running' AND j.locked_until < $3\n                              AND j.attempts < LEAST(j.max_attempts, c.max_attempts)))\n                   ORDER BY j.run_at, j.id\n                   LIMIT 1\n                   FOR UPDATE OF j SKIP LOCKED\n               )\n               UPDATE jobs SET state = 'running', attempts = jobs.attempts + 1,\n                               max_attempts = LEAST(jobs.max_attempts, next.kind_max_attempts),\n                               locked_by = $4, locked_until = $5, updated_at = $3\n               FROM next\n               WHERE jobs.tenant_id = next.tenant_id AND jobs.id = next.id\n               RETURNING jobs.tenant_id, jobs.id, jobs.kind, jobs.payload, jobs.state,\n                         jobs.attempts, jobs.max_attempts, jobs.run_at, jobs.locked_by,\n                         jobs.locked_until, jobs.last_error, jobs.created_at, jobs.updated_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "payload",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "payload"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "max_attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "max_attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "run_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "run_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "locked_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "locked_by"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "locked_until",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "locked_until"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "last_error",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "last_error"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int4Array",
+        "Timestamptz",
+        "Text",
+        "Timestamptz",
+        "Int4Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "c3f3ac9ac8b1f1520505a6697004afa53650fb3d2accb2638f501d5a51dd067d"
+}

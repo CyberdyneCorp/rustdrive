@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs j\n               SET state = 'dead', last_error = 'lease expired on the last attempt',\n                   locked_by = NULL, locked_until = NULL, updated_at = $3\n               FROM unnest($1::text[], $2::int4[]) AS c (kind, max_attempts)\n               WHERE j.kind = c.kind AND j.state = 'running' AND j.locked_until < $3\n                 AND j.attempts >= LEAST(j.max_attempts, c.max_attempts)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int4Array",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9757ec28a3ec4cd1c935b657520edb9ba977d0046b5c790bc043c4cc2969bcd5"
+}

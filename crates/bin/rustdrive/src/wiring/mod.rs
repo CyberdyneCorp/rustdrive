@@ -9,6 +9,7 @@ pub mod auth;
 pub mod authz;
 pub mod blob;
 pub mod conventions;
+pub mod jobs;
 pub mod kms;
 pub mod postgres;
 
