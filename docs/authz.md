@@ -50,8 +50,9 @@ Shared drives:
 - Organizers add members, change their role and remove them.
 - A shared drive always keeps at least one organizer. Removing or demoting the last one is 409 `conflict`.
 - Personal drives have no members and cannot be renamed (400 `invalid_request`).
+- Renaming a shared drive changes the drive's name only. Its root folder keeps the name it got when the drive was created, because drive roots cannot be renamed. Clients show the drive's name.
 
-Use cases never read `drive_members` directly. They ask the `AuthzPort` through `usecases::access`, so phase 2 replaces only the adapter.
+Use cases ask the `AuthzPort` through `usecases::access`, so phase 2 replaces only the adapter. There is one exception. A membership change or shared-drive rename locks the drive row (`SELECT ... FOR UPDATE`), and then re-reads the caller's own role in `drive_members` under that lock. The `AuthzPort` check before the lock reads outside the transaction, so a concurrent demotion can commit between the check and the lock. Every membership change takes the same lock, so the re-read role is current until commit. A caller who lost the organizer role in the meantime gets 403. A caller who was removed gets 404. Both get an `authz.denied` event.
 
 ## Denials: 404 or 403
 

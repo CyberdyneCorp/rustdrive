@@ -330,6 +330,80 @@ async fn the_last_organizer_stays() {
     assert_eq!(err.code(), ErrorCode::Conflict);
 }
 
+/// Regression: the `AuthzPort` check runs before the drive's row lock. An organizer demoted
+/// while their membership change waits for that lock must be refused under the lock, not
+/// allowed to grant `organizer` on the strength of the stale check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_organizer_demoted_while_waiting_for_the_lock_is_refused() {
+    let Some(w) = world().await else { return };
+    let olga = w.sign_in("acme", "olga", Role::Member).await;
+    let bob = w.sign_in("acme", "bob", Role::Member).await;
+    let team = drives::create_shared_drive(&w.services, &olga, "Team".into())
+        .await
+        .unwrap()
+        .drive;
+    drives::put_member(
+        &w.services,
+        &olga,
+        team.id,
+        bob.subject.clone(),
+        DriveRole::Organizer,
+    )
+    .await
+    .unwrap();
+
+    // Olga's concurrent change holds the drive's row lock while bob's request starts.
+    let mut olgas = w.db.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM drives WHERE id = $1 FOR UPDATE")
+        .bind(team.id.as_uuid())
+        .execute(&mut *olgas)
+        .await
+        .unwrap();
+    let services = w.services.clone();
+    let bobs = tokio::spawn(async move {
+        let carol = SubjectId::new("carol");
+        drives::put_member(&services, &bob, team.id, carol, DriveRole::Organizer).await
+    });
+    w.wait_for_a_lock_waiter().await;
+    sqlx::query(
+        "UPDATE drive_members SET role = 'member' WHERE drive_id = $1 AND subject_id = 'bob'",
+    )
+    .bind(team.id.as_uuid())
+    .execute(&mut *olgas)
+    .await
+    .unwrap();
+    olgas.commit().await.unwrap();
+
+    let err = bobs.await.unwrap().unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Forbidden);
+    let carol = "SELECT count(*) FROM drive_members WHERE subject_id = 'carol'";
+    assert_eq!(w.count(carol).await, 0);
+    let denials = w.events("authz.denied").await;
+    assert_eq!(
+        denials,
+        [(olga.tenant.as_uuid(), Some(team.id.to_string()))]
+    );
+}
+
+impl World {
+    /// Waits until a session of this database is blocked on a lock.
+    async fn wait_for_a_lock_waiter(&self) {
+        for _ in 0..500 {
+            let waiting = self
+                .count(
+                    "SELECT count(*) FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                )
+                .await;
+            if waiting > 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("no request waited for the drive's row lock");
+    }
+}
+
 #[tokio::test]
 async fn kek_versions_and_rotations_round_trip() {
     let Some(w) = world().await else { return };

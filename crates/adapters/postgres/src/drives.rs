@@ -260,6 +260,28 @@ impl DriveRepo for PgTx {
         row.map(MemberRow::into_member).transpose()
     }
 
+    async fn has_other_organizer(
+        &mut self,
+        tenant: TenantId,
+        drive: DriveId,
+        except: &SubjectId,
+    ) -> Result<bool, AppError> {
+        let exists = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                 SELECT 1 FROM drive_members
+                 WHERE tenant_id = $1 AND drive_id = $2 AND role = 'organizer'
+                   AND subject_id <> $3
+               ) AS "exists!""#,
+            tenant.as_uuid(),
+            drive.as_uuid(),
+            except.as_str(),
+        )
+        .fetch_one(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(exists)
+    }
+
     async fn put_member(&mut self, member: &DriveMember) -> Result<(), AppError> {
         sqlx::query!(
             r#"INSERT INTO drive_members (tenant_id, drive_id, subject_id, role, added_by, added_at)

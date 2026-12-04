@@ -118,10 +118,9 @@ pub async fn rename_drive(
     name: String,
 ) -> Result<DriveView, AppError> {
     ctx.require_scope(Scope::Write)?;
-    let access = access::authorize_drive(s, ctx, id, Access::Manage).await?;
+    access::authorize_drive(s, ctx, id, Access::Manage).await?;
     let name = NodeName::parse(name)?;
-    let mut tx = s.uow.begin().await?;
-    let mut drive = locked_shared_drive(&mut *tx, ctx.tenant, id).await?;
+    let (mut tx, mut drive) = begin_organizing(s, ctx, id).await?;
     if drive.name != name.as_str() {
         tx.drives().rename(ctx.tenant, id, name.as_str()).await?;
         let event = NewEvent::new(
@@ -135,7 +134,10 @@ pub async fn rename_drive(
         tx.commit().await?;
         name.as_str().clone_into(&mut drive.name);
     }
-    Ok(DriveView { drive, access })
+    Ok(DriveView {
+        drive,
+        access: Access::Manage,
+    })
 }
 
 /// One page of a drive's members (empty for personal drives).
@@ -163,8 +165,7 @@ pub async fn put_member(
     ctx.require_scope(Scope::Write)?;
     validate_subject(&subject)?;
     access::authorize_drive(s, ctx, id, Access::Manage).await?;
-    let mut tx = s.uow.begin().await?;
-    locked_shared_drive(&mut *tx, ctx.tenant, id).await?;
+    let (mut tx, _) = begin_organizing(s, ctx, id).await?;
     let previous = tx.drives().member(ctx.tenant, id, &subject).await?;
     if let Some(existing) = previous.as_ref().filter(|m| m.role == role) {
         return Ok(existing.clone());
@@ -202,8 +203,7 @@ pub async fn remove_member(
 ) -> Result<(), AppError> {
     ctx.require_scope(Scope::Write)?;
     access::authorize_drive(s, ctx, id, Access::Manage).await?;
-    let mut tx = s.uow.begin().await?;
-    locked_shared_drive(&mut *tx, ctx.tenant, id).await?;
+    let (mut tx, _) = begin_organizing(s, ctx, id).await?;
     let member = tx
         .drives()
         .member(ctx.tenant, id, subject)
@@ -217,6 +217,33 @@ pub async fn remove_member(
         .field("role", member.role.as_str());
     tx.events().append(&event).await?;
     tx.commit().await
+}
+
+/// Begins a membership or name change: locks the shared drive row, then re-checks under that
+/// lock that the caller still organizes the drive.
+///
+/// The `AuthzPort` check the caller made first reads outside this transaction, so a concurrent
+/// demotion or removal can commit between it and the lock. Every membership change takes the
+/// same lock, so the role read here is current until commit. Losing the role meanwhile is 403
+/// (still a member) or 404 (removed), with an `authz.denied` event like any other denial.
+async fn begin_organizing(
+    s: &Services,
+    ctx: &RequestContext,
+    id: DriveId,
+) -> Result<(Box<dyn Tx>, Drive), AppError> {
+    let mut tx = s.uow.begin().await?;
+    let drive = locked_shared_drive(&mut *tx, ctx.tenant, id).await?;
+    let role = tx
+        .drives()
+        .member(ctx.tenant, id, &ctx.subject)
+        .await?
+        .map(|m| m.role);
+    if role == Some(DriveRole::Organizer) {
+        return Ok((tx, drive));
+    }
+    // Release the lock before the denial is recorded in its own transaction.
+    drop(tx);
+    Err(access::deny_drive(s, ctx, id, role.is_some(), Access::Manage).await)
 }
 
 /// Locks the drive for a membership or name change; personal drives have neither.
@@ -245,24 +272,16 @@ async fn ensure_another_organizer(
     drive: DriveId,
     except: &SubjectId,
 ) -> Result<(), AppError> {
-    let mut page = PageRequest::first(PageRequest::MAX_LIMIT);
-    loop {
-        let members = tx.drives().members(tenant, drive, &page).await?;
-        let other = members
-            .items
-            .iter()
-            .any(|m| m.role == DriveRole::Organizer && &m.subject != except);
-        if other {
-            return Ok(());
-        }
-        match members.next {
-            Some(cursor) => page = PageRequest::after(cursor, PageRequest::MAX_LIMIT),
-            None => {
-                return Err(AppError::conflict(
-                    "a shared drive needs at least one organizer",
-                ));
-            }
-        }
+    if tx
+        .drives()
+        .has_other_organizer(tenant, drive, except)
+        .await?
+    {
+        Ok(())
+    } else {
+        Err(AppError::conflict(
+            "a shared drive needs at least one organizer",
+        ))
     }
 }
 
@@ -535,6 +554,93 @@ mod tests {
         assert_eq!(world.uow.state().await.drives.drives[&drive.id].name, "Ops");
         let events = world.uow.events_of(EventKind::DriveUpdated).await;
         assert_eq!(events[0].payload["name"]["new"], "Ops");
+    }
+
+    /// An `AuthzPort` answer read before a concurrent demotion committed: it still says
+    /// `manage` for every drive.
+    #[derive(Debug)]
+    struct StaleAuthz;
+
+    #[async_trait::async_trait]
+    impl crate::ports::AuthzPort for StaleAuthz {
+        async fn node_access(
+            &self,
+            _: &RequestContext,
+            _: NodeId,
+        ) -> Result<Option<Access>, AppError> {
+            Ok(Some(Access::Manage))
+        }
+
+        async fn drive_access(
+            &self,
+            _: &RequestContext,
+            _: DriveId,
+        ) -> Result<Option<Access>, AppError> {
+            Ok(Some(Access::Manage))
+        }
+
+        async fn readable_drives(
+            &self,
+            _: &RequestContext,
+        ) -> Result<Vec<(DriveId, Access)>, AppError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Regression: the organizer check before the row lock can be overtaken by a concurrent
+    /// demotion or removal; the re-check under the lock must still refuse the change.
+    #[tokio::test]
+    async fn an_organizer_demoted_after_the_authz_check_is_refused_under_the_lock() {
+        let world = FakeWorld::new();
+        let drive = team(&world, "olga").await;
+        world.add_member(drive.id, "bob", DriveRole::Member).await;
+        let lagging = Services {
+            authz: std::sync::Arc::new(StaleAuthz),
+            ..world.services.clone()
+        };
+        let bob = world.ctx("bob");
+        let carol = SubjectId::new("carol");
+
+        let err = put_member(
+            &lagging,
+            &bob,
+            drive.id,
+            carol.clone(),
+            DriveRole::Organizer,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Forbidden);
+        let err = remove_member(&lagging, &bob, drive.id, &SubjectId::new("olga"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Forbidden);
+        let err = rename_drive(&lagging, &bob, drive.id, "Mine".into())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Forbidden);
+        let err = put_member(
+            &lagging,
+            &world.ctx("eve"),
+            drive.id,
+            carol,
+            DriveRole::Member,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.code(),
+            ErrorCode::NotFound,
+            "a removed caller cannot read it"
+        );
+
+        let state = world.uow.state().await;
+        assert_eq!(state.drives.members.len(), 2, "olga and bob only");
+        assert_eq!(state.drives.drives[&drive.id].name, "Team");
+        drop(state);
+        let denials = world.uow.events_of(EventKind::AuthzDenied).await;
+        assert_eq!(denials.len(), 4);
+        assert!(denials.iter().all(|e| e.payload["needed"] == "manage"));
     }
 
     #[tokio::test]

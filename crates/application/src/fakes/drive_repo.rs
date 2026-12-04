@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    Drive, DriveId, DriveKind, DriveMember, NewNode, Node, NodeKind, NodeName, SubjectId, TenantId,
+    Drive, DriveId, DriveKind, DriveMember, DriveRole, NewNode, Node, NodeKind, NodeName,
+    SubjectId, TenantId,
 };
 
 use super::{FakeTx, paginate};
@@ -114,6 +115,20 @@ impl DriveRepo for FakeTx {
             .get(&(drive, subject.clone()))
             .filter(|m| m.tenant == tenant)
             .cloned())
+    }
+
+    async fn has_other_organizer(
+        &mut self,
+        tenant: TenantId,
+        drive: DriveId,
+        except: &SubjectId,
+    ) -> Result<bool, AppError> {
+        Ok(self.state().drives.members.values().any(|m| {
+            m.tenant == tenant
+                && m.drive == drive
+                && m.role == DriveRole::Organizer
+                && &m.subject != except
+        }))
     }
 
     async fn put_member(&mut self, member: &DriveMember) -> Result<(), AppError> {

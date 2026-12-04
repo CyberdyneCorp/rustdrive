@@ -56,6 +56,20 @@ enum Target {
     Drive(DriveId),
 }
 
+/// Records the denial of `needed` on `drive` and returns its error: 403 `forbidden` when the
+/// caller can still read the drive, 404 `not_found` otherwise. For a decision made from an
+/// access level the use case looked up itself, such as the organizer re-check under the drive's
+/// row lock in [`super::drives`].
+pub async fn deny_drive(
+    s: &Services,
+    ctx: &RequestContext,
+    drive: DriveId,
+    readable: bool,
+    needed: Access,
+) -> AppError {
+    deny(s, ctx, Target::Drive(drive), readable, needed).await
+}
+
 async fn decide(
     s: &Services,
     ctx: &RequestContext,
@@ -65,17 +79,24 @@ async fn decide(
 ) -> Result<Access, AppError> {
     match access {
         Some(a) if a.allows(needed) => Ok(a),
-        Some(_) => {
-            record_denial(s, ctx, target, needed).await?;
-            Err(AppError::forbidden(format!(
-                "this operation needs {} access",
-                needed.as_str()
-            )))
-        }
-        None => {
-            record_denial(s, ctx, target, needed).await?;
-            Err(AppError::not_found())
-        }
+        _ => Err(deny(s, ctx, target, access.is_some(), needed).await),
+    }
+}
+
+async fn deny(
+    s: &Services,
+    ctx: &RequestContext,
+    target: Target,
+    readable: bool,
+    needed: Access,
+) -> AppError {
+    if let Err(e) = record_denial(s, ctx, target, needed).await {
+        return e;
+    }
+    if readable {
+        AppError::forbidden(format!("this operation needs {} access", needed.as_str()))
+    } else {
+        AppError::not_found()
     }
 }
 

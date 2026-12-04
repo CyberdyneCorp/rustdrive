@@ -1,7 +1,8 @@
 //! Drives and shared-drive membership. Reached through [`crate::uow::Tx::drives`].
 //!
-//! Use cases decide access through [`crate::ports::authz::AuthzPort`], never by reading
-//! membership here directly.
+//! Use cases decide access through [`crate::ports::authz::AuthzPort`], not by reading
+//! membership here. The one exception: membership changes and shared-drive renames re-read the
+//! caller's own role under the drive's row lock (see `usecases::drives`).
 
 use async_trait::async_trait;
 use rustdrive_domain::{Drive, DriveId, DriveMember, SubjectId, TenantId};
@@ -31,8 +32,9 @@ pub trait DriveRepo: Send {
         owner: &SubjectId,
     ) -> Result<Option<Drive>, AppError>;
 
-    /// Inserts `drive` together with its root folder (ID `drive.root`, named after the drive,
-    /// created by `drive.created_by`) and returns `true`. Returns `false` and inserts nothing
+    /// Inserts `drive` together with its root folder (ID `drive.root`, named after the drive at
+    /// creation, created by `drive.created_by`) and returns `true`. Roots cannot be renamed, so
+    /// [`Self::rename`] leaves the root's name as it was; the drive's name is the one to show. Returns `false` and inserts nothing
     /// when it would be a second personal drive of the same owner (a concurrent first request
     /// won). Fails with `invalid_request` when the drive name is not a valid node name.
     async fn insert_if_absent(&mut self, drive: &Drive) -> Result<bool, AppError>;
@@ -52,6 +54,14 @@ pub trait DriveRepo: Send {
         drive: DriveId,
         subject: &SubjectId,
     ) -> Result<Option<DriveMember>, AppError>;
+
+    /// Whether the drive has an organizer other than `except`.
+    async fn has_other_organizer(
+        &mut self,
+        tenant: TenantId,
+        drive: DriveId,
+        except: &SubjectId,
+    ) -> Result<bool, AppError>;
 
     /// Adds the member or changes their role.
     async fn put_member(&mut self, member: &DriveMember) -> Result<(), AppError>;
