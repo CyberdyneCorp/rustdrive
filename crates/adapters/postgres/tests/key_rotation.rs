@@ -11,6 +11,7 @@ use std::time::Duration;
 use rustdrive_application::content::ContentKeys;
 use rustdrive_application::fakes::{FakeAuditLog, FakeBlobStore, FakeHooks, FakeKms};
 use rustdrive_application::jobs::{Backoff, Finished, JobRegistry, JobRunner, WorkerSettings};
+use rustdrive_application::outbox::Relationships;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
@@ -105,6 +106,7 @@ async fn world(n: u128) -> Option<(World, Vec<(BlobId, Vec<u8>)>)> {
         hooks: Arc::new(FakeHooks::default()),
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
+        relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db.db))),
         settings: Settings::default(),
     };
     let tenant = Provisioner::new(&services, KmsKeyId("test-master".into()))

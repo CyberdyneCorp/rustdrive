@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT after_id, done FROM rebac_backfill_progress\n               WHERE tenant_id = $1 AND step = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "after_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "rebac_backfill_progress",
+            "name": "after_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "done",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "rebac_backfill_progress",
+            "name": "done"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "cde01a6d9c95bf170f6e3739cd97edf4f32572b6b417b9aa505e5b19c81824ef"
+}

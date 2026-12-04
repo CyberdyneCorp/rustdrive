@@ -17,6 +17,8 @@ mod events_write;
 mod idempotency;
 mod jobs;
 mod nodes;
+mod outbox;
+mod rebac_backfill;
 mod singleton;
 mod stars;
 mod tenants;

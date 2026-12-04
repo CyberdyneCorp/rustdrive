@@ -3,9 +3,17 @@
 
 use std::sync::Arc;
 
-use rustdrive_application::ports::AuthzPort;
+use rustdrive_application::ports::{AuthzPort, RebacPort};
 use rustdrive_postgres::{Database, PgAuthz};
+
+use crate::config::Config;
 
 pub fn authz(db: &Database) -> Arc<dyn AuthzPort> {
     Arc::new(PgAuthz::new(db))
+}
+
+/// The `ReBAC` graph relationship writes are delivered to: the Pyloros adapter when
+/// `authz.backend = "pyloros"`. `None` until that adapter is wired here.
+pub fn rebac(_config: &Config) -> Option<Arc<dyn RebacPort>> {
+    None
 }

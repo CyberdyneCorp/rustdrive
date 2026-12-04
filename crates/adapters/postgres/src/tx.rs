@@ -7,8 +7,8 @@
 
 use async_trait::async_trait;
 use rustdrive_application::ports::{
-    BlobRepo, DriveRepo, EventReader, EventWriter, IdempotencyStore, JobQueue, StarRepo,
-    TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
+    BlobRepo, DriveRepo, EventReader, EventWriter, IdempotencyStore, JobQueue, RebacBackfillRepo,
+    RelationshipOutbox, StarRepo, TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
 };
 use rustdrive_application::{AppError, Tx, UnitOfWork};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -103,6 +103,14 @@ impl Tx for PgTx {
     }
 
     fn idempotency(&mut self) -> &mut dyn IdempotencyStore {
+        self
+    }
+
+    fn rebac_backfill(&mut self) -> &mut dyn RebacBackfillRepo {
+        self
+    }
+
+    fn outbox(&mut self) -> &mut dyn RelationshipOutbox {
         self
     }
 

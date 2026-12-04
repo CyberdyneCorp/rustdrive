@@ -7,6 +7,9 @@ use rustdrive_domain::{
 use super::{NodeView, description, ensure_name_free, lock_node, reload, view};
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::outbox::tuples::{enqueue, reparent};
+use crate::outbox::undo::MoveBack;
+use crate::ports::OutboxId;
 use crate::uow::Tx;
 use crate::usecases::{Services, access};
 
@@ -107,26 +110,34 @@ where
     let mut tx = s.uow.begin().await?;
     let node = lock_node(tx.as_mut(), ctx.tenant, cmd.id).await?;
     precondition(&node)?;
+    let mut pending = Vec::new();
     if !edit.is_empty() {
-        apply(tx.as_mut(), s, ctx, node, edit).await?;
+        pending = apply(tx.as_mut(), s, ctx, node.clone(), edit).await?;
     }
     if let Some(starred) = cmd.starred {
         star(tx.as_mut(), ctx, cmd.id, starred).await?;
     }
-    let node = reload(tx.as_mut(), ctx.tenant, cmd.id).await?;
-    let result = view(tx.as_mut(), ctx, node).await?;
+    let after = reload(tx.as_mut(), ctx.tenant, cmd.id).await?;
+    let result = view(tx.as_mut(), ctx, after).await?;
     tx.commit().await?;
+    let undo = MoveBack {
+        before: node,
+        actor: ctx.subject.clone(),
+        at: s.clock.now(),
+    };
+    s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(result)
 }
 
-/// Writes the edit and appends its event, if anything changed.
+/// Writes the edit and appends its event, if anything changed. Returns the outbox entries of
+/// a move.
 async fn apply(
     tx: &mut dyn Tx,
     s: &Services,
     ctx: &RequestContext,
     before: Node,
     edit: Edit,
-) -> Result<(), AppError> {
+) -> Result<Vec<OutboxId>, AppError> {
     if before.is_trashed() {
         return Err(DomainError::TrashState.into());
     }
@@ -143,7 +154,7 @@ async fn apply(
     }
     let renamed = node.name != before.name;
     if node == before && target.is_none() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     if before.is_root() && (renamed || target.is_some()) {
         return Err(DomainError::DriveRoot.into());
@@ -154,8 +165,9 @@ async fn apply(
         None => write_in_place(tx, &node, renamed).await?,
     };
     let event = describe_changes(event, &before, &node);
+    let pending = event.outbox.clone();
     tx.events().append(&event.finish(ctx, &node)).await?;
-    Ok(())
+    Ok(pending)
 }
 
 fn set_confidential(node: &mut Node, flag: bool) -> Result<(), AppError> {
@@ -200,11 +212,19 @@ async fn move_node(
     .check_move(s.settings.max_depth)?;
     ensure_name_free(tx, node.tenant, target.id, &node.name, Some(node.id)).await?;
     tx.tree().move_subtree(node, target.id).await?;
-    let from = node.parent.map(|p| p.to_string());
+    let old_parent = node.parent;
     node.parent = Some(target.id);
     node.depth = depth;
     tx.tree().update(node).await?;
-    Ok(Change::new(EventKind::FileMoved).change("parent", from, target.id.to_string()))
+    let mut change = Change::new(EventKind::FileMoved).change(
+        "parent",
+        old_parent.map(|p| p.to_string()),
+        target.id.to_string(),
+    );
+    if let Some(from) = old_parent {
+        change.outbox = enqueue(tx, reparent(node, from)?).await?;
+    }
+    Ok(change)
 }
 
 /// Adds the changed own-state fields to the event.
@@ -232,6 +252,8 @@ struct Change {
     kind: EventKind,
     fields: Vec<(&'static str, serde_json::Value, serde_json::Value)>,
     audited: bool,
+    /// The `parent` rewrite of a move, to deliver after the commit.
+    outbox: Vec<OutboxId>,
 }
 
 impl Change {
@@ -240,6 +262,7 @@ impl Change {
             kind,
             fields: Vec::new(),
             audited: false,
+            outbox: Vec::new(),
         }
     }
 

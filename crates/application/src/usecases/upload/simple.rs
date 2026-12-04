@@ -9,6 +9,7 @@ use super::target::{self, Placement};
 use crate::content::{ContentHash, Dek, StagedBlob, WriteKeys, copy_staged, encrypt_to_staging};
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
+use crate::outbox::undo::RemoveCreated;
 use crate::ports::blob_store::ByteStream;
 use crate::uow::Tx;
 use crate::usecases::Services;
@@ -106,13 +107,20 @@ async fn commit(
         blob: &blob,
         mime_type,
     };
-    let (node, version) = record_version(s, ctx, tx.as_mut(), content).await?;
+    let (node, version, pending) = record_version(s, ctx, tx.as_mut(), content).await?;
     // Last before the commit: every check that can refuse the upload has passed.
     if let Some(staged) = staged {
         written.copied = Some(blob.clone());
         copy_staged(&*s.blobs, &staged, &blob.object_key).await?;
     }
     tx.commit().await?;
+    let undo = RemoveCreated {
+        tenant: ctx.tenant,
+        node: node.id,
+        actor: ctx.subject.clone(),
+        upload: None,
+    };
+    s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(Uploaded {
         node,
         version,

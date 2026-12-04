@@ -11,6 +11,7 @@ pub mod blob;
 pub mod conventions;
 pub mod jobs;
 pub mod kms;
+pub mod outbox;
 pub mod postgres;
 
 use std::sync::Arc;
@@ -41,6 +42,7 @@ pub fn app_state(config: &Config, db: &Database, blobs: Arc<dyn BlobStore>) -> A
         hooks: Arc::new(AcceptAll),
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
+        relationships: outbox::relationships(config, db),
         settings: config.app_settings(),
     };
     let tenants = Provisioner::new(&services, KmsKeyId(config.kms.key_id.clone()));

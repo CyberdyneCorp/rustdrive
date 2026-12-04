@@ -34,6 +34,7 @@ use rustdrive_domain::{DomainError, DriveId, Node, NodeId, NodeKind, NodeName, T
 
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::outbox::tuples::{enqueue, reparent};
 use crate::ports::page::PageRequest;
 use crate::ports::tree_repo::{ChildQuery, DeletedNode};
 use crate::uow::Tx;
@@ -145,7 +146,11 @@ async fn list_all(
 /// Items inside the subtree that were trashed on their own (before their folder) are trash
 /// roots the user still sees in the trash: they move, still trashed, to the drive root
 /// instead of dying with the folder, so restoring them later lands at the root (decision A13).
-async fn remove_subtree(tx: &mut dyn Tx, tenant: TenantId, id: NodeId) -> Result<usize, AppError> {
+pub(crate) async fn remove_subtree(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    id: NodeId,
+) -> Result<usize, AppError> {
     rescue_trash_roots(tx, tenant, id).await?;
     let deleted: Vec<DeletedNode> = tx.tree().delete_subtree(tenant, id).await?;
     for blob in deleted.iter().flat_map(|d| &d.blobs) {
@@ -165,6 +170,7 @@ async fn drive_root(tx: &mut dyn Tx, tenant: TenantId, drive: DriveId) -> Result
 
 /// Moves every separate trash root under `id` (excluded) to the drive root, keeping it
 /// trashed. Parents come before children, so a nested root moves out of its moved parent.
+/// Their `parent` rewrites go through the outbox and the relay delivers them.
 async fn rescue_trash_roots(tx: &mut dyn Tx, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
     let roots: Vec<Node> = list_all(tx, tenant, Listing::Subtree(id))
         .await?
@@ -177,6 +183,13 @@ async fn rescue_trash_roots(tx: &mut dyn Tx, tenant: TenantId, id: NodeId) -> Re
     let drive_root = drive_root(tx, tenant, first.drive).await?;
     for node in &roots {
         tx.tree().move_subtree(node, drive_root).await?;
+        if let Some(old) = node.parent {
+            let moved = Node {
+                parent: Some(drive_root),
+                ..node.clone()
+            };
+            enqueue(tx, reparent(&moved, old)?).await?;
+        }
     }
     Ok(())
 }

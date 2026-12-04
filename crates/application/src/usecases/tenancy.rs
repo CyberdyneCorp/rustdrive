@@ -22,6 +22,9 @@ use rustdrive_domain::{
 
 use crate::auth::{Caller, TenantResolver};
 use crate::error::AppError;
+use crate::outbox::Relationships;
+use crate::outbox::tuples::{enqueue, new_drive, writes};
+use crate::outbox::undo::KeepDrive;
 use crate::ports::kms::{KeyMaterial, KmsKeyId};
 use crate::ports::{Clock, IdGen, Kms};
 use crate::uow::UnitOfWork;
@@ -41,6 +44,7 @@ pub struct Provisioner {
     kms: Arc<dyn Kms>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGen>,
+    relationships: Relationships,
     /// The KMS master key that wraps new tenants' KEKs and secrets (`kms.key_id`).
     master_key: KmsKeyId,
 }
@@ -52,6 +56,7 @@ impl Provisioner {
             kms: services.kms.clone(),
             clock: services.clock.clone(),
             ids: services.ids.clone(),
+            relationships: services.relationships.clone(),
             master_key,
         }
     }
@@ -107,7 +112,11 @@ impl Provisioner {
             return self.existing_personal_drive(tenant, owner).await;
         }
         tx.events().append(&drive_created(&drive)).await?;
+        let pending = enqueue(tx.as_mut(), writes(new_drive(&drive)?)).await?;
         tx.commit().await?;
+        self.relationships
+            .deliver(tenant, &pending, &KeepDrive)
+            .await?;
         Ok(drive)
     }
 

@@ -17,6 +17,9 @@ use super::create::created_event;
 use super::{Listing, NodeView, ensure_name_free, free_name, list_all, lock_node, reload, view};
 use crate::context::RequestContext;
 use crate::error::AppError;
+use crate::outbox::tuples::enqueue_parents;
+use crate::outbox::undo::RemoveCreated;
+use crate::ports::OutboxId;
 use crate::uow::Tx;
 use crate::usecases::{Services, access};
 
@@ -52,9 +55,16 @@ pub async fn copy_node(
 
     let mut tx = s.uow.begin().await?;
     let copier = Copier { s, ctx };
-    let copy = copier.run(tx.as_mut(), cmd.source, target, name).await?;
+    let (copy, pending) = copier.run(tx.as_mut(), cmd.source, target, name).await?;
+    let undo = RemoveCreated {
+        tenant: ctx.tenant,
+        node: copy.id,
+        actor: ctx.subject.clone(),
+        upload: None,
+    };
     let result = view(tx.as_mut(), ctx, copy).await?;
     tx.commit().await?;
+    s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(result)
 }
 
@@ -82,7 +92,7 @@ impl Copier<'_> {
         source: NodeId,
         target: NodeId,
         name: Option<NodeName>,
-    ) -> Result<Node, AppError> {
+    ) -> Result<(Node, Vec<OutboxId>), AppError> {
         let tenant = self.ctx.tenant;
         let source = reload(tx, tenant, source).await?;
         if source.is_trashed() {
@@ -105,10 +115,12 @@ impl Copier<'_> {
             Vec::new()
         };
         let copy = self.copy_one(tx, &source, &target, name.clone()).await?;
-        self.copy_subtree(tx, &source, &copy, subtree).await?;
+        let mut copies = vec![copy.clone()];
+        copies.extend(self.copy_subtree(tx, &source, &copy, subtree).await?);
         let event = created_event(self.ctx, &copy, &target).field("copy_of", source.id.to_string());
         tx.events().append(&event).await?;
-        Ok(copy)
+        let pending = enqueue_parents(tx, &copies).await?;
+        Ok((copy, pending))
     }
 
     /// Same drive, a live folder as target, and the nesting limit for the source's subtree.
@@ -130,15 +142,17 @@ impl Copier<'_> {
         Ok(())
     }
 
-    /// Copies the live nodes of `subtree` (parents before children) under `copy`.
+    /// Copies the live nodes of `subtree` (parents before children) under `copy`; returns the
+    /// copies.
     async fn copy_subtree(
         &self,
         tx: &mut dyn Tx,
         source: &Node,
         copy: &Node,
         subtree: Vec<Node>,
-    ) -> Result<(), AppError> {
+    ) -> Result<Vec<Node>, AppError> {
         let mut copies: HashMap<NodeId, Node> = HashMap::from([(source.id, copy.clone())]);
+        let mut created = Vec::new();
         for node in subtree.into_iter().filter(|n| !n.is_trashed()) {
             // A trashed folder's descendants are trashed too, so every live node's parent was
             // copied before it.
@@ -146,9 +160,10 @@ impl Copier<'_> {
                 continue;
             };
             let child = self.copy_one(tx, &node, &parent, node.name.clone()).await?;
+            created.push(child.clone());
             copies.insert(node.id, child);
         }
-        Ok(())
+        Ok(created)
     }
 
     /// One node copied under `parent` as `name`, sharing the current version's blob.
