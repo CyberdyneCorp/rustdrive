@@ -1,8 +1,26 @@
 # Phase 1 (core drive): parallel work-stream plan
 
-## 0. Blocker to fix before any worktree is created
+## 0. Decisions taken before wave 1
 
-1. **Phase 0 is not committed.** `crates/`, `migrations/`, `scripts/`, `Cargo.*`, `docs/operations.md`, etc. are untracked. A `git worktree` branches from a commit, so none of the parallel agents would see phase 0. Commit phase 0 on `feat/phase-0-foundations` and use that commit as the base for phase 1. Merging it to main first is better.
+These resolve the ambiguities in section 4. W1-CORE writes them into `design.md` and adjusts the spec deltas; every other stream treats them as fixed.
+
+| # | Decision |
+|---|---|
+| A1 | `application → crypto` is allowed: crypto is a pure crate with no I/O. The dependency script allows it. |
+| A2 | Migrations stay forward-only (sqlx simple). Task 1.3 verifies "applies cleanly, and a second run applies nothing" instead of revert. |
+| A3 | Audit: the commit transaction writes an event flagged `audited`; a singleton audit writer appends the hash-chain entry asynchronously. Only the audit writer's DB role may INSERT into `audit_log`; it uses `database.audit_url` (defaults to `database.url` in dev). Spec wording "in the same transaction" changes accordingly. |
+| A4 | Effective permissions = static role → permission table ∪ the `org_permissions` claim. Names: `drive.create_shared`, `drive.admin.audit`, `drive.admin.keys`, `drive.admin.jobs`. |
+| A5 | Denials emit an `authz.denied` event, excluded from the change feed and audited in the caller's resolved tenant. |
+| A6 | `ensure_path` lives in application and is tested there only; no path-based endpoint in phase 1. |
+| A7 | tus chunks must be a multiple of 5 MiB except the last (413/400 otherwise, advertised in OPTIONS). tus uploads use a random DEK and dedup by locator at commit; convergent DEKs apply to simple uploads only. |
+| A8 | Locator and object key are distinct HMACs under distinct tenant secrets. |
+| A9 | DTOs live in a new pure crate `crates/api-types` (serde + utoipa), used by `http` and `client`. The client is hand-written on those types; `openapi/rustdrive.json` (3.1) is generated and diff-checked. |
+| A10 | Metrics: `metrics` + `metrics-exporter-prometheus`, served at `/metrics` on `observability.metrics_addr` (default `127.0.0.1:9464`) by every role. |
+| A11 | W1 adds `node_stars`, `tenant_keks`, `key_rotations`, and an `xid8` column on `events` (default `pg_current_xact_id()`). |
+| A12 | Guests get no personal drive. |
+| A13 | Restoring a node whose parent is gone or trashed restores it to the drive root (with the conflict suffix). |
+| A14 | Idempotency-Key stores only JSON create responses (≤ 64 KiB); upload and streaming POSTs ignore the header. |
+| A15 | A caller who cannot read a node gets 404; one who can read it but lacks the needed permission gets 403. |
 
 ## 1. Conventions every stream follows (decided and landed by W1-CORE)
 
@@ -126,7 +144,7 @@ Critical path: W1-CORE → W2-CONTENT → W3-UPLOAD → W4-E2E. Peak parallelism
 
 ## 4. Ambiguities and conflicts with phase 0 as built
 
-1. **Phase 0 is not committed or complete** (see section 0). Proposal "Impact" lists `domain`, `application`, `crypto`, `postgres`, `auth-pyloros`, `http` and `client` as new crates, but they already exist as skeletons. Only `adapters/kms` is new.
+1. Proposal "Impact" lists `domain`, `application`, `crypto`, `postgres`, `auth-pyloros`, `http` and `client` as new crates, but they already exist as skeletons. Only `adapters/kms` is new.
 2. "`adapters/rustfs` gains multipart staging and copy": the `BlobStore` port and the RustFS adapter already have `copy`, `create/upload/complete/abort_multipart`. The only remaining piece is a staging key convention, so no rustfs stream is needed.
 3. **1.3 "applies and reverts cleanly"**: phase 0 uses sqlx simple (irreversible) migrations and has no revert command. Either add `.down.sql` files and `migrate --revert`, or drop the revert requirement.
 4. **`application` → `crypto` is forbidden** by the dependency-direction script. This needs a decision (section 1).

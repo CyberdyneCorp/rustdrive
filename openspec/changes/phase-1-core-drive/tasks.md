@@ -4,7 +4,7 @@
 
 - [ ] 1.1 Create `domain` crate with tenant, drive, node, version, blob and event types and invariants (unique sibling names, no cycles); verify with unit tests for each invariant
 - [ ] 1.2 Create `application` crate with ports (`BlobStore`, `Kms`, `MetadataRepo`, `AuthPort`, `AuthzPort`, `JobQueue`, `EventBus`, `AuditLog`, `HookRunner`, `Clock`, `IdGen`) and in-memory fakes; verify `cargo test -p application` runs a create-folder use case against fakes
-- [ ] 1.3 Add migrations for tenants, drives, drive_members, nodes, versions, blobs, uploads, events, jobs, idempotency_keys, audit_log, audit_checkpoints with tenant_id everywhere; verify `rustdrive migrate` applies and reverts cleanly in CI
+- [ ] 1.3 Add migrations for tenants, drives, drive_members, nodes, versions, blobs, uploads, events, jobs, idempotency_keys, audit_log, audit_checkpoints with tenant_id everywhere; verify `rustdrive migrate` applies cleanly in CI and a second run applies nothing
 
 ## 2. Crypto
 
