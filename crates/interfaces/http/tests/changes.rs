@@ -11,9 +11,12 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::UnitOfWork;
-use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::fakes::{FakeAuthenticator, FakeSingletonLock, FakeWorld};
+use rustdrive_application::jobs::SingletonTask;
+use rustdrive_application::ports::SingletonLock;
+use rustdrive_application::usecases::changes::purge::{EventPurge, GRACE};
 use rustdrive_domain::{EventKind, NewEvent, Node, Scope, SubjectId};
-use rustdrive_http::{ApiState, AppState, router};
+use rustdrive_http::{ApiState, AppState, PageTokens, router_with_page_tokens};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -28,6 +31,13 @@ struct Api {
 
 fn api() -> Api {
     let world = FakeWorld::new();
+    let app = app(&world, world.services.settings.event_retention);
+    Api { world, app }
+}
+
+/// A router over `world` whose feed keeps events for `retention`. Every router signs cursors
+/// with the same key, like the nodes of one cluster.
+fn app(world: &FakeWorld, retention: Duration) -> axum::Router {
     let auth = FakeAuthenticator::default();
     auth.insert(ALICE, world.ctx("alice"));
     let mut reader = world.ctx("alice");
@@ -41,14 +51,13 @@ fn api() -> Api {
         draining: Arc::new(AtomicBool::new(false)),
         probe_timeout: Duration::from_secs(1),
     };
+    let mut services = world.services.clone();
+    services.settings.event_retention = retention;
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        services: Arc::new(services),
     };
-    Api {
-        world,
-        app: router(health, state),
-    }
+    router_with_page_tokens(health, state, PageTokens::new(b"changes-test-key"))
 }
 
 impl Api {
@@ -200,6 +209,57 @@ async fn a_cursor_past_the_retention_window_is_410() {
     assert_eq!(body["code"], "cursor_expired");
     let (status, _) = api.changes(&format!("cursor={fresh}"), ALICE).await;
     assert_eq!(status, StatusCode::OK, "each response renews the cursor");
+}
+
+/// Regression: paging through an old backlog used to re-sign the page's position with a fresh
+/// expiry, so a cursor could outlive the events after it and resume across a purge with a 200
+/// and a silent gap.
+#[tokio::test]
+async fn a_backlog_cursor_expires_with_its_events_not_when_it_was_signed() {
+    let api = api();
+    let (_, root) = api.world.personal_drive("alice").await;
+    let start = api.start(ALICE).await;
+    for n in 0..3 {
+        api.rename(&root, &format!("n{n}")).await;
+    }
+    let retention = api.world.services.settings.event_retention;
+    let day = Duration::from_hours(24);
+    api.world.clock.advance(retention.checked_sub(day).unwrap());
+    let (status, body) = api
+        .changes(&format!("cursor={start}&pageSize=1"), ALICE)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(names(&body), ["n0"]);
+    let saved = body["nextCursor"].as_str().unwrap().to_owned();
+
+    api.world.clock.advance(GRACE + 2 * day);
+    let purge = EventPurge::new(api.world.uow.clone(), api.world.clock.clone(), retention);
+    let lock = FakeSingletonLock::default();
+    let mut guard = lock.try_acquire(purge.name()).await.unwrap().unwrap();
+    purge.tick(guard.as_mut()).await.unwrap();
+    assert_eq!(api.world.uow.state().await.events.events.len(), 0, "purged");
+
+    let (status, body) = api.changes(&format!("cursor={saved}"), ALICE).await;
+    assert_eq!(status, StatusCode::GONE, "{body}");
+    assert_eq!(body["code"], "cursor_expired");
+}
+
+#[tokio::test]
+async fn lowering_the_retention_expires_cursors_signed_under_the_longer_one() {
+    let api = api();
+    let cursor = api.start(ALICE).await;
+    api.world.clock.advance(Duration::from_hours(24 * 10));
+    let (status, _) = api.changes(&format!("cursor={cursor}"), ALICE).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let shorter = app(&api.world, Duration::from_hours(24 * 7));
+    let req = Request::builder()
+        .uri(format!("/v1/changes?cursor={cursor}"))
+        .header("authorization", format!("Bearer {ALICE}"))
+        .body(Body::empty())
+        .unwrap();
+    let res = shorter.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::GONE);
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@ use super::*;
 use crate::error::ErrorCode;
 use crate::fakes::{FakeSingletonLock, FakeWorld};
 use crate::jobs::SingletonTask;
-use crate::ports::SingletonLock;
+use crate::ports::{Clock, SingletonLock};
 use crate::uow::UnitOfWork;
 
 async fn append(world: &FakeWorld, event: NewEvent) -> EventSeq {
@@ -57,14 +57,14 @@ async fn resume_after_disconnect_returns_the_changes_in_commit_order() {
     for n in 0..5 {
         written.push(rename(&world, &root, "alice", &format!("n{n}")).await);
     }
-    let page = list(&world, "alice", start).await;
+    let page = list(&world, "alice", start.seq).await;
 
     assert_eq!(seqs(&page), written);
-    assert_eq!(page.next, written[4]);
+    assert_eq!(page.next.seq, written[4]);
     assert_eq!(page.events[4].payload["name"]["new"], "n4");
-    let again = list(&world, "alice", start).await;
+    let again = list(&world, "alice", start.seq).await;
     assert_eq!(again, page, "the same cursor returns the same events");
-    let caught_up = list(&world, "alice", page.next).await;
+    let caught_up = list(&world, "alice", page.next.seq).await;
     assert_eq!(caught_up.events, []);
     assert_eq!(caught_up.next, page.next);
 }
@@ -109,7 +109,7 @@ async fn access_is_checked_when_reading_not_when_writing() {
 
     let page = list(&world, "bob", EventSeq(0)).await;
     assert_eq!(page.events, [], "removed members see none of it");
-    assert!(page.next > EventSeq(0), "the cursor still advances");
+    assert!(page.next.seq > EventSeq(0), "the cursor still advances");
 }
 
 #[tokio::test]
@@ -165,11 +165,11 @@ async fn pages_resume_where_the_previous_one_stopped() {
             break;
         }
         assert_eq!(
-            page.next,
+            page.next.seq,
             *seen.last().unwrap(),
             "a full page stops at its last event"
         );
-        cmd.after = page.next;
+        cmd.after = page.next.seq;
     }
     assert_eq!(seen, written);
     assert_eq!(sizes, [2, 2, 1]);
@@ -264,4 +264,44 @@ async fn the_purge_deletes_events_past_retention_and_grace_only() {
     assert!(!left.contains(&old));
     assert_eq!(left, [edge, fresh]);
     assert_eq!(purge.interval(), Duration::from_mins(10));
+}
+
+/// Regression: a full page's position is as old as its last event, so its cursor cannot be
+/// renewed past the purge by paging through an old backlog.
+#[tokio::test]
+async fn a_position_is_as_old_as_the_backlog_it_points_into() {
+    let world = FakeWorld::new();
+    let (_, root) = world.personal_drive("alice").await;
+    let written_at = world.clock.now();
+    rename(&world, &root, "alice", "a").await;
+    rename(&world, &root, "alice", "b").await;
+    world.clock.advance(Duration::from_hours(24 * 29));
+    let now = world.clock.now();
+    let ctx = world.ctx("alice");
+
+    let start = start_cursor(&world.services, &ctx).await.unwrap();
+    assert_eq!(start.at, now);
+    let mut cmd = ListChanges {
+        after: EventSeq(0),
+        drive: None,
+        limit: 1,
+    };
+    let full = list_changes(&world.services, &ctx, &cmd).await.unwrap();
+    assert_eq!(
+        full.next.at, written_at,
+        "a full page: its last event's time"
+    );
+
+    cmd.limit = 10;
+    let short = list_changes(&world.services, &ctx, &cmd).await.unwrap();
+    assert_eq!(short.next.at, now, "a short page: the end of the feed, now");
+    cmd.after = short.next.seq;
+    let empty = list_changes(&world.services, &ctx, &cmd).await.unwrap();
+    assert_eq!(
+        empty.next,
+        FeedPosition {
+            seq: cmd.after,
+            at: now
+        }
+    );
 }

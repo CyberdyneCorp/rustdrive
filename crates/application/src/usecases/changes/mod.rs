@@ -4,8 +4,9 @@
 //! - **Positions** are event sequence numbers. Listings stop at the safe watermark
 //!   ([`EventReader::safe_watermark`](crate::ports::EventReader::safe_watermark)), so an event
 //!   that commits late is never skipped: a position is only handed out once every lower
-//!   number is final. The HTTP layer signs positions into opaque cursors that expire with the
-//!   retention window (410 `cursor_expired`).
+//!   number is final. Each position carries its time ([`FeedPosition::at`]); the HTTP layer
+//!   signs positions into opaque cursors that expire `retention` after that time (410
+//!   `cursor_expired`), however recently they were handed out.
 //! - **Read-time authorization**: only events of drives the caller can read *now* are
 //!   returned; kinds hidden from the feed (denials, keys, admin actions; decision A5) never
 //!   are, and actor-only kinds (stars) only to their actor.
@@ -13,7 +14,7 @@
 
 pub mod purge;
 
-use rustdrive_domain::{Access, DriveId, Event, EventSeq};
+use rustdrive_domain::{Access, DriveId, Event, EventSeq, Timestamp};
 
 use crate::context::RequestContext;
 use crate::error::AppError;
@@ -37,6 +38,17 @@ pub struct ListChanges {
     pub limit: u16,
 }
 
+/// A place in the feed and how old it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeedPosition {
+    pub seq: EventSeq,
+    /// No event after `seq` is older than this (up to transaction length, which the purge's
+    /// `GRACE` covers): the time of the event at `seq`, or when `seq` was the end of the feed.
+    /// A cursor for this position must expire `retention` after `at`, so it never outlives the
+    /// events it resumes from.
+    pub at: Timestamp,
+}
+
 /// One page of the feed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChangePage {
@@ -44,15 +56,16 @@ pub struct ChangePage {
     pub events: Vec<Event>,
     /// Where the next listing resumes. A full page (`limit` events) means more may follow at
     /// once; a shorter one means the caller is up to date.
-    pub next: EventSeq,
+    pub next: FeedPosition,
 }
 
 /// The current end of the feed: listing from here returns only later changes.
-pub async fn start_cursor(s: &Services, _ctx: &RequestContext) -> Result<EventSeq, AppError> {
+pub async fn start_cursor(s: &Services, _ctx: &RequestContext) -> Result<FeedPosition, AppError> {
+    let at = s.clock.now();
     let mut tx = s.uow.begin().await?;
-    let watermark = tx.event_reader().safe_watermark().await?;
+    let seq = tx.event_reader().safe_watermark().await?;
     tx.commit().await?;
-    Ok(watermark)
+    Ok(FeedPosition { seq, at })
 }
 
 /// Events after `cmd.after` that the caller may see, in commit order.
@@ -63,13 +76,18 @@ pub async fn list_changes(
 ) -> Result<ChangePage, AppError> {
     let drives = readable_drives(s, ctx, cmd.drive).await?;
     let limit = cmd.limit.clamp(1, MAX_PAGE_SIZE);
+    let now = s.clock.now();
     let mut tx = s.uow.begin().await?;
     let reader = tx.event_reader();
     let up_to = reader.safe_watermark().await?;
     if up_to <= cmd.after {
+        // Nothing after `cmd.after` has committed yet, so the position is current.
         return Ok(ChangePage {
             events: Vec::new(),
-            next: cmd.after,
+            next: FeedPosition {
+                seq: cmd.after,
+                at: now,
+            },
         });
     }
     let query = EventQuery {
@@ -83,8 +101,15 @@ pub async fn list_changes(
     let events = reader.read(&query).await?;
     tx.commit().await?;
     let next = match events.last() {
-        Some(last) if events.len() == usize::from(limit) => last.seq,
-        _ => up_to,
+        // A full page stops inside the backlog: the position is as old as its last event.
+        Some(last) if events.len() == usize::from(limit) => FeedPosition {
+            seq: last.seq,
+            at: last.at.min(now),
+        },
+        _ => FeedPosition {
+            seq: up_to,
+            at: now,
+        },
     };
     Ok(ChangePage { events, next })
 }

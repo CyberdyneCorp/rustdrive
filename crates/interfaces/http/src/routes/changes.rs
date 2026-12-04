@@ -2,10 +2,14 @@
 //! `rustdrive_application::usecases::changes`; this file maps HTTP to them and signs feed
 //! positions into cursors (`docs/api/changes.md`).
 
+use std::time::Duration;
+
 use axum::extract::State;
 use rustdrive_api_types::changes::{Change, ChangeList, ListChangesQuery, StartCursor};
 use rustdrive_application::ports::page::PageCursor;
-use rustdrive_application::usecases::changes::{self as uc, DEFAULT_PAGE_SIZE, ListChanges};
+use rustdrive_application::usecases::changes::{
+    self as uc, DEFAULT_PAGE_SIZE, FeedPosition, ListChanges,
+};
 use rustdrive_application::{ErrorCode, RequestContext};
 use rustdrive_domain::{DriveId, Event, EventSeq, Timestamp};
 
@@ -71,19 +75,28 @@ pub(crate) async fn list_changes(
     }))
 }
 
-/// Feed positions as signed page tokens, valid for the event retention window.
+/// Feed positions as signed page tokens: `"{seq}:{at}"`, with `at` the position's time in Unix
+/// seconds.
+///
+/// A cursor expires `retention` after its position's time, not after it was signed: re-signing
+/// an old backlog position must not give it a fresh lease past the purge. `verify` also checks
+/// `at` against the retention in force now, so lowering `changes.retention_days` expires
+/// cursors signed under the longer window.
 ///
 /// A cursor is bound to the tenant only, not to `driveId`: positions are global, so a client
 /// may change its drive filter between calls.
 struct Cursors {
     tokens: PageTokens,
+    retention: Duration,
     now: Timestamp,
 }
 
 impl Cursors {
     fn new(app: &AppState, tokens: PageTokens) -> Self {
+        let retention = app.services.settings.event_retention;
         Self {
-            tokens: tokens.with_ttl(app.services.settings.event_retention),
+            tokens: tokens.with_ttl(retention),
+            retention,
             now: app.services.clock.now(),
         }
     }
@@ -92,11 +105,12 @@ impl Cursors {
         QueryBinding::new("changes")
     }
 
-    fn sign(&self, ctx: &RequestContext, position: EventSeq) -> ApiResult<String> {
-        let cursor = PageCursor(position.0.to_string());
+    fn sign(&self, ctx: &RequestContext, position: FeedPosition) -> ApiResult<String> {
+        let at = position.at.min(self.now);
+        let cursor = PageCursor(format!("{}:{}", position.seq.0, at.unix_timestamp()));
         Ok(self
             .tokens
-            .sign(ctx.tenant, &Self::binding(), &cursor, self.now)?)
+            .sign(ctx.tenant, &Self::binding(), &cursor, at)?)
     }
 
     fn verify(&self, ctx: &RequestContext, token: &str) -> ApiResult<EventSeq> {
@@ -104,18 +118,30 @@ impl Cursors {
             .tokens
             .verify(ctx.tenant, &Self::binding(), token, self.now)
             .map_err(|e| match e.code() {
-                ErrorCode::CursorExpired => ApiError::new(
-                    ErrorCode::CursorExpired,
-                    "the cursor is older than the retention window; resync and fetch a new start cursor",
-                ),
+                ErrorCode::CursorExpired => expired(),
                 _ => e,
             })?;
-        cursor
-            .0
-            .parse()
-            .map(EventSeq)
-            .map_err(|_| ApiError::new(ErrorCode::InvalidRequest, "the cursor is invalid"))
+        let (seq, at) = parse_cursor(&cursor.0)
+            .ok_or_else(|| ApiError::new(ErrorCode::InvalidRequest, "the cursor is invalid"))?;
+        let retention = i64::try_from(self.retention.as_secs()).unwrap_or(i64::MAX);
+        if at.saturating_add(retention) <= self.now.unix_timestamp() {
+            return Err(expired());
+        }
+        Ok(seq)
     }
+}
+
+/// `"{seq}:{at}"` as signed by [`Cursors::sign`].
+fn parse_cursor(cursor: &str) -> Option<(EventSeq, i64)> {
+    let (seq, at) = cursor.split_once(':')?;
+    Some((EventSeq(seq.parse().ok()?), at.parse().ok()?))
+}
+
+fn expired() -> ApiError {
+    ApiError::new(
+        ErrorCode::CursorExpired,
+        "the cursor is older than the retention window; resync and fetch a new start cursor",
+    )
 }
 
 fn change_dto(event: Event) -> Change {

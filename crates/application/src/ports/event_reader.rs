@@ -65,7 +65,9 @@ pub trait EventReader: Send {
     /// Matching events in sequence order.
     async fn read(&mut self, query: &EventQuery) -> Result<Vec<Event>, AppError>;
 
-    /// The oldest event of `tenant` still retained; cursors before it get 410.
+    /// The oldest event of `tenant` still retained. Informational (operations, tests): the feed
+    /// does not use it to expire cursors, because a gap before it may hold only other tenants'
+    /// events. Cursors expire by the age of their position instead (`usecases::changes`).
     async fn oldest(&mut self, tenant: TenantId) -> Result<Option<EventSeq>, AppError>;
 
     /// Deletes up to `limit` events older than `before` in any tenant (retention). Returns how

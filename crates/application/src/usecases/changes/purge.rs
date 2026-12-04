@@ -1,9 +1,11 @@
 //! Event retention: the `changes.purge` singleton deletes events past the retention window.
 //!
-//! Change-feed cursors expire `retention` after they are issued. An event's time is its
-//! transaction's start, so an event that committed just after a cursor was issued can be a
-//! little older than the cursor. The purge therefore keeps events for [`GRACE`] beyond the
-//! window: a cursor that has not expired never resumes past a purged event.
+//! Change-feed cursors expire `retention` after their position's time
+//! ([`super::FeedPosition::at`]), not after they were handed out, and are checked against the
+//! retention in force when they come back. An event's time is its transaction's start, so an
+//! event after a position can be a little older than the position. The purge therefore keeps
+//! events for [`GRACE`] beyond the window: a cursor that has not expired never resumes past a
+//! purged event.
 
 use std::fmt;
 use std::sync::Arc;
