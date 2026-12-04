@@ -1,8 +1,15 @@
-//! Trash, restore and empty the trash (owned by W3-TREE).
+//! Trash, restore and empty the trash (owned by W3-TREE). The rules live in
+//! `rustdrive_application::usecases::tree`; this file maps HTTP to them.
 
+use axum::extract::State;
 use rustdrive_api_types::files::{File, FileList, TrashQuery};
+use rustdrive_application::usecases::tree as uc;
+use rustdrive_domain::{DriveId, NodeId};
 
+use super::files::{file_list, page_request, tagged};
 use super::prelude::*;
+use crate::conventions::{PageTokens, QueryBinding, Tagged};
+use crate::state::AppState;
 
 /// Move a file or folder (with its subtree) to the trash.
 #[utoipa::path(
@@ -18,16 +25,19 @@ use super::prelude::*;
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn trash_file(
-    _caller: RequireScope<Write>,
-    ApiPath(_id): ApiPath<Uuid>,
-) -> ApiResult<Json<File>> {
-    Err(ApiError::not_implemented("files.trash"))
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiPath(id): ApiPath<Uuid>,
+) -> ApiResult<Tagged<Json<File>>> {
+    let view = uc::trash_node(&app.services, &ctx, NodeId::from_uuid(id)).await?;
+    Ok(tagged(&view))
 }
 
 /// Restore a trashed file or folder.
 ///
 /// It returns to its original parent, or to the drive root when that parent is gone or
-/// trashed; a taken name gets a ` (n)` suffix.
+/// trashed; a taken name gets a ` (n)` suffix. Items trashed together with a folder come back
+/// by restoring that folder.
 #[utoipa::path(
     post,
     path = "/v1/files/{fileId}/restore",
@@ -41,10 +51,12 @@ pub(crate) async fn trash_file(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn restore_file(
-    _caller: RequireScope<Write>,
-    ApiPath(_id): ApiPath<Uuid>,
-) -> ApiResult<Json<File>> {
-    Err(ApiError::not_implemented("files.restore"))
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiPath(id): ApiPath<Uuid>,
+) -> ApiResult<Tagged<Json<File>>> {
+    let view = uc::restore_node(&app.services, &ctx, NodeId::from_uuid(id)).await?;
+    Ok(tagged(&view))
 }
 
 /// List what was trashed in a drive, newest first.
@@ -61,10 +73,21 @@ pub(crate) async fn restore_file(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_trash(
-    _caller: RequireScope<Read>,
-    ApiQuery(_query): ApiQuery<TrashQuery>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Read>,
+    tokens: PageTokens,
+    ApiQuery(query): ApiQuery<TrashQuery>,
 ) -> ApiResult<Json<FileList>> {
-    Err(ApiError::not_implemented("trash.list"))
+    let binding = QueryBinding::new("trash.list").param("driveId", &query.drive_id.to_string());
+    let now = app.services.clock.now();
+    let after = tokens.verify_opt(ctx.tenant, &binding, query.page_token.as_deref(), now)?;
+    let page = page_request(after, query.page_size);
+    let drive = DriveId::from_uuid(query.drive_id);
+    let listed = uc::list_trash(&app.services, &ctx, drive, &page).await?;
+    let list = file_list(listed, |cursor| {
+        tokens.sign(ctx.tenant, &binding, cursor, now)
+    })?;
+    Ok(Json(list))
 }
 
 /// Permanently delete everything in a drive's trash (manage access only).
@@ -81,8 +104,10 @@ pub(crate) async fn list_trash(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn empty_trash(
-    _caller: RequireScope<Write>,
-    ApiQuery(_query): ApiQuery<TrashQuery>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiQuery(query): ApiQuery<TrashQuery>,
 ) -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented("trash.empty"))
+    uc::empty_trash(&app.services, &ctx, DriveId::from_uuid(query.drive_id)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

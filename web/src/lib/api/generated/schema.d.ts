@@ -329,7 +329,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Copy a file or folder subtree. Content is shared by reference: no bytes are copied. */
+        /**
+         * Copy a file or folder subtree. Content is shared by reference: no bytes are copied.
+         * @description Without `name` the copy keeps the source's name, suffixed ` (n)` when it is taken; an
+         *     explicit name that is taken answers 409 `name_conflict`.
+         */
         post: operations["copyFile"];
         delete?: never;
         options?: never;
@@ -349,7 +353,8 @@ export interface paths {
         /**
          * Restore a trashed file or folder.
          * @description It returns to its original parent, or to the drive root when that parent is gone or
-         *     trashed; a taken name gets a ` (n)` suffix.
+         *     trashed; a taken name gets a ` (n)` suffix. Items trashed together with a folder come back
+         *     by restoring that folder.
          */
         post: operations["restoreFile"];
         delete?: never;
