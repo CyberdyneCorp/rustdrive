@@ -428,8 +428,30 @@ pub async fn promote_staged(
     promote_with(store, staged, blob_key, MAX_SINGLE_COPY, COPY_PART_LEN).await
 }
 
+/// Copies the staged object to the blob object `blob_key` like [`promote_staged`], but keeps
+/// the staging object: a commit that may still roll back copies first and discards staging
+/// only once its transaction committed, so a retry finds the staged content again.
+pub async fn copy_staged(
+    store: &dyn BlobStore,
+    staged: &StagedBlob,
+    blob_key: &str,
+) -> Result<(), AppError> {
+    copy_with(store, staged, blob_key, MAX_SINGLE_COPY, COPY_PART_LEN).await
+}
+
 /// [`promote_staged`] with explicit limits, so tests can cross them with small objects.
 pub(super) async fn promote_with(
+    store: &dyn BlobStore,
+    staged: &StagedBlob,
+    blob_key: &str,
+    single_copy_max: u64,
+    min_part_len: u64,
+) -> Result<(), AppError> {
+    copy_with(store, staged, blob_key, single_copy_max, min_part_len).await?;
+    Ok(store.delete(&staged.key).await?)
+}
+
+async fn copy_with(
     store: &dyn BlobStore,
     staged: &StagedBlob,
     blob_key: &str,
@@ -443,7 +465,7 @@ pub(super) async fn promote_with(
         let part_len = min_part_len.max(len.div_ceil(MAX_PARTS));
         copy_in_parts(store, &staged.key, blob_key, len, part_len).await?;
     }
-    Ok(store.delete(&staged.key).await?)
+    Ok(())
 }
 
 /// Copies `len` bytes of `from` to `to` as a multipart upload, aborting it on failure.

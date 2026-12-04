@@ -55,8 +55,8 @@ mod tests;
 pub use keys::{ContentKeys, DEFAULT_KEY_TTL, WriteKeys, cipher_kind};
 pub use read::{PlainStream, RangeSpec, read_plan, read_range};
 pub use staging::{
-    MAX_SINGLE_COPY, MIN_PART_SIZE, StagedBlob, StagingCheckpoint, StagingWriter, discard_staged,
-    encrypt_to_staging, promote_staged,
+    MAX_SINGLE_COPY, MIN_PART_SIZE, StagedBlob, StagingCheckpoint, StagingWriter, copy_staged,
+    discard_staged, encrypt_to_staging, promote_staged,
 };
 
 /// Re-exported so callers need not depend on the crypto crate for the values they pass around.
