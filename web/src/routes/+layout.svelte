@@ -2,6 +2,7 @@
 	import { untrack, type Snippet } from 'svelte';
 	import { page } from '$app/state';
 	import { loadServices } from '$lib/di';
+	import { isPublicLinkPath } from '$lib/models/auth/guard';
 	import { ShellVM } from '$lib/viewmodels/ShellVM.svelte';
 	import AppShell from '$lib/views/AppShell.svelte';
 	import '../app.css';
@@ -9,12 +10,19 @@
 	let { children }: { children: Snippet } = $props();
 
 	const shell = new ShellVM(async () => (await loadServices()).auth);
+	// Share-link and file-request pages have their own layout and never touch the session.
+	const publicPage = $derived(isPublicLinkPath(page.url.pathname));
 
 	// Guard every navigation.
 	$effect(() => {
 		const url = page.url;
+		if (isPublicLinkPath(url.pathname)) return;
 		untrack(() => void shell.open(url));
 	});
 </script>
 
-<AppShell {shell}>{@render children()}</AppShell>
+{#if publicPage}
+	{@render children()}
+{:else}
+	<AppShell {shell}>{@render children()}</AppShell>
+{/if}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { guardRoute, safeReturnTo } from './guard';
+import { guardRoute, isPublicLinkPath, safeReturnTo } from './guard';
 
 const at = (path: string) => new URL(path, 'https://drive.example.com');
 
@@ -18,6 +18,27 @@ describe('guardRoute', () => {
 	it('keeps the callback and signed-out pages public', () => {
 		expect(guardRoute(at('/auth/callback?code=x'), false)).toEqual({ kind: 'allow' });
 		expect(guardRoute(at('/signed-out'), false)).toEqual({ kind: 'allow' });
+	});
+
+	it('keeps share-link and file-request pages public', () => {
+		expect(guardRoute(at('/s/abc_-123'), false)).toEqual({ kind: 'allow' });
+		expect(guardRoute(at('/r/abc_-123?x=1'), false)).toEqual({ kind: 'allow' });
+	});
+});
+
+describe('isPublicLinkPath', () => {
+	it.each([
+		['/s/token', true],
+		['/r/token', true],
+		['/s/token/', true],
+		['/s/', false],
+		['/s', false],
+		['/s/token/folders/f1', true],
+		['/s//x', false],
+		['/drives/d1', false],
+		['/x/s/token', false]
+	])('%s -> %s', (path, expected) => {
+		expect(isPublicLinkPath(path)).toBe(expected);
 	});
 });
 
