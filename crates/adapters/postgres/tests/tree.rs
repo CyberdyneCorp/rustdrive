@@ -1,0 +1,651 @@
+//! The file tree against PostgreSQL (tasks 6.1-6.5): `TreeRepo` and `StarRepo` driven through
+//! the tree use cases.
+//!
+//! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role allowed to create databases); skipped otherwise.
+//! Each test runs in its own fresh, migrated database. Files are seeded with SQL (blob, node,
+//! version), since writing versions belongs to the upload path.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustdrive_application::auth::Caller;
+use rustdrive_application::auth::TenantResolver;
+use rustdrive_application::auth::roles::permissions_for;
+use rustdrive_application::fakes::{
+    FakeAuditLog, FakeBlobStore, FakeClock, FakeHooks, FakeKms, FakeSingletonLock,
+};
+use rustdrive_application::jobs::{SingletonRunner, Step};
+use rustdrive_application::ports::Clock;
+use rustdrive_application::ports::id_gen::UuidV7Ids;
+use rustdrive_application::ports::kms::KmsKeyId;
+use rustdrive_application::ports::page::PageRequest;
+use rustdrive_application::ports::tree_repo::{ChildOrder, ChildOrderKey, ChildQuery};
+use rustdrive_application::usecases::drives;
+use rustdrive_application::usecases::tenancy::Provisioner;
+use rustdrive_application::usecases::tree::{
+    self, CopyNode, CreateFolder, ListChildren, NodeView, TrashPurge, UpdateNode,
+};
+use rustdrive_application::{ErrorCode, RequestContext, Services, Settings};
+use rustdrive_domain::{
+    DepthLimit, DriveId, DriveRole, NewEvent, NewNode, Node, NodeId, NodeKind, NodeName, OrgId,
+    Role, Scope, SubjectId,
+};
+use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgUnitOfWork};
+use sqlx::Connection;
+use uuid::Uuid;
+
+struct World {
+    db: Database,
+    services: Services,
+    clock: Arc<FakeClock>,
+    blobs: Arc<FakeBlobStore>,
+    provisioner: Provisioner,
+}
+
+async fn world() -> Option<World> {
+    world_with(DepthLimit::DEFAULT).await
+}
+
+async fn world_with(max_depth: DepthLimit) -> Option<World> {
+    let db = fresh_db().await?;
+    db.migrate().await.unwrap();
+    let kms = Arc::new(FakeKms);
+    let clock = Arc::new(FakeClock::default());
+    let blobs = Arc::new(FakeBlobStore::default());
+    let services = Services {
+        uow: Arc::new(PgUnitOfWork::new(&db)),
+        authz: Arc::new(PgAuthz::new(&db)),
+        blobs: blobs.clone(),
+        keys: rustdrive_application::content::ContentKeys::new(kms.clone()),
+        kms,
+        audit: Arc::new(FakeAuditLog::default()),
+        hooks: Arc::new(FakeHooks::default()),
+        clock: clock.clone(),
+        ids: Arc::new(UuidV7Ids),
+        settings: Settings {
+            max_depth,
+            ..Settings::default()
+        },
+    };
+    let provisioner = Provisioner::new(&services, KmsKeyId("test-master".into()));
+    Some(World {
+        db,
+        services,
+        clock,
+        blobs,
+        provisioner,
+    })
+}
+
+impl World {
+    async fn sign_in(&self, subject: &str) -> RequestContext {
+        let roles = BTreeSet::from([Role::Member]);
+        let caller = Caller {
+            org: OrgId::new("acme"),
+            subject: SubjectId::new(subject),
+            roles: roles.clone(),
+        };
+        let tenant = self.provisioner.resolve(&caller).await.unwrap();
+        RequestContext {
+            tenant,
+            subject: SubjectId::new(subject),
+            permissions: permissions_for(&roles),
+            roles,
+            scopes: BTreeSet::from([Scope::Read, Scope::Write]),
+            request_id: None,
+        }
+    }
+
+    /// The caller's personal drive and its root.
+    async fn home(&self, ctx: &RequestContext) -> (DriveId, NodeId) {
+        let drive = drives::list_drives(&self.services, ctx).await.unwrap()[0]
+            .drive
+            .clone();
+        (drive.id, drive.root)
+    }
+
+    async fn folder(&self, ctx: &RequestContext, parent: NodeId, name: &str) -> Node {
+        let cmd = CreateFolder {
+            parent,
+            name: name.into(),
+        };
+        tree::create_folder(&self.services, ctx, cmd).await.unwrap()
+    }
+
+    /// Seeds file `name` of `size` bytes in `parent` with one version and a blob with one
+    /// reference. Returns the file's and the blob's IDs.
+    async fn file(
+        &self,
+        ctx: &RequestContext,
+        parent: NodeId,
+        name: &str,
+        size: i64,
+    ) -> (NodeId, Uuid) {
+        let (node, version, blob) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let tenant = ctx.tenant.as_uuid();
+        let mut tx = self.db.pool().begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO blobs (tenant_id, id, object_key, size, refcount, wrapped_dek, \
+             kek_version, cipher, segment_size) \
+             VALUES ($1, $2, $2::text, $3, 1, '\\x00', 1, 'xchacha20poly1305', 65536)",
+        )
+        .bind(tenant)
+        .bind(blob)
+        .bind(size)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO nodes (tenant_id, id, drive_id, parent_id, kind, name, path, depth, \
+             size, mime_type, current_version_id, created_by) \
+             SELECT $1, $2, p.drive_id, p.id, 'file', $4, p.path || text2ltree(replace($2::text, '-', '')), \
+             p.depth + 1, $5, 'application/pdf', $6, 'alice' \
+             FROM nodes p WHERE p.tenant_id = $1 AND p.id = $3",
+        )
+        .bind(tenant)
+        .bind(node)
+        .bind(parent.as_uuid())
+        .bind(name)
+        .bind(size)
+        .bind(version)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO versions (tenant_id, id, node_id, number, blob_id, size, mime_type, \
+             created_by) VALUES ($1, $2, $3, 1, $4, $5, 'application/pdf', 'alice')",
+        )
+        .bind(tenant)
+        .bind(version)
+        .bind(node)
+        .bind(blob)
+        .bind(size)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        (NodeId::from_uuid(node), blob)
+    }
+
+    async fn count(&self, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql)
+            .fetch_one(self.db.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn refcount(&self, blob: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT refcount FROM blobs WHERE id = $1")
+            .bind(blob)
+            .fetch_one(self.db.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn events(&self, kind: &str) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM events WHERE kind = $1")
+            .bind(kind)
+            .fetch_one(self.db.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn get(&self, ctx: &RequestContext, id: NodeId) -> Node {
+        tree::get_node(&self.services, ctx, id).await.unwrap().node
+    }
+
+    async fn exists(&self, id: NodeId) -> bool {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM nodes WHERE id = $1")
+            .bind(id.as_uuid())
+            .fetch_one(self.db.pool())
+            .await
+            .unwrap()
+            == 1
+    }
+
+    /// Every page of a listing with `page_size` items per page.
+    async fn list_all(
+        &self,
+        ctx: &RequestContext,
+        parent: NodeId,
+        order: ChildOrder,
+        page_size: u16,
+    ) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut page = PageRequest::first(page_size);
+        loop {
+            let cmd = ListChildren {
+                parent,
+                query: ChildQuery {
+                    order,
+                    trashed: false,
+                },
+                page: page.clone(),
+            };
+            let listed = tree::list_children(&self.services, ctx, cmd).await.unwrap();
+            assert!(listed.items.len() <= usize::from(page_size));
+            names.extend(listed.items.into_iter().map(|v| v.node.name.to_string()));
+            match listed.next {
+                Some(cursor) => page = PageRequest::after(cursor, page_size),
+                None => return names,
+            }
+        }
+    }
+}
+
+async fn patch(w: &World, ctx: &RequestContext, cmd: UpdateNode) -> Result<NodeView, ErrorCode> {
+    tree::update_node(&w.services, ctx, cmd, |_| Ok(()))
+        .await
+        .map_err(|e| e.code())
+}
+
+fn move_to(id: NodeId, parent: NodeId) -> UpdateNode {
+    UpdateNode {
+        parent: Some(parent),
+        ..UpdateNode::new(id)
+    }
+}
+
+#[tokio::test]
+async fn listings_order_and_page_through_every_child_once() {
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    for name in ["beta", "Alpha", "a|pipe"] {
+        w.folder(&alice, root, name).await;
+    }
+    for (name, size) in [("b.pdf", 30), ("A.pdf", 10), ("c.pdf", 20), ("d.pdf", 20)] {
+        w.file(&alice, root, name, size).await;
+    }
+
+    let by_name = ChildOrder::default();
+    let names = w.list_all(&alice, root, by_name, 2).await;
+    assert_eq!(
+        names,
+        [
+            "Alpha", "a|pipe", "beta", "A.pdf", "b.pdf", "c.pdf", "d.pdf"
+        ],
+        "folders first, then byte order"
+    );
+
+    let by_size = ChildOrder {
+        key: ChildOrderKey::Size,
+        descending: true,
+        folders_first: false,
+    };
+    let names = w.list_all(&alice, root, by_size, 3).await;
+    assert_eq!(&names[..4], ["b.pdf", "d.pdf", "c.pdf", "A.pdf"]);
+    assert_eq!(names.len(), 7);
+
+    let by_modified = ChildOrder {
+        key: ChildOrderKey::Modified,
+        descending: false,
+        folders_first: true,
+    };
+    let names = w.list_all(&alice, root, by_modified, 1).await;
+    assert_eq!(names.len(), 7);
+    assert_eq!(BTreeSet::from_iter(names.iter()).len(), 7, "no child twice");
+}
+
+#[tokio::test]
+async fn the_unique_index_turns_a_racing_duplicate_into_a_name_conflict() {
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let first = w.folder(&alice, root, "Reports").await;
+
+    let mut tx = w.services.uow.begin().await.unwrap();
+    let mut dup = first.clone();
+    dup.id = NodeId::from_uuid(Uuid::now_v7());
+    let err = tx.tree().insert(&dup).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NameConflict);
+    drop(tx);
+
+    let err = tree::create_folder(
+        &w.services,
+        &alice,
+        CreateFolder {
+            parent: root,
+            name: "Reports".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NameConflict);
+}
+
+#[tokio::test]
+async fn a_rolled_back_transaction_leaves_no_node_and_no_event() {
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let before = w.count("SELECT count(*) FROM events").await;
+
+    let mut tx = w.services.uow.begin().await.unwrap();
+    let parent = tx.tree().get(alice.tenant, root).await.unwrap().unwrap();
+    let new = NewNode {
+        id: NodeId::from_uuid(Uuid::now_v7()),
+        kind: NodeKind::Folder,
+        name: NodeName::parse("ghost").unwrap(),
+        created_by: alice.subject.clone(),
+        at: w.clock.now(),
+    };
+    let node = Node::child_of(&parent, new, DepthLimit::DEFAULT).unwrap();
+    tx.tree().insert(&node).await.unwrap();
+    let event =
+        NewEvent::new(alice.tenant, rustdrive_domain::EventKind::FileCreated, None).node(&node);
+    tx.events().append(&event).await.unwrap();
+    tx.rollback().await.unwrap();
+
+    assert!(!w.exists(node.id).await);
+    assert_eq!(w.count("SELECT count(*) FROM events").await, before);
+}
+
+#[tokio::test]
+async fn moves_recompute_the_subtree_and_refuse_cycles_and_depth() {
+    let Some(w) = world_with(DepthLimit::new(4)).await else {
+        return;
+    };
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let a = w.folder(&alice, root, "A").await;
+    let child = w.folder(&alice, a.id, "child").await;
+    let (doc, _) = w.file(&alice, child.id, "doc.pdf", 1).await;
+    let b = w.folder(&alice, root, "B").await;
+    let b1 = w.folder(&alice, b.id, "b1").await;
+
+    let moved = patch(&w, &alice, move_to(a.id, b.id)).await.unwrap();
+    assert_eq!((moved.node.parent, moved.node.depth), (Some(b.id), 2));
+    assert_eq!(w.get(&alice, doc).await.depth, 4);
+    let mut tx = w.services.uow.begin().await.unwrap();
+    assert_eq!(
+        tx.tree().ancestors(alice.tenant, doc).await.unwrap(),
+        [root, b.id, a.id, child.id]
+    );
+    assert_eq!(
+        tx.tree().subtree_height(alice.tenant, a.id).await.unwrap(),
+        2
+    );
+    drop(tx);
+
+    assert_eq!(
+        patch(&w, &alice, move_to(a.id, child.id))
+            .await
+            .unwrap_err(),
+        ErrorCode::Cycle
+    );
+    assert_eq!(
+        patch(&w, &alice, move_to(a.id, b1.id)).await.unwrap_err(),
+        ErrorCode::DepthLimit,
+        "A's subtree is 2 levels tall: under b1 its file would sit at depth 5"
+    );
+    assert_eq!(w.get(&alice, doc).await.depth, 4, "nothing moved");
+    patch(&w, &alice, move_to(a.id, root)).await.unwrap();
+    assert_eq!(w.get(&alice, doc).await.depth, 3);
+    assert_eq!(w.events("file.moved").await, 2);
+}
+
+#[tokio::test]
+async fn trash_restore_and_the_trash_listing() {
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (drive, root) = w.home(&alice).await;
+    let p = w.folder(&alice, root, "p").await;
+    let inner = w.folder(&alice, p.id, "inner").await;
+    let (f, _) = w.file(&alice, p.id, "f.pdf", 1).await;
+    w.file(&alice, root, "f.pdf", 1).await;
+
+    tree::trash_node(&w.services, &alice, f).await.unwrap();
+    w.clock.advance(Duration::from_secs(1));
+    tree::trash_node(&w.services, &alice, p.id).await.unwrap();
+    assert!(w.get(&alice, inner.id).await.is_trashed());
+    let trash = tree::list_trash(&w.services, &alice, drive, &PageRequest::first(1))
+        .await
+        .unwrap();
+    assert_eq!(trash.items[0].node.id, p.id, "newest first");
+    let rest = tree::list_trash(
+        &w.services,
+        &alice,
+        drive,
+        &PageRequest::after(trash.next.unwrap(), 1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rest.items[0].node.id, f);
+    assert!(rest.next.is_none());
+
+    // f's parent is trashed: it comes back at the drive root, renamed.
+    let back = tree::restore_node(&w.services, &alice, f)
+        .await
+        .unwrap()
+        .node;
+    assert_eq!((back.parent, back.depth), (Some(root), 1));
+    assert_eq!(back.name.as_str(), "f (1).pdf");
+    // p comes back where it was, with its subtree.
+    tree::restore_node(&w.services, &alice, p.id).await.unwrap();
+    assert!(!w.get(&alice, inner.id).await.is_trashed());
+    assert_eq!(w.events("file.restored").await, 2);
+}
+
+#[tokio::test]
+async fn delete_releases_blobs_and_takes_versions_and_stars_along() {
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let a = w.folder(&alice, root, "a").await;
+    let (f, blob) = w.file(&alice, a.id, "f.pdf", 5).await;
+    let star = UpdateNode {
+        starred: Some(true),
+        ..UpdateNode::new(f)
+    };
+    assert!(patch(&w, &alice, star).await.unwrap().starred);
+
+    tree::delete_node(&w.services, &alice, a.id).await.unwrap();
+
+    assert!(!w.exists(a.id).await && !w.exists(f).await);
+    assert_eq!(w.refcount(blob).await, 0);
+    assert_eq!(w.count("SELECT count(*) FROM versions").await, 0);
+    assert_eq!(w.count("SELECT count(*) FROM node_stars").await, 0);
+    assert_eq!(
+        w.count("SELECT count(*) FROM events WHERE kind = 'file.deleted' AND audited")
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_shared_drive_member_cannot_delete_or_empty_the_trash() {
+    let Some(w) = world().await else { return };
+    let olga = w.sign_in("olga").await;
+    let bob = w.sign_in("bob").await;
+    let team = drives::create_shared_drive(&w.services, &olga, "Team".into())
+        .await
+        .unwrap()
+        .drive;
+    drives::put_member(
+        &w.services,
+        &olga,
+        team.id,
+        bob.subject.clone(),
+        DriveRole::Member,
+    )
+    .await
+    .unwrap();
+    let doc = w.folder(&bob, team.root, "doc").await;
+    tree::trash_node(&w.services, &bob, doc.id).await.unwrap();
+
+    let err = tree::delete_node(&w.services, &bob, doc.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Forbidden);
+    let err = tree::empty_trash(&w.services, &bob, team.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Forbidden);
+    assert!(w.exists(doc.id).await);
+
+    assert_eq!(
+        tree::empty_trash(&w.services, &olga, team.id)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(!w.exists(doc.id).await);
+}
+
+#[tokio::test]
+async fn the_purge_deletes_expired_trash_with_a_fake_clock() {
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let old = w.folder(&alice, root, "old").await;
+    let (f, blob) = w.file(&alice, old.id, "f.pdf", 3).await;
+    tree::trash_node(&w.services, &alice, old.id).await.unwrap();
+    w.clock.advance(Duration::from_hours(24 * 20));
+    let recent = w.folder(&alice, root, "recent").await;
+    tree::trash_node(&w.services, &alice, recent.id)
+        .await
+        .unwrap();
+    w.clock.advance(Duration::from_hours(24 * 11));
+
+    let purge = TrashPurge::new(
+        w.services.uow.clone(),
+        w.clock.clone(),
+        w.services.settings.trash_retention,
+    );
+    let mut runner = SingletonRunner::new(Arc::new(FakeSingletonLock::default()), Arc::new(purge));
+    assert_eq!(runner.step().await.unwrap(), Step::Ran);
+
+    assert!(!w.exists(old.id).await && !w.exists(f).await);
+    assert!(w.exists(recent.id).await);
+    assert_eq!(w.refcount(blob).await, 0);
+    assert_eq!(
+        w.count("SELECT count(*) FROM events WHERE kind = 'file.deleted' AND actor_id IS NULL")
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn stars_are_per_user_and_listed_newest_first() {
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let mut ids = Vec::new();
+    for name in ["a", "b", "c"] {
+        let id = w.folder(&alice, root, name).await.id;
+        let star = UpdateNode {
+            starred: Some(true),
+            ..UpdateNode::new(id)
+        };
+        patch(&w, &alice, star).await.unwrap();
+        ids.push(id);
+    }
+
+    let mut tx = w.services.uow.begin().await.unwrap();
+    let stars = tx.stars();
+    assert!(
+        !stars
+            .set(alice.tenant, &alice.subject, ids[0], true)
+            .await
+            .unwrap()
+    );
+    let first = stars
+        .list(alice.tenant, &alice.subject, &PageRequest::first(2))
+        .await
+        .unwrap();
+    let rest = stars
+        .list(
+            alice.tenant,
+            &alice.subject,
+            &PageRequest::after(first.next.clone().unwrap(), 2),
+        )
+        .await
+        .unwrap();
+    let mut listed = first.items;
+    listed.extend(rest.items);
+    let mut expected = ids.clone();
+    expected.sort_unstable_by(|a, b| b.cmp(a));
+    assert_eq!(listed, expected, "same instant: newest ID first");
+    let bob = SubjectId::new("bob");
+    assert!(
+        stars
+            .starred_among(alice.tenant, &bob, &ids)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        stars
+            .set(alice.tenant, &alice.subject, ids[1], false)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn copying_a_folder_subtree_writes_no_blob_bytes() {
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let src = w.folder(&alice, root, "src").await;
+    let inner = w.folder(&alice, src.id, "inner").await;
+    w.folder(&alice, inner.id, "deep").await;
+
+    let copy = CopyNode {
+        source: src.id,
+        parent: None,
+        name: None,
+    };
+    let copied = tree::copy_node(&w.services, &alice, copy)
+        .await
+        .unwrap()
+        .node;
+
+    assert_eq!(copied.name.as_str(), "src (1)");
+    let names = w
+        .list_all(&alice, copied.id, ChildOrder::default(), 10)
+        .await;
+    assert_eq!(names, ["inner"]);
+    let mut tx = w.services.uow.begin().await.unwrap();
+    assert_eq!(
+        tx.tree()
+            .subtree_height(alice.tenant, copied.id)
+            .await
+            .unwrap(),
+        2
+    );
+    drop(tx);
+    assert_eq!(w.blobs.calls(), Default::default());
+}
+
+async fn fresh_db() -> Option<Database> {
+    // The clock alone collides when tests start in the same microsecond (macOS clock
+    // resolution); the process id and a counter make the name unique.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
+    let name = format!(
+        "rd_tree_{}_{}_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    );
+    let mut admin = sqlx::PgConnection::connect(&admin_url).await.unwrap();
+    // `name` is `rd_tree_` plus digits and underscores, so interpolating it is safe.
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    let (base, _) = admin_url.rsplit_once('/').unwrap();
+    let db = Database::connect_lazy(&DbSettings {
+        url: format!("{base}/{name}"),
+        max_connections: 16,
+    })
+    .unwrap();
+    Some(db)
+}

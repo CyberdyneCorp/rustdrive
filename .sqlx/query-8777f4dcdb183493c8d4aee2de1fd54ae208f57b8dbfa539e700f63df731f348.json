@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO nodes (tenant_id, id, drive_id, parent_id, kind, shortcut_target_id,\n                                  name, path, depth, mime_type, size, current_version_id,\n                                  description, confidential, revision, created_by, created_at,\n                                  updated_at)\n               SELECT $1, $2, p.drive_id, p.id, $4, $5, $6, p.path || text2ltree($7), $8, $9,\n                      $10, $11, $12, $13, $14, $15, $16, $17\n               FROM nodes p\n               WHERE p.tenant_id = $1 AND p.id = $3 AND p.drive_id = $18",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int2",
+        "Text",
+        "Int8",
+        "Uuid",
+        "Text",
+        "Bool",
+        "Int8",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8777f4dcdb183493c8d4aee2de1fd54ae208f57b8dbfa539e700f63df731f348"
+}
