@@ -8,7 +8,7 @@ Every error is `application/problem+json` (RFC 9457) with `type`, `title`, `stat
 
 ## Pagination
 
-List endpoints take `pageSize` (1 to 1000, default 100) and `pageToken`, and return `nextPageToken` until the last page.
+List endpoints take `pageSize` (1 to 1000, default 100) and `pageToken`, and return `nextPageToken` until the last page. A listing filtered by access can return fewer than `pageSize` items, or none, with a `nextPageToken` ([authz.md](../authz.md#listings)): only a missing `nextPageToken` ends it.
 
 A page token is opaque. The server signs it with HMAC-SHA256 under `api.signing_key` and binds it to the caller's tenant and to the listing's query (for example the folder and `orderBy`, but not `pageSize`). A token used with another tenant, another query or after any change to its bytes answers **400** `invalid_request`. Tokens are valid for 24 hours; an expired one answers **410** `cursor_expired`, and the client starts the listing again.
 

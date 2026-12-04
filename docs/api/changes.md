@@ -87,7 +87,9 @@ That wait is normally a few milliseconds. If a writer stays open for more than 2
 
 The feed is authorized when it is read, not when the change was made:
 
-- Only changes in drives the caller can read *now* are returned. A member removed from a shared drive stops seeing its changes, including older ones still ahead of their cursor.
+- Only changes the caller can read *now* are returned: those in drives they read, and those of files and folders shared with them directly. A member removed from a shared drive, or a user whose share is revoked, stops seeing those changes, including older ones still ahead of their cursor. The cursor still moves past them.
+- Changes of a quarantined file are hidden until it is released.
+- One call reads at most 10,000 changes, visible or not. A caller who can see few changes in a busy tenant may therefore get a short page, even an empty one, while more are waiting; the next call continues from its cursor.
 - `driveId` for a drive the caller cannot read answers **404** `not_found`, like any other endpoint (decision A15), and records an `authz.denied` event.
 - Denials, key operations and admin actions never appear (decision A5); they are in the audit log.
 - `file.starred` and `file.unstarred` reach only the user who starred.
