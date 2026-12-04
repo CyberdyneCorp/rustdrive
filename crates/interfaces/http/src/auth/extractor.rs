@@ -3,7 +3,8 @@
 //! [`Authenticated`] hands the bearer token, the tenant header and the request ID to the
 //! state's `RequestAuthenticator`. Routes declare the scope they need with a typed parameter,
 //! `RequireScope<Write>`, so the scope rule lives in the handler signature and the OpenAPI
-//! `security` entry next to it.
+//! `security` entry next to it. A route that also needs a product permission names it as the
+//! second parameter, `RequireScope<Admin, AdminAudit>` (see [`super::permissions`]).
 
 use std::marker::PhantomData;
 
@@ -13,8 +14,10 @@ use axum::http::request::Parts;
 use rustdrive_api_types::headers;
 use rustdrive_application::RequestContext;
 use rustdrive_application::auth::AuthRequest;
+use rustdrive_application::auth::permissions::authorize_permission;
 use rustdrive_domain::Scope;
 
+use super::permissions::{NoPermission, PermissionMarker};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -88,22 +91,26 @@ impl ScopeMarker for Admin {
 }
 
 /// The authenticated caller, whose token carries scope `S` (403 `insufficient_scope`
-/// otherwise).
+/// otherwise) and who holds permission `P` (403 `forbidden` otherwise, recorded as an
+/// `authz.denied` audit event).
 #[derive(Debug, Clone)]
-pub struct RequireScope<S: ScopeMarker> {
+pub struct RequireScope<S: ScopeMarker, P: PermissionMarker = NoPermission> {
     pub ctx: RequestContext,
-    scope: PhantomData<S>,
+    marker: PhantomData<(S, P)>,
 }
 
-impl<S: ScopeMarker> FromRequestParts<AppState> for RequireScope<S> {
+impl<S: ScopeMarker, P: PermissionMarker> FromRequestParts<AppState> for RequireScope<S, P> {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let Authenticated(ctx) = Authenticated::from_request_parts(parts, state).await?;
         ctx.require_scope(S::SCOPE)?;
+        if let Some(permission) = P::PERMISSION {
+            authorize_permission(&state.services, &ctx, permission).await?;
+        }
         Ok(Self {
             ctx,
-            scope: PhantomData,
+            marker: PhantomData,
         })
     }
 }

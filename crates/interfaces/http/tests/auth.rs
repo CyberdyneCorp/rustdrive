@@ -1,0 +1,547 @@
+//! Authentication through the real `Authenticator` (tasks 4.2 and 4.5): tenant selection,
+//! absent role claims, the role → permission table and scope checks for every endpoint.
+//!
+//! Tokens are verified by `FakeAuthPort` (the Pyloros adapter has its own JWKS tests), so
+//! these tests start from an `Identity` whose roles are already mapped.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use axum::routing::get;
+use axum::{Json, Router};
+use http_body_util::BodyExt;
+use rustdrive_api_types::headers;
+use rustdrive_application::auth::Authenticator;
+use rustdrive_application::fakes::{FakeAuthPort, FakeTenantResolver, FakeWorld};
+use rustdrive_application::ports::auth::{Grants, Identity};
+use rustdrive_domain::{EventKind, OrgId, Permission, Role, Scope, SubjectId};
+use rustdrive_http::auth::{
+    Admin, AdminAudit, Authenticated, CreateSharedDrive, RequireScope, Write,
+};
+use rustdrive_http::{ApiState, AppState, router};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const ORG_A: &str = "org-a";
+const ORG_B: &str = "org-b";
+
+fn grants(roles: &[Role], permissions: &[Permission]) -> Grants {
+    Grants {
+        roles: roles.iter().copied().collect(),
+        permissions: permissions.iter().copied().collect(),
+    }
+}
+
+/// A token for `sub`, primary organization A, member of A and B, with `grants` per org.
+fn identity(sub: &str, org_grants: &[(&str, Grants)], scopes: &[Scope]) -> Identity {
+    Identity {
+        subject: SubjectId::new(sub),
+        primary_org: Some(OrgId::new(ORG_A)),
+        orgs: [OrgId::new(ORG_A), OrgId::new(ORG_B)].into(),
+        org_grants: org_grants
+            .iter()
+            .map(|(org, g)| (OrgId::new(*org), g.clone()))
+            .collect(),
+        global_grants: Some(Grants::default()),
+        scopes: scopes.iter().copied().collect(),
+        role_claims_present: true,
+    }
+}
+
+fn role_token(role: Role, scopes: &[Scope]) -> Identity {
+    identity(role.name(), &[(ORG_A, grants(&[role], &[]))], scopes)
+}
+
+struct Harness {
+    world: FakeWorld,
+    state: AppState,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let world = FakeWorld::new();
+        let port = FakeAuthPort::default();
+        for role in Role::ALL {
+            port.insert(role.name(), role_token(role, &Scope::ALL));
+            port.insert(
+                &format!("{}-read", role.name()),
+                role_token(role, &[Scope::Read]),
+            );
+        }
+        port.insert(
+            "multi",
+            identity(
+                "carol",
+                &[
+                    (ORG_A, grants(&[Role::Member], &[])),
+                    (ORG_B, grants(&[Role::Admin], &[])),
+                ],
+                &Scope::ALL,
+            ),
+        );
+        port.insert(
+            "member-auditor",
+            identity(
+                "dave",
+                &[(ORG_A, grants(&[Role::Member], &[Permission::AdminAudit]))],
+                &Scope::ALL,
+            ),
+        );
+        let mut no_claims = role_token(Role::Member, &Scope::ALL);
+        no_claims.role_claims_present = false;
+        no_claims.org_grants = BTreeMap::new();
+        no_claims.global_grants = None;
+        port.insert("no-claims", no_claims);
+        let mut orgless = role_token(Role::Member, &Scope::ALL);
+        orgless.primary_org = None;
+        orgless.orgs = BTreeSet::new();
+        port.insert("orgless", orgless);
+
+        let auth = Authenticator::new(Arc::new(port), Arc::new(FakeTenantResolver::default()));
+        let state = AppState {
+            auth: Arc::new(auth),
+            services: Arc::new(world.services.clone()),
+        };
+        Self { world, state }
+    }
+
+    /// The real `/v1` router.
+    fn api(&self) -> Router {
+        let health = ApiState {
+            probes: Vec::new(),
+            draining: Arc::new(AtomicBool::new(false)),
+            probe_timeout: Duration::from_secs(1),
+        };
+        router(health, self.state.clone())
+    }
+
+    /// Probe routes that echo the context the extractors build.
+    fn probe(&self) -> Router {
+        Router::new()
+            .route("/whoami", get(whoami))
+            .route("/audit", get(audit_probe))
+            .route("/shared", get(shared_probe))
+            .with_state(self.state.clone())
+    }
+}
+
+async fn whoami(Authenticated(ctx): Authenticated) -> Json<Value> {
+    Json(json!({
+        "tenant": ctx.tenant.to_string(),
+        "subject": ctx.subject.as_str(),
+        "roles": ctx.roles.iter().map(|r| r.name()).collect::<Vec<_>>(),
+        "permissions": ctx.permissions.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+    }))
+}
+
+async fn audit_probe(_caller: RequireScope<Admin, AdminAudit>) -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+async fn shared_probe(_caller: RequireScope<Write, CreateSharedDrive>) -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+fn get_as(path: &str, token: &str, tenant: Option<&str>) -> Request<Body> {
+    let mut builder = Request::get(path).header("authorization", format!("Bearer {token}"));
+    if let Some(org) = tenant {
+        builder = builder.header(headers::TENANT, org);
+    }
+    builder.body(Body::empty()).unwrap()
+}
+
+async fn call(app: Router, req: Request<Body>) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let res = app.oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        headers,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn whoami_as(h: &Harness, token: &str, tenant: Option<&str>) -> Value {
+    let (status, _, body) = call(h.probe(), get_as("/whoami", token, tenant)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+// --- Tenant resolution (4.5) ---
+
+#[tokio::test]
+async fn the_primary_org_is_the_default_tenant() {
+    let h = Harness::new();
+    let default = whoami_as(&h, "multi", None).await;
+    let explicit = whoami_as(&h, "multi", Some(ORG_A)).await;
+    assert_eq!(default["tenant"], explicit["tenant"]);
+    assert_eq!(default["roles"], json!(["member"]));
+}
+
+#[tokio::test]
+async fn a_second_org_is_selected_with_the_tenant_header() {
+    let h = Harness::new();
+    let primary = whoami_as(&h, "multi", None).await;
+    let second = whoami_as(&h, "multi", Some(ORG_B)).await;
+    assert_ne!(primary["tenant"], second["tenant"]);
+    assert_eq!(second["roles"], json!(["admin"]), "org_roles of org B");
+    assert_eq!(second["permissions"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_non_member_org_is_403_on_every_endpoint() {
+    let h = Harness::new();
+    let (status, _, body) = call(h.api(), get_as("/v1/drives", "multi", Some("org-z"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "forbidden");
+}
+
+#[tokio::test]
+async fn a_token_without_any_org_is_403_missing_org() {
+    let h = Harness::new();
+    let (status, _, body) = call(h.api(), get_as("/v1/drives", "orgless", None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "missing_org");
+}
+
+#[tokio::test]
+async fn absent_role_claims_are_503_with_retry_after() {
+    let h = Harness::new();
+    for path in ["/v1/drives", "/v1/admin/jobs?state=dead"] {
+        let (status, headers, body) = call(h.api(), get_as(path, "no-claims", None)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert!(headers.contains_key("retry-after"), "{path}");
+        assert_eq!(headers["content-type"], "application/problem+json");
+        assert_eq!(body["code"], "role_claims_missing", "{path}");
+        assert!(
+            body["detail"].as_str().unwrap().contains("refresh"),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn org_permissions_are_united_with_the_role_table() {
+    let h = Harness::new();
+    let body = whoami_as(&h, "member-auditor", None).await;
+    assert_eq!(
+        body["permissions"],
+        json!(["drive.create_shared", "drive.admin.audit"])
+    );
+    let (status, _, _) = call(h.probe(), get_as("/audit", "member-auditor", None)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+// --- Permission extractor ---
+
+#[tokio::test]
+async fn a_missing_permission_is_403_and_an_audited_denial() {
+    let h = Harness::new();
+    let (status, _, body) = call(h.probe(), get_as("/audit", "member", None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "forbidden");
+    let denials = h.world.uow.events_of(EventKind::AuthzDenied).await;
+    assert_eq!(denials.len(), 1);
+    assert_eq!(denials[0].payload["needed"], "drive.admin.audit");
+
+    let (status, _, _) = call(h.probe(), get_as("/audit", "admin", None)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn scope_is_checked_before_permission_and_is_not_audited() {
+    let h = Harness::new();
+    let (status, _, body) = call(h.probe(), get_as("/audit", "admin-read", None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "insufficient_scope");
+    let denials = h.world.uow.events_of(EventKind::AuthzDenied).await;
+    assert_eq!(denials.len(), 0);
+}
+
+#[tokio::test]
+async fn guests_may_not_create_shared_drives() {
+    let h = Harness::new();
+    let cases = [("admin", 204), ("member", 204), ("guest", 403)];
+    for (token, expected) in cases {
+        let (status, _, _) = call(h.probe(), get_as("/shared", token, None)).await;
+        assert_eq!(status.as_u16(), expected, "{token}");
+    }
+}
+
+// --- Role × endpoint table (4.2) ---
+
+/// Whether admin, member and guest may call an endpoint (with every scope in their token).
+type Matrix = [bool; 3];
+const ALL: Matrix = [true, true, true];
+
+struct Endpoint {
+    method: Method,
+    path: &'static str,
+    body: Option<(&'static str, &'static str)>,
+    scope: Scope,
+    permission: Option<Permission>,
+    allowed: Matrix,
+}
+
+const F: &str = "/v1/files/0190a5e0-0000-7000-8000-000000000001";
+const V: &str =
+    "/v1/files/0190a5e0-0000-7000-8000-000000000001/versions/0190a5e0-0000-7000-8000-000000000002";
+const U: &str = "/v1/uploads/0190a5e0-0000-7000-8000-000000000003";
+const D: &str = "/v1/drives/0190a5e0-0000-7000-8000-000000000004";
+const JSON: &str = "application/json";
+
+fn ep(method: Method, path: &'static str, scope: Scope) -> Endpoint {
+    Endpoint {
+        method,
+        path,
+        body: None,
+        scope,
+        permission: None,
+        allowed: ALL,
+    }
+}
+
+impl Endpoint {
+    fn json(mut self, body: &'static str) -> Self {
+        self.body = Some((JSON, body));
+        self
+    }
+
+    fn needs(mut self, permission: Permission, allowed: Matrix) -> Self {
+        self.permission = Some(permission);
+        self.allowed = allowed;
+        self
+    }
+
+    fn request(&self, token: &str) -> Request<Body> {
+        let builder = Request::builder()
+            .method(self.method.clone())
+            .uri(self.path)
+            .header("authorization", format!("Bearer {token}"));
+        match self.body {
+            Some((content_type, body)) => builder
+                .header("content-type", content_type)
+                .body(Body::from(body)),
+            None => builder.body(Body::empty()),
+        }
+        .unwrap()
+    }
+
+    fn label(&self) -> String {
+        format!("{} {}", self.method, self.path)
+    }
+}
+
+/// Every authenticated phase-1 endpoint with its scope and permission.
+#[allow(clippy::too_many_lines, reason = "a flat table")]
+fn endpoints() -> Vec<Endpoint> {
+    use Method as M;
+    use Permission as P;
+    use Scope::{Admin as SA, Read as SR, Write as SW};
+    let admin_only = [true, false, false];
+    vec![
+        ep(M::POST, "/v1/files", SW).json(
+            r#"{"kind":"folder","parentId":"0190a5e0-0000-7000-8000-000000000009","name":"R"}"#,
+        ),
+        Endpoint {
+            body: Some(("text/plain", "hello")),
+            ..ep(
+                M::POST,
+                "/v1/files?uploadType=media&name=a.txt&parentId=0190a5e0-0000-7000-8000-000000000009",
+                SW,
+            )
+        },
+        ep(
+            M::GET,
+            "/v1/files?parentId=0190a5e0-0000-7000-8000-000000000009",
+            SR,
+        ),
+        ep(M::GET, F, SR),
+        ep(M::PATCH, F, SW).json(r#"{"name":"b"}"#),
+        ep(M::DELETE, F, SW),
+        ep(
+            M::POST,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/copy",
+            SW,
+        )
+        .json(r#"{"parentId":"0190a5e0-0000-7000-8000-000000000009"}"#),
+        ep(
+            M::GET,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/content",
+            SR,
+        ),
+        ep(
+            M::POST,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/trash",
+            SW,
+        ),
+        ep(
+            M::POST,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/restore",
+            SW,
+        ),
+        ep(
+            M::GET,
+            "/v1/trash?driveId=0190a5e0-0000-7000-8000-000000000004",
+            SR,
+        ),
+        ep(
+            M::DELETE,
+            "/v1/trash?driveId=0190a5e0-0000-7000-8000-000000000004",
+            SW,
+        ),
+        ep(M::POST, "/v1/uploads", SW),
+        ep(M::HEAD, U, SW),
+        ep(M::PATCH, U, SW),
+        ep(M::DELETE, U, SW),
+        ep(
+            M::GET,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/versions",
+            SR,
+        ),
+        ep(M::GET, V, SR),
+        ep(M::PATCH, V, SW).json(r#"{"label":"final"}"#),
+        ep(M::DELETE, V, SW),
+        ep(
+            M::POST,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/versions/0190a5e0-0000-7000-8000-000000000002/restore",
+            SW,
+        ),
+        ep(M::GET, "/v1/drives", SR),
+        ep(M::POST, "/v1/drives", SW)
+            .json(r#"{"name":"Team"}"#)
+            .needs(P::CreateSharedDrive, [true, true, false]),
+        ep(M::GET, D, SR),
+        ep(M::PATCH, D, SW).json(r#"{"name":"Team 2"}"#),
+        ep(
+            M::GET,
+            "/v1/drives/0190a5e0-0000-7000-8000-000000000004/members",
+            SR,
+        ),
+        ep(
+            M::PUT,
+            "/v1/drives/0190a5e0-0000-7000-8000-000000000004/members/carol",
+            SW,
+        )
+        .json(r#"{"role":"member"}"#),
+        ep(
+            M::DELETE,
+            "/v1/drives/0190a5e0-0000-7000-8000-000000000004/members/carol",
+            SW,
+        ),
+        ep(M::GET, "/v1/changes/start-cursor", SR),
+        ep(M::GET, "/v1/changes?cursor=abc", SR),
+        ep(M::GET, "/v1/admin/audit", SA).needs(P::AdminAudit, admin_only),
+        ep(M::GET, "/v1/admin/audit/export", SA).needs(P::AdminAudit, admin_only),
+        ep(M::POST, "/v1/admin/audit/verify", SA)
+            .json("{}")
+            .needs(P::AdminAudit, admin_only),
+        ep(M::GET, "/v1/admin/keys", SA).needs(P::AdminKeys, admin_only),
+        ep(M::POST, "/v1/admin/keys/rotate", SA).needs(P::AdminKeys, admin_only),
+        ep(M::POST, "/v1/admin/keys/shred", SA)
+            .json(r#"{"target":"blob","versionId":"0190a5e0-0000-7000-8000-000000000002"}"#)
+            .needs(P::AdminKeys, admin_only),
+        ep(M::GET, "/v1/admin/jobs?state=dead", SA).needs(P::AdminJobs, admin_only),
+        ep(
+            M::POST,
+            "/v1/admin/jobs/0190a5e0-0000-7000-8000-000000000005/requeue",
+            SA,
+        )
+        .needs(P::AdminJobs, admin_only),
+    ]
+}
+
+fn is_auth_failure(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::SERVICE_UNAVAILABLE
+    )
+}
+
+#[tokio::test]
+async fn the_table_covers_every_authenticated_operation() {
+    let doc = rustdrive_http::openapi();
+    let operations: usize = doc
+        .paths
+        .paths
+        .values()
+        .map(|item| {
+            [
+                &item.get,
+                &item.put,
+                &item.post,
+                &item.delete,
+                &item.patch,
+                &item.head,
+            ]
+            .into_iter()
+            .filter(|op| op.is_some())
+            .count()
+        })
+        .sum();
+    // POST /v1/files is one operation with two forms; OPTIONS /v1/uploads needs no token.
+    assert_eq!(endpoints().len(), operations + 1);
+}
+
+/// With every scope, a role passes authentication on every endpoint whose permission it holds,
+/// and its context holds exactly the permissions the table grants.
+#[tokio::test]
+async fn role_by_endpoint_table() {
+    let h = Harness::new();
+    let roles = [Role::Admin, Role::Member, Role::Guest];
+    for endpoint in endpoints() {
+        for (i, role) in roles.iter().enumerate() {
+            let label = format!("{} as {}", endpoint.label(), role.name());
+            let allowed = endpoint.allowed[i];
+            let ctx = whoami_as(&h, role.name(), None).await;
+            if let Some(p) = endpoint.permission {
+                let held = ctx["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(p.as_str()));
+                assert_eq!(held, allowed, "{label}: {p}");
+            }
+            if allowed {
+                let (status, _, body) = call(h.api(), endpoint.request(role.name())).await;
+                assert!(!is_auth_failure(status), "{label}: {status} {body}");
+            }
+        }
+    }
+}
+
+/// A read-only token reaches read endpoints only; the rest are 403 `insufficient_scope`.
+#[tokio::test]
+async fn scope_by_endpoint_table() {
+    let h = Harness::new();
+    for endpoint in endpoints() {
+        for role in Role::ALL {
+            let token = format!("{}-read", role.name());
+            let label = format!("{} as {token}", endpoint.label());
+            let (status, _, body) = call(h.api(), endpoint.request(&token)).await;
+            if endpoint.scope == Scope::Read {
+                assert!(!is_auth_failure(status), "{label}: {status} {body}");
+            } else {
+                assert_eq!(status, StatusCode::FORBIDDEN, "{label}");
+                if endpoint.method != Method::HEAD {
+                    assert_eq!(body["code"], "insufficient_scope", "{label}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn unauthenticated_requests_are_401_everywhere() {
+    let h = Harness::new();
+    for endpoint in endpoints() {
+        let (status, headers, _) = call(h.api(), endpoint.request("forged")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{}", endpoint.label());
+        assert!(headers.contains_key("www-authenticate"));
+    }
+}
