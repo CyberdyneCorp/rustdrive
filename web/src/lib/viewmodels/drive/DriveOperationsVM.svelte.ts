@@ -1,6 +1,10 @@
 import type { DriveApi } from '$lib/models/drive/DriveApi';
 import type { Downloader } from '$lib/models/drive/download';
 import type { DriveFile } from '$lib/models/drive/types';
+import type { PickedFile } from '$lib/models/upload/pickedFile';
+import { presentError } from '../presentError';
+import { placeUploads } from '../upload/placeUploads';
+import type { UploadQueueVM } from '../upload/UploadQueueVM.svelte';
 import { forEachItem, type OperationFailure } from './driveBatch';
 import type { DriveSelection } from './DriveSelection.svelte';
 
@@ -35,6 +39,34 @@ export class DriveOperationsVM {
 	async download(file: DriveFile): Promise<boolean> {
 		this.failures = await forEachItem([file], (item) => this.#downloader.download(item.id, item.name));
 		return this.failures.length === 0;
+	}
+
+	/**
+	 * Queues files for upload into the open folder. Files picked or dropped inside folders go into
+	 * the same folders here, created first (or reused when they exist). `picked` may still be
+	 * reading (a dropped folder). Resolves to true when every file was queued; when reading the
+	 * drop or creating a folder fails, nothing is queued and the failure is listed.
+	 */
+	async upload(picked: PickedFile[] | Promise<PickedFile[]>, queue: Pick<UploadQueueVM, 'add'>): Promise<boolean> {
+		const parent = this.#host.folder;
+		if (!parent) return false;
+		this.busy = true;
+		let files: PickedFile[] = [];
+		try {
+			files = await picked;
+			const placement = await placeUploads(this.#api, parent.id, files);
+			for (const [folderId, group] of placement.files) queue.add(group, folderId);
+			this.failures = [];
+			if (placement.createdFolders > 0) await this.#host.refresh();
+			return files.length > 0;
+		} catch (error) {
+			const name = files.find((item) => item.folders.length > 0)?.folders[0] ?? parent.name;
+			this.failures = [{ name, error: presentError(error) }];
+			await this.#host.refresh();
+			return false;
+		} finally {
+			this.busy = false;
+		}
 	}
 
 	/** Resolves to true when the folder was created. */

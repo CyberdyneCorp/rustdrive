@@ -131,4 +131,43 @@ describe('DriveOperationsVM', () => {
 		expect(await ops.moveSelected(target.id)).toBe(false);
 		expect(api.calls).toHaveLength(calls);
 	});
+
+	it('uploads a folder: creates it in the open folder and queues its files there', async () => {
+		const { browser, ops, source } = await setup();
+		const added: [string[], string][] = [];
+		const queue = { add: (files: Iterable<File>, parentId: string) => added.push([[...files].map((f) => f.name), parentId]) };
+		const loose = new File(['x'], 'loose.txt');
+		const photo = new File(['y'], 'a.jpg');
+
+		expect(await ops.upload(Promise.resolve([{ file: loose, folders: [] }, { file: photo, folders: ['photos'] }]), queue)).toBe(true);
+
+		const photos = item(browser, 'photos');
+		expect(photos.kind).toBe('folder');
+		expect(added).toEqual([
+			[['loose.txt'], source.id],
+			[['a.jpg'], photos.id]
+		]);
+		expect(ops.failures).toEqual([]);
+	});
+
+	it('lists a folder that cannot be created and queues nothing', async () => {
+		const { api, ops } = await setup();
+		const added: string[] = [];
+		const queue = { add: (_files: Iterable<File>, parentId: string) => added.push(parentId) };
+		api.failNext.set('createFolder', new ApiError({ status: 403, title: 'Forbidden' }));
+
+		expect(await ops.upload([{ file: new File(['y'], 'a.jpg'), folders: ['photos'] }], queue)).toBe(false);
+
+		expect(added).toEqual([]);
+		expect(ops.failures.map((f) => [f.name, f.error.title])).toEqual([['photos', 'Forbidden']]);
+	});
+
+	it('lists a drop that could not be read', async () => {
+		const { ops } = await setup();
+		const queue = { add: () => undefined };
+
+		expect(await ops.upload(Promise.reject(new Error('unreadable')), queue)).toBe(false);
+
+		expect(ops.failures).toHaveLength(1);
+	});
 });

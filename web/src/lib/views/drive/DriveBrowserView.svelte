@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import type { DriveFile } from '$lib/models/drive/types';
+	import { pickedFromInput, type PickedFile } from '$lib/models/upload/pickedFile';
 	import type { DriveBrowserVM } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
 	import type { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
 	import type { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelte';
@@ -49,8 +50,13 @@
 		await (kind === 'move' ? ops.moveSelected(folderId) : ops.copySelected(folderId));
 	}
 
-	function upload(files: Iterable<File> | null) {
-		if (files && browser.folder) queue.add(files, browser.folder.id);
+	function upload(picked: PickedFile[] | Promise<PickedFile[]>) {
+		void ops.upload(picked, queue);
+	}
+
+	function choose(input: HTMLInputElement) {
+		upload(pickedFromInput(input.files ?? []));
+		input.value = '';
 	}
 
 	function drop(event: DragEvent) {
@@ -93,14 +99,11 @@
 				<button type="button" onclick={() => (dialog = { kind: 'new-folder' })}>New folder</button>
 				<label class="upload">
 					Upload files
-					<input
-						type="file"
-						multiple
-						onchange={(event) => {
-							upload(event.currentTarget.files);
-							event.currentTarget.value = '';
-						}}
-					/>
+					<input type="file" multiple onchange={(event) => choose(event.currentTarget)} />
+				</label>
+				<label class="upload">
+					Upload folder
+					<input type="file" webkitdirectory onchange={(event) => choose(event.currentTarget)} />
 				</label>
 				{#if browser.selection.size > 0}
 					<span>{browser.selection.size} selected</span>

@@ -6,6 +6,7 @@ import { FakeUploadService } from '$lib/models/upload/FakeUploadService';
 import { UploadQueueVM } from '$lib/viewmodels/upload/UploadQueueVM.svelte';
 import UploadQueue from './UploadQueue.svelte';
 import { droppedFiles } from './uploadDrop';
+import { pickedFromInput } from '$lib/models/upload/pickedFile';
 
 describe('UploadQueue', () => {
 	it('shows progress and pauses, resumes and cancels', async () => {
@@ -40,22 +41,61 @@ describe('UploadQueue', () => {
 });
 
 describe('droppedFiles', () => {
-	const item = (file: File, isDirectory = false) => ({
+	type FakeEntry = { name: string; isFile: boolean; isDirectory: boolean; [key: string]: unknown };
+	const fileEntry = (file: File): FakeEntry => ({
+		name: file.name,
+		isFile: true,
+		isDirectory: false,
+		file: (resolve: (file: File) => void) => resolve(file)
+	});
+	/** A folder whose reader answers in batches of one, as browsers may. */
+	const folderEntry = (name: string, children: FakeEntry[]): FakeEntry => ({
+		name,
+		isFile: false,
+		isDirectory: true,
+		createReader: () => {
+			const left = [...children];
+			return { readEntries: (resolve: (batch: FakeEntry[]) => void) => resolve(left.splice(0, 1)) };
+		}
+	});
+	const item = (entry: FakeEntry, file: File | null = null) => ({
 		kind: 'file',
 		getAsFile: () => file,
-		webkitGetAsEntry: () => ({ isDirectory })
+		webkitGetAsEntry: () => entry
 	});
 
-	it('keeps dropped files and skips dropped folders', () => {
+	it('reads dropped files and the files inside dropped folders with their path', async () => {
 		const a = new File(['a'], 'a.txt');
-		const folder = new File([], 'photos');
-		const data = { items: [item(a), item(folder, true)], files: [a, folder] } as unknown as DataTransfer;
-		expect(droppedFiles(data)).toEqual([a]);
-		expect(droppedFiles(null)).toEqual([]);
+		const b = new File(['b'], 'b.jpg');
+		const c = new File(['c'], 'c.jpg');
+		const photos = folderEntry('photos', [fileEntry(b), folderEntry('2024', [fileEntry(c)]), folderEntry('empty', [])]);
+		const data = { items: [item(fileEntry(a), a), item(photos)], files: [] } as unknown as DataTransfer;
+
+		expect(await droppedFiles(data)).toEqual([
+			{ file: a, folders: [] },
+			{ file: b, folders: ['photos'] },
+			{ file: c, folders: ['photos', '2024'] }
+		]);
+		expect(await droppedFiles(null)).toEqual([]);
 	});
 
-	it('falls back to the file list when there are no items', () => {
+	it('falls back to the file list when there are no items or entries', async () => {
 		const a = new File(['a'], 'a.txt');
-		expect(droppedFiles({ items: [], files: [a] } as unknown as DataTransfer)).toEqual([a]);
+		expect(await droppedFiles({ items: [], files: [a] } as unknown as DataTransfer)).toEqual([{ file: a, folders: [] }]);
+		const noEntry = { kind: 'file', getAsFile: () => a };
+		expect(await droppedFiles({ items: [noEntry], files: [a] } as unknown as DataTransfer)).toEqual([{ file: a, folders: [] }]);
+	});
+});
+
+describe('pickedFromInput', () => {
+	it('takes the folder path from a folder picker and none from a file picker', () => {
+		const nested = new File(['x'], 'a.jpg');
+		Object.defineProperty(nested, 'webkitRelativePath', { value: 'photos/2024/a.jpg' });
+		const loose = new File(['y'], 'b.txt');
+
+		expect(pickedFromInput([nested, loose])).toEqual([
+			{ file: nested, folders: ['photos', '2024'] },
+			{ file: loose, folders: [] }
+		]);
 	});
 });
