@@ -94,5 +94,5 @@
 
 - [x] 14.1 Run the 5 GB resumable upload test: upload through node 1, restart it mid-upload, finish through node 2, and compare SHA-256; verify it passes in CI (nightly job if too slow for PRs)
 - [x] 14.2 Run the audit tamper test and the crypto-shred test in CI; verify both pass
-- [ ] 14.3 Run Playwright flows against the compose stack: sign in, create folder, upload, browse, rename, move, trash/restore, download, restore a version; verify all pass
+- [x] 14.3 Run Playwright flows against the compose stack: sign in, create folder, upload, browse, rename, move, trash/restore, download, restore a version; verify all pass
 - [x] 14.4 Run `cargo clippy -D warnings`, `cargo test`, the cognitive-complexity check (≤ 15 backend, 8–12 frontend) and `openspec validate --all --strict`; verify all pass
