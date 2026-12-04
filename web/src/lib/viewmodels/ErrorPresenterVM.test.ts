@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SessionExpiredError } from '$lib/models/auth/AuthService';
 import { apiErrorFromResponse } from '$lib/models/problem';
 import { FakeTimers } from '$lib/testing/fakeTimers';
-import { ErrorPresenterVM } from './ErrorPresenterVM.svelte';
+import { ErrorPresenterVM, MAX_TIMER_DELAY_MS } from './ErrorPresenterVM.svelte';
 import { NETWORK_ERROR_TITLE, SESSION_EXPIRED_TITLE, UNEXPECTED_ERROR_TITLE } from './presentError';
 
 function problem(status: number, body: Record<string, unknown>, headers: Record<string, string> = {}) {
@@ -128,11 +128,30 @@ describe('ErrorPresenterVM with 4xx', () => {
 	});
 });
 
+describe('ErrorPresenterVM with a very long Retry-After', () => {
+	it('clamps the timer delay so it does not overflow and fire at once', async () => {
+		const timers = new FakeTimers();
+		const vm = new ErrorPresenterVM(timers);
+		const error = await problem(503, { title: 'Down for maintenance' }, { 'retry-after': '3000000' });
+
+		await vm.run(() => Promise.reject(error));
+
+		expect([...timers.pending.values()][0]?.ms).toBe(MAX_TIMER_DELAY_MS);
+		expect(vm.canRetry).toBe(false);
+	});
+});
+
 describe('ErrorPresenterVM with other failures', () => {
 	it('presents a network failure as retryable', async () => {
 		const vm = new ErrorPresenterVM(new FakeTimers());
 		await vm.run(() => Promise.reject(new TypeError('Failed to fetch')));
 		expect(vm.error).toMatchObject({ title: NETWORK_ERROR_TITLE, retryable: true });
+	});
+
+	it('asks for a new sign-in when the API still answers 401 after the token refresh', async () => {
+		const vm = new ErrorPresenterVM(new FakeTimers());
+		await vm.run(async () => Promise.reject(await problem(401, { title: 'You are not signed in.' })));
+		expect(vm.error).toMatchObject({ status: 401, retryable: false, signInRequired: true });
 	});
 
 	it('asks for a new sign-in when the session expired', async () => {

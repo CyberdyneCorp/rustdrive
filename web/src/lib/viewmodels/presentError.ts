@@ -31,7 +31,8 @@ function fromApiError(error: ApiError): PresentedError {
 		code: error.problem.code,
 		retryable: isRetryableStatus(error.status),
 		retryAfterSeconds: error.retryAfterSeconds,
-		signInRequired: false
+		// A 401 that survived the forced token refresh: only a new sign-in can help.
+		signInRequired: error.status === 401
 	};
 }
 

@@ -5,6 +5,9 @@ export interface Timers {
 	clearTimeout(handle: unknown): void;
 }
 
+/** setTimeout stores its delay as a signed 32-bit integer; a longer delay fires at once. */
+export const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 const browserTimers: Timers = {
 	setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
 	clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>)
@@ -70,7 +73,7 @@ export class ErrorPresenterVM {
 			this.#timer = this.#timers.setTimeout(() => {
 				this.retryReady = true;
 				this.#timer = null;
-			}, waitSeconds * 1000);
+			}, Math.min(waitSeconds * 1000, MAX_TIMER_DELAY_MS));
 		}
 	}
 
