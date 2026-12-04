@@ -103,14 +103,6 @@ fn stub_requests() -> Vec<Request<Body>> {
         empty(Method::DELETE, upload, Some(MEMBER)),
         empty(Method::GET, "/v1/changes/start-cursor", Some(MEMBER)),
         empty(Method::GET, "/v1/changes?cursor=abc", Some(MEMBER)),
-        empty(Method::GET, "/v1/admin/keys", Some(ADMIN)),
-        empty(Method::POST, "/v1/admin/keys/rotate", Some(ADMIN)),
-        json(
-            Method::POST,
-            "/v1/admin/keys/shred",
-            ADMIN,
-            r#"{"target":"blob","versionId":"0190a5e0-0000-7000-8000-000000000002"}"#,
-        ),
     ]
 }
 

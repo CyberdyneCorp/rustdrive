@@ -38,3 +38,5 @@ rustdrive-application = { workspace = true, features = ["fakes"] }
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full"] }
+uuid.workspace = true
+time.workspace = true

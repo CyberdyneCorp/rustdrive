@@ -21,6 +21,7 @@ Status: phase 0 (foundations). The workspace, the role-based binary with health 
 | [docs/encryption.md](docs/encryption.md) | Blob encryption format and key hierarchy |
 | [docs/audit.md](docs/audit.md) | Hash-chained audit log, checkpoints and verification |
 | [docs/api/downloads.md](docs/api/downloads.md) | Streamed downloads: ranges, `If-Range`, 410 for shredded content, integrity aborts |
+| [docs/keys.md](docs/keys.md) | KEK rotation and crypto-shredding |
 | [deploy/README.md](deploy/README.md) | Local development stack: start, stop, reset, login |
 | [openspec/](openspec/) | Specs and change proposals (OpenSpec) |
 

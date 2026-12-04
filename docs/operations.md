@@ -8,8 +8,10 @@ How to run the `rustdrive` binary: commands, roles, configuration, health checks
 | --- | --- |
 | `rustdrive serve --role <roles>` | Runs the listed roles in this process. Add `--migrate-on-start` to apply pending migrations instead of refusing to start. |
 | `rustdrive migrate` | Applies pending database migrations in order. Running it again applies nothing. Migrations are forward-only: there is no revert. |
-| `rustdrive admin keys rotate --tenant <org>` | Starts or resumes rotating a tenant's KEK (every DEK is re-wrapped by a resumable job). |
-| `rustdrive admin keys shred --tenant <org> (--version-id <id> \| --all --confirm <org>)` | Crypto-shreds one blob's DEK, or the tenant's KEK. Irreversible and audited. |
+| `rustdrive admin keys rotate --tenant <org> [--wait]` | Starts or resumes rotating a tenant's KEK (every DEK is re-wrapped by the worker role's resumable `keys.rotate` job); `--wait` follows the progress until it ends. See [keys.md](keys.md). |
+| `rustdrive admin keys status --tenant <org>` | Prints the tenant's active KEK version, cipher and latest rotation. |
+| `rustdrive admin keys abort --tenant <org>` | Marks the tenant's running rotation failed when its job keeps failing, so a new rotation can start. Audited. |
+| `rustdrive admin keys shred --tenant <org> (--version-id <id> \| --all --confirm <org>)` | Crypto-shreds one blob's DEK, or every KEK of the tenant (a fresh KEK keeps new uploads working). Irreversible and audited. |
 | `rustdrive admin audit verify --tenant <org> [--from <seq>]` | Re-computes a tenant's audit hash chain and checks its signed checkpoints; exits non-zero at the first failing entry. |
 | `rustdrive openapi` | Prints the OpenAPI 3.1 document of the REST API (the committed `openapi/rustdrive.json`). |
 | `rustdrive version` | Prints the version. |

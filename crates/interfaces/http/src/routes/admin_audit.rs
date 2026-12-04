@@ -35,7 +35,7 @@ const DEFAULT_PAGE_SIZE: u16 = 100;
 )]
 pub(crate) async fn list_audit(
     State(state): State<AppState>,
-    caller: RequireScope<Admin>,
+    caller: RequireScope<Admin, crate::auth::AdminAudit>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<AuditQuery>,
 ) -> ApiResult<Json<AuditPage>> {
@@ -72,7 +72,7 @@ pub(crate) async fn list_audit(
 )]
 pub(crate) async fn export_audit(
     State(state): State<AppState>,
-    caller: RequireScope<Admin>,
+    caller: RequireScope<Admin, crate::auth::AdminAudit>,
     ApiQuery(query): ApiQuery<AuditQuery>,
 ) -> ApiResult<Response> {
     let from = query.from.unwrap_or(1);
@@ -96,7 +96,7 @@ pub(crate) async fn export_audit(
 )]
 pub(crate) async fn verify_audit(
     State(state): State<AppState>,
-    caller: RequireScope<Admin>,
+    caller: RequireScope<Admin, crate::auth::AdminAudit>,
     ApiJson(request): ApiJson<VerifyAuditRequest>,
 ) -> ApiResult<Json<VerifyAuditReport>> {
     let from = request.from.unwrap_or(1);

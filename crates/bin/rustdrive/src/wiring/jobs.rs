@@ -13,10 +13,12 @@ use rustdrive_application::jobs::{Backoff, JobRegistry, JobRunner, KindOverrides
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::{BlobStore, Clock, SingletonLock};
 use rustdrive_application::usecases::changes::purge::EventPurge;
+use rustdrive_application::usecases::keys::RotationJob;
 use rustdrive_application::usecases::tree::TrashPurge;
 use rustdrive_application::usecases::upload::UploadExpiry;
 use rustdrive_postgres::{Database, PgSingletonLock};
 
+use crate::admin;
 use crate::config::{Config, JobsConfig};
 use crate::worker::LoopSettings;
 
@@ -45,6 +47,10 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
         Arc::new(SystemClock),
         settings.event_retention,
     )))?;
+    registry.register(
+        Arc::new(RotationJob::new(admin::keys::manager(config, db))),
+        2,
+    )?;
     Ok(())
 }
 
@@ -150,6 +156,17 @@ mod tests {
             .map(|l| (l.kind, l.max_running, l.max_attempts))
             .collect();
         assert_eq!(limits, [("a".into(), 1, 9), ("b".into(), 4, 2)]);
+    }
+
+    #[tokio::test]
+    async fn the_key_rotation_job_is_registered() {
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://127.0.0.1:1/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&Config::default(), &db).unwrap();
+        assert!(registry.handler("keys.rotate").is_some());
     }
 
     #[test]
