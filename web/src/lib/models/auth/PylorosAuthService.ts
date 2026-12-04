@@ -8,8 +8,12 @@ import {
 import { safeReturnTo } from './guard';
 import type { TransactionStore } from './transactionStore';
 
-/** Scopes the web app asks for. `offline_access` yields the rotating refresh token. */
-export const DEFAULT_SCOPE = 'openid profile email offline_access rustdrive:read rustdrive:write';
+/**
+ * Scopes the web app asks for: the set deploy/pyloros/login.py uses, whose tokens carry the
+ * `org_roles` claim the API reads. `offline_access` yields the rotating refresh token.
+ */
+export const DEFAULT_SCOPE =
+	'openid profile email roles offline_access rustdrive:read rustdrive:write rustdrive:share';
 
 /** Refresh this long before the access token expires, so a request never carries a stale one. */
 const EXPIRY_MARGIN_MS = 30_000;

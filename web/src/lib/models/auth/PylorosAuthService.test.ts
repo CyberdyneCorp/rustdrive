@@ -32,7 +32,14 @@ describe('PylorosAuthService sign-in', () => {
 		expect(url.searchParams.get('state')).toBeTruthy();
 		expect(url.searchParams.get('nonce')).toBeTruthy();
 		expect(url.searchParams.get('scope')?.split(' ')).toEqual(
-			expect.arrayContaining(['openid', 'offline_access', 'rustdrive:read', 'rustdrive:write'])
+			expect.arrayContaining([
+				'openid',
+				'roles',
+				'offline_access',
+				'rustdrive:read',
+				'rustdrive:write',
+				'rustdrive:share'
+			])
 		);
 		expect(h.auth.isSignedIn()).toBe(false);
 	});
