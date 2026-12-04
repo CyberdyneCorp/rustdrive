@@ -144,3 +144,41 @@ On SIGTERM or SIGINT:
 ## Logs
 
 Logs go to stderr, one JSON object per line by default, with timestamp, level, message, the role span and, for requests, the request ID. Every response carries an `x-request-id` header. A client may send its own (up to 64 characters of letters, digits, `-`, `_`, `.`); anything else is replaced. Logs never contain `Authorization` or `Cookie` header values, query strings, secrets or file content.
+
+## KMS
+
+The KMS holds the master key. It wraps each tenant's KEK and secrets (`kms.key_id`) and signs audit checkpoints with Ed25519 (`kms.signing_key_id`). Key material and tokens never appear in logs, errors or debug output.
+
+If the KMS settings are unusable (a missing setting, an unreadable key file, a key file others can read), the api role still starts: it logs the problem once at startup, and every request that needs the KMS answers `503 unavailable`. The same happens while Vault is unreachable.
+
+### `vault-transit` (production)
+
+Settings: `kms.backend = "vault-transit"`, `kms.vault_addr`, `kms.vault_mount` (default `transit`), and the token in `RUSTDRIVE_KMS__VAULT_TOKEN` or the file named by `kms.vault_token_file`. Works with HashiCorp Vault and OpenBao.
+
+Rustdrive does not create mounts or keys. Provision them once:
+
+```sh
+vault secrets enable -path=transit transit
+vault write -f transit/keys/rustdrive-master type=aes256-gcm96   # kms.key_id
+vault write -f transit/keys/rustdrive-audit type=ed25519         # kms.signing_key_id
+```
+
+The token's policy needs `update` on `transit/encrypt/rustdrive-master`, `transit/decrypt/rustdrive-master`, `transit/sign/rustdrive-audit` and `transit/random/*`, and `read` on `transit/keys/rustdrive-audit`. Wrapped values are Vault ciphertexts (`vault:v<N>:...`), so rotating the master key in Vault (`vault write -f transit/keys/rustdrive-master/rotate`) keeps older wrapped values readable. Never delete a key version that wrapped values still use; that destroys every tenant whose KEK it wraps.
+
+The signing key works differently. Audit checkpoints store a bare signature with no key version, so Rustdrive always signs with version 1 of `kms.signing_key_id` and returns that version's public key for verification. Rotating the signing key in Vault has no effect, and trimming version 1 (`min_available_version`) breaks signing and `admin audit verify`. To replace the signing key, create a new key under a new name and set `kms.signing_key_id`, but only after you have recorded the old public key: checkpoints signed by the old key verify only against it.
+
+`kms.vault_addr` must point straight at a node that answers requests, normally the active node or a load balancer in front of it. Rustdrive never follows HTTP redirects, because a redirect would carry the token and the key material to another host. A standby node's `307` redirect therefore fails with `500 internal`. A decrypt that names a key Vault does not have (for example a mistyped `kms.key_id`) also fails with `500 internal`, while altered or foreign ciphertext fails with `integrity`.
+
+### `local-file` (development and tests only)
+
+Settings: `kms.backend = "local-file"` (the default) and `kms.local_key_file`. The file holds 32 random bytes as 64 hex characters and must be readable by its owner only (mode `0600` or stricter); a file others can read or write is refused. The permission check and the read use the same open handle, so the file can't be swapped between them. Create one with:
+
+```sh
+(umask 077 && openssl rand -hex 32 > rustdrive-master.key)
+```
+
+The wrapping and Ed25519 signing keys for every key id are derived from that one secret, so losing the file loses every tenant's data, and anyone who can read it can decrypt everything. Do not use it in production.
+
+### Testing the adapters
+
+`cargo test -p rustdrive-kms` runs the shared adapter suite on `local-file`. It also runs on `vault-transit` when `RUSTDRIVE_TEST_VAULT_ADDR` and `RUSTDRIVE_TEST_VAULT_TOKEN` are set, e.g. to the compose Vault (`http://127.0.0.1:28200`, token `rustdrive-dev-root`). The suite mounts its own transit engine at `rustdrive-kms-test` and creates its keys if they are missing, so the token must be allowed to do that.
