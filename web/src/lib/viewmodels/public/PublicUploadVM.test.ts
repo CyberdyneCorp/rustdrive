@@ -104,6 +104,24 @@ describe('PublicUploadVM', () => {
 		await vi.waitFor(() => expect(statuses(vm)).toEqual(['a.pdf:failed', 'b.pdf:done']));
 	});
 
+	it('checks a failed upload against the limits again before retrying it', async () => {
+		const { vm, anonymous } = setup();
+		anonymous.request = { ...anonymous.request, maxFiles: 1 };
+		await vm.open('tok');
+		vm.uploaderName = 'Ada';
+		anonymous.failNext.push(new TypeError('offline'));
+		vm.add([file('a.pdf', 1)]);
+		await vi.waitFor(() => expect(statuses(vm)).toEqual(['a.pdf:failed']));
+		vm.add([file('b.pdf', 1)]);
+		await vi.waitFor(() => expect(statuses(vm)).toEqual(['a.pdf:failed', 'b.pdf:done']));
+
+		vm.retry(vm.items[0]!);
+
+		expect(vm.items[0]).toMatchObject({ status: 'rejected', violation: { kind: 'too-many', maxFiles: 1 } });
+		expect(vm.items[0]?.failure).toBeUndefined();
+		expect(anonymous.received.map((u) => u.name)).toEqual(['b.pdf']);
+	});
+
 	it('starts the sign-in flow when the request requires it and the visitor has no session', async () => {
 		const { vm, anonymous, signIns } = setup();
 		anonymous.unauthenticated = true;

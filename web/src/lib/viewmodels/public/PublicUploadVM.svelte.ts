@@ -104,9 +104,20 @@ export class PublicUploadVM {
 		void this.#pump();
 	}
 
-	/** Sends a failed upload again, whole. */
+	/**
+	 * Sends a failed upload again, whole. A failed file does not count against the limits, so other
+	 * files may have used them up meanwhile: it is checked again first, and refused if it no longer fits.
+	 */
 	retry(item: UploadItem): void {
-		if (item.status !== 'failed') return;
+		const request = this.request;
+		const body = this.#files[item.id];
+		if (!request || !body || item.status !== 'failed') return;
+		const violation = checkLimits(request, { name: item.name, size: item.size, type: body.type }, this.#totals());
+		if (violation) {
+			delete this.#files[item.id];
+			this.#set(item.id, { status: 'rejected', violation, failure: undefined });
+			return;
+		}
 		this.#set(item.id, { status: 'queued', failure: undefined });
 		void this.#pump();
 	}
