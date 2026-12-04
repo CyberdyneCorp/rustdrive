@@ -4,6 +4,7 @@ import type { Change } from '$lib/models/changes/ChangesApi';
 import { FakeChangesApi } from '$lib/models/changes/FakeChangesApi';
 import { FakeDriveApi } from '$lib/models/drive/FakeDriveApi';
 import { FakeSharingApi } from '$lib/models/sharing/FakeSharingApi';
+import type { SharedWithMePage } from '$lib/models/sharing/SharingApi';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { SharedWithMeVM } from './SharedWithMeVM.svelte';
 
@@ -105,5 +106,48 @@ describe('SharedWithMeVM', () => {
 
 		await vm.download(vm.items[1]!);
 		expect(downloads).toEqual([`${a.id}:a.txt`]);
+	});
+
+	it('applies only the latest reload when responses arrive out of order', async () => {
+		const { vm, sharing, files, drive } = setup();
+		const plan = files.addFile(drive.rootId, 'plan.txt');
+		sharing.share(plan);
+		await vm.open();
+		const list = sharing.listSharedWithMe.bind(sharing);
+		const held: Array<() => void> = [];
+		sharing.listSharedWithMe = async (pageToken) => {
+			const page = await list(pageToken);
+			return new Promise<SharedWithMePage>((resolve) => held.push(() => resolve(page)));
+		};
+
+		// The first reload still sees the share; the second runs after it was revoked.
+		vm.onChanges({ changes: [event('permission.added', plan.id)], resync: false });
+		await vi.waitFor(() => expect(held).toHaveLength(1));
+		sharing.unshare(plan.id);
+		vm.onChanges({ changes: [event('permission.removed', plan.id)], resync: false });
+		await vi.waitFor(() => expect(held).toHaveLength(2));
+
+		held[1]!();
+		await vi.waitFor(() => expect(vm.items).toEqual([]));
+		held[0]!();
+		await settle();
+		expect(vm.items).toEqual([]);
+	});
+
+	it('reloads as many pages as were shown', async () => {
+		const { vm, sharing, files, drive } = setup();
+		sharing.share(files.addFile(drive.rootId, 'a.txt'));
+		sharing.share(files.addFile(drive.rootId, 'b.txt'));
+		sharing.share(files.addFile(drive.rootId, 'c.txt'));
+		sharing.pageSize = 1;
+		await vm.open();
+		await vm.loadMore();
+		expect(names(vm)).toEqual(['c.txt', 'b.txt']);
+
+		sharing.share(files.addFile(drive.rootId, 'd.txt'));
+		vm.onChanges({ changes: [event('permission.added', 'd')], resync: false });
+
+		await vi.waitFor(() => expect(names(vm)).toEqual(['d.txt', 'c.txt']));
+		expect(vm.nextPageToken).toBe('2');
 	});
 });
