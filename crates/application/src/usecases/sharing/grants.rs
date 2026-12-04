@@ -5,9 +5,12 @@
 //! `conflict` (change the role instead). Inherited grants are changed or revoked on the folder
 //! that holds them: on a descendant they are 409 `conflict`, naming that folder.
 //!
-//! The last owner grant of a personal-drive node cannot be revoked or downgraded (409
-//! `last_owner`); transfer ownership instead. Nodes of shared drives are owned by the drive,
-//! whose organizers manage them, so the rule does not apply there.
+//! The owner of a personal drive owns every node in it through the drive: they keep `manage`
+//! whatever the node's grants say. Owner grants make further owners. The last owner grant of a
+//! personal-drive node cannot be revoked or downgraded by anyone but the drive's owner (409
+//! `last_owner`; transfer ownership instead); the drive's owner may, since the node stays
+//! theirs. Nodes of shared drives are owned by the drive, whose organizers manage them, so the
+//! rule does not apply there.
 
 use rustdrive_domain::{
     Access, DriveKind, EventKind, Grant, Node, NodeId, PermissionId, Scope, ShareRole, Subject,
@@ -72,7 +75,7 @@ pub async fn grant(s: &Services, ctx: &RequestContext, cmd: NewGrant) -> Result<
         before: None,
         after: Some(grant.clone()),
     };
-    commit_and_deliver(s, ctx, tx, event, vec![change]).await?;
+    commit_and_deliver(s, ctx, tx, vec![event], vec![change]).await?;
     Ok(grant)
 }
 
@@ -118,7 +121,7 @@ pub async fn change_role(
         return Ok(before);
     }
     role.ensure_allowed_for(before.subject.kind())?;
-    ensure_an_owner_remains(tx.as_mut(), &node, &before, Some(role)).await?;
+    ensure_an_owner_remains(tx.as_mut(), ctx, &node, &before, Some(role)).await?;
     let after = Grant {
         role,
         ..before.clone()
@@ -136,7 +139,7 @@ pub async fn change_role(
         before: Some(before),
         after: Some(after.clone()),
     };
-    commit_and_deliver(s, ctx, tx, event, vec![change]).await?;
+    commit_and_deliver(s, ctx, tx, vec![event], vec![change]).await?;
     Ok(after)
 }
 
@@ -152,7 +155,7 @@ pub async fn revoke(
     let mut tx = s.uow.begin().await?;
     let node = lock_node(tx.as_mut(), ctx, node).await?;
     let before = direct_grant(tx.as_mut(), &node, id).await?;
-    ensure_an_owner_remains(tx.as_mut(), &node, &before, None).await?;
+    ensure_an_owner_remains(tx.as_mut(), ctx, &node, &before, None).await?;
     drop_grant(tx.as_mut(), &before).await?;
     let event = grant_event(
         EventKind::PermissionRemoved,
@@ -166,26 +169,32 @@ pub async fn revoke(
         before: Some(before),
         after: None,
     };
-    commit_and_deliver(s, ctx, tx, event, vec![change]).await
+    commit_and_deliver(s, ctx, tx, vec![event], vec![change]).await
 }
 
-/// Appends `event`, enqueues the graph changes of `changes`, commits, and delivers them; on a
-/// failed delivery the changes are undone and the request answers 503 (design D-2.4).
+/// Appends `events`, enqueues the graph changes of `changes`, commits, and delivers them, so
+/// they are in force on return: an entry queued behind an older change to the same object is
+/// waited for. On a failed or late delivery the changes are undone and the request answers 503
+/// (design D-2.4).
 pub(super) async fn commit_and_deliver(
     s: &Services,
     ctx: &RequestContext,
     mut tx: Box<dyn Tx>,
-    event: rustdrive_domain::NewEvent,
+    events: Vec<rustdrive_domain::NewEvent>,
     changes: Vec<GrantChange>,
 ) -> Result<(), AppError> {
-    tx.events().append(&event).await?;
+    for event in &events {
+        tx.events().append(event).await?;
+    }
     let undo = RestoreGrants {
         actor: ctx.subject.clone(),
         changes,
     };
     let pending = enqueue(tx.as_mut(), undo.ops()?).await?;
     tx.commit().await?;
-    s.relationships.deliver(ctx.tenant, &pending, &undo).await
+    s.relationships
+        .deliver_in_force(ctx.tenant, &pending, &undo)
+        .await
 }
 
 /// The node, locked until the transaction ends; every grant change on a node locks it first.
@@ -222,10 +231,12 @@ async fn direct_grant(tx: &mut dyn Tx, node: &Node, id: PermissionId) -> Result<
     }
 }
 
-/// Fails with 409 `last_owner` when changing `grant` to `new` (`None`: revoking it) would
-/// leave a personal-drive node without an owner grant.
+/// Fails with 409 `last_owner` when `ctx`'s caller changing `grant` to `new` (`None`:
+/// revoking it) would leave a personal-drive node without an owner grant. The drive's owner
+/// may: they own every node of their drive through the drive, so the node keeps an owner.
 async fn ensure_an_owner_remains(
     tx: &mut dyn Tx,
+    ctx: &RequestContext,
     node: &Node,
     grant: &Grant,
     new: Option<ShareRole>,
@@ -234,7 +245,9 @@ async fn ensure_an_owner_remains(
         return Ok(());
     }
     let drive = tx.drives().get(node.tenant, node.drive).await?;
-    let personal = matches!(drive.map(|d| d.kind), Some(DriveKind::Personal { .. }));
+    let applies = drive.is_some_and(|d| {
+        matches!(d.kind, DriveKind::Personal { .. }) && !d.is_personal_of(&ctx.subject)
+    });
     let owners = tx
         .permissions()
         .owners_for_update(node.tenant, node.id)
@@ -243,7 +256,7 @@ async fn ensure_an_owner_remains(
         grant.role,
         new,
         owners.len(),
-        personal,
+        applies,
     )?)
 }
 

@@ -312,6 +312,79 @@ async fn a_grant_the_graph_does_not_take_is_503_and_leaves_no_rows() {
     assert_eq!(w.access(&bob, b.id).await, Some(Access::Read));
 }
 
+/// A sharing change queued behind an older undelivered change to the same node (here the
+/// inverse of a compensated grant, which the relay still owes) is in force on return or 503:
+/// never a 2xx while the graph has not taken it.
+#[tokio::test]
+async fn a_change_behind_an_undelivered_one_waits_for_it_or_is_503() {
+    let Some(w) = World::new().await else { return };
+    let alice = w.sign_in("alice").await;
+    let bob = w.sign_in("bob").await;
+    let a = w.folder(&alice, "A").await;
+    w.flaky.writes_down.store(true, Ordering::SeqCst);
+    w.share(&alice, a.id, user("bob"), ShareRole::Viewer)
+        .await
+        .unwrap_err();
+    w.flaky.writes_down.store(false, Ordering::SeqCst);
+
+    // Nothing delivers the pending inverse: the grant waits out the lease, then is undone.
+    let err = w
+        .share(&alice, a.id, user("bob"), ShareRole::Viewer)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert_eq!(w.count("SELECT count(*) FROM permissions").await, 0);
+    assert_eq!(w.count("SELECT count(*) FROM share_index").await, 0);
+
+    // The relay delivers what is pending while the next grant waits: it is then in force.
+    let owed = w
+        .count("SELECT max(id) FROM relationship_outbox WHERE state = 'pending'")
+        .await;
+    let pool = w.db.pool().clone();
+    let relay = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        sqlx::query(
+            "UPDATE relationship_outbox SET state = 'delivered', delivered_at = now(),
+                    lease_token = NULL, lease_until = NULL
+             WHERE state = 'pending' AND id <= $1",
+        )
+        .bind(owed)
+        .execute(&pool)
+        .await
+        .unwrap();
+    });
+    w.share(&alice, a.id, user("bob"), ShareRole::Viewer)
+        .await
+        .unwrap();
+    relay.await.unwrap();
+    assert_eq!(w.access(&bob, a.id).await, Some(Access::Read));
+    assert_eq!(
+        w.count("SELECT count(*) FROM relationship_outbox WHERE state = 'pending'")
+            .await,
+        0
+    );
+}
+
+/// Shared-with-me reads each batch's nodes in one query; a quarantined node is left out.
+#[tokio::test]
+async fn nodes_are_read_in_bulk_without_quarantined_ones() {
+    let Some(w) = World::new().await else { return };
+    let alice = w.sign_in("alice").await;
+    let a = w.folder(&alice, "A").await;
+    let b = w.folder(&alice, "B").await;
+    let mut tx = w.services.uow.begin().await.unwrap();
+    tx.tree().quarantine(alice.tenant, b.id).await.unwrap();
+    let missing = NodeId::from_uuid(uuid::Uuid::now_v7());
+
+    let found = tx
+        .tree()
+        .get_many(alice.tenant, &[a.id, b.id, missing])
+        .await
+        .unwrap();
+
+    assert_eq!(found.iter().map(|n| n.id).collect::<Vec<_>>(), [a.id]);
+}
+
 #[tokio::test]
 async fn shared_with_me_lists_direct_group_and_org_shares_but_not_revoked_ones() {
     let Some(w) = World::new().await else { return };

@@ -70,7 +70,10 @@ pub async fn list_members(
 ) -> Result<Page<GroupMember>, AppError> {
     authorize(s, ctx).await?;
     let mut tx = s.uow.begin().await?;
-    locked_group(tx.as_mut(), ctx, group).await?;
+    tx.groups()
+        .get(ctx.tenant, group)
+        .await?
+        .ok_or_else(AppError::not_found)?;
     tx.groups().members(ctx.tenant, group, page).await
 }
 
@@ -161,7 +164,9 @@ pub async fn delete_group(s: &Services, ctx: &RequestContext, id: GroupId) -> Re
         members,
         grants,
     };
-    s.relationships.deliver(ctx.tenant, &pending, &undo).await
+    s.relationships
+        .deliver_in_force(ctx.tenant, &pending, &undo)
+        .await
 }
 
 /// Deletes the grants made to group `id`, each with its `permission.removed` event.
@@ -219,7 +224,9 @@ async fn membership_commit(
     tx.events().append(&event).await?;
     let pending = enqueue(tx.as_mut(), vec![op]).await?;
     tx.commit().await?;
-    s.relationships.deliver(ctx.tenant, &pending, &undo).await
+    s.relationships
+        .deliver_in_force(ctx.tenant, &pending, &undo)
+        .await
 }
 
 /// The admin scope and `drive.admin.groups`; a missing permission is recorded as a denial.

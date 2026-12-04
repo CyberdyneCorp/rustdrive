@@ -29,6 +29,10 @@
 //!
 //! An entry the request path cannot claim (an older change to the same object is still
 //! pending, or the relay holds it) is left to the relay, which delivers it in order.
+//! [`Relationships::deliver_in_force`] waits for it instead, for changes that must be in force
+//! when the request answers (a revocation): it claims the entry once the older change is
+//! delivered, or sees the relay deliver it, within the claim lease; past that it treats the
+//! entry like an unknown outcome (compensation and 503).
 //!
 //! Other nodes drop their cached decisions on the domain change's own event, which the bus
 //! carries at the commit, a write timeout at most before the delivery here. Entries delivered
@@ -36,6 +40,8 @@
 
 use std::sync::Arc;
 use std::time::Duration;
+
+use tokio::time::Instant;
 
 use async_trait::async_trait;
 use rustdrive_domain::{RelationshipBatch, TenantId};
@@ -109,10 +115,24 @@ pub struct Relationships {
     timing: DeliveryTiming,
 }
 
-/// The one failed write of a delivery.
+/// How often [`Relationships::deliver_in_force`] looks again at an entry it cannot claim.
+const CLAIM_POLL: Duration = Duration::from_millis(50);
+
+/// The one failed write of a delivery. `claim` is `None` when the entry could not be claimed
+/// in time: it was never written by this request.
 struct Failure {
-    claim: OutboxClaim,
+    claim: Option<OutboxClaim>,
     error: RebacError,
+}
+
+/// An entry the request path tried to claim.
+enum Claimed {
+    Mine(OutboxClaim),
+    /// Someone else delivered it.
+    Delivered,
+    /// Left to the relay ([`Relationships::deliver`]), or not claimable in time
+    /// ([`Relationships::deliver_in_force`]: then `error` says why).
+    Not(Option<RebacError>),
 }
 
 /// The entries of one delivery, by what happened to them.
@@ -151,12 +171,35 @@ impl Relationships {
     }
 
     /// Delivers the committed entries `ids` of `tenant` in order. On a failed write, runs
-    /// `undo` as described in the module documentation and returns the write's error.
+    /// `undo` as described in the module documentation and returns the write's error. An entry
+    /// it cannot claim is left to the relay.
     pub async fn deliver(
         &self,
         tenant: TenantId,
         ids: &[OutboxId],
         undo: &dyn Compensation,
+    ) -> Result<(), AppError> {
+        self.deliver_all(tenant, ids, undo, false).await
+    }
+
+    /// Like [`Self::deliver`], but returns only once every entry reached the graph: an entry
+    /// behind an older pending change, or held by the relay, is waited for until the claim
+    /// lease runs out, then compensated like an unknown outcome (503).
+    pub async fn deliver_in_force(
+        &self,
+        tenant: TenantId,
+        ids: &[OutboxId],
+        undo: &dyn Compensation,
+    ) -> Result<(), AppError> {
+        self.deliver_all(tenant, ids, undo, true).await
+    }
+
+    async fn deliver_all(
+        &self,
+        tenant: TenantId,
+        ids: &[OutboxId],
+        undo: &dyn Compensation,
+        wait: bool,
     ) -> Result<(), AppError> {
         let Some(graph) = &self.graph else {
             return Ok(());
@@ -166,9 +209,21 @@ impl Relationships {
             ..Settled::default()
         };
         for (index, id) in ids.iter().enumerate() {
-            let Some(claim) = self.claim(tenant, *id).await? else {
-                settled.unsent.push(*id);
-                continue;
+            let claim = match self.claim_entry(tenant, *id, wait).await? {
+                Claimed::Mine(claim) => claim,
+                Claimed::Delivered => {
+                    settled.delivered.push(*id);
+                    continue;
+                }
+                Claimed::Not(None) => {
+                    settled.unsent.push(*id);
+                    continue;
+                }
+                Claimed::Not(Some(error)) => {
+                    settled.unsent.extend_from_slice(&ids[index..]);
+                    let failure = Failure { claim: None, error };
+                    return Err(self.compensate(tenant, failure, &settled, undo).await);
+                }
             };
             match self.write(graph.as_ref(), &claim.entry.batch).await {
                 Ok(()) => {
@@ -177,12 +232,59 @@ impl Relationships {
                 }
                 Err(error) => {
                     settled.unsent.extend_from_slice(&ids[index + 1..]);
-                    let failure = Failure { claim, error };
+                    let failure = Failure {
+                        claim: Some(claim),
+                        error,
+                    };
                     return Err(self.compensate(tenant, failure, &settled, undo).await);
                 }
             }
         }
         Ok(())
+    }
+
+    /// Claims `id`; with `wait`, keeps trying until the claim lease from now runs out.
+    async fn claim_entry(
+        &self,
+        tenant: TenantId,
+        id: OutboxId,
+        wait: bool,
+    ) -> Result<Claimed, AppError> {
+        let deadline = Instant::now() + self.timing.lease;
+        loop {
+            if let Some(claim) = self.claim(tenant, id).await? {
+                return Ok(Claimed::Mine(claim));
+            }
+            if !wait {
+                return Ok(Claimed::Not(None));
+            }
+            let state = self.entry_state(tenant, id).await?;
+            match state {
+                Some(OutboxState::Delivered) => return Ok(Claimed::Delivered),
+                Some(OutboxState::Pending) if Instant::now() < deadline => {
+                    tokio::time::sleep(CLAIM_POLL).await;
+                }
+                Some(OutboxState::Pending) => {
+                    let why = "an older relationship change is still pending";
+                    return Ok(Claimed::Not(Some(RebacError::Unavailable(why.into()))));
+                }
+                _ => {
+                    let why = "the relationship change was not delivered";
+                    return Ok(Claimed::Not(Some(RebacError::Rejected(why.into()))));
+                }
+            }
+        }
+    }
+
+    async fn entry_state(
+        &self,
+        tenant: TenantId,
+        id: OutboxId,
+    ) -> Result<Option<OutboxState>, AppError> {
+        let mut tx = self.uow.begin().await?;
+        let entry = tx.outbox().get(tenant, id).await?;
+        tx.commit().await?;
+        Ok(entry.map(|e| e.state))
     }
 
     /// One graph write within the write timeout; a timeout is an unknown outcome.
@@ -224,12 +326,10 @@ impl Relationships {
             for id in inverses {
                 self.deliver_quietly(tenant, id).await;
             }
-        } else {
+        } else if let Some(claim) = &failure.claim {
             // Nothing was undone: the relay delivers the change after all. If this fails too,
             // the lease expires and the relay takes the entry anyway.
-            let _ = self
-                .finish(&failure.claim, Finish::Failed(&failure.error))
-                .await;
+            let _ = self.finish(claim, Finish::Failed(&failure.error)).await;
         }
         AppError::from(failure.error)
     }
@@ -245,9 +345,11 @@ impl Relationships {
         let mut tx = self.uow.begin().await?;
         let inverses = match undo.undo(tx.as_mut()).await? {
             GraphUndo::Keep => {
-                Finish::Failed(&failure.error)
-                    .apply(tx.as_mut(), &failure.claim)
-                    .await?;
+                if let Some(claim) = &failure.claim {
+                    Finish::Failed(&failure.error)
+                        .apply(tx.as_mut(), claim)
+                        .await?;
+                }
                 Vec::new()
             }
             GraphUndo::Revert => self.revert(tx.as_mut(), tenant, failure, settled).await?,
@@ -265,16 +367,19 @@ impl Relationships {
         failure: &Failure,
         settled: &Settled<'_>,
     ) -> Result<Vec<OutboxId>, AppError> {
-        let cancelled = tx.outbox().cancel(&failure.claim).await?;
+        let failed = match &failure.claim {
+            Some(claim) => Some((claim, tx.outbox().cancel(claim).await?)),
+            None => None,
+        };
         let unknown = matches!(failure.error, RebacError::Unavailable(_));
         let mut to_invert = Vec::new();
         for id in settled.all.iter().rev() {
-            let batch = if *id == failure.claim.entry.id {
-                (unknown || !cancelled).then(|| failure.claim.entry.batch.clone())
-            } else if settled.delivered.contains(id) {
-                self.entry_batch(tx, tenant, *id).await?
-            } else {
-                self.cancel_or_keep(tx, tenant, *id).await?
+            let batch = match failed {
+                Some((claim, cancelled)) if *id == claim.entry.id => {
+                    (unknown || !cancelled).then(|| claim.entry.batch.clone())
+                }
+                _ if settled.delivered.contains(id) => self.entry_batch(tx, tenant, *id).await?,
+                _ => self.cancel_or_keep(tx, tenant, *id).await?,
             };
             to_invert.extend(batch.map(|b| b.inverse()));
         }
