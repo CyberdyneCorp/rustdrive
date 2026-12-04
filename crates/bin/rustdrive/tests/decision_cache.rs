@@ -39,6 +39,8 @@ const TENANT: TenantId = TenantId::from_uuid(Uuid::from_u128(0x7E));
 const OTHER: TenantId = TenantId::from_uuid(Uuid::from_u128(0x7F));
 /// The quiet period after a clear from the bus (`write_timeout_ms` plus the lease margin).
 const QUIET: Duration = Duration::from_secs(2);
+/// How long a starting node's first read may take after its `LISTEN` is visible.
+const STARTUP_MARGIN: Duration = Duration::from_millis(500);
 /// The bound task 2.5 sets for another node.
 const DEADLINE: Duration = Duration::from_secs(2);
 
@@ -72,8 +74,9 @@ impl Drop for ApiNode {
 }
 
 impl ApiNode {
-    /// Starts a node and waits until it follows the bus.
-    async fn start(url: &str, graph: Arc<dyn RebacPort>) -> Self {
+    /// Starts a node and waits until it follows the bus. `listening` counts the database's
+    /// `LISTEN` connections once this node's is up (the nodes started before it, plus one).
+    async fn start(url: &str, graph: Arc<dyn RebacPort>, listening: usize) -> Self {
         let db = Database::connect_lazy(&DbSettings {
             url: url.to_owned(),
             max_connections: 4,
@@ -94,15 +97,16 @@ impl ApiNode {
             follower,
             errors,
         };
-        node.wait_until_listening(url).await;
-        // The first read clears the cache and starts a quiet period; let it pass.
-        tokio::time::sleep(QUIET).await;
+        node.wait_until_listening(url, listening).await;
+        // The first read, right after the LISTEN, clears the cache and starts a quiet period;
+        // let it pass, with a margin for the read itself.
+        tokio::time::sleep(QUIET + STARTUP_MARGIN).await;
         node
     }
 
-    async fn wait_until_listening(&self, url: &str) {
+    async fn wait_until_listening(&self, url: &str, count: usize) {
         let listening = async {
-            while listeners(url) == 0 {
+            while listeners(url) < count {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
@@ -236,11 +240,12 @@ async fn setup() -> Option<(TestDb, Arc<FakeRebac>)> {
     Some((test, graph))
 }
 
+/// Starts the nodes one after the other: a node waiting for "a listener" could otherwise see
+/// the other node's and start its checks inside its own startup quiet period.
 async fn two_nodes(url: &str, graph: &Arc<FakeRebac>) -> (ApiNode, ApiNode) {
-    tokio::join!(
-        ApiNode::start(url, graph.clone()),
-        ApiNode::start(url, graph.clone())
-    )
+    let a = ApiNode::start(url, graph.clone(), 1).await;
+    let b = ApiNode::start(url, graph.clone(), 2).await;
+    (a, b)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -248,7 +253,7 @@ async fn a_revocation_on_the_same_node_is_denied_at_once() {
     let Some((test, graph)) = setup().await else {
         return;
     };
-    let node = ApiNode::start(&test.url, graph.clone()).await;
+    let node = ApiNode::start(&test.url, graph.clone(), 1).await;
     node.cached_allow(&graph).await;
     node.revoke().await;
     assert_eq!(node.decision().await, Decision::Denied, "no wait");

@@ -31,11 +31,13 @@ docker run -d --name "$name" -p "127.0.0.1:$port:3310" -v "$db:/var/lib/clamav" 
   -e "CLAMD_CONF_StreamMaxLength=$STREAM_MAX" -e "CLAMD_CONF_MaxFileSize=$MAX_FILE" \
   -e CLAMD_CONF_AlertExceedsMax=yes "$IMAGE" --foreground >/dev/null
 
+# Docker's port proxy accepts connections before clamd listens and then resets them, so any
+# failure here (refused, reset, no reply) only means "not ready yet".
 ping_clamd() {
-  local reply
-  exec 3<>"/dev/tcp/127.0.0.1/$port" || return 1
-  printf 'zPING\0' >&3
-  IFS= read -r -d '' -t 5 reply <&3 || true
+  local reply=''
+  exec 3<>"/dev/tcp/127.0.0.1/$port" 2>/dev/null || return 1
+  printf 'zPING\0' >&3 2>/dev/null || true
+  IFS= read -r -d '' -t 5 reply <&3 2>/dev/null || true
   exec 3<&- 3>&-
   [ "$reply" = "PONG" ]
 }
