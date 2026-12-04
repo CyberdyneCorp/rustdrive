@@ -97,6 +97,10 @@ impl BlobRepo for FakeTx {
         version: KekVersion,
     ) -> Result<(), AppError> {
         let blob = self.state().blobs.find_mut(tenant, id)?;
+        if blob.state == BlobState::Destroyed {
+            // Shredding wins over a concurrent rotation: never resurrect a DEK.
+            return Ok(());
+        }
         blob.wrapped_dek = Some(wrapped_dek.to_vec());
         blob.kek_version = version;
         Ok(())
