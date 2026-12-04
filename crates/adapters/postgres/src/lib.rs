@@ -12,6 +12,7 @@ mod tx;
 mod audit;
 mod blobs;
 mod drives;
+mod event_bus;
 mod events_read;
 mod events_write;
 mod idempotency;
@@ -29,5 +30,6 @@ mod authz;
 
 pub use authz::PgAuthz;
 pub use db::{Database, DbError, DbSettings, MIGRATOR, SchemaStatus};
+pub use event_bus::PgEventBus;
 pub use singleton::{PgSingletonGuard, PgSingletonLock};
 pub use tx::{PgTx, PgUnitOfWork};
