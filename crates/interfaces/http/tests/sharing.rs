@@ -1,4 +1,4 @@
-//! The phase-2 contract stubs: every sharing, link, file-request and group operation is routed
+//! The phase-2 contract stubs: every sharing, link and group operation is routed
 //! and answers 501 problem+json until its stream lands; the public token routes need no bearer
 //! token and answer 404 for anything that is not a well-formed token.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
@@ -91,7 +91,6 @@ async fn authenticated_phase_2_operations_are_501_stubs() {
     use Method as M;
     let file = "/v1/files/0190a5e0-0000-7000-8000-000000000001";
     let permission = format!("{file}/permissions/0190a5e0-0000-7000-8000-000000000006");
-    let request_id = "/v1/requests/0190a5e0-0000-7000-8000-000000000008";
     let group = "/v1/admin/groups/0190a5e0-0000-7000-8000-000000000007";
     let member = format!("{group}/members/carol");
     let grant = r#"{"subject":{"type":"group","id":"0190a5e0-0000-7000-8000-000000000007"},"role":"editor"}"#;
@@ -121,18 +120,6 @@ async fn authenticated_phase_2_operations_are_501_stubs() {
             "/v1/links/0190a5e0-0000-7000-8000-000000000005".into(),
             None,
         ),
-        (
-            M::GET,
-            "/v1/folders/0190a5e0-0000-7000-8000-000000000009/requests".into(),
-            None,
-        ),
-        (
-            M::POST,
-            "/v1/folders/0190a5e0-0000-7000-8000-000000000009/requests".into(),
-            Some(r#"{"title":"Receipts","allowedMimeTypes":["image/*"]}"#),
-        ),
-        (M::PATCH, request_id.into(), Some(r#"{"closed":true}"#)),
-        (M::DELETE, request_id.into(), None),
         (M::GET, "/v1/admin/groups".into(), None),
         (
             M::POST,
@@ -152,18 +139,9 @@ async fn authenticated_phase_2_operations_are_501_stubs() {
 #[tokio::test]
 async fn public_operations_need_no_bearer_token() {
     let t = token();
-    for path in [
-        format!("/v1/s/{t}"),
-        format!("/v1/s/{t}/content"),
-        format!("/v1/r/{t}"),
-    ] {
+    for path in [format!("/v1/s/{t}"), format!("/v1/s/{t}/content")] {
         assert_not_implemented(request(Method::GET, &path, None, false)).await;
     }
-    let upload = Request::post(format!("/v1/r/{t}/uploads?name=a.pdf&uploaderName=Bob"))
-        .header("content-type", "application/octet-stream")
-        .body(Body::from("%PDF-1.7"))
-        .unwrap();
-    assert_not_implemented(upload).await;
 }
 
 #[tokio::test]

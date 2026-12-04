@@ -1,15 +1,12 @@
 //! The phase-2 operations that are still contract stubs, called through the client with tenant
 //! A's IDs. Each answers [`Expect::Pending`] until its stream lands; that stream replaces
-//! `pending` with the real expectation (`not_found` for A's nodes, links, requests and groups;
+//! `pending` with the real expectation (`not_found` for A's nodes, links and groups;
 //! `no_leak` for `listSharedWithMe` and `listGroups`).
 
 use std::fmt::Debug;
 
 use rustdrive_client::Result;
 use rustdrive_client::types::PageQuery;
-use rustdrive_client::types::file_requests::{
-    CreateFileRequestRequest, RequestUploadQuery, UpdateFileRequestRequest,
-};
 use rustdrive_client::types::links::{
     CreateLinkRequest, LinkRole, PublicContentQuery, PublicShareQuery,
 };
@@ -33,7 +30,6 @@ impl Attacker {
     pub(super) async fn pending(&self, a: &TenantA) -> Vec<Case> {
         let mut cases = self.pending_sharing(a).await;
         cases.extend(self.pending_links(a).await);
-        cases.extend(self.pending_requests(a).await);
         cases.extend(self.pending_groups().await);
         cases
     }
@@ -99,41 +95,6 @@ impl Attacker {
                     .await,
             ),
             pending("downloadLinkContent", download.map(drop)),
-        ]
-    }
-
-    async fn pending_requests(&self, a: &TenantA) -> Vec<Case> {
-        let c = &self.c;
-        let request = Uuid::now_v7();
-        let probe = CreateFileRequestRequest {
-            title: "probe".into(),
-            ..CreateFileRequestRequest::default()
-        };
-        let upload = RequestUploadQuery {
-            name: "probe.txt".into(),
-            uploader_name: Some("x".into()),
-        };
-        vec![
-            pending(
-                "listFileRequests",
-                c.list_file_requests(a.folder, &PageQuery::default()).await,
-            ),
-            pending(
-                "createFileRequest",
-                c.create_file_request(a.folder, &probe).await,
-            ),
-            pending(
-                "updateFileRequest",
-                c.update_file_request(request, &UpdateFileRequestRequest::default())
-                    .await,
-            ),
-            pending("deleteFileRequest", c.delete_file_request(request).await),
-            pending("openFileRequest", c.open_file_request(UNKNOWN_TOKEN).await),
-            pending(
-                "uploadToFileRequest",
-                c.upload_to_file_request(UNKNOWN_TOKEN, &upload, "probe")
-                    .await,
-            ),
         ]
     }
 
