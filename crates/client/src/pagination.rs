@@ -1,0 +1,76 @@
+//! Following `nextPageToken` across the pages of a list endpoint.
+
+use std::future::Future;
+
+use rustdrive_api_types::admin::{AuditEntry, AuditPage, Job, JobList};
+use rustdrive_api_types::drives::{Drive, DriveList, DriveMember, DriveMemberList};
+use rustdrive_api_types::files::{File, FileList};
+use rustdrive_api_types::versions::{Version, VersionList};
+
+use crate::error::{Error, Result};
+
+/// One page of a list endpoint: its items and the token of the next page (absent on the last).
+pub trait Page {
+    type Item;
+    fn into_parts(self) -> (Vec<Self::Item>, Option<String>);
+}
+
+macro_rules! page {
+    ($page:ty, $item:ty, $field:ident) => {
+        impl Page for $page {
+            type Item = $item;
+            fn into_parts(self) -> (Vec<$item>, Option<String>) {
+                (self.$field, self.next_page_token)
+            }
+        }
+    };
+}
+
+page!(FileList, File, files);
+page!(DriveList, Drive, drives);
+page!(DriveMemberList, DriveMember, members);
+page!(VersionList, Version, versions);
+page!(AuditPage, AuditEntry, entries);
+page!(JobList, Job, jobs);
+
+/// Fetches every page and returns all items in order. `fetch` receives the page token to send
+/// (`None` for the first page).
+///
+/// ```no_run
+/// # async fn run(client: &rustdrive_client::Client, folder: uuid::Uuid) -> rustdrive_client::Result<()> {
+/// use rustdrive_client::{collect_all, types::files::ListFilesQuery};
+/// let query = ListFilesQuery {
+///     parent_id: folder,
+///     order_by: None,
+///     descending: None,
+///     folders_first: None,
+///     trashed: None,
+///     page_size: Some(1000),
+///     page_token: None,
+///     fields: None,
+/// };
+/// let files = collect_all(|page_token| {
+///     let query = ListFilesQuery { page_token, ..query.clone() };
+///     async move { client.list_files(&query).await }
+/// })
+/// .await?;
+/// # Ok(()) }
+/// ```
+pub async fn collect_all<P, F, Fut>(mut fetch: F) -> Result<Vec<P::Item>>
+where
+    P: Page,
+    F: FnMut(Option<String>) -> Fut,
+    Fut: Future<Output = Result<P>>,
+{
+    let mut items = Vec::new();
+    let mut token = None;
+    loop {
+        let (mut page, next) = fetch(token.clone()).await?.into_parts();
+        items.append(&mut page);
+        match next {
+            None => return Ok(items),
+            Some(next) if token.as_ref() == Some(&next) => return Err(Error::PageTokenRepeated),
+            Some(next) => token = Some(next),
+        }
+    }
+}
