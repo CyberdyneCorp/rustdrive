@@ -14,6 +14,7 @@
 - [ ] 2.3 Implement the Pyloros adapter (`check`, `check_bulk`, `lookup_resources`, `write`) against `openapi/rebac.yaml`; verify with contract tests against the pinned Pyloros image in CI
 - [ ] 2.4 Run the same contract suite against the fake; verify both adapters pass the identical test list
 - [ ] 2.5 Add the decision cache (TTL 5 s, local invalidation on write, cross-node invalidation from `permission.*`/`file.moved` events via the phase-1 `EventBus` LISTEN/NOTIFY wake-up) and fail-closed error mapping to 503; verify with tests for revoke-on-same-node, revoke-on-another-node (two API processes, denied within 2 s) and Pyloros-timeout scenarios
+  - Still open for 2.5 (component-level tests in `crates/bin/rustdrive/tests/decision_cache.rs` run both nodes in one process over the fake graph): revoke-on-another-node with two `rustdrive serve` processes once the cache is in the request path (W2-AUTHZ, `wiring::authz::decision_cache`); the same test over the Pyloros `RebacPort`, gated on `PYLOROS_READ_TOKEN` like `.github/workflows/pyloros.yml` (W2-REBAC); an adapter-level test that a Pyloros call exceeding `request_timeout_ms` answers `Unavailable` and 503 (W2-REBAC); relay and compensation deliveries invalidating other nodes (W2-OUTBOX, design D-2.4 rule 4)
 - [ ] 2.6 Reject cross-tenant subjects in the domain before any port call; verify with a unit test that the port is never invoked
 
 ## 3. Enforce authorization in phase-1 use cases
