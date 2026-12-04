@@ -1,0 +1,305 @@
+//! Tenant A's data, created through the client as its users would, and a snapshot of it to
+//! prove the sweep changed nothing.
+
+use rustdrive_client::types::PageQuery;
+use rustdrive_client::types::admin::{AuditQuery, JobState, ListJobsQuery};
+use rustdrive_client::types::drives::{
+    CreateDriveRequest, DriveKind, DriveRole, PutDriveMemberRequest,
+};
+use rustdrive_client::types::files::{CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery};
+use rustdrive_client::types::versions::ListVersionsQuery;
+use rustdrive_client::{Client, DownloadOptions, NewUpload, UploadTarget};
+use uuid::Uuid;
+
+use crate::Stack;
+
+/// Content of the file's current version; it must never reach an outsider.
+const SECRET: &str = "alpha secret content v3";
+
+/// The `Idempotency-Key` Alice created her folder with; an outsider replaying it must not get
+/// her stored response.
+pub(crate) const IDEMPOTENCY_KEY: &str = "alpha-folder-key";
+/// The name of Alice's folder.
+pub(crate) const FOLDER: &str = "alpha-secret-folder";
+
+/// A's names and content (every body starts with its file's name or with this phrase).
+const NAMES: [&str; 6] = [
+    FOLDER,
+    "alpha-secret.txt",
+    "alpha-trashed.txt",
+    "alpha-secret-team",
+    "alpha-pending.bin",
+    "alpha secret content",
+];
+
+/// What must never appear in an answer to an outsider.
+#[derive(Debug, Default)]
+pub(crate) struct Markers {
+    /// A's IDs, names, content and audit hashes: none may appear in a success body.
+    pub(crate) data: Vec<String>,
+    /// A's names and content: none may appear in an error body either (an error may echo
+    /// the IDs the caller sent).
+    pub(crate) names: Vec<String>,
+}
+
+/// Tenant A's IDs the sweep aims at.
+#[derive(Debug)]
+pub(crate) struct TenantA {
+    pub(crate) tenant: Uuid,
+    pub(crate) drive: Uuid,
+    pub(crate) root: Uuid,
+    pub(crate) shared: Uuid,
+    pub(crate) shared_root: Uuid,
+    pub(crate) folder: Uuid,
+    pub(crate) file: Uuid,
+    /// The file's versions, oldest first.
+    pub(crate) versions: Vec<Uuid>,
+    pub(crate) trashed: Uuid,
+    pub(crate) upload: Uuid,
+    pub(crate) cursor: String,
+    /// A page token handed to Alice (`listVersions` of the file).
+    pub(crate) page_token: String,
+    pub(crate) job: Uuid,
+    pub(crate) markers: Markers,
+}
+
+impl TenantA {
+    /// Seeds A as Alice (tree, versions, upload, shared drive) and its admin (rotation, job,
+    /// audit log).
+    pub(crate) async fn seed(stack: &impl Stack, alice: &Client, admin: &Client) -> Self {
+        let cursor = alice.start_cursor().await.unwrap().cursor;
+        let (drive, root) = personal_drive(alice).await;
+        let folder = alice
+            .create_file(&folder(FOLDER, root), Some(IDEMPOTENCY_KEY))
+            .await
+            .unwrap()
+            .id;
+        let (file, versions) = file_with_versions(alice, folder).await;
+        let trashed = upload(alice, folder, "alpha-trashed.txt").await;
+        alice.trash_file(trashed).await.unwrap();
+        let (shared, shared_root) = shared_drive(alice).await;
+        let upload = pending_upload(alice, folder).await;
+        let page_token = second_page_token(alice, file).await;
+        let rotation = admin.rotate_keys().await.unwrap().id;
+        // Last: the audit chain takes in every event above.
+        let job = stack.seed_admin_data().await;
+        let mut a = Self {
+            tenant: stack.tenant_a(),
+            drive,
+            root,
+            shared,
+            shared_root,
+            folder,
+            file,
+            versions,
+            trashed,
+            upload,
+            cursor,
+            page_token,
+            job,
+            markers: Markers::default(),
+        };
+        a.markers = a.markers(rotation, audit_hashes(admin).await);
+        a
+    }
+
+    fn markers(&self, rotation: Uuid, audit_hashes: Vec<String>) -> Markers {
+        let names: Vec<String> = NAMES.iter().map(|n| (*n).to_owned()).collect();
+        let ids = [
+            self.tenant,
+            self.drive,
+            self.root,
+            self.shared,
+            self.shared_root,
+            self.folder,
+            self.file,
+            self.trashed,
+            self.upload,
+            self.job,
+            rotation,
+        ];
+        let ids = ids.iter().chain(&self.versions).map(Uuid::to_string);
+        Markers {
+            data: names
+                .iter()
+                .cloned()
+                .chain(ids)
+                .chain(audit_hashes)
+                .collect(),
+            names,
+        }
+    }
+
+    /// Everything the sweep could have changed, as Alice and A's admin see it.
+    pub(crate) async fn snapshot(&self, alice: &Client, admin: &Client) -> Vec<String> {
+        let page = PageQuery::default();
+        let trash = TrashQuery {
+            drive_id: self.drive,
+            page_size: None,
+            page_token: None,
+        };
+        let dead = ListJobsQuery {
+            state: Some(JobState::Dead),
+            ..Default::default()
+        };
+        let content = alice
+            .download(self.file, &DownloadOptions::default())
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        vec![
+            format!("{:?}", alice.get_file(self.file).await.unwrap()),
+            format!("{:?}", alice.get_file(self.trashed).await.unwrap()),
+            format!(
+                "{:?}",
+                alice.list_files(&children(self.root)).await.unwrap()
+            ),
+            format!(
+                "{:?}",
+                alice.list_files(&children(self.shared_root)).await.unwrap()
+            ),
+            format!(
+                "{:?}",
+                alice.list_files(&children(self.folder)).await.unwrap()
+            ),
+            format!("{:?}", alice.list_trash(&trash).await.unwrap()),
+            format!(
+                "{:?}",
+                alice
+                    .list_versions(self.file, &ListVersionsQuery::default())
+                    .await
+                    .unwrap()
+            ),
+            format!("{:?}", alice.upload_offset(self.upload).await.unwrap()),
+            format!("{:?}", alice.list_drives(&page).await.unwrap()),
+            format!(
+                "{:?}",
+                alice.list_drive_members(self.shared, &page).await.unwrap()
+            ),
+            format!("{:?}", admin.list_jobs(&dead).await.unwrap()),
+            format!("{:?}", admin.key_status().await.unwrap()),
+            String::from_utf8(content.to_vec()).unwrap(),
+        ]
+    }
+}
+
+pub(crate) fn folder(name: &str, parent_id: Uuid) -> CreateFileRequest {
+    CreateFileRequest {
+        name: name.into(),
+        parent_id,
+        kind: CreateKind::Folder,
+        shortcut_target_id: None,
+        description: None,
+    }
+}
+
+pub(crate) fn children(parent_id: Uuid) -> ListFilesQuery {
+    ListFilesQuery {
+        parent_id,
+        order_by: None,
+        descending: None,
+        folders_first: None,
+        trashed: None,
+        page_size: None,
+        page_token: None,
+        fields: None,
+    }
+}
+
+/// Alice's personal drive and its root folder.
+async fn personal_drive(alice: &Client) -> (Uuid, Uuid) {
+    let drives = alice.list_drives(&PageQuery::default()).await.unwrap();
+    let personal = drives
+        .drives
+        .iter()
+        .find(|d| d.kind == DriveKind::Personal)
+        .expect("alice has a personal drive");
+    (personal.id, personal.root_id)
+}
+
+async fn upload(alice: &Client, parent_id: Uuid, name: &str) -> Uuid {
+    let target = UploadTarget::NewFile {
+        parent_id,
+        name: name.into(),
+    };
+    let body = format!("{name} body");
+    alice
+        .upload_file(&target, "text/plain", body)
+        .await
+        .unwrap()
+        .id
+}
+
+/// `alpha-secret.txt` at three versions, the last holding [`SECRET`]; returns the file and
+/// its versions, oldest first.
+async fn file_with_versions(alice: &Client, parent_id: Uuid) -> (Uuid, Vec<Uuid>) {
+    let file = upload(alice, parent_id, "alpha-secret.txt").await;
+    for body in ["alpha secret content v2", SECRET] {
+        let target = UploadTarget::NewVersion { file_id: file };
+        alice
+            .upload_file(&target, "text/plain", body)
+            .await
+            .unwrap();
+    }
+    let list = alice
+        .list_versions(file, &ListVersionsQuery::default())
+        .await
+        .unwrap();
+    let mut versions: Vec<_> = list.versions.iter().map(|v| (v.number, v.id)).collect();
+    versions.sort_unstable();
+    assert_eq!(versions.len(), 3);
+    (file, versions.into_iter().map(|(_, id)| id).collect())
+}
+
+/// `alpha-secret-team`, organized by Alice, with Bob as a member; returns it and its root.
+async fn shared_drive(alice: &Client) -> (Uuid, Uuid) {
+    let team = CreateDriveRequest {
+        name: "alpha-secret-team".into(),
+    };
+    let drive = alice.create_drive(&team, None).await.unwrap();
+    let member = PutDriveMemberRequest {
+        role: DriveRole::Member,
+    };
+    alice
+        .put_drive_member(drive.id, "bob", &member)
+        .await
+        .unwrap();
+    (drive.id, drive.root_id)
+}
+
+/// An open tus session for `alpha-pending.bin`, nothing written yet.
+async fn pending_upload(alice: &Client, parent_id: Uuid) -> Uuid {
+    let upload = NewUpload {
+        target: UploadTarget::NewFile {
+            parent_id,
+            name: "alpha-pending.bin".into(),
+        },
+        length: 64,
+        mime_type: None,
+    };
+    alice.create_upload(&upload).await.unwrap()
+}
+
+/// The token of the second page of `file`'s versions.
+async fn second_page_token(alice: &Client, file: Uuid) -> String {
+    let first = ListVersionsQuery {
+        page_size: Some(1),
+        page_token: None,
+    };
+    alice
+        .list_versions(file, &first)
+        .await
+        .unwrap()
+        .next_page_token
+        .expect("the file has three versions")
+}
+
+/// The entry hashes of A's audit log.
+async fn audit_hashes(admin: &Client) -> Vec<String> {
+    let audit = admin.list_audit(&AuditQuery::default()).await.unwrap();
+    assert!(!audit.entries.is_empty(), "A's audit log has entries");
+    audit.entries.into_iter().map(|e| e.entry_hash).collect()
+}
