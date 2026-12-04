@@ -10,7 +10,7 @@
 //!
 //! Quarantined nodes (`nodes.quarantined`, decision B9) are filtered out of `get`,
 //! `get_for_update`, `find_child`, `list_children` and `list_subtree`; only
-//! `get_quarantined_for_update` reads them.
+//! `get_quarantined_for_update` and `quarantined_before` read them.
 
 use std::collections::BTreeMap;
 
@@ -748,6 +748,28 @@ impl TreeRepo for PgTx {
 
     async fn release_quarantine(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
         set_quarantined(self.conn(), tenant, id, false).await
+    }
+
+    async fn quarantined_before(
+        &mut self,
+        cutoff: Timestamp,
+        limit: u16,
+    ) -> Result<Vec<(TenantId, NodeId)>, AppError> {
+        let rows = sqlx::query!(
+            r#"SELECT tenant_id, id FROM nodes
+               WHERE quarantined AND created_at < $1
+               ORDER BY created_at, id
+               LIMIT $2"#,
+            cutoff,
+            i64::from(limit),
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (TenantId::from_uuid(r.tenant_id), NodeId::from_uuid(r.id)))
+            .collect())
     }
 }
 

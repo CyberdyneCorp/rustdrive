@@ -12,6 +12,7 @@ An audit entry comes from an event that was written in the same transaction as t
 | Permanent deletion of a file or a version | `file.deleted`, `version.deleted` |
 | Emptying the trash | `trash.emptied` |
 | A quarantined upload the virus scan flagged and deleted (with the signature name) | `file.infected` |
+| A quarantined upload never scanned in time, deleted by the quarantine sweep | `file.quarantine_expired` |
 | Shared-drive membership changes | `drive.member_added`, `drive.member_removed` |
 | Tenant creation | `tenant.created` |
 | Key rotation and crypto-shredding | `key.rotation_started`, `key.rotated`, `key.dek_shredded`, `key.kek_shredded` |

@@ -13,8 +13,10 @@
 //!    writes an audited `file.infected` (never in the change feed) in one transaction.
 //!
 //! An unavailable or slow scanner fails the attempt, which is retried with backoff; the node
-//! stays quarantined meanwhile. Content larger than the scanner accepts dead-letters the job
-//! at once and the node stays quarantined: nothing unscanned is ever released.
+//! stays quarantined meanwhile. Content the scanner cannot scan whole (over its size or scan
+//! limits) dead-letters the job at once and the node stays quarantined: nothing unscanned is
+//! ever released. A node still quarantined after `virus_scan.quarantine_max_age_hours` (its job
+//! dead-lettered and not requeued) is deleted by the [`QuarantineSweep`].
 
 use std::fmt;
 use std::sync::Arc;
@@ -37,8 +39,11 @@ use crate::ports::{BlobStore, ScanVerdict, VirusScanPort};
 use crate::uow::{Tx, UnitOfWork};
 use crate::usecases::tree::remove_subtree;
 
+mod sweep;
 #[cfg(test)]
 mod tests;
+
+pub use sweep::QuarantineSweep;
 
 /// The job kind.
 pub const VIRUS_SCAN_KIND: &str = "virus_scan";

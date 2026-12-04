@@ -361,3 +361,91 @@ async fn one_scan_job_is_queued_per_node() {
     assert_eq!(first.kind, VIRUS_SCAN_KIND);
     assert_eq!(first.payload["node"], setup.file.id.to_string());
 }
+
+// --- the quarantine sweep ---
+
+const HOUR: std::time::Duration = std::time::Duration::from_hours(1);
+
+async fn sweep(world: &FakeWorld, max_age: std::time::Duration) {
+    use crate::fakes::FakeSingletonLock;
+    use crate::jobs::{SingletonRunner, Step};
+    let task = QuarantineSweep::new(world.uow.clone(), world.clock.clone(), max_age).with_batch(1);
+    let mut runner = SingletonRunner::new(Arc::new(FakeSingletonLock::default()), Arc::new(task));
+    assert_eq!(runner.step().await.unwrap(), Step::Ran);
+}
+
+/// Another quarantined file in the setup's folder.
+async fn quarantine_another(setup: &Setup, name: &str) -> Node {
+    let world = &setup.world;
+    let file = seed_file(world, &setup.folder, name, &[b"more"], SEGMENT)
+        .await
+        .node;
+    let mut tx = world.uow.begin().await.unwrap();
+    tx.tree().quarantine(world.tenant(), file.id).await.unwrap();
+    tx.commit().await.unwrap();
+    file
+}
+
+#[tokio::test]
+async fn uploads_quarantined_too_long_are_deleted_and_audited() {
+    let setup = quarantined(b"clean").await;
+    let world = &setup.world;
+    let second = quarantine_another(&setup, "second.bin").await;
+    let blob = world.uow.state().await.versions.versions[&setup.file.current_version.unwrap()].blob;
+    // The dead-lettered upload keeps its name taken.
+    let ctx = world.ctx("alice");
+    let again = CreateFolder {
+        parent: setup.folder.id,
+        name: "upload.bin".into(),
+    };
+    let err = tree::create_folder(&world.services, &ctx, again.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NameConflict);
+
+    world.clock.set(world.clock.now() + 73 * HOUR);
+    sweep(world, 72 * HOUR).await;
+
+    let state = world.uow.state().await;
+    for file in [&setup.file, &second] {
+        assert!(!state.tree.nodes.contains_key(&file.id));
+        assert!(!state.tree.quarantined.contains(&file.id));
+    }
+    assert_eq!(
+        state.blobs.blobs[&blob].refcount, 0,
+        "blob reference released"
+    );
+    drop(state);
+    let expired = world.uow.events_of(EventKind::FileQuarantineExpired).await;
+    assert_eq!(expired.len(), 2);
+    assert!(expired.iter().all(|e| e.audited && e.actor.is_none()));
+    let first = expired
+        .iter()
+        .find(|e| e.node == Some(setup.file.id))
+        .unwrap();
+    assert_eq!(first.payload["name"], "upload.bin");
+    assert_eq!(first.payload["uploaded_by"], setup.file.created_by.as_str());
+    tree::create_folder(&world.services, &ctx, again)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_sweep_spares_young_and_released_uploads() {
+    let setup = quarantined(b"clean").await;
+    let world = &setup.world;
+    run(&setup, Arc::new(FakeVirusScan::default()))
+        .await
+        .unwrap();
+    world.clock.set(world.clock.now() + 71 * HOUR);
+    let young = quarantine_another(&setup, "young.bin").await;
+    world.clock.set(world.clock.now() + 2 * HOUR);
+    sweep(world, 72 * HOUR).await;
+
+    let state = world.uow.state().await;
+    assert!(state.tree.nodes.contains_key(&setup.file.id), "released");
+    assert!(state.tree.quarantined.contains(&young.id), "still young");
+    drop(state);
+    let expired = world.uow.events_of(EventKind::FileQuarantineExpired).await;
+    assert_eq!(expired.len(), 0);
+}

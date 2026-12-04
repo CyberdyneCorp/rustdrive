@@ -378,6 +378,26 @@ impl TreeRepo for FakeTx {
         tree.quarantined.remove(&id);
         Ok(())
     }
+
+    async fn quarantined_before(
+        &mut self,
+        cutoff: Timestamp,
+        limit: u16,
+    ) -> Result<Vec<(TenantId, NodeId)>, AppError> {
+        let tree = &self.state().tree;
+        let mut stale: Vec<&Node> = tree
+            .quarantined
+            .iter()
+            .filter_map(|id| tree.nodes.get(id))
+            .filter(|n| n.created_at < cutoff)
+            .collect();
+        stale.sort_by_key(|n| (n.created_at, n.id));
+        Ok(stale
+            .into_iter()
+            .take(usize::from(limit))
+            .map(|n| (n.tenant, n.id))
+            .collect())
+    }
 }
 
 fn trashed_at(n: &Node) -> Option<Timestamp> {

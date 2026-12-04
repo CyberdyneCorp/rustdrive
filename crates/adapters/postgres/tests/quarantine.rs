@@ -14,9 +14,9 @@ use rustdrive_application::auth::roles::permissions_for;
 use rustdrive_application::auth::{Caller, TenantResolver};
 use rustdrive_application::content::ContentKeys;
 use rustdrive_application::fakes::{
-    EICAR, FakeAuditLog, FakeBlobStore, FakeHooks, FakeKms, FakeVirusScan,
+    EICAR, FakeAuditLog, FakeBlobStore, FakeHooks, FakeKms, FakeSingletonLock, FakeVirusScan,
 };
-use rustdrive_application::jobs::JobHandler;
+use rustdrive_application::jobs::{JobHandler, SingletonRunner, Step};
 use rustdrive_application::ports::Clock;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
@@ -26,7 +26,7 @@ use rustdrive_application::ports::page::PageRequest;
 use rustdrive_application::ports::tree_repo::ChildQuery;
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::usecases::upload::{SimpleUpload, simple_upload};
-use rustdrive_application::usecases::virus_scan::{VIRUS_SCAN_KIND, VirusScanJob};
+use rustdrive_application::usecases::virus_scan::{QuarantineSweep, VIRUS_SCAN_KIND, VirusScanJob};
 use rustdrive_application::usecases::{drives, tree};
 use rustdrive_application::{ErrorCode, RequestContext, Services, Settings};
 use rustdrive_domain::{
@@ -36,6 +36,8 @@ use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgUnitOfWork};
 use serde_json::json;
 use sqlx::Connection;
 use uuid::Uuid;
+
+const DAY: std::time::Duration = std::time::Duration::from_hours(24);
 
 /// A fresh database, dropped again when the test ends (pass or fail).
 struct TestDb {
@@ -316,4 +318,50 @@ async fn an_infected_scan_deletes_the_node_and_releases_its_blob() {
         1
     );
     assert_eq!(w.listed().await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_sweep_deletes_uploads_quarantined_too_long() {
+    let Some(w) = world(b"clean content").await else {
+        return;
+    };
+    let now = SystemClock.now();
+    let mut tx = w.services.uow.begin().await.unwrap();
+    let stale = tx.tree().quarantined_before(now - DAY, 10).await.unwrap();
+    assert_eq!(stale, [], "a fresh upload is not stale");
+    drop(tx);
+    sqlx::query("UPDATE nodes SET created_at = created_at - interval '4 days' WHERE id = $1")
+        .bind(w.file.id.as_uuid())
+        .execute(w.db.db.pool())
+        .await
+        .unwrap();
+    let mut tx = w.services.uow.begin().await.unwrap();
+    let stale = tx.tree().quarantined_before(now - DAY, 10).await.unwrap();
+    assert_eq!(stale, [(w.ctx.tenant, w.file.id)]);
+    drop(tx);
+
+    let sweep = QuarantineSweep::new(w.services.uow.clone(), Arc::new(SystemClock), 3 * DAY);
+    let lock = Arc::new(FakeSingletonLock::default());
+    let mut runner = SingletonRunner::new(lock, Arc::new(sweep));
+    assert_eq!(runner.step().await.unwrap(), Step::Ran);
+    assert_eq!(
+        w.scalar("SELECT count(*) FROM nodes WHERE id = $1").await,
+        0
+    );
+    assert_eq!(
+        w.scalar(
+            "SELECT count(*) FROM events \
+             WHERE kind = 'file.quarantine_expired' AND node_id = $1 AND audited"
+        )
+        .await,
+        1
+    );
+    // The name is free again.
+    let again = tree::CreateFolder {
+        parent: w.root,
+        name: "upload.bin".into(),
+    };
+    tree::create_folder(&w.services, &w.ctx, again)
+        .await
+        .unwrap();
 }

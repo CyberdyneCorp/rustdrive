@@ -455,7 +455,8 @@ pub struct VirusScanConfig {
     pub backend: VirusScanBackend,
     /// `clamav`: `host:port` of clamd.
     pub clamd_addr: String,
-    /// Upper bound for one scan; a timeout retries the `virus_scan` job.
+    /// Deadline for each step of a scan (connecting, sending each chunk, the verdict after the
+    /// last byte); a timeout retries the `virus_scan` job. Keep it above clamd's `MaxScanTime`.
     pub timeout_seconds: u64,
     /// `clamav`: largest content sent to clamd; larger files stay quarantined. At most clamd's
     /// `StreamMaxLength`, and at least `file_requests.max_file_bytes`.
@@ -463,6 +464,9 @@ pub struct VirusScanConfig {
     /// Accepts `backend = "fake"`, which releases everything but the EICAR test string from
     /// quarantine. Development and tests only.
     pub allow_fake: bool,
+    /// Age at which an upload still quarantined (its scan job dead-lettered and not requeued)
+    /// is deleted by the quarantine sweep.
+    pub quarantine_max_age_hours: u64,
 }
 
 impl Default for VirusScanConfig {
@@ -470,9 +474,10 @@ impl Default for VirusScanConfig {
         Self {
             backend: VirusScanBackend::Clamav,
             clamd_addr: "127.0.0.1:3310".into(),
-            timeout_seconds: 120,
+            timeout_seconds: 360,
             max_stream_bytes: 1024 * 1024 * 1024,
             allow_fake: false,
+            quarantine_max_age_hours: 72,
         }
     }
 }
@@ -738,6 +743,13 @@ impl Config {
             return Err(ConfigError::Invalid(
                 "virus_scan.max_stream_bytes is below file_requests.max_file_bytes, \
                  so larger uploads could never be scanned"
+                    .into(),
+            ));
+        }
+        if scan.quarantine_max_age_hours == 0 {
+            return Err(ConfigError::Invalid(
+                "virus_scan.quarantine_max_age_hours must be at least 1, \
+                 or uploads would be deleted before their scan"
                     .into(),
             ));
         }
@@ -1219,6 +1231,20 @@ mod tests {
         assert!(err.contains("virus_scan.max_stream_bytes"), "{err}");
         c.file_requests.max_file_bytes = 100 << 20;
         c.validate_for(&roles).unwrap();
+    }
+
+    #[test]
+    fn the_quarantine_sweep_needs_a_positive_age() {
+        let roles: RoleSet = "worker".parse().unwrap();
+        let mut c = Config::default();
+        c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+        c.blob.endpoint = Some("https://s3".into());
+        c.blob.access_key_id = Some("k".into());
+        c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+        c.validate_for(&roles).unwrap();
+        c.virus_scan.quarantine_max_age_hours = 0;
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        assert!(err.contains("virus_scan.quarantine_max_age_hours"), "{err}");
     }
 
     #[test]

@@ -59,9 +59,13 @@ pub struct DeletedNode {
 /// [`Self::get`], [`Self::get_for_update`], [`Self::find_child`], [`Self::list_children`] and
 /// [`Self::list_subtree`], so every use case answers 404 for it, listings and copies skip it,
 /// and an upload of the same name gets `name_conflict` from the sibling-name index instead of
-/// a new version of it. Only the `virus_scan` job reads it, through
-/// [`Self::get_quarantined_for_update`]. Moves, trash and deletes of an ancestor carry it
-/// along like any other descendant.
+/// a new version of it. Only the `virus_scan` job and the quarantine sweep read it, through
+/// [`Self::get_quarantined_for_update`] and [`Self::quarantined_before`]. Moves, trash and
+/// deletes of an ancestor carry it along like any other descendant.
+///
+/// So [`Self::find_child`] answering `None` does not mean the name is free: code that picks a
+/// collision-free name (e.g. `report (1).pdf`) must treat `name_conflict` from
+/// [`Self::insert`] as taken and try the next candidate, not rely on `find_child` alone.
 #[async_trait]
 pub trait TreeRepo: Send {
     async fn get(&mut self, tenant: TenantId, id: NodeId) -> Result<Option<Node>, AppError>;
@@ -149,7 +153,8 @@ pub trait TreeRepo: Send {
     ) -> Result<Vec<DeletedNode>, AppError>;
 
     /// Trash roots trashed before `cutoff`, in any tenant: the retention purge singleton's
-    /// work list. The only cross-tenant read of this port.
+    /// work list. One of the two cross-tenant reads of this port, with
+    /// [`Self::quarantined_before`].
     async fn trash_roots_before(
         &mut self,
         cutoff: Timestamp,
@@ -170,4 +175,12 @@ pub trait TreeRepo: Send {
 
     /// Makes a quarantined node visible.
     async fn release_quarantine(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError>;
+
+    /// Nodes still quarantined that were created before `cutoff`, in any tenant, oldest
+    /// first: the quarantine sweep's work list (a node is quarantined when it is created).
+    async fn quarantined_before(
+        &mut self,
+        cutoff: Timestamp,
+        limit: u16,
+    ) -> Result<Vec<(TenantId, NodeId)>, AppError>;
 }

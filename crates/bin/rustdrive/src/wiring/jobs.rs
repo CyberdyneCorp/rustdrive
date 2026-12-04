@@ -55,6 +55,7 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
         Arc::new(super::virus_scan::job(config, db)?),
         super::virus_scan::MAX_RUNNING_SCANS,
     )?;
+    registry.register_singleton(Arc::new(super::virus_scan::sweep(config, db)))?;
     Ok(())
 }
 
@@ -109,6 +110,7 @@ fn worker_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustdrive_application::usecases::virus_scan::QuarantineSweep;
 
     /// A worker's config: the worker role needs the `blob.*` settings (upload expiry cleans
     /// staging objects), so registration fails without them.
@@ -227,7 +229,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_trash_purge_is_a_registered_singleton() {
+    async fn the_trash_purge_and_quarantine_sweep_are_registered_singletons() {
         let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
             url: "postgres://localhost/unused".into(),
             max_connections: 1,
@@ -236,6 +238,7 @@ mod tests {
         let registry = registry(&worker_config(), &db).unwrap();
         let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
         assert!(names.contains(&TrashPurge::NAME), "{names:?}");
+        assert!(names.contains(&QuarantineSweep::NAME), "{names:?}");
     }
 
     #[test]

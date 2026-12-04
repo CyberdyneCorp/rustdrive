@@ -1,11 +1,13 @@
-//! The virus scanner (`virus_scan.backend`) and the worker's `virus_scan` job.
+//! The virus scanner (`virus_scan.backend`), the worker's `virus_scan` job and the
+//! quarantine sweep.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_application::content::ContentKeys;
 use rustdrive_application::ports::VirusScanPort;
-use rustdrive_application::usecases::virus_scan::VirusScanJob;
+use rustdrive_application::ports::clock::SystemClock;
+use rustdrive_application::usecases::virus_scan::{QuarantineSweep, VirusScanJob};
 use rustdrive_clamav::{ClamdScanner, ClamdSettings, EicarScanner};
 use rustdrive_postgres::Database;
 
@@ -23,11 +25,28 @@ pub fn scanner(config: &VirusScanConfig) -> anyhow::Result<Arc<dyn VirusScanPort
             timeout: Duration::from_secs(config.timeout_seconds.max(1)),
             max_stream_bytes: config.max_stream_bytes,
         }))),
-        VirusScanBackend::Fake if config.allow_fake => Ok(Arc::new(EicarScanner)),
+        VirusScanBackend::Fake if config.allow_fake => {
+            tracing::warn!(
+                "virus_scan.backend = \"fake\": file-request uploads are released unscanned \
+                 (only the EICAR test string is caught); never use it in production"
+            );
+            Ok(Arc::new(EicarScanner))
+        }
         VirusScanBackend::Fake => {
             anyhow::bail!("virus_scan.backend = \"fake\" needs virus_scan.allow_fake")
         }
     }
+}
+
+/// The quarantine sweep, deleting uploads quarantined longer than
+/// `virus_scan.quarantine_max_age_hours`.
+pub fn sweep(config: &Config, db: &Database) -> QuarantineSweep {
+    let max_age = Duration::from_secs(config.virus_scan.quarantine_max_age_hours * 60 * 60);
+    QuarantineSweep::new(
+        super::postgres::unit_of_work(db),
+        Arc::new(SystemClock),
+        max_age,
+    )
 }
 
 /// The `virus_scan` job handler.
