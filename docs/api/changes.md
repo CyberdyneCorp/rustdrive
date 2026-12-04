@@ -1,0 +1,101 @@
+# Change feed
+
+`GET /v1/changes` tells a client what changed since it last looked, so it can keep a local copy in sync without listing everything again. The code lives in `crates/application/src/usecases/changes/` and `crates/interfaces/http/src/routes/changes.rs`; the spec is `change-feed`.
+
+## Endpoints
+
+| Request | Scope | Answer |
+|---|---|---|
+| `GET /v1/changes/start-cursor` | `rustdrive:read` | `{"cursor": "..."}`: the current end of the feed |
+| `GET /v1/changes?cursor=...&driveId=...&pageSize=...` | `rustdrive:read` | `{"changes": [...], "nextCursor": "..."}` |
+
+`cursor` is required. `driveId` limits the answer to one drive; `pageSize` is 1 to 1000 (default 100).
+
+Each change carries IDs and the changed fields, never file content:
+
+```json
+{
+  "kind": "file.renamed",
+  "fileId": "0190a5e0-...",
+  "driveId": "0190a5e0-...",
+  "actor": "user-123",
+  "at": "2026-12-04T12:00:00Z",
+  "fields": {"name": {"old": "draft.txt", "new": "final.txt"}}
+}
+```
+
+Kinds: `file.created`, `file.updated`, `file.moved`, `file.renamed`, `file.trashed`, `file.restored`, `file.deleted`, `file.starred`, `file.unstarred`, `version.created`, `version.updated`, `version.deleted`, `trash.emptied`, `drive.created`, `drive.updated`, `drive.member_added`, `drive.member_removed`. A client ignores kinds it does not know.
+
+## Syncing
+
+1. Fetch a start cursor, then take the full listing you want to mirror. Store the cursor.
+2. Call `GET /v1/changes?cursor=<stored>` and apply the changes in the order given.
+3. Store `nextCursor` (it is always present) and use it for the next call.
+4. A page with `pageSize` changes means more are waiting: call again at once. A shorter page means you are up to date; poll again later.
+
+Repeating a call with the same cursor returns the same changes, so a client that crashes before storing `nextCursor` simply applies them again. Apply changes idempotently (for example, a rename to the name the file already has is a no-op).
+
+### Resume example
+
+Fetch a start cursor, let five changes happen, then list from the cursor. `scripts/smoke/changes.sh` runs exactly this block against a server and checks its output, so the example stays correct.
+
+<!-- smoke:resume:begin -->
+```bash
+API=${RUSTDRIVE_URL:-http://127.0.0.1:8080}
+AUTH="Authorization: Bearer $RUSTDRIVE_TOKEN"
+JSON="Content-Type: application/json"
+
+# 1. Remember where the feed ends now.
+cursor=$(curl -fsS -H "$AUTH" "$API/v1/changes/start-cursor" | jq -r .cursor)
+
+# 2. Five changes happen: a shared drive is created and renamed four times.
+drive=$(curl -fsS -H "$AUTH" -H "$JSON" -d '{"name":"Feed demo"}' "$API/v1/drives" | jq -r .id)
+for n in 1 2 3 4; do
+  curl -fsS -o /dev/null -X PATCH -H "$AUTH" -H "$JSON" \
+    -d "{\"name\":\"Feed demo $n\"}" "$API/v1/drives/$drive"
+done
+
+# 3. Resume from the cursor, two changes per page, until a page comes back short.
+while :; do
+  page=$(curl -fsS -H "$AUTH" "$API/v1/changes?cursor=$cursor&driveId=$drive&pageSize=2")
+  echo "$page" | jq -c '.changes[] | {kind, name: (.fields.name | .new? // .)}'
+  cursor=$(echo "$page" | jq -r .nextCursor)
+  [ "$(echo "$page" | jq '.changes | length')" -lt 2 ] && break
+done
+```
+<!-- smoke:resume:end -->
+
+It prints the five changes in commit order:
+
+```text
+{"kind":"drive.created","name":"Feed demo"}
+{"kind":"drive.updated","name":"Feed demo 1"}
+{"kind":"drive.updated","name":"Feed demo 2"}
+{"kind":"drive.updated","name":"Feed demo 3"}
+{"kind":"drive.updated","name":"Feed demo 4"}
+```
+
+## Ordering
+
+Changes come in commit order: a change is never listed before one that committed earlier and affects the same item. Event numbers are drawn when a change is written, but transactions commit in another order, so the feed only reads up to a *safe watermark*: the highest number below which every writer has committed or rolled back. In PostgreSQL each event writer holds a shared advisory lock from just before it draws its number until it ends; the feed takes the last number drawn and waits for the writers holding the lock at that moment (`migrations/0250_events_feed.sql`). Transactions that write no events never hold the feed back.
+
+That wait is normally a few milliseconds. If a writer stays open for more than 2 seconds, the call answers **503** `unavailable` with `Retry-After: 1`; retry with the same cursor. The wait covers event writers of every tenant, so code that writes events appends them as the last step before commit (`crates/application/src/ports/event_writer.rs`). A wait over 500 ms logs a warning naming the writers' virtual transaction IDs, which `pg_locks` and `pg_stat_activity` map to a session.
+
+## What a caller sees
+
+The feed is authorized when it is read, not when the change was made:
+
+- Only changes in drives the caller can read *now* are returned. A member removed from a shared drive stops seeing its changes, including older ones still ahead of their cursor.
+- `driveId` for a drive the caller cannot read answers **404** `not_found`, like any other endpoint (decision A15), and records an `authz.denied` event.
+- Denials, key operations and admin actions never appear (decision A5); they are in the audit log.
+- `file.starred` and `file.unstarred` reach only the user who starred.
+
+## Cursors
+
+A cursor is opaque. The server signs it with `api.signing_key` and binds it to the caller's tenant (not to `driveId`: a client may change its filter between calls). A tampered cursor, or one used in another tenant, answers **400** `invalid_request`.
+
+## Retention
+
+A cursor is valid for `changes.retention_days` (30 by default) after the time of the position it points to, not after it was issued. A short page (or a start cursor) points to the end of the feed, so its `nextCursor` is valid for the full window. A full page points into a backlog, so its `nextCursor` is only as fresh as the last change on the page: a client that falls far behind and pages slowly through old changes can still get a 410. The window in force when the cursor comes back applies, so lowering `changes.retention_days` also expires cursors issued under the longer one. An expired cursor answers **410** `cursor_expired`: the client discards its cursor, fetches a new start cursor and does a full resync.
+
+The `changes.purge` singleton on worker nodes deletes events older than the retention window plus one day (`GRACE`), so a cursor that has not expired never resumes past a deleted event. Events flagged for the audit log stay until the audit writer has chained them.

@@ -12,6 +12,7 @@ use std::time::Duration;
 use rustdrive_application::jobs::{Backoff, JobRegistry, JobRunner, KindOverrides, WorkerSettings};
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::{BlobStore, Clock, SingletonLock};
+use rustdrive_application::usecases::changes::purge::EventPurge;
 use rustdrive_application::usecases::tree::TrashPurge;
 use rustdrive_application::usecases::upload::UploadExpiry;
 use rustdrive_postgres::{Database, PgSingletonLock};
@@ -39,6 +40,11 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
     let blobs: Arc<dyn BlobStore> = Arc::new(super::blob::blob_store(config)?);
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     registry.register_singleton(Arc::new(UploadExpiry::new(uow, blobs, clock)))?;
+    registry.register_singleton(Arc::new(EventPurge::new(
+        super::postgres::unit_of_work(db),
+        Arc::new(SystemClock),
+        settings.event_retention,
+    )))?;
     Ok(())
 }
 
@@ -93,6 +99,23 @@ fn worker_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_event_purge_runs_as_a_singleton() {
+        let config = Config::default();
+        let db = rustdrive_postgres::Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://localhost/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&config, &db).unwrap();
+        let names: Vec<_> = registry
+            .singletons()
+            .iter()
+            .map(|t| t.name().to_owned())
+            .collect();
+        assert!(names.contains(&"changes.purge".to_owned()), "{names:?}");
+    }
 
     #[test]
     fn worker_ids_name_the_process() {

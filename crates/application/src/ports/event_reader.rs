@@ -2,10 +2,11 @@
 //!
 //! Sequence numbers are assigned at insert, but transactions commit in another order. Readers
 //! therefore stop at the safe watermark: no transaction that could still commit a lower
-//! sequence number is in flight (`events.xid` against `pg_snapshot_xmin`).
+//! sequence number is in flight (see `migrations/0250_events_feed.sql` for how Postgres
+//! tracks it).
 
 use async_trait::async_trait;
-use rustdrive_domain::{DriveId, Event, EventSeq, TenantId, Timestamp};
+use rustdrive_domain::{DriveId, Event, EventSeq, FeedVisibility, SubjectId, TenantId, Timestamp};
 
 use crate::error::AppError;
 
@@ -18,18 +19,55 @@ pub struct EventQuery {
     pub up_to: EventSeq,
     /// Only these drives; `None` for all. Tenant-level events (no drive) are excluded when set.
     pub drives: Option<Vec<DriveId>>,
+    /// Applies change-feed visibility for this caller: kinds hidden from the feed are left out,
+    /// and actor-only kinds (stars) are kept only when this caller is the actor. `None` returns
+    /// every kind.
+    pub visible_to: Option<SubjectId>,
     pub limit: u16,
+}
+
+impl EventQuery {
+    /// Whether `event` belongs in the result (ignoring `limit`). The reference for adapters
+    /// that filter in their query language.
+    pub fn matches(&self, event: &Event) -> bool {
+        event.tenant == self.tenant
+            && event.seq > self.after
+            && event.seq <= self.up_to
+            && self.in_drives(event)
+            && self.visible(event)
+    }
+
+    fn in_drives(&self, event: &Event) -> bool {
+        match &self.drives {
+            None => true,
+            Some(drives) => event.drive.is_some_and(|d| drives.contains(&d)),
+        }
+    }
+
+    fn visible(&self, event: &Event) -> bool {
+        let Some(caller) = &self.visible_to else {
+            return true;
+        };
+        match event.kind.feed_visibility() {
+            FeedVisibility::Readers => true,
+            FeedVisibility::Actor => event.actor.as_ref() == Some(caller),
+            FeedVisibility::Hidden => false,
+        }
+    }
 }
 
 #[async_trait]
 pub trait EventReader: Send {
-    /// The highest sequence below which every event is committed or rolled back.
+    /// The highest sequence below which every event is committed or rolled back. May wait
+    /// briefly for in-flight writers; answers `unavailable` if they do not finish in time.
     async fn safe_watermark(&mut self) -> Result<EventSeq, AppError>;
 
     /// Matching events in sequence order.
     async fn read(&mut self, query: &EventQuery) -> Result<Vec<Event>, AppError>;
 
-    /// The oldest event of `tenant` still retained; cursors before it get 410.
+    /// The oldest event of `tenant` still retained. Informational (operations, tests): the feed
+    /// does not use it to expire cursors, because a gap before it may hold only other tenants'
+    /// events. Cursors expire by the age of their position instead (`usecases::changes`).
     async fn oldest(&mut self, tenant: TenantId) -> Result<Option<EventSeq>, AppError>;
 
     /// Deletes up to `limit` events older than `before` in any tenant (retention). Returns how

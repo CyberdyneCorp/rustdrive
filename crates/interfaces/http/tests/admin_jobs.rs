@@ -12,7 +12,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::jobs::testing::{dead_job, enqueue};
 use rustdrive_domain::{EventKind, Scope};
-use rustdrive_http::{ApiState, AppState, router};
+use rustdrive_http::{ApiState, AppState, PageTokens, router_with_page_tokens};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -37,7 +37,8 @@ fn app(world: &FakeWorld) -> axum::Router {
         auth: Arc::new(auth),
         services: Arc::new(world.services.clone()),
     };
-    router(health, state)
+    // A fresh router per request: page tokens must verify across them, as across api nodes.
+    router_with_page_tokens(health, state, PageTokens::new(b"admin-jobs-test-key"))
 }
 
 async fn send(world: &FakeWorld, method: Method, path: &str, token: &str) -> (StatusCode, Value) {
@@ -152,4 +153,34 @@ async fn malformed_job_ids_are_400() {
         (status, body["code"].as_str()),
         (StatusCode::BAD_REQUEST, Some("invalid_request"))
     );
+}
+
+#[tokio::test]
+async fn a_page_token_only_continues_the_listing_it_came_from() {
+    let world = FakeWorld::new();
+    for _ in 0..3 {
+        dead_job(&world, "trash.purge").await;
+    }
+    let (_, body) = send(&world, Method::GET, "/v1/admin/jobs?pageSize=1", ADMIN).await;
+    let token = body["nextPageToken"].as_str().unwrap().to_owned();
+
+    let other_query = format!("/v1/admin/jobs?pageSize=1&state=queued&pageToken={token}");
+    let (status, body) = send(&world, Method::GET, &other_query, ADMIN).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "invalid_request");
+
+    let raw_cursor = body_job_id(&world).await;
+    let forged = format!("/v1/admin/jobs?pageSize=1&pageToken={raw_cursor}");
+    let (status, _) = send(&world, Method::GET, &forged, ADMIN).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a bare repository cursor is refused"
+    );
+}
+
+/// The ID of the first dead job, i.e. what an unsigned repository cursor would look like.
+async fn body_job_id(world: &FakeWorld) -> String {
+    let (_, body) = send(world, Method::GET, "/v1/admin/jobs?pageSize=1", ADMIN).await;
+    body["jobs"][0]["id"].as_str().unwrap().to_owned()
 }

@@ -16,14 +16,9 @@ impl EventReader for FakeTx {
 
     async fn read(&mut self, query: &EventQuery) -> Result<Vec<Event>, AppError> {
         let events = &self.state().events.events;
-        let in_drives = |e: &Event| match &query.drives {
-            None => true,
-            Some(drives) => e.drive.is_some_and(|d| drives.contains(&d)),
-        };
         Ok(events
             .iter()
-            .filter(|e| e.tenant == query.tenant && e.seq > query.after && e.seq <= query.up_to)
-            .filter(|e| in_drives(e))
+            .filter(|e| query.matches(e))
             .take(usize::from(query.limit))
             .cloned()
             .collect())
