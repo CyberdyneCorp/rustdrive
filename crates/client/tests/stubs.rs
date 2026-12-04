@@ -1,4 +1,4 @@
-//! The client against the real `/v1` router (contract-first 501 stubs over in-memory fakes),
+//! The client against the real `/v1` router (implemented routes and 501 stubs over in-memory fakes),
 //! served in process on a loopback port. Proves that every operation of
 //! `openapi/rustdrive.json` has a client method that reaches its route with a request the route
 //! accepts, and that auth failures come back as typed errors.
@@ -257,22 +257,33 @@ async fn admin_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
     ]
 }
 
-/// A 501 from a stub: problem+json with `not_implemented`, or a bare 501 for `HEAD`.
-fn assert_not_implemented(operation: &str, result: &Result<()>) {
+/// The call reached its route and the route accepted the request. Routes still stubbed answer
+/// 501 `not_implemented` (a bare 501 for `HEAD`); implemented routes answer for real, which on
+/// these placeholder IDs is often a domain error such as `not_found`. What must not happen is
+/// an answer that blames the request shape or auth, or a success the client cannot decode: that
+/// means the client and the contract disagree.
+fn assert_reaches_route(operation: &str, result: &Result<()>) {
     match result {
-        Err(Error::Api(e)) => {
-            assert_eq!(e.problem.status, 501, "{operation}: {e:?}");
-            assert_eq!(e.problem.code, ErrorCode::NotImplemented, "{operation}");
-        }
+        Ok(()) => {}
+        Err(Error::Api(e)) => assert!(
+            !matches!(
+                e.problem.code,
+                ErrorCode::InvalidRequest
+                    | ErrorCode::UnsupportedMediaType
+                    | ErrorCode::Unauthenticated
+                    | ErrorCode::InsufficientScope
+            ),
+            "{operation}: the route rejected the client's request: {e:?}"
+        ),
         Err(Error::UnexpectedStatus { status: 501, body }) if operation == "uploadOffset" => {
             assert!(body.is_empty(), "HEAD answers carry no body");
         }
-        other => panic!("{operation}: expected a 501 stub answer, got {other:?}"),
+        other => panic!("{operation}: expected the route's answer, got {other:?}"),
     }
 }
 
 #[tokio::test]
-async fn every_documented_operation_reaches_its_stub() {
+async fn every_documented_operation_reaches_its_route() {
     let base = serve().await;
     let member = Client::new(&base).unwrap().with_token(MEMBER);
     let admin = Client::new(&base).unwrap().with_token(ADMIN);
@@ -283,7 +294,7 @@ async fn every_documented_operation_reaches_its_stub() {
     calls.extend(admin_calls(&admin).await);
 
     for (operation, result) in &calls {
-        assert_not_implemented(operation, result);
+        assert_reaches_route(operation, result);
     }
     let called: BTreeSet<String> = calls.iter().map(|(op, _)| (*op).to_owned()).collect();
     assert_eq!(
@@ -294,7 +305,7 @@ async fn every_documented_operation_reaches_its_stub() {
 }
 
 #[tokio::test]
-async fn partial_and_conditional_reads_reach_their_stubs() {
+async fn partial_and_conditional_reads_reach_their_routes() {
     let base = serve().await;
     let c = Client::new(&base).unwrap().with_token(MEMBER);
     let fields = ListFilesQuery {
@@ -307,7 +318,7 @@ async fn partial_and_conditional_reads_reach_their_stubs() {
         c.list_files_fields(&fields).await.map(drop),
     ];
     for result in &results {
-        assert_not_implemented("getFile/listFiles", result);
+        assert_reaches_route("getFile/listFiles", result);
     }
 }
 
