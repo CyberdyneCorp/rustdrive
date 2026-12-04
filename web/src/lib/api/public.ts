@@ -44,8 +44,11 @@ export interface PublicApiClientOptions {
 	now?: () => number;
 }
 
-/** Dot segments are resolved by URL parsing even when percent-encoded, so they are never tokens. */
-const DOT_SEGMENT = /^(?:\.|%2e){1,2}$/i;
+/**
+ * `.` and `..` would be resolved as dot segments by URL parsing, so they are never tokens.
+ * encodeURIComponent leaves `.` as it is but encodes `%`, so `%2e` cannot become one.
+ */
+const DOT_SEGMENT = /^\.{1,2}$/;
 
 function unknownToken(): ApiError {
 	return new ApiError({ title: 'Not found.', status: 404, code: 'not_found' });

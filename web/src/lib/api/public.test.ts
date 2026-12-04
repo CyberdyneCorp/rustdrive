@@ -33,13 +33,18 @@ describe('publicApiPath', () => {
 		expect(publicApiPath('r', 'a/b?c#d e%', '/uploads')).toBe('/v1/r/a%2Fb%3Fc%23d%20e%25/uploads');
 	});
 
-	it.each(['', '.', '..', '%2e', '%2E%2e'])('treats %j as an unknown token', (token) => {
+	it.each(['', '.', '..'])('treats %j as an unknown token', (token) => {
 		expect(() => publicApiPath('s', token)).toThrow(ApiError);
 		try {
 			publicApiPath('s', token);
 		} catch (error) {
 			expect((error as ApiError).status).toBe(404);
 		}
+	});
+
+	it('encodes a percent-encoded dot as a token, never as a dot segment', () => {
+		expect(publicApiPath('s', '%2e')).toBe('/v1/s/%252e');
+		expect(publicApiPath('s', '...')).toBe('/v1/s/...');
 	});
 
 	it('rejects a subpath that does not start with a slash', () => {

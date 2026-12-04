@@ -11,10 +11,10 @@
 	 */
 	let { scope, children }: { scope: PublicScope; children: Snippet } = $props();
 
-	const services = new ErrorPresenterVM();
+	const loader = new ErrorPresenterVM();
 	let ready = $state(false);
 
-	void services.run(async () => {
+	void loader.run(async () => {
 		await loadPublicServices();
 		ready = true;
 	});
@@ -25,7 +25,7 @@
 </header>
 
 <main>
-	<PublicStatus {scope} presenter={services} {ready}>{@render children()}</PublicStatus>
+	<PublicStatus {scope} presenter={loader} {ready}>{@render children()}</PublicStatus>
 </main>
 
 <style>
