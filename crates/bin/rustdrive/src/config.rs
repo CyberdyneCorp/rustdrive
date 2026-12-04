@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use rustdrive_application::Settings;
 use rustdrive_application::audit::{CheckpointPolicy, DEFAULT_BATCH, VerifyPolicy};
-use rustdrive_domain::DepthLimit;
+use rustdrive_application::usecases::links::LinkSettings;
+use rustdrive_domain::{DepthLimit, Rate};
 
 use crate::roles::{Role, RoleSet};
 
@@ -395,14 +396,16 @@ impl Default for PylorosAuthzConfig {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LinksConfig {
-    /// Origin of the web app that serves `/s/{token}`, used to build link URLs; defaults to
-    /// the origin of the request that creates the link.
+    /// Origin of the web app that serves `/s/{token}`, used to build link URLs; without it
+    /// link URLs are relative (`/s/{token}`).
     pub public_base_url: Option<String>,
-    /// Longest lifetime a link may be given; 0 allows links that never expire.
+    /// Longest lifetime a link may be given, and the lifetime of links created without an
+    /// expiry; 0 allows links that never expire.
     pub max_expiry_days: u64,
-    /// Wrong passwords allowed per link and client address per minute, then 429.
+    /// Wrong passwords allowed per link and client address per minute (at least 1), then 429.
     pub password_attempts_per_minute: u32,
-    /// Opens of unknown or gone tokens allowed per client address per minute, then 429.
+    /// Opens of unknown or gone tokens allowed per client address per minute (at least 1),
+    /// then 429.
     pub failed_opens_per_minute: u32,
 }
 
@@ -629,6 +632,20 @@ impl Config {
             event_retention: Duration::from_secs(self.changes.retention_days * DAY),
             idempotency_ttl: Duration::from_secs(self.api.idempotency_ttl_hours * HOUR),
             audit_verify: self.audit_verify_policy(),
+            links: self.link_settings(),
+        }
+    }
+
+    /// The share-link settings (`links`).
+    pub fn link_settings(&self) -> LinkSettings {
+        const DAY: u64 = 24 * 60 * 60;
+        let links = &self.links;
+        LinkSettings {
+            public_base_url: links.public_base_url.clone(),
+            max_expiry: (links.max_expiry_days > 0)
+                .then(|| Duration::from_secs(links.max_expiry_days * DAY)),
+            password_attempts: Rate::per_minute(links.password_attempts_per_minute.max(1)),
+            failed_opens: Rate::per_minute(links.failed_opens_per_minute.max(1)),
         }
     }
 

@@ -33,7 +33,7 @@ use rustdrive_domain::{
     DepthLimit, DriveId, DriveRole, NewEvent, NewNode, Node, NodeId, NodeKind, NodeName, OrgId,
     Role, Scope, SubjectId,
 };
-use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgUnitOfWork};
+use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgRateLimiter, PgUnitOfWork};
 use sqlx::Connection;
 use uuid::Uuid;
 
@@ -66,6 +66,7 @@ async fn world_with(max_depth: DepthLimit) -> Option<World> {
         clock: clock.clone(),
         ids: Arc::new(UuidV7Ids),
         relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db))),
+        rate_limiter: Arc::new(PgRateLimiter::new(&db)),
         settings: Settings {
             max_depth,
             ..Settings::default()

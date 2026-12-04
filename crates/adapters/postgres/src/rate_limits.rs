@@ -1,0 +1,142 @@
+//! `RateLimiter` over `rate_limits` (design D-2.6, migration 0420).
+//!
+//! Each key has one fixed window of `rate.per` holding at most `rate.burst` hits, counted in
+//! Postgres so the limit holds across api nodes: the first hit after a window ends starts a new
+//! one, and a hit past the limit answers how long until the window ends (the `Retry-After`).
+//! A node also remembers which keys it saw blocked and until when, so a client hammering a
+//! blocked key is answered from memory without a query. Expired windows are deleted by the
+//! first hit after [`PRUNE_EVERY`].
+
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use rustdrive_application::AppError;
+use rustdrive_application::ports::{RateKey, RateLimiter};
+use rustdrive_domain::Rate;
+use sqlx::PgPool;
+
+use crate::Database;
+use crate::error::db_err;
+
+/// How often a node deletes expired windows.
+const PRUNE_EVERY: Duration = Duration::from_secs(60);
+/// Blocked keys a node remembers before it drops the expired ones.
+const MAX_REMEMBERED: usize = 10_000;
+
+#[derive(Debug)]
+pub struct PgRateLimiter {
+    pool: PgPool,
+    /// Keys known to be blocked, and until when.
+    blocked: Mutex<HashMap<RateKey, Instant>>,
+    last_prune: Mutex<Option<Instant>>,
+}
+
+impl PgRateLimiter {
+    pub fn new(db: &Database) -> Self {
+        Self {
+            pool: db.pool().clone(),
+            blocked: Mutex::default(),
+            last_prune: Mutex::default(),
+        }
+    }
+
+    /// The remaining block on `key`, if this node saw it blocked.
+    fn known_block(&self, key: &RateKey) -> Option<Duration> {
+        let blocked = self.blocked.lock().unwrap_or_else(PoisonError::into_inner);
+        let until = *blocked.get(key)?;
+        until
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+    }
+
+    /// Remembers that `key` is blocked for `wait` and returns `wait`.
+    fn remember(&self, key: &RateKey, wait: Duration) -> Duration {
+        let now = Instant::now();
+        let mut blocked = self.blocked.lock().unwrap_or_else(PoisonError::into_inner);
+        if blocked.len() >= MAX_REMEMBERED {
+            blocked.retain(|_, until| *until > now);
+        }
+        blocked.insert(key.clone(), now + wait);
+        wait
+    }
+
+    /// Deletes expired windows, at most once per [`PRUNE_EVERY`] on this node.
+    async fn prune(&self) -> Result<(), AppError> {
+        {
+            let mut last = self
+                .last_prune
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if last.is_some_and(|at| at.elapsed() < PRUNE_EVERY) {
+                return Ok(());
+            }
+            *last = Some(Instant::now());
+        }
+        sqlx::query!("DELETE FROM rate_limits WHERE window_end <= now()")
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+}
+
+/// Seconds as Postgres takes them, never below a millisecond.
+fn seconds(d: Duration) -> f64 {
+    d.as_secs_f64().max(0.001)
+}
+
+fn wait(seconds_left: f64) -> Duration {
+    Duration::try_from_secs_f64(seconds_left).unwrap_or(Duration::ZERO)
+}
+
+#[async_trait]
+impl RateLimiter for PgRateLimiter {
+    async fn acquire(&self, key: &RateKey, rate: Rate) -> Result<Result<(), Duration>, AppError> {
+        if let Some(left) = self.known_block(key) {
+            return Ok(Err(left));
+        }
+        self.prune().await?;
+        let hit = sqlx::query!(
+            r#"INSERT INTO rate_limits AS r (action, key, window_end, hits)
+               VALUES ($1, $2, now() + make_interval(secs => $3), 1)
+               ON CONFLICT (action, key) DO UPDATE SET
+                   hits = CASE WHEN r.window_end <= now() THEN 1 ELSE r.hits + 1 END,
+                   window_end = CASE WHEN r.window_end <= now()
+                                     THEN now() + make_interval(secs => $3)
+                                     ELSE r.window_end END
+               RETURNING hits, EXTRACT(EPOCH FROM window_end - now())::float8 AS "left!""#,
+            key.action,
+            key.key,
+            seconds(rate.per),
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db_err)?;
+        if hit.hits <= i64::from(rate.burst) {
+            return Ok(Ok(()));
+        }
+        Ok(Err(self.remember(key, wait(hit.left))))
+    }
+
+    async fn check(&self, key: &RateKey, rate: Rate) -> Result<Result<(), Duration>, AppError> {
+        if let Some(left) = self.known_block(key) {
+            return Ok(Err(left));
+        }
+        let window = sqlx::query!(
+            r#"SELECT hits, EXTRACT(EPOCH FROM window_end - now())::float8 AS "left!"
+               FROM rate_limits
+               WHERE action = $1 AND key = $2 AND window_end > now()"#,
+            key.action,
+            key.key,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(match window {
+            Some(w) if w.hits >= i64::from(rate.burst) => Err(self.remember(key, wait(w.left))),
+            _ => Ok(()),
+        })
+    }
+}

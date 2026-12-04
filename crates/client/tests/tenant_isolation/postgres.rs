@@ -17,7 +17,7 @@ use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::{RequestContext, Services, Settings};
 use rustdrive_domain::{OrgId, Role, Scope, SubjectId, TenantId};
-use rustdrive_postgres::{Database, DbSettings, PgAuditLog, PgAuthz, PgUnitOfWork};
+use rustdrive_postgres::{Database, DbSettings, PgAuditLog, PgAuthz, PgRateLimiter, PgUnitOfWork};
 use sqlx::Connection;
 use uuid::Uuid;
 
@@ -49,6 +49,7 @@ impl PgStack {
             clock: Arc::new(SystemClock),
             ids: Arc::new(UuidV7Ids),
             relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db))),
+            rate_limiter: Arc::new(PgRateLimiter::new(&db)),
             settings: Settings::default(),
         };
         let provisioner = Provisioner::new(&services, KmsKeyId("test-master".into()));
