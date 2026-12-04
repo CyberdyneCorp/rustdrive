@@ -2845,6 +2845,8 @@ dependencies = [
  "http-body-util",
  "rustdrive-application",
  "rustdrive-blob-conformance",
+ "rustdrive-crypto",
+ "rustdrive-domain",
  "sync_wrapper",
  "thiserror",
  "tokio",
