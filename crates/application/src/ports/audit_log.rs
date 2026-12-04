@@ -37,6 +37,17 @@ pub struct ChainHead {
     pub hash: Vec<u8>,
 }
 
+/// A tenant whose newest entries have no signed checkpoint yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsignedHead {
+    pub tenant: TenantId,
+    pub head: ChainHead,
+    /// Sequence of the newest checkpoint; 0 when the tenant has none.
+    pub signed_seq: i64,
+    /// Time of the oldest entry after `signed_seq`.
+    pub oldest_unsigned_at: Timestamp,
+}
+
 /// A signed chain head.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkpoint {
@@ -53,7 +64,9 @@ pub trait AuditLog: Send + Sync + fmt::Debug {
     /// The newest event already turned into an entry (any tenant); the writer resumes after it.
     async fn last_event_seq(&self) -> Result<Option<EventSeq>, AppError>;
 
-    /// Audited events after `after`, in commit order, up to the feed's safe watermark.
+    /// Audited events with `seq > after` that are committed and not yet in the chain, in
+    /// sequence order. An event whose transaction is still in flight is left for a later call,
+    /// so a late commit with a lower sequence number is never skipped.
     async fn pending_events(&self, after: EventSeq, limit: u16) -> Result<Vec<Event>, AppError>;
 
     async fn head(&self, tenant: TenantId) -> Result<Option<ChainHead>, AppError>;
@@ -70,6 +83,9 @@ pub trait AuditLog: Send + Sync + fmt::Debug {
     ) -> Result<Page<AuditEntry>, AppError>;
 
     async fn add_checkpoint(&self, checkpoint: &Checkpoint) -> Result<(), AppError>;
+
+    /// Every tenant whose chain head is newer than its last checkpoint.
+    async fn unsigned_heads(&self) -> Result<Vec<UnsignedHead>, AppError>;
 
     /// Checkpoints with `seq >= from`, ascending.
     async fn checkpoints(&self, tenant: TenantId, from: i64) -> Result<Vec<Checkpoint>, AppError>;

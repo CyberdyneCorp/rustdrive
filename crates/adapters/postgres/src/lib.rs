@@ -9,6 +9,7 @@ mod db;
 mod error;
 mod tx;
 
+mod audit;
 mod blobs;
 mod drives;
 mod events_read;
@@ -22,5 +23,6 @@ mod uploads;
 mod versions_read;
 mod versions_write;
 
+pub use audit::PgAuditLog;
 pub use db::{Database, DbError, DbSettings, MIGRATOR, SchemaStatus};
 pub use tx::{PgTx, PgUnitOfWork};

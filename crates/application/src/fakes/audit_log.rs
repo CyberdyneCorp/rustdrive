@@ -6,7 +6,7 @@ use rustdrive_domain::{Event, EventSeq, TenantId};
 use super::paginate;
 use crate::error::AppError;
 use crate::ports::AuditLog;
-use crate::ports::audit_log::{AuditEntry, ChainHead, Checkpoint};
+use crate::ports::audit_log::{AuditEntry, ChainHead, Checkpoint, UnsignedHead};
 use crate::ports::page::{Page, PageRequest};
 
 /// Chain entries and checkpoints in memory. `pending` is fed by the test with
@@ -32,6 +32,23 @@ impl FakeAuditLog {
         self.lock().entries.clone()
     }
 
+    pub fn all_checkpoints(&self) -> Vec<Checkpoint> {
+        self.lock().checkpoints.clone()
+    }
+
+    /// Replaces the stored entry with the same tenant and sequence, as an attacker with
+    /// database access would.
+    pub fn tamper(&self, entry: AuditEntry) {
+        let mut inner = self.lock();
+        if let Some(stored) = inner
+            .entries
+            .iter_mut()
+            .find(|e| e.tenant == entry.tenant && e.seq == entry.seq)
+        {
+            *stored = entry;
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner
             .lock()
@@ -46,11 +63,12 @@ impl AuditLog for FakeAuditLog {
     }
 
     async fn pending_events(&self, after: EventSeq, limit: u16) -> Result<Vec<Event>, AppError> {
-        Ok(self
-            .lock()
+        let inner = self.lock();
+        let chained = |seq: EventSeq| inner.entries.iter().any(|c| c.event_seq == seq);
+        Ok(inner
             .events
             .iter()
-            .filter(|e| e.audited && e.seq > after)
+            .filter(|e| e.audited && e.seq > after && !chained(e.seq))
             .take(usize::from(limit))
             .cloned()
             .collect())
@@ -70,11 +88,15 @@ impl AuditLog for FakeAuditLog {
 
     async fn append(&self, entries: &[AuditEntry]) -> Result<(), AppError> {
         let mut inner = self.lock();
+        let before = inner.entries.len();
         for entry in entries {
             let head = inner.entries.iter().rfind(|e| e.tenant == entry.tenant);
             let expected = head.map_or(1, |h| h.seq + 1);
-            if entry.seq != expected {
-                return Err(AppError::conflict("audit sequence gap"));
+            let duplicate = inner.entries.iter().any(|e| e.event_seq == entry.event_seq);
+            if entry.seq != expected || duplicate {
+                // All or nothing, like the database transaction.
+                inner.entries.truncate(before);
+                return Err(AppError::conflict("audit sequence gap or duplicate event"));
             }
             inner.entries.push(entry.clone());
         }
@@ -100,6 +122,38 @@ impl AuditLog for FakeAuditLog {
     async fn add_checkpoint(&self, checkpoint: &Checkpoint) -> Result<(), AppError> {
         self.lock().checkpoints.push(checkpoint.clone());
         Ok(())
+    }
+
+    async fn unsigned_heads(&self) -> Result<Vec<UnsignedHead>, AppError> {
+        let inner = self.lock();
+        let mut tenants: Vec<TenantId> = inner.entries.iter().map(|e| e.tenant).collect();
+        tenants.sort_unstable();
+        tenants.dedup();
+        let unsigned = |tenant: TenantId| {
+            let signed_seq = inner
+                .checkpoints
+                .iter()
+                .filter(|c| c.tenant == tenant)
+                .map(|c| c.seq)
+                .max()
+                .unwrap_or(0);
+            let mut newer = inner
+                .entries
+                .iter()
+                .filter(move |e| e.tenant == tenant && e.seq > signed_seq);
+            let oldest = newer.next()?;
+            let head = newer.next_back().unwrap_or(oldest);
+            Some(UnsignedHead {
+                tenant,
+                head: ChainHead {
+                    seq: head.seq,
+                    hash: head.entry_hash.clone(),
+                },
+                signed_seq,
+                oldest_unsigned_at: oldest.at,
+            })
+        };
+        Ok(tenants.into_iter().filter_map(unsigned).collect())
     }
 
     async fn checkpoints(&self, tenant: TenantId, from: i64) -> Result<Vec<Checkpoint>, AppError> {
