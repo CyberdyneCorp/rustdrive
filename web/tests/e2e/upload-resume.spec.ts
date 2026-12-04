@@ -61,10 +61,13 @@ test('an upload interrupted by a reload resumes from the server offset with a fr
 	expect(others).toEqual([]);
 	expect(upload).toMatchObject({ offset: SIZE, length: SIZE });
 	expect(describe(upload)).toEqual(['POST ', 'PATCH 0', `PATCH ${FIRST_CHUNK}`, 'HEAD ', `PATCH ${FIRST_CHUNK}`]);
-	// The reload dropped the in-memory token; the resumed requests carry the new sign-in's token.
-	const before = upload!.requests[0]!.token;
-	const after = upload!.requests[3]!.token;
+	// The reload dropped the in-memory token: every request before it carries the first sign-in's
+	// token, and every resumed request (HEAD and PATCH) the new sign-in's.
+	const sent = upload!.requests.map((r) => r.token);
+	const [before, after] = [sent[0]!, sent[3]!];
 	expect(after).not.toBe(before);
+	expect(sent.slice(0, 3)).toEqual([before, before, before]);
+	expect(sent.slice(3)).toEqual([after, after]);
 	expect(await (await request.get(`${ISSUER}/__tokens`)).json()).toEqual(expect.arrayContaining([before, after]));
 	expect((await sessionStorageDump(page)).filter(([key]) => key.startsWith('rustdrive.upload::'))).toEqual([]);
 });
