@@ -2,7 +2,9 @@
 //!
 //! The real-clamd tests need `RUSTDRIVE_TEST_CLAMD_ADDR` (`host:port`; the compose clamd is
 //! `127.0.0.1:23310`) and are skipped otherwise. The stream-limit test also needs
-//! `RUSTDRIVE_TEST_CLAMD_STREAM_MAX_BYTES`, clamd's `StreamMaxLength` in bytes.
+//! `RUSTDRIVE_TEST_CLAMD_STREAM_MAX_BYTES`, clamd's `StreamMaxLength` in bytes, and the
+//! scan-limit test `RUSTDRIVE_TEST_CLAMD_MAX_FILE_BYTES`, the `MaxFileSize` of a clamd running
+//! with `AlertExceedsMax` (`scripts/start_test_clamd.sh` sets both).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::sync::Arc;
@@ -10,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::StreamExt;
 use rustdrive_application::ports::{ScanVerdict, VirusScanPort};
 use rustdrive_application::{BlobError, ByteStream, ErrorCode};
 use rustdrive_clamav::{ClamdScanner, ClamdSettings, EICAR, FRAME_BYTES};
@@ -52,8 +55,9 @@ struct Seen {
 enum Script {
     /// Reads the whole stream, then answers this reply.
     Answer(&'static str),
-    /// Reads up to this many content bytes, answers the size-limit error and closes.
-    LimitAt(usize),
+    /// Reads up to this many content bytes, answers this reply and closes, without waiting
+    /// for the end mark.
+    StopAt(usize, &'static str),
     /// Reads the whole stream and never answers.
     Silent,
 }
@@ -78,11 +82,15 @@ async fn scripted_clamd(script: Script) -> (String, Arc<Seen>) {
                 conn.write_all(reply.as_bytes()).await.unwrap();
                 conn.write_all(b"\0").await.unwrap();
             }
-            Script::LimitAt(limit) => {
+            Script::StopAt(limit, reply) => {
                 read_frames(&mut conn, &record, limit).await;
-                let _ = conn
-                    .write_all(b"INSTREAM size limit exceeded. ERROR\0")
-                    .await;
+                conn.write_all(reply.as_bytes()).await.unwrap();
+                conn.write_all(b"\0").await.unwrap();
+                // Stops reading but keeps the connection: the sender's writes block until its
+                // step deadline. (Closing with unread data would reset the connection, and a
+                // reset may discard the reply before the client reads it.)
+                conn.shutdown().await.unwrap();
+                tokio::time::sleep(Duration::from_secs(3600)).await;
             }
         }
     });
@@ -193,12 +201,91 @@ async fn content_over_the_configured_limit_is_never_sent_whole() {
 
 #[tokio::test]
 async fn clamds_own_stream_limit_is_payload_too_large() {
-    let (addr, _) = scripted_clamd(Script::LimitAt(MIB)).await;
-    let err = scanner(&addr, Duration::from_secs(10), u64::MAX)
+    let (addr, _) =
+        scripted_clamd(Script::StopAt(MIB, "INSTREAM size limit exceeded. ERROR")).await;
+    let err = scanner(&addr, Duration::from_secs(1), u64::MAX)
         .scan(zeros(64, MIB))
         .await
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::PayloadTooLarge);
+}
+
+#[tokio::test]
+async fn a_scan_clamd_cut_short_at_a_limit_is_payload_too_large() {
+    let (addr, _) = scripted_clamd(Script::Answer(
+        "stream: Heuristics.Limits.Exceeded.MaxScanTime FOUND",
+    ))
+    .await;
+    let err = scanner(&addr, Duration::from_secs(10), u64::MAX)
+        .scan(stream(vec![Bytes::from_static(b"x")]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PayloadTooLarge);
+}
+
+#[tokio::test]
+async fn ok_for_a_stream_clamd_did_not_read_whole_is_unavailable() {
+    let (addr, seen) = scripted_clamd(Script::StopAt(MIB, "stream: OK")).await;
+    let err = scanner(&addr, Duration::from_secs(1), u64::MAX)
+        .scan(zeros(64, MIB))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert!(seen.total.load(Ordering::SeqCst) < 64 * MIB);
+}
+
+#[tokio::test]
+async fn a_found_for_a_stream_clamd_did_not_read_whole_is_infected() {
+    let (addr, _) = scripted_clamd(Script::StopAt(MIB, "stream: Eicar-Test-Signature FOUND")).await;
+    let verdict = scanner(&addr, Duration::from_secs(1), u64::MAX)
+        .scan(zeros(64, MIB))
+        .await
+        .unwrap();
+    assert_eq!(
+        verdict,
+        ScanVerdict::Infected("Eicar-Test-Signature".into())
+    );
+}
+
+#[tokio::test]
+async fn a_bare_ok_without_the_stream_prefix_is_unavailable() {
+    let (addr, _) = scripted_clamd(Script::Answer("OK")).await;
+    let err = scanner(&addr, Duration::from_secs(10), u64::MAX)
+        .scan(stream(vec![Bytes::from_static(b"x")]))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Unavailable);
+}
+
+/// The deadline is per step, so a large file read slowly but steadily is scanned even though
+/// its whole exchange takes longer than the deadline.
+#[tokio::test]
+async fn the_deadline_bounds_each_step_not_the_whole_scan() {
+    let (addr, seen) = scripted_clamd(Script::Answer("stream: OK")).await;
+    let slow: ByteStream = Box::pin(futures::stream::iter(0..6).then(|_| async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Ok::<_, BlobError>(Bytes::from_static(b"chunk"))
+    }));
+    let started = std::time::Instant::now();
+    let verdict = scanner(&addr, Duration::from_millis(400), u64::MAX)
+        .scan(slow)
+        .await
+        .unwrap();
+    assert_eq!(verdict, ScanVerdict::Clean);
+    assert!(started.elapsed() > Duration::from_millis(400));
+    assert_eq!(seen.total.load(Ordering::SeqCst), 30);
+}
+
+#[tokio::test]
+async fn a_stalled_content_stream_times_out_as_unavailable() {
+    let (addr, _) = scripted_clamd(Script::Silent).await;
+    let stalled: ByteStream = Box::pin(futures::stream::pending());
+    let err = scanner(&addr, Duration::from_millis(300), u64::MAX)
+        .scan(stalled)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert!(err.detail().contains("timed out"), "{}", err.detail());
 }
 
 #[tokio::test]
@@ -256,14 +343,33 @@ async fn real_clamd_passes_a_clean_multi_mib_stream() {
     assert_eq!(verdict, ScanVerdict::Clean);
 }
 
+/// A byte count from `var`, or `None` (and a note) when it is unset.
+fn env_bytes(var: &str) -> Option<usize> {
+    let Ok(value) = std::env::var(var) else {
+        eprintln!("skipping: {var} not set");
+        return None;
+    };
+    Some(value.parse().unwrap())
+}
+
 #[tokio::test]
 async fn real_clamd_refuses_a_stream_over_its_limit() {
     let Some(clamd) = real_clamd() else { return };
-    let Ok(max) = std::env::var("RUSTDRIVE_TEST_CLAMD_STREAM_MAX_BYTES") else {
-        eprintln!("skipping: RUSTDRIVE_TEST_CLAMD_STREAM_MAX_BYTES not set");
+    let Some(max) = env_bytes("RUSTDRIVE_TEST_CLAMD_STREAM_MAX_BYTES") else {
         return;
     };
-    let max: usize = max.parse().unwrap();
     let err = clamd.scan(zeros(max / MIB + 2, MIB)).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::PayloadTooLarge);
+}
+
+/// With `AlertExceedsMax`, a file over clamd's `MaxFileSize` is not scanned whole and must not
+/// come back clean.
+#[tokio::test]
+async fn real_clamd_reports_a_file_over_its_scan_limit_as_too_large() {
+    let Some(clamd) = real_clamd() else { return };
+    let Some(max) = env_bytes("RUSTDRIVE_TEST_CLAMD_MAX_FILE_BYTES") else {
+        return;
+    };
+    let err = clamd.scan(zeros(max / MIB + 2, MIB)).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PayloadTooLarge, "{}", err.detail());
 }

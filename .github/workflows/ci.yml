@@ -146,8 +146,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      # clamd's StreamMaxLength as scripts/start_test_clamd.sh sets it (100M).
+      # clamd's StreamMaxLength (100M) and MaxFileSize (20M) as scripts/start_test_clamd.sh sets them.
       RUSTDRIVE_TEST_CLAMD_STREAM_MAX_BYTES: "104857600"
+      RUSTDRIVE_TEST_CLAMD_MAX_FILE_BYTES: "20971520"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -159,11 +160,13 @@ jobs:
         run: >-
           scripts/run_named_tests.sh
           --require RUSTDRIVE_TEST_CLAMD_ADDR --require RUSTDRIVE_TEST_CLAMD_STREAM_MAX_BYTES
+          --require RUSTDRIVE_TEST_CLAMD_MAX_FILE_BYTES
           rustdrive-clamav clamd
           real_clamd_flags_eicar
           real_clamd_flags_eicar_split_over_frames
           real_clamd_passes_a_clean_multi_mib_stream
           real_clamd_refuses_a_stream_over_its_limit
+          real_clamd_reports_a_file_over_its_scan_limit_as_too_large
       - name: clamd logs
         if: failure()
         run: docker logs clamd

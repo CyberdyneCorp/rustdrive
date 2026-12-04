@@ -5,6 +5,11 @@
 //! `stream: <signature> FOUND`, or `<reason> ERROR`. When the content exceeds its
 //! `StreamMaxLength`, clamd answers `INSTREAM size limit exceeded. ERROR` and closes the
 //! connection, so a write may fail before the reply is read.
+//!
+//! Fail closed: only a complete stream can come back clean. With `AlertExceedsMax`, clamd
+//! reports a scan it cut short (`MaxScanTime`, `MaxRecursion`, `MaxFiles`, ...) as
+//! `stream: Heuristics.Limits.Exceeded.<limit> FOUND`; that is unscannable content, not a
+//! verdict, so it maps to `payload_too_large` and the file stays quarantined.
 
 use std::time::Duration;
 
@@ -27,7 +32,9 @@ const MAX_REPLY: usize = 4096;
 pub struct ClamdSettings {
     /// `host:port` of clamd's TCP socket.
     pub addr: String,
-    /// Deadline for one whole scan: connect, stream and verdict.
+    /// Deadline for each step of a scan: connecting, reading and sending each chunk of
+    /// content, and the verdict after the last byte. The verdict waits for clamd's scan, so
+    /// keep it above clamd's `MaxScanTime`; a large file then never needs a longer deadline.
     pub timeout: Duration,
     /// Largest content scanned. Keep it at or below clamd's `StreamMaxLength`.
     pub max_stream_bytes: u64,
@@ -50,7 +57,8 @@ impl ClamdScanner {
 enum ScanError {
     /// clamd is unreachable, failed, or broke the protocol: worth retrying.
     Unavailable(String),
-    /// The content is larger than the scanner accepts: retrying cannot help.
+    /// The content is larger than the scanner accepts, or exceeded one of clamd's scan limits:
+    /// retrying cannot help.
     TooLarge,
     /// Reading the content failed.
     Content(BlobError),
@@ -64,7 +72,7 @@ impl From<ScanError> for AppError {
             }
             ScanError::TooLarge => AppError::new(
                 ErrorCode::PayloadTooLarge,
-                "the content is larger than the virus scanner accepts",
+                "the content exceeds the virus scanner's limits",
             ),
             ScanError::Content(err) => err.into(),
         }
@@ -78,46 +86,60 @@ fn io_err(err: &std::io::Error) -> ScanError {
 #[async_trait]
 impl VirusScanPort for ClamdScanner {
     async fn scan(&self, content: ByteStream) -> Result<ScanVerdict, AppError> {
-        match tokio::time::timeout(self.settings.timeout, self.exchange(content)).await {
-            Ok(result) => result.map_err(AppError::from),
-            Err(_) => Err(ScanError::Unavailable("the scan timed out".into()).into()),
-        }
+        self.exchange(content).await.map_err(AppError::from)
     }
 }
 
 impl ClamdScanner {
     async fn exchange(&self, content: ByteStream) -> Result<ScanVerdict, ScanError> {
-        let mut conn = TcpStream::connect(&self.settings.addr)
-            .await
-            .map_err(|e| io_err(&e))?;
+        let connect = TcpStream::connect(&self.settings.addr);
+        let mut conn = self.step(connect).await?.map_err(|e| io_err(&e))?;
         match self.send(&mut conn, content).await {
-            Ok(()) => verdict(&read_reply(&mut conn).await?),
+            Ok(()) => verdict(&self.step(read_reply(&mut conn)).await??),
             // clamd may have refused the stream and closed the connection: its reply says why.
-            Err(ScanError::Unavailable(reason)) => match read_reply(&mut conn).await {
-                Ok(reply) if !reply.is_empty() => verdict(&reply),
-                _ => Err(ScanError::Unavailable(reason)),
-            },
+            Err(ScanError::Unavailable(reason)) => {
+                let reply = self.step(read_reply(&mut conn)).await.and_then(|r| r);
+                refusal(reply, reason)
+            }
             Err(other) => Err(other),
         }
     }
 
+    /// Runs one step of the exchange under the per-step deadline.
+    async fn step<T>(&self, fut: impl Future<Output = T>) -> Result<T, ScanError> {
+        tokio::time::timeout(self.settings.timeout, fut)
+            .await
+            .map_err(|_| ScanError::Unavailable("the scan timed out".into()))
+    }
+
     /// Sends the command, the content in frames of at most [`FRAME_BYTES`], and the end mark.
     async fn send(&self, conn: &mut TcpStream, mut content: ByteStream) -> Result<(), ScanError> {
-        conn.write_all(b"zINSTREAM\0")
-            .await
+        self.step(conn.write_all(b"zINSTREAM\0"))
+            .await?
             .map_err(|e| io_err(&e))?;
         let mut sent: u64 = 0;
-        while let Some(chunk) = content.next().await {
+        while let Some(chunk) = self.step(content.next()).await? {
             let chunk = chunk.map_err(ScanError::Content)?;
             sent += chunk.len() as u64;
             if sent > self.settings.max_stream_bytes {
                 return Err(ScanError::TooLarge);
             }
             for frame in chunk.chunks(FRAME_BYTES) {
-                write_frame(conn, frame).await?;
+                self.step(write_frame(conn, frame)).await??;
             }
         }
-        write_frame(conn, &[]).await
+        self.step(write_frame(conn, &[])).await?
+    }
+}
+
+/// What a reply read after an incomplete send means. clamd never saw the end mark, so the
+/// content was not scanned whole: only a refusal (size limit) or a detection in the part it
+/// read is a verdict; anything else, `stream: OK` included, keeps the send's failure.
+fn refusal(reply: Result<String, ScanError>, reason: String) -> Result<ScanVerdict, ScanError> {
+    match reply.map(|r| verdict(&r)) {
+        Ok(Err(ScanError::TooLarge)) => Err(ScanError::TooLarge),
+        Ok(Ok(ScanVerdict::Infected(signature))) => Ok(ScanVerdict::Infected(signature)),
+        _ => Err(ScanError::Unavailable(reason)),
     }
 }
 
@@ -145,18 +167,23 @@ async fn read_reply(conn: &mut TcpStream) -> Result<String, ScanError> {
     Ok(String::from_utf8_lossy(&reply[..end]).trim().to_owned())
 }
 
-/// The verdict a reply carries.
+/// clamd's signature prefix for a scan it stopped at one of its limits (`AlertExceedsMax`).
+const LIMITS_EXCEEDED: &str = "Heuristics.Limits.Exceeded.";
+
+/// The verdict a reply carries. `OK` and `FOUND` count only with the `stream:` prefix.
 fn verdict(reply: &str) -> Result<ScanVerdict, ScanError> {
     if reply.contains("size limit exceeded") {
         return Err(ScanError::TooLarge);
     }
-    let body = reply.strip_prefix("stream:").map_or(reply, str::trim);
+    let unexpected = || ScanError::Unavailable(format!("clamd answered `{reply}`"));
+    let body = reply.strip_prefix("stream:").ok_or_else(unexpected)?.trim();
     if body == "OK" {
         return Ok(ScanVerdict::Clean);
     }
     match body.strip_suffix(" FOUND") {
+        Some(signature) if signature.starts_with(LIMITS_EXCEEDED) => Err(ScanError::TooLarge),
         Some(signature) if !signature.is_empty() => Ok(ScanVerdict::Infected(signature.into())),
-        _ => Err(ScanError::Unavailable(format!("clamd answered `{reply}`"))),
+        _ => Err(unexpected()),
     }
 }
 
@@ -171,16 +198,46 @@ mod tests {
             verdict("stream: Eicar-Test-Signature FOUND").unwrap(),
             ScanVerdict::Infected("Eicar-Test-Signature".into())
         );
-        assert!(matches!(
-            verdict("INSTREAM size limit exceeded. ERROR"),
-            Err(ScanError::TooLarge)
-        ));
-        for odd in ["", "stream:  FOUND", "lstat() failed. ERROR", "PONG"] {
+        for unscannable in [
+            "INSTREAM size limit exceeded. ERROR",
+            "stream: Heuristics.Limits.Exceeded.MaxScanTime FOUND",
+            "stream: Heuristics.Limits.Exceeded.MaxRecursion FOUND",
+        ] {
+            assert!(
+                matches!(verdict(unscannable), Err(ScanError::TooLarge)),
+                "{unscannable}"
+            );
+        }
+        for odd in [
+            "",
+            "OK",
+            "Eicar-Test-Signature FOUND",
+            "stream:  FOUND",
+            "lstat() failed. ERROR",
+            "PONG",
+        ] {
             assert!(
                 matches!(verdict(odd), Err(ScanError::Unavailable(_))),
                 "{odd}"
             );
         }
+    }
+
+    #[test]
+    fn only_a_refusal_or_a_detection_counts_after_an_incomplete_send() {
+        let after = |reply: &str| refusal(Ok(reply.to_owned()), "reset".into());
+        assert!(matches!(after("stream: OK"), Err(ScanError::Unavailable(r)) if r == "reset"));
+        assert!(matches!(after(""), Err(ScanError::Unavailable(_))));
+        assert!(matches!(
+            after("INSTREAM size limit exceeded. ERROR"),
+            Err(ScanError::TooLarge)
+        ));
+        assert_eq!(
+            after("stream: Eicar-Test-Signature FOUND").unwrap(),
+            ScanVerdict::Infected("Eicar-Test-Signature".into())
+        );
+        let unread = refusal(Err(ScanError::Unavailable("eof".into())), "reset".into());
+        assert!(matches!(unread, Err(ScanError::Unavailable(r)) if r == "reset"));
     }
 
     #[test]

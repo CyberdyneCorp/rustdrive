@@ -10,9 +10,12 @@
 set -euo pipefail
 
 IMAGE="clamav/clamav:1.5.5-debian@sha256:5d5e5c417136d53eb326985c8cb7b39427e8cd70f1d8d1ab039622d80322e7cf"
-# Matches the compose clamd's default StreamMaxLength (clamd's built-in 100 MiB is used there
-# too unless overridden); the stream-limit test reads it from RUSTDRIVE_TEST_CLAMD_STREAM_MAX_BYTES.
+# Deliberately small limits keep the over-limit tests small (the compose clamd accepts 1 GiB):
+# the stream-limit test reads STREAM_MAX from RUSTDRIVE_TEST_CLAMD_STREAM_MAX_BYTES and the
+# scan-limit test MAX_FILE from RUSTDRIVE_TEST_CLAMD_MAX_FILE_BYTES. AlertExceedsMax is on, as in
+# compose, so a file over MaxFileSize is reported instead of passing as clean.
 STREAM_MAX=100M
+MAX_FILE=20M
 
 [ $# -eq 2 ] || { echo "usage: $0 <container name> <host port>" >&2; exit 2; }
 name=$1 port=$2
@@ -25,7 +28,8 @@ chmod 755 "$db"
 chmod 644 "$db"/*
 
 docker run -d --name "$name" -p "127.0.0.1:$port:3310" -v "$db:/var/lib/clamav" \
-  -e "CLAMD_CONF_StreamMaxLength=$STREAM_MAX" "$IMAGE" --foreground >/dev/null
+  -e "CLAMD_CONF_StreamMaxLength=$STREAM_MAX" -e "CLAMD_CONF_MaxFileSize=$MAX_FILE" \
+  -e CLAMD_CONF_AlertExceedsMax=yes "$IMAGE" --foreground >/dev/null
 
 ping_clamd() {
   local reply
