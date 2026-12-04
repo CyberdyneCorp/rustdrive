@@ -1,5 +1,5 @@
 //! The upload expiry singleton (task 7.4): removes uploads past their expiry, aborting their
-//! multipart upload and deleting their staging object.
+//! multipart upload and deleting their staging object and any uncommitted copy.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,7 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustdrive_domain::{Timestamp, Upload};
 
-use super::resumable::release_staging;
+use super::resumable::release_upload;
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::singleton_lock::SingletonGuard;
@@ -49,9 +49,32 @@ impl UploadExpiry {
         let Some(current) = current.filter(|u| u.expires_at < now) else {
             return Ok(());
         };
-        release_staging(&*self.blobs, &current).await?;
+        release_upload(&*self.blobs, &current).await?;
         tx.uploads().delete(current.tenant, current.id).await?;
         tx.commit().await
+    }
+
+    /// Expires every upload of `batch`, going on past failures. Fails with the first failure
+    /// (naming its upload and tenant, nothing secret) and how many failed.
+    async fn expire_all(&self, batch: &[Upload], now: Timestamp) -> Result<(), AppError> {
+        let mut first = None;
+        let mut failed = 0usize;
+        for upload in batch {
+            if let Err(err) = self.expire(upload, now).await {
+                failed += 1;
+                first.get_or_insert((upload.tenant, upload.id, err));
+            }
+        }
+        match first {
+            None => Ok(()),
+            Some((tenant, id, err)) => Err(AppError::new(
+                err.code(),
+                format!(
+                    "{failed} expired uploads not removed, first upload {id} of tenant {tenant}"
+                ),
+            )
+            .with_source(err)),
+        }
     }
 }
 
@@ -65,6 +88,9 @@ impl SingletonTask for UploadExpiry {
         self.interval
     }
 
+    /// A failed upload does not hold up the rest of its batch; the tick then ends with the
+    /// first failure (the runner reports it), so a batch that keeps failing is not refetched
+    /// in a loop. The next tick retries.
     async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
         loop {
             let now = self.clock.now();
@@ -72,9 +98,7 @@ impl SingletonTask for UploadExpiry {
                 let mut tx = self.uow.begin().await?;
                 tx.uploads().expired(now, BATCH).await?
             };
-            for upload in &batch {
-                self.expire(upload, now).await?;
-            }
+            self.expire_all(&batch, now).await?;
             if batch.len() < usize::from(BATCH) || !guard.still_held().await {
                 return Ok(());
             }

@@ -1,7 +1,7 @@
 //! Where an upload lands: a new file in a folder, or a new version of an existing file.
 
 use rustdrive_domain::{
-    Access, DomainError, Node, NodeId, NodeKind, NodeName, TenantId, UploadTarget,
+    Access, DepthLimit, DomainError, Node, NodeId, NodeKind, NodeName, TenantId, UploadTarget,
 };
 
 use crate::context::RequestContext;
@@ -50,17 +50,20 @@ pub(super) enum Placement {
     NewVersion { file: Node },
 }
 
-/// Locks the target's folder or file and checks it can take the upload: a live folder without
-/// a live child of that name, or a live file.
+/// Locks the target's folder or file and checks it can take the upload: a live folder below
+/// the depth limit without a live child of that name, or a live file. Every check the commit
+/// makes on the tree is here, so a commit that would fail on one stores nothing first.
 pub(super) async fn locate(
     tree: &mut dyn TreeRepo,
     tenant: TenantId,
     target: &UploadTarget,
+    limit: DepthLimit,
 ) -> Result<Placement, AppError> {
     match target {
         UploadTarget::NewFile { parent, name } => {
             let parent = locked(tree, tenant, *parent).await?;
             parent.ensure_live_folder()?;
+            limit.place(parent.depth, 0)?;
             if tree.find_child(tenant, parent.id, name).await?.is_some() {
                 return Err(DomainError::NameConflict.into());
             }

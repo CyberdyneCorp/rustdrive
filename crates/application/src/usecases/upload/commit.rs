@@ -6,29 +6,12 @@ use rustdrive_domain::{
 };
 
 use super::target::Placement;
-use crate::content::{StagedBlob, copy_staged};
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::ports::BlobStore;
 use crate::ports::hook_runner::{PreCommit, Verdict};
 use crate::uow::Tx;
 use crate::usecases::Services;
-
-/// Inserts `row` for content staged at `staged`, or gets the blob a concurrent upload of the
-/// same content inserted first. Only the inserting upload copies its staged object to the
-/// blob key, so a blob is never overwritten with ciphertext under another DEK.
-pub(super) async fn insert_staged(
-    tx: &mut dyn Tx,
-    store: &dyn BlobStore,
-    row: &Blob,
-    staged: &StagedBlob,
-) -> Result<Blob, AppError> {
-    let stored = tx.blobs().insert_or_get(row).await?;
-    if stored.id == row.id {
-        copy_staged(store, staged, &row.object_key).await?;
-    }
-    Ok(stored)
-}
 
 /// What a commit adds.
 pub(super) struct NewContent<'a> {
@@ -160,9 +143,10 @@ async fn pre_commit(s: &Services, node: &Node, version: &Version) -> Result<(), 
     }
 }
 
-/// Removes a staging object once it is no longer needed. Best effort: a leftover staging
-/// object holds only ciphertext, and the expiry job removes a resumable upload's again.
-pub(super) async fn discard_staging(store: &dyn BlobStore, key: &str) {
+/// Removes a staging object or an uncommitted copy once it is no longer needed. Best effort:
+/// a leftover object holds only ciphertext, and the expiry job removes a resumable upload's
+/// again.
+pub(super) async fn discard(store: &dyn BlobStore, key: &str) {
     // The commit's outcome matters more than a failed cleanup.
     let _ = store.delete(key).await;
 }

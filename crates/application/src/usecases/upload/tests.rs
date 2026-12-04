@@ -867,3 +867,5 @@ async fn the_expiry_singleton_removes_expired_uploads_only() {
     );
     assert_eq!(task.name(), "upload.expiry");
 }
+
+mod failures;

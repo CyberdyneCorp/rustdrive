@@ -4,9 +4,9 @@ use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 use rustdrive_domain::{Blob, BlobId, Locator, Node, Scope, UploadTarget, Version};
 
-use super::commit::{NewContent, discard_staging, insert_staged, record_version};
+use super::commit::{NewContent, discard, record_version};
 use super::target::{self, Placement};
-use crate::content::{ContentHash, Dek, WriteKeys, encrypt_to_staging};
+use crate::content::{ContentHash, Dek, StagedBlob, WriteKeys, copy_staged, encrypt_to_staging};
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
 use crate::ports::blob_store::ByteStream;
@@ -42,7 +42,8 @@ pub struct Uploaded {
 ///
 /// Fails with `payload_too_large` above the simple-upload limit (use a resumable upload),
 /// `not_found` if the caller cannot read the target, `forbidden` without write access,
-/// `name_conflict` if the folder holds a live file of that name.
+/// `name_conflict` if the folder holds a live file of that name, `depth_limit` if a new file
+/// would sit too deep.
 pub async fn simple_upload(
     s: &Services,
     ctx: &RequestContext,
@@ -56,13 +57,27 @@ pub async fn simple_upload(
     } = cmd;
     target::authorize(s, ctx, &target).await?;
     let data = read_limited(body, s.settings.simple_upload_max_bytes).await?;
-    let mut staging = None;
-    let outcome = commit(s, ctx, (&target, &mime_type), data, &mut staging).await;
+    let mut written = Written::default();
+    let outcome = commit(s, ctx, (&target, &mime_type), data, &mut written).await;
     // Committed content was copied to its blob key; the staged copy is never needed again.
-    if let Some(key) = staging {
-        discard_staging(&*s.blobs, &key).await;
+    if let Some(key) = written.staging {
+        discard(&*s.blobs, &key).await;
+    }
+    if outcome.is_err()
+        && let Some(blob) = written.copied
+    {
+        forget_copy(s, &blob).await;
     }
     outcome
+}
+
+/// What an upload wrote to the blob store, for the cleanup after it.
+#[derive(Default)]
+struct Written {
+    /// The staging object.
+    staging: Option<String>,
+    /// A new blob whose object was copied into place before the transaction committed.
+    copied: Option<Blob>,
 }
 
 async fn commit(
@@ -70,13 +85,14 @@ async fn commit(
     ctx: &RequestContext,
     (target, mime_type): (&UploadTarget, &str),
     data: Bytes,
-    staging: &mut Option<String>,
+    written: &mut Written,
 ) -> Result<Uploaded, AppError> {
     let mut tx = s.uow.begin().await?;
-    let placement = target::locate(tx.tree(), ctx.tenant, target).await?;
+    let limit = s.settings.max_depth;
+    let placement = target::locate(tx.tree(), ctx.tenant, target, limit).await?;
     let confidential = target::in_confidential_folder(tx.tree(), ctx.tenant, &placement).await?;
     let write = s.keys.for_writing(tx.tenants(), ctx.tenant).await?;
-    let blob = store(s, tx.as_mut(), &write, data, confidential, staging).await?;
+    let (blob, staged) = store(s, tx.as_mut(), &write, data, confidential, written).await?;
     let starred = match &placement {
         Placement::NewFile { .. } => false,
         Placement::NewVersion { file } => {
@@ -91,6 +107,11 @@ async fn commit(
         mime_type,
     };
     let (node, version) = record_version(s, ctx, tx.as_mut(), content).await?;
+    // Last before the commit: every check that can refuse the upload has passed.
+    if let Some(staged) = staged {
+        written.copied = Some(blob.clone());
+        copy_staged(&*s.blobs, &staged, &blob.object_key).await?;
+    }
     tx.commit().await?;
     Ok(Uploaded {
         node,
@@ -99,35 +120,37 @@ async fn commit(
     })
 }
 
-/// The blob holding `data`: the tenant's existing blob with the same content, or a new one.
-/// Confidential content gets a random DEK and object key and no locator, so it never dedups.
+/// The blob holding `data`: the tenant's existing blob with the same content, or a new one
+/// together with its staged content, which the caller copies to the blob key once the commit
+/// can no longer be refused. Confidential content gets a random DEK and object key and no
+/// locator, so it never dedups.
 async fn store(
     s: &Services,
     tx: &mut dyn Tx,
     write: &WriteKeys,
     data: Bytes,
     confidential: bool,
-    staging: &mut Option<String>,
-) -> Result<Blob, AppError> {
+    written: &mut Written,
+) -> Result<(Blob, Option<StagedBlob>), AppError> {
     let hash = ContentHash::of(&data);
-    if confidential {
-        let keys = BlobKeys {
+    let keys = if confidential {
+        BlobKeys {
             dek: WriteKeys::random_dek()?,
             object_key: write.random_object_key()?,
             locator: None,
-        };
-        return stage(s, tx, write, data, keys, staging).await;
-    }
-    let locator = write.locator(&hash);
-    if let Some(existing) = tx.blobs().find_by_locator(write.tenant(), &locator).await? {
-        return Ok(existing);
-    }
-    let keys = BlobKeys {
-        dek: write.convergent_dek(&hash),
-        object_key: write.object_key(&hash),
-        locator: Some(locator),
+        }
+    } else {
+        let locator = write.locator(&hash);
+        if let Some(existing) = tx.blobs().find_by_locator(write.tenant(), &locator).await? {
+            return Ok((existing, None));
+        }
+        BlobKeys {
+            dek: write.convergent_dek(&hash),
+            object_key: write.object_key(&hash),
+            locator: Some(locator),
+        }
     };
-    stage(s, tx, write, data, keys, staging).await
+    stage(s, tx, write, data, keys, written).await
 }
 
 struct BlobKeys {
@@ -136,18 +159,20 @@ struct BlobKeys {
     locator: Option<Locator>,
 }
 
-/// Encrypts `data` to a new staging object (recorded in `staging` for the caller to discard)
-/// and inserts its blob.
+/// Encrypts `data` to a new staging object (recorded in `written` for the caller to discard)
+/// and inserts its blob, or gets the blob a concurrent upload of the same content inserted
+/// first. Only the inserting upload copies its staged object to the blob key, so a blob is
+/// never overwritten with ciphertext under another DEK.
 async fn stage(
     s: &Services,
     tx: &mut dyn Tx,
     write: &WriteKeys,
     data: Bytes,
     keys: BlobKeys,
-    staging: &mut Option<String>,
-) -> Result<Blob, AppError> {
+    written: &mut Written,
+) -> Result<(Blob, Option<StagedBlob>), AppError> {
     let key = write.random_staging_key()?;
-    *staging = Some(key.clone());
+    written.staging = Some(key.clone());
     let body: ByteStream = Box::pin(futures::stream::iter([Ok(data)]));
     let staged = encrypt_to_staging(
         s.blobs.clone(),
@@ -166,7 +191,30 @@ async fn stage(
         keys.locator,
         s.clock.now(),
     );
-    insert_staged(tx, &*s.blobs, &row, &staged).await
+    let stored = tx.blobs().insert_or_get(&row).await?;
+    let ours = stored.id == row.id;
+    Ok((stored, ours.then_some(staged)))
+}
+
+/// After a failed commit, removes the object of a confidential blob this upload copied,
+/// unless the commit took effect after all. Best effort.
+///
+/// A keyed object (shareable content) stays: its key is the content's, so the next upload
+/// of the same content overwrites it, and deleting it could race with a concurrent upload of
+/// that content that inserts its row and copies to the same key right after this one failed.
+async fn forget_copy(s: &Services, blob: &Blob) {
+    if blob.locator.is_some() {
+        return;
+    }
+    let Ok(mut tx) = s.uow.begin().await else {
+        return;
+    };
+    let committed = tx.blobs().get(blob.tenant, blob.id).await;
+    drop(tx);
+    if matches!(committed, Ok(None)) {
+        // The failed commit's error is what the client needs to see.
+        let _ = s.blobs.delete(&blob.object_key).await;
+    }
 }
 
 /// Reads all of `body`, failing with `payload_too_large` as soon as it exceeds `max` bytes.
