@@ -3,7 +3,10 @@
  * `node tests/e2e/fake-api.ts` (Node strips the types). It serves one personal drive with an empty
  * root folder, an empty change feed, and tus 1.0 uploads at `/v1/uploads` with the server's chunk
  * rule (every chunk but the last a multiple of 5 MiB). A finished upload is listed in the root.
- * Every `/v1` request needs a bearer token; which one is not checked, only recorded.
+ * Every `/v1` request needs a bearer token; which one is not checked, only recorded. The public
+ * share-link and file-request endpoints (`/v1/s/{token}`, `/v1/r/{token}`) need none: token `open`
+ * resolves, `gone` answers 410, `busy` answers 429 (`Retry-After: 1`) once and then resolves, and
+ * any other token answers 404.
  *
  * Test hooks, outside `/v1`, scoped by file name so specs running in parallel do not interfere:
  * - `GET /__uploads?name=`: the uploads of that file, each with its offset, length and every
@@ -11,6 +14,7 @@
  * - `PUT /__hold?name=`, `DELETE /__hold?name=`: while held, a PATCH past the first chunk of that
  *   file gets no answer, so a spec can reload the page mid-upload at a known offset. A held request
  *   is never answered.
+ * - `GET /__public`: every public request so far (path and `Authorization` header, or null).
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { API_PORT, API_URL, APP_ORIGIN } from './env.ts';
@@ -40,7 +44,7 @@ const CORS = {
 	'access-control-allow-methods': 'GET, POST, HEAD, PATCH, DELETE',
 	'access-control-allow-headers':
 		'authorization, accept, content-type, idempotency-key, if-match, tus-resumable, upload-length, upload-metadata, upload-offset',
-	'access-control-expose-headers': 'location, tus-resumable, upload-length, upload-offset',
+	'access-control-expose-headers': 'location, retry-after, tus-resumable, upload-length, upload-offset',
 	vary: 'Origin'
 };
 
@@ -66,6 +70,8 @@ const ROOT = fileEntry(DRIVE.rootId, DRIVE.name, 'folder', 0, null);
 const files: Array<ReturnType<typeof fileEntry>> = [];
 const uploads = new Map<string, Upload>();
 const held = new Set<string>();
+const publicRequests: Array<{ path: string; authorization: string | null }> = [];
+let busyAnswered = false;
 let nextId = 1;
 
 function problem(status: number, code: string, title: string): Reply {
@@ -147,8 +153,23 @@ function read(url: URL): Reply {
 	}
 }
 
+/** `GET /v1/s/{token}` and `GET /v1/r/{token}`: answered by token, see the header comment. */
+function publicToken(req: IncomingMessage, url: URL): Reply {
+	publicRequests.push({ path: url.pathname, authorization: req.headers.authorization ?? null });
+	const [, , scope, token] = url.pathname.split('/');
+	const resolved: Reply = { status: 200, body: scope === 's' ? { role: 'view' } : { title: 'Tax documents' } };
+	if (token === 'open') return resolved;
+	if (token === 'gone') return problem(410, 'link_gone', 'Gone.');
+	if (token !== 'busy') return notFound();
+	if (busyAnswered) return resolved;
+	busyAnswered = true;
+	const limited = problem(429, 'rate_limited', 'Too many requests.') as Exclude<Reply, 'hold'>;
+	return { ...limited, headers: { ...limited.headers, 'retry-after': '1' } };
+}
+
 function hooks(req: IncomingMessage, url: URL): Reply {
 	const name = url.searchParams.get('name') ?? '';
+	if (url.pathname === '/__public') return { status: 200, body: publicRequests };
 	if (url.pathname === '/__uploads') return { status: 200, body: [...uploads.values()].filter((u) => u.name === name) };
 	if (url.pathname !== '/__hold') return notFound();
 	if (req.method === 'PUT') held.add(name);
@@ -179,6 +200,7 @@ function send(res: ServerResponse, reply: Reply): void {
 async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
 	const url = new URL(req.url ?? '/', API_URL);
 	if (req.method === 'OPTIONS') return send(res, { status: 204 });
+	if (/^\/v1\/[sr]\//.test(url.pathname)) return send(res, publicToken(req, url));
 	send(res, url.pathname.startsWith('/v1/') ? await api(req, url) : hooks(req, url));
 }
 
