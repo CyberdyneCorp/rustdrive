@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use rustdrive_domain::{TenantId, Timestamp, Upload, UploadId, UploadState};
+use rustdrive_domain::{TenantId, Timestamp, Upload, UploadId};
 
 use super::FakeTx;
 use crate::error::AppError;
@@ -60,7 +60,7 @@ impl UploadRepo for FakeTx {
         let uploads = &self.state().uploads.uploads;
         Ok(uploads
             .values()
-            .filter(|u| u.state == UploadState::Active && u.expires_at < now)
+            .filter(|u| u.expires_at < now)
             .take(usize::from(limit))
             .cloned()
             .collect())

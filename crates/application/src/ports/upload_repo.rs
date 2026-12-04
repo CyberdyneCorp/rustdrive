@@ -22,7 +22,8 @@ pub trait UploadRepo: Send {
 
     async fn delete(&mut self, tenant: TenantId, id: UploadId) -> Result<(), AppError>;
 
-    /// Active uploads that expired before `now`, in any tenant: the expiry singleton's work
-    /// list.
+    /// Uploads (in any state) that expired before `now`, in any tenant: the
+    /// expiry singleton's work list. Completed uploads are kept until then so a client can
+    /// still read the result.
     async fn expired(&mut self, now: Timestamp, limit: u16) -> Result<Vec<Upload>, AppError>;
 }

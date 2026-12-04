@@ -456,6 +456,7 @@ impl Config {
             max_depth: DepthLimit::new(self.drive.max_depth),
             trash_retention: Duration::from_secs(self.drive.trash_retention_days * DAY),
             simple_upload_max_bytes: self.upload.simple_max_bytes,
+            upload_max_bytes: self.upload.max_bytes,
             upload_expiry: Duration::from_secs(self.upload.expiry_hours * HOUR),
             event_retention: Duration::from_secs(self.changes.retention_days * DAY),
             idempotency_ttl: Duration::from_secs(self.api.idempotency_ttl_hours * HOUR),
@@ -781,6 +782,7 @@ mod tests {
         assert_eq!(ours.max_depth, app.max_depth);
         assert_eq!(ours.trash_retention, app.trash_retention);
         assert_eq!(ours.simple_upload_max_bytes, app.simple_upload_max_bytes);
+        assert_eq!(ours.upload_max_bytes, app.upload_max_bytes);
         assert_eq!(ours.upload_expiry, app.upload_expiry);
         assert_eq!(ours.event_retention, app.event_retention);
         assert_eq!(ours.idempotency_ttl, app.idempotency_ttl);
