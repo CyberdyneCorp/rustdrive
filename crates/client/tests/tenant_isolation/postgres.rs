@@ -28,12 +28,13 @@ pub(crate) struct PgStack {
     services: Services,
     tenant_a: TenantId,
     base: String,
+    _db: DropDatabase,
 }
 
 impl PgStack {
     /// `None` when `RUSTDRIVE_TEST_DATABASE_URL` is unset.
     pub(crate) async fn new() -> Option<Self> {
-        let db = fresh_db().await?;
+        let (db, guard) = fresh_db().await?;
         db.migrate().await.unwrap();
         let kms = Arc::new(FakeKms);
         let services = Services {
@@ -71,6 +72,7 @@ impl PgStack {
             services,
             tenant_a,
             base,
+            _db: guard,
         })
     }
 }
@@ -120,7 +122,36 @@ async fn sign_in(
     }
 }
 
-async fn fresh_db() -> Option<Database> {
+/// Drops the test database when the stack goes away, connections and all.
+struct DropDatabase {
+    admin_url: String,
+    name: String,
+}
+
+impl Drop for DropDatabase {
+    fn drop(&mut self) {
+        let (url, name) = (self.admin_url.clone(), self.name.clone());
+        // Drop runs inside the test's runtime, so the cleanup gets a runtime of its own.
+        let cleanup = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+                let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut admin)
+                    .await
+                    .unwrap();
+            });
+        });
+        let _ = cleanup.join();
+    }
+}
+
+/// A fresh, empty database, dropped with the returned guard.
+async fn fresh_db() -> Option<(Database, DropDatabase)> {
     // The clock alone collides when tests start in the same microsecond (macOS clock
     // resolution); the process id and a counter make the name unique.
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -146,5 +177,5 @@ async fn fresh_db() -> Option<Database> {
         max_connections: 16,
     })
     .unwrap();
-    Some(db)
+    Some((db, DropDatabase { admin_url, name }))
 }
