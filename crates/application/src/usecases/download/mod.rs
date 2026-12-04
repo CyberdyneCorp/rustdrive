@@ -15,7 +15,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use rustdrive_domain::{Access, Blob, Node, NodeId, NodeKind, Scope, Version, VersionId};
+use rustdrive_domain::{Access, Blob, Node, NodeId, NodeKind, Scope, TenantId, Version, VersionId};
 
 use crate::content::{Dek, PlainStream, RangeSpec, read_range};
 use crate::context::RequestContext;
@@ -91,26 +91,33 @@ pub async fn locate(
 ) -> Result<FileContent, AppError> {
     ctx.require_scope(Scope::Read)?;
     access::authorize_node_for(s, ctx, node, Access::Read, Some("file.download")).await?;
+    load(s, ctx.tenant, node, version).await
+}
+
+/// Like [`locate`] for a caller whose access was decided elsewhere (a share link, which
+/// grants by subtree rather than through `AuthzPort`).
+pub(crate) async fn load(
+    s: &Services,
+    tenant: TenantId,
+    node: NodeId,
+    version: Option<VersionId>,
+) -> Result<FileContent, AppError> {
     let mut tx = s.uow.begin().await?;
     let node = tx
         .tree()
-        .get(ctx.tenant, node)
+        .get(tenant, node)
         .await?
         .ok_or_else(AppError::not_found)?;
     let wanted = version_to_read(&node, version)?;
     let version = tx
         .version_history()
-        .get(ctx.tenant, wanted)
+        .get(tenant, wanted)
         .await?
         .filter(|v| v.node == node.id)
         .ok_or_else(AppError::not_found)?;
-    let blob = tx
-        .blobs()
-        .get(ctx.tenant, version.blob)
-        .await?
-        .ok_or_else(|| {
-            AppError::internal(format!("blob {} of a version is missing", version.blob))
-        })?;
+    let blob = tx.blobs().get(tenant, version.blob).await?.ok_or_else(|| {
+        AppError::internal(format!("blob {} of a version is missing", version.blob))
+    })?;
     let dek = s.keys.dek_for_blob(tx.tenants(), &blob).await?;
     Ok(FileContent {
         node,
