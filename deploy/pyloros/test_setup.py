@@ -2,9 +2,12 @@
 
 Starts its own compose project (Postgres + Pyloros only, separate ports and volumes), then:
 - seed-dev.sh on an empty tenant creates everything (scopes, resources, clients, roles, users);
+- the web client has callback and post-logout redirect URIs for both web origins;
 - setup.sh run again reports "no changes" and keeps the service secret and the env file;
 - setup.sh as a non-admin stops before any change and names the missing permission;
 - setup.sh as the admin repairs drift (a deactivated scope);
+- Pyloros answers a CORS preflight to its token endpoint for both web origins, and no other;
+- the default CORS origin of the web app follows RUSTDRIVE_WEB_HOST_PORT;
 - login.sh returns, for each seeded user, a token with aud rustdrive-api and the right role.
 The project is removed with its volumes at the end (unless --keep).
 
@@ -14,10 +17,13 @@ Needs Docker, the cyberauth CLI (on PATH or $CYBERAUTH) and the Pyloros image.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -60,6 +66,36 @@ def check(condition: bool, message: str, proc: subprocess.CompletedProcess | Non
     print(f"  PASS {message}")
 
 
+def preflight_allow_origin(origin: str) -> str | None:
+    """The allow-origin header of a CORS preflight to the token endpoint, sent from `origin`."""
+    request = urllib.request.Request(
+        f"{PYLOROS_URL}/api/v1/auth/oauth2/token",
+        method="OPTIONS",
+        headers={"Origin": origin, "Access-Control-Request-Method": "POST"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.headers.get("access-control-allow-origin")
+    except urllib.error.HTTPError as err:
+        return err.headers.get("access-control-allow-origin")
+
+
+def test_cors() -> None:
+    for origin in ("http://127.0.0.1:5173", "http://127.0.0.1:28080"):
+        check(preflight_allow_origin(origin) == origin, f"token endpoint allows CORS from {origin}")
+    check(preflight_allow_origin("http://127.0.0.1:9999") is None, "token endpoint refuses CORS from any other origin")
+
+
+def test_cors_follows_web_port() -> None:
+    """The default CORS list allows the web app on whatever host port it is published."""
+    cmd = ["docker", "compose", "-f", str(HERE.parent / "compose.yaml"), "config", "--format", "json", "pyloros"]
+    env = {**COMPOSE_ENV, "RUSTDRIVE_WEB_HOST_PORT": "28081"}
+    env.pop("RUSTDRIVE_PYLOROS_CORS_ORIGINS", None)
+    rendered = json.loads(subprocess.run(cmd, env=env, check=True, capture_output=True, text=True).stdout)
+    origins = rendered["services"]["pyloros"]["environment"]["CORS_ALLOWED_ORIGINS"]
+    check(origins == "http://127.0.0.1:5173,http://127.0.0.1:28081", "default CORS origins follow RUSTDRIVE_WEB_HOST_PORT")
+
+
 def test(env_file: Path) -> None:
     file_arg = ["--env-file", str(env_file), "--pyloros-url", PYLOROS_URL]
 
@@ -80,6 +116,10 @@ def test(env_file: Path) -> None:
         check({"rustdrive:read", "rustdrive:write", "rustdrive:share", "rustdrive:admin"} <= scopes, "rustdrive scopes exist")
         clients = {c["name"]: c for c in cli.run("clients", "list", "--all")["clients"]}
         check(clients["rustdrive-web"]["client_type"] == "public" and "authorization_code" in clients["rustdrive-web"]["grant_types"], "web client is public with authorization_code")
+        web = clients["rustdrive-web"]
+        origins = ["http://127.0.0.1:5173", "http://127.0.0.1:28080"]
+        check(sorted(web["redirect_uris"]) == sorted(f"{o}/auth/callback" for o in origins), "web client accepts the dev server and compose web callbacks")
+        check(sorted(web["post_logout_redirect_uris"]) == sorted(f"{o}/signed-out" for o in origins), "web client accepts the signed-out page of both origins after logout")
         check(clients["rustdrive-cli"]["client_type"] == "public" and "urn:ietf:params:oauth:grant-type:device_code" in clients["rustdrive-cli"]["grant_types"], "cli client is public with the device grant")
         service = clients["rustdrive-service"]
         check(service["client_type"] == "confidential" and {"rebac:manage", "rebac:check", "rebac:read", "roles:read"} <= set(service["allowed_scopes"]), "service client is confidential with rebac and roles:read scopes")
@@ -120,12 +160,14 @@ def test(env_file: Path) -> None:
 
 def main() -> int:
     keep = "--keep" in sys.argv[1:]
+    test_cors_follows_web_port()
     compose("down", "-v")
     print(f"starting compose project {PROJECT} (Pyloros on {PYLOROS_URL})")
     compose("up", "-d", "--wait", "pyloros")
     try:
         with tempfile.TemporaryDirectory(prefix="rustdrive-pyloros-test-") as tmp:
             test(Path(tmp) / ".env.local")
+        test_cors()
         print("ALL PASSED")
         return 0
     finally:
