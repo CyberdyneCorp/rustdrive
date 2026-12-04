@@ -519,7 +519,7 @@ mod tests {
         let page = list_members(&world.services, &alice, mine.id, &PageRequest::first(10))
             .await
             .unwrap();
-        assert!(page.items.is_empty());
+        assert_eq!(page.items.len(), 0);
     }
 
     #[tokio::test]
