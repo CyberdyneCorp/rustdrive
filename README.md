@@ -14,6 +14,7 @@ Status: phase 0 (foundations). The workspace, the role-based binary with health 
 | [docs/architecture.md](docs/architecture.md) | Architecture reference and decision log |
 | [docs/operations.md](docs/operations.md) | Commands, roles, configuration, health checks, shutdown |
 | [docs/blob-store.md](docs/blob-store.md) | The `BlobStore` contract and how to run its conformance suite |
+| [docs/authentication.md](docs/authentication.md) | Token verification, role claims, tenant selection, scopes and permissions |
 | [deploy/README.md](deploy/README.md) | Local development stack: start, stop, reset, login |
 | [openspec/](openspec/) | Specs and change proposals (OpenSpec) |
 
