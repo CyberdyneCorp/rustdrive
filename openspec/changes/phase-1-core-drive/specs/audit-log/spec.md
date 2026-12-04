@@ -47,6 +47,17 @@ Admins SHALL be able to verify a tenant's chain from the start or from a given s
 - **WHEN** a user without `drive.admin.audit` calls the verify endpoint
 - **THEN** the system SHALL respond 403
 
+### Requirement: Checkpoint coverage
+Verification SHALL accept only checkpoints signed by the configured signing key or a configured retired one. It SHALL fail when more entries, or older entries, follow the newest checkpoint than the checkpoint policy lets the writer leave unsigned.
+
+#### Scenario: Rewrite that drops later checkpoints
+- **WHEN** an owner rehashes the chain from an edited entry and deletes every checkpoint after it
+- **THEN** verification SHALL fail at the first entry after the newest remaining checkpoint
+
+#### Scenario: Untrusted signing key
+- **WHEN** a checkpoint names a key that is neither the signing key nor a retired one
+- **THEN** verification SHALL fail at that checkpoint's sequence without asking the KMS for that key
+
 ### Requirement: Audit read and export
 Admins with `drive.admin.audit` SHALL be able to page through the audit log and export it as JSONL.
 
