@@ -9,14 +9,20 @@ mod scripted;
 use std::time::Duration;
 
 use axum::http::Method;
-use rustdrive_client::types::file_requests::RequestUploadQuery;
+use rustdrive_client::types::file_requests::{
+    CreateFileRequestRequest, RequestUploadQuery, UpdateFileRequestRequest,
+};
 use rustdrive_client::types::links::{
     CreateLinkRequest, LinkRole, PublicContentQuery, PublicShareQuery,
 };
-use rustdrive_client::types::sharing::{CreatePermissionRequest, ShareRole, Subject, SubjectType};
+use rustdrive_client::types::sharing::{
+    CreateGroupRequest, CreatePermissionRequest, ShareRole, Subject, SubjectType,
+    TransferOwnershipRequest, UpdatePermissionRequest,
+};
 use rustdrive_client::types::{ErrorCode, PageQuery};
 use rustdrive_client::{Client, Error, collect_all};
 use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 use crate::scripted::{answer, json_answer, scripted, serve};
@@ -196,6 +202,244 @@ async fn a_failed_public_call_does_not_reveal_the_token() {
     for err in [link, request] {
         assert!(matches!(err, Error::Transport(_)), "{err:?}");
         assert!(!format!("{err} {err:?}").contains(TOKEN), "{err:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_link_download_stream_does_not_reveal_the_token() {
+    let (script, client) = scripted().await;
+    script.answer(answer(200, &[], "hello"));
+
+    let stream = client
+        .download_link_content(TOKEN, None, &PublicContentQuery::default())
+        .await
+        .unwrap();
+
+    let debug = format!("{stream:?}");
+    assert!(!debug.contains(TOKEN), "{debug}");
+    assert!(debug.contains("200"), "{debug}");
+}
+
+/// Serves one raw answer that promises 100 bytes and sends 5, then closes the connection.
+async fn serve_truncated_body() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            let _ = socket.read(&mut request).await.unwrap();
+            let answer = "HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nhello";
+            socket.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    base
+}
+
+#[tokio::test]
+async fn a_link_download_cut_short_does_not_reveal_the_token() {
+    let client = Client::new(&serve_truncated_body().await).unwrap();
+    let query = PublicContentQuery::default();
+
+    let whole = client
+        .download_link_content(TOKEN, None, &query)
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap_err();
+    let mut stream = client
+        .download_link_content(TOKEN, None, &query)
+        .await
+        .unwrap();
+    let chunked = loop {
+        match stream.chunk().await {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the body was cut short"),
+            Err(err) => break err,
+        }
+    };
+
+    for err in [whole, chunked] {
+        assert!(matches!(err, Error::Transport(_)), "{err:?}");
+        assert!(!format!("{err} {err:?}").contains(TOKEN), "{err:?}");
+    }
+}
+
+/// The method and path template of an operation in the committed OpenAPI document.
+fn documented_route(operation: &str) -> (Method, String) {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../openapi/rustdrive.json");
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for (template, item) in doc["paths"].as_object().unwrap() {
+        for (method, op) in item.as_object().unwrap() {
+            if op["operationId"] == operation {
+                let method = Method::from_bytes(method.to_uppercase().as_bytes()).unwrap();
+                return (method, template.clone());
+            }
+        }
+    }
+    panic!("{operation} is not documented")
+}
+
+/// The path parameters the route table test uses, by their OpenAPI names.
+fn path_params() -> [(&'static str, String); 8] {
+    [
+        ("fileId", Uuid::from_u128(1).to_string()),
+        ("permissionId", Uuid::from_u128(6).to_string()),
+        ("linkId", Uuid::from_u128(7).to_string()),
+        ("requestId", Uuid::from_u128(8).to_string()),
+        ("folderId", Uuid::from_u128(9).to_string()),
+        ("groupId", Uuid::from_u128(10).to_string()),
+        ("subject", "carol".to_owned()),
+        ("token", TOKEN.to_owned()),
+    ]
+}
+
+/// Calls the grant, ownership and shared-with-me operations, in the order of the returned IDs.
+async fn phase2_sharing_calls(c: &Client) -> [&'static str; 6] {
+    let (file, perm) = (Uuid::from_u128(1), Uuid::from_u128(6));
+    let page = PageQuery::default();
+    let grant = CreatePermissionRequest {
+        subject: Subject {
+            kind: SubjectType::User,
+            id: "carol".into(),
+        },
+        role: ShareRole::Editor,
+    };
+    let change = UpdatePermissionRequest {
+        role: ShareRole::Viewer,
+    };
+    let transfer = TransferOwnershipRequest {
+        new_owner: "carol".into(),
+        previous_owner_role: None,
+    };
+    let _ = c.list_permissions(file, &page).await;
+    let _ = c.create_permission(file, &grant).await;
+    let _ = c.update_permission(file, perm, &change).await;
+    let _ = c.delete_permission(file, perm).await;
+    let _ = c.transfer_ownership(file, &transfer).await;
+    let _ = c.list_shared_with_me(&page).await;
+    [
+        "listPermissions",
+        "createPermission",
+        "updatePermission",
+        "deletePermission",
+        "transferOwnership",
+        "listSharedWithMe",
+    ]
+}
+
+/// Calls the share-link operations, managed and public, in the order of the returned IDs.
+async fn phase2_link_calls(c: &Client) -> [&'static str; 5] {
+    let new_link = CreateLinkRequest {
+        role: LinkRole::View,
+        expires_at: None,
+        password: None,
+        max_downloads: None,
+    };
+    let file = Uuid::from_u128(1);
+    let _ = c.list_links(file, &PageQuery::default()).await;
+    let _ = c.create_link(file, &new_link).await;
+    let _ = c.revoke_link(Uuid::from_u128(7)).await;
+    let _ = c.open_link(TOKEN, None, &PublicShareQuery::default()).await;
+    let _ = c
+        .download_link_content(TOKEN, None, &PublicContentQuery::default())
+        .await;
+    [
+        "listLinks",
+        "createLink",
+        "revokeLink",
+        "openLink",
+        "downloadLinkContent",
+    ]
+}
+
+/// Calls the file-request operations, managed and public, in the order of the returned IDs.
+async fn phase2_request_calls(c: &Client) -> [&'static str; 6] {
+    let (folder, request) = (Uuid::from_u128(9), Uuid::from_u128(8));
+    let new_request = CreateFileRequestRequest {
+        title: "Receipts".into(),
+        ..CreateFileRequestRequest::default()
+    };
+    let upload = RequestUploadQuery {
+        name: "a.txt".into(),
+        uploader_name: None,
+    };
+    let _ = c.list_file_requests(folder, &PageQuery::default()).await;
+    let _ = c.create_file_request(folder, &new_request).await;
+    let _ = c
+        .update_file_request(request, &UpdateFileRequestRequest::default())
+        .await;
+    let _ = c.delete_file_request(request).await;
+    let _ = c.open_file_request(TOKEN).await;
+    let _ = c.upload_to_file_request(TOKEN, &upload, "hello").await;
+    [
+        "listFileRequests",
+        "createFileRequest",
+        "updateFileRequest",
+        "deleteFileRequest",
+        "openFileRequest",
+        "uploadToFileRequest",
+    ]
+}
+
+/// Calls the group administration operations, in the order of the returned IDs.
+async fn phase2_group_calls(c: &Client) -> [&'static str; 6] {
+    let group = Uuid::from_u128(10);
+    let page = PageQuery::default();
+    let new_group = CreateGroupRequest {
+        name: "Finance".into(),
+    };
+    let _ = c.list_groups(&page).await;
+    let _ = c.create_group(&new_group).await;
+    let _ = c.delete_group(group).await;
+    let _ = c.list_group_members(group, &page).await;
+    let _ = c.put_group_member(group, "carol").await;
+    let _ = c.remove_group_member(group, "carol").await;
+    [
+        "listGroups",
+        "createGroup",
+        "deleteGroup",
+        "listGroupMembers",
+        "putGroupMember",
+        "removeGroupMember",
+    ]
+}
+
+/// The request path of `template` with the parameters of [`path_params`] filled in.
+fn fill_path(template: String) -> String {
+    path_params().iter().fold(template, |path, (name, value)| {
+        path.replace(&format!("{{{name}}}"), value)
+    })
+}
+
+/// Every phase-2 method sends the method and path its operation documents, so a wrong path
+/// cannot hide behind a 404 or 501 from the real router. The answers are scripted 501s, so the
+/// results are not looked at.
+#[tokio::test]
+async fn every_phase2_call_uses_its_documented_route() {
+    let (script, client) = scripted().await;
+    for _ in 0..23 {
+        script.answer(problem(501, "not_implemented", &[]));
+    }
+
+    let mut operations = Vec::new();
+    operations.extend(phase2_sharing_calls(&client).await);
+    operations.extend(phase2_link_calls(&client).await);
+    operations.extend(phase2_request_calls(&client).await);
+    operations.extend(phase2_group_calls(&client).await);
+
+    let seen = script.seen();
+    assert_eq!(seen.len(), operations.len(), "one request per operation");
+    for (operation, request) in operations.iter().zip(&seen) {
+        let (method, template) = documented_route(operation);
+        let sent = request.uri.split('?').next().unwrap();
+        assert_eq!(
+            (&request.method, sent),
+            (&method, fill_path(template).as_str()),
+            "{operation}"
+        );
     }
 }
 

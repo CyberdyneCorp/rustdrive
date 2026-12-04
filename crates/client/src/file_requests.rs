@@ -84,6 +84,8 @@ impl Client {
     }
 
     /// `GET /v1/r/{token}` (`openFileRequest`): the request's title, instructions and limits.
+    /// Sends the bearer token when the client has one; see
+    /// [`Client::upload_to_file_request`] for opening and uploading anonymously.
     pub async fn open_file_request(&self, token: &str) -> Result<PublicFileRequest> {
         let builder = self.public_request(
             Method::GET,
@@ -96,6 +98,10 @@ impl Client {
     /// `POST /v1/r/{token}/uploads` (`uploadToFileRequest`): one file's bytes in one streamed
     /// request; there is no resumable session. Anonymous uploaders must set
     /// `query.uploader_name`.
+    ///
+    /// A client with a token always uploads as that user, and the request's owner sees who
+    /// uploaded. To upload anonymously (or when the token lacks `rustdrive:write` or has
+    /// expired), call this on a client built without [`Client::with_token`].
     pub async fn upload_to_file_request(
         &self,
         token: &str,
