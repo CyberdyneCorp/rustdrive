@@ -407,7 +407,7 @@ impl Default for LinksConfig {
         Self {
             public_base_url: None,
             max_expiry_days: 0,
-            password_attempts_per_minute: 5,
+            password_attempts_per_minute: 10,
             failed_opens_per_minute: 30,
         }
     }
@@ -1041,7 +1041,7 @@ mod tests {
             assert_eq!(c.authz.backend, AuthzBackend::Postgres);
             assert_eq!(c.authz.cache_ttl_seconds, 5);
             assert_eq!(c.authz.pyloros.write_timeout_ms, 2000);
-            assert_eq!(c.links.password_attempts_per_minute, 5);
+            assert_eq!(c.links.password_attempts_per_minute, 10);
             assert_eq!(c.file_requests.max_file_bytes, 1 << 30);
             assert_eq!(c.virus_scan.backend, VirusScanBackend::Clamav);
             assert_eq!(c.virus_scan.clamd_addr, "127.0.0.1:3310");

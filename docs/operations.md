@@ -119,7 +119,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `authz.pyloros.write_timeout_ms` | `2000` | | Upper bound for delivering a relationship batch on the request path; past it the change is compensated and the request answers 503 |
 | `links.public_base_url` | | | Origin of the web app serving `/s/{token}`, used to build share-link URLs. Defaults to the origin of the request that creates the link |
 | `links.max_expiry_days` | `0` | | Longest lifetime a share link may be given; `0` allows links that never expire |
-| `links.password_attempts_per_minute` | `5` | | Wrong passwords allowed per link and client address per minute; then 429 `rate_limited` with `Retry-After` |
+| `links.password_attempts_per_minute` | `10` | | Wrong passwords allowed per link and client address per minute; then 429 `rate_limited` with `Retry-After` |
 | `links.failed_opens_per_minute` | `30` | | Opens of unknown or gone tokens allowed per client address per minute; then 429 |
 | `file_requests.public_base_url` | | | Origin of the web app serving `/r/{token}`, used to build file-request URLs. Defaults like `links.public_base_url` |
 | `file_requests.max_file_bytes` | `1073741824` | | Largest file one file-request upload may carry (1 GiB), whatever the request allows |
