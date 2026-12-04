@@ -22,6 +22,17 @@ The system SHALL require the scope `rustdrive:read` for read operations, `rustdr
 - **WHEN** a token with only `rustdrive:read` calls a state-changing endpoint
 - **THEN** the system SHALL respond 403 with `insufficient_scope`
 
+### Requirement: Role claim mapping
+Pyloros emits each role as `<roles client id>:<name>`. The system SHALL accept only roles whose prefix is its configured roles client ID and SHALL map them to the product roles `rustdrive:<name>`.
+
+#### Scenario: Role from the roles client
+- **WHEN** a token's `org_roles` for the tenant contains `<roles client id>:member`
+- **THEN** the caller SHALL have the product role `rustdrive:member`
+
+#### Scenario: Role from another client
+- **WHEN** a token's `org_roles` contains `<other client id>:admin` and no role from the roles client
+- **THEN** the caller SHALL NOT have `rustdrive:admin`
+
 ### Requirement: Product roles
 The system SHALL read the product roles `rustdrive:admin`, `rustdrive:member` and `rustdrive:guest` for the request's tenant from the token's per-organization role claim (`org_roles`), and product permissions from `org_permissions`, falling back to the global `roles` and `permissions` claims for the primary organization. In phase 1, guests SHALL have no personal drive and SHALL access only shared drives they are members of.
 

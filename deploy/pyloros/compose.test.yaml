@@ -1,0 +1,6 @@
+# Overlay for test_setup.py only: the test signs in more than Pyloros' default
+# 10 logins per minute per address allows.
+services:
+  pyloros:
+    environment:
+      RATELIMIT_LOGIN_PER_MIN: "1000"

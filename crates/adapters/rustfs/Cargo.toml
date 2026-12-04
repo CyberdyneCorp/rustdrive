@@ -1,0 +1,30 @@
+[package]
+name = "rustdrive-rustfs"
+description = "S3-API BlobStore adapter for RustFS and compatible stores."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+aws-sdk-s3 = "1.163.0"
+aws-smithy-types = "1.9.5"
+bytes = "1.12.2"
+futures = "0.3.34"
+http-body = "1.1.0"
+http-body-util = "0.1.5"
+rustdrive-application = { version = "0.1.0", path = "../../application" }
+sync_wrapper = { version = "1.0.2", features = ["futures"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+axum = "0.8.9"
+rustdrive-blob-conformance = { path = "../../blob-conformance" }
+tokio = { version = "1.54.1", features = ["full"] }

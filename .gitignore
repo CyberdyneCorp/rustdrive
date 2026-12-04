@@ -5,3 +5,6 @@
 /web/.svelte-kit
 /web/build
 .DS_Store
+__pycache__/
+*.pyc
+/deploy/.env*.tmp

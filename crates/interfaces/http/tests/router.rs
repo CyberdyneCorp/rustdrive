@@ -1,0 +1,158 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use rustdrive_application::{HealthProbe, ProbeError};
+use rustdrive_http::{ApiState, REQUEST_ID_HEADER, router};
+use tower::ServiceExt;
+
+#[derive(Debug)]
+struct Fixed {
+    name: &'static str,
+    ok: bool,
+}
+
+#[async_trait]
+impl HealthProbe for Fixed {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    async fn check(&self) -> Result<(), ProbeError> {
+        if self.ok {
+            Ok(())
+        } else {
+            Err(ProbeError(
+                "connect to db.internal:5432 as admin failed".into(),
+            ))
+        }
+    }
+}
+
+fn state(db_ok: bool) -> ApiState {
+    ApiState {
+        probes: vec![
+            Arc::new(Fixed {
+                name: "database",
+                ok: db_ok,
+            }),
+            Arc::new(Fixed {
+                name: "blob_store",
+                ok: true,
+            }),
+        ],
+        draining: Arc::new(AtomicBool::new(false)),
+        probe_timeout: Duration::from_secs(1),
+    }
+}
+
+async fn call(
+    app: axum::Router,
+    req: Request<Body>,
+) -> (StatusCode, axum::http::HeaderMap, String) {
+    let res = app.oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8(body.to_vec()).unwrap())
+}
+
+fn get(path: &str) -> Request<Body> {
+    Request::get(path).body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn healthz_is_alive() {
+    let (status, _, body) = call(router(state(false)), get("/healthz")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("alive"));
+}
+
+#[tokio::test]
+async fn readyz_ok_when_all_dependencies_are_up() {
+    let (status, _, body) = call(router(state(true)), get("/readyz")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("\"ready\""));
+}
+
+#[tokio::test]
+async fn readyz_names_the_failing_dependency_without_details() {
+    let (status, _, body) = call(router(state(false)), get("/readyz")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("\"failing\":[\"database\"]"), "{body}");
+    assert!(!body.contains("db.internal"), "host leaked: {body}");
+    assert!(!body.contains("admin"), "user leaked: {body}");
+}
+
+#[tokio::test]
+async fn readyz_is_unavailable_while_draining_but_healthz_stays_up() {
+    let s = state(true);
+    s.draining.store(true, Ordering::Release);
+    let (status, _, body) = call(router(s.clone()), get("/readyz")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("draining"));
+    let (status, _, _) = call(router(s), get("/healthz")).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn unknown_route_is_problem_json() {
+    let (status, headers, body) = call(router(state(true)), get("/nope")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(headers["content-type"], "application/problem+json");
+    assert!(body.contains("\"status\":404"));
+}
+
+#[tokio::test]
+async fn every_response_carries_a_request_id() {
+    let (_, headers, _) = call(router(state(true)), get("/healthz")).await;
+    let id = headers[REQUEST_ID_HEADER].to_str().unwrap();
+    assert_eq!(id.len(), 36, "expected a UUID, got {id}");
+
+    let req = Request::get("/healthz")
+        .header(REQUEST_ID_HEADER, "client-trace-42")
+        .body(Body::empty())
+        .unwrap();
+    let (_, headers, _) = call(router(state(true)), req).await;
+    assert_eq!(headers[REQUEST_ID_HEADER], "client-trace-42");
+
+    let req = Request::get("/healthz")
+        .header(REQUEST_ID_HEADER, "bad id with spaces")
+        .body(Body::empty())
+        .unwrap();
+    let (_, headers, _) = call(router(state(true)), req).await;
+    assert_ne!(headers[REQUEST_ID_HEADER], "bad id with spaces");
+}
+
+#[tokio::test]
+async fn in_flight_request_finishes_after_stop() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router(state(true)).route(
+        "/slow",
+        axum::routing::get(|| async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            "done"
+        }),
+    );
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(rustdrive_http::serve(listener, app, async {
+        let _ = stop_rx.await;
+    }));
+    let slow = tokio::spawn(async move {
+        reqwest::get(format!("http://{addr}/slow"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    stop_tx.send(()).unwrap();
+    assert_eq!(slow.await.unwrap(), "done");
+    server.await.unwrap().unwrap();
+}

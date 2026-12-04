@@ -1,0 +1,13 @@
+[package]
+name = "rustdrive-crypto"
+description = "Segmented AEAD format, key wrapping and convergent key derivation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -1,0 +1,12 @@
+name: Set up Rust
+description: Installs the toolchain pinned in rust-toolchain.toml and restores the cargo cache.
+runs:
+  using: composite
+  steps:
+    # With no argument, rustup installs the toolchain and components named by rust-toolchain.toml.
+    - name: Install toolchain from rust-toolchain.toml
+      shell: bash
+      run: rustup toolchain install --no-self-update && rustc --version && cargo --version
+    # The cache key already includes the job ID and the toolchain, so jobs do not overwrite each other.
+    - name: Cache cargo
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

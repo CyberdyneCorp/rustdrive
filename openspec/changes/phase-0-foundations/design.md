@@ -50,7 +50,7 @@ Alternative considered: one crate with modules. Rejected: module privacy does no
 
 ### Compose stack and Pyloros setup (D5)
 
-`deploy/compose.yaml` pins every image by tag and digest. RustFS runs 4 nodes with erasure coding to match production topology; MinIO runs only in the conformance job. `deploy/pyloros/setup.sh` wraps the `cyberauth` CLI, checks for existing objects before creating them, and writes `deploy/.env.local` (git-ignored). Installing the ReBAC model is deliberately left to phase 2, where the model is specified.
+`deploy/compose.yaml` pins every image by tag and digest, except Pyloros: its repository and registry image are private, so `deploy/pyloros/build-image.sh` builds tag `v0.1.0` locally and checks it is still commit 7b0b5ff. RustFS runs 4 nodes with erasure coding to match production topology; MinIO runs only in the conformance job. `deploy/pyloros/setup.sh` wraps the `cyberauth` CLI, checks for existing objects before creating them, and writes `deploy/.env.local` (git-ignored). Installing the ReBAC model is deliberately left to phase 2, where the model is specified.
 
 ### CI
 
@@ -66,7 +66,18 @@ GitHub Actions: `fmt`, `clippy -D warnings`, `test`, `migrate-check` (fresh Post
 Trade-offs:
 
 - Registering future roles as "unavailable" adds a little code now but avoids a breaking CLI change in each later phase.
-- A 4-node RustFS in compose costs developer RAM (about 1 GB) in exchange for catching erasure-coding behavior early. A single-node profile is offered for laptops, but CI always runs 4 nodes.
+- A 4-node RustFS in compose costs developer RAM (about 1 GB) in exchange for catching erasure-coding behavior early. A single-node profile is offered for laptops. The CI conformance job runs single-node RustFS and MinIO containers; the 4-node cluster is exercised by the exit gate on the compose stack.
+
+## Implementation notes
+
+Recorded while implementing; each one is a deliberate deviation or addition to the plan above.
+
+- **MinIO image:** official MinIO images are no longer published, so conformance uses the community build `pgsty/minio`, pinned by release tag and digest.
+- **Readiness grace on shutdown:** `shutdown.readiness_grace_seconds` (default 5) keeps serving with `/readyz` at 503 before closing listeners, so load balancers stop routing first. Drain then runs for up to `shutdown.drain_seconds`.
+- **Identity readiness probe:** the `auth-pyloros` adapter crate starts in phase 0 with one probe: the issuer's OpenID discovery document must name the configured issuer. Token verification follows in phase 1.
+- **Pyloros role names:** Pyloros prefixes each role key with the ID of the client that defines it, and client IDs are generated (`cyb_...`). Tokens therefore carry `<service client id>:member`, not `rustdrive:member`. Specs keep the product names; the auth adapter maps the wire form using the service client ID that setup writes to `deploy/.env.local`.
+- **No password grant in Pyloros:** the login helper logs in first-party, then runs authorization code + PKCE against the trusted web client. CLI device login is not exercised end to end in phase 0: approving a device code needs Pyloros' device UI bundle, which the stack does not serve.
+- **Protected resources must be https URLs** in Pyloros; the dev stack registers them under `https://rustdrive.localhost`.
 
 ## Open Questions
 

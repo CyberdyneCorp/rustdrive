@@ -1,0 +1,276 @@
+# Rustdrive development stack. See deploy/README.md for usage.
+#
+#   docker compose -f deploy/compose.yaml up -d --wait                    # 4-node RustFS (default)
+#   docker compose -f deploy/compose.yaml --profile single up -d --wait   # 1-node RustFS
+#
+# Every image is pinned by tag and digest, except Pyloros: its repository and registry image are
+# private, so deploy/pyloros/build-image.sh builds the tag locally from a pinned commit.
+# scripts/check_image_pins.py enforces the pins.
+# Every port is bound to 127.0.0.1. Credentials here are for local development only.
+name: rustdrive-dev
+
+x-rustfs-env: &rustfs-env
+  RUSTFS_ACCESS_KEY: rustdrive
+  RUSTFS_SECRET_KEY: rustdrive-dev-secret
+  RUSTFS_ADDRESS: 0.0.0.0:9000
+  RUSTFS_CONSOLE_ENABLE: "true"
+  RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+  RUSTFS_OBS_LOGGER_LEVEL: warn
+  RUSTFS_OBS_LOG_DIRECTORY: ""
+
+x-rustfs-healthcheck: &rustfs-healthcheck
+  test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9000/health/ready"]
+  interval: 5s
+  timeout: 3s
+  retries: 30
+  start_period: 10s
+
+# The published node also creates the `rustdrive` bucket on every start (RustFS' own
+# bootstrap, idempotent) and only reports healthy once the bucket exists.
+x-rustfs-bootstrap: &rustfs-bootstrap
+  RUSTFS_BOOTSTRAP_ENDPOINT: http://127.0.0.1:9000
+
+x-rustfs-bucket-healthcheck: &rustfs-bucket-healthcheck
+  <<: *rustfs-healthcheck
+  test:
+    - CMD-SHELL
+    - >-
+      curl -fsS -o /dev/null http://127.0.0.1:9000/health/ready &&
+      curl -fsS -o /dev/null -I --aws-sigv4 aws:amz:us-east-1:s3
+      -u "$$RUSTFS_ACCESS_KEY:$$RUSTFS_SECRET_KEY" http://127.0.0.1:9000/rustdrive
+
+x-rustfs-image: &rustfs-image rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+
+# One node of the 4-node erasure-coded cluster: one drive per node, EC 2+2.
+x-rustfs-node: &rustfs-node
+  image: *rustfs-image
+  profiles: [cluster]
+  environment:
+    <<: *rustfs-env
+    RUSTFS_VOLUMES: http://rustfs{1...4}:9000/data
+  healthcheck: *rustfs-healthcheck
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_USER: rustdrive
+      POSTGRES_PASSWORD: rustdrive
+      POSTGRES_DB: rustdrive
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_PG_PORT:-25432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Creates the separate pyloros role and database on first start.
+      - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Over TCP, not the socket: during initdb the image runs a socket-only temporary server,
+      # and the pyloros database must exist (initdb has finished) before Pyloros migrates.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U rustdrive -d rustdrive && PGPASSWORD=pyloros psql -h 127.0.0.1 -U pyloros -d pyloros -tAc 'select 1' > /dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # 4-node RustFS cluster (profile "cluster", on by default via deploy/.env).
+  # Node 1 is published on the host and owns the bucket bootstrap.
+  rustfs1:
+    <<: *rustfs-node
+    environment:
+      <<: [*rustfs-env, *rustfs-bootstrap]
+      RUSTFS_VOLUMES: http://rustfs{1...4}:9000/data
+    networks:
+      default:
+        aliases: [rustfs]
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_S3_PORT:-29000}:9000"
+      - "127.0.0.1:${RUSTDRIVE_S3_CONSOLE_PORT:-29001}:9001"
+    volumes:
+      - rustfs1:/data
+      - ./rustfs/buckets.json:/etc/rustfs/bootstrap/buckets.json:ro
+    healthcheck: *rustfs-bucket-healthcheck
+  rustfs2:
+    <<: *rustfs-node
+    volumes:
+      - rustfs2:/data
+  rustfs3:
+    <<: *rustfs-node
+    volumes:
+      - rustfs3:/data
+  rustfs4:
+    <<: *rustfs-node
+    volumes:
+      - rustfs4:/data
+
+  # Single-node RustFS for laptops: `--profile single` replaces the cluster (same host ports).
+  rustfs-single:
+    image: *rustfs-image
+    profiles: [single]
+    environment:
+      <<: [*rustfs-env, *rustfs-bootstrap]
+      RUSTFS_VOLUMES: /data
+    networks:
+      default:
+        aliases: [rustfs]
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_S3_PORT:-29000}:9000"
+      - "127.0.0.1:${RUSTDRIVE_S3_CONSOLE_PORT:-29001}:9001"
+    volumes:
+      - rustfs-single:/data
+      - ./rustfs/buckets.json:/etc/rustfs/bootstrap/buckets.json:ro
+    healthcheck: *rustfs-bucket-healthcheck
+    restart: unless-stopped
+
+  # One-shot: generates Pyloros' RS256 signing key pair and MASTER_KEY once, into a volume.
+  pyloros-keys:
+    image: ghcr.io/cyberdynecorp/pyloros:0.1.0
+    user: root
+    entrypoint: ["bash", "-euc"]
+    command:
+      - |
+        cd /keys
+        [ -s jwt.pem ] || openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out jwt.pem
+        # Always derive the public key, so it can never drift from jwt.pem.
+        openssl pkey -in jwt.pem -pubout -out jwt.pub
+        [ -s master.key ] || openssl rand -base64 32 > master.key
+        chown 10001:10001 jwt.pem jwt.pub master.key
+        chmod 600 jwt.pem master.key
+    volumes:
+      - pyloros-keys:/keys
+
+  # One-shot: applies Pyloros' schema (it refuses to serve a blank database).
+  pyloros-migrate:
+    image: ghcr.io/cyberdynecorp/pyloros:0.1.0
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgres://pyloros:pyloros@postgres:5432/pyloros
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  pyloros:
+    image: ghcr.io/cyberdynecorp/pyloros:0.1.0
+    entrypoint: ["bash", "-c", "export MASTER_KEY=\"$$(cat /keys/master.key)\" && exec pyloros"]
+    environment:
+      APP_ENV: dev
+      BIND_ADDR: 0.0.0.0:8000
+      DATABASE_URL: postgres://pyloros:pyloros@postgres:5432/pyloros
+      # The issuer must be the URL clients (and rustdrive's identity.issuer) use to reach Pyloros.
+      OIDC_ENABLED: "true"
+      OIDC_ISSUER: http://127.0.0.1:${RUSTDRIVE_PYLOROS_PORT:-28000}
+      JWT_ISSUER: http://127.0.0.1:${RUSTDRIVE_PYLOROS_PORT:-28000}
+      JWT_ALGORITHM: RS256
+      JWT_PRIVATE_KEY_PATH: /keys/jwt.pem
+      JWT_PUBLIC_KEY_PATH: /keys/jwt.pub
+      OAUTH_DEVICE_GRANT_ENABLED: "true"
+      # Pyloros rejects reserved TLDs such as .test and .localhost, hence example.com.
+      ADMIN_EMAIL_LIST: ${RUSTDRIVE_PYLOROS_ADMINS:-admin@rustdrive.example.com}
+      # The default of 10 logins per minute is too low for seeding plus scripted logins.
+      RATELIMIT_LOGIN_PER_MIN: ${RUSTDRIVE_PYLOROS_LOGIN_RATE:-300}
+      # JSON map of https resource URL -> {scopes, audience}; empty means "registered in the DB".
+      OAUTH_PROTECTED_RESOURCES: ${RUSTDRIVE_PYLOROS_PROTECTED_RESOURCES:-}
+      LOG_LEVEL: info
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_PYLOROS_PORT:-28000}:8000"
+    volumes:
+      - pyloros-keys:/keys:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      pyloros-keys: { condition: service_completed_successfully }
+      pyloros-migrate: { condition: service_completed_successfully }
+    healthcheck:
+      # The image has no curl; bash's /dev/tcp is enough for one HTTP/1.0 request.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8000 &&
+          printf 'GET /api/v1/health/ready HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          head -n1 <&3 | grep -q ' 200 '
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+    restart: unless-stopped
+
+  vault:
+    image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+    command: ["server", "-dev"]
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: rustdrive-dev-root
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+      SKIP_SETCAP: "true"
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_VAULT_PORT:-28200}:8200"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8200/v1/sys/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  kubo:
+    image: ipfs/kubo:v0.43.2@sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b
+    environment:
+      # Private node: no bootstrap peers and no public DHT, so dev content is never announced.
+      IPFS_PROFILE: test
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_KUBO_API_PORT:-25001}:5001"
+      - "127.0.0.1:${RUSTDRIVE_KUBO_GATEWAY_PORT:-28081}:8080"
+    volumes:
+      - kubo:/data/ipfs
+    healthcheck:
+      test: ["CMD-SHELL", "ipfs --api=/ip4/127.0.0.1/tcp/5001 diag healthy > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  clamav:
+    image: clamav/clamav:1.5.5-debian@sha256:5d5e5c417136d53eb326985c8cb7b39427e8cd70f1d8d1ab039622d80322e7cf
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_CLAMAV_PORT:-23310}:3310"
+    volumes:
+      # Keeps downloaded signatures across restarts so later starts are fast.
+      - clamav:/var/lib/clamav
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 240s
+    restart: unless-stopped
+
+  # MinIO runs only for the blob-store conformance suite (`--profile cluster --profile conformance`).
+  # The suite creates its own bucket (`rustdrive-conformance`).
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+    profiles: [conformance]
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: rustdrive
+      MINIO_ROOT_PASSWORD: rustdrive-dev-secret
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_MINIO_PORT:-29100}:9000"
+    volumes:
+      - minio:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  rustfs1:
+  rustfs2:
+  rustfs3:
+  rustfs4:
+  rustfs-single:
+  pyloros-keys:
+  kubo:
+  clamav:
+  minio:

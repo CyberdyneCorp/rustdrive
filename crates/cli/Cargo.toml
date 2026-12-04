@@ -1,0 +1,13 @@
+[package]
+name = "rustdrive-cli"
+description = "Command-line client (clap). Never depends on Termite."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -12,7 +12,7 @@ The system SHALL store blob bytes only through a blob storage contract that supp
 - **THEN** the contract SHALL return a typed not-found result, distinct from a transport or permission error
 
 ### Requirement: Streaming without full buffering
-Put, get and multipart operations SHALL stream data. Memory used by one transfer SHALL stay bounded by a configurable buffer size and SHALL NOT grow with object size.
+Put, get and multipart operations SHALL stream data. Memory used by one transfer SHALL stay bounded by the stream chunk size and the multipart part size chosen by the caller, and SHALL NOT grow with object size.
 
 #### Scenario: Large object
 - **WHEN** a caller uploads a 2 GiB object through multipart with an 8 MiB part size
