@@ -69,7 +69,9 @@ pub use page::{Page, PageCursor, PageRequest};
 pub use permission_repo::PermissionRepo;
 pub use rate_limiter::{RateKey, RateLimiter};
 pub use rebac::{Decision, LookupPage, RebacError, RebacPort, ResourcePage};
-pub use relationship_outbox::{OutboxEntry, OutboxId, OutboxState, RelationshipOutbox};
+pub use relationship_outbox::{
+    Lease, LeaseToken, OutboxClaim, OutboxEntry, OutboxId, OutboxState, RelationshipOutbox,
+};
 pub use share_index::{ShareEntry, ShareIndex};
 pub use share_link_repo::ShareLinkRepo;
 pub use singleton_lock::SingletonLock;

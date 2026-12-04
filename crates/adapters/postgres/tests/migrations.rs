@@ -147,6 +147,38 @@ async fn nodes_are_not_quarantined_by_default() {
     assert_eq!((default.as_str(), nullable.as_str()), ("false", "NO"));
 }
 
+/// A delivery lease is a token with an expiry, and only a pending entry holds one (D-2.4).
+#[tokio::test]
+async fn outbox_leases_are_whole_and_only_on_pending_entries() {
+    let Some(db) = fresh_db().await else { return };
+    db.migrate().await.unwrap();
+    let tenant = seed_tenant(&db).await;
+    let insert = |state: &'static str, token: Option<Uuid>, until: bool| {
+        sqlx::query(
+            "INSERT INTO relationship_outbox
+                 (tenant_id, payload, state, objects, lease_token, lease_until, delivered_at)
+             VALUES ($1, '{}', $2, ARRAY['file:1'], $3,
+                     CASE WHEN $4 THEN now() END,
+                     CASE WHEN $2 = 'delivered' THEN now() END)",
+        )
+        .bind(tenant.as_uuid())
+        .bind(state)
+        .bind(token)
+        .bind(until)
+        .execute(db.pool())
+    };
+    insert("pending", None, false).await.unwrap();
+    insert("pending", Some(Uuid::now_v7()), true).await.unwrap();
+    for (state, token, until) in [
+        ("pending", Some(Uuid::now_v7()), false),
+        ("pending", None, true),
+        ("delivered", Some(Uuid::now_v7()), true),
+    ] {
+        let err = insert(state, token, until).await.unwrap_err();
+        assert!(err.to_string().contains("check constraint"), "{err}");
+    }
+}
+
 /// The role rules of the D-2.2 model hold in the schema too: groups hold viewer or editor, the
 /// organization viewer only.
 #[tokio::test]

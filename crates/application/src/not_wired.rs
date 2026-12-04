@@ -6,6 +6,8 @@
 //! `not_implemented`. The fakes implement all five. Remove this file, and the accessors'
 //! defaults, once every adapter has landed (phase-2 exit gate).
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use rustdrive_domain::{
     FileRequest, FileRequestId, Grant, LinkId, NodeId, PermissionId, RelationshipBatch,
@@ -15,8 +17,8 @@ use rustdrive_domain::{
 use crate::error::AppError;
 use crate::ports::page::{Page, PageRequest};
 use crate::ports::{
-    FileRequestRepo, OutboxEntry, OutboxId, PermissionRepo, RelationshipOutbox, ShareEntry,
-    ShareIndex, ShareLinkRepo,
+    FileRequestRepo, OutboxClaim, OutboxEntry, OutboxId, PermissionRepo, RelationshipOutbox,
+    ShareEntry, ShareIndex, ShareLinkRepo,
 };
 
 /// A repository without an adapter in this build.
@@ -44,16 +46,32 @@ impl RelationshipOutbox for NotWired {
     async fn get(&mut self, _: TenantId, _: OutboxId) -> Result<Option<OutboxEntry>, AppError> {
         fail()
     }
-    async fn mark_delivered(&mut self, _: TenantId, _: OutboxId) -> Result<bool, AppError> {
+    async fn claim(
+        &mut self,
+        _: TenantId,
+        _: OutboxId,
+        _: Duration,
+    ) -> Result<Option<OutboxClaim>, AppError> {
         fail()
     }
-    async fn cancel(&mut self, _: TenantId, _: OutboxId) -> Result<bool, AppError> {
+    async fn claim_pending(
+        &mut self,
+        _: Duration,
+        _: Duration,
+        _: u32,
+    ) -> Result<Vec<OutboxClaim>, AppError> {
         fail()
     }
-    async fn record_failure(&mut self, _: TenantId, _: OutboxId, _: &str) -> Result<(), AppError> {
+    async fn mark_delivered(&mut self, _: &OutboxClaim) -> Result<bool, AppError> {
         fail()
     }
-    async fn claim_pending(&mut self, _: u32) -> Result<Vec<OutboxEntry>, AppError> {
+    async fn cancel(&mut self, _: &OutboxClaim) -> Result<bool, AppError> {
+        fail()
+    }
+    async fn record_failure(&mut self, _: &OutboxClaim, _: &str) -> Result<bool, AppError> {
+        fail()
+    }
+    async fn release(&mut self, _: &OutboxClaim) -> Result<bool, AppError> {
         fail()
     }
 }

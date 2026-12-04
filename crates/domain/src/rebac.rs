@@ -12,6 +12,8 @@
 //! | `drive` | `organizer`, `member: [user]`, `member_group: [group]`, `org: [organization]` | organizer ⇒ all four; member, member group, org ⇒ `read` |
 //! | `folder`, `file` | `parent: [folder, drive]`, `owner`, `editor`, `commenter`, `viewer: [user]`, `editor_group`, `viewer_group: [group]`, `viewer_org: [organization]` | the role's level and every weaker one, plus the same permission `via parent` |
 
+use std::collections::BTreeSet;
+
 use uuid::Uuid;
 
 use crate::access::Access;
@@ -345,6 +347,39 @@ impl RelationshipBatch {
     pub fn ops(&self) -> &[RelationshipOp] {
         &self.ops
     }
+
+    /// The batch that undoes this one: every write becomes a delete and every delete a write.
+    /// It compensates a delivery whose outcome is unknown (a timeout may have landed), D-2.4.
+    #[must_use]
+    pub fn inverse(&self) -> Self {
+        let ops = self
+            .ops
+            .iter()
+            .map(|op| match op {
+                RelationshipOp::Write(r) => RelationshipOp::Delete(r.clone()),
+                RelationshipOp::Delete(r) => RelationshipOp::Write(r.clone()),
+            })
+            .collect();
+        Self {
+            tenant: self.tenant,
+            ops,
+        }
+    }
+
+    /// The objects the batch changes. Two batches that share one are delivered in commit
+    /// order (D-2.4).
+    pub fn objects(&self) -> BTreeSet<ObjectRef> {
+        self.ops.iter().map(|op| op.relationship().object).collect()
+    }
+
+    /// Whether this batch and `other` change a common object.
+    pub fn overlaps(&self, other: &RelationshipBatch) -> bool {
+        let mine = self.objects();
+        other
+            .ops
+            .iter()
+            .any(|op| mine.contains(&op.relationship().object))
+    }
 }
 
 fn contradictory(ops: &[RelationshipOp]) -> bool {
@@ -567,6 +602,36 @@ mod tests {
         let r = Relationship::grant(file(a), ShareRole::Viewer, &user(a, "u")).unwrap();
         let both = vec![RelationshipOp::Write(r.clone()), RelationshipOp::Delete(r)];
         assert!(RelationshipBatch::new(both).is_err());
+    }
+
+    #[test]
+    fn the_inverse_batch_undoes_every_operation_and_batches_overlap_by_object() {
+        let a = tenant(0xA);
+        let granted = Relationship::grant(file(a), ShareRole::Viewer, &user(a, "u")).unwrap();
+        let other = ObjectRef::folder(a, NodeId::from_uuid(Uuid::from_u128(2)));
+        let revoked = Relationship::grant(other, ShareRole::Editor, &user(a, "v")).unwrap();
+        let batch = RelationshipBatch::new(vec![
+            RelationshipOp::Write(granted.clone()),
+            RelationshipOp::Delete(revoked.clone()),
+        ])
+        .unwrap();
+        let inverse = batch.inverse();
+        assert_eq!(
+            inverse.ops(),
+            [
+                RelationshipOp::Delete(granted.clone()),
+                RelationshipOp::Write(revoked)
+            ]
+        );
+        assert_eq!(inverse.inverse(), batch);
+        assert_eq!(batch.objects(), BTreeSet::from([file(a), other]));
+
+        let same_file = RelationshipBatch::new(vec![RelationshipOp::Delete(granted)]).unwrap();
+        assert!(batch.overlaps(&same_file) && same_file.overlaps(&batch));
+        let elsewhere = ObjectRef::file(a, NodeId::from_uuid(Uuid::from_u128(3)));
+        let r = Relationship::grant(elsewhere, ShareRole::Viewer, &user(a, "u")).unwrap();
+        let unrelated = RelationshipBatch::new(vec![RelationshipOp::Write(r)]).unwrap();
+        assert!(!batch.overlaps(&unrelated));
     }
 
     #[test]
