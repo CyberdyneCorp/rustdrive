@@ -1,0 +1,139 @@
+import { LINK_PASSWORD_HEADER, type PublicApiClient, type PublicShare } from '$lib/api/public';
+import type { Schema } from '$lib/api/generated';
+import type { SaveFile } from '$lib/models/drive/download';
+import { withQuery } from '$lib/models/drive/request';
+import { ApiError } from '$lib/models/problem';
+import { ErrorPresenterVM, type Timers } from '../ErrorPresenterVM.svelte';
+
+export type PublicNode = Schema<'PublicNode'>;
+
+export interface PublicLinkDeps {
+	api: Pick<PublicApiClient, 'shareLink' | 'request'>;
+	save: SaveFile;
+	timers?: Timers;
+}
+
+/** A password-protected link answers 401 `password_required` until the right password is sent. */
+function isPasswordRequired(error: unknown): boolean {
+	return error instanceof ApiError && error.status === 401;
+}
+
+/**
+ * The page behind `/s/{token}`: the linked file, or the linked folder's contents with navigation
+ * inside it. A password-protected link shows nothing but the password prompt until the password
+ * is accepted; the password is then sent with every request of the page. Downloads go through the
+ * link while its download cap allows. Failures (unknown 404, gone 410, rate-limited 429) are in
+ * `errors`, which the public page frame presents.
+ */
+export class PublicLinkVM {
+	share = $state<PublicShare | null>(null);
+	children = $state<PublicNode[]>([]);
+	nextPageToken = $state<string | undefined>(undefined);
+	/** The folders from the linked one down to the one shown; empty for a linked file. */
+	path = $state<PublicNode[]>([]);
+	passwordRequired = $state(false);
+	/** The last password sent was not accepted. */
+	passwordRejected = $state(false);
+	readonly errors: ErrorPresenterVM;
+	readonly #deps: PublicLinkDeps;
+	#token = '';
+	#password: string | undefined;
+
+	constructor(deps: PublicLinkDeps) {
+		this.#deps = deps;
+		this.errors = new ErrorPresenterVM(deps.timers);
+	}
+
+	/** True once there is something to show: the node, or the password prompt. */
+	get ready(): boolean {
+		return this.share !== null || this.passwordRequired;
+	}
+
+	/** Downloads are allowed until the link's cap is used up. */
+	get canDownload(): boolean {
+		const left = this.share?.downloadsLeft;
+		return left === undefined || left === null || left > 0;
+	}
+
+	async open(token: string): Promise<void> {
+		this.#token = token;
+		await this.#load([]);
+	}
+
+	/** Sends the link's password; a wrong one leaves the prompt up with `passwordRejected`. */
+	async submitPassword(password: string): Promise<void> {
+		if (password === '') return;
+		this.#password = password;
+		await this.#load([]);
+		this.passwordRejected = this.passwordRequired;
+	}
+
+	/** Opens a folder of the listing. */
+	async openFolder(node: PublicNode): Promise<void> {
+		await this.#load([...this.path, node]);
+	}
+
+	/** Goes back up to `path[index]`. */
+	async openAncestor(index: number): Promise<void> {
+		await this.#load(this.path.slice(0, index + 1));
+	}
+
+	async loadMore(): Promise<void> {
+		const pageToken = this.nextPageToken;
+		const node = this.share?.node;
+		if (!pageToken || !node) return;
+		await this.errors.run(async () => {
+			const page = await this.#deps.api.shareLink(this.#token, { nodeId: node.id, pageToken, password: this.#password });
+			this.children = [...this.children, ...page.children];
+			this.nextPageToken = page.nextPageToken ?? undefined;
+		});
+	}
+
+	async download(node: PublicNode): Promise<void> {
+		if (!this.canDownload) return;
+		await this.errors.run(async () => {
+			const headers: Record<string, string> = this.#password ? { [LINK_PASSWORD_HEADER]: this.#password } : {};
+			const response = await this.#deps.api.request('s', this.#token, withQuery('/content', { nodeId: node.id }), { headers });
+			this.#deps.save(await response.blob(), node.name);
+			this.#countDownload();
+		});
+	}
+
+	/** Loads the node at the end of `path` (the linked node when empty). */
+	async #load(path: PublicNode[]): Promise<void> {
+		const nodeId = path.at(-1)?.id;
+		await this.errors.run(async () => {
+			try {
+				const share = await this.#deps.api.shareLink(this.#token, { nodeId, password: this.#password });
+				this.#show(share, path);
+			} catch (error) {
+				if (!isPasswordRequired(error)) throw error;
+				this.#lock();
+			}
+		});
+	}
+
+	#show(share: PublicShare, path: PublicNode[]): void {
+		this.share = share;
+		this.children = share.children;
+		this.nextPageToken = share.nextPageToken ?? undefined;
+		// The first load of a linked folder starts the path at it.
+		this.path = path.length > 0 || share.node.kind !== 'folder' ? path : [share.node];
+		this.passwordRequired = false;
+	}
+
+	/** Shows the prompt and nothing of the node. */
+	#lock(): void {
+		this.passwordRequired = true;
+		this.share = null;
+		this.children = [];
+		this.path = [];
+	}
+
+	#countDownload(): void {
+		const share = this.share;
+		if (share && typeof share.downloadsLeft === 'number') {
+			this.share = { ...share, downloadsLeft: Math.max(0, share.downloadsLeft - 1) };
+		}
+	}
+}
