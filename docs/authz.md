@@ -24,12 +24,13 @@ Every query of the `AuthzPort` and of every repository is scoped to the caller's
 | `drive.admin.audit` | Read, export and verify the audit log | yes | no | no |
 | `drive.admin.keys` | Rotate and shred keys | yes | no | no |
 | `drive.admin.jobs` | List and requeue background jobs | yes | no | no |
+| `drive.admin.groups` | Create and delete groups and change their members (`/v1/admin/groups`, phase 2) | yes | no | no |
 
 A token's `org_permissions` can grant any of them on top of the table.
 
 ## Phase 1 access rule (interim)
 
-Access levels are ordered: `read < write < manage`. The interim `AuthzPort` (`crates/adapters/postgres/src/authz.rs`) derives them from drive ownership and membership only:
+Access levels are ordered: `read < comment < write < manage` (`comment` comes with phase-2 sharing; the interim rule never grants it). The interim `AuthzPort` (`crates/adapters/postgres/src/authz.rs`) derives them from drive ownership and membership only:
 
 | Caller | Access to the drive and every node in it |
 | --- | --- |

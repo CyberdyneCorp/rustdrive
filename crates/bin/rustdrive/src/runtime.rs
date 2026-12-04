@@ -174,7 +174,9 @@ async fn run_api(
     tracing::info!(addr = %config.api.listen, "api listening");
     let page_tokens = wiring::conventions::page_tokens(config)?;
     let cors = rustdrive_http::cors::layer(&config.cors_origins()?);
+    let trusted_proxies = config.trusted_proxies()?;
     let app = rustdrive_http::router_with_page_tokens(health, app, page_tokens);
+    let app = rustdrive_http::client_ip::layer(app, trusted_proxies);
     let app = match cors {
         Some(cors) => app.layer(cors),
         None => app,

@@ -45,7 +45,7 @@ The web app SHALL serve `/s/{token}` without sign-in. It SHALL show the linked f
 - **THEN** the page SHALL say the link is no longer available and show no node data
 
 ### Requirement: Public file-request upload page
-The web app SHALL serve `/r/{token}` showing the request's title, instructions and limits, and an upload area. Uploads SHALL be resumable. The page SHALL check size and type limits before uploading. It SHALL show only the uploader's own receipts from the current session, never the folder's contents. When the request requires sign-in, the page SHALL start the sign-in flow first.
+The web app SHALL serve `/r/{token}` showing the request's title, instructions and limits, and an upload area. Each file SHALL be sent as one upload request with visible progress; a failed upload SHALL be offered for retry and re-sent whole. The page SHALL check size and type limits before uploading. It SHALL show only the uploader's own receipts from the current session, never the folder's contents. When the request requires sign-in, the page SHALL start the sign-in flow first.
 
 #### Scenario: Anonymous upload
 - **WHEN** a visitor enters a name and drops two allowed files on an open request

@@ -83,6 +83,26 @@ uuid_id!(
     /// A background job.
     JobId
 );
+uuid_id!(
+    /// A group of users that can be granted access (a `ReBAC` `group` object, decision B5).
+    GroupId
+);
+uuid_id!(
+    /// A direct grant of a role on a node (a row of `permissions`).
+    PermissionId
+);
+uuid_id!(
+    /// A share link.
+    LinkId
+);
+uuid_id!(
+    /// An upload-only file request.
+    FileRequestId
+);
+uuid_id!(
+    /// One upload received through a file request; its ID is the uploader's receipt.
+    ReceiptId
+);
 
 macro_rules! text_id {
     ($(#[$doc:meta])* $name:ident) => {

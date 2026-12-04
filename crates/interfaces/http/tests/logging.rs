@@ -90,4 +90,38 @@ async fn authorization_header_is_never_logged() {
     assert!(!logs.contains("also-secret"), "query string leaked: {logs}");
     let id = headers[REQUEST_ID_HEADER].to_str().unwrap();
     assert!(logs.contains(id), "request ID missing from logs: {logs}");
+
+    // Public routes carry their credential in the path (decision B8): the logs show the route
+    // template, never the token, and never the link password header.
+    captured.0.lock().unwrap().clear();
+    let token = "TOKENsecretTOKENsecretTOKENsecretTOKENsecre";
+    assert_eq!(token.len(), 43);
+    for path in [
+        format!("/v1/s/{token}"),
+        format!("/v1/s/{token}/content"),
+        format!("/v1/r/{token}"),
+        format!("/v1/s/{token}/no-such-route"),
+    ] {
+        let req = Request::get(path.as_str())
+            .header("rustdrive-link-password", "link-password-secret")
+            .body(Body::empty())
+            .unwrap();
+        router(state(), app_state()).oneshot(req).await.unwrap();
+    }
+    let req = Request::post(format!("/v1/r/{token}/uploads"))
+        .body(Body::from("x"))
+        .unwrap();
+    router(state(), app_state()).oneshot(req).await.unwrap();
+
+    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(!logs.is_empty(), "expected request logs at trace level");
+    assert!(!logs.contains("TOKENsecret"), "link token leaked: {logs}");
+    assert!(
+        !logs.contains("link-password-secret"),
+        "link password leaked: {logs}"
+    );
+    assert!(
+        logs.contains("/v1/s/{token}/content"),
+        "route template missing from logs: {logs}"
+    );
 }

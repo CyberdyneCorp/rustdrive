@@ -51,8 +51,23 @@ pub enum ErrorCode {
     NotImplemented,
     /// 503: the token carries no role claims; refresh it and retry.
     RoleClaimsMissing,
-    /// 503: a dependency is temporarily unavailable; retry later.
+    /// 503: a dependency (the database, blob storage, the authorization service) is
+    /// temporarily unavailable; retry later.
     Unavailable,
+    /// 409: the change would leave the node without an owner; transfer ownership instead.
+    LastOwner,
+    /// 422: the role cannot be granted to this kind of subject (`detail` names the allowed
+    /// roles).
+    InvalidRoleForSubject,
+    /// 422: the subject does not exist in this tenant.
+    InvalidSubject,
+    /// 410: the share link or file request expired, was revoked or closed, or reached its
+    /// download limit.
+    LinkGone,
+    /// 429: too many attempts; retry after `Retry-After` seconds.
+    RateLimited,
+    /// 401: the share link needs a password, or the one sent is wrong.
+    PasswordRequired,
 }
 
 /// `application/problem+json` body.

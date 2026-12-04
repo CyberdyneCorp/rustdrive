@@ -7,7 +7,7 @@ After phase 1, Rustdrive verifies Pyloros tokens (`authentication`), scopes all 
 ## Goals / Non-Goals
 
 **Goals:**
-- One `AuthzPort` that every use case calls, so phase 4 interfaces get authorization for free.
+- One `AuthzPort` that every use case calls, so phase 4 interfaces get authorization for free (backed by `RebacPort`, D-2.1).
 - Listing latency within the 150 ms p99 budget despite a remote authorization service.
 - Share links and file requests that never touch the ReBAC graph.
 - A reproducible Pyloros setup, including the ReBAC model, in every environment.
@@ -18,18 +18,24 @@ After phase 1, Rustdrive verifies Pyloros tokens (`authentication`), scopes all 
 
 ## Decisions
 
-### D-2.1 `AuthzPort` in `application`, Pyloros adapter in `adapters/auth-pyloros` (D1, D5)
+### D-2.1 `AuthzPort` stays the use-case port; `RebacPort` below it (D1, D5, B1)
+
+Use cases keep calling the phase-1 `AuthzPort` (`node_access`, `nodes_access`, `drive_access`, `readable_drives`, each taking a `RequestContext` and answering `Option<Access>`). Its new implementation, `RebacAuthz` in `application/src/authz`, answers it through a lower-level port that speaks the ReBAC graph:
 
 ```rust
-trait AuthzPort {
-    async fn check(&self, subj: Subject, perm: Permission, obj: ObjectRef) -> Result<Decision>;
-    async fn check_bulk(&self, subj: Subject, perm: Permission, objs: &[ObjectRef]) -> Result<Vec<Decision>>; // ≤ 100
-    async fn lookup_resources(&self, subj: Subject, perm: Permission, ty: ObjectType, limit: u32) -> Result<Page<ObjectRef>>;
-    async fn write(&self, batch: RelationshipBatch) -> Result<WriteToken>;
+trait RebacPort {
+    async fn check(&self, check: &Check) -> Result<Decision, RebacError>;
+    async fn check_bulk(&self, checks: &BulkCheck) -> Result<Vec<Decision>, RebacError>; // ≤ 100, one user
+    async fn lookup_resources(&self, lookup: &Lookup, page: &LookupPage) -> Result<ResourcePage, RebacError>; // ≤ 1,000 per page
+    async fn write(&self, batch: &RelationshipBatch) -> Result<(), RebacError>; // ≤ 100 operations
 }
+enum Decision { Allowed, Denied, Undetermined }
+enum RebacError { Unavailable(String), Rejected(String) }
 ```
 
-The adapter calls only documented endpoints in Pyloros' `openapi/rebac.yaml`: `check`, `check/bulk`, `lookup-resources`, `lookup-subjects`, and relationship writes. An in-memory fake implements the same trait for unit tests and evaluates the model locally. Use cases ask for a domain `Permission` (`Read`, `Comment`, `Write`, `Manage`) and never build Pyloros payloads.
+`Check`, `BulkCheck`, `Lookup` and `RelationshipBatch` are domain values with private fields whose constructors reject cross-tenant input and requests over Pyloros' limits, so no adapter ever receives one (task 2.6). A relationship's subject is a `ScopedSubject`, which has private fields and exactly three origins: `ScopedSubject::caller` (the tenant and subject of the verified token), `ScopedSubject::org_of` (the tenant record) and `ScopedSubject::resolve` (a `SubjectRecord` returned by a tenant-scoped lookup, such as the group repository or the member directory; an unknown subject and a subject of another tenant both fail as 422 `invalid_subject`). Pyloros object ids do not carry the tenant, so this is what keeps another tenant's group out of a grant. Lookup answers are built with `ObjectRef::found_by`, in the lookup's tenant. Pyloros' check is per user, so a bulk check names one user and up to 100 `(permission, object)` items. `Undetermined` (Pyloros' hop or work limit, or an item it could not evaluate) and `Unavailable` both become `AppError` `unavailable` → 503, never a denial or an allow; `Rejected` (a request Pyloros refused as malformed) is an internal error.
+
+`RebacAuthz` asks for the four levels of each object in one bulk check (25 objects per call) and returns the highest allowed one; objects of another tenant answer `None` without a call. `readable_drives` takes candidate drives from Postgres membership rows (the phase-1 `AuthzPort`) and confirms each with the same bulk check; it never pages `lookup_resources` (D-2.5). The Pyloros adapter calls only documented endpoints in Pyloros' `openapi/rebac.yaml`: `check`, `check/bulk`, `lookup-resources`, `lookup-subjects`, and relationship writes. An in-memory evaluator (`FakeRebac`) implements the same port for unit tests and evaluates the D-2.2 model locally, including the hop and work limits (a work unit per rule and per relationship row followed) and the lookup walk budget, so tests see the same 503s as production. Use cases ask for a domain `Access` (`Read < Comment < Write < Manage`) and never build Pyloros payloads. The phase-1 Postgres `AuthzPort` stays as `authz.backend = "postgres"` for development without Pyloros until the phase-2 exit gate, then it is removed.
 
 ### D-2.2 Model mapping and the drive → folder bridge
 
@@ -49,9 +55,9 @@ Decision: give `drive` all four permissions, so every `via parent` lookup resolv
 }
 ```
 
-Shared-drive members get `read` only. An editor role on a shared drive is a grant on its root folder, which keeps the drive type small. The first task of this change installs the model on the pinned Pyloros image as a contract test: the model is accepted, organizer → drive → folder → file yields `manage` on the file, and a variant with `drive` missing `write` is rejected.
+Shared-drive members get `read` from the drive type. An editor role on a shared drive is a grant on its root folder, which keeps the drive type small. Phase-1 shared-drive members have `write` (docs/authz.md, `DriveRole::access`), so a `member` of a shared drive is written as two relationships: `drive#member` and an `editor` grant on the drive's root folder. The membership use cases write both from phase 2 on, `rebac_backfill` writes both for existing `drive_members` rows (B3), and removing a member or promoting them to organizer deletes the root grant. A contract test asserts that a phase-1 member still has `write` after the backfill. The first task of this change installs the model on the pinned Pyloros image as a contract test: the model is accepted, organizer → drive → folder → file yields `manage` on the file, and a variant with `drive` missing `write` is rejected.
 
-Traversal limits (`src/profile/rebac/check.rs`): a check stops after 16 hops and 1,024 work units and then returns 503, not a denial. The phase-1 nesting cap of 14 folder levels keeps the longest path (file → 14 folders → drive → group or org) within 16 hops. A 503 from Pyloros maps to a 503 from Rustdrive, never to an allow. Other limits used by this design: `check/bulk` 100 items, `lookup-resources` 10,000 results at up to 1,000 per page, relationship batches 100 operations.
+Traversal limits (`src/profile/rebac/check.rs`): a check stops after 16 hops and 1,024 work units and then returns 503, not a denial. The phase-1 nesting cap of 14 folder levels keeps the longest path (file → 14 folders → drive → group or org) within 16 hops. A 503 from Pyloros maps to a 503 from Rustdrive, never to an allow. Other limits used by this design: `check/bulk` 100 items, relationship batches 100 operations, and `lookup-resources` pages of up to 1,000. A lookup walks backwards from the user's own relationships over every object relationship and answers 503, never a partial list, once the walk passes 16 hops, 10,000 reached objects or 20,000 relationship rows (`src/profile/rebac/lookup.rs`). Because every node has a `parent` tuple, one membership of a drive with more than 10,000 nodes exhausts it, so listings never rely on it (D-2.5).
 
 ### D-2.3 Pyloros setup script extended with the model (D5)
 
@@ -64,41 +70,73 @@ The phase-0 `deploy/pyloros/setup.sh` (`cyberauth` CLI) already registers resour
 
 Model changes after release go through a new OpenSpec change, with a migration note for existing relationships.
 
-### D-2.4 Relationship writes through the outbox (D6, D9)
+### D-2.4 Relationship writes through the outbox (D6, D9, B3, B4)
 
-A sharing use case runs one Postgres transaction. It writes the domain row (permission record, `share_index` row), the event (`permission.added`), the audit entry, and an outbox row holding the relationship batch. After commit, the request path delivers the outbox row synchronously with a 2 s timeout:
+Phase 1 has no outbox, so this change adds the `relationship_outbox` table and its `RelationshipOutbox` port (reached through the unit of work's `Tx`, like every repository). A use case that changes the graph runs one Postgres transaction. It writes the domain rows (permission record, `share_index` row, or the node itself), the event (`permission.added`), the audit entry, and an outbox row holding the relationship batch. After commit, the request path delivers the outbox row synchronously within `authz.pyloros.write_timeout_ms` (2 s):
 
-- On success, the outbox row is marked delivered, the local decision cache is invalidated, and the request returns 201.
-- On failure, a compensating transaction deletes the domain rows and marks the outbox row cancelled; the request returns 503. A background relay retries rows left `pending` by a crash, in per-node order.
+- On success, the outbox row is marked delivered, the local decision cache is cleared, and the request returns 201.
+- On failure, a compensating transaction deletes the domain rows and marks the outbox row cancelled; the request returns 503. When the outcome is unknown (a timeout or a 5xx, after which the write may have landed), the same transaction also enqueues the inverse batch (`RelationshipBatch::inverse`: writes become deletes and deletes become writes), which the request path delivers at once like any entry and the relay retries if needed. A `Rejected` answer changed nothing, so it only cancels.
+
+Delivery rules, enforced by the `RelationshipOutbox` port so that the request path and the relay never race:
+
+1. One deliverer per entry. A deliverer first claims the entry, which sets a lease (`lease_token`, `lease_until`): the request path with `claim(tenant, id, lease)`, the relay with `claim_pending(older_than, lease, limit)`. `mark_delivered`, `cancel`, `record_failure` and `release` take the claim and change nothing once its lease was lost. The lease outlives the 2 s write timeout by a margin.
+2. Commit order per object. An entry is claimable only while no older pending entry of its tenant changes one of its objects (the `objects` column), so a revocation is never overtaken by an earlier grant and a grant is never re-sent after a later revocation. The relay may claim a chain of such entries together, delivers them in id order, and releases the rest of the chain at the first failure. If the request path cannot claim its entry because an older change to the same object is still pending, it leaves the entry to the relay, which delivers both in order.
+3. The relay waits for the request path: it takes an unleased entry only once it is older than `authz.pyloros.write_timeout_ms`, and a leased one only once the lease has expired.
 
 This gives the specified behavior: a returned 201 means Pyloros has the relationship.
 
-Moves rewrite one `parent` tuple through the same outbox. Delivery deletes the old tuple and writes the new one in a single Pyloros write.
+Every node has a `parent` tuple (B3). Create, upload commit, copy, restore and move write it through the same outbox and the same synchronous delivery, so a caller who creates a file in a shared folder can read it at once; on a Pyloros failure they compensate and answer 503. A move rewrites one `parent` tuple: delivery deletes the old tuple and writes the new one in a single Pyloros write. A resumable `rebac_backfill` singleton writes the tuples of phase-1 drives (organizer; member as `drive#member` plus an `editor` grant on the root folder, D-2.2) and nodes and records its progress in `rebac_backfill_progress`, so existing data keeps its phase-1 access after the upgrade.
 
 ### D-2.5 Checks in the hot paths
 
 | Path | Mechanism |
 | --- | --- |
-| Single object (get, download, update) | `check` via a `moka` cache keyed `(tenant, subject, perm, object)`, TTL 5 s, invalidated locally on write and on other nodes from the event stream (`EventBus` LISTEN/NOTIFY) within 2 s |
+| Single object (get, download, update) | `check` through `CachedRebac`, a decorator over `RebacPort` in `application` holding a `moka` cache keyed `(tenant, subject, perm, object)`, TTL `authz.cache_ttl_seconds` (5 s). Only `Allowed` and `Denied` are cached, never `Undetermined` or errors. Cleared locally on outbox delivery, and on other nodes within 2 s by the `EventBus` (`permission.*`, `file.moved`, `node.*` events). Every clear bumps a generation counter, and an answer computed while the generation moved is not stored, so a check in flight during a revocation cannot re-insert the old allow |
 | Folder listing | Page up to 100 children from Postgres (replica), one `check_bulk` per page, drop denied, continue until the page is full or the folder ends; the cursor encodes the last checked child |
 | Parent readable shortcut | If the caller can `read` the folder, children are readable by inheritance; skip the bulk check |
-| Shared with me | `share_index(tenant, subject_kind, subject_id, node_id, role, shared_at)` for user grants; `lookup_resources` (limit 10,000) for group and org grants, merged and ordered by `shared_at` |
+| Shared with me | `share_index(tenant, subject_kind, subject_id, node_id, role, shared_at)` holds every direct grant: to users, groups and the organization. The listing reads the rows of the caller, the caller's groups and the caller's organization, newest first, and confirms each page with one `check_bulk` (a revoked or quarantined node drops out). It reads at most 10,000 candidate rows per request and then answers `truncated: true`. It does not use `lookup_resources`: a group or organization grant on a folder with more than 10,000 descendants makes Pyloros' walk answer 503 |
+| Readable drives | Candidate drives from Postgres membership rows, confirmed by `check_bulk`; never `lookup_resources`, whose walk from one large drive answers 503 |
 | Change feed | Events paged from Postgres, `check_bulk` on distinct node ids per page |
-| Cross-tenant | Rejected in the domain before any port call |
+| Cross-tenant | Rejected in the domain before any port call: the constructors of `Check`, `BulkCheck`, `Relationship` and `RelationshipBatch` refuse objects and subjects of another tenant, and `RebacAuthz` drops them as unreadable |
 
-Denied decisions emit an audit entry through the existing `AuditLog` port. Errors from Pyloros map to `AuthzError::Unavailable` → 503 (fail closed).
+Denied decisions emit an audit entry through the existing `AuditLog` port. Errors from Pyloros map to `RebacError::Unavailable` → `AppError` `unavailable` → 503 (fail closed).
+
+The `EventBus` port (B4) carries Postgres `LISTEN/NOTIFY` wake-ups holding only the committed event `seq`; a subscriber re-reads events after its last seen `seq`, so a lost wake-up costs a re-read, not correctness. A subscriber that fell behind is told to resynchronize. Phase 5 (SSE, webhooks) reuses the bus.
 
 ### D-2.6 Share links and file requests resolve locally
 
-Tokens are 32 random bytes, base64url. Postgres stores `SHA-256(token)`. Passwords are hashed with Argon2id. A `LinkGrant { node, role, root }` is built from the row and checked by a pure domain function: the target must be the root or have the root in its `ltree` path. Neither path calls `AuthzPort`. The creator's continued `manage` is the one ReBAC check, cached like any other. Rate limits (password attempts, anonymous uploads) use a per-node token bucket plus a Postgres counter per token, so limits hold across nodes within a small margin.
+Tokens are 32 random bytes, base64url. Postgres stores `SHA-256(token)`. Passwords are hashed with Argon2id. A `LinkGrant { root, role }` is built from the row and checked by a pure domain function, `within_subtree(root, ancestry)`: the target is reachable when its ancestry (drive root first, the node itself last, read from the tree repository) contains the link's root. Neither path calls `AuthzPort`. The creator's continued `manage` is the one ReBAC check, cached like any other. Rate limits (password attempts, anonymous uploads) use a per-node token bucket plus a Postgres counter per token, so limits hold across nodes within a small margin. Per-IP limits key on the client address: the peer address that `serve` records, or, when the peer is one of `api.trusted_proxies`, the right-most `X-Forwarded-For` entry that is not itself a trusted proxy. Logs record the route template (`/v1/s/{token}`), never the token, and the `Rustdrive-Link-Password` header is redacted.
 
 ### D-2.7 File-request uploads reuse the upload pipeline
 
-`POST /v1/r/{token}/uploads` creates a tus upload bound to the request. The commit runs the normal phase-1 pipeline with two additions: the node is created with `quarantined = true` (hidden from listings and the change feed), and a `virus_scan` job is queued. The `virus_scan` worker streams the decrypted bytes to ClamAV (`clamd` INSTREAM, through a `VirusScanPort`). On clean, it clears quarantine and writes `file.created` and `file_request.upload_received` in one transaction. On infected, it deletes the node and its blob reference and writes an audit entry. Content type is sniffed from the first 4 KiB, before encryption completes.
+`POST /v1/r/{token}/uploads` is one streamed request carrying the file's bytes, up to the request's size limit and `file_requests.max_file_bytes` (1 GiB); there is no tus session, so the uploader cannot resume, list or touch the upload afterwards. Both `/v1/r` operations take an optional bearer token: a signed-in uploader is named from their identity, and a request that requires sign-in answers 401 without one. The commit runs the normal phase-1 pipeline with two additions: the node is created with `quarantined = true` (hidden from listings and the change feed), and a `virus_scan` job is queued. The `virus_scan` worker streams the decrypted bytes to ClamAV (`clamd` INSTREAM, through a `VirusScanPort`). On clean, it clears quarantine and writes `file.created` and `file_request.upload_received` in one transaction. On infected, it deletes the node and its blob reference and writes an audit entry. Content type is sniffed from the first 4 KiB, before encryption completes.
 
 ### D-2.8 Web screens (D11)
 
-New view models: `ShareDialogVM`, `LinkManagerVM`, `FileRequestManagerVM`, `SharedWithMeVM`, `PublicLinkVM`, `PublicUploadVM`. Public routes `/s/[token]` and `/r/[token]` use a `PublicApiClient` without a bearer token. `PublicUploadVM` reuses `UploadService` (tus) with the request token as credential.
+New view models: `ShareDialogVM`, `LinkManagerVM`, `FileRequestManagerVM`, `SharedWithMeVM`, `PublicLinkVM`, `PublicUploadVM`. Public routes `/s/[token]` and `/r/[token]` use a `PublicApiClient` without a bearer token. `PublicUploadVM` sends each file as one streamed `POST /v1/r/{token}/uploads` (D-2.7), with the user's bearer token when signed in.
+
+### D-2.9 Decisions taken before wave 1 (B1–B12)
+
+Phase 1 shipped code that differs from what D-2.1 to D-2.5 first assumed. These decisions, recorded in [streams.md](streams.md) section 0, settle the differences; every stream treats them as fixed. Where this table or D-2.1 to D-2.8 refine section 0 (B2's member grant, `readable_drives` without lookups), this document wins.
+
+| # | Decision |
+| --- | --- |
+| B1 | The phase-1 `AuthzPort` stays the use-case boundary. D-2.1's trait becomes the lower-level `RebacPort`; `RebacAuthz` implements `AuthzPort` on top of it. The phase-1 Postgres `authz.rs` stays as `authz.backend = "postgres"` until the phase-2 exit gate |
+| B2 | `Access` gains `Comment`, ordered `Read < Comment < Write < Manage`. Roles map viewer → Read, commenter → Comment, editor → Write, owner → Manage; drive organizer → Manage; a drive member is `drive#member` (Read) plus an `editor` grant on the root folder, so phase-1 members keep Write (D-2.2) |
+| B3 | Every node gets a `parent` tuple through the outbox, delivered synchronously like grants (D-2.4); a resumable `rebac_backfill` singleton covers phase-1 data, including the root-folder `editor` grant of every shared-drive member |
+| B4 | This change adds the `EventBus` port (LISTEN/NOTIFY wake-ups carrying only the event `seq`) and the `relationship_outbox` table; phase 1 had neither |
+| B5 | Groups are ReBAC `group` objects that Rustdrive writes, administered through `/v1/admin/groups` (create, delete, add and remove member) behind the `drive.admin.groups` permission. Tokens carry no group claims |
+| B6 | Pyloros CI jobs are gated on the `PYLOROS_READ_TOKEN` repository secret and skip with a notice without it; PR CI then runs the contract suite against the in-memory evaluator only. The phase-2 exit gate (8.1, 8.2, 8.4) needs the secret |
+| B7 | The decision cache is `CachedRebac`, a `moka` decorator over `RebacPort` in `application`, keyed `(tenant, subject, permission, object)`, TTL 5 s, cleared on outbox delivery and by the `EventBus`. Errors and undetermined answers are never cached. `Unavailable` → 503, never a denial or an allow |
+| B8 | Share links and file requests never call `RebacPort`, except for the creator's continued `manage` check. Tokens are 32 random bytes, base64url, stored as SHA-256; passwords are Argon2id. Unknown, expired and wrong-password answers take the same time. The public routes take a `PublicToken` extractor: a path segment that is not a 43-character base64url token answers 404 like an unknown token |
+| B9 | Quarantine is a node column (`nodes.quarantined`, partial index). Listings, the change feed, search and `node_access` treat quarantined nodes as nonexistent to everyone but the `virus_scan` job; the internal `quarantined` error answers 404 |
+| B10 | ClamAV runs as a pinned `clamav/clamav` image with a pre-baked signature database. `VirusScanPort` has a fake that flags the EICAR string; the real clamd adapter has its own CI job |
+| B11 | A15 stays: no `read` → 404; `read` without the needed permission → 403. It applies to share-link and file-request scoping too (a link that cannot reach a node → 404) |
+| B12 | Migrations 0300–0349 create every phase-2 table (`groups`, `group_members`, `permissions`, `share_index`, `relationship_outbox`, `rebac_backfill_progress`, `share_links`, `file_requests`, `file_request_uploads`, `nodes.quarantined`). Later streams add theirs in reserved ranges (0350–0469) |
+
+Owners: a user grant may give `owner`, so a personal-drive node has at least one owner and may have several; `transfer-ownership` moves the caller's ownership to one user. The last owner grant cannot be revoked or downgraded (`last_owner`).
+
+New error codes: `last_owner` (409), `invalid_role_for_subject` (422), `invalid_subject` (422, a subject of another tenant or of an unknown kind), `link_gone` (410, also for expired or closed file requests), `rate_limited` (429 with `Retry-After`), `password_required` (401 without a `WWW-Authenticate` challenge, for a password-protected link), and `quarantined` (internal only, never sent). `unavailable` (503) exists since phase 1.
 
 ## Risks / Trade-offs
 
@@ -109,5 +147,5 @@ New view models: `ShareDialogVM`, `LinkManagerVM`, `FileRequestManagerVM`, `Shar
 | Anonymous file-request abuse | Per-IP and per-token rate limits, size, count and total caps, content sniffing, quarantine until the ClamAV scan passes, expiry and close |
 | Drive → folder bridge rejected by Pyloros | Resolved: `drive` declares all four permissions, as Pyloros requires; contract test (task 1.1) guards it against Pyloros upgrades |
 | Deep trees exceed Pyloros' 16-hop check limit | 14-level nesting cap from phase 1; contract test at maximum depth via org membership; ask Pyloros for a configurable depth limit |
-| Stale allow on other nodes after revocation | Decided 2026-12-03: cross-node invalidation ships in this phase. The writing node invalidates at once; other nodes drop affected entries within 2 s from `permission.*` and `file.moved` events over the phase-1 `EventBus`. The 5 s TTL is only a backstop if a wake-up is missed |
+| Stale allow on other nodes after revocation | Decided 2026-12-03: cross-node invalidation ships in this phase. The writing node invalidates at once; other nodes drop affected entries within 2 s from `permission.*`, `file.moved` and `node.*` events over the `EventBus` this change adds (B4). The 5 s TTL is only a backstop if a wake-up is missed |
 | Compensating rollback when Pyloros write fails | The outbox row is the source of truth for retries; an integration test kills Pyloros mid-grant and asserts no orphaned `share_index` row |

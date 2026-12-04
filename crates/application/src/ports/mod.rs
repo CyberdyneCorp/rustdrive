@@ -2,12 +2,13 @@
 //!
 //! Two kinds:
 //! - **Transactional repositories** (`*_repo`, `version_*`, `event_*`, `job_queue`,
-//!   `idempotency_store`): methods take `&mut self` and run inside one database transaction,
-//!   reached through [`crate::uow::Tx`]. Every method takes the [`TenantId`] it acts on, except
-//!   the few cross-tenant work lists of singletons, which say so.
-//! - **Services** (`blob_store`, `kms`, `auth`, `authz`, `audit_log`, `singleton_lock`,
-//!   `hook_runner`, `clock`, `id_gen`, `health`): shared `Arc<dyn ..>` objects outside any
-//!   transaction.
+//!   `idempotency_store`, `relationship_outbox`, `share_index`): methods take `&mut self` and
+//!   run inside one database transaction, reached through [`crate::uow::Tx`]. Every method
+//!   takes the [`TenantId`] it acts on, except the few cross-tenant work lists of singletons
+//!   and the token lookups of public links, which say so.
+//! - **Services** (`blob_store`, `kms`, `auth`, `authz`, `rebac`, `event_bus`, `rate_limiter`,
+//!   `virus_scan`, `audit_log`, `singleton_lock`, `hook_runner`, `clock`, `id_gen`, `health`):
+//!   shared `Arc<dyn ..>` objects outside any transaction.
 //!
 //! Each trait has one Postgres (or other) adapter in its own file, and an in-memory fake in
 //! `crate::fakes` (feature `fakes`).
@@ -21,8 +22,10 @@ pub mod blob_repo;
 pub mod blob_store;
 pub mod clock;
 pub mod drive_repo;
+pub mod event_bus;
 pub mod event_reader;
 pub mod event_writer;
+pub mod file_request_repo;
 pub mod health;
 pub mod hook_runner;
 pub mod id_gen;
@@ -30,6 +33,12 @@ pub mod idempotency_store;
 pub mod job_queue;
 pub mod kms;
 pub mod page;
+pub mod permission_repo;
+pub mod rate_limiter;
+pub mod rebac;
+pub mod relationship_outbox;
+pub mod share_index;
+pub mod share_link_repo;
 pub mod singleton_lock;
 pub mod star_repo;
 pub mod tenant_repo;
@@ -37,6 +46,7 @@ pub mod tree_repo;
 pub mod upload_repo;
 pub mod version_history;
 pub mod version_writer;
+pub mod virus_scan;
 
 pub use audit_log::AuditLog;
 pub use auth::AuthPort;
@@ -45,8 +55,10 @@ pub use blob_repo::BlobRepo;
 pub use blob_store::BlobStore;
 pub use clock::Clock;
 pub use drive_repo::DriveRepo;
+pub use event_bus::{EventBus, Wake, Wakeups};
 pub use event_reader::EventReader;
 pub use event_writer::EventWriter;
+pub use file_request_repo::FileRequestRepo;
 pub use health::HealthProbe;
 pub use hook_runner::HookRunner;
 pub use id_gen::IdGen;
@@ -54,6 +66,14 @@ pub use idempotency_store::IdempotencyStore;
 pub use job_queue::JobQueue;
 pub use kms::Kms;
 pub use page::{Page, PageCursor, PageRequest};
+pub use permission_repo::PermissionRepo;
+pub use rate_limiter::{RateKey, RateLimiter};
+pub use rebac::{Decision, LookupPage, RebacError, RebacPort, ResourcePage};
+pub use relationship_outbox::{
+    Lease, LeaseToken, OutboxClaim, OutboxEntry, OutboxId, OutboxState, RelationshipOutbox,
+};
+pub use share_index::{ShareEntry, ShareIndex};
+pub use share_link_repo::ShareLinkRepo;
 pub use singleton_lock::SingletonLock;
 pub use star_repo::StarRepo;
 pub use tenant_repo::TenantRepo;
@@ -61,3 +81,4 @@ pub use tree_repo::TreeRepo;
 pub use upload_repo::UploadRepo;
 pub use version_history::VersionHistory;
 pub use version_writer::VersionWriter;
+pub use virus_scan::{ScanVerdict, VirusScanPort};

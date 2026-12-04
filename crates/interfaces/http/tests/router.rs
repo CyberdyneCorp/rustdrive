@@ -166,3 +166,52 @@ async fn in_flight_request_finishes_after_stop() {
     assert_eq!(slow.await.unwrap(), "done");
     server.await.unwrap().unwrap();
 }
+
+/// Serves a probe route that echoes the client IP the public-token extractor sees, through the
+/// production `serve` path.
+async fn echo_client_ip(
+    trusted: Option<Vec<rustdrive_http::client_ip::IpNet>>,
+    xff: Option<&str>,
+) -> String {
+    use rustdrive_http::auth::PublicToken;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let probe = axum::Router::new().route(
+        "/probe/{token}",
+        axum::routing::get(|t: PublicToken| async move {
+            t.client_ip.map(|ip| ip.to_string()).unwrap_or_default()
+        }),
+    );
+    let probe = match trusted {
+        Some(trusted) => rustdrive_http::client_ip::layer(probe, trusted),
+        None => probe,
+    };
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(rustdrive_http::serve(listener, probe, async {
+        let _ = stop_rx.await;
+    }));
+    let token = "A".repeat(43);
+    let mut req = reqwest::Client::new().get(format!("http://{addr}/probe/{token}"));
+    if let Some(xff) = xff {
+        req = req.header("x-forwarded-for", xff);
+    }
+    let seen = req.send().await.unwrap().text().await.unwrap();
+    stop_tx.send(()).unwrap();
+    server.await.unwrap().unwrap();
+    seen
+}
+
+#[tokio::test]
+async fn public_token_extractor_sees_the_peer_address_through_serve() {
+    assert_eq!(echo_client_ip(None, None).await, "127.0.0.1");
+    // Without trusted proxies the header is ignored.
+    assert_eq!(
+        echo_client_ip(Some(vec![]), Some("198.51.100.4")).await,
+        "127.0.0.1"
+    );
+    let loopback = rustdrive_http::client_ip::parse_proxy("127.0.0.1").unwrap();
+    assert_eq!(
+        echo_client_ip(Some(vec![loopback]), Some("6.6.6.6, 198.51.100.4")).await,
+        "198.51.100.4"
+    );
+}

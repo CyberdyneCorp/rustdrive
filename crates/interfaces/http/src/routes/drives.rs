@@ -234,6 +234,7 @@ fn drive_dto(view: DriveView) -> Drive {
         owner,
         access: match access {
             domain::Access::Read => dto::Access::Read,
+            domain::Access::Comment => dto::Access::Comment,
             domain::Access::Write => dto::Access::Write,
             domain::Access::Manage => dto::Access::Manage,
         },

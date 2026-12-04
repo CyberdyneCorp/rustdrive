@@ -1,0 +1,104 @@
+//! A token bucket: the rate-limit rule behind password attempts and anonymous uploads.
+//!
+//! Pure: the caller passes the time, so the same code runs in the per-node limiter and in
+//! tests with a fake clock.
+
+use std::time::Duration;
+
+use crate::Timestamp;
+
+/// At most `burst` actions at once, refilled evenly to `burst` per `per`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rate {
+    pub burst: u32,
+    pub per: Duration,
+}
+
+impl Rate {
+    pub fn per_minute(burst: u32) -> Self {
+        Self {
+            burst,
+            per: Duration::from_secs(60),
+        }
+    }
+
+    /// Time to refill one token.
+    fn interval(self) -> Duration {
+        self.per / self.burst.max(1)
+    }
+}
+
+/// A bucket's state. Full when created.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TokenBucket {
+    rate: Rate,
+    tokens: f64,
+    updated: Timestamp,
+}
+
+impl TokenBucket {
+    pub fn new(rate: Rate, now: Timestamp) -> Self {
+        Self {
+            rate,
+            tokens: f64::from(rate.burst),
+            updated: now,
+        }
+    }
+
+    /// Takes one token, or answers how long until one is available (the `Retry-After`).
+    pub fn take(&mut self, now: Timestamp) -> Result<(), Duration> {
+        self.refill(now);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            return Ok(());
+        }
+        let missing = 1.0 - self.tokens;
+        Err(self.rate.interval().mul_f64(missing))
+    }
+
+    fn refill(&mut self, now: Timestamp) {
+        let elapsed = (now - self.updated).as_seconds_f64().max(0.0);
+        let per_token = self.rate.interval().as_secs_f64();
+        let gained = if per_token > 0.0 {
+            elapsed / per_token
+        } else {
+            f64::INFINITY
+        };
+        self.tokens = (self.tokens + gained).min(f64::from(self.rate.burst));
+        if now > self.updated {
+            self.updated = now;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_burst_then_one_token_per_interval() {
+        let t0 = Timestamp::UNIX_EPOCH;
+        let mut bucket = TokenBucket::new(Rate::per_minute(10), t0);
+        for _ in 0..10 {
+            bucket.take(t0).unwrap();
+        }
+        let wait = bucket.take(t0).unwrap_err();
+        assert_eq!(wait, Duration::from_secs(6));
+
+        let later = t0 + time::Duration::seconds(6);
+        bucket.take(later).unwrap();
+        assert!(bucket.take(later).is_err());
+    }
+
+    #[test]
+    fn a_long_pause_refills_to_the_burst_only() {
+        let t0 = Timestamp::UNIX_EPOCH;
+        let mut bucket = TokenBucket::new(Rate::per_minute(2), t0);
+        bucket.take(t0).unwrap();
+        bucket.take(t0).unwrap();
+        let later = t0 + time::Duration::hours(1);
+        bucket.take(later).unwrap();
+        bucket.take(later).unwrap();
+        assert!(bucket.take(later).is_err());
+    }
+}

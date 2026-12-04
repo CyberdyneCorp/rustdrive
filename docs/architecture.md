@@ -252,13 +252,13 @@ Pyloros model rules (verified at commit 7b0b5ff):
 - Every object type a `via` relation can point to must declare the inherited permission, so `drive` declares `manage`, `write`, `comment` and `read` even though members only get `read`.
 - `organization` is built in; its only permission is `member`.
 - A check stops after 16 hops or 1,024 work units and returns 503 (undetermined), never a denial. The longest Rustdrive path is file → folders → drive → group or org, so folders nest at most 14 levels below a drive root.
-- Limits: `check/bulk` 100 items, `lookup-resources` 10,000 results at up to 1,000 per page, relationship write batches 100 operations.
+- Limits: `check/bulk` 100 items, relationship write batches 100 operations, `lookup-resources` pages of up to 1,000. A lookup answers 503 instead of a partial list once its walk passes 16 hops, 10,000 reached objects or 20,000 relationship rows; one membership of a drive with more than 10,000 nodes exhausts it, so listings never rely on it.
 
 ### How checks are used
 
 - Single object: `POST /rebac/check`, cached up to 5 s, dropped on the writing node immediately and on every other node within 2 s from the event stream.
 - Folder listing: page children from Postgres, then one `check/bulk` (up to 100) per page.
-- Shared with me: a local `share_index` projection, updated in the same transaction as the outbox entry that writes the relationship to Pyloros. Org and group access comes from `lookup-resources` (bounded at 10k candidates).
+- Shared with me: a local `share_index` projection of every direct grant (to users, groups and the organization), updated in the same transaction as the outbox entry that writes the relationship to Pyloros. The listing reads the rows of the caller, their groups and their organization (at most 10,000 per request, then `truncated`) and confirms each page with `check/bulk`.
 - Search: filter candidates in Postgres, then `check/bulk` the top N.
 - Moves: rewrite one `parent` relationship; inheritance follows. A move that would exceed the nesting cap is refused.
 - Share links and file requests: not in the graph. A token resolves locally to node, role and constraints, valid for that subtree only.

@@ -1,4 +1,4 @@
-//! Every phase-1 `/v1` endpoint, contract first (streams.md section 1).
+//! Every `/v1` endpoint, contract first (streams.md section 1 of each phase).
 //!
 //! Each area has one file holding its utoipa-annotated handlers. Registration happens here only,
 //! through utoipa-axum's `OpenApiRouter`, so the OpenAPI document and the router cannot drift
@@ -10,15 +10,22 @@
 )]
 
 pub(crate) mod admin_audit;
+pub(crate) mod admin_groups;
 pub(crate) mod admin_jobs;
 pub(crate) mod admin_keys;
 pub(crate) mod changes;
 pub(crate) mod content;
 pub(crate) mod drives;
+pub(crate) mod file_requests;
 pub(crate) mod files;
 pub(crate) mod files_create;
 pub(crate) mod files_post;
 pub(crate) mod files_upload;
+pub(crate) mod links;
+pub(crate) mod permissions;
+pub(crate) mod request_public;
+pub(crate) mod share_public;
+pub(crate) mod shared_with_me;
 pub(crate) mod trash;
 pub(crate) mod uploads;
 pub(crate) mod versions;
@@ -47,7 +54,54 @@ type Api = OpenApiRouter<AppState>;
 pub(crate) fn api() -> Api {
     use utoipa::OpenApi as _;
     let api = OpenApiRouter::with_openapi(ApiDoc::openapi());
-    admin(drives_and_changes(uploads_and_versions(files(api))))
+    let api = admin(drives_and_changes(uploads_and_versions(files(api))));
+    groups(public_links_and_requests(sharing(api)))
+}
+
+/// Phase-2 grants, share links and file requests (W3-SHARING, W3-LINKS, W3-REQUESTS).
+fn sharing(api: Api) -> Api {
+    api.routes(routes!(
+        permissions::list_permissions,
+        permissions::create_permission
+    ))
+    .routes(routes!(
+        permissions::update_permission,
+        permissions::delete_permission
+    ))
+    .routes(routes!(permissions::transfer_ownership))
+    .routes(routes!(shared_with_me::list_shared_with_me))
+    .routes(routes!(links::list_links, links::create_link))
+    .routes(routes!(links::revoke_link))
+    .routes(routes!(
+        file_requests::list_file_requests,
+        file_requests::create_file_request
+    ))
+    .routes(routes!(
+        file_requests::update_file_request,
+        file_requests::delete_file_request
+    ))
+}
+
+/// The token-authenticated public routes: no bearer token, the path holds the credential.
+fn public_links_and_requests(api: Api) -> Api {
+    api.routes(routes!(share_public::open_link))
+        .routes(routes!(share_public::download_link_content))
+        .routes(routes!(request_public::open_file_request))
+        .routes(routes!(request_public::upload_to_file_request))
+}
+
+/// Group administration (decision B5).
+fn groups(api: Api) -> Api {
+    api.routes(routes!(
+        admin_groups::list_groups,
+        admin_groups::create_group
+    ))
+    .routes(routes!(admin_groups::delete_group))
+    .routes(routes!(admin_groups::list_group_members))
+    .routes(routes!(
+        admin_groups::put_group_member,
+        admin_groups::remove_group_member
+    ))
 }
 
 fn files(api: Api) -> Api {
