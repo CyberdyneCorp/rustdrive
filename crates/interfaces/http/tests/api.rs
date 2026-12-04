@@ -85,7 +85,6 @@ fn empty(method: Method, path: &str, token: Option<&str>) -> Request<Body> {
 #[allow(clippy::too_many_lines, reason = "a flat table of requests")]
 fn stub_requests() -> Vec<Request<Body>> {
     let file = FILE;
-    let version = format!("{FILE}/versions/0190a5e0-0000-7000-8000-000000000002");
     let upload = "/v1/uploads/0190a5e0-0000-7000-8000-000000000003";
     vec![
         json(
@@ -134,11 +133,6 @@ fn stub_requests() -> Vec<Request<Body>> {
         empty(Method::HEAD, upload, Some(MEMBER)),
         empty(Method::PATCH, upload, Some(MEMBER)),
         empty(Method::DELETE, upload, Some(MEMBER)),
-        empty(Method::GET, &format!("{file}/versions"), Some(MEMBER)),
-        empty(Method::GET, &version, Some(MEMBER)),
-        json(Method::PATCH, &version, MEMBER, r#"{"label":"final"}"#),
-        empty(Method::DELETE, &version, Some(MEMBER)),
-        empty(Method::POST, &format!("{version}/restore"), Some(MEMBER)),
         empty(Method::GET, "/v1/changes/start-cursor", Some(MEMBER)),
         empty(Method::GET, "/v1/changes?cursor=abc", Some(MEMBER)),
         empty(Method::GET, "/v1/admin/keys", Some(ADMIN)),
