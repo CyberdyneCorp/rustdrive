@@ -1,12 +1,21 @@
-//! Drives and shared-drive membership (owned by W2-TENANCY).
+//! Drives and shared-drive membership (owned by W2-TENANCY). The rules live in
+//! `rustdrive_application::usecases::drives`; this file maps HTTP to them.
 
+use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::drives::{
-    CreateDriveRequest, Drive, DriveList, DriveMember, DriveMemberList, PutDriveMemberRequest,
-    UpdateDriveRequest,
+    self as dto, CreateDriveRequest, Drive, DriveList, DriveMember, DriveMemberList,
+    PutDriveMemberRequest, UpdateDriveRequest,
 };
+use rustdrive_application::ports::page::{PageCursor, PageRequest};
+use rustdrive_application::usecases::drives::{self as uc, DriveView};
+use rustdrive_domain::{self as domain, DriveId, SubjectId};
 
 use super::prelude::*;
+use crate::state::AppState;
+
+/// Items per page when the client does not say.
+const DEFAULT_PAGE_SIZE: u16 = 100;
 
 /// The drives the caller can read: their personal drive and shared drives they belong to.
 #[utoipa::path(
@@ -22,10 +31,16 @@ use super::prelude::*;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_drives(
-    _caller: RequireScope<Read>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Read>,
     ApiQuery(_query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<DriveList>> {
-    Err(ApiError::not_implemented("drives.list"))
+    // A caller reads a handful of drives, so the list is always one page.
+    let views = uc::list_drives(&app.services, &ctx).await?;
+    Ok(Json(DriveList {
+        drives: views.into_iter().map(drive_dto).collect(),
+        next_page_token: None,
+    }))
 }
 
 /// Create a shared drive (needs `drive.create_shared`); the caller becomes its organizer.
@@ -42,10 +57,12 @@ pub(crate) async fn list_drives(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn create_drive(
-    _caller: RequireScope<Write>,
-    ApiJson(_request): ApiJson<CreateDriveRequest>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiJson(request): ApiJson<CreateDriveRequest>,
 ) -> ApiResult<(StatusCode, Json<Drive>)> {
-    Err(ApiError::not_implemented("drives.create"))
+    let view = uc::create_shared_drive(&app.services, &ctx, request.name).await?;
+    Ok((StatusCode::CREATED, Json(drive_dto(view))))
 }
 
 /// Get a drive.
@@ -62,10 +79,12 @@ pub(crate) async fn create_drive(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_drive(
-    _caller: RequireScope<Read>,
-    ApiPath(_id): ApiPath<Uuid>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Read>,
+    ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Json<Drive>> {
-    Err(ApiError::not_implemented("drives.get"))
+    let view = uc::get_drive(&app.services, &ctx, DriveId::from_uuid(id)).await?;
+    Ok(Json(drive_dto(view)))
 }
 
 /// Rename a shared drive (organizers only).
@@ -83,11 +102,17 @@ pub(crate) async fn get_drive(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn update_drive(
-    _caller: RequireScope<Write>,
-    ApiPath(_id): ApiPath<Uuid>,
-    ApiJson(_request): ApiJson<UpdateDriveRequest>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(request): ApiJson<UpdateDriveRequest>,
 ) -> ApiResult<Json<Drive>> {
-    Err(ApiError::not_implemented("drives.update"))
+    let id = DriveId::from_uuid(id);
+    let view = match request.name {
+        Some(name) => uc::rename_drive(&app.services, &ctx, id, name).await?,
+        None => uc::get_drive(&app.services, &ctx, id).await?,
+    };
+    Ok(Json(drive_dto(view)))
 }
 
 /// List a shared drive's members.
@@ -104,11 +129,17 @@ pub(crate) async fn update_drive(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_members(
-    _caller: RequireScope<Read>,
-    ApiPath(_id): ApiPath<Uuid>,
-    ApiQuery(_query): ApiQuery<PageQuery>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Read>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<DriveMemberList>> {
-    Err(ApiError::not_implemented("drives.members.list"))
+    let page = page_request(query);
+    let members = uc::list_members(&app.services, &ctx, DriveId::from_uuid(id), &page).await?;
+    Ok(Json(DriveMemberList {
+        next_page_token: members.next.map(|c| c.0),
+        members: members.items.into_iter().map(member_dto).collect(),
+    }))
 }
 
 /// Add a member or change their role (organizers only).
@@ -126,11 +157,18 @@ pub(crate) async fn list_members(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn put_member(
-    _caller: RequireScope<Write>,
-    ApiPath(_ids): ApiPath<(Uuid, String)>,
-    ApiJson(_request): ApiJson<PutDriveMemberRequest>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiPath((id, subject)): ApiPath<(Uuid, String)>,
+    ApiJson(request): ApiJson<PutDriveMemberRequest>,
 ) -> ApiResult<Json<DriveMember>> {
-    Err(ApiError::not_implemented("drives.members.put"))
+    let role = match request.role {
+        dto::DriveRole::Member => domain::DriveRole::Member,
+        dto::DriveRole::Organizer => domain::DriveRole::Organizer,
+    };
+    let id = DriveId::from_uuid(id);
+    let member = uc::put_member(&app.services, &ctx, id, SubjectId::new(subject), role).await?;
+    Ok(Json(member_dto(member)))
 }
 
 /// Remove a member (organizers only).
@@ -147,8 +185,60 @@ pub(crate) async fn put_member(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn remove_member(
-    _caller: RequireScope<Write>,
-    ApiPath(_ids): ApiPath<(Uuid, String)>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiPath((id, subject)): ApiPath<(Uuid, String)>,
 ) -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented("drives.members.remove"))
+    let id = DriveId::from_uuid(id);
+    uc::remove_member(&app.services, &ctx, id, &SubjectId::new(subject)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The repository's member cursor is the last subject listed. It is passed through as the page
+/// token: it only positions a listing the caller may already read.
+///
+/// TODO(W2-CONV): once the page-token signer lands, verify the `pageToken` here and sign the
+/// cursor that `list_members` returns as `next_page_token`, as `ports/page.rs` requires. This
+/// changes the token's wire format.
+fn page_request(query: PageQuery) -> PageRequest {
+    let limit = query.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
+    match query.page_token {
+        Some(token) => PageRequest::after(PageCursor(token), limit),
+        None => PageRequest::first(limit),
+    }
+}
+
+fn drive_dto(view: DriveView) -> Drive {
+    let DriveView { drive, access } = view;
+    let (kind, owner) = match drive.kind {
+        domain::DriveKind::Personal { owner } => {
+            (dto::DriveKind::Personal, Some(owner.as_str().to_owned()))
+        }
+        domain::DriveKind::Shared => (dto::DriveKind::Shared, None),
+    };
+    Drive {
+        id: drive.id.as_uuid(),
+        name: drive.name,
+        kind,
+        root_id: drive.root.as_uuid(),
+        owner,
+        access: match access {
+            domain::Access::Read => dto::Access::Read,
+            domain::Access::Write => dto::Access::Write,
+            domain::Access::Manage => dto::Access::Manage,
+        },
+        created_at: drive.created_at,
+    }
+}
+
+fn member_dto(member: domain::DriveMember) -> DriveMember {
+    DriveMember {
+        subject: member.subject.as_str().to_owned(),
+        role: match member.role {
+            domain::DriveRole::Member => dto::DriveRole::Member,
+            domain::DriveRole::Organizer => dto::DriveRole::Organizer,
+        },
+        added_by: member.added_by.as_str().to_owned(),
+        added_at: member.added_at,
+    }
 }

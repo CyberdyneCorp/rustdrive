@@ -17,6 +17,7 @@ Status: phase 0 (foundations). The workspace, the role-based binary with health 
 | [docs/api/conventions.md](docs/api/conventions.md) | Pagination, `fields=`, ETags and `Idempotency-Key` rules of the REST API |
 | [deploy/README.md](deploy/README.md) | Local development stack: start, stop, reset, login |
 | [openspec/](openspec/) | Specs and change proposals (OpenSpec) |
+| [docs/authz.md](docs/authz.md) | Tenants, permissions, the phase-1 access rule, 404 vs 403, denial audit, phase-2 ReBAC |
 
 ## Quick start
 

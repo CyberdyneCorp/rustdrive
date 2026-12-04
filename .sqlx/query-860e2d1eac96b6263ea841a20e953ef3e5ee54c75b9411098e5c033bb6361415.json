@@ -1,0 +1,148 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tenant_id, id, from_version, to_version, state, resume_after, rewrapped,\n                      started_by, started_at, finished_at, error\n               FROM key_rotations WHERE tenant_id = $1\n               ORDER BY (state = 'running') DESC, started_at DESC, id DESC\n               LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "key_rotations",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "key_rotations",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "from_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "key_rotations",
+            "name": "from_version"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "to_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "key_rotations",
+            "name": "to_version"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "key_rotations",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "resume_after",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "key_rotations",
+            "name": "resume_after"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "rewrapped",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "key_rotations",
+            "name": "rewrapped"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "started_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "key_rotations",
+            "name": "started_by"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "started_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "key_rotations",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "finished_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "key_rotations",
+            "name": "finished_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "error",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "key_rotations",
+            "name": "error"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "860e2d1eac96b6263ea841a20e953ef3e5ee54c75b9411098e5c033bb6361415"
+}

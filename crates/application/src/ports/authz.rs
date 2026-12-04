@@ -2,8 +2,9 @@
 //!
 //! Phase 1 adapter: `crates/adapters/postgres` (drive owner / organizer / member, from
 //! `drives` and `drive_members`). Phase 2 swaps in the Pyloros `ReBAC` adapter without touching
-//! use cases. Use cases never read drive membership directly; they ask this port and apply
-//! decision A15 through [`crate::usecases::access`].
+//! use cases. Use cases ask this port and apply decision A15 through
+//! [`crate::usecases::access`]; only membership changes also re-read the caller's role under
+//! the drive's row lock (`usecases::drives`).
 
 use std::fmt;
 
