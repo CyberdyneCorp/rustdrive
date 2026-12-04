@@ -1,0 +1,178 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  # Test database: the role may create databases (the suites create one per test).
+  RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+  OPENSPEC_VERSION: "2.1.0"
+
+jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - run: cargo fmt --all --check
+
+  clippy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      # RustFS so the S3-backed tests (process tests: migrate, serve, SIGTERM drain) run instead of
+      # skipping. The full 2 GiB case runs in blob-conformance; here it is kept small.
+      - name: Start RustFS
+        run: |
+          docker run -d --name blob -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      - run: cargo test --locked --workspace
+        env:
+          RUSTDRIVE_REQUIRE_CONFORMANCE: "1"
+          RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
+          RUSTDRIVE_CONFORMANCE_LARGE_BYTES: "67108864"
+
+  migrate-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      RUSTDRIVE_DATABASE__URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - run: cargo build --locked -p rustdrive --bin rustdrive
+      - name: First migrate applies every migration
+        run: ./target/debug/rustdrive migrate
+      - name: Second migrate applies nothing
+        run: |
+          set -o pipefail
+          ./target/debug/rustdrive migrate 2>&1 | tee migrate.log
+          grep -q '"applied":"\[\]"' migrate.log || { echo "::error::second migrate applied migrations"; exit 1; }
+
+  blob-conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: rustfs
+            image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+            env: -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret
+            args: ""
+            health: /health
+          - backend: minio
+            image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+            env: -e MINIO_ROOT_USER=rustdrive -e MINIO_ROOT_PASSWORD=rustdrive-dev-secret
+            args: server /data
+            health: /minio/health/live
+    name: blob-conformance (${{ matrix.backend }})
+    env:
+      RUSTDRIVE_REQUIRE_CONFORMANCE: "1"
+      RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
+      RUSTDRIVE_CONFORMANCE_ACCESS_KEY: rustdrive
+      RUSTDRIVE_CONFORMANCE_SECRET_KEY: rustdrive-dev-secret
+      RUSTDRIVE_CONFORMANCE_BUCKET: rustdrive-conformance
+      RUSTDRIVE_CONFORMANCE_REGION: us-east-1
+      # Large multipart case (crates/adapters/rustfs/tests/large_object.rs): full 2 GiB.
+      RUSTDRIVE_CONFORMANCE_LARGE_BYTES: "2147483648"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      # Service containers cannot take a command, and MinIO needs `server /data`, so start it here.
+      - name: Start ${{ matrix.backend }}
+        run: |
+          # shellcheck disable=SC2086 # env and args are intentionally word-split
+          docker run -d --name blob -p 127.0.0.1:9000:9000 ${{ matrix.env }} ${{ matrix.image }} ${{ matrix.args }}
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null "http://127.0.0.1:9000${{ matrix.health }}" && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      # Release build: the 2 GiB case streams the whole object through the adapter.
+      - run: cargo test --locked --release -p rustdrive-rustfs
+      - name: Backend logs
+        if: failure()
+        run: docker logs blob
+
+  image-pins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml==6.0.2
+      - run: python3 scripts/check_image_pins.py deploy/compose.yaml
+
+  dependency-direction:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - run: python3 scripts/check_dependency_direction.py
+
+  openspec:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - run: npm install -g "@fission-ai/openspec@${OPENSPEC_VERSION}"
+      - run: openspec validate --all --strict

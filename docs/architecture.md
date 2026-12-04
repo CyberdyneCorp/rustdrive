@@ -17,6 +17,7 @@ Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/arti
 | 2026-12-03 | Uploads above 64 MiB use a random DEK while streaming and dedup by tenant locator; smaller uploads keep the convergent DEK |
 | 2026-12-03 | Default cipher XChaCha20-Poly1305; AES-256-GCM selectable per tenant for FIPS-aligned deployments |
 | 2026-12-03 | Organization and roles are read from token claims (`org`, `orgs`, `org_roles`, `org_permissions`, verified in Pyloros 7b0b5ff); absent role claims fail closed with 503; `X-Rustdrive-Tenant` selects another org listed in `orgs` |
+| 2026-12-03 | Specs name product roles `rustdrive:<role>`; Pyloros emits `<roles client id>:<role>` (role keys are prefixed with the defining client's generated ID), so the auth adapter accepts only the configured roles client's prefix and maps it (verified in phase 0 setup) |
 | 2026-12-03 | `drive` declares manage, write, comment and read, because Pyloros requires every `via` destination type to define the inherited permission |
 | 2026-12-03 | Folder nesting capped at 14 levels below a drive root (configurable), because Pyloros checks stop at 16 hops |
 | 2026-12-03 | Cross-node authz cache invalidation ships in phase 2 (event stream, 2 s bound); the 5 s TTL is only a backstop |
@@ -204,7 +205,7 @@ Rustdrive is an OAuth resource server for Pyloros: coarse product roles come fro
 
 ### RBAC (product level)
 
-Roles `rustdrive:admin`, `rustdrive:member`, `rustdrive:guest`. Permissions such as `drive.create_shared`, `drive.admin.audit`, `hooks.manage`, `site.publish`, `storage.pin_ipfs`, `storage.arweave_upload`, `webhooks.manage`; these can be tied to Pyloros entitlements.
+Roles `rustdrive:admin`, `rustdrive:member`, `rustdrive:guest`. On the wire Pyloros emits them as `<roles client id>:admin` and so on; the auth adapter maps them back and ignores roles from other clients. Permissions such as `drive.create_shared`, `drive.admin.audit`, `hooks.manage`, `site.publish`, `storage.pin_ipfs`, `storage.arweave_upload`, `webhooks.manage`; these can be tied to Pyloros entitlements.
 
 ### ReBAC model (per file and folder)
 

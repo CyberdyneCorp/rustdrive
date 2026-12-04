@@ -1,0 +1,21 @@
+[package]
+name = "rustdrive-postgres"
+description = "PostgreSQL adapter: migrations, repositories, queue, outbox."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+rustdrive-application = { version = "0.1.0", path = "../../application" }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "macros"] }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["full"] }

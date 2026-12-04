@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Fail when a compose file uses an unpinned container image.
+
+Usage: check_image_pins.py [COMPOSE_FILE ...]   (default: deploy/compose.yaml)
+
+Every service image must name an explicit, immutable-looking version tag. Rejected:
+no tag, `latest`, and floating tags such as `stable`, `edge`, `main` or `nightly`. A
+major-only tag such as `17-alpine` or `v1` moves with every minor release, so it is
+accepted only together with an `@sha256:` digest. A digest without a tag is rejected:
+the tag is what people read. Services under every profile are checked. Requires PyYAML.
+"""
+
+import re
+import sys
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError:
+    sys.exit("check_image_pins.py needs PyYAML (pip install pyyaml)")
+
+DEFAULT_FILE = Path(__file__).resolve().parent.parent / "deploy" / "compose.yaml"
+
+FLOATING_TAGS = {
+    "latest", "stable", "edge", "main", "master", "nightly", "dev", "develop",
+    "beta", "alpha", "rc", "release", "current", "lts", "mainline", "unstable",
+}
+DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+# "17", "v1", "17-alpine": a major version alone floats across minor releases.
+MAJOR_ONLY = re.compile(r"^v?\d+(-[a-z][a-z0-9]*)?$")
+
+
+def split_image(image: str) -> tuple[str, str | None, str | None]:
+    """Return (name, tag, digest) for an image reference."""
+    name, _, digest = image.partition("@")
+    last = name.rsplit("/", 1)[-1]
+    tag = None
+    if ":" in last:
+        name, tag = name.rsplit(":", 1)
+    return name, tag, digest or None
+
+
+def problem(image: str) -> str | None:
+    """Return why `image` is not pinned, or None when it is."""
+    if "${" in image:
+        return "uses variable interpolation; pin the image literally"
+    _, tag, digest = split_image(image)
+    if digest is not None and not DIGEST.match(digest):
+        return f"has a malformed digest '{digest}'"
+    if not tag:
+        return "has no tag"
+    if tag.lower() in FLOATING_TAGS or tag.lower().startswith("latest"):
+        return f"uses the floating tag '{tag}'"
+    if MAJOR_ONLY.match(tag) and digest is None:
+        return f"uses the major-only tag '{tag}' without a @sha256 digest"
+    return None
+
+
+def check(path: Path) -> list[str]:
+    """Return one error line per unpinned or missing image in the compose file."""
+    doc = yaml.safe_load(path.read_text()) or {}
+    services = doc.get("services") or {}
+    if not services:
+        return [f"{path}: no services found"]
+    errors = []
+    for service, spec in services.items():
+        image = (spec or {}).get("image")
+        if not image:
+            errors.append(f"{path}: service '{service}' has no image (builds are not allowed)")
+            continue
+        reason = problem(str(image))
+        if reason:
+            errors.append(f"{path}: service '{service}' image '{image}' {reason}")
+    return errors
+
+
+def main(argv: list[str]) -> int:
+    paths = [Path(a) for a in argv] or [DEFAULT_FILE]
+    errors = [e for p in paths for e in check(p)]
+    for error in errors:
+        print(error, file=sys.stderr)
+    if errors:
+        return 1
+    print(f"image pins ok: {', '.join(str(p) for p in paths)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

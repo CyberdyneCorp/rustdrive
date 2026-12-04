@@ -1,0 +1,232 @@
+//! `serve`: starts the selected roles and coordinates shutdown.
+//!
+//! On SIGTERM or SIGINT: `/readyz` turns 503 at once, the listeners keep serving for
+//! `shutdown.readiness_grace_seconds` so load balancers stop routing here, then they stop
+//! accepting and in-flight work gets up to `shutdown.drain_seconds` to finish.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, anyhow, bail};
+use rustdrive_application::HealthProbe;
+use rustdrive_auth_pyloros::DiscoveryProbe;
+use rustdrive_http::ApiState;
+use rustdrive_postgres::{Database, DbSettings};
+use rustdrive_rustfs::{S3BlobStore, S3Settings};
+use secrecy::ExposeSecret;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tracing::Instrument;
+
+use crate::config::Config;
+use crate::roles::{Role, RoleSet};
+
+/// Shared shutdown state.
+#[derive(Debug, Clone)]
+struct Lifecycle {
+    draining: Arc<AtomicBool>,
+    stop: watch::Receiver<bool>,
+}
+
+impl Lifecycle {
+    async fn stopped(mut self) {
+        let _ = self.stop.wait_for(|stopped| *stopped).await;
+    }
+}
+
+pub fn database(config: &Config) -> anyhow::Result<Database> {
+    let url = config
+        .database_url()
+        .ok_or_else(|| anyhow!("database.url is not set"))?;
+    Ok(Database::connect_lazy(&DbSettings {
+        url: url.to_owned(),
+        max_connections: config.database.max_connections,
+    })?)
+}
+
+fn blob_store(config: &Config) -> anyhow::Result<S3BlobStore> {
+    let blob = &config.blob;
+    let settings = S3Settings {
+        endpoint: blob.endpoint.clone().unwrap_or_default(),
+        region: blob.region.clone(),
+        bucket: blob.bucket.clone(),
+        access_key_id: blob.access_key_id.clone().unwrap_or_default(),
+        secret_access_key: blob
+            .secret_access_key
+            .as_ref()
+            .map(|s| s.expose_secret().to_owned())
+            .unwrap_or_default(),
+        force_path_style: blob.force_path_style,
+        allow_http: blob.allow_http,
+    };
+    Ok(S3BlobStore::new(&settings)?)
+}
+
+/// Refuses to start on an outdated schema, unless told to migrate. An unreachable database does
+/// not stop startup: `/readyz` reports it, and the probe re-checks the schema once it is back.
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 3"
+)]
+async fn check_schema(db: &Database, migrate_on_start: bool) -> anyhow::Result<()> {
+    if migrate_on_start {
+        let applied = db.migrate().await.context("migrate on start")?;
+        tracing::info!(?applied, "migrations applied on start");
+        return Ok(());
+    }
+    let status = match db.status().await {
+        Ok(status) => status,
+        Err(err) => {
+            tracing::warn!(error = %err, "database unreachable at startup; schema not checked yet");
+            return Ok(());
+        }
+    };
+    if !status.is_current() {
+        bail!(
+            "database schema is behind this binary (pending migrations {:?}); run `rustdrive migrate`",
+            status.pending
+        );
+    }
+    Ok(())
+}
+
+type RoleTasks = JoinSet<anyhow::Result<()>>;
+
+pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> anyhow::Result<()> {
+    roles.ensure_available()?;
+    config.validate_for(&roles)?;
+    let db = database(&config)?;
+    check_schema(&db, migrate_on_start).await?;
+
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let lifecycle = Lifecycle {
+        draining: Arc::new(AtomicBool::new(false)),
+        stop: stop_rx,
+    };
+    let mut tasks = start_roles(&config, &roles, &db, &lifecycle).await?;
+    wait_for_stop(&mut tasks).await?;
+    shut_down(&config, &lifecycle, &stop_tx, tasks).await
+}
+
+async fn start_roles(
+    config: &Config,
+    roles: &RoleSet,
+    db: &Database,
+    lifecycle: &Lifecycle,
+) -> anyhow::Result<RoleTasks> {
+    let mut tasks = JoinSet::new();
+    for role in roles.iter() {
+        let span = tracing::info_span!("role", role = role.name());
+        match role {
+            Role::Api => {
+                let fut = run_api(config, db.clone(), lifecycle.clone()).await?;
+                tasks.spawn(fut.instrument(span));
+            }
+            Role::Worker => {
+                tasks.spawn(run_worker(lifecycle.clone()).instrument(span));
+            }
+            other => bail!("role `{other}` has no runner"),
+        }
+        tracing::info!(role = role.name(), "role started");
+    }
+    Ok(tasks)
+}
+
+/// Returns on SIGTERM/SIGINT. A role that ends before that is a failure.
+async fn wait_for_stop(tasks: &mut RoleTasks) -> anyhow::Result<()> {
+    tokio::select! {
+        () = wait_for_signal() => Ok(()),
+        Some(result) = tasks.join_next() => {
+            result.context("role task panicked")??;
+            bail!("a role stopped unexpectedly")
+        }
+    }
+}
+
+/// Readiness off, grace period, stop listeners, then bounded drain.
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 2"
+)]
+async fn shut_down(
+    config: &Config,
+    lifecycle: &Lifecycle,
+    stop_tx: &watch::Sender<bool>,
+    mut tasks: RoleTasks,
+) -> anyhow::Result<()> {
+    let grace = Duration::from_secs(config.shutdown.readiness_grace_seconds);
+    let drain = Duration::from_secs(config.shutdown.drain_seconds);
+    lifecycle.draining.store(true, Ordering::Release);
+    tracing::info!(
+        grace_s = grace.as_secs(),
+        "stop signal received; readiness now 503"
+    );
+    tokio::time::sleep(grace).await;
+    let _ = stop_tx.send(true);
+    tracing::info!(drain_s = drain.as_secs(), "draining in-flight work");
+    let all_done = async {
+        while let Some(result) = tasks.join_next().await {
+            result.context("role task panicked")??;
+        }
+        anyhow::Ok(())
+    };
+    tokio::time::timeout(drain, all_done)
+        .await
+        .map_err(|_| anyhow!("drain period of {}s ran out", drain.as_secs()))??;
+    tracing::info!("shutdown complete");
+    Ok(())
+}
+
+async fn run_api(
+    config: &Config,
+    db: Database,
+    lifecycle: Lifecycle,
+) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
+    let blob = blob_store(config)?;
+    let issuer = config.identity.issuer.as_deref().unwrap_or_default();
+    let identity = DiscoveryProbe::new(issuer).context("identity probe")?;
+    let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(db), Arc::new(blob), Arc::new(identity)];
+    let state = ApiState {
+        probes,
+        draining: lifecycle.draining.clone(),
+        probe_timeout: Duration::from_millis(config.api.probe_timeout_ms),
+    };
+    let listener = tokio::net::TcpListener::bind(config.api.listen)
+        .await
+        .with_context(|| format!("bind api listener on {}", config.api.listen))?;
+    tracing::info!(addr = %config.api.listen, "api listening");
+    let app = rustdrive_http::router(state);
+    Ok(async move {
+        rustdrive_http::serve(listener, app, lifecycle.stopped())
+            .await
+            .context("api server")
+    })
+}
+
+/// Phase 0 worker: idles until stopped. The job queue arrives in phase 1.
+async fn run_worker(lifecycle: Lifecycle) -> anyhow::Result<()> {
+    let mut stop = lifecycle.stop.clone();
+    loop {
+        tokio::select! {
+            _ = stop.wait_for(|s| *s) => return Ok(()),
+            () = tokio::time::sleep(Duration::from_secs(30)) => tracing::debug!("worker idle"),
+        }
+    }
+}
+
+async fn wait_for_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("install SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}

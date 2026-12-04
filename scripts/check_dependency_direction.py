@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Fails when the hexagonal dependency direction is broken (decision D1).
+
+Rules, read from `cargo metadata`:
+- rustdrive-domain depends on no other workspace crate.
+- rustdrive-application depends only on rustdrive-domain.
+- Only the binary may depend on adapter (crates/adapters/*) or interface (crates/interfaces/*)
+  crates; dev-dependencies (tests) are exempt. Crates are classified by directory, so new
+  adapters and interfaces are covered without editing this script.
+- rustdrive-cli never depends on Termite (decision D10).
+
+Usage: scripts/check_dependency_direction.py [--manifest-path Cargo.toml]
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+MAY_USE_ADAPTERS = {"rustdrive"}
+ALLOWED_CORE = {
+    "rustdrive-domain": set(),
+    "rustdrive-application": {"rustdrive-domain"},
+}
+
+
+def workspace_deps(argv):
+    cmd = ["cargo", "metadata", "--format-version", "1", "--no-deps", *argv]
+    meta = json.loads(subprocess.check_output(cmd))
+    names = {p["name"] for p in meta["packages"]}
+    kinds = {p["name"]: crate_kind(p["manifest_path"]) for p in meta["packages"]}
+    graph = {}
+    for pkg in meta["packages"]:
+        normal = {
+            d["name"]
+            for d in pkg["dependencies"]
+            if d["name"] in names and d.get("kind") in (None, "normal", "build")
+        }
+        every = {d["name"] for d in pkg["dependencies"]}
+        graph[pkg["name"]] = (normal, every)
+    return graph, kinds
+
+
+def crate_kind(manifest_path):
+    """'adapter', 'interface' or None, from the crate's directory under crates/."""
+    parts = Path(manifest_path).parts
+    if "crates" not in parts:
+        return None
+    group = parts[parts.index("crates") + 1]
+    return {"adapters": "adapter", "interfaces": "interface"}.get(group)
+
+
+def violations(graph, kinds):
+    adapters = {n for n, k in kinds.items() if k == "adapter"}
+    interfaces = {n for n, k in kinds.items() if k == "interface"}
+    found = []
+    for crate, (normal, every) in sorted(graph.items()):
+        if crate in ALLOWED_CORE:
+            extra = normal - ALLOWED_CORE[crate]
+            if extra:
+                found.append(f"{crate} must not depend on {sorted(extra)}")
+        uses_adapters = normal & adapters
+        if uses_adapters and crate not in MAY_USE_ADAPTERS:
+            found.append(f"{crate} must not depend on adapters {sorted(uses_adapters)}")
+        uses_interfaces = normal & interfaces
+        if uses_interfaces and crate not in MAY_USE_ADAPTERS:
+            found.append(f"{crate} must not depend on interfaces {sorted(uses_interfaces)}")
+        if crate == "rustdrive-cli" and any(n.startswith("termite") for n in every):
+            found.append("rustdrive-cli must not depend on Termite")
+    return found
+
+
+def main():
+    found = violations(*workspace_deps(sys.argv[1:]))
+    for line in found:
+        print(f"dependency direction violated: {line}", file=sys.stderr)
+    if not found:
+        print("dependency direction OK")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
