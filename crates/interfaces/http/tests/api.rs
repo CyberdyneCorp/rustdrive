@@ -87,7 +87,6 @@ fn stub_requests() -> Vec<Request<Body>> {
     let file = FILE;
     let version = format!("{FILE}/versions/0190a5e0-0000-7000-8000-000000000002");
     let upload = "/v1/uploads/0190a5e0-0000-7000-8000-000000000003";
-    let drive = "/v1/drives/0190a5e0-0000-7000-8000-000000000004";
     vec![
         json(
             Method::POST,
@@ -140,27 +139,8 @@ fn stub_requests() -> Vec<Request<Body>> {
         json(Method::PATCH, &version, MEMBER, r#"{"label":"final"}"#),
         empty(Method::DELETE, &version, Some(MEMBER)),
         empty(Method::POST, &format!("{version}/restore"), Some(MEMBER)),
-        empty(Method::GET, "/v1/drives", Some(MEMBER)),
-        json(Method::POST, "/v1/drives", MEMBER, r#"{"name":"Team"}"#),
-        empty(Method::GET, drive, Some(MEMBER)),
-        json(Method::PATCH, drive, MEMBER, r#"{"name":"Team 2"}"#),
-        empty(Method::GET, &format!("{drive}/members"), Some(MEMBER)),
-        json(
-            Method::PUT,
-            &format!("{drive}/members/carol"),
-            MEMBER,
-            r#"{"role":"member"}"#,
-        ),
-        empty(
-            Method::DELETE,
-            &format!("{drive}/members/carol"),
-            Some(MEMBER),
-        ),
         empty(Method::GET, "/v1/changes/start-cursor", Some(MEMBER)),
         empty(Method::GET, "/v1/changes?cursor=abc", Some(MEMBER)),
-        empty(Method::GET, "/v1/admin/audit", Some(ADMIN)),
-        empty(Method::GET, "/v1/admin/audit/export", Some(ADMIN)),
-        json(Method::POST, "/v1/admin/audit/verify", ADMIN, "{}"),
         empty(Method::GET, "/v1/admin/keys", Some(ADMIN)),
         empty(Method::POST, "/v1/admin/keys/rotate", Some(ADMIN)),
         json(

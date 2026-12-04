@@ -67,7 +67,7 @@ jobs:
           done
           docker logs blob
           exit 1
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --no-fail-fast
         env:
           RUSTDRIVE_REQUIRE_CONFORMANCE: "1"
           RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
