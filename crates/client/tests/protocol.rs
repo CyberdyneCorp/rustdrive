@@ -1,17 +1,14 @@
 //! Wire behavior the 501 stubs cannot show: what the client sends (credentials, tenant,
 //! queries, conditional and idempotency headers, tus headers) and how it reads answers
-//! (success bodies, problem+json, other errors, pages, ranges). A scripted in-process server
-//! records each request and replays canned answers.
+//! (success bodies, problem+json, other errors, pages, ranges), against a scripted server.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+mod scripted;
+
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Request, State};
-use axum::http::{HeaderMap, Method};
-use axum::response::Response;
+use axum::http::Method;
 use rustdrive_client::types::ErrorCode;
 use rustdrive_client::types::files::{FileList, ListFilesQuery, OrderBy, UpdateFileRequest};
 use rustdrive_client::{
@@ -20,87 +17,7 @@ use rustdrive_client::{
 use serde_json::json;
 use uuid::Uuid;
 
-#[derive(Debug, Clone)]
-struct Seen {
-    method: Method,
-    uri: String,
-    headers: HeaderMap,
-    body: Bytes,
-}
-
-impl Seen {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).map(|v| v.to_str().unwrap())
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-struct Script {
-    seen: Arc<Mutex<Vec<Seen>>>,
-    answers: Arc<Mutex<VecDeque<Response>>>,
-}
-
-impl Script {
-    fn answer(&self, response: Response) -> &Self {
-        self.answers.lock().unwrap().push_back(response);
-        self
-    }
-
-    fn seen(&self) -> Vec<Seen> {
-        self.seen.lock().unwrap().clone()
-    }
-}
-
-async fn replay(State(script): State<Script>, request: Request) -> Response {
-    let (parts, body) = request.into_parts();
-    let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-    script.seen.lock().unwrap().push(Seen {
-        method: parts.method,
-        uri: parts.uri.to_string(),
-        headers: parts.headers,
-        body,
-    });
-    script
-        .answers
-        .lock()
-        .unwrap()
-        .pop_front()
-        .expect("an answer is scripted for every request")
-}
-
-/// Serves the script on a loopback port; returns it with the server's base URL.
-async fn serve() -> (Script, String) {
-    let script = Script::default();
-    let app = axum::Router::new()
-        .fallback(replay)
-        .with_state(script.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (script, format!("http://{addr}"))
-}
-
-/// A scripted server and a client with a bearer token pointed at it.
-async fn scripted() -> (Script, Client) {
-    let (script, base) = serve().await;
-    (script, Client::new(&base).unwrap().with_token("tok"))
-}
-
-fn answer(status: u16, headers: &[(&str, &str)], body: impl Into<Body>) -> Response {
-    let mut builder = Response::builder().status(status);
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    builder.body(body.into()).unwrap()
-}
-
-fn json_answer(status: u16, value: &serde_json::Value) -> Response {
-    answer(
-        status,
-        &[("content-type", "application/json")],
-        value.to_string(),
-    )
-}
+use crate::scripted::{Script, answer, json_answer, scripted, serve};
 
 fn file_json(id: Uuid, name: &str) -> serde_json::Value {
     json!({

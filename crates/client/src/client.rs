@@ -94,6 +94,37 @@ impl Client {
         builder
     }
 
+    /// A request to a public token route (`/v1/s/...`, `/v1/r/...`): the token in the path is
+    /// the credential, so the tenant header is never sent, and the bearer token only when
+    /// `bearer` says so (an optional sign-in on `/v1/r`).
+    pub(crate) fn public_request(
+        &self,
+        method: Method,
+        segments: &[&str],
+        bearer: Bearer,
+    ) -> RequestBuilder {
+        let builder = self.http.request(method, self.url(segments));
+        match (&self.token, bearer) {
+            (Some(token), Bearer::IfSet) => builder.bearer_auth(token),
+            _ => builder,
+        }
+    }
+
+    /// Sends a public token request. Transport errors lose their URL, which holds the token.
+    pub(crate) async fn send_public(&self, builder: RequestBuilder) -> Result<Response> {
+        self.send(builder).await.map_err(Error::without_url)
+    }
+
+    /// Sends a public token request and decodes the JSON answer, like [`Client::send_public`].
+    pub(crate) async fn json_public<T: DeserializeOwned>(
+        &self,
+        builder: RequestBuilder,
+    ) -> Result<T> {
+        decode(self.send_public(builder).await?)
+            .await
+            .map_err(Error::without_url)
+    }
+
     /// Sends the request; a status other than 2xx or 304 becomes an [`Error`].
     pub(crate) async fn send(&self, builder: RequestBuilder) -> Result<Response> {
         let response = builder.send().await?;
@@ -115,6 +146,26 @@ impl Client {
         let response = self.send(builder).await?;
         Ok(response.headers().clone())
     }
+}
+
+/// Whether a public token request carries the client's bearer token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bearer {
+    /// Never (`/v1/s`: a share link is anonymous).
+    Never,
+    /// When the client has one (`/v1/r`: a signed-in uploader is named from their identity).
+    IfSet,
+}
+
+/// A public token as a path segment. URL building drops `.` and `..` segments, so those (and
+/// the empty string) would silently address another path; they are refused without a request.
+pub(crate) fn token_segment(token: &str) -> Result<&str> {
+    if matches!(token, "" | "." | "..") {
+        return Err(Error::InvalidRequest(
+            "a public token cannot be empty, `.` or `..`".into(),
+        ));
+    }
+    Ok(token)
 }
 
 /// Decodes a JSON success body.
@@ -179,6 +230,22 @@ mod tests {
             Client::new("not a url"),
             Err(Error::InvalidRequest(_))
         ));
+    }
+
+    #[test]
+    fn dot_segments_are_not_public_tokens() {
+        for token in ["", ".", ".."] {
+            assert!(matches!(
+                token_segment(token),
+                Err(Error::InvalidRequest(_))
+            ));
+        }
+        assert_eq!(token_segment("...").unwrap(), "...");
+        let client = Client::new("http://localhost").unwrap();
+        assert_eq!(
+            client.url(&["v1", "r", "a/b?c", "uploads"]).path(),
+            "/v1/r/a%2Fb%3Fc/uploads"
+        );
     }
 
     #[test]

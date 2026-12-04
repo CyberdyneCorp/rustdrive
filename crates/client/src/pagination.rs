@@ -5,7 +5,13 @@ use std::future::Future;
 
 use rustdrive_api_types::admin::{AuditEntry, AuditPage, Job, JobList};
 use rustdrive_api_types::drives::{Drive, DriveList, DriveMember, DriveMemberList};
+use rustdrive_api_types::file_requests::{FileRequest, FileRequestList};
 use rustdrive_api_types::files::{File, FileList};
+use rustdrive_api_types::links::{PublicNode, PublicShare, ShareLink, ShareLinkList};
+use rustdrive_api_types::sharing::{
+    Group, GroupList, GroupMember, GroupMemberList, Permission, PermissionList, SharedItem,
+    SharedWithMeList,
+};
 use rustdrive_api_types::versions::{Version, VersionList};
 
 use crate::error::{Error, Result};
@@ -33,6 +39,14 @@ page!(DriveMemberList, DriveMember, members);
 page!(VersionList, Version, versions);
 page!(AuditPage, AuditEntry, entries);
 page!(JobList, Job, jobs);
+page!(PermissionList, Permission, permissions);
+page!(SharedWithMeList, SharedItem, items);
+page!(GroupList, Group, groups);
+page!(GroupMemberList, GroupMember, members);
+page!(ShareLinkList, ShareLink, links);
+page!(FileRequestList, FileRequest, requests);
+// The children of a folder opened through a share link.
+page!(PublicShare, PublicNode, children);
 
 /// Fetches every page and returns all items in order. `fetch` receives the page token to send
 /// (`None` for the first page). Fails with [`Error::PageTokenRepeated`] when the server sends a
