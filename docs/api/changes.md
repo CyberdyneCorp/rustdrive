@@ -24,7 +24,7 @@ Each change carries IDs and the changed fields, never file content:
 }
 ```
 
-Kinds: `file.created`, `file.updated`, `file.moved`, `file.renamed`, `file.trashed`, `file.restored`, `file.deleted`, `file.starred`, `file.unstarred`, `version.created`, `version.updated`, `version.deleted`, `trash.emptied`, `drive.created`, `drive.updated`, `drive.member_added`, `drive.member_removed`. A client ignores kinds it does not know.
+Kinds: `file.created`, `file.updated`, `file.moved`, `file.renamed`, `file.trashed`, `file.restored`, `file.deleted`, `file.starred`, `file.unstarred`, `version.created`, `version.updated`, `version.deleted`, `trash.emptied`, `drive.created`, `drive.updated`, `drive.member_added`, `drive.member_removed`, `file_request.created`, `file_request.updated`, `file_request.closed`, `file_request.deleted`, `file_request.upload_received` (see [File requests](file-requests.md)). A client ignores kinds it does not know.
 
 ## Syncing
 
