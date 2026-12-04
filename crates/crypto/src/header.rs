@@ -5,7 +5,7 @@
 //! 0       4     magic "RDBL"
 //! 4       1     format version (1)
 //! 5       1     cipher id (1 = XChaCha20-Poly1305, 2 = AES-256-GCM)
-//! 6       4     key version (u32, big endian)
+//! 6       4     KEK version at write time (u32, big endian, informational)
 //! 10      4     plaintext segment size (u32, big endian)
 //! 14      n     nonce prefix (n = nonce length - 5: 19 or 7 bytes)
 //! ```
@@ -65,7 +65,10 @@ impl Header {
         self.cipher
     }
 
-    /// Version of the tenant KEK that wraps this blob's DEK.
+    /// Version of the tenant KEK that wrapped this blob's DEK when it was written.
+    ///
+    /// Informational only: rotation re-wraps the DEK without rewriting the blob, so this can
+    /// be stale. Select the unwrap KEK from the version stored with the wrapped DEK.
     pub const fn key_version(&self) -> u32 {
         self.key_version
     }

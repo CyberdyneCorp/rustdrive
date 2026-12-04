@@ -58,9 +58,11 @@ A blob is a header followed by segments.
 | 0 | 4 | Magic `RDBL` |
 | 4 | 1 | Format version, `1` |
 | 5 | 1 | Cipher: `1` = XChaCha20-Poly1305 (default), `2` = AES-256-GCM |
-| 6 | 4 | Key version of the tenant KEK that wraps the DEK (u32, big endian) |
+| 6 | 4 | KEK version at write time (u32, big endian), informational only; see below |
 | 10 | 4 | Plaintext segment size (u32, big endian), 1 MiB |
 | 14 | 19 or 7 | Random nonce prefix: the cipher's nonce length minus 5 |
+
+The key version records which tenant KEK wrapped the DEK when the blob was written. The header is associated data of every segment, so it can never change, while rotation re-wraps the DEK under a newer KEK. After a rotation the field is stale: it is informational only. The authoritative KEK version is the one stored next to the wrapped DEK (`blobs.key_version`), and it is that version, plus the matching `Kek::unwrap` context, that selects the KEK for unwrapping. Never pick the unwrap KEK from `Header::key_version()`.
 
 The header is 33 bytes for XChaCha20-Poly1305 and 21 bytes for AES-256-GCM. Each blob names its own cipher, so a tenant that switches to AES-256-GCM keeps reading its older blobs. Decoding an example header:
 
@@ -110,7 +112,7 @@ This is the STREAM construction (Hoang, Reyhanitabar, Rogaway and Vizár), plus 
 
 The counter is 32 bits, so a blob holds at most 2³² segments (4 PiB at 1 MiB).
 
-Nonce uniqueness: a random DEK encrypts exactly one blob. A convergent DEK is tied to one plaintext, so even if two uploads of the same content ever drew the same nonce prefix, the same key would encrypt the same plaintext under the same nonce, which reveals nothing new. The random prefix still makes the two ciphertexts different.
+Nonce uniqueness: a random DEK encrypts exactly one blob (but see the nonce-safety rule for resumed uploads below). A convergent DEK is tied to one plaintext, but every upload of that content draws a fresh random nonce prefix. If two such uploads drew the same prefix, the same key would encrypt the same plaintext under the same nonces. That is harmless only when the associated data, the whole header, is identical too, because then the ciphertexts are identical. If the headers differ (for example the same content written again under a newer KEK version after the first blob was purged), the same nonce would be used with different associated data, which reuses the Poly1305 or GHASH one-time key and allows forgeries. The chance of a prefix collision among `k` uploads of the same content is about `k² / 2^153` for XChaCha20-Poly1305 (19-byte prefix), which is negligible, and about `k² / 2^57` for AES-256-GCM (7-byte prefix), which is small but not negligible for very large `k`. In practice dedup by locator means identical content is normally stored once and not re-encrypted at all.
 
 ## API
 
@@ -141,12 +143,13 @@ assert_eq!(plain, b"hello world");
 
 ### Resuming across tus chunks and nodes
 
-tus chunks are multiples of 5 MiB except the last (decision A7), so every chunk boundary is also a segment boundary. At the end of a non-final chunk, `Encryptor::checkpoint()` returns an `EncryptorState`: the header (cipher, key version, segment size, nonce prefix) and the next segment index. It contains no key and no plaintext, so it can be stored with the upload as `to_bytes()`. The DEK is stored wrapped, as for any blob.
+tus chunks are multiples of 5 MiB except the last (decision A7), so every chunk boundary is also a segment boundary. At the end of a non-final chunk, `Encryptor::checkpoint()` returns an `EncryptorState`: the header (cipher, key version, segment size, nonce prefix), the next segment index and a 16-byte key check value (`HMAC-SHA256(DEK, "rustdrive/v1/dek-check" ‖ nonce prefix)`, truncated). It contains no key and no plaintext, so it can be stored with the upload as `to_bytes()`. The DEK is stored wrapped, as for any blob.
 
 The next chunk, on any node, calls `Encryptor::resume(&dek, state, upload_offset)`:
 
 - `checkpoint` fails with `UnalignedCheckpoint` if plaintext is buffered mid-segment, so a misaligned chunk can never leave plaintext that would have to be persisted.
-- `resume` fails with `OffsetMismatch` unless `upload_offset` equals the checkpoint's plaintext offset.
+- `resume` fails with `OffsetMismatch` unless `upload_offset` equals the checkpoint's plaintext offset, and with `KeyMismatch` (constant-time comparison of the key check value) if the DEK is not the one the checkpoint was taken with.
+- `EncryptorState::from_bytes` fails with `MalformedState` on a corrupt state, including a segment counter above `u32::MAX`.
 - `EncryptorState::ciphertext_offset()` is the number of ciphertext bytes written so far, header included, for multipart bookkeeping.
 
 ```rust
@@ -177,6 +180,8 @@ encryptor.finish(&mut blob).unwrap();
 assert_eq!(decrypt(&dek, &blob).unwrap(), data);
 ```
 
+**Nonce safety.** Segment nonces are deterministic (`prefix ‖ index ‖ flag`), so resuming the same checkpoint twice encrypts under the same DEK, nonces and associated data again. That is harmless only when both runs encrypt byte-identical plaintext. Different plaintext from the same checkpoint leaks the XOR of the two plaintexts and the one-time authentication key (Poly1305 `r, s` or GHASH `H`), which allows forgeries for that blob. Example: a node uploads a staged part, crashes before persisting the new checkpoint, and the client retries the chunk with different bytes. The upload layer must therefore either persist the new checkpoint atomically with the staged ciphertext it covers, or, when a chunk fails after any of its ciphertext may have been stored, restart the blob with a fresh header (new nonce prefix) or a fresh DEK. A checkpoint must never be reused for different plaintext.
+
 ### Random access (Range downloads)
 
 `Layout` maps plaintext ranges to segments and ciphertext offsets; `SegmentCipher::decrypt_segment(i, last, bytes)` decrypts one segment on its own.
@@ -199,7 +204,7 @@ let span = layout.ciphertext_range_for(Layout::suffix(10, len), len).unwrap(); /
 let cipher = SegmentCipher::new(&dek, header);
 let mut plain = Vec::new();
 for i in span.segments.clone() {
-    let range = layout.segment_range(i, len);
+    let range = layout.segment_range(i, len).unwrap();
     let bytes = &blob[range.start as usize..range.end as usize];
     plain.extend(cipher.decrypt_segment(i, layout.is_last(i, len), bytes).unwrap());
 }
@@ -208,17 +213,18 @@ assert_eq!(&plain[skip..skip + span.len as usize], &data[30..]);
 ```
 
 - `ciphertext_range_for(start..end, len)` clamps `end` to `len`, returns `EmptyRange` for an empty range and `RangeNotSatisfiable` (HTTP 416) when `start >= len`.
+- `segment_range(i, len)` returns `RangeNotSatisfiable` for an index past the final segment.
 - `Layout::suffix(n, len)` turns `bytes=-n` into a plaintext range.
 - `Layout::plaintext_len(ciphertext_len)` rejects lengths no plaintext encodes to (a truncated object).
 
 ### Resumable SHA-256
 
-The convergent DEK and the locator need the plaintext's SHA-256. For tus uploads the hash spans chunks and nodes: `ResumableSha256::checkpoint()` serializes the state (`sha2`'s `SerializableState`), and `ResumableSha256::resume(state, offset)` restores it. Like the encryptor, it only checkpoints on a 64-byte block boundary, so the saved state never contains plaintext, and it rejects a resume at the wrong offset.
+The convergent DEK and the locator need the plaintext's SHA-256. For tus uploads the hash spans chunks and nodes: `ResumableSha256::checkpoint()` serializes the state (`sha2`'s `SerializableState`), and `ResumableSha256::resume(state, offset)` restores it. Like the encryptor, it only checkpoints on a 64-byte block boundary, so the saved state never contains plaintext, and it rejects a resume at the wrong offset. The checkpoint is `version ‖ sha2 state`: the byte count is read from the block counter inside the `sha2` state rather than stored separately, so it cannot disagree with the state, and a state with buffered bytes is rejected as `MalformedState`.
 
 ## Errors
 
-`CryptoError::Integrity` covers every authentication failure (tampering, truncation, extension, reordering, wrong key). Other variants describe malformed inputs (`MalformedHeader`, `UnsupportedVersion`, `UnknownCipher`, `InvalidSegmentSize`, `MalformedState`, `MalformedWrappedKey`), resume misuse (`UnalignedCheckpoint`, `OffsetMismatch`), range errors (`EmptyRange`, `RangeNotSatisfiable`), `TooLarge` (over 2³² segments) and `Random` (the OS RNG failed).
+`CryptoError::Integrity` covers every authentication failure (tampering, truncation, extension, reordering, wrong key). Other variants describe malformed inputs (`MalformedHeader`, `UnsupportedVersion`, `UnknownCipher`, `InvalidSegmentSize`, `MalformedState`, `MalformedWrappedKey`), resume misuse (`UnalignedCheckpoint`, `OffsetMismatch`, `KeyMismatch`), range errors (`EmptyRange`, `RangeNotSatisfiable`), `TooLarge` (over 2³² segments) and `Random` (the OS RNG failed).
 
 ## Tests
 
-`cargo test -p rustdrive-crypto` covers round trips with both ciphers, truncation, extension, segment swap, header and bit-flip tampering, a property test over sizes and chunkings, resume across checkpoints, range arithmetic (suffix, cross-segment, empty, out of range), known-answer tests (RFC 5869 HKDF, RFC 4231 HMAC, the XChaCha20-Poly1305 draft vector, a NIST AES-256-GCM vector, and a pinned wrapped-key encoding), and zeroization of keys on drop.
+`cargo test -p rustdrive-crypto` covers round trips with both ciphers, truncation, extension, segment swap, header and bit-flip tampering, a property test over sizes and chunkings, resume across checkpoints (including oversized counters and a wrong DEK), range arithmetic (suffix, cross-segment, empty, out of range), known-answer tests (RFC 5869 HKDF, RFC 4231 HMAC, the XChaCha20-Poly1305 draft vector, a NIST AES-256-GCM vector, and a pinned wrapped-key encoding), and zeroization of keys on drop.

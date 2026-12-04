@@ -81,8 +81,21 @@ impl Layout {
         Ok(full * self.segment_size + rest - TAG)
     }
 
-    /// Absolute ciphertext range of segment `index` in a `plain_len`-byte blob.
-    pub const fn segment_range(&self, index: u64, plain_len: u64) -> Range<u64> {
+    /// Absolute ciphertext range of segment `index` in a `plain_len`-byte blob, or
+    /// [`CryptoError::RangeNotSatisfiable`] if the blob has no such segment.
+    pub const fn segment_range(
+        &self,
+        index: u64,
+        plain_len: u64,
+    ) -> Result<Range<u64>, CryptoError> {
+        if index >= self.segment_count(plain_len) {
+            return Err(CryptoError::RangeNotSatisfiable);
+        }
+        Ok(self.segment_range_unchecked(index, plain_len))
+    }
+
+    /// [`Layout::segment_range`] for an index known to be in range.
+    const fn segment_range_unchecked(&self, index: u64, plain_len: u64) -> Range<u64> {
         let start = self.header_len + index * (self.segment_size + TAG);
         let plain = if self.is_last(index, plain_len) {
             plain_len % self.segment_size
@@ -112,8 +125,8 @@ impl Layout {
         let last = (end - 1) / self.segment_size;
         Ok(SegmentSpan {
             segments: first..last + 1,
-            ciphertext: self.segment_range(first, plain_len).start
-                ..self.segment_range(last, plain_len).end,
+            ciphertext: self.segment_range_unchecked(first, plain_len).start
+                ..self.segment_range_unchecked(last, plain_len).end,
             skip: range.start - first * self.segment_size,
             len: end - range.start,
         })
@@ -166,12 +179,20 @@ mod tests {
         let plain = 40;
         let mut offset = layout.header_len();
         for i in 0..layout.segment_count(plain) {
-            let r = layout.segment_range(i, plain);
+            let r = layout.segment_range(i, plain).unwrap();
             assert_eq!(r.start, offset);
             offset = r.end;
         }
         assert_eq!(offset, layout.ciphertext_len(plain));
         assert!(layout.is_last(2, plain));
+        assert_eq!(
+            layout.segment_range(layout.segment_count(plain), plain),
+            Err(CryptoError::RangeNotSatisfiable)
+        );
+        assert_eq!(
+            layout.segment_range(10, plain),
+            Err(CryptoError::RangeNotSatisfiable)
+        );
         assert!(!layout.is_last(1, plain));
     }
 

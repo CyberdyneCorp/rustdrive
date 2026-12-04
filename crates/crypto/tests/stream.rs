@@ -50,7 +50,9 @@ impl Fixture {
     }
 
     fn segment(&self, i: u64) -> std::ops::Range<usize> {
-        let r = Layout::of(&self.header).segment_range(i, self.plain.len() as u64);
+        let r = Layout::of(&self.header)
+            .segment_range(i, self.plain.len() as u64)
+            .unwrap();
         r.start as usize..r.end as usize
     }
 
@@ -374,7 +376,7 @@ fn decrypt_range(
     let cipher = SegmentCipher::new(dek, header.clone());
     let mut plain = Vec::new();
     for i in span.segments.clone() {
-        let r = layout.segment_range(i, len);
+        let r = layout.segment_range(i, len).unwrap();
         let bytes = &blob[r.start as usize..r.end as usize];
         assert!(span.ciphertext.contains(&r.start) && r.end <= span.ciphertext.end);
         plain.extend(
