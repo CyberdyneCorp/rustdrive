@@ -40,7 +40,9 @@ pub use rebac::{
     BulkCheck, Check, Lookup, ObjectRef, ObjectType, RelSubject, Relation, Relationship,
     RelationshipBatch, RelationshipOp,
 };
-pub use sharing::{Grant, ScopedSubject, ShareRole, Subject, SubjectKind, ensure_owner_remains};
+pub use sharing::{
+    Grant, ScopedSubject, ShareRole, Subject, SubjectKind, SubjectRecord, ensure_owner_remains,
+};
 pub use tenant::{Cipher, KekState, KekVersion, KeyRotation, RotationState, Tenant, TenantKek};
 pub use tree::{DepthLimit, Placement};
 pub use upload::{CHUNK_MULTIPLE, Upload, UploadPart, UploadState, UploadTarget};

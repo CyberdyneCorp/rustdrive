@@ -135,7 +135,7 @@ impl RebacPort for CachedRebac {
 mod tests {
     use super::*;
     use rustdrive_domain::{
-        Access, NodeId, ObjectRef, Relationship, RelationshipOp, ScopedSubject, ShareRole, Subject,
+        Access, NodeId, ObjectRef, Relationship, RelationshipOp, ScopedSubject, ShareRole,
         SubjectId, TenantId,
     };
     use uuid::Uuid;
@@ -153,13 +153,13 @@ mod tests {
     }
 
     fn viewer(who: &str) -> RelationshipBatch {
-        let user = ScopedSubject::new(T, Subject::User(SubjectId::new(who)));
+        let user = ScopedSubject::caller(T, SubjectId::new(who));
         let r = Relationship::grant(file(), ShareRole::Viewer, &user).unwrap();
         RelationshipBatch::new(vec![RelationshipOp::Write(r)]).unwrap()
     }
 
     fn revoke(who: &str) -> RelationshipBatch {
-        let user = ScopedSubject::new(T, Subject::User(SubjectId::new(who)));
+        let user = ScopedSubject::caller(T, SubjectId::new(who));
         let r = Relationship::grant(file(), ShareRole::Viewer, &user).unwrap();
         RelationshipBatch::new(vec![RelationshipOp::Delete(r)]).unwrap()
     }

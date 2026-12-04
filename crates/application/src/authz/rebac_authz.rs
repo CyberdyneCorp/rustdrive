@@ -7,18 +7,21 @@
 //!
 //! It fails closed: an undetermined decision or an unreachable graph is 503 `unavailable`,
 //! never a denial and never an allow.
+//!
+//! Listings never page `lookup_resources`: Pyloros answers 503 once its walk passes 10,000
+//! objects or 20,000 relationship rows, and the walk from one drive membership covers every
+//! node of the drive through the `parent` tuples. Candidates come from Postgres instead (drive
+//! membership rows, `share_index`) and one bulk check confirms them (design D-2.5).
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rustdrive_domain::rebac::{MAX_BULK_CHECKS, MAX_LOOKUP_PAGE, MAX_LOOKUP_RESULTS};
-use rustdrive_domain::{
-    Access, BulkCheck, DomainError, DriveId, Lookup, NodeId, ObjectRef, ObjectType,
-};
+use rustdrive_domain::rebac::MAX_BULK_CHECKS;
+use rustdrive_domain::{Access, BulkCheck, DomainError, DriveId, NodeId, ObjectRef};
 
 use crate::context::RequestContext;
 use crate::error::AppError;
-use crate::ports::{AuthzPort, Decision, LookupPage, RebacPort};
+use crate::ports::{AuthzPort, Decision, RebacPort};
 use crate::uow::UnitOfWork;
 
 /// Objects per bulk check: each needs one item per access level.
@@ -29,11 +32,23 @@ const OBJECTS_PER_BULK: usize = MAX_BULK_CHECKS / Access::ALL.len();
 pub struct RebacAuthz {
     rebac: Arc<dyn RebacPort>,
     uow: Arc<dyn UnitOfWork>,
+    memberships: Arc<dyn AuthzPort>,
 }
 
 impl RebacAuthz {
-    pub fn new(rebac: Arc<dyn RebacPort>, uow: Arc<dyn UnitOfWork>) -> Self {
-        Self { rebac, uow }
+    /// `memberships` names the candidate drives of [`AuthzPort::readable_drives`]: the
+    /// phase-1 Postgres `AuthzPort`, which reads drive membership rows. The graph has the final
+    /// say on each candidate.
+    pub fn new(
+        rebac: Arc<dyn RebacPort>,
+        uow: Arc<dyn UnitOfWork>,
+        memberships: Arc<dyn AuthzPort>,
+    ) -> Self {
+        Self {
+            rebac,
+            uow,
+            memberships,
+        }
     }
 
     /// The caller's highest access level on each object, in input order. An object of another
@@ -48,7 +63,7 @@ impl RebacAuthz {
             .iter()
             .copied()
             .enumerate()
-            .filter(|(_, o)| o.tenant == ctx.tenant)
+            .filter(|(_, o)| o.tenant() == ctx.tenant)
             .collect();
         for chunk in own.chunks(OBJECTS_PER_BULK) {
             let only: Vec<ObjectRef> = chunk.iter().map(|(_, o)| *o).collect();
@@ -145,33 +160,27 @@ impl AuthzPort for RebacAuthz {
         Ok(self.access_to(ctx, &[object]).await?.pop().flatten())
     }
 
+    /// The drives the membership rows name, each confirmed (and its level read) by the graph.
     async fn readable_drives(
         &self,
         ctx: &RequestContext,
     ) -> Result<Vec<(DriveId, Access)>, AppError> {
-        let lookup = Lookup {
-            tenant: ctx.tenant,
-            user: ctx.subject.clone(),
-            ty: ObjectType::Drive,
-            permission: Access::Read,
-        };
-        let mut drives = Vec::new();
-        let mut page = LookupPage::first(MAX_LOOKUP_PAGE);
-        loop {
-            let found = self.rebac.lookup_resources(&lookup, &page).await?;
-            drives.extend(found.objects);
-            match found.next {
-                Some(after) if drives.len() < MAX_LOOKUP_RESULTS => {
-                    page = LookupPage::after(after, page.limit);
-                }
-                _ => break,
-            }
-        }
-        let levels = self.access_to(ctx, &drives).await?;
-        Ok(drives
+        let candidates: Vec<DriveId> = self
+            .memberships
+            .readable_drives(ctx)
+            .await?
+            .into_iter()
+            .map(|(drive, _)| drive)
+            .collect();
+        let objects: Vec<ObjectRef> = candidates
             .iter()
+            .map(|d| ObjectRef::drive(ctx.tenant, *d))
+            .collect();
+        let levels = self.access_to(ctx, &objects).await?;
+        Ok(candidates
+            .into_iter()
             .zip(levels)
-            .filter_map(|(d, level)| level.map(|l| (DriveId::from_uuid(d.id), l)))
+            .filter_map(|(drive, level)| level.map(|l| (drive, l)))
             .collect())
     }
 }
@@ -180,7 +189,7 @@ impl AuthzPort for RebacAuthz {
 mod tests {
     use super::*;
     use rustdrive_domain::{
-        DriveRole, Relationship, ScopedSubject, ShareRole, Subject, SubjectId, TenantId,
+        DriveRole, Relationship, ScopedSubject, ShareRole, SubjectId, TenantId,
     };
     use uuid::Uuid;
 
@@ -196,7 +205,7 @@ mod tests {
     fn fixture() -> Fixture {
         let world = FakeWorld::new();
         let rebac = Arc::new(FakeRebac::default());
-        let authz = RebacAuthz::new(rebac.clone(), world.uow.clone());
+        let authz = RebacAuthz::new(rebac.clone(), world.uow.clone(), world.authz.clone());
         Fixture {
             world,
             rebac,
@@ -205,7 +214,7 @@ mod tests {
     }
 
     fn user(world: &FakeWorld, name: &str) -> ScopedSubject {
-        ScopedSubject::new(world.tenant(), Subject::User(SubjectId::new(name)))
+        ScopedSubject::caller(world.tenant(), SubjectId::new(name))
     }
 
     #[tokio::test]
@@ -244,6 +253,26 @@ mod tests {
                 .await
                 .unwrap(),
             [None, Some(Access::Comment)]
+        );
+    }
+
+    /// A membership row the graph does not confirm (not yet backfilled, or revoked) lists
+    /// nothing; the graph's level wins over the row's.
+    #[tokio::test]
+    async fn readable_drives_are_membership_candidates_confirmed_by_the_graph() {
+        let f = fixture();
+        let (drive, root) = f.world.personal_drive("alice").await;
+        let drive_ref = ObjectRef::drive(f.world.tenant(), drive.id);
+        let alice = f.world.ctx("alice");
+        assert_eq!(f.authz.readable_drives(&alice).await.unwrap(), []);
+        f.rebac.seed([
+            Relationship::parent(ObjectRef::node(&root), drive_ref).unwrap(),
+            Relationship::drive_role(drive_ref, DriveRole::Member, &user(&f.world, "alice"))
+                .unwrap(),
+        ]);
+        assert_eq!(
+            f.authz.readable_drives(&alice).await.unwrap(),
+            [(drive.id, Access::Read)]
         );
     }
 

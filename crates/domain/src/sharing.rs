@@ -11,6 +11,7 @@ use crate::Timestamp;
 use crate::access::{Access, UnknownName};
 use crate::error::DomainError;
 use crate::ids::{GroupId, NodeId, OrgId, PermissionId, SubjectId, TenantId};
+use crate::tenant::Tenant;
 
 /// Who a node can be shared with.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -71,18 +72,66 @@ impl SubjectKind {
     }
 }
 
-/// A subject together with the tenant the use case resolved it in: the tenant a user is a
-/// member of, a group's tenant, or the tenant an organization is. Every relationship and check
-/// compares it with the object's tenant before reaching a port (task 2.6).
+/// What a tenant-scoped lookup found about a subject named in a request: the tenant it
+/// belongs to. Built only by repositories and directory ports that read the subject within a
+/// tenant (the group repository, the tenant's member directory); never from request input.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ScopedSubject {
+pub struct SubjectRecord {
     pub tenant: TenantId,
     pub subject: Subject,
 }
 
+/// A subject together with the tenant it belongs to. Every relationship and check compares it
+/// with the object's tenant before reaching a port (task 2.6).
+///
+/// The fields are private and there are three ways to get one, each tied to where the tenant
+/// comes from, so a request cannot pair the caller's tenant with another tenant's group:
+/// [`ScopedSubject::caller`] (the verified token), [`ScopedSubject::org_of`] (the tenant
+/// record) and [`ScopedSubject::resolve`] (a tenant-scoped lookup). Pyloros object ids do not
+/// encode the tenant, so this is what keeps another tenant's group out of the graph.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ScopedSubject {
+    tenant: TenantId,
+    subject: Subject,
+}
+
 impl ScopedSubject {
-    pub fn new(tenant: TenantId, subject: Subject) -> Self {
-        Self { tenant, subject }
+    /// The authenticated caller, in the tenant their verified token was resolved to. Use only
+    /// with a request context's own tenant and subject.
+    pub fn caller(tenant: TenantId, user: SubjectId) -> Self {
+        Self {
+            tenant,
+            subject: Subject::User(user),
+        }
+    }
+
+    /// The organization a tenant is.
+    pub fn org_of(tenant: &Tenant) -> Self {
+        Self {
+            tenant: tenant.id,
+            subject: Subject::Org(tenant.org.clone()),
+        }
+    }
+
+    /// A subject named in a request (a grantee user, a group), as a tenant-scoped lookup in
+    /// `tenant` found it. Unknown subjects and subjects of another tenant fail alike with
+    /// [`DomainError::CrossTenant`] (422 `invalid_subject`), so the answer reveals nothing.
+    pub fn resolve(tenant: TenantId, found: Option<SubjectRecord>) -> Result<Self, DomainError> {
+        match found {
+            Some(record) if record.tenant == tenant => Ok(Self {
+                tenant,
+                subject: record.subject,
+            }),
+            _ => Err(DomainError::CrossTenant),
+        }
+    }
+
+    pub fn tenant(&self) -> TenantId {
+        self.tenant
+    }
+
+    pub fn subject(&self) -> &Subject {
+        &self.subject
     }
 
     /// Fails with [`DomainError::CrossTenant`] unless the subject belongs to `tenant`.
@@ -186,12 +235,12 @@ impl Grant {
     ) -> Result<Grant, DomainError> {
         let (tenant, node) = node;
         subject.ensure_in(tenant)?;
-        role.ensure_allowed_for(subject.subject.kind())?;
+        role.ensure_allowed_for(subject.subject().kind())?;
         Ok(Grant {
             id,
             tenant,
             node,
-            subject: subject.subject,
+            subject: subject.subject().clone(),
             role,
             granted_by: by.0,
             granted_at: by.1,
@@ -199,7 +248,8 @@ impl Grant {
     }
 }
 
-/// The last-owner rule: a personal-drive node keeps exactly one owner. Changing `current` to
+/// The last-owner rule: a personal-drive node keeps at least one owner (user grants may give
+/// `owner` to several users; transfer-ownership moves one). Changing `current` to
 /// `new` (`None` revokes) fails when it would remove the node's only owner grant. Shared-drive
 /// nodes are owned by the drive, whose organizers manage them, so the rule does not apply.
 pub fn ensure_owner_remains(
@@ -225,6 +275,10 @@ mod tests {
         TenantId::from_uuid(Uuid::from_u128(n))
     }
 
+    fn scoped(t: TenantId, subject: Subject) -> ScopedSubject {
+        ScopedSubject::resolve(t, Some(SubjectRecord { tenant: t, subject })).unwrap()
+    }
+
     fn grant(subject: ScopedSubject, role: ShareRole) -> Result<Grant, DomainError> {
         Grant::new(
             PermissionId::from_uuid(Uuid::from_u128(1)),
@@ -247,8 +301,7 @@ mod tests {
 
     #[test]
     fn groups_and_organizations_hold_only_some_roles() {
-        let group =
-            ScopedSubject::new(tenant(0xA), Subject::Group(GroupId::from_uuid(Uuid::nil())));
+        let group = scoped(tenant(0xA), Subject::Group(GroupId::from_uuid(Uuid::nil())));
         assert!(grant(group.clone(), ShareRole::Editor).is_ok());
         let err = grant(group, ShareRole::Owner).unwrap_err();
         assert_eq!(
@@ -256,7 +309,7 @@ mod tests {
             "a group can be granted only: viewer, editor"
         );
 
-        let org = ScopedSubject::new(tenant(0xA), Subject::Org(OrgId::new("acme")));
+        let org = scoped(tenant(0xA), Subject::Org(OrgId::new("acme")));
         assert!(grant(org.clone(), ShareRole::Viewer).is_ok());
         assert!(matches!(
             grant(org, ShareRole::Editor),
@@ -266,11 +319,31 @@ mod tests {
 
     #[test]
     fn a_subject_of_another_tenant_cannot_be_granted() {
-        let outsider = ScopedSubject::new(tenant(0xB), Subject::User(SubjectId::new("u")));
+        let outsider = ScopedSubject::caller(tenant(0xB), SubjectId::new("u"));
         assert_eq!(
             grant(outsider, ShareRole::Viewer),
             Err(DomainError::CrossTenant)
         );
+    }
+
+    #[test]
+    fn a_requested_subject_resolves_only_from_a_lookup_in_the_same_tenant() {
+        let group = Subject::Group(GroupId::from_uuid(Uuid::from_u128(7)));
+        let theirs = SubjectRecord {
+            tenant: tenant(0xB),
+            subject: group.clone(),
+        };
+        assert_eq!(
+            ScopedSubject::resolve(tenant(0xA), Some(theirs)),
+            Err(DomainError::CrossTenant)
+        );
+        assert_eq!(
+            ScopedSubject::resolve(tenant(0xA), None),
+            Err(DomainError::CrossTenant),
+            "unknown answers like foreign"
+        );
+        let ours = scoped(tenant(0xA), group.clone());
+        assert_eq!((ours.tenant(), ours.subject()), (tenant(0xA), &group));
     }
 
     #[test]

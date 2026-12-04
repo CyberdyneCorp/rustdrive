@@ -106,9 +106,7 @@ impl PermissionRepo for FakeTx {
 
 #[cfg(test)]
 mod tests {
-    use rustdrive_domain::{
-        Grant, NodeId, PermissionId, ScopedSubject, ShareRole, Subject, SubjectId,
-    };
+    use rustdrive_domain::{Grant, NodeId, PermissionId, ScopedSubject, ShareRole, SubjectId};
     use uuid::Uuid;
 
     use crate::error::ErrorCode;
@@ -117,7 +115,7 @@ mod tests {
     use crate::uow::UnitOfWork;
 
     fn grant(world: &FakeWorld, n: u128, who: &str, role: ShareRole) -> Grant {
-        let user = ScopedSubject::new(world.tenant(), Subject::User(SubjectId::new(who)));
+        let user = ScopedSubject::caller(world.tenant(), SubjectId::new(who));
         Grant::new(
             PermissionId::from_uuid(Uuid::from_u128(n)),
             (world.tenant(), NodeId::from_uuid(Uuid::from_u128(1))),

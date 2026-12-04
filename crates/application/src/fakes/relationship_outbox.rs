@@ -200,7 +200,7 @@ mod tests {
 
     use rustdrive_domain::{
         NodeId, ObjectRef, Relationship, RelationshipBatch, RelationshipOp, ScopedSubject,
-        ShareRole, Subject, SubjectId,
+        ShareRole, SubjectId,
     };
     use uuid::Uuid;
 
@@ -214,7 +214,7 @@ mod tests {
     fn relationship(world: &FakeWorld, file: u128, who: &str) -> Relationship {
         let t = world.tenant();
         let file = ObjectRef::file(t, NodeId::from_uuid(Uuid::from_u128(file)));
-        let user = ScopedSubject::new(t, Subject::User(SubjectId::new(who)));
+        let user = ScopedSubject::caller(t, SubjectId::new(who));
         Relationship::grant(file, ShareRole::Viewer, &user).unwrap()
     }
 

@@ -66,12 +66,13 @@ impl ObjectType {
     }
 }
 
-/// One object of the graph, always in a tenant.
+/// One object of the graph, always in a tenant. The fields are private: an object is built
+/// from a tenant-scoped id, or from a lookup's answer in the lookup's tenant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectRef {
-    pub tenant: TenantId,
-    pub ty: ObjectType,
-    pub id: Uuid,
+    tenant: TenantId,
+    ty: ObjectType,
+    id: Uuid,
 }
 
 impl ObjectRef {
@@ -103,8 +104,25 @@ impl ObjectRef {
         }
     }
 
+    /// An object `lookup` answered with: of the lookup's type, in the lookup's tenant.
+    pub fn found_by(lookup: &Lookup, id: Uuid) -> Self {
+        Self::new(lookup.tenant, lookup.ty, id)
+    }
+
     fn new(tenant: TenantId, ty: ObjectType, id: Uuid) -> Self {
         Self { tenant, ty, id }
+    }
+
+    pub fn tenant(&self) -> TenantId {
+        self.tenant
+    }
+
+    pub fn ty(&self) -> ObjectType {
+        self.ty
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.id
     }
 
     fn ensure_same_tenant(&self, other: TenantId) -> Result<(), DomainError> {
@@ -182,9 +200,9 @@ pub enum RelSubject {
 
 impl RelSubject {
     fn of(subject: &ScopedSubject) -> RelSubject {
-        match &subject.subject {
+        match subject.subject() {
             Subject::User(id) => RelSubject::User(id.clone()),
-            Subject::Group(id) => RelSubject::Object(ObjectRef::group(subject.tenant, *id)),
+            Subject::Group(id) => RelSubject::Object(ObjectRef::group(subject.tenant(), *id)),
             Subject::Org(id) => RelSubject::Org(id.clone()),
         }
     }
@@ -208,7 +226,7 @@ impl Relationship {
     ) -> Result<Self, DomainError> {
         subject.ensure_in(object.tenant)?;
         ensure_node(object)?;
-        let relation = Relation::of_grant(role, subject.subject.kind())?;
+        let relation = Relation::of_grant(role, subject.subject().kind())?;
         Ok(Self::new(object, relation, RelSubject::of(subject)))
     }
 
@@ -239,7 +257,7 @@ impl Relationship {
                 "drive roles are written on drives",
             ));
         }
-        let relation = match (subject.subject.kind(), role) {
+        let relation = match (subject.subject().kind(), role) {
             (SubjectKind::User, DriveRole::Organizer) => Relation::Organizer,
             (SubjectKind::User, DriveRole::Member) => Relation::Member,
             (SubjectKind::Group, DriveRole::Member) => Relation::MemberGroup,
@@ -252,7 +270,7 @@ impl Relationship {
     /// `user` belongs to `group`.
     pub fn group_member(group: ObjectRef, user: &ScopedSubject) -> Result<Self, DomainError> {
         user.ensure_in(group.tenant)?;
-        let Subject::User(_) = &user.subject else {
+        let Subject::User(_) = user.subject() else {
             return Err(DomainError::RebacRequest("only users are group members"));
         };
         if group.ty != ObjectType::Group {
@@ -397,13 +415,13 @@ fn contradictory(ops: &[RelationshipOp]) -> bool {
 }
 
 /// "May `user` of `tenant` have `permission` on `object`?" Checks are asked for users only,
-/// as Pyloros answers them.
+/// as Pyloros answers them. Only [`Check::new`] and [`BulkCheck::checks`] build one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Check {
-    pub tenant: TenantId,
-    pub user: SubjectId,
-    pub permission: Access,
-    pub object: ObjectRef,
+    tenant: TenantId,
+    user: SubjectId,
+    permission: Access,
+    object: ObjectRef,
 }
 
 impl Check {
@@ -421,6 +439,22 @@ impl Check {
             permission,
             object,
         })
+    }
+
+    pub fn tenant(&self) -> TenantId {
+        self.tenant
+    }
+
+    pub fn user(&self) -> &SubjectId {
+        &self.user
+    }
+
+    pub fn permission(&self) -> Access {
+        self.permission
+    }
+
+    pub fn object(&self) -> ObjectRef {
+        self.object
     }
 }
 
@@ -476,18 +510,47 @@ impl BulkCheck {
     }
 }
 
-/// "Which objects of type `ty` in `tenant` may `user` have `permission` on?"
+/// "Which objects of type `ty` in `tenant` may `user` have `permission` on?" Answers are
+/// built with [`ObjectRef::found_by`], so they are in the lookup's tenant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Lookup {
-    pub tenant: TenantId,
-    pub user: SubjectId,
-    pub ty: ObjectType,
-    pub permission: Access,
+    tenant: TenantId,
+    user: SubjectId,
+    ty: ObjectType,
+    permission: Access,
+}
+
+impl Lookup {
+    pub fn new(tenant: TenantId, user: SubjectId, ty: ObjectType, permission: Access) -> Self {
+        Self {
+            tenant,
+            user,
+            ty,
+            permission,
+        }
+    }
+
+    pub fn tenant(&self) -> TenantId {
+        self.tenant
+    }
+
+    pub fn user(&self) -> &SubjectId {
+        &self.user
+    }
+
+    pub fn ty(&self) -> ObjectType {
+        self.ty
+    }
+
+    pub fn permission(&self) -> Access {
+        self.permission
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sharing::SubjectRecord;
 
     fn tenant(n: u128) -> TenantId {
         TenantId::from_uuid(Uuid::from_u128(n))
@@ -498,7 +561,11 @@ mod tests {
     }
 
     fn user(t: TenantId, name: &str) -> ScopedSubject {
-        ScopedSubject::new(t, Subject::User(SubjectId::new(name)))
+        ScopedSubject::caller(t, SubjectId::new(name))
+    }
+
+    fn scoped(t: TenantId, subject: Subject) -> ScopedSubject {
+        ScopedSubject::resolve(t, Some(SubjectRecord { tenant: t, subject })).unwrap()
     }
 
     #[test]
@@ -509,12 +576,12 @@ mod tests {
         assert_eq!(r.subject(), &RelSubject::User(SubjectId::new("u")));
 
         let group = GroupId::from_uuid(Uuid::from_u128(7));
-        let g = ScopedSubject::new(a, Subject::Group(group));
+        let g = scoped(a, Subject::Group(group));
         let r = Relationship::grant(file(a), ShareRole::Editor, &g).unwrap();
         assert_eq!(r.relation(), Relation::EditorGroup);
         assert_eq!(r.subject(), &RelSubject::Object(ObjectRef::group(a, group)));
 
-        let org = ScopedSubject::new(a, Subject::Org(OrgId::new("acme")));
+        let org = scoped(a, Subject::Org(OrgId::new("acme")));
         let r = Relationship::grant(file(a), ShareRole::Viewer, &org).unwrap();
         assert_eq!(r.relation(), Relation::ViewerOrg);
         assert!(Relationship::grant(file(a), ShareRole::Owner, &org).is_err());
@@ -570,7 +637,7 @@ mod tests {
     fn drive_roles_follow_the_subject_kind() {
         let a = tenant(0xA);
         let drive = ObjectRef::drive(a, DriveId::from_uuid(Uuid::nil()));
-        let org = ScopedSubject::new(a, Subject::Org(OrgId::new("acme")));
+        let org = scoped(a, Subject::Org(OrgId::new("acme")));
         assert_eq!(
             Relationship::drive_role(drive, DriveRole::Member, &org)
                 .unwrap()

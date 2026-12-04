@@ -11,16 +11,27 @@ use rustdrive_domain::{
 
 use crate::ports::{Decision, LookupPage, RebacError, RebacPort, ResourcePage};
 
-/// Work units one check may spend, as in Pyloros.
+/// Work units one check may spend, as in Pyloros (`src/profile/rebac/check.rs`): one per rule
+/// evaluated and one per relationship row followed.
 const MAX_WORK: u32 = 1024;
+/// Objects a lookup's walk may reach before Pyloros answers 503 (`lookup.rs`, `MAX_FOUND`).
+pub const LOOKUP_MAX_REACHED: usize = 10_000;
+/// Relationship rows a lookup's walk may read before Pyloros answers 503 (`MAX_EDGES`).
+pub const LOOKUP_MAX_EDGES: usize = 20_000;
 
 /// An in-memory evaluator of the design D-2.2 model (task 2.2).
 ///
 /// It stores relationships and organization memberships and answers checks the way Pyloros
 /// does: a permission holds through a direct relation or `via` another object's permission;
 /// an organization's only permission is `member`; following a `via` costs one hop, and a check
-/// that would need more than [`MAX_HOPS`] hops (or 1,024 work units) is
-/// [`Decision::Undetermined`], never a denial. Only an explicit allow grants access.
+/// that would need more than [`MAX_HOPS`] hops (or 1,024 work units, charged per rule and per
+/// relationship row followed) is [`Decision::Undetermined`], never a denial. Only an explicit
+/// allow grants access.
+///
+/// Lookups walk like Pyloros too: backwards from the objects the user holds a relation on, over
+/// every object relationship (a drive reaches all its nodes through their `parent` tuples). A
+/// walk past [`LOOKUP_MAX_REACHED`] objects, [`LOOKUP_MAX_EDGES`] rows or [`MAX_HOPS`] hops is
+/// [`RebacError::Unavailable`], never a partial list.
 #[derive(Debug, Default)]
 pub struct FakeRebac {
     graph: Mutex<Graph>,
@@ -98,10 +109,10 @@ impl FakeRebac {
         let graph = self.graph();
         let mut eval = Eval {
             graph: &graph,
-            user: &check.user,
+            user: check.user(),
             work: 0,
         };
-        eval.permission(check.object, Perm::Level(check.permission), 0)
+        eval.permission(check.object(), Perm::Level(check.permission()), 0)
             .into()
     }
 }
@@ -143,11 +154,16 @@ struct Eval<'a> {
 }
 
 impl Eval<'_> {
+    /// Charges one work unit; `false` once the budget is spent.
+    fn spend(&mut self) -> bool {
+        self.work += 1;
+        self.work <= MAX_WORK
+    }
+
     fn permission(&mut self, object: ObjectRef, perm: Perm, hops: u32) -> Outcome {
         let mut outcome = Outcome::Deny;
-        for rule in rules(object.ty, perm) {
-            self.work += 1;
-            if self.work > MAX_WORK {
+        for rule in rules(object.ty(), perm) {
+            if !self.spend() {
                 return outcome.or(Outcome::Limit);
             }
             outcome = outcome.or(self.rule(object, *rule, hops));
@@ -173,7 +189,7 @@ impl Eval<'_> {
         let targets: Vec<RelSubject> = self.subjects(object, relation).cloned().collect();
         let mut outcome = Outcome::Deny;
         for target in targets {
-            if hops >= MAX_HOPS {
+            if hops >= MAX_HOPS || !self.spend() {
                 return outcome.or(Outcome::Limit);
             }
             outcome = outcome.or(self.target(&target, perm, hops + 1));
@@ -280,26 +296,18 @@ impl RebacPort for FakeRebac {
         page: &LookupPage,
     ) -> Result<ResourcePage, RebacError> {
         self.enter()?;
-        let mut candidates: Vec<ObjectRef> = self
-            .objects(lookup)
-            .into_iter()
-            .filter(|o| {
-                page.after
-                    .as_ref()
-                    .is_none_or(|after| o.id.to_string() > *after)
-            })
-            .collect();
-        candidates.sort_by_key(|o| o.id.to_string());
+        let candidates = self.candidates(lookup, page.after.as_deref())?;
         let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
         let mut objects = Vec::new();
         let mut rest = candidates.into_iter();
         for object in rest.by_ref() {
-            let check = Check {
-                tenant: lookup.tenant,
-                user: lookup.user.clone(),
-                permission: lookup.permission,
+            let check = Check::new(
+                lookup.tenant(),
+                lookup.user().clone(),
+                lookup.permission(),
                 object,
-            };
+            )
+            .map_err(|e| RebacError::Rejected(e.to_string()))?;
             match self.decide(&check) {
                 Decision::Allowed => objects.push(object),
                 Decision::Denied => {}
@@ -313,7 +321,7 @@ impl RebacPort for FakeRebac {
         }
         let more = rest.next().is_some();
         let next = (more && objects.len() == limit)
-            .then(|| objects.last().map(|o| o.id.to_string()))
+            .then(|| objects.last().map(|o| o.id().to_string()))
             .flatten();
         Ok(ResourcePage { objects, next })
     }
@@ -336,18 +344,78 @@ impl RebacPort for FakeRebac {
 }
 
 impl FakeRebac {
-    /// Every object of the lookup's type and tenant the graph mentions.
-    fn objects(&self, lookup: &Lookup) -> BTreeSet<ObjectRef> {
+    /// The objects of the lookup's type and tenant the walk reaches, after `after`, in id
+    /// order.
+    fn candidates(
+        &self,
+        lookup: &Lookup,
+        after: Option<&str>,
+    ) -> Result<Vec<ObjectRef>, RebacError> {
         let graph = self.graph();
-        let mut found = BTreeSet::new();
-        for r in &graph.relationships {
-            found.insert(r.object());
-            if let RelSubject::Object(o) = r.subject() {
-                found.insert(*o);
-            }
+        let reached = graph
+            .reach(lookup.user())
+            .ok_or_else(|| RebacError::Unavailable("the lookup exceeds the walk budget".into()))?;
+        let mut found: Vec<ObjectRef> = reached
+            .into_iter()
+            .filter(|o| o.ty() == lookup.ty() && o.tenant() == lookup.tenant())
+            .filter(|o| after.is_none_or(|after| o.id().to_string().as_str() > after))
+            .collect();
+        found.sort_by_key(|o| o.id().to_string());
+        Ok(found)
+    }
+}
+
+impl Graph {
+    /// Whether `user` holds `subject` itself: it is the user, or an organization they belong to.
+    fn is_or_includes(&self, subject: &RelSubject, user: &SubjectId) -> bool {
+        match subject {
+            RelSubject::User(u) => u == user,
+            RelSubject::Org(org) => self.org_members.contains(&(org.clone(), user.clone())),
+            RelSubject::Object(_) => false,
         }
-        found.retain(|o| o.ty == lookup.ty && o.tenant == lookup.tenant);
-        found
+    }
+
+    /// Pyloros' lookup walk (`reach` in `lookup.rs`): every object reachable backwards from
+    /// the user's own relationships over object relationships. `None` past the hop, object or
+    /// row budget. Like Pyloros, the walk is not limited to one tenant: every tenant shares the
+    /// Rustdrive client's graph.
+    fn reach(&self, user: &SubjectId) -> Option<BTreeSet<ObjectRef>> {
+        let mut reached: BTreeSet<ObjectRef> = self
+            .relationships
+            .iter()
+            .filter(|r| self.is_or_includes(r.subject(), user))
+            .map(Relationship::object)
+            .collect();
+        let mut frontier = reached.clone();
+        let mut edges = LOOKUP_MAX_EDGES;
+        for hop in 0..=MAX_HOPS {
+            if reached.len() > LOOKUP_MAX_REACHED {
+                return None;
+            }
+            if frontier.is_empty() {
+                return Some(reached);
+            }
+            let sources = self.sources(&frontier);
+            edges = edges.checked_sub(sources.len())?;
+            frontier = sources
+                .into_iter()
+                .filter(|o| !reached.contains(o))
+                .collect();
+            if hop == MAX_HOPS && !frontier.is_empty() {
+                return None;
+            }
+            reached.extend(frontier.iter().copied());
+        }
+        Some(reached)
+    }
+
+    /// The objects of the relationships whose subject is in `frontier`, one per row read.
+    fn sources(&self, frontier: &BTreeSet<ObjectRef>) -> Vec<ObjectRef> {
+        self.relationships
+            .iter()
+            .filter(|r| matches!(r.subject(), RelSubject::Object(o) if frontier.contains(o)))
+            .map(Relationship::object)
+            .collect()
     }
 }
 
@@ -355,14 +423,19 @@ impl FakeRebac {
 mod tests {
     use super::*;
     use rustdrive_domain::{
-        DriveId, DriveRole, GroupId, NodeId, ScopedSubject, ShareRole, Subject, TenantId,
+        DriveId, DriveRole, GroupId, NodeId, ScopedSubject, ShareRole, Subject, SubjectRecord,
+        TenantId,
     };
     use uuid::Uuid;
 
     const T: TenantId = TenantId::from_uuid(Uuid::from_u128(0xA));
 
     fn user(name: &str) -> ScopedSubject {
-        ScopedSubject::new(T, Subject::User(SubjectId::new(name)))
+        ScopedSubject::caller(T, SubjectId::new(name))
+    }
+
+    fn scoped(subject: Subject) -> ScopedSubject {
+        ScopedSubject::resolve(T, Some(SubjectRecord { tenant: T, subject })).unwrap()
     }
 
     fn folder(n: u128) -> ObjectRef {
@@ -479,9 +552,9 @@ mod tests {
     async fn groups_and_organizations_grant_through_membership() {
         let rebac = tree();
         let g = GroupId::from_uuid(Uuid::from_u128(0x6));
-        let group = ScopedSubject::new(T, Subject::Group(g));
+        let group = scoped(Subject::Group(g));
         let acme = OrgId::new("acme");
-        let org = ScopedSubject::new(T, Subject::Org(acme.clone()));
+        let org = scoped(Subject::Org(acme.clone()));
         rebac.seed([
             Relationship::group_member(ObjectRef::group(T, g), &user("gus")).unwrap(),
             grant(folder(2), ShareRole::Editor, &group),
@@ -503,7 +576,7 @@ mod tests {
     async fn the_hop_limit_is_undetermined_not_a_denial() {
         let rebac = FakeRebac::default();
         let acme = OrgId::new("acme");
-        let org = ScopedSubject::new(T, Subject::Org(acme.clone()));
+        let org = scoped(Subject::Org(acme.clone()));
         rebac.add_org_member(&acme, &SubjectId::new("oscar"));
         rebac.seed([
             Relationship::drive_role(drive(), DriveRole::Member, &org).unwrap(),
@@ -559,12 +632,7 @@ mod tests {
             grant(file(6), ShareRole::Viewer, &user("u")),
             parent(file(8), folder(5)),
         ]);
-        let lookup = Lookup {
-            tenant: T,
-            user: SubjectId::new("u"),
-            ty: ObjectType::File,
-            permission: Access::Read,
-        };
+        let lookup = Lookup::new(T, SubjectId::new("u"), ObjectType::File, Access::Read);
         let mut page = LookupPage::first(1);
         let mut found = Vec::new();
         loop {
@@ -577,6 +645,44 @@ mod tests {
             }
         }
         assert_eq!(found, [file(4), file(6)]);
+    }
+
+    /// Pyloros answers 503 instead of a partial list once the walk reaches more than 10,000
+    /// objects: a viewer of a folder with 10,001 files cannot list files, though each check
+    /// still decides.
+    #[tokio::test]
+    async fn a_lookup_past_the_walk_budget_is_unavailable_not_partial() {
+        let rebac = FakeRebac::default();
+        let files = (0..=LOOKUP_MAX_REACHED as u128).map(|n| parent(file(1000 + n), folder(1)));
+        rebac.seed(files);
+        rebac.seed([grant(folder(1), ShareRole::Viewer, &user("u"))]);
+        let lookup = Lookup::new(T, SubjectId::new("u"), ObjectType::File, Access::Read);
+        assert!(matches!(
+            rebac
+                .lookup_resources(&lookup, &LookupPage::first(10))
+                .await,
+            Err(RebacError::Unavailable(_))
+        ));
+        assert_eq!(
+            decide(&rebac, "u", Access::Read, file(1000)).await,
+            Decision::Allowed
+        );
+    }
+
+    /// Following a relationship row costs a work unit, as in Pyloros: a node shared with more
+    /// organizations than the budget allows is undetermined, never denied.
+    #[tokio::test]
+    async fn relationship_rows_count_against_the_work_budget() {
+        let rebac = FakeRebac::default();
+        let orgs = (0..=MAX_WORK).map(|n| {
+            let org = scoped(Subject::Org(OrgId::new(format!("org-{n}"))));
+            grant(file(1), ShareRole::Viewer, &org)
+        });
+        rebac.seed(orgs);
+        assert_eq!(
+            decide(&rebac, "stranger", Access::Read, file(1)).await,
+            Decision::Undetermined
+        );
     }
 
     #[tokio::test]
