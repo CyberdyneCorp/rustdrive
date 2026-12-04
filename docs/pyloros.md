@@ -120,6 +120,10 @@ The contract suite (`crates/application/src/rebac_contract.rs`) is one list of c
 ```sh
 python3 tests/pyloros/rebac_contract.py            # against the dev stack in deploy/.env.local
 python3 tests/pyloros/rebac_contract.py -- --nocapture
+# Task 2.5 on the same accounts: two `rustdrive serve` nodes on one database, a revocation on
+# the first refused by the second within 2 s (needs RUSTDRIVE_TEST_DATABASE_URL and
+# RUSTDRIVE_CONFORMANCE_ENDPOINT too)
+python3 tests/pyloros/rebac_contract.py --package rustdrive --test sharing_nodes -- --nocapture
 ```
 
 The script creates four users and an organization holding the first of them (Pyloros refuses grants to unknown accounts), runs `cargo test -p rustdrive-auth-pyloros --test rebac_contract` with `RUSTDRIVE_TEST_PYLOROS_{URL,CLIENT_ID,CLIENT_SECRET,USERS,ORG}` and `RUSTDRIVE_REQUIRE_PYLOROS=1`, and deletes the accounts (`--keep` leaves them). The suite uses the `rustdrive-service` client, whose graph holds the installed model; every case writes to fresh object ids and deletes its relationships afterwards, also when it fails, so the dev graph is left as it was. Without `RUSTDRIVE_TEST_PYLOROS_URL` the adapter's cases skip.

@@ -7,7 +7,9 @@ client (whose graph holds the installed model), and removes the accounts again. 
 writes to fresh object ids and deletes its relationships, so the dev graph is left as it was.
 
 Usage: python3 tests/pyloros/rebac_contract.py [--env-file PATH] [--pyloros-url URL] [--keep]
-       [-- extra cargo test arguments]
+       [--package NAME --test NAME] [-- extra cargo test arguments]
+`--package rustdrive --test sharing_nodes` runs the two-node sharing test (task 2.5) on the same
+accounts instead; it also needs RUSTDRIVE_TEST_DATABASE_URL and RUSTDRIVE_CONFORMANCE_ENDPOINT.
 Needs the operator's and the service client's credentials in the env file
 (deploy/pyloros/seed-dev.sh writes them) and the cyberauth CLI (on PATH or $CYBERAUTH).
 """
@@ -49,6 +51,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--env-file", type=Path, default=Path(os.environ.get("RUSTDRIVE_ENV_FILE", DEFAULT_ENV_FILE)))
     parser.add_argument("--pyloros-url", help=f"default: $PYLOROS_URL, the env file, then {DEFAULT_PYLOROS_URL}")
     parser.add_argument("--keep", action="store_true", help="keep the test organization and users")
+    parser.add_argument("--package", default="rustdrive-auth-pyloros", help="cargo package of the test")
+    parser.add_argument("--test", default="rebac_contract", help="integration test target to run")
     parser.add_argument("cargo_args", nargs="*", help="passed to cargo test after the defaults")
     return parser.parse_args(argv)
 
@@ -60,7 +64,9 @@ def service_client(env: dict[str, str]) -> tuple[str, str]:
     return client_id, secret
 
 
-def cargo_test(url: str, client: tuple[str, str], users: list[str], org: str, extra: list[str]) -> int:
+def cargo_test(
+    url: str, client: tuple[str, str], users: list[str], org: str, target: tuple[str, str], extra: list[str]
+) -> int:
     env = {
         **os.environ,
         "RUSTDRIVE_TEST_PYLOROS_URL": url,
@@ -70,7 +76,7 @@ def cargo_test(url: str, client: tuple[str, str], users: list[str], org: str, ex
         "RUSTDRIVE_TEST_PYLOROS_ORG": org,
         "RUSTDRIVE_REQUIRE_PYLOROS": "1",
     }
-    command = ["cargo", "test", "--locked", "-p", "rustdrive-auth-pyloros", "--test", "rebac_contract", *extra]
+    command = ["cargo", "test", "--locked", "-p", target[0], "--test", target[1], *extra]
     print("+ " + " ".join(command), flush=True)
     return subprocess.run(command, cwd=ROOT, env=env, check=False).returncode
 
@@ -80,7 +86,7 @@ def run(args: argparse.Namespace) -> int:
     url = (args.pyloros_url or os.environ.get("PYLOROS_URL") or env.get(ENV_PYLOROS_URL) or DEFAULT_PYLOROS_URL).rstrip("/")
     client = service_client(env)
     suffix = secrets.token_hex(4)
-    print(f"ReBAC adapter contract suite against {url} (suffix {suffix})")
+    print(f"{args.package} --test {args.test} against {url} (suffix {suffix})")
     with Cyberauth(url) as cli, ExitStack() as cleanup:
         admin_session(cli, env.get(ENV_ADMIN_EMAIL, ""), env.get(ENV_ADMIN_PASSWORD))
         fixtures = Fixtures(cli, suffix, ExitStack() if args.keep else cleanup)
@@ -89,7 +95,7 @@ def run(args: argparse.Namespace) -> int:
         fixtures.join(users[0], org)
         if args.keep:
             print(f"kept: organization {org}, users {' '.join(users)}")
-        return cargo_test(url, client, users, org, args.cargo_args)
+        return cargo_test(url, client, users, org, (args.package, args.test), args.cargo_args)
 
 
 def main(argv: list[str] | None = None) -> int:
