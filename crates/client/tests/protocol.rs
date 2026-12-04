@@ -231,6 +231,31 @@ async fn other_error_bodies_keep_the_status() {
 }
 
 #[tokio::test]
+async fn an_endless_error_body_is_read_only_up_to_a_cap() {
+    let (script, client) = scripted().await;
+    let endless =
+        futures::stream::repeat_with(|| Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; 8192])));
+    script.answer(answer(
+        502,
+        &[("content-type", "text/html")],
+        Body::from_stream(endless),
+    ));
+
+    let err = tokio::time::timeout(Duration::from_secs(10), client.get_file(Uuid::nil()))
+        .await
+        .expect("the client stops reading the error body")
+        .unwrap_err();
+
+    match err {
+        Error::UnexpectedStatus { status, body } => {
+            assert_eq!(status, 502);
+            assert!(body.starts_with("xxx") && body.ends_with('…'), "{body}");
+        }
+        other => panic!("expected UnexpectedStatus, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn malformed_success_body_is_an_invalid_response() {
     let (script, client) = scripted().await;
     script.answer(json_answer(200, &json!({"unexpected": true})));

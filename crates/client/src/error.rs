@@ -12,6 +12,9 @@ const PROBLEM_JSON: &str = "application/problem+json";
 /// Longest non-problem body kept in [`Error::UnexpectedStatus`], so a proxy's HTML error page
 /// does not end up whole in logs.
 const MAX_BODY_EXCERPT: usize = 512;
+/// Most bytes of an error body read at all: far above any problem+json document, and it keeps a
+/// large or endless body from a proxy out of memory.
+const MAX_ERROR_BODY: usize = 64 * 1024;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -92,7 +95,7 @@ impl Error {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.trim().parse().ok())
             .map(Duration::from_secs);
-        let body = match response.bytes().await {
+        let body = match read_capped(response, MAX_ERROR_BODY).await {
             Ok(body) => body,
             Err(e) => return Self::Transport(e),
         };
@@ -114,6 +117,18 @@ impl Error {
             reason: reason.into(),
         }
     }
+}
+
+/// Reads at most `cap` bytes of the body, then drops the rest of it unread.
+async fn read_capped(mut response: Response, cap: usize) -> reqwest::Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while body.len() < cap
+        && let Some(chunk) = response.chunk().await?
+    {
+        let room = cap - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+    Ok(body)
 }
 
 fn excerpt(body: &[u8]) -> String {
