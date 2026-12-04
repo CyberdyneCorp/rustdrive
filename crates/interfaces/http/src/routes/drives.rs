@@ -196,6 +196,10 @@ pub(crate) async fn remove_member(
 
 /// The repository's member cursor is the last subject listed. It is passed through as the page
 /// token: it only positions a listing the caller may already read.
+///
+/// TODO(W2-CONV): once the page-token signer lands, verify the `pageToken` here and sign the
+/// cursor that `list_members` returns as `next_page_token`, as `ports/page.rs` requires. This
+/// changes the token's wire format.
 fn page_request(query: PageQuery) -> PageRequest {
     let limit = query.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
     match query.page_token {

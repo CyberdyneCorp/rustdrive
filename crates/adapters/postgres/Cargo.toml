@@ -22,5 +22,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-uuid.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
