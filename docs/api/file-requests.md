@@ -18,7 +18,7 @@ A file request is an upload-only link to a folder: anyone holding its URL can dr
 - `PATCH` takes the same fields, all optional, plus `closed: true`. A closed request cannot be reopened (**400**); create a new one.
 - Deleting a request revokes its URL. Files already uploaded stay in the folder.
 
-Each change writes an event to the folder's change feed and audit log: `file_request.created`, `file_request.updated`, `file_request.closed` and `file_request.deleted`.
+Each change writes an always-audited event to the folder's change feed and audit log: `file_request.created`, `file_request.updated`, `file_request.closed` and `file_request.deleted`.
 
 ## Uploading through a request
 
@@ -31,7 +31,7 @@ These two routes need no bearer token: the token in the path is the credential.
 
 An upload is one `POST` whose body is the file's bytes, streamed, with no tus session. The answer is a receipt. Its `id` names the receipt, not the file: it opens nothing anywhere in the API.
 
-- **Where files land.** Each uploader gets a subfolder of the request's folder, named after them and the day: `Ann (unverified) 2026-12-04` for an anonymous uploader, who must give `uploaderName` (1 to 100 characters), or the account's subject for a signed-in one. The same uploader on the same day reuses the folder. "(unverified)" marks a name nobody checked, so an anonymous upload never lands in a signed-in user's folder.
+- **Where files land.** Each uploader gets a subfolder of the request's folder, named after them and the day: `Ann (unverified) 2026-12-04` for an anonymous uploader, who must give `uploaderName` (1 to 100 characters; a name too long in bytes to fit the folder name, such as one of many non-Latin characters, is shortened), or the account's subject for a signed-in one. The same uploader on the same day reuses the folder. "(unverified)" marks a name nobody checked, so an anonymous upload never lands in a signed-in user's folder.
 - **Names.** An upload never replaces anything. A name already taken in the subfolder, even by a file still being scanned, gets the next free suffix: `report.pdf`, `report (1).pdf`, `report (2).pdf`.
 - **Signing in.** A bearer token is optional. When one is sent it must be valid (**401** otherwise, never treated as anonymous) and names the uploader. A request with `requireSignIn` answers **401** `unauthenticated` without one. The uploader needs no access to the folder: the file is created in the request owner's tenant on their behalf, and the uploader's identity is recorded with the upload.
 - **Content.** The type is sniffed from the file's first bytes, never taken from the name. The declared `Content-Type` counts only for text with no signature. A disguised file, such as an executable named `invoice.pdf`, answers **415** `unsupported_media_type` when the request limits types.
@@ -43,12 +43,12 @@ An upload is one `POST` whose body is the file's bytes, streamed, with no tus se
 | **401** `unauthenticated` | the request requires sign-in and no bearer token was sent, or the one sent is not valid |
 | **413** `payload_too_large` | the file exceeds `maxFileBytes` (or the deployment's `file_requests.max_file_bytes`), or the request already holds `maxFiles` files or `maxTotalBytes` bytes; nothing is kept |
 | **415** `unsupported_media_type` | the sniffed type is not in `allowedMimeTypes` |
-| **429** `rate_limited` | more than `file_requests.uploads_per_minute` uploads from one client address, or `file_requests.request_uploads_per_minute` into one request; `Retry-After` gives the seconds to wait |
+| **429** `rate_limited` | more than `file_requests.uploads_per_minute` uploads from one client address (an IPv6 client is counted by its /64 network), or `file_requests.request_uploads_per_minute` into one request; `Retry-After` gives the seconds to wait |
 | **503** | authorization could not be checked; nothing is kept, so retry later |
 
 ### Quarantine and scanning
 
-Every upload is committed quarantined. Until the `virus_scan` job passes it, the file does not exist for anyone, the folder's owner included: listings, lookups and downloads skip it. A clean file then appears in the uploader's subfolder, and `file_request.upload_received` (request, file, name, size, uploader name, and whether the uploader signed in) reaches the change feed. An infected file is deleted with its upload record and never appears. See [Virus scanning](../operations.md#virus-scanning) for the scanner and its limits.
+Every upload is committed quarantined. Until the `virus_scan` job passes it, the file does not exist for anyone, the folder's owner included: listings, lookups and downloads skip it. A clean file then appears in the uploader's subfolder, and `file_request.upload_received` (request, file, name, size, uploader name, and whether the uploader signed in) reaches the change feed. An infected file is deleted with its upload record and never appears. A file deleted as infected, or by the quarantine sweep, stops counting toward `maxFiles` and `maxTotalBytes`. See [Virus scanning](../operations.md#virus-scanning) for the scanner and its limits.
 
 ### What a token cannot do
 

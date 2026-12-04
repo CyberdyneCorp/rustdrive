@@ -369,7 +369,8 @@ async fn a_clean_upload_appears_after_the_scan() {
 
 /// The request token is not a credential anywhere else: as a bearer token every file route
 /// answers 401, the token routes offer nothing beyond reading the request and uploading, and
-/// an upload of an existing name never replaces the file (task 6.6).
+/// an upload named like a file of the request's folder leaves it alone (task 6.6). Overwriting
+/// within the uploader's own subfolder, and access through an upload, are tested below.
 #[tokio::test]
 async fn the_request_token_cannot_list_read_overwrite_or_delete_anything() {
     let env = env().await;
@@ -456,4 +457,82 @@ async fn the_request_token_cannot_list_read_overwrite_or_delete_anything() {
     let kept = &state.tree.nodes[&file];
     assert_eq!(kept.revision, env.existing.revision);
     assert_eq!(kept.current_version, env.existing.current_version);
+}
+
+/// Names in `folder` as alice lists them, sorted.
+async fn listed(env: &Env, folder: impl std::fmt::Display) -> Vec<String> {
+    let path = format!("/v1/files?parentId={folder}");
+    let body = body_json(env.send(get(&path, Some(ALICE))).await).await;
+    let mut names: Vec<String> = body["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The live node named `name`.
+async fn node_named(env: &Env, name: &str) -> Node {
+    let state = env.world.uow.state().await;
+    state
+        .tree
+        .nodes
+        .values()
+        .find(|n| n.name.as_str() == name)
+        .cloned()
+        .unwrap()
+}
+
+/// An upload under the name of a released file in the uploader's own subfolder lands beside
+/// it under a suffix; the first file keeps its revision, version and content (task 6.6).
+#[tokio::test]
+async fn an_upload_never_overwrites_a_file_in_the_uploaders_subfolder() {
+    let env = env().await;
+    let (_, token) = env.create(json!({"title": "Receipts"})).await;
+    let res = env.upload(&token, "report.pdf", PDF).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    env.scan_all().await;
+    let first = node_named(&env, "report.pdf").await;
+    let folder = first.parent.unwrap();
+    assert_eq!(listed(&env, folder).await, vec!["report.pdf"]);
+
+    let res = env.upload(&token, "report.pdf", b"%PDF-1.7\nother\n").await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    env.scan_all().await;
+    assert_eq!(
+        listed(&env, folder).await,
+        vec!["report (1).pdf", "report.pdf"]
+    );
+    let kept = node_named(&env, "report.pdf").await;
+    assert_eq!(kept.id, first.id);
+    assert_eq!(kept.revision, first.revision);
+    assert_eq!(kept.current_version, first.current_version);
+    let content = format!("/v1/files/{}/content", first.id);
+    let res = env.send(get(&content, Some(ALICE))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], PDF);
+}
+
+/// A signed-in uploader with no access to the folder gains none by uploading: the folder and
+/// the file they sent stay unreadable to them (404).
+#[tokio::test]
+async fn a_signed_in_uploader_gains_no_access_by_uploading() {
+    let env = env().await;
+    let (_, token) = env.create(json!({"title": "Receipts"})).await;
+    let res = env.send(upload(&token, "mine.pdf", PDF, Some(DAVE))).await;
+    assert_eq!(res.status(), StatusCode::CREATED);
+    env.scan_all().await;
+    let sent = node_named(&env, "mine.pdf").await;
+    for path in [
+        format!("/v1/files?parentId={}", env.inbox.id),
+        format!("/v1/files?parentId={}", sent.parent.unwrap()),
+        format!("/v1/files/{}", sent.id),
+        format!("/v1/files/{}/content", sent.id),
+    ] {
+        let res = env.send(get(&path, Some(DAVE))).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+    }
 }

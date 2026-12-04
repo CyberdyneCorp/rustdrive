@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # File-request smoke test (task 6.7): runs the example of docs/api/file-requests.md against a
 # running server and checks it prints the documented output. Then checks that an EICAR upload
-# never appears while a clean one sent after it does, and a few error answers.
+# never appears while a clean one sent with it does, and a few error answers.
 #
 #   RUSTDRIVE_URL=http://127.0.0.1:8080 RUSTDRIVE_TOKEN=<access token> scripts/smoke/requests.sh
 #
@@ -27,8 +27,9 @@ folder=$(curl -fsS -H "$auth" -H "$json" \
 token=$(curl -fsS -H "$auth" -H "$json" -d '{"title":"Scan"}' \
   "$api/v1/folders/$folder/requests" | jq -r .token)
 
-# The EICAR test file first, then a clean one: once the clean one is listed, the EICAR one
-# was sent to the scanner before it and must still be absent.
+# The EICAR test file and a clean one. The worker may scan them in any order, so wait for
+# both verdicts: the clean file listed, and the request counting one upload, since a file
+# deleted as infected stops counting. Only then must the EICAR file be absent.
 # shellcheck disable=SC2016 # the EICAR string, literally: nothing in it is meant to expand
 eicar='X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'
 printf '%s' "$eicar" | curl -fsS -o /dev/null --data-binary @- \
@@ -37,13 +38,16 @@ printf 'clean\n' | curl -fsS -o /dev/null --data-binary @- \
   "$api/v1/r/$token/uploads?name=clean.txt&uploaderName=Scan"
 sub=$(curl -fsS -H "$auth" "$api/v1/files?parentId=$folder" | jq -r '.files[0].id')
 names=[]
+count=2
 for _ in $(seq 60); do
   names=$(curl -fsS -H "$auth" "$api/v1/files?parentId=$sub" | jq -c '[.files[].name]')
-  [ "$names" != "[]" ] && break
+  count=$(curl -fsS -H "$auth" "$api/v1/folders/$folder/requests" | jq '.requests[0].uploadCount')
+  [ "$names" != "[]" ] && [ "$count" = 1 ] && break
   sleep 1
 done
-if [ "$names" != '["clean.txt"]' ]; then
-  echo "after the scans the uploader's folder lists $names, expected [\"clean.txt\"]" >&2
+if [ "$names" != '["clean.txt"]' ] || [ "$count" != 1 ]; then
+  echo "after the scans the uploader's folder lists $names and the request counts $count" \
+    "uploads, expected [\"clean.txt\"] and 1" >&2
   exit 1
 fi
 
