@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{
     AUDIENCE, FakeIssuer, INTROSPECTION_ID, INTROSPECTION_SECRET, ROLES_CLIENT, Signer, now,
@@ -45,6 +45,15 @@ async fn setup() -> (FakeIssuer, Signer, PylorosAuth) {
 
 async fn rejection(auth: &PylorosAuth, token: &str) -> ErrorCode {
     auth.verify(token).await.unwrap_err().code()
+}
+
+/// Waits up to five seconds for `condition` (background work such as a JWKS refresh).
+async fn eventually(condition: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !condition() {
+        assert!(Instant::now() < deadline, "condition not met in time");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 #[tokio::test]
@@ -194,7 +203,11 @@ async fn unknown_key_id_refreshes_are_throttled() {
         .unwrap();
     for kid in ["x1", "x2", "x3"] {
         let token = Signer::new(kid, 1).sign(&issuer.claims("alice", "org-a", "member"));
-        assert_eq!(rejection(&auth, &token).await, ErrorCode::Unauthenticated);
+        // The key may have just been rotated in: retry, rather than log in again.
+        let err = auth.verify(&token).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Unavailable, "{kid}");
+        let wait = err.retry_after().unwrap();
+        assert!(wait > Duration::ZERO && wait <= Duration::from_secs(10));
     }
     assert_eq!(
         issuer.jwks_fetches(),
@@ -215,10 +228,97 @@ async fn cached_keys_keep_working_when_the_jwks_endpoint_fails() {
     auth.verify(&token).await.unwrap();
     issuer.break_jwks(true);
     auth.verify(&token).await.unwrap();
+    eventually(|| issuer.jwks_fetches() >= 2).await; // the expired cache is refreshed
+    auth.verify(&token).await.unwrap();
+}
+
+/// Regression: the cache lock was held across the JWKS fetch, so a black-holed issuer
+/// stalled every request, including those whose key was cached.
+#[tokio::test]
+async fn cached_keys_are_served_at_once_while_the_jwks_endpoint_hangs() {
+    let issuer = FakeIssuer::start().await;
+    let key = Signer::new("k1", 0);
+    issuer.publish(&[&key]);
+    let mut cfg = config(&issuer);
+    cfg.jwks_cache = Duration::ZERO;
+    cfg.http_timeout = Duration::from_secs(3);
+    let auth = verifier(cfg);
+    let token = key.sign(&issuer.claims("alice", "org-a", "member"));
+    auth.verify(&token).await.unwrap();
+
+    issuer.stall_jwks(Duration::from_secs(30));
+    let started = Instant::now();
+    for _ in 0..5 {
+        auth.verify(&token).await.unwrap();
+    }
     assert!(
-        issuer.jwks_fetches() >= 2,
-        "the expired cache was refreshed"
+        started.elapsed() < Duration::from_secs(1),
+        "verification waited for the JWKS fetch: {:?}",
+        started.elapsed()
     );
+    eventually(|| issuer.jwks_fetches() == 2).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(issuer.jwks_fetches(), 2, "one refresh at a time");
+}
+
+#[tokio::test]
+async fn a_moved_jwks_is_found_once_discovery_is_refetched() {
+    let (issuer, old, auth) = setup().await;
+    auth.verify(&old.sign(&issuer.claims("alice", "org-a", "member")))
+        .await
+        .unwrap();
+    let new = Signer::new("k2", 1);
+    issuer.publish(&[&old, &new]);
+    issuer.move_jwks();
+    let token = new.sign(&issuer.claims("alice", "org-a", "member"));
+    // The cached discovery document still names the old path, which now fails ...
+    assert_eq!(rejection(&auth, &token).await, ErrorCode::Unavailable);
+    // ... so the next refresh refetches discovery and finds the new path.
+    auth.verify(&token).await.unwrap();
+    assert_eq!(issuer.discovery_fetches(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_discovery_fetch_is_not_retried_on_every_request() {
+    let issuer = FakeIssuer::start().await;
+    issuer.break_discovery(true);
+    let auth = verifier(config(&issuer));
+    for sub in ["a", "b", "c", "d", "e"] {
+        let token = Signer::new(sub, 0).sign(&issuer.claims(sub, "org-a", "member"));
+        assert_eq!(rejection(&auth, &token).await, ErrorCode::Unavailable);
+    }
+    assert_eq!(issuer.discovery_fetches(), 1);
+    assert_eq!(issuer.jwks_fetches(), 0);
+}
+
+#[tokio::test]
+async fn garbage_opaque_tokens_during_an_outage_cost_one_issuer_request() {
+    let issuer = FakeIssuer::start().await;
+    issuer.break_discovery(true);
+    let auth = verifier(with_introspection(config(&issuer)));
+    for i in 0..10 {
+        let err = auth.verify(&format!("garbage-{i}")).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Unavailable);
+        assert!(err.retry_after().is_some());
+    }
+    assert_eq!(issuer.discovery_fetches(), 1);
+    assert_eq!(issuer.introspections(), 0);
+}
+
+#[tokio::test]
+async fn introspection_is_paused_after_a_failed_request() {
+    let issuer = FakeIssuer::start().await;
+    let mut cfg = config(&issuer);
+    cfg.introspection = Some(IntrospectionCredentials {
+        client_id: INTROSPECTION_ID.into(),
+        client_secret: "wrong".into(),
+    });
+    let auth = verifier(cfg);
+    for i in 0..5 {
+        let err = auth.verify(&format!("opaque-{i}")).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Unavailable);
+    }
+    assert_eq!(issuer.introspections(), 1);
 }
 
 #[tokio::test]

@@ -1,12 +1,14 @@
 //! The issuer's `OpenID` discovery document: the readiness probe, and the JWKS and
 //! introspection endpoints the verifier uses.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use rustdrive_application::{HealthProbe, ProbeError};
 use serde::Deserialize;
-use tokio::sync::OnceCell;
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 /// The parts of the discovery document Rustdrive reads.
 #[derive(Debug, Clone, Deserialize)]
@@ -73,24 +75,91 @@ impl DiscoveryClient {
     }
 }
 
-/// The discovery document, fetched on first use and then kept. A failed fetch is retried on
-/// the next call.
+/// The discovery document, fetched on first use and then kept.
+///
+/// A failed fetch is remembered for [`CachedDiscovery::RETRY_INTERVAL`]: until then callers get
+/// the same error (or the previous document, if there is one) without a request to the issuer,
+/// so an outage does not turn every request into a discovery fetch. When a JWKS or
+/// introspection request fails, the caller [`invalidate`](CachedDiscovery::invalidate)s the
+/// document, and the next call refetches it, which picks up moved endpoints.
 #[derive(Debug)]
 pub struct CachedDiscovery {
     client: DiscoveryClient,
-    doc: OnceCell<Discovery>,
+    retry_interval: Duration,
+    /// Held during a fetch, so concurrent callers share one request.
+    state: Mutex<DiscoveryState>,
+}
+
+#[derive(Debug, Default)]
+struct DiscoveryState {
+    doc: Option<Arc<Discovery>>,
+    /// The document should be refetched before it is used again.
+    stale: bool,
+    /// When the last fetch failed, and why.
+    failure: Option<(Instant, DiscoveryError)>,
+}
+
+impl DiscoveryState {
+    fn recent_failure(&self, interval: Duration) -> Option<DiscoveryError> {
+        self.failure
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < interval)
+            .map(|(_, err)| err.clone())
+    }
+
+    /// The previous document when there is one, the error otherwise.
+    fn fallback(&self, err: DiscoveryError) -> Result<Arc<Discovery>, DiscoveryError> {
+        self.doc.clone().ok_or(err)
+    }
 }
 
 impl CachedDiscovery {
+    /// How long a failed fetch is remembered before the issuer is asked again.
+    pub const RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
     pub fn new(client: DiscoveryClient) -> Self {
         Self {
             client,
-            doc: OnceCell::new(),
+            retry_interval: Self::RETRY_INTERVAL,
+            state: Mutex::default(),
         }
     }
 
-    pub async fn get(&self) -> Result<&Discovery, DiscoveryError> {
-        self.doc.get_or_try_init(|| self.client.fetch()).await
+    /// Changes how long a failed fetch is remembered (tests use zero).
+    #[must_use]
+    pub fn with_retry_interval(mut self, interval: Duration) -> Self {
+        self.retry_interval = interval;
+        self
+    }
+
+    pub async fn get(&self) -> Result<Arc<Discovery>, DiscoveryError> {
+        let mut state = self.state.lock().await;
+        if let Some(doc) = state.doc.clone().filter(|_| !state.stale) {
+            return Ok(doc);
+        }
+        if let Some(err) = state.recent_failure(self.retry_interval) {
+            return state.fallback(err);
+        }
+        match self.client.fetch().await {
+            Ok(doc) => {
+                let doc = Arc::new(doc);
+                *state = DiscoveryState {
+                    doc: Some(doc.clone()),
+                    ..DiscoveryState::default()
+                };
+                Ok(doc)
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "discovery fetch failed");
+                state.failure = Some((Instant::now(), err.clone()));
+                state.fallback(err)
+            }
+        }
+    }
+
+    /// Marks the document for refetching: an endpoint it names has just failed.
+    pub async fn invalidate(&self) {
+        self.state.lock().await.stale = true;
     }
 }
 

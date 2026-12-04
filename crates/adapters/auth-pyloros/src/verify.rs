@@ -6,7 +6,9 @@
 //! if introspection credentials are configured.
 //!
 //! Every rejection is the same `unauthenticated` error, so a caller learns nothing about why;
-//! the reason is logged at debug level. An unreachable issuer is `unavailable` (503).
+//! the reason is logged at debug level. An unreachable issuer is `unavailable` (503) with
+//! `Retry-After`, and so is a key ID that is not cached while the JWKS refresh throttle is
+//! closed: the key may have just been rotated in, so the client should retry, not log in again.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,7 +23,7 @@ use serde_json::{Map, Value};
 use crate::claims::{ClaimMapper, Claims};
 use crate::discovery::{CachedDiscovery, DiscoveryClient};
 use crate::introspect::{IntrospectionClient, IntrospectionCredentials};
-use crate::jwks::{JwksCache, VerifyKey};
+use crate::jwks::{JwksCache, KeyLookup, VerifyKey};
 
 /// How long callers should wait before retrying when the issuer is unreachable.
 const ISSUER_RETRY: Duration = Duration::from_secs(5);
@@ -99,8 +101,9 @@ impl PylorosAuth {
             .as_deref()
             .ok_or_else(|| rejected("the token names no key ID"))?;
         match self.jwks.key(kid).await {
-            Ok(Some(key)) => self.decode(token, header.alg, &key),
-            Ok(None) => Err(rejected("unknown key ID")),
+            Ok(KeyLookup::Found(key)) => self.decode(token, header.alg, &key),
+            Ok(KeyLookup::Unknown) => Err(rejected("unknown key ID")),
+            Ok(KeyLookup::RetryAfter(wait)) => Err(issuer_unavailable(ceil_secs(wait))),
             Err(err) => {
                 tracing::warn!(error = %err, "falling back to token introspection");
                 self.introspect(token).await
@@ -125,19 +128,12 @@ impl PylorosAuth {
 
     async fn introspect(&self, token: &str) -> Result<Claims, AppError> {
         let Some(client) = &self.introspection else {
-            return Err(
-                AppError::unavailable("the identity provider is unreachable; retry later")
-                    .with_retry_after(ISSUER_RETRY),
-            );
+            return Err(issuer_unavailable(ISSUER_RETRY));
         };
         match client.introspect(token).await {
             Ok(Some(claims)) => self.introspected(claims),
             Ok(None) => Err(rejected("introspection: inactive")),
-            Err(err) => Err(AppError::unavailable(
-                "the identity provider is unreachable; retry later",
-            )
-            .with_source(err)
-            .with_retry_after(ISSUER_RETRY)),
+            Err(err) => Err(issuer_unavailable(ISSUER_RETRY).with_source(err)),
         }
     }
 
@@ -188,6 +184,18 @@ fn discovery_issuer(issuer: &str) -> String {
     issuer.trim_end_matches('/').to_owned()
 }
 
+/// The issuer cannot be asked right now; the client should retry after `wait`.
+fn issuer_unavailable(wait: Duration) -> AppError {
+    AppError::unavailable("the identity provider is unreachable; retry later")
+        .with_retry_after(wait)
+}
+
+/// `wait` rounded up to whole seconds, at least one (the `Retry-After` header counts seconds).
+fn ceil_secs(wait: Duration) -> Duration {
+    let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+    Duration::from_secs(secs.max(1))
+}
+
 fn rejected(reason: &str) -> AppError {
     tracing::debug!(reason, "bearer token rejected");
     AppError::new(ErrorCode::Unauthenticated, "the bearer token is not valid")
@@ -204,5 +212,15 @@ mod tests {
         assert!(has_audience(Some(&json!(["x", "api"])), "api"));
         assert!(!has_audience(Some(&json!(["x"])), "api"));
         assert!(!has_audience(None, "api"));
+    }
+
+    #[test]
+    fn retry_after_is_rounded_up_to_whole_seconds() {
+        assert_eq!(ceil_secs(Duration::ZERO), Duration::from_secs(1));
+        assert_eq!(
+            ceil_secs(Duration::from_millis(1500)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(ceil_secs(Duration::from_secs(3)), Duration::from_secs(3));
     }
 }

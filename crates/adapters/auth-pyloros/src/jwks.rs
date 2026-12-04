@@ -1,17 +1,20 @@
 //! The issuer's signing keys (JWKS), cached.
 //!
-//! Keys are refetched when the cache is older than its TTL, and at once when a token names a
-//! key ID the cache does not hold (key rotation at the issuer). Unknown-kid refreshes are
-//! throttled (default [`JwksCache::MIN_REFRESH_INTERVAL`]), so forged key IDs cannot make every
-//! request hit the issuer. When a refresh fails, keys already cached keep working.
+//! A cached key is always served at once, even when the cache is older than its TTL: an
+//! expired cache is refreshed in the background, so a slow or black-holed issuer never delays
+//! requests whose key is known. Only a request naming a key ID the cache does not hold (key
+//! rotation at the issuer) waits for a fetch.
+//!
+//! Fetches run one at a time and at most once per minimum refresh interval (default
+//! [`JwksCache::MIN_REFRESH_INTERVAL`]), so forged key IDs cannot make every request hit the
+//! issuer. When a refresh fails, keys already cached keep working.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jsonwebtoken::jwk::{Jwk, JwkSet, PublicKeyUse};
 use jsonwebtoken::{Algorithm, AlgorithmFamily, DecodingKey};
-use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::discovery::CachedDiscovery;
@@ -47,12 +50,24 @@ impl VerifyKey {
 #[error("the issuer's signing keys are unavailable: {0}")]
 pub struct JwksUnavailable(pub String);
 
+/// The outcome of looking up a key ID.
+#[derive(Debug)]
+pub enum KeyLookup {
+    Found(VerifyKey),
+    /// The issuer does not publish the key: a fetch started after the lookup began and the
+    /// key was not in it.
+    Unknown,
+    /// The key is not cached and the set was fetched too recently to fetch it again. The key
+    /// may be new at the issuer, so the caller should retry after this long.
+    RetryAfter(Duration),
+}
+
 #[derive(Debug, Default)]
 struct State {
     keys: HashMap<String, VerifyKey>,
-    /// When the cached keys were fetched.
+    /// When the fetch that produced the cached keys started.
     fetched_at: Option<Instant>,
-    /// When a fetch was last attempted, successful or not.
+    /// When a fetch was last started, successful or not.
     attempted_at: Option<Instant>,
     /// Why the last attempt failed; cleared by a successful fetch.
     last_error: Option<JwksUnavailable>,
@@ -63,19 +78,53 @@ impl State {
         self.fetched_at.is_some_and(|t| t.elapsed() < ttl)
     }
 
-    fn may_fetch(&self, min_interval: Duration) -> bool {
-        self.attempted_at
-            .is_none_or(|t| t.elapsed() >= min_interval)
+    /// Records the start of a fetch if the throttle allows one.
+    fn claim_fetch(&mut self, min_interval: Duration) -> bool {
+        let allowed = self
+            .attempted_at
+            .is_none_or(|t| t.elapsed() >= min_interval);
+        if allowed {
+            self.attempted_at = Some(Instant::now());
+        }
+        allowed
     }
+
+    fn lookup(
+        &self,
+        kid: &str,
+        asked_at: Instant,
+        min_interval: Duration,
+    ) -> Result<KeyLookup, JwksUnavailable> {
+        if let Some(key) = self.keys.get(kid) {
+            return Ok(KeyLookup::Found(key.clone()));
+        }
+        if let Some(err) = &self.last_error {
+            return Err(err.clone());
+        }
+        if self.fetched_at.is_some_and(|t| t >= asked_at) {
+            return Ok(KeyLookup::Unknown);
+        }
+        let since = self.attempted_at.map_or(min_interval, |t| t.elapsed());
+        Ok(KeyLookup::RetryAfter(min_interval.saturating_sub(since)))
+    }
+}
+
+/// What a fetch needs; shared with background refresh tasks.
+#[derive(Debug)]
+struct Shared {
+    http: reqwest::Client,
+    discovery: Arc<CachedDiscovery>,
+    state: Mutex<State>,
+    /// Held for the whole of a fetch: one fetch at a time, and a request waiting for an
+    /// uncached key sees the result of the fetch in flight.
+    flight: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug)]
 pub struct JwksCache {
-    http: reqwest::Client,
-    discovery: Arc<CachedDiscovery>,
+    shared: Arc<Shared>,
     ttl: Duration,
     min_refresh_interval: Duration,
-    state: Mutex<State>,
 }
 
 impl JwksCache {
@@ -84,11 +133,14 @@ impl JwksCache {
 
     pub fn new(http: reqwest::Client, discovery: Arc<CachedDiscovery>, ttl: Duration) -> Self {
         Self {
-            http,
-            discovery,
+            shared: Arc::new(Shared {
+                http,
+                discovery,
+                state: Mutex::default(),
+                flight: Arc::default(),
+            }),
             ttl,
             min_refresh_interval: Self::MIN_REFRESH_INTERVAL,
-            state: Mutex::default(),
         }
     }
 
@@ -99,38 +151,74 @@ impl JwksCache {
         self
     }
 
-    /// The key with ID `kid`: `Ok(None)` when the issuer does not publish it (even after a
-    /// refresh), an error when the key is not cached and the last fetch failed.
-    ///
-    /// Fetches are throttled to one per minimum refresh interval, whether caused by an
-    /// expired cache or an unknown key ID, and the lock is held during a fetch, so concurrent
-    /// requests share one refresh and an unreachable issuer is not hammered.
-    pub async fn key(&self, kid: &str) -> Result<Option<VerifyKey>, JwksUnavailable> {
-        let mut state = self.state.lock().await;
-        let wanted = !state.is_fresh(self.ttl) || !state.keys.contains_key(kid);
-        if wanted && state.may_fetch(self.min_refresh_interval) {
-            self.refresh(&mut state).await;
+    /// The key with ID `kid`, or why there is none: see [`KeyLookup`]. An error means the key
+    /// is not cached and the last fetch failed.
+    pub async fn key(&self, kid: &str) -> Result<KeyLookup, JwksUnavailable> {
+        let asked_at = Instant::now();
+        if let Some(key) = self.cached(kid) {
+            return Ok(KeyLookup::Found(key));
         }
-        match (state.keys.get(kid), &state.last_error) {
-            (Some(key), _) => Ok(Some(key.clone())),
-            (None, Some(err)) => Err(err.clone()),
-            (None, None) => Ok(None),
+        let _flight = self.shared.flight.lock().await;
+        let fetch = {
+            let mut state = self.shared.lock();
+            !state.keys.contains_key(kid) && state.claim_fetch(self.min_refresh_interval)
+        };
+        if fetch {
+            self.shared.refresh().await;
         }
+        self.shared
+            .lock()
+            .lookup(kid, asked_at, self.min_refresh_interval)
     }
 
-    /// Refetches the key set. On failure the cached keys stay, so known keys keep working.
-    async fn refresh(&self, state: &mut State) {
-        state.attempted_at = Some(Instant::now());
-        match self.fetch().await {
+    /// The cached key, if any. When the cache has expired, a background refresh starts
+    /// (unless one is running or the throttle forbids it) and the cached key is served anyway.
+    fn cached(&self, kid: &str) -> Option<VerifyKey> {
+        let mut state = self.shared.lock();
+        let key = state.keys.get(kid).cloned()?;
+        if !state.is_fresh(self.ttl) {
+            self.refresh_in_background(&mut state);
+        }
+        Some(key)
+    }
+
+    fn refresh_in_background(&self, state: &mut State) {
+        let Ok(flight) = self.shared.flight.clone().try_lock_owned() else {
+            return; // a fetch is already running
+        };
+        if state.claim_fetch(self.min_refresh_interval) {
+            let shared = self.shared.clone();
+            tokio::spawn(async move {
+                shared.refresh().await;
+                drop(flight);
+            });
+        }
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // Each critical section leaves the state consistent, so a poisoned lock is usable.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Refetches the key set; the caller has claimed the fetch and holds the flight lock. On
+    /// failure the cached keys stay, so known keys keep working, and the discovery document
+    /// is refetched next time in case the JWKS moved.
+    async fn refresh(&self) {
+        let result = self.fetch().await;
+        if let Err(err) = &result {
+            tracing::warn!(error = %err, "JWKS refresh failed");
+            self.discovery.invalidate().await;
+        }
+        let mut state = self.lock();
+        match result {
             Ok(keys) => {
                 state.keys = keys;
                 state.fetched_at = state.attempted_at;
                 state.last_error = None;
             }
-            Err(err) => {
-                tracing::warn!(error = %err, "JWKS refresh failed");
-                state.last_error = Some(err);
-            }
+            Err(err) => state.last_error = Some(err),
         }
     }
 

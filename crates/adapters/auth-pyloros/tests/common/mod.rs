@@ -5,12 +5,12 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256, RsaKeyPair};
-use axum::extract::State;
+use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -118,6 +118,12 @@ struct IssuerState {
     jwks: Mutex<Value>,
     jwks_fetches: AtomicUsize,
     jwks_broken: AtomicBool,
+    /// How long the JWKS endpoint waits before answering (a black-holed issuer).
+    jwks_stall: Mutex<Duration>,
+    /// The path discovery names as `jwks_uri`; the other JWKS path answers 404.
+    jwks_path: Mutex<&'static str>,
+    discovery_fetches: AtomicUsize,
+    discovery_broken: AtomicBool,
     /// Introspection answers by token; unknown tokens are inactive.
     introspection: Mutex<Vec<(String, Value)>>,
     introspections: AtomicUsize,
@@ -137,11 +143,13 @@ impl FakeIssuer {
         let state = Arc::new(IssuerState {
             issuer: url.clone(),
             jwks: Mutex::new(json!({"keys": []})),
+            jwks_path: Mutex::new("/jwks"),
             ..IssuerState::default()
         });
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
             .route("/jwks", get(jwks))
+            .route("/jwks-v2", get(jwks))
             .route("/introspect", post(introspect))
             .with_state(state.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -157,6 +165,25 @@ impl FakeIssuer {
     /// Makes the JWKS endpoint answer 500 (`true`) or work again.
     pub fn break_jwks(&self, broken: bool) {
         self.state.jwks_broken.store(broken, Ordering::SeqCst);
+    }
+
+    /// Makes the JWKS endpoint wait `stall` before answering.
+    pub fn stall_jwks(&self, stall: Duration) {
+        *self.state.jwks_stall.lock().unwrap() = stall;
+    }
+
+    /// Moves the JWKS to another path: discovery names the new one, the old one answers 404.
+    pub fn move_jwks(&self) {
+        *self.state.jwks_path.lock().unwrap() = "/jwks-v2";
+    }
+
+    /// Makes the discovery endpoint answer 500 (`true`) or work again.
+    pub fn break_discovery(&self, broken: bool) {
+        self.state.discovery_broken.store(broken, Ordering::SeqCst);
+    }
+
+    pub fn discovery_fetches(&self) -> usize {
+        self.state.discovery_fetches.load(Ordering::SeqCst)
     }
 
     pub fn jwks_fetches(&self) -> usize {
@@ -195,17 +222,28 @@ impl FakeIssuer {
     }
 }
 
-async fn discovery(State(state): State<Arc<IssuerState>>) -> Json<Value> {
+async fn discovery(State(state): State<Arc<IssuerState>>) -> Response {
+    state.discovery_fetches.fetch_add(1, Ordering::SeqCst);
+    if state.discovery_broken.load(Ordering::SeqCst) {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     let base = &state.issuer;
+    let jwks_path = *state.jwks_path.lock().unwrap();
     Json(json!({
         "issuer": base,
-        "jwks_uri": format!("{base}/jwks"),
+        "jwks_uri": format!("{base}{jwks_path}"),
         "introspection_endpoint": format!("{base}/introspect"),
     }))
+    .into_response()
 }
 
-async fn jwks(State(state): State<Arc<IssuerState>>) -> Response {
+async fn jwks(State(state): State<Arc<IssuerState>>, OriginalUri(uri): OriginalUri) -> Response {
     state.jwks_fetches.fetch_add(1, Ordering::SeqCst);
+    let stall = *state.jwks_stall.lock().unwrap();
+    tokio::time::sleep(stall).await;
+    if uri.path() != *state.jwks_path.lock().unwrap() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if state.jwks_broken.load(Ordering::SeqCst) {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
