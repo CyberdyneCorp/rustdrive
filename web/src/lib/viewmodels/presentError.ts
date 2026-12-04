@@ -1,0 +1,49 @@
+import { SessionExpiredError } from '$lib/models/auth/AuthService';
+import { ApiError } from '$lib/models/problem';
+
+/** What a screen shows for a failed action. Only the problem `title` reaches the user. */
+export interface PresentedError {
+	title: string;
+	status?: number;
+	code?: string;
+	/** Transient failures (network, 408, 429, 5xx) offer a retry. */
+	retryable: boolean;
+	/** Seconds the server asked to wait before a retry (`Retry-After`). */
+	retryAfterSeconds?: number;
+	/** The session ended; the screen should send the user to sign-in instead of retrying. */
+	signInRequired: boolean;
+}
+
+const RETRYABLE_STATUSES = new Set([408, 429]);
+
+export const NETWORK_ERROR_TITLE = 'Could not reach Rustdrive. Check your connection.';
+export const SESSION_EXPIRED_TITLE = 'Your session has ended. Sign in again.';
+export const UNEXPECTED_ERROR_TITLE = 'Something went wrong.';
+
+function isRetryableStatus(status: number): boolean {
+	return status >= 500 || RETRYABLE_STATUSES.has(status);
+}
+
+function fromApiError(error: ApiError): PresentedError {
+	return {
+		title: error.problem.title,
+		status: error.status,
+		code: error.problem.code,
+		retryable: isRetryableStatus(error.status),
+		retryAfterSeconds: error.retryAfterSeconds,
+		signInRequired: false
+	};
+}
+
+/** Maps anything an action can throw to what the user sees; never exposes `detail` or stacks. */
+export function presentError(error: unknown): PresentedError {
+	if (error instanceof ApiError) return fromApiError(error);
+	if (error instanceof SessionExpiredError) {
+		return { title: SESSION_EXPIRED_TITLE, retryable: false, signInRequired: true };
+	}
+	// fetch rejects with a TypeError when the request never got a response.
+	if (error instanceof TypeError) {
+		return { title: NETWORK_ERROR_TITLE, retryable: true, signInRequired: false };
+	}
+	return { title: UNEXPECTED_ERROR_TITLE, retryable: false, signInRequired: false };
+}
