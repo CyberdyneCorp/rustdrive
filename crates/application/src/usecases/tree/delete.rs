@@ -9,7 +9,8 @@ use crate::error::AppError;
 use crate::usecases::{Services, access};
 
 /// Deletes a node, its subtree, their versions and stars for good, releases their blob
-/// references, and records `file.deleted` (audited). The node may be live or trashed.
+/// references, and records `file.deleted` (audited). The node may be live or trashed. Items
+/// under it that were trashed on their own stay in the trash, moved to the drive root.
 pub async fn delete_node(s: &Services, ctx: &RequestContext, id: NodeId) -> Result<(), AppError> {
     ctx.require_scope(Scope::Write)?;
     access::authorize_node(s, ctx, id, Access::Manage).await?;
@@ -33,6 +34,8 @@ pub async fn delete_node(s: &Services, ctx: &RequestContext, id: NodeId) -> Resu
 
 /// Deletes everything in `drive`'s trash for good and records one `trash.emptied` (audited)
 /// with the number of items and nodes. Returns how many items (trash roots) were deleted.
+/// An item trashed before its folder is deleted on its own, not with the folder, so each
+/// listed item is deleted exactly once.
 pub async fn empty_trash(
     s: &Services,
     ctx: &RequestContext,
@@ -171,5 +174,51 @@ mod tests {
         assert_eq!(events[0].payload["items"], 2);
         assert_eq!(events[0].payload["nodes"], 3);
         assert_eq!(events[0].drive, Some(drive.id));
+    }
+
+    #[tokio::test]
+    async fn emptying_the_trash_with_an_item_trashed_before_its_folder_deletes_both() {
+        let world = FakeWorld::new();
+        let (drive, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("alice");
+        let p = folder(&world, "alice", root.id, "p").await;
+        let (x, blob) = file(&world, &p, "x.pdf", 1).await;
+        trash_node(&world.services, &ctx, x.id).await.unwrap();
+        trash_node(&world.services, &ctx, p.id).await.unwrap();
+
+        let items = empty_trash(&world.services, &ctx, drive.id).await.unwrap();
+
+        assert_eq!(items, 2);
+        assert!(stored(&world, p.id).await.is_none());
+        assert!(stored(&world, x.id).await.is_none());
+        assert_eq!(refcount(&world, blob).await, 0);
+        let events = world.uow.events_of(EventKind::TrashEmptied).await;
+        assert_eq!(events[0].payload["items"], 2);
+        assert_eq!(events[0].payload["nodes"], 2);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_folder_keeps_an_item_trashed_on_its_own_in_the_trash() {
+        let world = FakeWorld::new();
+        let (drive, root) = world.personal_drive("alice").await;
+        let ctx = world.ctx("alice");
+        let p = folder(&world, "alice", root.id, "p").await;
+        let (x, blob) = file(&world, &p, "x.pdf", 1).await;
+        trash_node(&world.services, &ctx, x.id).await.unwrap();
+
+        delete_node(&world.services, &ctx, p.id).await.unwrap();
+
+        let kept = stored(&world, x.id).await.unwrap();
+        assert_eq!(kept.parent, Some(root.id));
+        assert_eq!(kept.trash.map(|t| t.root), Some(x.id));
+        assert_eq!(refcount(&world, blob).await, 1);
+        let events = world.uow.events_of(EventKind::FileDeleted).await;
+        assert_eq!(events[0].payload["nodes"], 1);
+        let page = crate::ports::page::PageRequest::first(10);
+        let trash = super::super::list_trash(&world.services, &ctx, drive.id, &page)
+            .await
+            .unwrap();
+        let listed: Vec<NodeId> = trash.items.iter().map(|v| v.node.id).collect();
+        assert_eq!(listed, vec![x.id], "still listed in the trash");
     }
 }

@@ -40,11 +40,13 @@ impl NodeTable {
         out
     }
 
+    /// Like the partial unique index: only a live node clashes with its live siblings.
     fn name_taken(&self, node: &Node) -> bool {
-        node.parent.is_some_and(|p| {
-            self.children(node.tenant, p)
-                .any(|s| s.id != node.id && !s.is_trashed() && s.name == node.name)
-        })
+        !node.is_trashed()
+            && node.parent.is_some_and(|p| {
+                self.children(node.tenant, p)
+                    .any(|s| s.id != node.id && !s.is_trashed() && s.name == node.name)
+            })
     }
 
     /// Re-computes depth below `id` after it moved to `new_depth`.

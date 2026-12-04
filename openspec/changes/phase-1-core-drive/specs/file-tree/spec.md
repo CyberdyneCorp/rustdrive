@@ -88,6 +88,14 @@ Trashing a node SHALL hide it and its subtree from listings and record who trash
 - **WHEN** a user restores a file whose original parent folder was permanently deleted or is itself in the trash
 - **THEN** the system SHALL restore the file to the drive root, with a suffixed name if its name is taken there
 
+#### Scenario: Permanently delete a folder holding an item trashed on its own
+- **WHEN** a user trashes a file, then permanently deletes its folder (directly, by emptying the trash, or through the retention purge)
+- **THEN** the file SHALL stay in the trash, now under the drive root, and restoring it SHALL bring it back at the drive root
+
+#### Scenario: Empty a trash holding an item trashed before its folder
+- **WHEN** a user trashes a file, then its folder, then empties the trash
+- **THEN** both items SHALL be deleted permanently and the trash SHALL be empty
+
 #### Scenario: Restore an item trashed with its folder
 - **WHEN** a user restores a node that was trashed as part of a folder's subtree
 - **THEN** the system SHALL respond 409 with code `conflict` and restore nothing; restoring the folder brings the node back

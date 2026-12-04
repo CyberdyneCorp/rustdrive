@@ -141,12 +141,44 @@ async fn list_all(
 
 /// Deletes `id` and its subtree for good and releases one blob reference per deleted
 /// version. Returns how many nodes were deleted.
+///
+/// Items inside the subtree that were trashed on their own (before their folder) are trash
+/// roots the user still sees in the trash: they move, still trashed, to the drive root
+/// instead of dying with the folder, so restoring them later lands at the root (decision A13).
 async fn remove_subtree(tx: &mut dyn Tx, tenant: TenantId, id: NodeId) -> Result<usize, AppError> {
+    rescue_trash_roots(tx, tenant, id).await?;
     let deleted: Vec<DeletedNode> = tx.tree().delete_subtree(tenant, id).await?;
     for blob in deleted.iter().flat_map(|d| &d.blobs) {
         tx.blobs().add_refs(tenant, *blob, -1).await?;
     }
     Ok(deleted.len())
+}
+
+/// The root folder of `drive`.
+async fn drive_root(tx: &mut dyn Tx, tenant: TenantId, drive: DriveId) -> Result<NodeId, AppError> {
+    tx.drives()
+        .get(tenant, drive)
+        .await?
+        .map(|d| d.root)
+        .ok_or_else(|| AppError::internal("a node's drive is missing"))
+}
+
+/// Moves every separate trash root under `id` (excluded) to the drive root, keeping it
+/// trashed. Parents come before children, so a nested root moves out of its moved parent.
+async fn rescue_trash_roots(tx: &mut dyn Tx, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
+    let roots: Vec<Node> = list_all(tx, tenant, Listing::Subtree(id))
+        .await?
+        .into_iter()
+        .filter(|n| n.trash.as_ref().is_some_and(|t| t.root == n.id))
+        .collect();
+    let Some(first) = roots.first() else {
+        return Ok(());
+    };
+    let drive_root = drive_root(tx, tenant, first.drive).await?;
+    for node in &roots {
+        tx.tree().move_subtree(node, drive_root).await?;
+    }
+    Ok(())
 }
 
 /// Pairs each node with the caller's star.

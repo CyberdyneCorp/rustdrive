@@ -456,6 +456,54 @@ async fn delete_releases_blobs_and_takes_versions_and_stars_along() {
 }
 
 #[tokio::test]
+async fn emptying_the_trash_with_an_item_trashed_before_its_folder_deletes_both() {
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (drive, root) = w.home(&alice).await;
+    let p = w.folder(&alice, root, "p").await;
+    let (x, blob) = w.file(&alice, p.id, "x.pdf", 1).await;
+    tree::trash_node(&w.services, &alice, x).await.unwrap();
+    // The folder is trashed later, so the trash lists it first.
+    w.clock.advance(Duration::from_secs(1));
+    tree::trash_node(&w.services, &alice, p.id).await.unwrap();
+
+    let items = tree::empty_trash(&w.services, &alice, drive).await.unwrap();
+
+    assert_eq!(items, 2);
+    assert!(!w.exists(p.id).await && !w.exists(x).await);
+    assert_eq!(w.refcount(blob).await, 0);
+    assert_eq!(w.events("trash.emptied").await, 1);
+}
+
+#[tokio::test]
+async fn restoring_an_item_whose_folder_was_deleted_lands_at_the_drive_root() {
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (_, root) = w.home(&alice).await;
+    let p = w.folder(&alice, root, "p").await;
+    let inner = w.folder(&alice, p.id, "inner").await;
+    let (f, blob) = w.file(&alice, inner.id, "f.pdf", 1).await;
+    tree::trash_node(&w.services, &alice, inner.id)
+        .await
+        .unwrap();
+
+    tree::delete_node(&w.services, &alice, p.id).await.unwrap();
+
+    assert!(!w.exists(p.id).await);
+    let kept = w.get(&alice, inner.id).await;
+    assert!(kept.is_trashed(), "still in the trash");
+    assert_eq!(w.refcount(blob).await, 1);
+    let back = tree::restore_node(&w.services, &alice, inner.id)
+        .await
+        .unwrap()
+        .node;
+    assert_eq!((back.parent, back.depth), (Some(root), 1));
+    let child = w.get(&alice, f).await;
+    assert!(!child.is_trashed());
+    assert_eq!(child.depth, 2);
+}
+
+#[tokio::test]
 async fn a_shared_drive_member_cannot_delete_or_empty_the_trash() {
     let Some(w) = world().await else { return };
     let olga = w.sign_in("olga").await;

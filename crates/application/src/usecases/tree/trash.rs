@@ -2,7 +2,7 @@
 
 use rustdrive_domain::{Access, DomainError, EventKind, NewEvent, Node, NodeId, Scope, Trash};
 
-use super::{NodeView, free_name, lock_node, reload, view};
+use super::{NodeView, drive_root, free_name, lock_node, reload, view};
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::uow::Tx;
@@ -98,12 +98,8 @@ async fn restore_parent(tx: &mut dyn Tx, node: &Node) -> Result<Node, AppError> 
     {
         return Ok(found);
     }
-    let drive = tx
-        .drives()
-        .get(node.tenant, node.drive)
-        .await?
-        .ok_or_else(|| AppError::internal("a node's drive is missing"))?;
-    lock_node(tx, node.tenant, drive.root).await
+    let root = drive_root(tx, node.tenant, node.drive).await?;
+    lock_node(tx, node.tenant, root).await
 }
 
 async fn finish(
@@ -195,27 +191,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restore_goes_to_the_drive_root_when_the_parent_is_gone() {
+    async fn restore_goes_to_the_drive_root_when_the_parent_was_deleted() {
         let world = FakeWorld::new();
         let (_, root) = world.personal_drive("alice").await;
-        let a = folder(&world, "alice", root.id, "a").await;
-        trash(&world, a.id).await;
-        // The parent no longer exists.
-        let gone = NodeId::from_uuid(uuid::Uuid::from_u128(0xDEAD));
-        world
-            .uow
-            .shared_state()
-            .lock()
+        let p = folder(&world, "alice", root.id, "p").await;
+        let inner = folder(&world, "alice", p.id, "inner").await;
+        let (f, _) = file(&world, &inner, "f.pdf", 1).await;
+        trash(&world, inner.id).await;
+        super::super::delete_node(&world.services, &world.ctx("alice"), p.id)
             .await
-            .tree
-            .nodes
-            .get_mut(&a.id)
-            .unwrap()
-            .parent = Some(gone);
+            .unwrap();
+        assert!(stored(&world, p.id).await.is_none());
+        let kept = stored(&world, inner.id).await.unwrap();
+        assert!(kept.is_trashed(), "still in the trash");
+        assert_eq!(kept.parent, Some(root.id));
 
-        let restored = restore(&world, a.id).await.unwrap();
+        let restored = restore(&world, inner.id).await.unwrap();
 
         assert_eq!(restored.node.parent, Some(root.id));
+        assert_eq!(restored.node.depth, 1);
+        let child = stored(&world, f.id).await.unwrap();
+        assert!(!child.is_trashed());
+        assert_eq!(child.depth, 2);
     }
 
     #[tokio::test]
