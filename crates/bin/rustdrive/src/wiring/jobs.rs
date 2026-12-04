@@ -51,6 +51,10 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
         Arc::new(RotationJob::new(admin::keys::manager(config, db))),
         2,
     )?;
+    registry.register(
+        Arc::new(super::virus_scan::job(config, db)?),
+        super::virus_scan::MAX_RUNNING_SCANS,
+    )?;
     Ok(())
 }
 
@@ -189,6 +193,26 @@ mod tests {
         .unwrap();
         let registry = registry(&worker_config(), &db).unwrap();
         assert!(registry.handler("keys.rotate").is_some());
+    }
+
+    #[tokio::test]
+    async fn the_virus_scan_job_is_registered() {
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://127.0.0.1:1/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&worker_config(), &db).unwrap();
+        assert!(registry.handler("virus_scan").is_some());
+        let limit = registry
+            .limits()
+            .into_iter()
+            .find(|l| l.kind == "virus_scan")
+            .unwrap();
+        assert_eq!(
+            limit.max_running,
+            super::super::virus_scan::MAX_RUNNING_SCANS
+        );
     }
 
     #[test]

@@ -457,6 +457,9 @@ pub struct VirusScanConfig {
     pub clamd_addr: String,
     /// Upper bound for one scan; a timeout retries the `virus_scan` job.
     pub timeout_seconds: u64,
+    /// `clamav`: largest content sent to clamd; larger files stay quarantined. At most clamd's
+    /// `StreamMaxLength`, and at least `file_requests.max_file_bytes`.
+    pub max_stream_bytes: u64,
     /// Accepts `backend = "fake"`, which releases everything but the EICAR test string from
     /// quarantine. Development and tests only.
     pub allow_fake: bool,
@@ -468,6 +471,7 @@ impl Default for VirusScanConfig {
             backend: VirusScanBackend::Clamav,
             clamd_addr: "127.0.0.1:3310".into(),
             timeout_seconds: 120,
+            max_stream_bytes: 1024 * 1024 * 1024,
             allow_fake: false,
         }
     }
@@ -711,17 +715,29 @@ impl Config {
 
     /// Refuses backends that would silently weaken security: the Pyloros authorization
     /// backend until its adapter is wired (the server would keep the phase-1 drive-membership
-    /// checks), and the fake virus scanner unless `virus_scan.allow_fake` is set.
+    /// checks), and the fake virus scanner unless `virus_scan.allow_fake` is set. Also refuses
+    /// a clamd stream limit below the file-request size limit, which would keep the larger
+    /// uploads quarantined for good.
     fn ensure_safe_backends(&self) -> Result<(), ConfigError> {
         if self.authz.backend == AuthzBackend::Pyloros && !PYLOROS_AUTHZ_WIRED {
             return Err(ConfigError::Invalid(
                 "authz.backend = \"pyloros\" is not available in this build".into(),
             ));
         }
-        if self.virus_scan.backend == VirusScanBackend::Fake && !self.virus_scan.allow_fake {
+        let scan = &self.virus_scan;
+        if scan.backend == VirusScanBackend::Fake && !scan.allow_fake {
             return Err(ConfigError::Invalid(
                 "virus_scan.backend = \"fake\" detects only the EICAR test string; \
                  set virus_scan.allow_fake for development or tests"
+                    .into(),
+            ));
+        }
+        if scan.backend == VirusScanBackend::Clamav
+            && scan.max_stream_bytes < self.file_requests.max_file_bytes
+        {
+            return Err(ConfigError::Invalid(
+                "virus_scan.max_stream_bytes is below file_requests.max_file_bytes, \
+                 so larger uploads could never be scanned"
                     .into(),
             ));
         }
@@ -1161,6 +1177,47 @@ mod tests {
         let err = c.validate_for(&roles).unwrap_err().to_string();
         assert!(err.contains("virus_scan.allow_fake"), "{err}");
         c.virus_scan.allow_fake = true;
+        c.validate_for(&roles).unwrap();
+    }
+
+    #[test]
+    fn a_fake_scanner_set_from_the_environment_stops_every_role_without_the_opt_in() {
+        jailed(|jail| {
+            jail.set_env("RUSTDRIVE_DATABASE__URL", "postgres://h/db");
+            jail.set_env("RUSTDRIVE_BLOB__ENDPOINT", "https://s3");
+            jail.set_env("RUSTDRIVE_BLOB__ACCESS_KEY_ID", "k");
+            jail.set_env("RUSTDRIVE_BLOB__SECRET_ACCESS_KEY", "s");
+            jail.set_env("RUSTDRIVE_IDENTITY__ISSUER", "https://id");
+            jail.set_env("RUSTDRIVE_VIRUS_SCAN__BACKEND", "fake");
+            let c = Config::load(None).unwrap();
+            for roles in ["api", "worker", "api,worker"] {
+                let roles: RoleSet = roles.parse().unwrap();
+                let err = c.validate_for(&roles).unwrap_err().to_string();
+                assert!(err.contains("virus_scan.allow_fake"), "{err}");
+            }
+            jail.set_env("RUSTDRIVE_VIRUS_SCAN__ALLOW_FAKE", "true");
+            let c = Config::load(None).unwrap();
+            c.validate_for(&"api,worker".parse().unwrap()).unwrap();
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn clamd_must_accept_the_largest_file_request_upload() {
+        let roles: RoleSet = "worker".parse().unwrap();
+        let mut c = Config::default();
+        c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+        c.blob.endpoint = Some("https://s3".into());
+        c.blob.access_key_id = Some("k".into());
+        c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+        assert_eq!(
+            c.virus_scan.max_stream_bytes,
+            c.file_requests.max_file_bytes
+        );
+        c.virus_scan.max_stream_bytes = 100 << 20;
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        assert!(err.contains("virus_scan.max_stream_bytes"), "{err}");
+        c.file_requests.max_file_bytes = 100 << 20;
         c.validate_for(&roles).unwrap();
     }
 

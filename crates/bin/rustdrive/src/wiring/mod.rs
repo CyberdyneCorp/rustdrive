@@ -12,6 +12,7 @@ pub mod conventions;
 pub mod jobs;
 pub mod kms;
 pub mod postgres;
+pub mod virus_scan;
 
 use std::sync::Arc;
 

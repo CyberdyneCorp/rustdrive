@@ -2824,6 +2824,7 @@ dependencies = [
  "reqwest",
  "rustdrive-application",
  "rustdrive-auth-pyloros",
+ "rustdrive-clamav",
  "rustdrive-client",
  "rustdrive-domain",
  "rustdrive-http",
