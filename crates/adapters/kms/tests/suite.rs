@@ -239,6 +239,41 @@ async fn vault_transit_unwraps_values_wrapped_before_a_key_rotation() {
 }
 
 #[tokio::test]
+async fn vault_transit_signatures_survive_a_signing_key_rotation() {
+    let Some((env, _)) = provisioned_vault().await else {
+        return;
+    };
+    let key = id("suite-sign-rotate");
+    env.ensure_key(&key.0, "ed25519").await;
+    let kms = env.kms();
+    let message = b"checkpoint tenant=1 seq=7";
+    let before = kms.sign(&key, message).await.unwrap();
+    let public = kms.public_key(&key).await.unwrap();
+    env.rotate(&key.0).await;
+    assert_eq!(kms.public_key(&key).await.unwrap(), public);
+    assert!(verify_ed25519(&public, message, &before));
+    let after = kms.sign(&key, message).await.unwrap();
+    assert!(verify_ed25519(&public, message, &after));
+}
+
+#[tokio::test]
+async fn vault_transit_reports_a_missing_key_as_internal_not_integrity() {
+    let Some((env, keys)) = provisioned_vault().await else {
+        return;
+    };
+    let kms = env.kms();
+    let wrapped = kms
+        .wrap(&keys.wrap, &KeyMaterial::new(vec![1; 32]))
+        .await
+        .unwrap();
+    let err = kms
+        .unwrap(&id("suite-key-that-does-not-exist"), &wrapped)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Internal, "{err}");
+}
+
+#[tokio::test]
 async fn vault_transit_refuses_a_bad_token() {
     let Some(env) = vault_env() else {
         return;

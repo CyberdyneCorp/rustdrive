@@ -14,7 +14,7 @@ mod vault;
 
 pub use error::SetupError;
 pub use local_file::LocalFileKms;
-pub use vault::{VaultSettings, VaultTransitKms};
+pub use vault::{SIGNING_KEY_VERSION, VaultSettings, VaultTransitKms};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 
