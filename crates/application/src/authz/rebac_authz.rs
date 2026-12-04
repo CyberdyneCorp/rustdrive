@@ -1,33 +1,71 @@
 //! [`AuthzPort`] answered by the `ReBAC` graph (decision B1).
 //!
 //! Use cases keep asking `AuthzPort` for an access level. This adapter turns each question into
-//! bulk checks of the four permissions on the node's or drive's object and returns the highest
-//! one allowed, so one round trip answers a single object (W2-AUTHZ refines it: the
-//! parent-readable listing shortcut, caching through [`super::CachedRebac`], quarantine).
+//! bulk checks of the access levels on the node's or drive's object and returns the highest
+//! one allowed:
+//!
+//! - **One node** ([`AuthzPort::node_access`]): one bulk check of the four permissions.
+//! - **Many nodes** ([`AuthzPort::nodes_access`], listings): every parent that holds at least two
+//!   of the nodes is checked first. A node inherits its parent's permissions through its
+//!   `parent` tuple, so it holds at least the parent's level and only the higher levels are
+//!   checked; below a parent the caller manages, nothing is (the parent-readable shortcut,
+//!   design D-2.5). The remaining items go out in bulk checks of up to 100.
+//! - **A drive** ([`AuthzPort::drive_access`]): the drive's permissions, raised by the root
+//!   folder's up to `write`. A shared-drive member holds `drive#member` (read) and an `editor`
+//!   grant on the root folder (B2), so they keep the phase-1 `write`; `manage` on a drive only
+//!   ever comes from the drive itself, and a caller who cannot read the drive gets nothing from
+//!   a grant on its root folder.
+//! - **Readable drives**: candidates from the Postgres membership rows, each confirmed by the
+//!   graph as above. Never `lookup_resources`: Pyloros answers 503 once its walk passes 10,000
+//!   objects or 20,000 relationship rows, and the walk from one drive membership covers every
+//!   node of the drive through the `parent` tuples (design D-2.5).
 //!
 //! It fails closed: an undetermined decision or an unreachable graph is 503 `unavailable`,
-//! never a denial and never an allow.
-//!
-//! Listings never page `lookup_resources`: Pyloros answers 503 once its walk passes 10,000
-//! objects or 20,000 relationship rows, and the walk from one drive membership covers every
-//! node of the drive through the `parent` tuples. Candidates come from Postgres instead (drive
-//! membership rows, `share_index`) and one bulk check confirms them (design D-2.5).
+//! never a denial and never an allow. Objects of another tenant answer `None` without a port
+//! call (task 2.6).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use rustdrive_domain::rebac::MAX_BULK_CHECKS;
-use rustdrive_domain::{Access, BulkCheck, DomainError, DriveId, NodeId, ObjectRef};
+use rustdrive_domain::{Access, BulkCheck, DomainError, Drive, DriveId, Node, NodeId, ObjectRef};
 
+use super::relationships::parent_object;
 use crate::context::RequestContext;
 use crate::error::AppError;
-use crate::ports::{AuthzPort, Decision, RebacPort};
+use crate::ports::{AuthzPort, RebacPort};
 use crate::uow::UnitOfWork;
 
-/// Objects per bulk check: each needs one item per access level.
-const OBJECTS_PER_BULK: usize = MAX_BULK_CHECKS / Access::ALL.len();
+/// Nodes of one parent in a [`AuthzPort::nodes_access`] request from which the parent is
+/// checked first: for a single node the extra round trip saves nothing.
+const SHORTCUT_MIN_CHILDREN: usize = 2;
 
-/// `AuthzPort` over a [`RebacPort`]; reads nodes through `uow` to learn their object type.
+/// One object to rate, known to hold at least `floor`.
+#[derive(Debug, Clone, Copy)]
+struct Query {
+    object: ObjectRef,
+    floor: Option<Access>,
+}
+
+impl Query {
+    fn new(object: ObjectRef) -> Self {
+        Self {
+            object,
+            floor: None,
+        }
+    }
+
+    /// The levels still to check: those above the floor.
+    fn levels(self) -> impl Iterator<Item = Access> {
+        Access::ALL
+            .into_iter()
+            .filter(move |level| self.floor.is_none_or(|floor| *level > floor))
+    }
+}
+
+/// `AuthzPort` over a [`RebacPort`]; reads nodes and drives through `uow` to learn their
+/// object type, parent and root folder.
 #[derive(Debug, Clone)]
 pub struct RebacAuthz {
     rebac: Arc<dyn RebacPort>,
@@ -58,66 +96,122 @@ impl RebacAuthz {
         ctx: &RequestContext,
         objects: &[ObjectRef],
     ) -> Result<Vec<Option<Access>>, AppError> {
-        let mut out = vec![None; objects.len()];
-        let own: Vec<(usize, ObjectRef)> = objects
+        let queries: Vec<Query> = objects.iter().copied().map(Query::new).collect();
+        self.rate(ctx, &queries).await
+    }
+
+    /// The highest allowed level of each query, never below its floor. The items go out in
+    /// bulk checks of up to 100, in input order.
+    async fn rate(
+        &self,
+        ctx: &RequestContext,
+        queries: &[Query],
+    ) -> Result<Vec<Option<Access>>, AppError> {
+        let mut best: Vec<Option<Access>> = queries.iter().map(|q| q.floor).collect();
+        let items: Vec<(usize, ObjectRef, Access)> = queries
             .iter()
-            .copied()
             .enumerate()
-            .filter(|(_, o)| o.tenant() == ctx.tenant)
+            .filter(|(_, q)| q.object.tenant() == ctx.tenant)
+            .flat_map(|(index, q)| q.levels().map(move |level| (index, q.object, level)))
             .collect();
-        for chunk in own.chunks(OBJECTS_PER_BULK) {
-            let only: Vec<ObjectRef> = chunk.iter().map(|(_, o)| *o).collect();
-            let levels = self.highest(ctx, &only).await?;
-            for ((index, _), level) in chunk.iter().zip(levels) {
-                out[*index] = level;
+        for chunk in items.chunks(MAX_BULK_CHECKS) {
+            let wanted = chunk.iter().map(|(_, object, level)| (*object, *level));
+            let bulk = BulkCheck::new(ctx.tenant, ctx.subject.clone(), wanted.collect())
+                .map_err(cross_tenant)?;
+            let decisions = self.rebac.check_bulk(&bulk).await?;
+            for ((index, _, level), decision) in chunk.iter().zip(decisions) {
+                if decision.allowed()? {
+                    best[*index] = best[*index].max(Some(*level));
+                }
             }
         }
-        Ok(out)
+        Ok(best)
     }
 
-    /// One bulk check of every level on up to 25 objects.
-    async fn highest(
+    /// Rates `nodes`, checking first every parent that holds several of them (module docs).
+    async fn rate_nodes(
         &self,
         ctx: &RequestContext,
-        objects: &[ObjectRef],
+        nodes: &[&Node],
     ) -> Result<Vec<Option<Access>>, AppError> {
-        let items = objects
+        let parents = shared_parents(nodes);
+        let levels = self.access_to(ctx, &parents).await?;
+        let floors: BTreeMap<ObjectRef, Option<Access>> = parents.into_iter().zip(levels).collect();
+        let queries: Vec<Query> = nodes
             .iter()
-            .flat_map(|o| Access::ALL.map(|level| (*o, level)))
+            .map(|node| Query {
+                object: ObjectRef::node(node),
+                floor: floors.get(&parent_object(node)).copied().flatten(),
+            })
             .collect();
-        let bulk = BulkCheck::new(ctx.tenant, ctx.subject.clone(), items).map_err(cross_tenant)?;
-        let decisions = self.rebac.check_bulk(&bulk).await?;
-        decisions
-            .chunks(Access::ALL.len())
-            .map(highest_allowed)
-            .collect()
+        self.rate(ctx, &queries).await
     }
 
-    async fn node_objects(
+    /// Rates each drive together with its root folder (module docs).
+    async fn rate_drives(
         &self,
         ctx: &RequestContext,
-        nodes: &[NodeId],
-    ) -> Result<Vec<Option<ObjectRef>>, AppError> {
+        drives: &[Drive],
+    ) -> Result<Vec<Option<Access>>, AppError> {
+        let objects: Vec<ObjectRef> = drives
+            .iter()
+            .flat_map(|d| {
+                [
+                    ObjectRef::drive(d.tenant, d.id),
+                    ObjectRef::folder(d.tenant, d.root),
+                ]
+            })
+            .collect();
+        let levels = self.access_to(ctx, &objects).await?;
+        Ok(levels
+            .chunks(2)
+            .map(|pair| drive_level(pair[0], pair[1]))
+            .collect())
+    }
+
+    /// The nodes in the caller's tenant, `None` for unknown ones, in input order.
+    async fn nodes(
+        &self,
+        ctx: &RequestContext,
+        ids: &[NodeId],
+    ) -> Result<Vec<Option<Node>>, AppError> {
         let mut tx = self.uow.begin().await?;
-        let mut out = Vec::with_capacity(nodes.len());
-        for id in nodes {
-            let node = tx.tree().get(ctx.tenant, *id).await?;
-            out.push(node.as_ref().map(ObjectRef::node));
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(tx.tree().get(ctx.tenant, *id).await?);
         }
         tx.rollback().await?;
         Ok(out)
     }
+
+    /// The drives in the caller's tenant; unknown ones are left out.
+    async fn drives(&self, ctx: &RequestContext, ids: &[DriveId]) -> Result<Vec<Drive>, AppError> {
+        let mut tx = self.uow.begin().await?;
+        let drives = tx.drives().get_many(ctx.tenant, ids).await?;
+        tx.rollback().await?;
+        Ok(drives)
+    }
 }
 
-/// The highest level whose decision is an allow; an undetermined one fails the whole answer.
-fn highest_allowed(decisions: &[Decision]) -> Result<Option<Access>, AppError> {
-    let mut best = None;
-    for (level, decision) in Access::ALL.iter().zip(decisions) {
-        if decision.allowed().map_err(AppError::from)? {
-            best = Some(*level);
-        }
+/// The parents (folders, or the drive for a root folder) of at least
+/// [`SHORTCUT_MIN_CHILDREN`] of `nodes`.
+fn shared_parents(nodes: &[&Node]) -> Vec<ObjectRef> {
+    let mut children: BTreeMap<ObjectRef, usize> = BTreeMap::new();
+    for node in nodes {
+        *children.entry(parent_object(node)).or_default() += 1;
     }
-    Ok(best)
+    children
+        .into_iter()
+        .filter(|(_, count)| *count >= SHORTCUT_MIN_CHILDREN)
+        .map(|(parent, _)| parent)
+        .collect()
+}
+
+/// A drive's access: its own level, raised by its root folder's up to `write`; nothing without
+/// read on the drive itself.
+fn drive_level(drive: Option<Access>, root: Option<Access>) -> Option<Access> {
+    let own = drive?;
+    Some(own.max(root.map_or(own, |r| r.min(Access::Write))))
 }
 
 fn cross_tenant(err: DomainError) -> AppError {
@@ -129,25 +223,30 @@ fn cross_tenant(err: DomainError) -> AppError {
 
 #[async_trait]
 impl AuthzPort for RebacAuthz {
+    /// One bulk check of the four permissions on the node.
     async fn node_access(
         &self,
         ctx: &RequestContext,
         node: NodeId,
     ) -> Result<Option<Access>, AppError> {
-        Ok(self.nodes_access(ctx, &[node]).await?.pop().flatten())
+        let Some(node) = self.nodes(ctx, &[node]).await?.pop().flatten() else {
+            return Ok(None);
+        };
+        let level = self.access_to(ctx, &[ObjectRef::node(&node)]).await?;
+        Ok(level.into_iter().next().flatten())
     }
 
     async fn nodes_access(
         &self,
         ctx: &RequestContext,
-        nodes: &[NodeId],
+        ids: &[NodeId],
     ) -> Result<Vec<Option<Access>>, AppError> {
-        let objects = self.node_objects(ctx, nodes).await?;
-        let known: Vec<ObjectRef> = objects.iter().flatten().copied().collect();
-        let mut levels = self.access_to(ctx, &known).await?.into_iter();
-        Ok(objects
+        let found = self.nodes(ctx, ids).await?;
+        let known: Vec<&Node> = found.iter().flatten().collect();
+        let mut levels = self.rate_nodes(ctx, &known).await?.into_iter();
+        Ok(found
             .iter()
-            .map(|o| o.and_then(|_| levels.next().flatten()))
+            .map(|n| n.as_ref().and_then(|_| levels.next().flatten()))
             .collect())
     }
 
@@ -156,8 +255,8 @@ impl AuthzPort for RebacAuthz {
         ctx: &RequestContext,
         drive: DriveId,
     ) -> Result<Option<Access>, AppError> {
-        let object = ObjectRef::drive(ctx.tenant, drive);
-        Ok(self.access_to(ctx, &[object]).await?.pop().flatten())
+        let drives = self.drives(ctx, &[drive]).await?;
+        Ok(self.rate_drives(ctx, &drives).await?.pop().flatten())
     }
 
     /// The drives the membership rows name, each confirmed (and its level read) by the graph.
@@ -172,15 +271,12 @@ impl AuthzPort for RebacAuthz {
             .into_iter()
             .map(|(drive, _)| drive)
             .collect();
-        let objects: Vec<ObjectRef> = candidates
+        let drives = self.drives(ctx, &candidates).await?;
+        let levels = self.rate_drives(ctx, &drives).await?;
+        Ok(drives
             .iter()
-            .map(|d| ObjectRef::drive(ctx.tenant, *d))
-            .collect();
-        let levels = self.access_to(ctx, &objects).await?;
-        Ok(candidates
-            .into_iter()
             .zip(levels)
-            .filter_map(|(drive, level)| level.map(|l| (drive, l)))
+            .filter_map(|(drive, level)| level.map(|l| (drive.id, l)))
             .collect())
     }
 }
@@ -189,12 +285,14 @@ impl AuthzPort for RebacAuthz {
 mod tests {
     use super::*;
     use rustdrive_domain::{
-        DriveRole, Relationship, ScopedSubject, ShareRole, SubjectId, TenantId,
+        DriveRole, NewNode, NodeKind, NodeName, Relationship, ScopedSubject, ShareRole, SubjectId,
+        TenantId,
     };
     use uuid::Uuid;
 
     use crate::error::ErrorCode;
-    use crate::fakes::{FakeRebac, FakeWorld};
+    use crate::fakes::{FakeRebac, FakeWorld, TestAuthz};
+    use crate::ports::{Clock, IdGen};
 
     struct Fixture {
         world: FakeWorld,
@@ -213,8 +311,39 @@ mod tests {
         }
     }
 
+    /// A world whose graph mirrors its database, and a `RebacAuthz` over that graph.
+    fn mirrored() -> (FakeWorld, RebacAuthz) {
+        let world = FakeWorld::with_authz(TestAuthz::Rebac);
+        let authz = RebacAuthz::new(world.rebac.clone(), world.uow.clone(), world.authz.clone());
+        (world, authz)
+    }
+
     fn user(world: &FakeWorld, name: &str) -> ScopedSubject {
         ScopedSubject::caller(world.tenant(), SubjectId::new(name))
+    }
+
+    /// Seeds `count` folders in `parent`.
+    async fn children(world: &FakeWorld, parent: &Node, count: usize) -> Vec<Node> {
+        let mut out = Vec::new();
+        let mut tx = world.uow.begin().await.unwrap();
+        for i in 0..count {
+            let new = NewNode {
+                id: NodeId::from_uuid(world.ids.next()),
+                kind: NodeKind::Folder,
+                name: NodeName::parse(format!("f{i}")).unwrap(),
+                created_by: SubjectId::new("alice"),
+                at: world.clock.now(),
+            };
+            let node = Node::child_of(parent, new, world.services.settings.max_depth).unwrap();
+            tx.tree().insert(&node).await.unwrap();
+            out.push(node);
+        }
+        tx.commit().await.unwrap();
+        out
+    }
+
+    fn ids(nodes: &[Node]) -> Vec<NodeId> {
+        nodes.iter().map(|n| n.id).collect()
     }
 
     #[tokio::test]
@@ -256,6 +385,146 @@ mod tests {
         );
     }
 
+    /// One bulk check of the four levels answers a single node; an unknown node costs none.
+    #[tokio::test]
+    async fn one_node_is_one_bulk_check() {
+        let (world, authz) = mirrored();
+        let (_, root) = world.personal_drive("alice").await;
+        let alice = world.ctx("alice");
+        assert_eq!(
+            authz.node_access(&alice, root.id).await.unwrap(),
+            Some(Access::Manage)
+        );
+        assert_eq!(world.rebac.calls(), 1);
+        let missing = NodeId::from_uuid(Uuid::from_u128(0xDEAD));
+        assert_eq!(authz.node_access(&alice, missing).await.unwrap(), None);
+        assert_eq!(world.rebac.calls(), 1);
+    }
+
+    /// The parent-readable shortcut: below a folder the caller manages, its children need no
+    /// check of their own.
+    #[tokio::test]
+    async fn children_of_a_managed_folder_cost_one_check_of_the_folder() {
+        let (world, authz) = mirrored();
+        let (_, root) = world.personal_drive("alice").await;
+        let kids = children(&world, &root, 150).await;
+        let levels = authz
+            .nodes_access(&world.ctx("alice"), &ids(&kids))
+            .await
+            .unwrap();
+        assert!(levels.iter().all(|l| *l == Some(Access::Manage)));
+        assert_eq!(world.rebac.calls(), 1, "only the parent was checked");
+    }
+
+    /// Below a folder the caller reads, children are checked only for the higher levels, so a
+    /// direct grant on one child still raises it.
+    #[tokio::test]
+    async fn children_of_a_readable_folder_keep_their_own_higher_grants() {
+        let (world, authz) = mirrored();
+        let (_, root) = world.personal_drive("alice").await;
+        let kids = children(&world, &root, 3).await;
+        world.rebac.seed([
+            Relationship::grant(
+                ObjectRef::node(&root),
+                ShareRole::Viewer,
+                &user(&world, "bob"),
+            )
+            .unwrap(),
+            Relationship::grant(
+                ObjectRef::node(&kids[1]),
+                ShareRole::Editor,
+                &user(&world, "bob"),
+            )
+            .unwrap(),
+        ]);
+        let levels = authz
+            .nodes_access(&world.ctx("bob"), &ids(&kids))
+            .await
+            .unwrap();
+        assert_eq!(
+            levels,
+            [Some(Access::Read), Some(Access::Write), Some(Access::Read)]
+        );
+        assert_eq!(
+            world.rebac.calls(),
+            2,
+            "the parent, then 9 items in one bulk"
+        );
+    }
+
+    /// Below an unreadable folder, every child needs all four levels: 30 children are 120 items,
+    /// two bulk checks of at most 100.
+    #[tokio::test]
+    async fn children_of_an_unreadable_folder_are_checked_in_bulks_of_100() {
+        let (world, authz) = mirrored();
+        let (_, root) = world.personal_drive("alice").await;
+        let kids = children(&world, &root, 30).await;
+        let grants = kids.iter().step_by(2).map(|k| {
+            Relationship::grant(ObjectRef::node(k), ShareRole::Viewer, &user(&world, "bob"))
+                .unwrap()
+        });
+        world.rebac.seed(grants.collect::<Vec<_>>());
+        let levels = authz
+            .nodes_access(&world.ctx("bob"), &ids(&kids))
+            .await
+            .unwrap();
+        for (i, level) in levels.iter().enumerate() {
+            let expected = (i % 2 == 0).then_some(Access::Read);
+            assert_eq!(*level, expected, "child {i}");
+        }
+        assert_eq!(
+            world.rebac.calls(),
+            3,
+            "the parent, then 120 items in two bulks"
+        );
+    }
+
+    /// B2: a shared-drive member reads the drive and writes through the root-folder grant, so
+    /// they keep the phase-1 `write`; `manage` comes only from the drive.
+    #[tokio::test]
+    async fn drive_members_keep_write_and_root_grants_alone_open_no_drive() {
+        let (world, authz) = mirrored();
+        let (drive, root) = world.shared_drive("Team", "olga").await;
+        world.add_member(drive.id, "bob", DriveRole::Member).await;
+        world.rebac.seed([Relationship::grant(
+            ObjectRef::node(&root),
+            ShareRole::Owner,
+            &user(&world, "carol"),
+        )
+        .unwrap()]);
+
+        let level = |who: &'static str| {
+            let ctx = world.ctx(who);
+            let authz = authz.clone();
+            async move { authz.drive_access(&ctx, drive.id).await.unwrap() }
+        };
+        assert_eq!(level("olga").await, Some(Access::Manage));
+        assert_eq!(level("bob").await, Some(Access::Write));
+        assert_eq!(
+            level("carol").await,
+            None,
+            "a root grant is not a drive role"
+        );
+        assert_eq!(
+            authz.readable_drives(&world.ctx("bob")).await.unwrap(),
+            [(drive.id, Access::Write)]
+        );
+        assert_eq!(
+            authz.node_access(&world.ctx("bob"), root.id).await.unwrap(),
+            Some(Access::Write)
+        );
+    }
+
+    #[test]
+    fn a_drive_level_is_raised_by_its_root_up_to_write_only() {
+        use Access::{Comment, Manage, Read, Write};
+        assert_eq!(drive_level(None, Some(Manage)), None);
+        assert_eq!(drive_level(Some(Read), None), Some(Read));
+        assert_eq!(drive_level(Some(Read), Some(Comment)), Some(Comment));
+        assert_eq!(drive_level(Some(Read), Some(Manage)), Some(Write));
+        assert_eq!(drive_level(Some(Manage), Some(Manage)), Some(Manage));
+    }
+
     /// A membership row the graph does not confirm (not yet backfilled, or revoked) lists
     /// nothing; the graph's level wins over the row's.
     #[tokio::test]
@@ -279,11 +548,43 @@ mod tests {
     #[tokio::test]
     async fn an_unreachable_graph_is_unavailable_never_a_denial() {
         let f = fixture();
-        let (_, root) = f.world.personal_drive("alice").await;
+        let (drive, root) = f.world.personal_drive("alice").await;
         f.rebac.set_unavailable(true);
+        let alice = f.world.ctx("alice");
+        let unavailable = |err: AppError| assert_eq!(err.code(), ErrorCode::Unavailable);
+        unavailable(f.authz.node_access(&alice, root.id).await.unwrap_err());
+        unavailable(f.authz.nodes_access(&alice, &[root.id]).await.unwrap_err());
+        unavailable(f.authz.drive_access(&alice, drive.id).await.unwrap_err());
+        unavailable(f.authz.readable_drives(&alice).await.unwrap_err());
+    }
+
+    /// Past Pyloros' hop limit the graph cannot decide: 503, never a denial.
+    #[tokio::test]
+    async fn an_undetermined_decision_is_unavailable() {
+        let f = fixture();
+        let t = f.world.tenant();
+        let drive = ObjectRef::drive(t, DriveId::from_uuid(Uuid::from_u128(1)));
+        let mut chain = vec![drive];
+        for i in 0..20 {
+            chain.push(ObjectRef::folder(
+                t,
+                NodeId::from_uuid(Uuid::from_u128(100 + i)),
+            ));
+        }
+        let parents = chain
+            .windows(2)
+            .map(|w| Relationship::parent(w[1], w[0]).unwrap());
+        f.rebac.seed(parents.collect::<Vec<_>>());
+        f.rebac.seed([Relationship::drive_role(
+            drive,
+            DriveRole::Organizer,
+            &user(&f.world, "alice"),
+        )
+        .unwrap()]);
+        let deepest = chain[chain.len() - 1];
         let err = f
             .authz
-            .node_access(&f.world.ctx("alice"), root.id)
+            .access_to(&f.world.ctx("alice"), &[deepest])
             .await
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::Unavailable);
@@ -299,13 +600,15 @@ mod tests {
             NodeId::from_uuid(Uuid::from_u128(1)),
         );
         assert_eq!(f.authz.access_to(&ctx, &[theirs]).await.unwrap(), [None]);
-        let foreign = DriveId::from_uuid(Uuid::from_u128(2));
+        assert!(Relationship::grant(theirs, ShareRole::Viewer, &user(&f.world, "bob")).is_err());
+        let (drive, root) = f.world.personal_drive("alice").await;
         let mut other = ctx.clone();
         other.tenant = f.world.other_tenant();
-        assert!(Relationship::grant(theirs, ShareRole::Viewer, &user(&f.world, "bob")).is_err());
+        assert_eq!(f.authz.drive_access(&other, drive.id).await.unwrap(), None);
+        assert_eq!(f.authz.node_access(&other, root.id).await.unwrap(), None);
         assert_eq!(f.rebac.calls(), 0, "the port was never called");
         // The caller's own tenant still reaches the port.
-        f.authz.drive_access(&other, foreign).await.unwrap();
+        f.authz.drive_access(&ctx, drive.id).await.unwrap();
         assert_eq!(f.rebac.calls(), 1);
     }
 }

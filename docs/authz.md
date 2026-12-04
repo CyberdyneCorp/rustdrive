@@ -65,6 +65,7 @@ Decision A15 decides which status a denial gets:
 Every denial also writes an `authz.denied` event (decision A5), whether it is a 404, a 403 or a missing product permission:
 
 - The event is recorded in the caller's own resolved tenant, even when the probed ID belongs to another tenant. The target is a payload field (`target_kind`, `target`, `needed`) and never a foreign key, so the event records nothing about the other tenant.
+- Node and drive denials also carry `outcome: denied` and, where the use case names it, the attempted `operation` (a download records `file.download`). They never carry file content or names.
 - It is flagged `audited`, so the audit writer appends it to the tenant's hash chain.
 - It is hidden from the change feed.
 
@@ -97,3 +98,18 @@ Phase 2 replaces the interim adapter with a Pyloros ReBAC adapter behind the sam
 - `drive_members` seeds the initial relations: owners and organizers become `manage`, members become `write`.
 - Pyloros checks stop at 16 hops. The folder tree is therefore capped at 14 levels from phase 1 on (`drive.max_depth`), which leaves room for the drive and group hops.
 - The 404/403 rule, the denial events and tenant scoping stay the same. Use cases and interfaces do not change.
+
+`RebacAuthz` (`crates/application/src/authz/rebac_authz.rs`) is that adapter's `AuthzPort`. `authz.backend` picks it (`pyloros`) or the interim rule (`postgres`, the default until the phase-2 exit gate). It asks the ReBAC port in bulk checks:
+
+| Question | Checks |
+| --- | --- |
+| One node | One bulk check of `read`, `comment`, `write` and `manage`; the highest allowed is the access |
+| Many nodes (listings) | Each parent of two or more of the nodes is checked first. A node holds at least its parent's level through its `parent` relation, so only higher levels are checked, and none below a folder the caller manages. Then bulk checks of up to 100 items |
+| A drive | The drive and its root folder in one bulk check. The drive's level is raised by the root folder's up to `write`, so a shared-drive member (`drive#member` plus an `editor` grant on the root folder) keeps `write`. `manage` comes only from the drive, and a root-folder grant alone opens no drive |
+| Readable drives | Candidates from `drive_members` and personal-drive ownership, each confirmed as above; never `lookup_resources` |
+
+An undetermined decision or an unreachable Pyloros is 503 `unavailable`, never a denial: no `authz.denied` event is written. Objects of another tenant answer "no access" without a call.
+
+The relationships that express phase-1 access are in `authz/relationships.rs`: a personal drive's owner and a shared drive's organizers are `drive#organizer`; a member is `drive#member` plus an `editor` grant on the root folder; every node has a `parent` relation to its folder, and a root folder to its drive. The outbox and `rebac_backfill` write exactly these.
+
+The phase-1 use-case and API suites run over `RebacAuthz` too: with `RUSTDRIVE_TEST_AUTHZ=rebac`, `FakeWorld` wires `RebacAuthz` over `MirroredRebac`, an in-memory graph computed from those relationships for the fake database's drives, members and nodes. CI runs it as the `test-rebac-authz` job ([ci.md](ci.md)).
