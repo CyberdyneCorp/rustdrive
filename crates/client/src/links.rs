@@ -6,6 +6,7 @@
 //! sent, and 429 `rate_limited` after too many wrong passwords, with
 //! [`Error::retry_after`](crate::Error::retry_after).
 
+use reqwest::header::HeaderValue;
 use reqwest::{Method, RequestBuilder};
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::headers;
@@ -17,15 +18,20 @@ use uuid::Uuid;
 
 use crate::client::{Bearer, Client, token_segment};
 use crate::content::ByteStream;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::files::file_path;
 
-/// Adds `Rustdrive-Link-Password` when a password is given.
-fn link_password(builder: RequestBuilder, password: Option<&str>) -> RequestBuilder {
-    match password {
-        Some(password) => builder.header(headers::LINK_PASSWORD, password),
-        None => builder,
-    }
+/// Adds `Rustdrive-Link-Password` when a password is given, marked sensitive like the bearer
+/// token so it stays out of `Debug` output and HTTP/2 header compression tables.
+fn link_password(builder: RequestBuilder, password: Option<&str>) -> Result<RequestBuilder> {
+    let Some(password) = password else {
+        return Ok(builder);
+    };
+    let mut value = HeaderValue::from_str(password).map_err(|_| {
+        Error::InvalidRequest("a link password must be visible ASCII or spaces".into())
+    })?;
+    value.set_sensitive(true);
+    Ok(builder.header(headers::LINK_PASSWORD, value))
 }
 
 impl Client {
@@ -72,7 +78,7 @@ impl Client {
                 Bearer::Never,
             )
             .query(query);
-        self.json_public(link_password(builder, password)).await
+        self.json_public(link_password(builder, password)?).await
     }
 
     /// `GET /v1/s/{token}/content` (`downloadLinkContent`): the linked file, or `query.node_id`
@@ -91,7 +97,42 @@ impl Client {
                 Bearer::Never,
             )
             .query(query);
-        let response = self.send_public(link_password(builder, password)).await?;
-        Ok(ByteStream::new(response))
+        let response = self.send_public(link_password(builder, password)?).await?;
+        Ok(ByteStream::public(response))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> RequestBuilder {
+        reqwest::Client::new().get("http://localhost/v1/s/t")
+    }
+
+    #[test]
+    fn the_link_password_is_a_sensitive_header() {
+        let built = link_password(request(), Some("hunter2"))
+            .unwrap()
+            .build()
+            .unwrap();
+        let value = built.headers().get(headers::LINK_PASSWORD).unwrap();
+        assert!(value.is_sensitive());
+        assert!(!format!("{built:?}").contains("hunter2"), "{built:?}");
+    }
+
+    #[test]
+    fn no_password_sends_no_header() {
+        let built = link_password(request(), None).unwrap().build().unwrap();
+        assert!(built.headers().get(headers::LINK_PASSWORD).is_none());
+    }
+
+    #[test]
+    fn an_invalid_password_is_refused_without_echoing_it() {
+        let Err(err) = link_password(request(), Some("bad\nsecret")) else {
+            panic!("a newline cannot be sent in a header");
+        };
+        assert!(matches!(err, Error::InvalidRequest(_)), "{err:?}");
+        assert!(!format!("{err} {err:?}").contains("secret"), "{err:?}");
     }
 }
