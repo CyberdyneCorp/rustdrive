@@ -37,6 +37,8 @@ struct Pyloros {
     /// The API's answer: status and body.
     reply: Mutex<Option<(u16, Value)>>,
     delay: Mutex<Duration>,
+    /// How long the API holds the body back after sending the headers.
+    body_stall: Mutex<Duration>,
     /// Path, bearer token and body of every API request.
     requests: Mutex<Vec<(String, String, Value)>>,
 }
@@ -97,11 +99,25 @@ async fn api(
         .clone()
         .unwrap_or((204, Value::Null));
     let status = StatusCode::from_u16(status).unwrap();
+    let stall = *p.body_stall.lock().unwrap();
     if body.is_null() {
         status.into_response()
-    } else {
+    } else if stall.is_zero() {
         (status, Json(body)).into_response()
+    } else {
+        stalled(status, &body, stall)
     }
+}
+
+/// Sends the headers at once and the body only after `stall`.
+fn stalled(status: StatusCode, body: &Value, stall: Duration) -> Response {
+    let bytes = axum::body::Bytes::from(body.to_string());
+    let late = futures::stream::once(async move {
+        tokio::time::sleep(stall).await;
+        Ok::<_, std::convert::Infallible>(bytes)
+    });
+    let headers = [("content-type", "application/json")];
+    (status, headers, axum::body::Body::from_stream(late)).into_response()
 }
 
 async fn start() -> (Arc<Pyloros>, PylorosRebac) {
@@ -240,6 +256,35 @@ async fn a_slow_answer_times_out_as_unavailable() {
     *p.delay.lock().unwrap() = Duration::from_secs(2);
     let err = rebac.check(&check(&user())).await.unwrap_err();
     assert!(matches!(err, RebacError::Unavailable(_)), "{err}");
+}
+
+#[tokio::test]
+async fn a_stalled_body_times_out_as_unavailable() {
+    let (p, rebac) = start().await;
+    p.answer(200, json!({"allowed": true}));
+    *p.body_stall.lock().unwrap() = Duration::from_secs(30);
+    let started = tokio::time::Instant::now();
+    let err = rebac.check(&check(&user())).await.unwrap_err();
+    assert!(matches!(err, RebacError::Unavailable(_)), "{err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "bounded by the request timeout"
+    );
+
+    p.answer(200, json!({"results": [{"allowed": true}]}));
+    let items = vec![(file(1), Access::Read)];
+    let bulk = BulkCheck::new(T, SubjectId::new(user()), items).unwrap();
+    assert!(matches!(
+        rebac.check_bulk(&bulk).await,
+        Err(RebacError::Unavailable(_))
+    ));
+    p.answer(200, json!({"objects": [], "next_cursor": null}));
+    assert!(matches!(
+        rebac
+            .lookup_resources(&lookup(), &LookupPage::first(10))
+            .await,
+        Err(RebacError::Unavailable(_))
+    ));
 }
 
 #[tokio::test]

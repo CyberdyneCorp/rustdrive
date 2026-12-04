@@ -12,7 +12,10 @@
 //! expires and once more after a 401. Failing closed: a timeout, a connection error, a 5xx
 //! (including the 503 of a check past Pyloros' hop or work limit) or a 429 is
 //! [`RebacError::Unavailable`]; a bulk item Pyloros could not decide is
-//! [`Decision::Undetermined`]. Neither is ever a denial or an allow. Any other refusal (400,
+//! [`Decision::Undetermined`]. Neither is ever a denial or an allow. The timeouts bound the
+//! whole call, reading the answer included. A write that fails as Unavailable may still have
+//! been committed by Pyloros (a timeout drops the connection, not the write), so whoever
+//! compensates it must not assume it was not applied. Any other refusal (400,
 //! 403, 409 without a model, 422) is [`RebacError::Rejected`] with Pyloros' reason.
 
 mod token;
@@ -96,15 +99,17 @@ impl PylorosRebac {
         })
     }
 
-    /// POSTs `body` to the endpoint `path` within `timeout` and returns the successful
-    /// response.
-    async fn call(
-        &self,
+    /// Runs `step` (a whole call: token, request and reading the answer) within `timeout`.
+    ///
+    /// A write that times out is [`RebacError::Unavailable`], yet Pyloros may still commit it
+    /// after the connection is dropped: the outcome of such a write is unknown, not "not
+    /// applied".
+    async fn bounded<T>(
         path: &str,
-        body: &impl Serialize,
         timeout: Duration,
-    ) -> Result<reqwest::Response, RebacError> {
-        tokio::time::timeout(timeout, self.authorized(path, body))
+        step: impl Future<Output = Result<T, RebacError>>,
+    ) -> Result<T, RebacError> {
+        tokio::time::timeout(timeout, step)
             .await
             .map_err(|_| RebacError::Unavailable(format!("{path}: no answer within {timeout:?}")))?
     }
@@ -141,16 +146,20 @@ impl PylorosRebac {
             .map_err(|e| RebacError::Unavailable(format!("{path}: {}", e.without_url())))
     }
 
+    /// POSTs `body` and reads the answer, both within `authz.pyloros.request_timeout_ms`.
     async fn query<T: DeserializeOwned>(
         &self,
         path: &str,
         body: &impl Serialize,
     ) -> Result<T, RebacError> {
-        let response = self.call(path, body, self.request_timeout).await?;
-        response
-            .json()
-            .await
-            .map_err(|e| RebacError::Unavailable(format!("{path}: unreadable answer: {e}")))
+        Self::bounded(path, self.request_timeout, async {
+            let response = self.authorized(path, body).await?;
+            response
+                .json()
+                .await
+                .map_err(|e| RebacError::Unavailable(format!("{path}: unreadable answer: {e}")))
+        })
+        .await
     }
 }
 
@@ -262,7 +271,8 @@ impl RebacPort for PylorosRebac {
     async fn write(&self, batch: &RelationshipBatch) -> Result<(), RebacError> {
         within("a relationship batch", batch.ops().len(), 1..=MAX_WRITE_OPS)?;
         let path = "relationships/batch";
-        self.call(path, &Batch::from(batch), self.write_timeout)
+        let body = Batch::from(batch);
+        Self::bounded(path, self.write_timeout, self.authorized(path, &body))
             .await
             .map(drop)
     }

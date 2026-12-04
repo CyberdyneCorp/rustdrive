@@ -30,4 +30,5 @@ rustdrive-application = { version = "0.1.0", path = "../../application", feature
 aws-lc-rs = "1.19.0"
 axum = "0.8.9"
 base64.workspace = true
+futures.workspace = true
 tokio = { version = "1.54.1", features = ["full"] }

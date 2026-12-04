@@ -15,6 +15,8 @@ use super::wire::status_error;
 pub const SCOPES: &str = "rebac:check rebac:read rebac:manage";
 /// Lifetime assumed when the token response names none.
 const DEFAULT_LIFETIME: Duration = Duration::from_secs(60);
+/// Longest lifetime believed: a token endpoint naming more is treated as naming this.
+const MAX_LIFETIME: Duration = Duration::from_hours(24);
 
 #[derive(Deserialize)]
 struct TokenResponse {
@@ -107,9 +109,10 @@ impl TokenSource {
     }
 }
 
-/// Refreshes after 90% of the lifetime, so a token never expires in flight.
+/// Refreshes after 90% of the lifetime (at most [`MAX_LIFETIME`]), so a token never expires
+/// in flight and an absurd `expires_in` cannot overflow the clock.
 fn refresh_after(lifetime: Duration) -> Duration {
-    lifetime.mul_f64(0.9)
+    lifetime.min(MAX_LIFETIME).mul_f64(0.9)
 }
 
 #[cfg(test)]
@@ -123,5 +126,12 @@ mod tests {
             Duration::from_mins(54)
         );
         assert!(refresh_after(Duration::ZERO).is_zero());
+    }
+
+    #[test]
+    fn an_absurd_lifetime_is_capped() {
+        let refresh = refresh_after(Duration::from_secs(u64::MAX));
+        assert_eq!(refresh, refresh_after(MAX_LIFETIME));
+        let _ = Instant::now() + refresh;
     }
 }
