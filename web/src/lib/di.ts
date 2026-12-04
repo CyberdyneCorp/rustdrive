@@ -29,11 +29,17 @@ export interface Services {
 
 /**
  * What the public share-link (`/s/[token]`) and file-request (`/r/[token]`) pages get: the API
- * without a session. No auth service is built for them, so they never send a user's tokens.
+ * without a session. Loading them builds no auth service, so an anonymous visitor never loads one.
  */
 export interface PublicServices {
 	config: AppConfig;
+	/** Token-only client: never sends a user's tokens, even once the visitor has signed in. */
 	publicApi: PublicApiClient;
+	/**
+	 * The signed-in services, loaded on first call (`loadServices`). Only a file request that
+	 * requires sign-in calls it; it signs in through `auth` and uploads through `api` / `uploads`.
+	 */
+	signedIn: () => Promise<Services>;
 }
 
 let pendingConfig: Promise<AppConfig> | null = null;
@@ -96,7 +102,11 @@ export function services(): Services {
 
 async function buildPublic(): Promise<PublicServices> {
 	const config = await loadConfigOnce();
-	currentPublic = { config, publicApi: createPublicApiClient({ baseUrl: config.apiBaseUrl }) };
+	currentPublic = {
+		config,
+		publicApi: createPublicApiClient({ baseUrl: config.apiBaseUrl }),
+		signedIn: loadServices
+	};
 	return currentPublic;
 }
 
