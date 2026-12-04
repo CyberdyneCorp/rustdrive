@@ -1,0 +1,59 @@
+# Rustdrive web app
+
+SvelteKit 2 / Svelte 5 single-page app (adapter-static), built as MVVM. See `docs/architecture.md` ("Web frontend") for the design and `deploy/web/README.md` for how it is served and the CSP.
+
+Node: the version in `.nvmrc` (CI uses it).
+
+## Commands
+
+These are the commands CI runs (`.github/workflows/web.yml`):
+
+| Command | What it does |
+| --- | --- |
+| `npm ci` | Install exactly what `package-lock.json` pins |
+| `npm run check` | `svelte-kit sync` + `svelte-check` (types; warnings fail) |
+| `npm run lint` | ESLint, including cognitive complexity ≤ 12 per function and no `{@html}` |
+| `npm test` | Vitest: models, view models (fake services, no DOM) and views (Testing Library, jsdom) |
+| `npm run build` | Static build into `build/`, plus `build/csp-script-src.txt` (hash of the inline bootstrap script for the CSP) |
+| `npx playwright install --with-deps chromium` then `npm run test:e2e` | Playwright against `build/` served by `deploy/web/Caddyfile` (Docker) and a fake Pyloros. Run `npm run build` first |
+
+## Local development
+
+```sh
+set -a; . ../deploy/.env.local; set +a   # RUSTDRIVE_IDENTITY__ISSUER, RUSTDRIVE_PYLOROS_WEB_CLIENT_ID
+npm run dev                             # http://127.0.0.1:5173, the redirect URI setup.sh registers
+```
+
+`vite dev` serves `/config.json` from `RUSTDRIVE_IDENTITY__ISSUER`, `RUSTDRIVE_PYLOROS_WEB_CLIENT_ID` and `RUSTDRIVE_API_URL` (default `http://127.0.0.1:8080`). The dev server sends no CSP; the Playwright suite tests the real one.
+
+## Layout
+
+```text
+src/lib/
+  models/       plain TypeScript, no Svelte: config, problem+json errors, AuthService, API fetch
+  viewmodels/   one class per screen (*.svelte.ts, runes): ShellVM, AuthCallbackVM, ErrorPresenterVM
+  views/        .svelte components that only render and bind
+  testing/      fakes for tests: FakePyloros, MemoryStorage, FakeTimers
+  di.ts         wires the services once per page load
+src/routes/     thin pages: create the view model, render the view
+tests/e2e/      Playwright specs and the fake issuer server
+```
+
+`src/lib/api/generated` is reserved for the client generated from `openapi/rustdrive.json`.
+
+## Authentication
+
+`PylorosAuthService` signs in with the authorization code flow and PKCE (oauth4webapi) as the public client `rustdrive-web`:
+
+- It asks for `openid profile email roles offline_access rustdrive:read rustdrive:write rustdrive:share`, the same scopes as `deploy/pyloros/login.py`, whose tokens are the ones checked to carry the `org_roles` claim the API reads. The web scope set has not yet been checked separately against a live Pyloros.
+- Tokens live only in memory. The only thing stored in the browser is the pending sign-in (state, nonce, PKCE verifier and return route) in `sessionStorage`, removed when the callback reads it.
+- A reload loses the tokens; the shell then signs in again, which Pyloros answers without a prompt while its own session lasts.
+- The access token is refreshed 30 s before it expires, or after the API answered 401. Refresh tokens rotate, so only one refresh runs at a time. A rejected refresh ends the session and the screen offers to sign in again; a network failure keeps the session.
+- Sign-out forgets the tokens, revokes the refresh token and goes to Pyloros' end-session endpoint, which returns to `/signed-out`.
+- The shell guards every route except `/auth/callback` and `/signed-out`, and only returns to paths on the app origin.
+
+## Errors
+
+API calls go through `createApiFetch`, which turns non-2xx responses into `ApiError` (RFC 9457 problem details plus `Retry-After`). Screens run their commands through `ErrorPresenterVM`: it shows only the problem `title`, keeps the screen's previous state, and offers a retry for network failures, 408, 429 and 5xx, enabled once the `Retry-After` delay has passed. A 401 that remains after the forced token refresh asks the user to sign in again.
+
+`createApiFetch` only accepts paths that start with a single `/` and stay on the API origin, so the bearer token never leaves it. Its retry after a 401 re-sends the request, so a `ReadableStream` body is not retried; pass a `Blob`, `ArrayBuffer` or string to get the retry.

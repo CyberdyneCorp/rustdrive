@@ -1,0 +1,54 @@
+# Static server for the web app (web/build) with the strict Content-Security-Policy.
+# See deploy/web/README.md. Image: caddy:2.11.9-alpine, pinned by digest where it is used.
+#
+# Environment (read once at start-up):
+#   RUSTDRIVE_IDENTITY__ISSUER       Pyloros issuer URL, e.g. http://127.0.0.1:28000 (an origin, no path)
+#   RUSTDRIVE_PYLOROS_WEB_CLIENT_ID  client ID of the rustdrive-web public client (deploy/pyloros/setup.sh)
+#   RUSTDRIVE_API_URL                Rustdrive API base URL, e.g. http://127.0.0.1:8080 (an origin, no path)
+#   RUSTDRIVE_WEB_PORT               port to listen on inside the container (default 8080)
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:{$RUSTDRIVE_WEB_PORT:8080} {
+	root * /srv
+	encode zstd gzip
+
+	# script-src allows this origin plus the hash of SvelteKit's one inline bootstrap script,
+	# written at build time by web/scripts/csp-hashes.ts. No other inline script can run.
+	# connect-src is limited to this origin, the API and Pyloros.
+	header {
+		Content-Security-Policy "default-src 'none'; script-src 'self' {file./srv/csp-script-src.txt}; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' {$RUSTDRIVE_API_URL}/ {$RUSTDRIVE_IDENTITY__ISSUER}/; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Cross-Origin-Opener-Policy same-origin
+		Cross-Origin-Resource-Policy same-origin
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		-Server
+	}
+
+	# Runtime config for the SPA, rendered from the same variables as the CSP above.
+	handle /config.json {
+		header Content-Type application/json
+		header Cache-Control no-store
+		respond `\{"issuer":"{$RUSTDRIVE_IDENTITY__ISSUER}","clientId":"{$RUSTDRIVE_PYLOROS_WEB_CLIENT_ID}","apiBaseUrl":"{$RUSTDRIVE_API_URL}"\}` 200
+	}
+
+	# Hashed build output: cache forever; a missing file is a 404, never the app shell.
+	handle /_app/* {
+		header /_app/immutable/* Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	# Everything else is a client-side route: serve the app shell, never cached.
+	handle {
+		header Cache-Control no-cache
+		try_files {path} /index.html
+		file_server {
+			hide /srv/csp-script-src.txt
+		}
+	}
+}
