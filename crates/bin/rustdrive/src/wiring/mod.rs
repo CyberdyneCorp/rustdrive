@@ -31,9 +31,10 @@ use crate::config::Config;
 /// The `/v1` routes' state: every port the use cases need, plus the request authenticator.
 pub fn app_state(config: &Config, db: &Database, blobs: Arc<dyn BlobStore>) -> AppState {
     let kms = kms::kms(config);
+    let uow = postgres::unit_of_work(db);
     let services = Services {
-        uow: postgres::unit_of_work(db),
-        authz: authz::authz(db),
+        authz: authz::authz(config, db, uow.clone()),
+        uow,
         blobs,
         keys: ContentKeys::new(kms.clone()),
         kms,

@@ -540,11 +540,6 @@ fn redacted<S: Serializer>(value: &Option<SecretString>, s: S) -> Result<S::Ok, 
     }
 }
 
-/// Whether the Pyloros `AuthzPort` is wired into the server. W2-AUTHZ sets it when it wires
-/// `RebacAuthz`; until then `authz.backend = "pyloros"` stops startup instead of running with
-/// the phase-1 checks.
-const PYLOROS_AUTHZ_WIRED: bool = false;
-
 /// Configuration errors. Messages name settings, never their values.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -709,11 +704,12 @@ impl Config {
         Ok(())
     }
 
-    /// Refuses backends that would silently weaken security: the Pyloros authorization
-    /// backend until its adapter is wired (the server would keep the phase-1 drive-membership
-    /// checks), and the fake virus scanner unless `virus_scan.allow_fake` is set.
+    /// Refuses backends that cannot work or would silently weaken security: the Pyloros
+    /// authorization backend until its `ReBAC` adapter is in the build (every request would
+    /// answer 503), and the fake virus scanner unless `virus_scan.allow_fake` is set.
     fn ensure_safe_backends(&self) -> Result<(), ConfigError> {
-        if self.authz.backend == AuthzBackend::Pyloros && !PYLOROS_AUTHZ_WIRED {
+        if self.authz.backend == AuthzBackend::Pyloros && !crate::wiring::authz::PYLOROS_REBAC_WIRED
+        {
             return Err(ConfigError::Invalid(
                 "authz.backend = \"pyloros\" is not available in this build".into(),
             ));
