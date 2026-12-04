@@ -24,7 +24,9 @@ thiserror.workspace = true
 time.workspace = true
 tokio = { workspace = true, optional = true }
 uuid = { workspace = true, features = ["v7"] }
+rustdrive-crypto.workspace = true
+futures.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
-futures.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

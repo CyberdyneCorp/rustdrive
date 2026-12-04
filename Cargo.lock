@@ -2716,12 +2716,14 @@ dependencies = [
  "bytes",
  "futures",
  "futures-core",
+ "rustdrive-crypto",
  "rustdrive-domain",
  "serde_json",
  "thiserror",
  "time",
  "tokio",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

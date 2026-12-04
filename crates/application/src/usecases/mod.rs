@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use rustdrive_domain::DepthLimit;
 
+use crate::content::ContentKeys;
 use crate::ports::{AuditLog, AuthzPort, BlobStore, Clock, HookRunner, IdGen, Kms};
 use crate::uow::UnitOfWork;
 
@@ -63,6 +64,8 @@ pub struct Services {
     pub authz: Arc<dyn AuthzPort>,
     pub blobs: Arc<dyn BlobStore>,
     pub kms: Arc<dyn Kms>,
+    /// Tenant keys through `kms`, cached per process (one instance shared by every request).
+    pub keys: ContentKeys,
     pub audit: Arc<dyn AuditLog>,
     pub hooks: Arc<dyn HookRunner>,
     pub clock: Arc<dyn Clock>,

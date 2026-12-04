@@ -16,7 +16,8 @@ Every blob is encrypted on a Rustdrive node before it reaches blob storage (deci
 KMS master key (Vault transit or local file)
  └─ tenant KEK                     wrapped by the master key, rotatable (key version)
      └─ per-blob DEK (256-bit)     stored only as blobs.wrapped_dek, wrapped under the KEK
-tenant convergence secret          wrapped by the KMS; derives convergent DEKs and locators
+tenant convergence secret          wrapped by the KMS; derives convergent DEKs
+tenant locator secret              wrapped by the KMS; derives dedup locators
 tenant object-key secret           wrapped by the KMS; derives blob-storage object names
 ```
 
@@ -30,7 +31,7 @@ All keys and secrets are 32 bytes. The secret types (`Dek`, `Kek`, `ConvergenceS
 | --- | --- | --- |
 | Convergent DEK | `HKDF-SHA256(salt = "rustdrive/v1/convergent-dek", ikm = convergence secret, info = H)`, 32 bytes | Simple uploads outside confidential folders |
 | Random DEK | 32 bytes from the OS RNG | tus uploads and confidential folders (decision A7) |
-| Locator | `HMAC-SHA256(convergence secret, "rustdrive/v1/locator" ‖ H)` | Per-tenant dedup key (`blobs.locator`) |
+| Locator | `HMAC-SHA256(locator secret, "rustdrive/v1/locator" ‖ H)` (the crate's `ConvergenceSecret::locator`, keyed with the tenant's locator secret) | Per-tenant dedup key (`blobs.locator`) |
 | Object name | `hex(HMAC-SHA256(object-key secret, "rustdrive/v1/object-name" ‖ H))` | Blob-storage key suffix |
 | Random object name | 32 random bytes, hex | Confidential blobs and staging objects |
 
@@ -220,6 +221,19 @@ assert_eq!(&plain[skip..skip + span.len as usize], &data[30..]);
 ### Resumable SHA-256
 
 The convergent DEK and the locator need the plaintext's SHA-256. For tus uploads the hash spans chunks and nodes: `ResumableSha256::checkpoint()` serializes the state (`sha2`'s `SerializableState`), and `ResumableSha256::resume(state, offset)` restores it. Like the encryptor, it only checkpoints on a 64-byte block boundary, so the saved state never contains plaintext, and it rejects a resume at the wrong offset. The checkpoint is `version ‖ sha2 state`: the byte count is read from the block counter inside the `sha2` state rather than stored separately, so it cannot disagree with the state, and a state with buffered bytes is rejected as `MalformedState`.
+
+## Content pipeline
+
+The crypto crate does no I/O. `rustdrive_application::content` (in `crates/application/src/content/`) puts it to work for upload, download, copy, versions and keys:
+
+| Piece | Behavior |
+| --- | --- |
+| `ContentKeys` | Unwraps the tenant secrets and KEKs through the `Kms` port and caches them in memory (bounded, 10-minute TTL, checked against the wrapped bytes they came from). The active KEK, and whether a KEK or blob is destroyed, is always read from the database, so a rotation or shred on another node takes effect at once; the node that rotates or shreds calls `invalidate(tenant)`. A shredded KEK or blob is `content_destroyed`. |
+| DEK wrapping | `Kek::wrap` with context `"rustdrive/v1/tenant/" ‖ tenant id (16 bytes) ‖ KEK version (u32 BE)`. `rewrap_dek` moves a DEK to a new KEK version and keeps its AEAD. |
+| `WriteKeys` | One tenant's keys for writing: locator, keyed object key, random object key, staging key, convergent or random DEK, wrapped DEK, a fresh header, and the blob row to insert. |
+| Object keys | Blobs: `t/{tenant short id}/{object name}`. Staging: `staging/{tenant short id}/{upload id or random hex}`; promoted to the blob key with a server-side copy, or deleted when the locator already exists. |
+| `StagingWriter`, `encrypt_to_staging` | Plaintext stream → segments → multipart upload. Memory is bounded by one preallocated buffer of just under two parts plus the part in flight (about 17 MiB with 5 MiB parts), whatever the content size. Every part but the last is at least 5 MiB. `checkpoint` / `resume` continue one blob across tus chunks and nodes. |
+| `read_range`, `RangeSpec` | `bytes=a-b`, `a-` and `-n` resolve against the plaintext size (416 when nothing is selected); only the covering segments are fetched, each is authenticated before any of its bytes are released, and an integrity failure ends the stream with an `integrity` error. |
 
 ## Errors
 

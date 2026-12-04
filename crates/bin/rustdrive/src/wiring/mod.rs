@@ -14,6 +14,7 @@ pub mod postgres;
 use std::sync::Arc;
 
 use rustdrive_application::Services;
+use rustdrive_application::content::ContentKeys;
 use rustdrive_application::ports::BlobStore;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::hook_runner::AcceptAll;
@@ -25,11 +26,13 @@ use crate::config::Config;
 
 /// The `/v1` routes' state: every port the use cases need, plus the request authenticator.
 pub fn app_state(config: &Config, db: &Database, blobs: Arc<dyn BlobStore>) -> AppState {
+    let kms = kms::kms(config);
     let services = Services {
         uow: postgres::unit_of_work(db),
         authz: authz::authz(db),
         blobs,
-        kms: kms::kms(config),
+        keys: ContentKeys::new(kms.clone()),
+        kms,
         audit: audit::audit_log(config),
         hooks: Arc::new(AcceptAll),
         clock: Arc::new(SystemClock),
