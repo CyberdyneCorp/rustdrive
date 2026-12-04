@@ -12,6 +12,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pyloros_cli import (
     DEFAULT_ADMIN_EMAIL,
@@ -52,6 +53,12 @@ ROLES = {
     "guest": "Rustdrive guest (only what is shared with them)",
 }
 
+# The web app's dev server (npm run dev) and the compose `web` profile (deploy/web).
+DEFAULT_WEB_ORIGINS = ["http://127.0.0.1:5173", "http://127.0.0.1:28080"]
+CALLBACK_PATH = "/auth/callback"
+# Where the SPA asks Pyloros to send the browser after sign-out (web/src/lib/models/auth/guard.ts).
+SIGNED_OUT_PATH = "/signed-out"
+
 SERVICE_SECRET_KEY = "RUSTDRIVE_PYLOROS_SERVICE_CLIENT_SECRET"
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 
@@ -76,6 +83,12 @@ def desired_resources(public_url: str) -> list[dict]:
     ]
 
 
+def post_logout_uris(redirect_uris: list[str]) -> list[str]:
+    """The signed-out page on the origin of every web redirect URI."""
+    origins = {f"{u.scheme}://{u.netloc}" for u in map(urlsplit, redirect_uris)}
+    return sorted(origin + SIGNED_OUT_PATH for origin in origins)
+
+
 def desired_clients(redirect_uris: list[str]) -> dict[str, dict]:
     user_scopes = sorted(OIDC_SCOPES + list(PRODUCT_SCOPES))
     return {
@@ -86,6 +99,7 @@ def desired_clients(redirect_uris: list[str]) -> dict[str, dict]:
             "grant_types": ["authorization_code", "refresh_token"],
             "allowed_scopes": user_scopes,
             "redirect_uris": sorted(redirect_uris),
+            "post_logout_redirect_uris": post_logout_uris(redirect_uris),
             "access_token_audience": API_AUDIENCE,
         },
         "cli": {
@@ -95,6 +109,7 @@ def desired_clients(redirect_uris: list[str]) -> dict[str, dict]:
             "grant_types": sorted([DEVICE_GRANT, "refresh_token"]),
             "allowed_scopes": user_scopes,
             "redirect_uris": None,
+            "post_logout_redirect_uris": None,
             "access_token_audience": API_AUDIENCE,
         },
         "service": {
@@ -104,6 +119,7 @@ def desired_clients(redirect_uris: list[str]) -> dict[str, dict]:
             "grant_types": ["client_credentials"],
             "allowed_scopes": sorted([*REBAC_SCOPES, "roles:read"]),
             "redirect_uris": None,
+            "post_logout_redirect_uris": None,
             # Sharing the API audience makes this client's role catalog appear in user tokens
             # minted for the web and CLI clients.
             "access_token_audience": API_AUDIENCE,
@@ -167,6 +183,8 @@ def client_flags(want: dict) -> list[str]:
     ]
     for uri in want["redirect_uris"] or []:
         flags += ["--redirect-uri", uri]
+    for uri in want["post_logout_redirect_uris"] or []:
+        flags += ["--post-logout-redirect-uri", uri]
     return flags
 
 
@@ -177,6 +195,7 @@ def client_matches(current: dict, want: dict) -> bool:
         and sorted(current.get("grant_types") or []) == want["grant_types"]
         and sorted(current.get("allowed_scopes") or []) == want["allowed_scopes"]
         and sorted(current.get("redirect_uris") or []) == sorted(want["redirect_uris"] or [])
+        and sorted(current.get("post_logout_redirect_uris") or []) == (want["post_logout_redirect_uris"] or [])
         and current.get("access_token_audience") == want["access_token_audience"]
         and current.get("active")
     )
@@ -250,7 +269,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--web-redirect-uri",
         action="append",
-        help="web client redirect URI (repeatable; default http://127.0.0.1:5173/auth/callback)",
+        help=(
+            "web client redirect URI (repeatable; default the callbacks of "
+            f"{' and '.join(DEFAULT_WEB_ORIGINS)}). The post-logout redirect URI "
+            f"<origin>{SIGNED_OUT_PATH} is registered for each origin"
+        ),
     )
     parser.add_argument("--rotate-service-secret", action="store_true", help="issue a new service client secret")
     return parser.parse_args(argv)
@@ -262,7 +285,7 @@ def run(args: argparse.Namespace) -> int:
     email = os.environ.get("PYLOROS_ADMIN_EMAIL") or stored.get(ENV_ADMIN_EMAIL) or DEFAULT_ADMIN_EMAIL
     password_file = os.environ.get("PYLOROS_ADMIN_PASSWORD_FILE")
     password = Path(password_file).read_text().strip() if password_file else stored.get(ENV_ADMIN_PASSWORD)
-    redirect_uris = args.web_redirect_uri or ["http://127.0.0.1:5173/auth/callback"]
+    redirect_uris = args.web_redirect_uri or [origin + CALLBACK_PATH for origin in DEFAULT_WEB_ORIGINS]
     if not args.public_url.startswith("https://"):
         raise SetupError("--public-url must be https (Pyloros only accepts https protected resources)")
 
