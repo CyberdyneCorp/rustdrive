@@ -15,22 +15,22 @@
 ## 3. KMS and tenancy
 
 - [ ] 3.1 Implement `Kms` adapters `vault-transit` (wrap, unwrap, sign Ed25519) and `local-file`; verify the shared adapter test suite passes on both against compose Vault
-- [ ] 3.2 Implement lazy tenant provisioning (KEK, convergence and object secrets) and personal-drive creation; verify an integration test that a new org's first request creates exactly one tenant and one personal drive, even under 10 concurrent first requests
-- [ ] 3.3 Implement shared drives and drive membership (create, list, add/remove members, organizers) gated on `drive.create_shared`; verify API tests for allowed and 403 cases
+- [x] 3.2 Implement lazy tenant provisioning (KEK, convergence and object secrets) and personal-drive creation; verify an integration test that a new org's first request creates exactly one tenant and one personal drive, even under 10 concurrent first requests
+- [x] 3.3 Implement shared drives and drive membership (create, list, add/remove members, organizers) gated on `drive.create_shared`; verify API tests for allowed and 403 cases
 
 ## 4. Authentication and interim authorization
 
-- [ ] 4.1 Implement `adapters/auth-pyloros` token verification with JWKS cache, unknown-kid refresh and introspection fallback; verify tests with a local JWKS fixture for valid, expired, wrong audience, bad signature and rotated key
-- [ ] 4.2 Implement scope checks and the role → permission table; verify a role × endpoint table test for admin, member and guest
-- [ ] 4.3 Implement the interim `AuthzPort` (owner, organizer, member) and audit of denials; verify cross-user and cross-tenant tests return 404 and write an audit entry
-- [ ] 4.4 Document the phase-1 access rule and its phase-2 replacement in `docs/authz.md`; verify the doc is linked from README
-- [ ] 4.5 Resolve the tenant from `org.id` or a validated `X-Rustdrive-Tenant` header (must be in `orgs`), and read roles and permissions from `org_roles`/`org_permissions` with the global `roles`/`permissions` fallback; verify tests for primary org, second org, non-member org (403), and absent role claims (503 with `Retry-After`)
+- [x] 4.1 Implement `adapters/auth-pyloros` token verification with JWKS cache, unknown-kid refresh and introspection fallback; verify tests with a local JWKS fixture for valid, expired, wrong audience, bad signature and rotated key
+- [x] 4.2 Implement scope checks and the role → permission table; verify a role × endpoint table test for admin, member and guest
+- [x] 4.3 Implement the interim `AuthzPort` (owner, organizer, member) and audit of denials; verify cross-user and cross-tenant tests return 404 and write an audit entry
+- [x] 4.4 Document the phase-1 access rule and its phase-2 replacement in `docs/authz.md`; verify the doc is linked from README
+- [x] 4.5 Resolve the tenant from `org.id` or a validated `X-Rustdrive-Tenant` header (must be in `orgs`), and read roles and permissions from `org_roles`/`org_permissions` with the global `roles`/`permissions` fallback; verify tests for primary org, second org, non-member org (403), and absent role claims (503 with `Retry-After`)
 
 ## 5. HTTP API conventions
 
 - [ ] 5.1 Implement problem+json errors, signed page tokens, `fields=`, ETag/If-Match/If-None-Match middleware and Idempotency-Key storage; verify unit tests for each and an API test that a retried create makes one folder
-- [ ] 5.2 Generate OpenAPI with utoipa, commit `openapi/rustdrive.json` and add the CI diff check; verify CI fails on a deliberately stale document
-- [ ] 5.3 Generate the shared `client` crate from OpenAPI; verify integration tests use it
+- [x] 5.2 Generate OpenAPI with utoipa, commit `openapi/rustdrive.json` and add the CI diff check; verify CI fails on a deliberately stale document
+- [x] 5.3 Generate the shared `client` crate from OpenAPI; verify integration tests use it
 
 ## 6. File tree
 
@@ -56,8 +56,8 @@
 
 ## 9. Change feed and jobs
 
-- [ ] 9.1 Implement the Postgres job queue (enqueue in tx, SKIP LOCKED claim, leases, heartbeat, backoff, dead-letter, per-kind concurrency, admin requeue); verify race, lease-expiry and concurrency-limit tests
-- [ ] 9.2 Implement advisory-lock singletons; verify that with two worker processes each singleton runs on one
+- [x] 9.1 Implement the Postgres job queue (enqueue in tx, SKIP LOCKED claim, leases, heartbeat, backoff, dead-letter, per-kind concurrency, admin requeue); verify race, lease-expiry and concurrency-limit tests
+- [x] 9.2 Implement advisory-lock singletons; verify that with two worker processes each singleton runs on one
 - [ ] 9.3 Implement start-cursor and changes endpoints with safe watermark, drive filter, read-time authz and 410 on expired cursors; verify ordering under concurrent writers and the inaccessible-drive filter
 - [ ] 9.4 Document the change feed in `docs/api/changes.md`; verify the doc's resume example in the smoke script
 
@@ -68,15 +68,15 @@
 
 ## 11. Audit log
 
-- [ ] 11.1 Implement the singleton chain writer (JCS canonical JSON, SHA-256 chain), INSERT-only API role and audited action set; verify contiguous seq under concurrent load and that UPDATE/DELETE by the API role fails
-- [ ] 11.2 Implement Ed25519 checkpoints via KMS; verify signature check in a test
-- [ ] 11.3 Implement `rustdrive admin audit verify [--from]`, the verify and list endpoints, and JSONL export; verify the tamper test fails at the edited seq and 403 without `drive.admin.audit`
-- [ ] 11.4 Document the audit log and verification in `docs/audit.md`; verify the documented command output matches the test fixture
+- [x] 11.1 Implement the singleton chain writer (JCS canonical JSON, SHA-256 chain), INSERT-only API role and audited action set; verify contiguous seq under concurrent load and that UPDATE/DELETE by the API role fails
+- [x] 11.2 Implement Ed25519 checkpoints via KMS; verify signature check in a test
+- [x] 11.3 Implement `rustdrive admin audit verify [--from]`, the verify and list endpoints, and JSONL export; verify the tamper test fails at the edited seq and 403 without `drive.admin.audit`
+- [x] 11.4 Document the audit log and verification in `docs/audit.md`; verify the documented command output matches the test fixture
 
 ## 12. Web app shell
 
 - [x] 12.1 Scaffold `web/` (SvelteKit 2, Svelte 5, adapter-static, Vitest, Testing Library, Playwright, svelte-check) with the models/viewmodels/views/di layout; verify `npm run check` and `npm test` pass in CI
-- [ ] 12.2 Generate the API client from `openapi/rustdrive.json` in CI; verify a removed field breaks the web build
+- [x] 12.2 Generate the API client from `openapi/rustdrive.json` in CI; verify a removed field breaks the web build
 - [x] 12.3 Implement `AuthService` (PKCE, in-memory token, refresh rotation, sign-out) and the auth guard; verify view-model tests with a fake Pyloros and a Playwright check that web storage holds no tokens
 - [x] 12.4 Configure strict CSP in the static server config; verify a Playwright test that a script-tag file name renders as text and CSP blocks inline script
 - [x] 12.5 Implement the problem+json error presenter with retry; verify view-model tests for 4xx and 503
