@@ -1,0 +1,3180 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Rustdrive API",
+    "description": "Multi-tenant, end-to-end encrypted drive. Errors are RFC 9457 problem+json with a stable `code`.",
+    "license": {
+      "name": "Proprietary",
+      "identifier": "LicenseRef-Proprietary"
+    },
+    "version": "1"
+  },
+  "paths": {
+    "/v1/admin/audit": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the tenant's audit entries in sequence order.",
+        "operationId": "listAudit",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First sequence to return.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/audit/export": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Export the tenant's audit entries as JSON Lines, one entry per line.",
+        "operationId": "exportAudit",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "First sequence to return.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Entries as JSON Lines",
+            "content": {
+              "application/jsonl": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/audit/verify": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Re-compute the hash chain and check checkpoint signatures.",
+        "operationId": "verifyAudit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyAuditRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verification result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyAuditReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/jobs": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the tenant's jobs in one state.",
+        "operationId": "listJobs",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Default `dead`.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/JobState"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of jobs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/jobs/{jobId}/requeue": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Move a dead job back to the queue with fresh attempts.",
+        "operationId": "requeueJob",
+        "parameters": [
+          {
+            "name": "jobId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The requeued job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/keys": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The tenant's KEK versions and the latest rotation.",
+        "operationId": "keyStatus",
+        "responses": {
+          "200": {
+            "description": "Key status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/keys/rotate": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Start rotating the tenant KEK: a resumable job re-wraps every DEK.",
+        "operationId": "rotateKeys",
+        "responses": {
+          "202": {
+            "description": "Rotation started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyRotation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/keys/shred": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Crypto-shred a blob's DEK or the whole tenant's KEK. Irreversible; audited.",
+        "operationId": "shredKeys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShredRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Shredded"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/changes": {
+      "get": {
+        "tags": [
+          "changes"
+        ],
+        "summary": "Changes after `cursor` in commit order, limited to drives the caller can read. An expired\ncursor answers 410 `cursor_expired`.",
+        "operationId": "listChanges",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "driveId",
+            "in": "query",
+            "description": "Only changes in this drive.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Changes and the next cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/changes/start-cursor": {
+      "get": {
+        "tags": [
+          "changes"
+        ],
+        "summary": "A cursor at the current end of the feed; changes after it are returned by `GET /v1/changes`.",
+        "operationId": "startCursor",
+        "responses": {
+          "200": {
+            "description": "The cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartCursor"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/drives": {
+      "get": {
+        "tags": [
+          "drives"
+        ],
+        "summary": "The drives the caller can read: their personal drive and shared drives they belong to.",
+        "operationId": "listDrives",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of drives",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "drives"
+        ],
+        "summary": "Create a shared drive (needs `drive.create_shared`); the caller becomes its organizer.",
+        "operationId": "createDrive",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDriveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new drive",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Drive"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/drives/{driveId}": {
+      "get": {
+        "tags": [
+          "drives"
+        ],
+        "summary": "Get a drive.",
+        "operationId": "getDrive",
+        "parameters": [
+          {
+            "name": "driveId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The drive",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Drive"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "drives"
+        ],
+        "summary": "Rename a shared drive (organizers only).",
+        "operationId": "updateDrive",
+        "parameters": [
+          {
+            "name": "driveId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDriveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The updated drive",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Drive"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/drives/{driveId}/members": {
+      "get": {
+        "tags": [
+          "drives"
+        ],
+        "summary": "List a shared drive's members.",
+        "operationId": "listDriveMembers",
+        "parameters": [
+          {
+            "name": "driveId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of members",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveMemberList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/drives/{driveId}/members/{subject}": {
+      "put": {
+        "tags": [
+          "drives"
+        ],
+        "summary": "Add a member or change their role (organizers only).",
+        "operationId": "putDriveMember",
+        "parameters": [
+          {
+            "name": "driveId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "User ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutDriveMemberRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DriveMember"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "drives"
+        ],
+        "summary": "Remove a member (organizers only).",
+        "operationId": "removeDriveMember",
+        "parameters": [
+          {
+            "name": "driveId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "User ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "List a folder's children.",
+        "description": "Folders first by default, then by `orderBy`; trashed children only with `trashed=true`.",
+        "operationId": "listFiles",
+        "parameters": [
+          {
+            "name": "parentId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "orderBy",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/OrderBy"
+            }
+          },
+          {
+            "name": "descending",
+            "in": "query",
+            "description": "Reverse the order within each group.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "foldersFirst",
+            "in": "query",
+            "description": "List folders before files (default `true`).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "trashed",
+            "in": "query",
+            "description": "List trashed children instead of live ones.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "description": "Comma-separated properties to return, e.g. `id,name`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of children",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Create a folder or shortcut, or upload a small file.",
+        "description": "With a JSON body ([`CreateFileRequest`]) this creates a folder or shortcut. With\n`uploadType=media` the body is the file's content (at most 32 MiB; larger files use\n`POST /v1/uploads`), its `Content-Type` is the file's MIME type, and either `parentId` and\n`name` (new file) or `fileId` (new version) are required. Accepts `Idempotency-Key` for the\nJSON form only.",
+        "operationId": "createFile",
+        "parameters": [
+          {
+            "name": "uploadType",
+            "in": "query",
+            "description": "`media` for a simple upload",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UploadType"
+            }
+          },
+          {
+            "name": "parentId",
+            "in": "query",
+            "description": "Upload: folder of the new file",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Upload: name of the new file",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fileId",
+            "in": "query",
+            "description": "Upload: file to add a version to",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFileRequest"
+              }
+            },
+            "application/octet-stream": {
+              "schema": {
+                "$ref": "#/components/schemas/Binary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/File"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Get a file's or folder's metadata.",
+        "operationId": "getFile",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/File"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Permanently delete a file or folder and its subtree (manage access only).",
+        "operationId": "deleteFile",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Rename, move, star, describe, or mark a folder confidential.",
+        "description": "Honors `If-Match`. Moving checks for cycles and the nesting limit; marking confidential\nneeds manage access.",
+        "operationId": "updateFile",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateFileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The updated file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/File"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/content": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Download a file's content (or an older version's with `versionId`).",
+        "description": "Supports `Range` (one range; 206 or 416), `ETag`, `If-None-Match` and `If-Range`. Content\nwhose key was destroyed answers 410 `content_destroyed`.",
+        "operationId": "downloadFile",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "versionId",
+            "in": "query",
+            "description": "A specific version; the current one by default.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The whole content",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The requested range",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binary"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/copy": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Copy a file or folder subtree. Content is shared by reference: no bytes are copied.",
+        "operationId": "copyFile",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyFileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The copy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/File"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/restore": {
+      "post": {
+        "tags": [
+          "trash"
+        ],
+        "summary": "Restore a trashed file or folder.",
+        "description": "It returns to its original parent, or to the drive root when that parent is gone or\ntrashed; a taken name gets a ` (n)` suffix.",
+        "operationId": "restoreFile",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The restored file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/File"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/trash": {
+      "post": {
+        "tags": [
+          "trash"
+        ],
+        "summary": "Move a file or folder (with its subtree) to the trash.",
+        "operationId": "trashFile",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The trashed file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/File"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/versions": {
+      "get": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "List a file's versions, newest first.",
+        "operationId": "listVersions",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of versions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/versions/{versionId}": {
+      "get": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "Get one version.",
+        "operationId": "getVersion",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "versionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Version"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "Delete a version that is not the current one (manage access only; 409 for the current).",
+        "operationId": "deleteVersion",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "versionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "Label a version or keep it forever.",
+        "operationId": "updateVersion",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "versionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVersionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The updated version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Version"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/versions/{versionId}/restore": {
+      "post": {
+        "tags": [
+          "versions"
+        ],
+        "summary": "Make an old version current again by copying it into a new version.",
+        "operationId": "restoreVersion",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "versionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The new current version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Version"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/trash": {
+      "get": {
+        "tags": [
+          "trash"
+        ],
+        "summary": "List what was trashed in a drive, newest first.",
+        "operationId": "listTrash",
+        "parameters": [
+          {
+            "name": "driveId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of trashed items",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "trash"
+        ],
+        "summary": "Permanently delete everything in a drive's trash (manage access only).",
+        "operationId": "emptyTrash",
+        "parameters": [
+          {
+            "name": "driveId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Emptied"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/uploads": {
+      "post": {
+        "tags": [
+          "uploads"
+        ],
+        "summary": "Start an upload (`Upload-Length`, `Upload-Metadata` with `parentId` and `name`, or\n`fileId`). Answers 201 with `Location`.",
+        "operationId": "createUpload",
+        "responses": {
+          "201": {
+            "description": "Created; `Location` names the upload"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "options": {
+        "tags": [
+          "uploads"
+        ],
+        "summary": "Discover the tus protocol version, extensions, size limit and chunk multiple.",
+        "operationId": "uploadOptions",
+        "responses": {
+          "204": {
+            "description": "tus capabilities in `Tus-*` headers"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/uploads/{uploadId}": {
+      "delete": {
+        "tags": [
+          "uploads"
+        ],
+        "summary": "Abort an upload and discard what was staged.",
+        "operationId": "terminateUpload",
+        "parameters": [
+          {
+            "name": "uploadId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Terminated"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "head": {
+        "tags": [
+          "uploads"
+        ],
+        "summary": "The stored offset (`Upload-Offset`), to resume after an interruption.",
+        "operationId": "uploadOffset",
+        "parameters": [
+          {
+            "name": "uploadId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`Upload-Offset` and `Upload-Length` headers"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "uploads"
+        ],
+        "summary": "Append a chunk at `Upload-Offset` (409 `offset_mismatch` if it differs). The final chunk\ncommits the file and returns `Rustdrive-File-Id`.",
+        "operationId": "appendChunk",
+        "parameters": [
+          {
+            "name": "uploadId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/offset+octet-stream": {
+              "schema": {
+                "$ref": "#/components/schemas/Binary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Stored; the new `Upload-Offset` is in the headers"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Access": {
+        "type": "string",
+        "description": "What the caller may do in a drive.",
+        "enum": [
+          "read",
+          "write",
+          "manage"
+        ]
+      },
+      "AuditEntry": {
+        "type": "object",
+        "description": "One entry of the tenant's hash-chained audit log.",
+        "required": [
+          "seq",
+          "prevHash",
+          "entryHash",
+          "action",
+          "payload",
+          "at"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "entryHash": {
+            "type": "string",
+            "description": "Hex `SHA-256(prev_hash ‖ canonical_json(entry))`."
+          },
+          "payload": {
+            "type": "object"
+          },
+          "prevHash": {
+            "type": "string",
+            "description": "Hex SHA-256 of the previous entry (zeros for the first)."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AuditPage": {
+        "type": "object",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Binary": {
+        "type": "string",
+        "format": "binary"
+      },
+      "Change": {
+        "type": "object",
+        "description": "One state change. Carries IDs and changed fields, never file content.",
+        "required": [
+          "kind",
+          "at",
+          "fields"
+        ],
+        "properties": {
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Subject of the user who made the change; absent for system changes."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "driveId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "fields": {
+            "type": "object",
+            "description": "Changed fields, e.g. `{\"name\": {\"old\": \"a\", \"new\": \"b\"}}`."
+          },
+          "fileId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Event kind, e.g. `file.renamed` or `version.created`."
+          }
+        }
+      },
+      "ChangeList": {
+        "type": "object",
+        "required": [
+          "changes",
+          "nextCursor"
+        ],
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            },
+            "description": "In commit order."
+          },
+          "nextCursor": {
+            "type": "string",
+            "description": "Resume from here; always present."
+          }
+        }
+      },
+      "CopyFileRequest": {
+        "type": "object",
+        "description": "`POST /v1/files/{fileId}/copy`.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to the source's name."
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Defaults to the source's parent."
+          }
+        }
+      },
+      "CreateDriveRequest": {
+        "type": "object",
+        "description": "`POST /v1/drives`: create a shared drive (needs `drive.create_shared`).",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateFileRequest": {
+        "type": "object",
+        "description": "`POST /v1/files` (JSON): create a folder or shortcut.",
+        "required": [
+          "name",
+          "parentId",
+          "kind"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CreateKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shortcutTargetId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Required for shortcuts."
+          }
+        }
+      },
+      "CreateKind": {
+        "type": "string",
+        "description": "What `POST /v1/files` with a JSON body creates.",
+        "enum": [
+          "folder",
+          "shortcut"
+        ]
+      },
+      "Drive": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "rootId",
+          "access",
+          "createdAt"
+        ],
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access",
+            "description": "The caller's access."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DriveKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Personal drives only."
+          },
+          "rootId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The drive's root folder; list it with `GET /v1/files?parentId=`."
+          }
+        }
+      },
+      "DriveKind": {
+        "type": "string",
+        "enum": [
+          "personal",
+          "shared"
+        ]
+      },
+      "DriveList": {
+        "type": "object",
+        "required": [
+          "drives"
+        ],
+        "properties": {
+          "drives": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Drive"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DriveMember": {
+        "type": "object",
+        "required": [
+          "subject",
+          "role",
+          "addedBy",
+          "addedAt"
+        ],
+        "properties": {
+          "addedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "addedBy": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/DriveRole"
+          },
+          "subject": {
+            "type": "string",
+            "description": "The member's identity-provider subject."
+          }
+        }
+      },
+      "DriveMemberList": {
+        "type": "object",
+        "required": [
+          "members"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DriveMember"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DriveRole": {
+        "type": "string",
+        "enum": [
+          "member",
+          "organizer"
+        ]
+      },
+      "ErrorCode": {
+        "type": "string",
+        "description": "Stable error codes. Clients branch on these, never on `title` or `detail`.",
+        "enum": [
+          "invalid_request",
+          "unauthenticated",
+          "insufficient_scope",
+          "forbidden",
+          "missing_org",
+          "not_found",
+          "name_conflict",
+          "cycle",
+          "offset_mismatch",
+          "conflict",
+          "content_destroyed",
+          "cursor_expired",
+          "precondition_failed",
+          "payload_too_large",
+          "unsupported_media_type",
+          "range_not_satisfiable",
+          "depth_limit",
+          "idempotency_mismatch",
+          "internal",
+          "integrity",
+          "not_implemented",
+          "role_claims_missing",
+          "unavailable"
+        ]
+      },
+      "File": {
+        "type": "object",
+        "description": "A file, folder or shortcut. With `fields=`, only the requested properties are present.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "driveId",
+          "size",
+          "etag",
+          "starred",
+          "trashed",
+          "confidential",
+          "createdBy",
+          "createdAt",
+          "modifiedAt"
+        ],
+        "properties": {
+          "confidential": {
+            "type": "boolean",
+            "description": "Folders only: uploads below it use random keys and never dedup."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "currentVersionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "driveId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "etag": {
+            "type": "string",
+            "description": "Changes on every change of the node; send it in `If-Match`."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FileKind"
+          },
+          "mimeType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "modifiedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Absent only for a drive's root folder."
+          },
+          "shortcutTargetId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "For shortcuts: the node it points to. Following it needs access to the target."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size of the current version in bytes; 0 for folders and shortcuts.",
+            "minimum": 0
+          },
+          "starred": {
+            "type": "boolean",
+            "description": "Starred by the caller (stars are per user)."
+          },
+          "trashed": {
+            "type": "boolean"
+          },
+          "trashedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "FileKind": {
+        "type": "string",
+        "enum": [
+          "file",
+          "folder",
+          "shortcut"
+        ]
+      },
+      "FileList": {
+        "type": "object",
+        "required": [
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/File"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent on the last page."
+          }
+        }
+      },
+      "Job": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "state",
+          "attempts",
+          "maxAttempts",
+          "runAt",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxAttempts": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "runAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "JobList": {
+        "type": "object",
+        "required": [
+          "jobs"
+        ],
+        "properties": {
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "JobState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "succeeded",
+          "dead"
+        ]
+      },
+      "KeyRotation": {
+        "type": "object",
+        "required": [
+          "id",
+          "fromVersion",
+          "toVersion",
+          "state",
+          "rewrapped",
+          "startedAt"
+        ],
+        "properties": {
+          "finishedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "fromVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "rewrapped": {
+            "type": "integer",
+            "format": "int64",
+            "description": "DEKs re-wrapped so far.",
+            "minimum": 0
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RotationState"
+          },
+          "toVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "KeyStatus": {
+        "type": "object",
+        "description": "`GET /v1/admin/keys`.",
+        "required": [
+          "activeKekVersion",
+          "cipher"
+        ],
+        "properties": {
+          "activeKekVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cipher": {
+            "type": "string",
+            "description": "Cipher for new blobs: `xchacha20poly1305` or `aes256gcm`."
+          },
+          "rotation": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/KeyRotation",
+                "description": "The running or most recent rotation."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "OrderBy": {
+        "type": "string",
+        "enum": [
+          "name",
+          "modifiedTime",
+          "size"
+        ]
+      },
+      "Problem": {
+        "type": "object",
+        "description": "`application/problem+json` body.",
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable explanation; never contains other tenants' identifiers or internals."
+          },
+          "instance": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The request ID, for support."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "description": "URI naming the problem type (`about:blank` or a documented Rustdrive URI)."
+          }
+        }
+      },
+      "PutDriveMemberRequest": {
+        "type": "object",
+        "description": "`PUT /v1/drives/{driveId}/members/{subject}`: add a member or change their role.",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/DriveRole"
+          }
+        }
+      },
+      "RotationState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "completed",
+          "failed"
+        ]
+      },
+      "ShredRequest": {
+        "type": "object",
+        "description": "`POST /v1/admin/keys/shred`. Irreversible.",
+        "required": [
+          "target"
+        ],
+        "properties": {
+          "confirmTenantId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Required for `tenant`: the caller's tenant ID, typed out as confirmation."
+          },
+          "target": {
+            "$ref": "#/components/schemas/ShredTarget"
+          },
+          "versionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Required for `blob`."
+          }
+        }
+      },
+      "ShredTarget": {
+        "type": "string",
+        "enum": [
+          "blob",
+          "tenant"
+        ]
+      },
+      "StartCursor": {
+        "type": "object",
+        "description": "`GET /v1/changes/start-cursor`: a cursor at the current end of the feed.",
+        "required": [
+          "cursor"
+        ],
+        "properties": {
+          "cursor": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateDriveRequest": {
+        "type": "object",
+        "description": "`PATCH /v1/drives/{driveId}`: rename a shared drive (organizers only).",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateFileRequest": {
+        "type": "object",
+        "description": "`PATCH /v1/files/{fileId}`: rename, move, star, describe, or mark confidential. Absent\nproperties stay unchanged.",
+        "properties": {
+          "confidential": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Folders only; needs manage access."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An empty string clears the description."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "New parent folder in the same drive."
+          },
+          "starred": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateVersionRequest": {
+        "type": "object",
+        "description": "`PATCH /v1/files/{fileId}/versions/{versionId}`. Absent properties stay unchanged.",
+        "properties": {
+          "keepForever": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An empty string clears the label."
+          }
+        }
+      },
+      "UploadType": {
+        "type": "string",
+        "enum": [
+          "media"
+        ]
+      },
+      "VerifyAuditReport": {
+        "type": "object",
+        "required": [
+          "ok",
+          "entriesChecked",
+          "checkpointsChecked"
+        ],
+        "properties": {
+          "checkedThrough": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last sequence verified."
+          },
+          "checkpointsChecked": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "entriesChecked": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "firstFailedSeq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "First sequence whose hash or checkpoint signature fails."
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "VerifyAuditRequest": {
+        "type": "object",
+        "description": "`POST /v1/admin/audit/verify`.",
+        "properties": {
+          "from": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Start at this sequence instead of the beginning."
+          }
+        }
+      },
+      "Version": {
+        "type": "object",
+        "required": [
+          "id",
+          "fileId",
+          "number",
+          "size",
+          "mimeType",
+          "keepForever",
+          "current",
+          "createdBy",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean",
+            "description": "Whether this is the file's current version."
+          },
+          "fileId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "keepForever": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mimeType": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 for the first version, increasing by one.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "VersionList": {
+        "type": "object",
+        "description": "Newest first.",
+        "required": [
+          "versions"
+        ],
+        "properties": {
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Version"
+            }
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "files",
+      "description": "Files, folders and shortcuts"
+    },
+    {
+      "name": "trash",
+      "description": "Trash and restore"
+    },
+    {
+      "name": "uploads",
+      "description": "Resumable uploads (tus 1.0)"
+    },
+    {
+      "name": "versions",
+      "description": "File versions"
+    },
+    {
+      "name": "drives",
+      "description": "Drives and shared-drive membership"
+    },
+    {
+      "name": "changes",
+      "description": "Change feed"
+    },
+    {
+      "name": "admin",
+      "description": "Audit log, keys and jobs"
+    }
+  ]
+}

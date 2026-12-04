@@ -1,0 +1,102 @@
+//! Every phase-1 `/v1` endpoint, contract first (streams.md section 1).
+//!
+//! Each area has one file holding its utoipa-annotated handlers. Registration happens here only,
+//! through utoipa-axum's `OpenApiRouter`, so the OpenAPI document and the router cannot drift
+//! apart and a stream that implements an area edits only its own file. Handlers still answer
+//! 501 `not_implemented` until their stream lands.
+#![allow(
+    clippy::unused_async,
+    clippy::needless_pass_by_value,
+    reason = "contract stubs: handler bodies land with each stream"
+)]
+
+pub(crate) mod admin_audit;
+pub(crate) mod admin_jobs;
+pub(crate) mod admin_keys;
+pub(crate) mod changes;
+pub(crate) mod content;
+pub(crate) mod drives;
+pub(crate) mod files;
+pub(crate) mod files_create;
+pub(crate) mod files_post;
+pub(crate) mod files_upload;
+pub(crate) mod trash;
+pub(crate) mod uploads;
+pub(crate) mod versions;
+
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::openapi::ApiDoc;
+use crate::state::AppState;
+
+/// Imports every route file needs.
+mod prelude {
+    pub(crate) use axum::Json;
+    pub(crate) use axum::http::StatusCode;
+    pub(crate) use rustdrive_api_types::{Binary, Problem};
+    pub(crate) use uuid::Uuid;
+
+    pub(crate) use crate::auth::{Admin, Read, RequireScope, Write};
+    pub(crate) use crate::error::{ApiError, ApiResult};
+    pub(crate) use crate::extract::{ApiJson, ApiPath, ApiQuery};
+}
+
+type Api = OpenApiRouter<AppState>;
+
+/// The `/v1` router together with its OpenAPI document.
+pub(crate) fn api() -> Api {
+    use utoipa::OpenApi as _;
+    let api = OpenApiRouter::with_openapi(ApiDoc::openapi());
+    admin(drives_and_changes(uploads_and_versions(files(api))))
+}
+
+fn files(api: Api) -> Api {
+    api.routes(routes!(files_post::post_files, files::list_files))
+        .routes(routes!(
+            files::get_file,
+            files::update_file,
+            files::delete_file
+        ))
+        .routes(routes!(files::copy_file))
+        .routes(routes!(content::download))
+        .routes(routes!(trash::trash_file))
+        .routes(routes!(trash::restore_file))
+        .routes(routes!(trash::list_trash, trash::empty_trash))
+}
+
+fn uploads_and_versions(api: Api) -> Api {
+    api.routes(routes!(uploads::options_uploads, uploads::create_upload))
+        .routes(routes!(
+            uploads::upload_offset,
+            uploads::append_chunk,
+            uploads::terminate_upload
+        ))
+        .routes(routes!(versions::list_versions))
+        .routes(routes!(
+            versions::get_version,
+            versions::update_version,
+            versions::delete_version
+        ))
+        .routes(routes!(versions::restore_version))
+}
+
+fn drives_and_changes(api: Api) -> Api {
+    api.routes(routes!(drives::list_drives, drives::create_drive))
+        .routes(routes!(drives::get_drive, drives::update_drive))
+        .routes(routes!(drives::list_members))
+        .routes(routes!(drives::put_member, drives::remove_member))
+        .routes(routes!(changes::start_cursor))
+        .routes(routes!(changes::list_changes))
+}
+
+fn admin(api: Api) -> Api {
+    api.routes(routes!(admin_audit::list_audit))
+        .routes(routes!(admin_audit::export_audit))
+        .routes(routes!(admin_audit::verify_audit))
+        .routes(routes!(admin_keys::key_status))
+        .routes(routes!(admin_keys::rotate_keys))
+        .routes(routes!(admin_keys::shred))
+        .routes(routes!(admin_jobs::list_jobs))
+        .routes(routes!(admin_jobs::requeue_job))
+}

@@ -24,6 +24,23 @@ pub const DEFAULT_PAGE_SIZE: u16 = 100;
 /// Largest body the simple upload accepts; larger files use `POST /v1/uploads` (tus).
 pub const SIMPLE_UPLOAD_MAX_BYTES: u64 = 32 * 1024 * 1024;
 
+/// Raw bytes in a request or response body (file content, tus chunks). Documentation only:
+/// handlers stream bodies, they never deserialize this type.
+#[derive(Debug, Clone, Copy)]
+pub struct Binary;
+
+impl utoipa::PartialSchema for Binary {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, SchemaFormat, Type};
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary)))
+            .into()
+    }
+}
+
+impl utoipa::ToSchema for Binary {}
+
 /// Paging parameters of list endpoints without other filters.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]

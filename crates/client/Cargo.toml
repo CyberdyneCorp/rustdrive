@@ -1,6 +1,6 @@
 [package]
 name = "rustdrive-client"
-description = "OpenAPI client shared by the CLI, TUI and tests."
+description = "Rust client of the Rustdrive REST API, shared by the CLI, TUI and tests."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,3 +11,4 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rustdrive-api-types.workspace = true
