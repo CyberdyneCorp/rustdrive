@@ -25,7 +25,7 @@ One binary runs every role. Each node is stateless, so roles scale independently
 | Role | Status in this build | What it serves |
 | --- | --- | --- |
 | `api` | Available | REST API (`/v1`, `/openapi.json`), `/healthz`, `/readyz` |
-| `worker` | Available | Background jobs (idle until phase 1) |
+| `worker` | Available | Background jobs and singleton tasks (see [Background jobs](#background-jobs)) |
 | `s3` | Phase 4a | S3-compatible API |
 | `dav` | Phase 4a | WebDAV |
 | `mcp` | Phase 4b | MCP server |
@@ -144,3 +144,14 @@ On SIGTERM or SIGINT:
 ## Logs
 
 Logs go to stderr, one JSON object per line by default, with timestamp, level, message, the role span and, for requests, the request ID. Every response carries an `x-request-id` header. A client may send its own (up to 64 characters of letters, digits, `-`, `_`, `.`); anything else is replaced. Logs never contain `Authorization` or `Cookie` header values, query strings, secrets or file content.
+
+## Background jobs
+
+Worker nodes (`--role worker`) run durable jobs from the `jobs` table and the periodic singleton tasks. Any number of worker nodes may run; they coordinate only through PostgreSQL.
+
+- **Claims and leases.** A worker claims the oldest due job with `FOR UPDATE SKIP LOCKED`, so each job is claimed by one worker. The claim is a lease of `jobs.lease_seconds`, renewed by a heartbeat every third of the lease while the job runs. If a worker dies, its job becomes claimable again once the lease expires; if a worker finds its job taken over, it abandons it without recording anything. Handlers must therefore be idempotent.
+- **Concurrency.** A worker runs at most `jobs.concurrency` jobs at once. Each job kind also has a cluster-wide cap on running jobs, set where its handler is registered (`crates/bin/rustdrive/src/wiring/jobs.rs`); claims of the same kinds are serialized with a transaction-scoped advisory lock, so the cap holds across nodes.
+- **Retries.** A failed attempt is retried with exponential backoff (10 s, doubling, at most 1 h) until the job's `max_attempts` (`jobs.max_attempts` by default) is used up; then the job is dead-lettered with its last error. A failure the handler marks permanent dead-letters at once.
+- **Dead letters.** `GET /v1/admin/jobs?state=dead` lists dead jobs and `POST /v1/admin/jobs/{jobId}/requeue` puts one back in the queue with fresh attempts. Both need the `rustdrive:admin` scope and the `drive.admin.jobs` permission; a requeue is audited (`admin.job_requeued`).
+- **Singletons.** Each singleton task (trash purge, upload expiry, audit writer, checkpoints) runs on the one worker node that holds its PostgreSQL session-level advisory lock; the others stand by and take over at their next interval once the holder stops or its database session ends. A held singleton keeps one pooled connection checked out, so size `database.max_connections` for `jobs.concurrency` plus the number of singletons.
+- **Shutdown.** On a stop signal a worker claims nothing more, lets running jobs and ticks finish within `shutdown.drain_seconds`, and releases its singleton locks. A job cut off by the drain deadline is picked up by another worker after its lease expires.

@@ -33,6 +33,7 @@ tracing-subscriber = { workspace = true, features = ["json", "env-filter"] }
 axum.workspace = true
 figment = { workspace = true, features = ["test", "toml", "env"] }
 reqwest.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full"] }
