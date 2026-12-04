@@ -109,7 +109,10 @@ pub trait RebacPort: Send + Sync + fmt::Debug {
     async fn check_bulk(&self, checks: &BulkCheck) -> Result<Vec<Decision>, RebacError>;
 
     /// The objects of one type the user holds the permission on, in ascending ID order, in
-    /// pages of at most 1,000. Callers stop after 10,000 (`MAX_LOOKUP_RESULTS`).
+    /// pages of at most 1,000. Pyloros answers [`RebacError::Unavailable`], never a partial
+    /// list, once its walk from the user's relationships passes 10,000 objects or 20,000
+    /// relationship rows; one membership of a large drive does. Listings therefore take
+    /// candidates from Postgres and confirm them with [`Self::check_bulk`] (design D-2.5).
     async fn lookup_resources(
         &self,
         lookup: &Lookup,

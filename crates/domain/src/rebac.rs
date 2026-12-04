@@ -29,7 +29,8 @@ pub const MAX_BULK_CHECKS: usize = 100;
 pub const MAX_WRITE_OPS: usize = 100;
 /// Largest page of `lookup_resources`.
 pub const MAX_LOOKUP_PAGE: u32 = 1000;
-/// Most candidates one caller reads through `lookup_resources` per request (shared-with-me).
+/// Most candidate rows a listing reads per request (shared-with-me); past it the answer says it
+/// is truncated.
 pub const MAX_LOOKUP_RESULTS: usize = 10_000;
 /// Relationship hops a check follows before it answers "undetermined" (503, never a denial).
 pub const MAX_HOPS: u32 = 16;
