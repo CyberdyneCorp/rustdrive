@@ -37,6 +37,16 @@ impl FakeAuthz {
             .insert((SubjectId::new(subject), drive), access);
     }
 
+    /// Every [`Self::grant_drive`] override, for fakes that mirror this rule.
+    pub(crate) fn overrides(&self) -> Vec<(SubjectId, DriveId, Access)> {
+        self.overrides
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|((who, drive), access)| (who.clone(), *drive, *access))
+            .collect()
+    }
+
     fn decide(
         &self,
         state: &FakeState,

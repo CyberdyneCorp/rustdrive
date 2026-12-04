@@ -55,6 +55,18 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - run: python3 scripts/check_complexity_gate.py
 
+  # Phase 2 (decision B1): the use-case and API suites again, with RebacAuthz deciding over the
+  # in-memory ReBAC graph that mirrors the fake database (`TestAuthz` in application/src/fakes).
+  test-rebac-authz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - run: cargo test --locked --no-fail-fast -p rustdrive-application -p rustdrive-http -p rustdrive-client
+        env:
+          RUSTDRIVE_TEST_AUTHZ: rebac
+
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
