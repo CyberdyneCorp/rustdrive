@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO drive_members (tenant_id, drive_id, subject_id, role, added_by, added_at)\n               VALUES ($1, $2, $3, $4, $5, $6)\n               ON CONFLICT (tenant_id, drive_id, subject_id)\n               DO UPDATE SET role = EXCLUDED.role, added_by = EXCLUDED.added_by,\n                             added_at = EXCLUDED.added_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a93fc61567edf55479d15f718e129bd0de98a0d6280a9c457591b3e44fc7d232"
+}

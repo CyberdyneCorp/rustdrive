@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tenant_keks\n               SET state = $3, wrapped = CASE WHEN $3 = 'destroyed' THEN NULL ELSE wrapped END\n               WHERE tenant_id = $1 AND version = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8812ea5e8fb748eff04cb3ad28ebd2e782436dc10789fb2aaa61098545e70faa"
+}

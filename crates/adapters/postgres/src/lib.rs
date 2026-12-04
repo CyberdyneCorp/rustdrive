@@ -22,5 +22,8 @@ mod uploads;
 mod versions_read;
 mod versions_write;
 
+mod authz;
+
+pub use authz::PgAuthz;
 pub use db::{Database, DbError, DbSettings, MIGRATOR, SchemaStatus};
 pub use tx::{PgTx, PgUnitOfWork};

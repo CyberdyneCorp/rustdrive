@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.kind, d.owner_id, m.role AS \"role?\"\n               FROM nodes n\n               JOIN drives d ON d.tenant_id = n.tenant_id AND d.id = n.drive_id\n               LEFT JOIN drive_members m\n                 ON m.tenant_id = d.tenant_id AND m.drive_id = d.id AND m.subject_id = $3\n               WHERE n.tenant_id = $1 AND n.id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "drives",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "owner_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "drives",
+            "name": "owner_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "role?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "drive_members",
+            "name": "role"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "aa41a3aced99bc9a7d6566c75708d167e89fd151c2513ca1e8dfa38545bf058a"
+}
