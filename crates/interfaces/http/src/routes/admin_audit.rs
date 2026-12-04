@@ -1,9 +1,23 @@
 //! Audit log: list, export and verify (owned by W2-AUDIT). Needs `drive.admin.audit`.
 
-use axum::response::Response;
-use rustdrive_api_types::admin::{AuditPage, AuditQuery, VerifyAuditReport, VerifyAuditRequest};
+use axum::body::{Body, Bytes};
+use axum::extract::State;
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
+use rustdrive_api_types::admin::{
+    AuditEntry, AuditPage, AuditQuery, VerifyAuditReport, VerifyAuditRequest,
+};
+use rustdrive_application::AppError;
+use rustdrive_application::audit::admin::{self as audit, AuditExport};
+use rustdrive_application::audit::verify::VerifyReport;
+use rustdrive_application::ports::audit_log::AuditEntry as Entry;
+use rustdrive_application::ports::page::{PageCursor, PageRequest};
 
 use super::prelude::*;
+use crate::state::AppState;
+
+/// Entries per page when `pageSize` is not given.
+const DEFAULT_PAGE_SIZE: u16 = 100;
 
 /// List the tenant's audit entries in sequence order.
 #[utoipa::path(
@@ -19,10 +33,21 @@ use super::prelude::*;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn list_audit(
-    _caller: RequireScope<Admin>,
-    ApiQuery(_query): ApiQuery<AuditQuery>,
+    State(state): State<AppState>,
+    caller: RequireScope<Admin>,
+    ApiQuery(query): ApiQuery<AuditQuery>,
 ) -> ApiResult<Json<AuditPage>> {
-    Err(ApiError::not_implemented("audit.list"))
+    let size = query.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
+    let page = match query.page_token {
+        Some(token) => PageRequest::after(PageCursor(token), size),
+        None => PageRequest::first(size),
+    };
+    let from = query.from.unwrap_or(1);
+    let page = audit::list(&state.services, &caller.ctx, from, &page).await?;
+    Ok(Json(AuditPage {
+        entries: page.items.iter().map(to_dto).collect(),
+        next_page_token: page.next.map(|c| c.0),
+    }))
 }
 
 /// Export the tenant's audit entries as JSON Lines, one entry per line.
@@ -39,10 +64,14 @@ pub(crate) async fn list_audit(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn export_audit(
-    _caller: RequireScope<Admin>,
-    ApiQuery(_query): ApiQuery<AuditQuery>,
+    State(state): State<AppState>,
+    caller: RequireScope<Admin>,
+    ApiQuery(query): ApiQuery<AuditQuery>,
 ) -> ApiResult<Response> {
-    Err(ApiError::not_implemented("audit.export"))
+    let from = query.from.unwrap_or(1);
+    let export = audit::export(&state.services, &caller.ctx, from).await?;
+    let body = Body::from_stream(jsonl_pages(export));
+    Ok(([(header::CONTENT_TYPE, "application/jsonl")], body).into_response())
 }
 
 /// Re-compute the hash chain and check checkpoint signatures.
@@ -59,8 +88,61 @@ pub(crate) async fn export_audit(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn verify_audit(
-    _caller: RequireScope<Admin>,
-    ApiJson(_request): ApiJson<VerifyAuditRequest>,
+    State(state): State<AppState>,
+    caller: RequireScope<Admin>,
+    ApiJson(request): ApiJson<VerifyAuditRequest>,
 ) -> ApiResult<Json<VerifyAuditReport>> {
-    Err(ApiError::not_implemented("audit.verify"))
+    let from = request.from.unwrap_or(1);
+    let report = audit::verify(&state.services, &caller.ctx, from).await?;
+    Ok(Json(report_dto(&report)))
+}
+
+/// One chunk per page of entries. A failure mid-way ends the body abruptly, so a truncated
+/// export can never pass for a complete one.
+fn jsonl_pages(
+    export: AuditExport,
+) -> impl futures::Stream<Item = Result<Bytes, AppError>> + Send + 'static {
+    futures::stream::try_unfold(export, |mut export| async move {
+        let Some(entries) = export.next_page().await? else {
+            return Ok(None);
+        };
+        let mut chunk = Vec::new();
+        for entry in &entries {
+            serde_json::to_writer(&mut chunk, &to_dto(entry)).map_err(AppError::internal)?;
+            chunk.push(b'\n');
+        }
+        Ok(Some((Bytes::from(chunk), export)))
+    })
+}
+
+fn to_dto(entry: &Entry) -> AuditEntry {
+    AuditEntry {
+        seq: entry.seq,
+        prev_hash: hex(&entry.prev_hash),
+        entry_hash: hex(&entry.entry_hash),
+        actor: entry.actor.as_ref().map(|a| a.as_str().to_owned()),
+        action: entry.action.clone(),
+        target: entry.target.clone(),
+        payload: entry.payload.clone(),
+        at: entry.at,
+    }
+}
+
+fn report_dto(report: &VerifyReport) -> VerifyAuditReport {
+    VerifyAuditReport {
+        ok: report.ok(),
+        entries_checked: report.entries_checked,
+        checkpoints_checked: report.checkpoints_checked,
+        checked_through: report.checked_through,
+        first_failed_seq: report.first_failed_seq,
+        reason: report.reason.clone(),
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
 }

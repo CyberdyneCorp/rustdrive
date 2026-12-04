@@ -158,9 +158,6 @@ fn stub_requests() -> Vec<Request<Body>> {
         ),
         empty(Method::GET, "/v1/changes/start-cursor", Some(MEMBER)),
         empty(Method::GET, "/v1/changes?cursor=abc", Some(MEMBER)),
-        empty(Method::GET, "/v1/admin/audit", Some(ADMIN)),
-        empty(Method::GET, "/v1/admin/audit/export", Some(ADMIN)),
-        json(Method::POST, "/v1/admin/audit/verify", ADMIN, "{}"),
         empty(Method::GET, "/v1/admin/keys", Some(ADMIN)),
         empty(Method::POST, "/v1/admin/keys/rotate", Some(ADMIN)),
         json(
@@ -181,7 +178,7 @@ fn stub_requests() -> Vec<Request<Body>> {
 #[tokio::test]
 async fn every_stub_answers_501_with_a_code() {
     let cases = stub_requests();
-    assert_eq!(cases.len(), 39);
+    assert_eq!(cases.len(), 36);
     for req in cases {
         let label = format!("{} {}", req.method(), req.uri());
         let res = app().oneshot(req).await.unwrap();
