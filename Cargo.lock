@@ -2675,6 +2675,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls 0.26.6",
@@ -2811,7 +2812,20 @@ version = "0.1.0"
 name = "rustdrive-client"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "futures",
+ "reqwest",
  "rustdrive-api-types",
+ "rustdrive-application",
+ "rustdrive-domain",
+ "rustdrive-http",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
