@@ -10,6 +10,10 @@ use crate::error::AppError;
 const MAX_NAME_CHARS: usize = 100;
 /// What follows an anonymous uploader's name: it is whatever they typed.
 const UNVERIFIED: &str = "(unverified)";
+/// Longest uploader name kept, in bytes: the name, the marker and the date
+/// (`" (unverified) YYYY-MM-DD"`) must fit in one node name, so a long multibyte name is
+/// shortened here, before the body is read, rather than refused after it is stored.
+const MAX_NAME_BYTES: usize = NodeName::MAX_BYTES - UNVERIFIED.len() - " ".len() * 2 - 10;
 
 /// The uploader as the folder's users see them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,14 +60,21 @@ impl Uploader {
 }
 
 /// `name` without `/`, control characters and repeated whitespace, at most
-/// [`MAX_NAME_CHARS`]; `None` when nothing is left.
+/// [`MAX_NAME_CHARS`] characters and [`MAX_NAME_BYTES`] bytes; `None` when nothing is left.
 fn clean(name: &str) -> Option<String> {
     let words: Vec<&str> = name
         .split(|c: char| c == '/' || c.is_control() || c.is_whitespace())
         .filter(|w| !w.is_empty())
         .collect();
-    let joined: String = words.join(" ").chars().take(MAX_NAME_CHARS).collect();
-    let trimmed = joined.trim();
+    let joined = words.join(" ");
+    let end = joined
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .take(MAX_NAME_CHARS)
+        .take_while(|&end| end <= MAX_NAME_BYTES)
+        .last()
+        .unwrap_or(0);
+    let trimmed = joined[..end].trim();
     (!trimmed.is_empty() && trimmed != "." && trimmed != "..").then(|| trimmed.to_owned())
 }
 
@@ -90,6 +101,22 @@ mod tests {
             Uploader::of(None, Some(&long)).unwrap().name.len(),
             MAX_NAME_CHARS
         );
+    }
+
+    #[test]
+    fn a_long_multibyte_name_still_makes_a_folder_name() {
+        let at = datetime!(2026-12-03 10:00 UTC);
+        for unit in ["\u{6587}", "\u{1F600}", "e\u{301}"] {
+            let long = unit.repeat(100);
+            let anon = Uploader::of(None, Some(&long)).unwrap();
+            assert!(anon.name.len() <= MAX_NAME_BYTES, "{unit}");
+            assert!(long.starts_with(&anon.name), "cut on a char boundary");
+            let folder = anon.folder_name(at).unwrap();
+            assert!(folder.as_str().ends_with(" (unverified) 2026-12-03"));
+        }
+        let ctx = crate::fakes::FakeWorld::new().ctx(&"\u{1F600}".repeat(100));
+        let signed = Uploader::of(Some(&ctx), None).unwrap();
+        assert!(signed.folder_name(at).is_ok());
     }
 
     #[test]
