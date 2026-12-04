@@ -1956,7 +1956,7 @@
         "tags": [
           "uploads"
         ],
-        "summary": "Start an upload (`Upload-Length`, `Upload-Metadata` with `parentId` and `name`, or\n`fileId`). Answers 201 with `Location`.",
+        "summary": "Start an upload (`Upload-Length`, `Upload-Metadata` with `parentId` and `name`, or\n`fileId`, and optionally `mimeType`). Answers 201 with `Location`.",
         "operationId": "createUpload",
         "responses": {
           "201": {
@@ -2049,7 +2049,7 @@
         "tags": [
           "uploads"
         ],
-        "summary": "The stored offset (`Upload-Offset`), to resume after an interruption.",
+        "summary": "The stored offset (`Upload-Offset`), to resume after an interruption. Once the upload is\ncommitted, `Rustdrive-File-Id` names the file.",
         "operationId": "uploadOffset",
         "parameters": [
           {

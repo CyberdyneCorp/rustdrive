@@ -275,8 +275,13 @@ fn assert_reaches_route(operation: &str, result: &Result<()>) {
             ),
             "{operation}: the route rejected the client's request: {e:?}"
         ),
-        Err(Error::UnexpectedStatus { status: 501, body }) if operation == "uploadOffset" => {
+        // HEAD answers carry no problem body, so only the status tells what happened.
+        Err(Error::UnexpectedStatus { status, body }) if operation == "uploadOffset" => {
             assert!(body.is_empty(), "HEAD answers carry no body");
+            assert!(
+                !matches!(status, 400 | 401 | 403 | 415),
+                "{operation}: the route rejected the client's request: {status}"
+            );
         }
         other => panic!("{operation}: expected the route's answer, got {other:?}"),
     }

@@ -81,12 +81,11 @@ fn empty(method: Method, path: &str, token: Option<&str>) -> Request<Body> {
     request(method, path, token).body(Body::empty()).unwrap()
 }
 
-/// One valid request per phase-1 operation (POST /v1/files in both forms).
+/// One valid request per phase-1 operation not implemented yet.
 #[allow(clippy::too_many_lines, reason = "a flat table of requests")]
 fn stub_requests() -> Vec<Request<Body>> {
     let file = FILE;
     let version = format!("{FILE}/versions/0190a5e0-0000-7000-8000-000000000002");
-    let upload = "/v1/uploads/0190a5e0-0000-7000-8000-000000000003";
     vec![
         json(
             Method::POST,
@@ -94,14 +93,6 @@ fn stub_requests() -> Vec<Request<Body>> {
             MEMBER,
             r#"{"kind":"folder","parentId":"0190a5e0-0000-7000-8000-000000000009","name":"Reports"}"#,
         ),
-        request(
-            Method::POST,
-            "/v1/files?uploadType=media&name=a.txt&parentId=0190a5e0-0000-7000-8000-000000000009",
-            Some(MEMBER),
-        )
-        .header("content-type", "text/plain")
-        .body(Body::from("hello"))
-        .unwrap(),
         empty(
             Method::GET,
             "/v1/files?parentId=0190a5e0-0000-7000-8000-000000000009",
@@ -129,11 +120,6 @@ fn stub_requests() -> Vec<Request<Body>> {
             "/v1/trash?driveId=0190a5e0-0000-7000-8000-000000000004",
             Some(MEMBER),
         ),
-        empty(Method::OPTIONS, "/v1/uploads", None),
-        empty(Method::POST, "/v1/uploads", Some(MEMBER)),
-        empty(Method::HEAD, upload, Some(MEMBER)),
-        empty(Method::PATCH, upload, Some(MEMBER)),
-        empty(Method::DELETE, upload, Some(MEMBER)),
         empty(Method::GET, &format!("{file}/versions"), Some(MEMBER)),
         empty(Method::GET, &version, Some(MEMBER)),
         json(Method::PATCH, &version, MEMBER, r#"{"label":"final"}"#),
