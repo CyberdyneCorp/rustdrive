@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH last AS (\n                   DELETE FROM rate_limits\n                   WHERE action = $1 AND key = $2 AND hits = 1\n               )\n               UPDATE rate_limits SET hits = hits - 1\n               WHERE action = $1 AND key = $2 AND hits > 1 AND window_end > now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "968820d2f18f75624464553d898eca31cb2ca2495e617689634443fa5152ac65"
+}

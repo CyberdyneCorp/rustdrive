@@ -54,6 +54,12 @@ impl RateLimiter for FakeRateLimiter {
         let now = self.clock.now();
         Ok(self.with_bucket(key, rate, |bucket| bucket.peek(now)))
     }
+
+    async fn release(&self, key: &RateKey, rate: Rate) -> Result<(), AppError> {
+        let now = self.clock.now();
+        self.with_bucket(key, rate, |bucket| bucket.give_back(now));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -89,6 +95,19 @@ mod tests {
         limiter.require_unblocked(&key, rate).await.unwrap();
         limiter.require(&key, rate).await.unwrap();
         let err = limiter.require_unblocked(&key, rate).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::RateLimited);
+    }
+
+    #[tokio::test]
+    async fn a_released_permit_can_be_taken_again() {
+        let clock = Arc::new(FakeClock::default());
+        let limiter = FakeRateLimiter::new(clock);
+        let rate = Rate::per_minute(1);
+        let key = RateKey::new("link.password", "k");
+        limiter.require(&key, rate).await.unwrap();
+        limiter.release(&key, rate).await.unwrap();
+        limiter.require(&key, rate).await.unwrap();
+        let err = limiter.require(&key, rate).await.unwrap_err();
         assert_eq!(err.code(), ErrorCode::RateLimited);
     }
 }

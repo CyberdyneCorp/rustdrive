@@ -1,4 +1,5 @@
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
@@ -9,10 +10,11 @@ use uuid::Uuid;
 use super::*;
 use crate::error::{AppError, ErrorCode};
 use crate::fakes::{FakeWorld, TestAuthz};
+use crate::ports::BlobStore;
 use crate::ports::Clock;
 use crate::ports::page::PageRequest;
 use crate::uow::UnitOfWork;
-use crate::usecases::download::{self, testing::seed_file};
+use crate::usecases::download::testing::seed_file;
 use crate::usecases::tree::{CreateFolder, create_folder, trash_node};
 
 const DAY: Duration = Duration::from_hours(24);
@@ -111,9 +113,10 @@ async fn open_err(world: &FakeWorld, req: &LinkRequest) -> ErrorCode {
 }
 
 async fn download_bytes(world: &FakeWorld, req: &LinkRequest) -> Result<Vec<u8>, AppError> {
-    let content = download_through_link(&world.services, req).await?;
-    let opened = download::open(&world.services, &content, None).await?;
-    let mut body = opened.body;
+    let mut body = download_through_link(&world.services, req)
+        .await?
+        .opened
+        .body;
     let mut bytes = Vec::new();
     while let Some(chunk) = body.next().await {
         bytes.extend_from_slice(&chunk?);
@@ -629,4 +632,239 @@ async fn links_are_listed_newest_first_and_revoked_once() {
     let missing = rustdrive_domain::LinkId::from_uuid(Uuid::from_u128(7));
     let err = revoke_link(s, &ctx, missing).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);
+}
+
+// Concurrency, per-link limits, IPv6 networks, the Argon2id gate, passwords the header can
+// carry, and downloads that fail before any byte is sent.
+
+fn password_link(node: NodeId) -> CreateLink {
+    CreateLink {
+        password: Some("hunter2".into()),
+        ..new_link(node)
+    }
+}
+
+/// Runs every request at once and returns their error codes (`None` for a success).
+async fn concurrently(world: &FakeWorld, reqs: Vec<LinkRequest>) -> Vec<Option<ErrorCode>> {
+    let services = Arc::new(world.services.clone());
+    let tasks: Vec<_> = reqs
+        .into_iter()
+        .map(|req| {
+            let services = services.clone();
+            tokio::spawn(async move { open_link(&services, &req).await.err().map(|e| e.code()) })
+        })
+        .collect();
+    let mut codes = Vec::new();
+    for task in tasks {
+        codes.push(task.await.unwrap());
+    }
+    codes
+}
+
+fn count(codes: &[Option<ErrorCode>], code: ErrorCode) -> usize {
+    codes.iter().filter(|c| **c == Some(code)).count()
+}
+
+fn v6(network: u16, host: u16) -> IpAddr {
+    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, network, host, 0, 0, 1))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_failed_opens_are_counted_before_any_check() {
+    let mut world = FakeWorld::new();
+    world.services.settings.links.failed_opens = Rate::per_minute(3);
+    let t = tree_with(world).await;
+    let checks = t.world.services.settings.links.password_checks.clone();
+    let before = checks.runs();
+    let reqs = (0..10).map(|_| request(&unknown_token(), None)).collect();
+    let codes = concurrently(&t.world, reqs).await;
+    assert_eq!(count(&codes, ErrorCode::NotFound), 3, "{codes:?}");
+    assert_eq!(count(&codes, ErrorCode::RateLimited), 7, "{codes:?}");
+    assert_eq!(checks.runs() - before, 3, "only counted opens pay a check");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_wrong_passwords_are_checked_up_to_the_limit_only() {
+    let mut world = FakeWorld::new();
+    world.services.settings.links.password_attempts = Rate::per_minute(3);
+    let t = tree_with(world).await;
+    let link = create(&t.world, password_link(t.a.id)).await;
+    let checks = t.world.services.settings.links.password_checks.clone();
+    let before = checks.runs();
+    let reqs = (0..8)
+        .map(|_| with_password(request(&link.token, None), "guess"))
+        .collect();
+    let codes = concurrently(&t.world, reqs).await;
+    assert_eq!(count(&codes, ErrorCode::PasswordRequired), 3, "{codes:?}");
+    assert_eq!(count(&codes, ErrorCode::RateLimited), 5, "{codes:?}");
+    assert_eq!(checks.runs() - before, 3);
+}
+
+#[tokio::test]
+async fn the_right_password_costs_no_attempt() {
+    let mut world = FakeWorld::new();
+    world.services.settings.links.password_attempts = Rate::per_minute(2);
+    let t = tree_with(world).await;
+    let link = create(&t.world, password_link(t.a.id)).await;
+    let right = with_password(request(&link.token, None), "hunter2");
+    for _ in 0..5 {
+        open(&t.world, &right).await.unwrap();
+    }
+    let wrong = with_password(request(&link.token, None), "guess");
+    for _ in 0..2 {
+        assert_eq!(
+            open_err(&t.world, &wrong).await,
+            ErrorCode::PasswordRequired
+        );
+    }
+    assert_eq!(open_err(&t.world, &right).await, ErrorCode::RateLimited);
+}
+
+#[tokio::test]
+async fn wrong_passwords_are_limited_per_link_across_clients() {
+    let mut world = FakeWorld::new();
+    world.services.settings.links.link_password_attempts = Rate::per_minute(3);
+    let t = tree_with(world).await;
+    let link = create(&t.world, password_link(t.a.id)).await;
+    let other = create(&t.world, password_link(t.a.id)).await;
+    for n in 0..3 {
+        let mut wrong = with_password(request(&link.token, None), "guess");
+        wrong.client_ip = Some(ip(10 + n));
+        assert_eq!(
+            open_err(&t.world, &wrong).await,
+            ErrorCode::PasswordRequired
+        );
+    }
+    let mut fresh = with_password(request(&link.token, None), "hunter2");
+    fresh.client_ip = Some(ip(50));
+    assert_eq!(
+        open_err(&t.world, &fresh).await,
+        ErrorCode::RateLimited,
+        "a new address does not reset the link's limit"
+    );
+    let mut elsewhere = with_password(request(&other.token, None), "hunter2");
+    elsewhere.client_ip = Some(ip(50));
+    open(&t.world, &elsewhere).await.unwrap();
+}
+
+#[tokio::test]
+async fn ipv6_clients_in_one_64_network_share_their_limits() {
+    let mut world = FakeWorld::new();
+    world.services.settings.links.failed_opens = Rate::per_minute(2);
+    let t = tree_with(world).await;
+    let link = create(&t.world, new_link(t.a.id)).await;
+    for host in 1..=2 {
+        let mut req = request(&unknown_token(), None);
+        req.client_ip = Some(v6(1, host));
+        assert_eq!(open_err(&t.world, &req).await, ErrorCode::NotFound);
+    }
+    let mut same_network = request(&link.token, None);
+    same_network.client_ip = Some(v6(1, 0xffff));
+    assert_eq!(
+        open_err(&t.world, &same_network).await,
+        ErrorCode::RateLimited
+    );
+    let mut next_network = request(&link.token, None);
+    next_network.client_ip = Some(v6(2, 1));
+    open(&t.world, &next_network).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_full_password_gate_answers_503_and_counts_nothing() {
+    let mut world = FakeWorld::new();
+    world.services.settings.links.password_checks = PasswordChecks::new(1);
+    world.services.settings.links.password_attempts = Rate::per_minute(1);
+    world.services.settings.links.failed_opens = Rate::per_minute(1);
+    let t = tree_with(world).await;
+    let link = create(&t.world, password_link(t.a.id)).await;
+    let held = t.world.services.settings.links.password_checks.saturate();
+    let wrong = with_password(request(&link.token, None), "guess");
+    for _ in 0..3 {
+        let err = open(&t.world, &wrong).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Unavailable);
+        assert!(err.retry_after().is_some());
+    }
+    // A failed open is counted when it arrives, before its check (another client here).
+    let mut unknown = request(&unknown_token(), None);
+    unknown.client_ip = Some(ip(2));
+    assert_eq!(open_err(&t.world, &unknown).await, ErrorCode::Unavailable);
+    drop(held);
+    let right = with_password(request(&link.token, None), "hunter2");
+    open(&t.world, &right).await.unwrap();
+    assert_eq!(
+        open_err(&t.world, &wrong).await,
+        ErrorCode::PasswordRequired,
+        "the 503s took no attempt"
+    );
+}
+
+#[tokio::test]
+async fn graph_outages_are_not_failed_opens() {
+    let mut world = FakeWorld::with_authz(TestAuthz::Rebac);
+    world.services.settings.links.failed_opens = Rate::per_minute(1);
+    let t = tree_with(world).await;
+    let link = create(&t.world, new_link(t.a.id)).await;
+    t.world.graph.set_unavailable(true);
+    let req = request(&link.token, None);
+    for _ in 0..3 {
+        assert_eq!(open_err(&t.world, &req).await, ErrorCode::Unavailable);
+    }
+    t.world.graph.set_unavailable(false);
+    open(&t.world, &req).await.unwrap();
+}
+
+#[tokio::test]
+async fn link_passwords_are_what_the_header_can_carry() {
+    let t = tree().await;
+    let ctx = t.world.ctx("alice");
+    let bad = [
+        "café",
+        "pässword",
+        " pw",
+        "pw ",
+        "tab\there",
+        "new\nline",
+        "\u{7f}",
+    ];
+    for password in bad {
+        let cmd = CreateLink {
+            password: Some(password.into()),
+            ..new_link(t.a.id)
+        };
+        let err = create_link(&t.world.services, &ctx, cmd).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidRequest, "{password:?}");
+    }
+    let cmd = CreateLink {
+        password: Some("open sesame ~!".into()),
+        ..new_link(t.a.id)
+    };
+    let link = create(&t.world, cmd).await;
+    let right = with_password(request(&link.token, None), "open sesame ~!");
+    open(&t.world, &right).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_download_that_cannot_be_opened_is_not_counted() {
+    let t = tree().await;
+    let cmd = CreateLink {
+        max_downloads: Some(1),
+        ..new_link(t.a.id)
+    };
+    let link = create(&t.world, cmd).await;
+    for key in t.world.blobs.keys() {
+        t.world.blobs.delete(&key).await.unwrap();
+    }
+    let req = request(&link.token, Some(t.report.id));
+    assert!(
+        download_through_link(&t.world.services, &req)
+            .await
+            .is_err()
+    );
+    let state = t.world.uow.state().await;
+    assert_eq!(
+        state.share_links.links[&(t.world.tenant(), link.link.id)].downloads,
+        0
+    );
+    drop(state);
+    assert_eq!(t.world.uow.events_of(EventKind::LinkDownloaded).await, []);
 }

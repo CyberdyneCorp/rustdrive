@@ -380,3 +380,35 @@ async fn passwords_are_required_and_limited_per_client() {
     let other = api.public(&path, "198.51.100.2", &right).await;
     assert_eq!(other.status, StatusCode::OK, "{}", other.text());
 }
+
+#[tokio::test]
+async fn passwords_the_header_cannot_carry_are_refused_at_creation() {
+    let api = api().await;
+    let path = format!("/v1/files/{}/links", api.a.id);
+    for password in ["café", " pw", "pw "] {
+        let body = json!({"role": "view", "password": password});
+        let reply = api.call(Method::POST, &path, ALICE, Some(body)).await;
+        assert_problem(&reply, StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    let body = json!({"role": "view", "password": "open sesame"});
+    let t = token(&api.create(&api.a, body).await);
+    let header = [("rustdrive-link-password", "open sesame")];
+    let reply = api
+        .public(&format!("/v1/s/{t}"), "198.51.100.1", &header)
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+}
+
+#[tokio::test]
+async fn link_downloads_serve_no_ranges_and_are_not_cached() {
+    let api = api().await;
+    let t = token(&api.create(&api.a, json!({"role": "view"})).await);
+    let path = format!("/v1/s/{t}/content?nodeId={}", api.report.id);
+    let reply = api
+        .public(&path, "198.51.100.1", &[("range", "bytes=0-3")])
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+    assert_eq!(reply.body, b"quarterly numbers", "the whole file");
+    assert_eq!(reply.headers["accept-ranges"], "none");
+    assert_eq!(reply.headers["cache-control"], "no-store");
+}

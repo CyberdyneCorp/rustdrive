@@ -911,7 +911,11 @@ export interface components {
             expiresAt?: string | null;
             /** Format: int32 */
             maxDownloads?: number | null;
-            /** @description Stored as an Argon2id hash; never returned. */
+            /**
+             * @description 1 to 1024 printable ASCII characters (0x20 to 0x7E), with no space at either end, so
+             *     the `Rustdrive-Link-Password` header can carry it. Stored as an Argon2id hash; never
+             *     returned.
+             */
             password?: string | null;
             role: components["schemas"]["LinkRole"];
         };

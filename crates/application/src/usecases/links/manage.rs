@@ -11,7 +11,6 @@ use rustdrive_domain::{
 use time::format_description::well_known::Rfc3339;
 
 use super::LinkSettings;
-use super::guard;
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::ports::page::{Page, PageRequest};
@@ -65,7 +64,8 @@ impl fmt::Debug for CreatedLink {
 /// Creates a link and writes `link.created`.
 ///
 /// Fails with `invalid_request` for an expiry in the past or beyond `links.max_expiry_days`,
-/// an empty or overlong password, or a download cap of 0; `conflict` for a trashed node.
+/// a password that is not 1 to 1024 visible ASCII characters (see [`checked_password`]), or a
+/// download cap of 0; `conflict` for a trashed node.
 pub async fn create_link(
     s: &Services,
     ctx: &RequestContext,
@@ -79,7 +79,10 @@ pub async fn create_link(
         return Err(AppError::invalid("maxDownloads must be at least 1"));
     }
     let password_hash = match cmd.password {
-        Some(password) => Some(guard::hash(checked_password(password)?).await?),
+        Some(password) => {
+            let checks = &s.settings.links.password_checks;
+            Some(checks.hash(checked_password(password)?).await?)
+        }
         None => None,
     };
     let token = Token::generate().map_err(AppError::internal)?;
@@ -164,7 +167,15 @@ fn expiry(
     requested: Option<Timestamp>,
     now: Timestamp,
 ) -> Result<Option<Timestamp>, AppError> {
-    let latest = settings.max_expiry.map(|max| now + max);
+    let latest = settings
+        .max_expiry
+        .map(|max| {
+            time::Duration::try_from(max)
+                .ok()
+                .and_then(|max| now.checked_add(max))
+                .ok_or_else(|| AppError::internal("links.max_expiry_days is out of range"))
+        })
+        .transpose()?;
     match (requested, latest) {
         (Some(at), _) if at <= now => Err(AppError::invalid("expiresAt must be in the future")),
         (Some(at), Some(latest)) if at > latest => Err(AppError::invalid(
@@ -175,9 +186,18 @@ fn expiry(
     }
 }
 
+/// A password the `Rustdrive-Link-Password` header can carry back unchanged: 1 to 1024
+/// printable ASCII characters (spaces allowed inside), with no space at either end. Header
+/// values are not reliably UTF-8 (browsers send ISO-8859-1, servers reject other bytes) and
+/// lose spaces at their ends, so any other password could never be presented.
 fn checked_password(password: String) -> Result<String, AppError> {
-    if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
-        return Err(AppError::invalid("a link password has 1 to 1024 bytes"));
+    let printable = password.bytes().all(|b| matches!(b, b' '..=b'~'));
+    let trimmed = !password.starts_with(' ') && !password.ends_with(' ');
+    if password.is_empty() || password.len() > MAX_PASSWORD_BYTES || !printable || !trimmed {
+        return Err(AppError::invalid(
+            "a link password has 1 to 1024 printable ASCII characters, \
+             with no space at either end",
+        ));
     }
     Ok(password)
 }

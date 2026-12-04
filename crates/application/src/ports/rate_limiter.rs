@@ -1,9 +1,10 @@
-//! Rate limits on anonymous actions: share-link password attempts (per token and client IP)
-//! and file-request uploads (per IP and per token), design D-2.6.
+//! Rate limits on anonymous actions: share-link password attempts (per link and client
+//! address, and per link), opens of unknown tokens (per client address) and file-request
+//! uploads, design D-2.6.
 //!
-//! The production adapter keeps a token bucket per key on each node plus a Postgres counter
-//! per token, so a limit holds across nodes within a small margin. The fake keeps buckets in
-//! memory over the fake clock.
+//! The production adapter (`PgRateLimiter`) counts hits in one fixed window of `rate.per` per
+//! key in Postgres, shared by every api node, so up to twice the burst can pass across a
+//! window edge. The fake keeps token buckets in memory over the fake clock.
 
 use std::fmt;
 use std::time::Duration;
@@ -37,10 +38,15 @@ pub trait RateLimiter: Send + Sync + fmt::Debug {
     async fn acquire(&self, key: &RateKey, rate: Rate) -> Result<Result<(), Duration>, AppError>;
 
     /// Whether `key` has a permit left at `rate`, without taking it; otherwise how long to
-    /// wait. For limits on failures only (wrong link passwords): the caller checks before the
-    /// attempt and takes a permit only when the attempt fails, so a blocked client learns
-    /// nothing from its next guess.
+    /// wait. A cheap early answer for clients already blocked; it reserves nothing, so a limit
+    /// that must hold under concurrent requests takes its permit with [`Self::acquire`].
     async fn check(&self, key: &RateKey, rate: Rate) -> Result<Result<(), Duration>, AppError>;
+
+    /// Gives back a permit [`Self::acquire`] took for `key` at `rate`, for limits on failures
+    /// only: the caller takes a permit before the attempt, so concurrent attempts are counted
+    /// when they arrive, and gives it back when the attempt succeeds. Giving back more than was
+    /// taken leaves the key unlimited, never above its burst.
+    async fn release(&self, key: &RateKey, rate: Rate) -> Result<(), AppError>;
 
     /// Takes one permit or fails with 429 `rate_limited` and `Retry-After`.
     async fn require(&self, key: &RateKey, rate: Rate) -> Result<(), AppError> {

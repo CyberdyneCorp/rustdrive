@@ -10,12 +10,13 @@
 
 use axum::extract::State;
 use axum::http::HeaderValue;
-use axum::http::header::CACHE_CONTROL;
+use axum::http::header::{ACCEPT_RANGES, CACHE_CONTROL};
 use axum::response::{IntoResponse, Response};
 use rustdrive_api_types::files::FileKind;
 use rustdrive_api_types::links::{PublicContentQuery, PublicNode, PublicShare, PublicShareQuery};
-use rustdrive_application::usecases::download;
-use rustdrive_application::usecases::links::{self as uc, LinkRequest, OpenedLink, Token};
+use rustdrive_application::usecases::links::{
+    self as uc, LinkDownload, LinkRequest, OpenedLink, Token,
+};
 use rustdrive_domain::{Node, NodeId, NodeKind};
 use uuid::Uuid;
 
@@ -96,11 +97,16 @@ pub(crate) async fn download_link_content(
     ApiQuery(query): ApiQuery<PublicContentQuery>,
 ) -> ApiResult<Response> {
     let s = &app.services;
-    let content = uc::download_through_link(s, &link_request(token, query.node_id)).await?;
-    let opened = download::open(s, &content, None).await?;
+    let LinkDownload { content, opened } =
+        uc::download_through_link(s, &link_request(token, query.node_id)).await?;
     let body = axum::body::Body::from_stream(counted(opened.body));
     let tag = version_tag(&content.version);
-    Ok(respond(&content, &opened.selection, body, &tag))
+    let mut response = respond(&content, &opened.selection, body, &tag);
+    // No ranges through links (a resumed download would count again), and no caching.
+    let headers = response.headers_mut();
+    headers.insert(ACCEPT_RANGES, HeaderValue::from_static("none"));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 fn link_request(token: PublicToken, node: Option<Uuid>) -> LinkRequest {

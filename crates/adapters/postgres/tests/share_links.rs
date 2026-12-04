@@ -29,7 +29,7 @@ use rustdrive_application::usecases::links::{
 };
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::usecases::upload::{SimpleUpload, simple_upload};
-use rustdrive_application::usecases::{download, drives, tree};
+use rustdrive_application::usecases::{drives, tree};
 use rustdrive_application::{ErrorCode, RequestContext, Services, Settings};
 use rustdrive_crypto::Token;
 use rustdrive_domain::{LinkRole, Node, NodeId, NodeName, OrgId, Rate, Role, Scope, SubjectId};
@@ -309,10 +309,10 @@ async fn downloads_are_counted_up_to_the_cap_and_audited() {
     };
     let link = create_link(&w.services, &w.alice, cmd).await.unwrap();
     let req = request(&link.token, Some(w.report.id));
-    let content = download_through_link(&w.services, &req).await.unwrap();
-    let mut body = download::open(&w.services, &content, None)
+    let mut body = download_through_link(&w.services, &req)
         .await
         .unwrap()
+        .opened
         .body;
     let mut bytes = Vec::new();
     while let Some(chunk) = body.next().await {
@@ -452,5 +452,96 @@ async fn wrong_passwords_are_limited_on_postgres() {
     }
     let mut right = request(&link.token, None);
     right.password = Some("hunter2".into());
+    assert_eq!(w.open_err(&right).await, ErrorCode::RateLimited);
+}
+
+#[tokio::test]
+async fn a_released_permit_is_one_hit_less() {
+    let Some(db) = fresh_db().await else { return };
+    let limiter = PgRateLimiter::new(&db.db);
+    let rate = Rate::per_minute(2);
+    let key = RateKey::new("link.password", "link 198.51.100.7");
+    limiter.require(&key, rate).await.unwrap();
+    limiter.release(&key, rate).await.unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM rate_limits")
+        .fetch_one(db.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "the last hit of a window deletes it");
+    limiter.require(&key, rate).await.unwrap();
+    limiter.require(&key, rate).await.unwrap();
+    limiter.release(&key, rate).await.unwrap();
+    limiter.require(&key, rate).await.unwrap();
+    let err = limiter.require(&key, rate).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::RateLimited);
+    // A refused hit counts too (it was an attempt past the limit), so one permit given back
+    // does not unblock the key; the remembered block is dropped all the same.
+    limiter.release(&key, rate).await.unwrap();
+    let err = limiter.require_unblocked(&key, rate).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::RateLimited);
+}
+
+/// Guesses sent at once are counted when they arrive: no more than the limit are checked,
+/// whatever their number.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_wrong_passwords_are_checked_up_to_the_limit_only() {
+    let Some(mut w) = world().await else { return };
+    w.services.settings.links.password_attempts = Rate::per_minute(3);
+    let cmd = CreateLink {
+        password: Some("hunter2".into()),
+        ..new_link(w.a.id)
+    };
+    let link = create_link(&w.services, &w.alice, cmd).await.unwrap();
+    let checks = w.services.settings.links.password_checks.clone();
+    let before = checks.runs();
+    let services = Arc::new(w.services.clone());
+    let guesses: Vec<_> = (0..8)
+        .map(|_| {
+            let services = services.clone();
+            let mut req = request(&link.token, None);
+            req.password = Some("guess".into());
+            tokio::spawn(async move { open_link(&services, &req).await.unwrap_err().code() })
+        })
+        .collect();
+    let mut codes = Vec::new();
+    for guess in guesses {
+        codes.push(guess.await.unwrap());
+    }
+    let checked = codes
+        .iter()
+        .filter(|c| **c == ErrorCode::PasswordRequired)
+        .count();
+    let limited = codes
+        .iter()
+        .filter(|c| **c == ErrorCode::RateLimited)
+        .count();
+    let busy = codes
+        .iter()
+        .filter(|c| **c == ErrorCode::Unavailable)
+        .count();
+    assert_eq!(checked + limited + busy, 8, "{codes:?}");
+    assert!(checked <= 3 && limited >= 5, "{codes:?}");
+    assert_eq!(checks.runs() - before, checked as u64, "{codes:?}");
+}
+
+#[tokio::test]
+async fn a_right_password_costs_no_attempt() {
+    let Some(mut w) = world().await else { return };
+    w.services.settings.links.password_attempts = Rate::per_minute(2);
+    let cmd = CreateLink {
+        password: Some("hunter2".into()),
+        ..new_link(w.a.id)
+    };
+    let link = create_link(&w.services, &w.alice, cmd).await.unwrap();
+    let mut right = request(&link.token, None);
+    right.password = Some("hunter2".into());
+    for _ in 0..5 {
+        open_link(&w.services, &right).await.unwrap();
+    }
+    let mut wrong = request(&link.token, None);
+    wrong.password = Some("guess".into());
+    for _ in 0..2 {
+        assert_eq!(w.open_err(&wrong).await, ErrorCode::PasswordRequired);
+    }
     assert_eq!(w.open_err(&right).await, ErrorCode::RateLimited);
 }

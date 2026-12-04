@@ -11,8 +11,9 @@
 //!    the graph cannot answer, never an allow).
 //! 6. The requested node is the linked node or one of its live descendants (404).
 //!
-//! Steps 2, 4 and 5 fail as failed opens (see `guard`). Quarantined nodes do not exist for the
-//! tree repository, so they are never listed, opened or served.
+//! Steps 2, 4 and 5 fail as failed opens when they answer 404 or 410 (see `guard`); a 503 or a
+//! database error is returned as it is. Quarantined nodes do not exist for the tree repository,
+//! so they are never listed, opened or served.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -28,7 +29,7 @@ use crate::error::AppError;
 use crate::ports::page::{Page, PageRequest};
 use crate::ports::tree_repo::ChildQuery;
 use crate::usecases::Services;
-use crate::usecases::download::{self, FileContent};
+use crate::usecases::download::{self, FileContent, Opened};
 
 /// One public request through a link.
 #[derive(Debug)]
@@ -40,6 +41,13 @@ pub struct LinkRequest {
     pub client_ip: Option<IpAddr>,
     /// The node to open; the linked node when `None`.
     pub node: Option<NodeId>,
+}
+
+/// A file being downloaded through a link: its content and the opened stream.
+#[derive(Debug)]
+pub struct LinkDownload {
+    pub content: FileContent,
+    pub opened: Opened,
 }
 
 /// A resolved link and the node the request asked for.
@@ -92,20 +100,22 @@ pub async fn list_link_children(
     Ok(children)
 }
 
-/// The current content of the requested file, counted against the link's download cap and
-/// audited (`link.downloaded` with the link, node and client address).
+/// The current content of the requested file, opened as a whole, counted against the link's
+/// download cap and audited (`link.downloaded` with the link, node and client address). The
+/// content is opened before the download is counted, so a storage failure costs no download.
 ///
 /// Fails like [`open_link`], with `invalid_request` for a folder, and 410 once the cap is
 /// reached (also when another download took the last one meanwhile).
 pub async fn download_through_link(
     s: &Services,
     req: &LinkRequest,
-) -> Result<FileContent, AppError> {
+) -> Result<LinkDownload, AppError> {
     let OpenedLink { link, node } = open_link(s, req).await?;
     if node.kind != NodeKind::File {
         return Err(AppError::invalid("only files have content"));
     }
     let content = download::load(s, link.tenant, node.id, None).await?;
+    let opened = download::open(s, &content, None).await?;
     let mut tx = s.uow.begin().await?;
     if !tx
         .share_links()
@@ -121,7 +131,7 @@ pub async fn download_through_link(
         .field("client_ip", client);
     tx.events().append(&event).await?;
     tx.commit().await?;
-    Ok(content)
+    Ok(LinkDownload { content, opened })
 }
 
 /// The link the token names, if it can still be used: 404 unknown, 410 revoked, expired or

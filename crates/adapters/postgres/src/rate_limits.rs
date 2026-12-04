@@ -4,8 +4,14 @@
 //! Postgres so the limit holds across api nodes: the first hit after a window ends starts a new
 //! one, and a hit past the limit answers how long until the window ends (the `Retry-After`).
 //! A node also remembers which keys it saw blocked and until when, so a client hammering a
-//! blocked key is answered from memory without a query. Expired windows are deleted by the
-//! first hit after [`PRUNE_EVERY`].
+//! blocked key is answered from memory without a query; it remembers at most
+//! [`MAX_REMEMBERED`] keys, and past that asks Postgres. A refused hit counts too, so a key
+//! hammered past its limit stays blocked until its window ends. A permit given back
+//! ([`RateLimiter::release`]) removes one hit from the window. Expired windows are deleted by
+//! the first hit after [`PRUNE_EVERY`].
+//!
+//! A fixed window lets up to twice the burst through across a window edge (the end of one
+//! window and the start of the next).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -22,7 +28,7 @@ use crate::error::db_err;
 
 /// How often a node deletes expired windows.
 const PRUNE_EVERY: Duration = Duration::from_secs(60);
-/// Blocked keys a node remembers before it drops the expired ones.
+/// Blocked keys a node remembers; past it, expired ones are dropped and new ones not added.
 const MAX_REMEMBERED: usize = 10_000;
 
 #[derive(Debug)]
@@ -58,8 +64,15 @@ impl PgRateLimiter {
         if blocked.len() >= MAX_REMEMBERED {
             blocked.retain(|_, until| *until > now);
         }
-        blocked.insert(key.clone(), now + wait);
+        if blocked.len() < MAX_REMEMBERED {
+            blocked.insert(key.clone(), now + wait);
+        }
         wait
+    }
+
+    fn forget(&self, key: &RateKey) {
+        let mut blocked = self.blocked.lock().unwrap_or_else(PoisonError::into_inner);
+        blocked.remove(key);
     }
 
     /// Deletes expired windows, at most once per [`PRUNE_EVERY`] on this node.
@@ -138,5 +151,24 @@ impl RateLimiter for PgRateLimiter {
             Some(w) if w.hits >= i64::from(rate.burst) => Err(self.remember(key, wait(w.left))),
             _ => Ok(()),
         })
+    }
+
+    async fn release(&self, key: &RateKey, _rate: Rate) -> Result<(), AppError> {
+        // The last hit of a window deletes it (`hits` stays positive); otherwise one hit less.
+        sqlx::query!(
+            r#"WITH last AS (
+                   DELETE FROM rate_limits
+                   WHERE action = $1 AND key = $2 AND hits = 1
+               )
+               UPDATE rate_limits SET hits = hits - 1
+               WHERE action = $1 AND key = $2 AND hits > 1 AND window_end > now()"#,
+            key.action,
+            key.key,
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        self.forget(key);
+        Ok(())
     }
 }

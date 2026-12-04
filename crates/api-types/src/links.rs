@@ -28,7 +28,9 @@ pub struct CreateLinkRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub expires_at: Option<OffsetDateTime>,
-    /// Stored as an Argon2id hash; never returned.
+    /// 1 to 1024 printable ASCII characters (0x20 to 0x7E), with no space at either end, so
+    /// the `Rustdrive-Link-Password` header can carry it. Stored as an Argon2id hash; never
+    /// returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
