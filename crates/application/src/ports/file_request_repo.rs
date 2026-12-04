@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    FileRequest, FileRequestId, NodeId, RequestUpload, TenantId, Timestamp, TokenHash,
+    FileRequest, FileRequestId, NodeId, RequestUpload, SubjectId, TenantId, Timestamp, TokenHash,
 };
 
 use crate::error::AppError;
@@ -29,11 +29,12 @@ pub trait FileRequestRepo: Send {
         id: FileRequestId,
     ) -> Result<Option<FileRequest>, AppError>;
 
-    /// The folder's requests, newest first.
+    /// The folder's requests, newest first; only those `created_by` made when it is set.
     async fn list_for_folder(
         &mut self,
         tenant: TenantId,
         folder: NodeId,
+        created_by: Option<&SubjectId>,
         page: &PageRequest,
     ) -> Result<Page<FileRequest>, AppError>;
 
@@ -54,4 +55,16 @@ pub trait FileRequestRepo: Send {
 
     /// Records an accepted upload and adds it to the request's count and total size.
     async fn record_upload(&mut self, upload: &RequestUpload) -> Result<(), AppError>;
+
+    /// Forgets an upload that was undone: deletes its record and takes it off the request's
+    /// count and total size. Returns whether the record existed.
+    async fn remove_upload(&mut self, upload: &RequestUpload) -> Result<bool, AppError>;
+
+    /// The upload that created `node`, if a file request did (the `virus_scan` job names it in
+    /// `file_request.upload_received`).
+    async fn upload_for_node(
+        &mut self,
+        tenant: TenantId,
+        node: NodeId,
+    ) -> Result<Option<RequestUpload>, AppError>;
 }

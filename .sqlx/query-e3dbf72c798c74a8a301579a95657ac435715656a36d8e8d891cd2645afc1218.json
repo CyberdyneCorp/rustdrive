@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE file_requests\n               SET title = $3, instructions = $4, max_file_bytes = $5, max_files = $6,\n                   max_total_bytes = $7, allowed_mime_types = $8, require_sign_in = $9,\n                   expires_at = $10\n               WHERE tenant_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Int4",
+        "Int8",
+        "TextArray",
+        "Bool",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e3dbf72c798c74a8a301579a95657ac435715656a36d8e8d891cd2645afc1218"
+}

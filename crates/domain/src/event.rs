@@ -102,7 +102,9 @@ event_kinds! {
     LinkCreated => "link.created", Readers, true;
     LinkRevoked => "link.revoked", Readers, true;
     FileRequestCreated => "file_request.created", Readers, true;
+    FileRequestUpdated => "file_request.updated", Readers, false;
     FileRequestClosed => "file_request.closed", Readers, true;
+    FileRequestDeleted => "file_request.deleted", Readers, true;
     FileRequestUploadReceived => "file_request.upload_received", Readers, false;
     // Relationship batches reached the ReBAC graph after the domain change's own event, so
     // other nodes drop their cached decisions again (decision B7).
@@ -263,7 +265,9 @@ mod tests {
             "link.created",
             "link.revoked",
             "file_request.created",
+            "file_request.updated",
             "file_request.closed",
+            "file_request.deleted",
             "file_request.upload_received",
         ] {
             let kind = EventKind::parse(name).unwrap();
@@ -272,6 +276,7 @@ mod tests {
         assert!(EventKind::PermissionAdded.always_audited());
         assert!(EventKind::LinkRevoked.always_audited());
         assert!(!EventKind::FileRequestUploadReceived.always_audited());
+        assert!(EventKind::FileRequestDeleted.always_audited());
     }
 
     #[test]

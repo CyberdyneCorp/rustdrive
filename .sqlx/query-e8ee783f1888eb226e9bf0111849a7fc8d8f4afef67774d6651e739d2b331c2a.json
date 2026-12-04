@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH totals AS (\n                   UPDATE file_requests SET uploads = uploads + 1, bytes = bytes + $7\n                   WHERE tenant_id = $1 AND id = $3\n                   RETURNING id\n               )\n               INSERT INTO file_request_uploads (tenant_id, id, request_id, node_id,\n                                                 uploader_name, uploader_id, size, received_at)\n               SELECT $1, $2, totals.id, $4, $5, $6, $7, $8 FROM totals",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e8ee783f1888eb226e9bf0111849a7fc8d8f4afef67774d6651e739d2b331c2a"
+}
