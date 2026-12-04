@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ApiError } from '$lib/models/problem';
 import { FakePublicShareApi } from '$lib/models/sharing/FakePublicShareApi';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { PublicLinkVM } from './PublicLinkVM.svelte';
@@ -116,5 +117,53 @@ describe('PublicLinkVM', () => {
 		const { vm } = setup();
 		await vm.open('nope');
 		expect(vm.errors.error?.status).toBe(404);
+	});
+
+	it('keeps the listing on a failed download or page and offers a retry inside the page', async () => {
+		const api = new FakePublicShareApi();
+		const file = api.add(api.root.id, 'file', 'a.txt');
+		api.add(api.root.id, 'file', 'b.txt');
+		api.pageSize = 1;
+		const { vm, saved } = setup(api);
+		await vm.open('tok');
+		const request = api.request.bind(api);
+		let fail = true;
+		api.request = async (...args) => {
+			if (!fail) return request(...args);
+			fail = false;
+			throw new ApiError({ status: 503, code: 'unavailable', title: 'Try again shortly.' });
+		};
+
+		await vm.download(file);
+
+		expect(vm.errors.error).toBeNull();
+		expect(vm.actions.error).toMatchObject({ status: 503, retryable: true });
+		expect(names(vm)).toEqual(['a.txt']);
+
+		await vm.actions.retry();
+		expect(saved.map((s) => s.name)).toEqual(['a.txt']);
+		expect(vm.actions.error).toBeNull();
+
+		const shareLink = api.shareLink.bind(api);
+		api.shareLink = async (token, options) => {
+			if (options?.pageToken) throw new ApiError({ status: 429, code: 'rate_limited', title: 'Slow down.' });
+			return shareLink(token, options);
+		};
+		await vm.loadMore();
+		expect(vm.errors.error).toBeNull();
+		expect(vm.actions.error?.status).toBe(429);
+		expect(vm.ready).toBe(true);
+	});
+
+	it('shows the gone frame when a download finds the link gone', async () => {
+		const api = new FakePublicShareApi('file', 'report.pdf');
+		const { vm } = setup(api);
+		await vm.open('tok');
+		api.gone = true;
+
+		await vm.download(vm.share!.node);
+
+		expect(vm.errors.error).toMatchObject({ status: 410, retryable: false });
+		expect(vm.actions.error).toBeNull();
 	});
 });

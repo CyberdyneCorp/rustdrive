@@ -2,6 +2,7 @@
 import { render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import { ApiError } from '$lib/models/problem';
 import { FakePublicShareApi } from '$lib/models/sharing/FakePublicShareApi';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { PublicLinkVM } from '$lib/viewmodels/public/PublicLinkVM.svelte';
@@ -68,5 +69,28 @@ describe('PublicLinkView', () => {
 
 		expect(screen.getByText('This link has no downloads left.')).toBeInTheDocument();
 		expect(screen.getByRole('button', { name: 'Download report.pdf' })).toBeDisabled();
+	});
+
+	it('shows a failed download inside the page and keeps the listing', async () => {
+		const api = new FakePublicShareApi('folder', 'Shared');
+		api.add(api.root.id, 'file', 'a.txt');
+		const { vm, saved } = setup(api);
+		await vm.open('tok');
+		const request = api.request.bind(api);
+		let fail = true;
+		api.request = async (...args) => {
+			if (!fail) return request(...args);
+			fail = false;
+			throw new ApiError({ status: 503, code: 'unavailable', title: 'Try again shortly.' });
+		};
+		render(PublicLinkView, { vm });
+
+		await userEvent.click(screen.getByRole('button', { name: 'Download a.txt' }));
+
+		expect(await screen.findByRole('alert')).toHaveTextContent('Try again shortly.');
+		expect(screen.getByRole('heading', { name: 'Shared' })).toBeInTheDocument();
+		await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		expect(saved).toEqual(['a.txt']);
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 });

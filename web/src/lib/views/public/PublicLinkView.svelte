@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { PublicLinkVM, PublicNode } from '$lib/viewmodels/public/PublicLinkVM.svelte';
 	import { formatDate, formatSize } from '../drive/driveFormat';
+	import ErrorPanel from '../ErrorPanel.svelte';
 	import PublicPasswordPrompt from './PublicPasswordPrompt.svelte';
 
 	/** A share link's page: the password prompt, the linked file, or the linked folder's contents. */
@@ -8,7 +9,7 @@
 </script>
 
 {#snippet download(node: PublicNode)}
-	<button type="button" aria-label={`Download ${node.name}`} disabled={!vm.canDownload || vm.errors.busy} onclick={() => void vm.download(node)}
+	<button type="button" aria-label={`Download ${node.name}`} disabled={!vm.canDownload || vm.actions.busy} onclick={() => void vm.download(node)}
 		>Download</button
 	>
 {/snippet}
@@ -19,6 +20,7 @@
 	{@const share = vm.share}
 	<section data-testid="share-link">
 		<h1>Shared with you</h1>
+		<ErrorPanel presenter={vm.actions} />
 		{#if vm.path.length > 1}
 			<nav aria-label="Folder path">
 				<ol class="path">

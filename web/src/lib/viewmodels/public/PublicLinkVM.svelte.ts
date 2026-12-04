@@ -18,12 +18,19 @@ function isPasswordRequired(error: unknown): boolean {
 	return error instanceof ApiError && error.status === 401;
 }
 
+/** The link expired, was revoked or used up its downloads. */
+function isGone(error: unknown): boolean {
+	return error instanceof ApiError && error.status === 410;
+}
+
 /**
  * The page behind `/s/{token}`: the linked file, or the linked folder's contents with navigation
  * inside it. A password-protected link shows nothing but the password prompt until the password
  * is accepted; the password is then sent with every request of the page. Downloads go through the
- * link while its download cap allows. Failures (unknown 404, gone 410, rate-limited 429) are in
- * `errors`, which the public page frame presents.
+ * link while its download cap allows. Failures to load the page (unknown 404, gone 410,
+ * rate-limited 429) are in `errors`, which the public page frame presents instead of the page.
+ * Failures of a download or of "Load more" are in `actions`, shown inside the page so the listing
+ * stays; only a 410 there (the link is gone) moves to `errors`.
  */
 export class PublicLinkVM {
 	share = $state<PublicShare | null>(null);
@@ -35,6 +42,7 @@ export class PublicLinkVM {
 	/** The last password sent was not accepted. */
 	passwordRejected = $state(false);
 	readonly errors: ErrorPresenterVM;
+	readonly actions: ErrorPresenterVM;
 	readonly #deps: PublicLinkDeps;
 	#token = '';
 	#password: string | undefined;
@@ -42,6 +50,7 @@ export class PublicLinkVM {
 	constructor(deps: PublicLinkDeps) {
 		this.#deps = deps;
 		this.errors = new ErrorPresenterVM(deps.timers);
+		this.actions = new ErrorPresenterVM(deps.timers);
 	}
 
 	/** True once there is something to show: the node, or the password prompt. */
@@ -82,7 +91,7 @@ export class PublicLinkVM {
 		const pageToken = this.nextPageToken;
 		const node = this.share?.node;
 		if (!pageToken || !node) return;
-		await this.errors.run(async () => {
+		await this.#act(async () => {
 			const page = await this.#deps.api.shareLink(this.#token, { nodeId: node.id, pageToken, password: this.#password });
 			this.children = [...this.children, ...page.children];
 			this.nextPageToken = page.nextPageToken ?? undefined;
@@ -91,11 +100,24 @@ export class PublicLinkVM {
 
 	async download(node: PublicNode): Promise<void> {
 		if (!this.canDownload) return;
-		await this.errors.run(async () => {
+		await this.#act(async () => {
 			const headers: Record<string, string> = this.#password ? { [LINK_PASSWORD_HEADER]: this.#password } : {};
 			const response = await this.#deps.api.request('s', this.#token, withQuery('/content', { nodeId: node.id }), { headers });
 			this.#deps.save(await response.blob(), node.name);
 			this.#countDownload();
+		});
+	}
+
+	/** Runs a command on the page; a gone link replaces the page with the failure frame. */
+	async #act(action: () => Promise<void>): Promise<void> {
+		await this.actions.run(async () => {
+			try {
+				await action();
+			} catch (error) {
+				if (!isGone(error)) throw error;
+				this.actions.dismiss();
+				await this.errors.run(() => Promise.reject(error));
+			}
 		});
 	}
 
