@@ -16,6 +16,7 @@ mod events_write;
 mod idempotency;
 mod jobs;
 mod nodes;
+mod singleton;
 mod stars;
 mod tenants;
 mod uploads;
@@ -23,4 +24,5 @@ mod versions_read;
 mod versions_write;
 
 pub use db::{Database, DbError, DbSettings, MIGRATOR, SchemaStatus};
+pub use singleton::{PgSingletonGuard, PgSingletonLock};
 pub use tx::{PgTx, PgUnitOfWork};
