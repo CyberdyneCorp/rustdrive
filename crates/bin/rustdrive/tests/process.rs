@@ -80,9 +80,10 @@ fn openapi_prints_the_committed_document() {
 }
 
 #[test]
-fn key_commands_exist_but_are_not_implemented_yet() {
+fn key_commands_need_the_database_url() {
     for args in [
         &["admin", "keys", "rotate", "--tenant", "org-a"][..],
+        &["admin", "keys", "status", "--tenant", "org-a"][..],
         &[
             "admin",
             "keys",
@@ -95,7 +96,7 @@ fn key_commands_exist_but_are_not_implemented_yet() {
     ] {
         let out = run(args, &[]);
         assert!(!out.status.success(), "{args:?}");
-        assert!(stderr(&out).contains("not implemented"), "{}", stderr(&out));
+        assert!(stderr(&out).contains("database.url"), "{}", stderr(&out));
     }
     let out = run(
         &["admin", "keys", "shred", "--tenant", "org-a", "--all"],
@@ -446,4 +447,75 @@ fn audit_verify_reports_on_a_tenant_chain() {
     let out = run(&["admin", "audit", "verify", "--tenant", "org-b"], &env);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("no tenant"), "{}", stderr(&out));
+}
+
+/// Rotation and tenant shredding through the CLI. The seeded KEK is never unwrapped (the
+/// tenant has no blobs), so its bytes need not come from this KMS.
+#[test]
+fn admin_keys_rotate_status_and_shred_a_tenant() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let Some(db) = fresh_database() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let key_file = dir.path().join("master.key");
+    std::fs::write(&key_file, format!("{}\n", "ab".repeat(32))).unwrap();
+    std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let key_file = key_file.to_str().unwrap();
+    let env = [
+        ("RUSTDRIVE_DATABASE__URL", db.as_str()),
+        ("RUSTDRIVE_KMS__LOCAL_KEY_FILE", key_file),
+    ];
+    assert!(run(&["migrate"], &env).status.success());
+    let seed = "WITH t AS (
+                  INSERT INTO tenants (id, org_id, name, short_id, kms_key_id,
+                      convergence_secret_wrapped, locator_secret_wrapped, object_secret_wrapped)
+                  VALUES (gen_random_uuid(), 'org-a', 'Org', 'a', 'rustdrive-master',
+                          '\\x00', '\\x00', '\\x00')
+                  RETURNING id)
+                INSERT INTO tenant_keks (tenant_id, version, wrapped, kms_key_id, state)
+                SELECT id, 1, '\\x01', 'rustdrive-master', 'active' FROM t";
+    let status = Command::new("psql")
+        .arg(&db)
+        .args(["-q", "-c", seed])
+        .status()
+        .unwrap();
+    assert!(status.success(), "seed tenant");
+    let keys = |args: &[&str]| {
+        let out = run(&[&["admin", "keys"][..], args].concat(), &env);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    let started = keys(&["rotate", "--tenant", "org-a"]);
+    assert!(started.contains(": v1 -> v2, running, 0 DEKs"), "{started}");
+    let status = keys(&["status", "--tenant", "org-a"]);
+    assert!(status.starts_with("tenant org-a: active KEK v2, cipher xchacha20poly1305\n"));
+
+    let shredded = keys(&["shred", "--tenant", "org-a", "--all", "--confirm", "org-a"]);
+    assert_eq!(shredded, "tenant org-a: shredded every KEK\n");
+    let status = keys(&["status", "--tenant", "org-a"]);
+    assert!(status.contains("active KEK v3"), "{status}");
+    assert!(
+        status.contains("failed") && status.contains("error: "),
+        "{status}"
+    );
+
+    let out = run(&["admin", "keys", "status", "--tenant", "org-b"], &env);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("no tenant"), "{}", stderr(&out));
+    let out = run(
+        &[
+            "admin",
+            "keys",
+            "shred",
+            "--tenant",
+            "org-a",
+            "--all",
+            "--confirm",
+            "org-b",
+        ],
+        &env,
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("--confirm"), "{}", stderr(&out));
 }
