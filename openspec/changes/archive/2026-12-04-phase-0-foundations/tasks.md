@@ -30,17 +30,17 @@
 - [x] 4.2 Add the image-pin lint; verify it fails on a `latest` tag and passes on the committed file
 - [x] 4.3 Write the idempotent `deploy/pyloros/setup.sh` (resources, scopes, three clients, role catalog, env file output); verify a script test runs it twice against the compose Pyloros and the second run reports no changes and keeps the secret
 - [x] 4.4 Seed the dev tenant with admin, member and guest users and a login helper; verify the helper returns a token with the right audience and role claim for each user
-- [ ] 4.5 Document start, stop, reset and login steps in `deploy/README.md`, including the pinned image versions; verify a fresh clone following the doc reaches `/readyz` 200
+- [x] 4.5 Document start, stop, reset and login steps in `deploy/README.md`, including the pinned image versions; verify a fresh clone following the doc reaches `/readyz` 200
 
 ## 5. Continuous integration
 
-- [ ] 5.1 Add `.github/workflows/ci.yml` with fmt, clippy, test, migrate-check, blob-conformance (rustfs, minio matrix), image-pin lint, dependency-direction check and `openspec validate --all --strict`; verify a pull request runs every job green
-- [ ] 5.2 Verify the gate blocks bad input: a branch with a clippy warning and a branch with a scenario-less requirement each fail CI on the right step
+- [x] 5.1 Add `.github/workflows/ci.yml` with fmt, clippy, test, migrate-check, blob-conformance (rustfs, minio matrix), image-pin lint, dependency-direction check and `openspec validate --all --strict`; verify a pull request runs every job green
+- [x] 5.2 Verify the gate blocks bad input: a branch with a clippy warning and a branch with a scenario-less requirement each fail CI on the right step
 
 ## 6. Exit gate
 
-- [ ] 6.1 On a clean runner, bring up the compose stack, run setup and `rustdrive serve --role api,worker`; verify every service is healthy and `/readyz` returns 200
-- [ ] 6.2 Verify the blob-store conformance suite passes on both RustFS and MinIO in CI on the main branch
+- [x] 6.1 On a clean runner, bring up the compose stack, run setup and `rustdrive serve --role api,worker`; verify every service is healthy and `/readyz` returns 200
+- [x] 6.2 Verify the blob-store conformance suite passes on both RustFS and MinIO in CI on the main branch
 
 ## Workflow follow-up
 
