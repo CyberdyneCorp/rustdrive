@@ -6,9 +6,14 @@ The live contract test is test_rebac_model.py (it needs a running Pyloros).
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
+import socket
 import sys
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # keep __pycache__ out of deploy/pyloros
@@ -16,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy" / "pyloros
 
 import rebac  # noqa: E402
 import setup  # noqa: E402
+from pyloros_cli import SetupError  # noqa: E402
 
 PERMISSIONS = ["manage", "write", "comment", "read"]
 BUILT_IN = {"user", "organization"}
@@ -128,6 +134,94 @@ class RoleCatalog(unittest.TestCase):
 
     def test_listing_keys_accepts_objects_and_strings(self) -> None:
         self.assertEqual(setup.keys([{"key": "b"}, "a"]), ["a", "b"])
+
+
+class FakeCli:
+    """Records cyberauth calls; `permissions list` answers with the given catalog."""
+
+    def __init__(self, catalog: dict[str, str]):
+        self.catalog = [{"key": key, "description": text} for key, text in catalog.items()]
+        self.calls: list[tuple[str, ...]] = []
+
+    def run(self, *args: str, **_: object) -> object:
+        if args[:3] == ("clients", "permissions", "list"):
+            return {"permissions": self.catalog}
+        self.calls.append(args[2:5])
+        return {}
+
+
+class PermissionCatalog(unittest.TestCase):
+    """setup.sh makes the client's permission catalog equal PRODUCT_PERMISSIONS."""
+
+    def ensure(self, catalog: dict[str, str]) -> tuple[FakeCli, setup.Report]:
+        cli, report = FakeCli(catalog), setup.Report()
+        with contextlib.redirect_stdout(io.StringIO()):  # the report's progress lines
+            setup.ensure_permissions(cli, report, "svc")
+        return cli, report
+
+    def test_an_exact_catalog_changes_nothing(self) -> None:
+        cli, report = self.ensure(setup.PRODUCT_PERMISSIONS)
+        self.assertEqual(cli.calls, [])
+        self.assertEqual(report.changes, [])
+
+    def test_missing_keys_are_created(self) -> None:
+        cli, _ = self.ensure({})
+        self.assertEqual(cli.calls, [("create", "svc", key) for key in setup.PRODUCT_PERMISSIONS])
+
+    def test_unknown_keys_are_deleted(self) -> None:
+        cli, report = self.ensure({**setup.PRODUCT_PERMISSIONS, "drive.retired": "Gone"})
+        self.assertEqual(cli.calls, [("delete", "svc", "drive.retired")])
+        self.assertEqual(len(report.changes), 1)
+
+    def test_a_changed_description_is_recreated(self) -> None:
+        cli, _ = self.ensure({**setup.PRODUCT_PERMISSIONS, "drive.admin.keys": "Old text"})
+        self.assertEqual(cli.calls, [("delete", "svc", "drive.admin.keys"), ("create", "svc", "drive.admin.keys")])
+
+
+class TokenEndpoint(BaseHTTPRequestHandler):
+    body = b"{}"
+
+    def do_POST(self) -> None:  # noqa: N802 (http.server's naming)
+        self.rfile.read(int(self.headers["content-length"]))
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(self.body)))
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+class ServiceToken(unittest.TestCase):
+    """Token failures surface as SetupError (one `error:` line from setup.sh), never a traceback."""
+
+    def token_from(self, body: bytes) -> str:
+        handler = type("Handler", (TokenEndpoint,), {"body": body})
+        server = HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        try:
+            return rebac.service_token(f"http://127.0.0.1:{server.server_port}", "svc", "secret", "rebac:read")
+        finally:
+            server.server_close()
+
+    def test_a_token_is_returned(self) -> None:
+        self.assertEqual(self.token_from(b'{"access_token":"t"}'), "t")
+
+    def test_a_response_without_access_token_is_a_setup_error(self) -> None:
+        with self.assertRaisesRegex(SetupError, "no access_token"):
+            self.token_from(b'{"token_type":"Bearer"}')
+
+    def test_a_non_json_response_is_a_setup_error(self) -> None:
+        with self.assertRaisesRegex(SetupError, "no access_token"):
+            self.token_from(b"<html>proxy error</html>")
+
+    def test_an_unreachable_pyloros_is_a_setup_error(self) -> None:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]  # released again before the request: nothing listens
+        with self.assertRaisesRegex(SetupError, f"127.0.0.1:{port}"):
+            rebac.service_token(f"http://127.0.0.1:{port}", "svc", "secret", "rebac:read")
 
 
 if __name__ == "__main__":

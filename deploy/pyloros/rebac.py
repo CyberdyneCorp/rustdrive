@@ -68,6 +68,10 @@ def service_token(base_url: str, client_id: str, secret: str, scopes: str) -> st
     except urllib.error.HTTPError as err:
         detail = err.read().decode(errors="replace")[:300]
         raise SetupError(f"service token for {client_id} refused ({err.code}): {detail}") from None
+    except OSError as err:  # URLError (refused, DNS), a reset or a timeout
+        raise SetupError(f"service token for {client_id}: {base_url}: {getattr(err, 'reason', err)}") from None
+    except (KeyError, TypeError, json.JSONDecodeError):
+        raise SetupError(f"service token for {client_id}: the token endpoint returned no access_token") from None
 
 
 def load_model(path: Path = MODEL_FILE) -> dict:

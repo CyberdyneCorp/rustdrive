@@ -278,13 +278,25 @@ def keys(items: list) -> list[str]:
 
 
 def ensure_permissions(cli: Cyberauth, report: Report, service_client_id: str) -> None:
-    existing = set(keys(cli.run("clients", "permissions", "list", service_client_id)["permissions"]))
+    """Makes the catalog equal PRODUCT_PERMISSIONS: adds missing keys, deletes unknown ones.
+
+    Pyloros cannot update a description, so a key whose description differs is deleted and
+    created again. Deleting a key drops it from every role; ensure_role_permissions, which runs
+    next, grants it again.
+    """
+    listed = cli.run("clients", "permissions", "list", service_client_id)["permissions"]
+    existing = {item["key"]: item.get("description") for item in listed}
+    for key in sorted(set(existing) - set(PRODUCT_PERMISSIONS)):
+        cli.run("clients", "permissions", "delete", service_client_id, key, "--yes", parse=False)
+        report.changed(f"permission {key} on rustdrive-service deleted (not in the product catalog)")
     for key, description in PRODUCT_PERMISSIONS.items():
-        if key in existing:
+        if existing.get(key) == description:
             report.unchanged(f"permission {key} on rustdrive-service")
-        else:
-            cli.run("clients", "permissions", "create", service_client_id, key, "--description", description)
-            report.changed(f"permission {key} on rustdrive-service created")
+            continue
+        if key in existing:
+            cli.run("clients", "permissions", "delete", service_client_id, key, "--yes", parse=False)
+        cli.run("clients", "permissions", "create", service_client_id, key, "--description", description)
+        report.changed(f"permission {key} on rustdrive-service {'recreated' if key in existing else 'created'}")
 
 
 def ensure_role_permissions(cli: Cyberauth, report: Report, service_client_id: str) -> None:
@@ -299,13 +311,14 @@ def ensure_role_permissions(cli: Cyberauth, report: Report, service_client_id: s
         report.changed(label)
 
 
-def service_token(url: str, env_file: Path, scopes: str) -> str:
+def stored_service_token(url: str, env_file: Path) -> str:
+    """--check: a rebac:read token for the service client whose credentials are in the env file."""
     stored = read_env(env_file)
     client_id = stored.get("RUSTDRIVE_PYLOROS_SERVICE_CLIENT_ID")
     secret = stored.get(SERVICE_SECRET_KEY)
     if not client_id or not secret:
         raise SetupError(f"{env_file} lacks the service client id or secret: run deploy/pyloros/setup.sh first")
-    return rebac.service_token(url, client_id, secret, scopes)
+    return rebac.service_token(url, client_id, secret, "rebac:read")
 
 
 def ensure_model(report: Report, url: str, token: str, model: dict) -> None:
@@ -329,7 +342,7 @@ def ensure_model(report: Report, url: str, token: str, model: dict) -> None:
 def check_model(url: str, env_file: Path, model_file: Path) -> int:
     """--check: 0 when the installed model equals the repo copy, 1 otherwise. Changes nothing."""
     want = rebac.digest(rebac.load_model(model_file))
-    current = rebac.installed_model(url, service_token(url, env_file, "rebac:read"))
+    current = rebac.installed_model(url, stored_service_token(url, env_file))
     have = rebac.digest(current) if current is not None else None
     if have == want:
         print(f"check: the installed ReBAC model matches {model_file} (sha256:{want[:12]})")
@@ -415,7 +428,7 @@ def run(args: argparse.Namespace) -> int:
         ensure_roles(cli, report, ids["service"])
         ensure_permissions(cli, report, ids["service"])
         ensure_role_permissions(cli, report, ids["service"])
-    ensure_model(report, url, service_token(url, args.env_file, "rebac:manage rebac:read"), model)
+    ensure_model(report, url, rebac.service_token(url, ids["service"], secret, "rebac:manage rebac:read"), model)
     print(f"setup: {len(report.changes)} change(s)" if report.changes else "setup: no changes")
     return 0
 

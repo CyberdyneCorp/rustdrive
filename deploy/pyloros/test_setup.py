@@ -8,7 +8,8 @@ Starts its own compose project (Postgres + Pyloros only, separate ports and volu
 - setup.sh --check passes, fails after the installed model or the repo copy is edited, and
   passes again once setup.sh has reinstalled the model;
 - setup.sh as a non-admin stops before any change and names the missing permission;
-- setup.sh as the admin repairs drift (a deactivated scope);
+- setup.sh as the admin repairs drift (a deactivated scope; an unknown or changed catalog
+  permission, and the role grant that change removed);
 - Pyloros answers a CORS preflight to its token endpoint for both web origins, and no other;
 - the default CORS origin of the web app follows RUSTDRIVE_WEB_HOST_PORT;
 - login.sh returns, for each seeded user, a token with aud rustdrive-api, the right role and
@@ -36,7 +37,7 @@ sys.path.insert(0, str(HERE))
 import rebac  # noqa: E402
 from login import decode_claims  # noqa: E402
 from pyloros_cli import Cyberauth, read_env  # noqa: E402
-from setup import ROLE_PERMISSIONS, keys  # noqa: E402
+from setup import PRODUCT_PERMISSIONS, ROLE_PERMISSIONS, keys  # noqa: E402
 
 PROJECT = os.environ.get("TEST_COMPOSE_PROJECT", "rd-pyloros-test")
 PG_PORT = os.environ.get("TEST_PG_PORT", "35433")
@@ -160,6 +161,7 @@ def test(env_file: Path) -> None:
     check(repair.returncode == 0 and "scope rustdrive:admin updated" in repair.stdout and "setup: 1 change(s)" in repair.stdout, "admin run repairs the deactivated scope (so the non-admin run had left it alone)", repair)
 
     service_id = env["RUSTDRIVE_PYLOROS_SERVICE_CLIENT_ID"]
+    test_catalog_drift(env, file_arg, service_id)
     for role in ("admin", "member", "guest"):
         token = script("login.sh", role, "--env-file", str(env_file))
         check(token.returncode == 0, f"login helper returns a token for {role}", token)
@@ -179,6 +181,22 @@ def test_role_permissions(cli: Cyberauth, service_id: str) -> None:
     for role, want in ROLE_PERMISSIONS.items():
         granted = keys(cli.run("clients", "role-permissions", "get", service_id, role)["permissions"])
         check(granted == want, f"role {role} grants {want}")
+
+
+def test_catalog_drift(env: dict, file_arg: list[str], service_id: str) -> None:
+    """setup.sh makes the catalog exact: an unknown key goes, a changed description is redone."""
+    with Cyberauth(PYLOROS_URL) as cli:
+        cli.login(env["RUSTDRIVE_DEV_ADMIN_EMAIL"], env["RUSTDRIVE_DEV_ADMIN_PASSWORD"])
+        cli.run("clients", "permissions", "create", service_id, "drive.retired", "--description", "Retired")
+        cli.run("clients", "permissions", "delete", service_id, "drive.admin.keys", "--yes", parse=False)
+        cli.run("clients", "permissions", "create", service_id, "drive.admin.keys", "--description", "Old text")
+        repaired = script("setup.sh", *file_arg)
+        # The unknown key, the recreated key, and admin's grant of it (lost when it was recreated).
+        check(repaired.returncode == 0 and "setup: 3 change(s)" in repaired.stdout, "setup repairs a drifted permission catalog", repaired)
+        listed = cli.run("clients", "permissions", "list", service_id)["permissions"]
+        catalog = {item["key"]: item["description"] for item in listed}
+        check(catalog == PRODUCT_PERMISSIONS, "the catalog equals PRODUCT_PERMISSIONS again, descriptions included")
+        test_role_permissions(cli, service_id)
 
 
 def test_model_check(env_file: Path, file_arg: list[str]) -> None:
