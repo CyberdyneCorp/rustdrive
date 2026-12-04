@@ -12,6 +12,7 @@ use std::time::Duration;
 use rustdrive_application::jobs::{Backoff, JobRegistry, JobRunner, KindOverrides, WorkerSettings};
 use rustdrive_application::ports::SingletonLock;
 use rustdrive_application::ports::clock::SystemClock;
+use rustdrive_application::usecases::changes::purge::EventPurge;
 use rustdrive_postgres::{Database, PgSingletonLock};
 
 use crate::config::{Config, JobsConfig};
@@ -26,12 +27,14 @@ pub fn registry(config: &Config, db: &Database) -> anyhow::Result<JobRegistry> {
 }
 
 /// Registers every job handler and singleton task (one line per kind or task).
-#[allow(
-    clippy::unnecessary_wraps,
-    clippy::needless_pass_by_ref_mut,
-    reason = "registration is fallible and mutates the registry once handlers are added"
-)]
-fn register(_registry: &mut JobRegistry, _config: &Config, _db: &Database) -> anyhow::Result<()> {
+fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyhow::Result<()> {
+    let uow = super::postgres::unit_of_work(db);
+    let retention = config.app_settings().event_retention;
+    registry.register_singleton(Arc::new(EventPurge::new(
+        uow,
+        Arc::new(SystemClock),
+        retention,
+    )))?;
     Ok(())
 }
 
@@ -86,6 +89,23 @@ fn worker_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_event_purge_runs_as_a_singleton() {
+        let config = Config::default();
+        let db = rustdrive_postgres::Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://localhost/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&config, &db).unwrap();
+        let names: Vec<_> = registry
+            .singletons()
+            .iter()
+            .map(|t| t.name().to_owned())
+            .collect();
+        assert!(names.contains(&"changes.purge".to_owned()), "{names:?}");
+    }
 
     #[test]
     fn worker_ids_name_the_process() {
