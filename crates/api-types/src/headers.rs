@@ -10,6 +10,8 @@ pub const REQUEST_ID: &str = "x-request-id";
 pub const FILE_ID: &str = "rustdrive-file-id";
 /// tus: every chunk but the last must be a multiple of this many bytes (decision A7).
 pub const CHUNK_MULTIPLE: &str = "rustdrive-chunk-multiple";
+/// The password of a password-protected share link, on every `/v1/s/{token}` request.
+pub const LINK_PASSWORD: &str = "rustdrive-link-password";
 
 /// tus protocol headers.
 pub mod tus {

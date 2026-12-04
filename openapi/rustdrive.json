@@ -194,6 +194,326 @@
         ]
       }
     },
+    "/v1/admin/groups": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the tenant's groups.",
+        "operationId": "listGroups",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of groups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Create a group; names are unique within the tenant (409 otherwise).",
+        "operationId": "createGroup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGroupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/groups/{groupId}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete a group; every grant made to it ends.",
+        "operationId": "deleteGroup",
+        "parameters": [
+          {
+            "name": "groupId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/groups/{groupId}/members": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List a group's members.",
+        "operationId": "listGroupMembers",
+        "parameters": [
+          {
+            "name": "groupId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of members",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupMemberList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/groups/{groupId}/members/{subject}": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Add a user to a group (idempotent).",
+        "operationId": "putGroupMember",
+        "parameters": [
+          {
+            "name": "groupId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "subject",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupMember"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove a user from a group.",
+        "operationId": "removeGroupMember",
+        "parameters": [
+          {
+            "name": "groupId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "subject",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/admin/jobs": {
       "get": {
         "tags": [
@@ -1430,6 +1750,373 @@
         ]
       }
     },
+    "/v1/files/{fileId}/links": {
+      "get": {
+        "tags": [
+          "links"
+        ],
+        "summary": "List a node's share links, newest first.",
+        "operationId": "listLinks",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of links",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShareLinkList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "links"
+        ],
+        "summary": "Create a share link. The answer carries the URL and token; nothing returns them again.",
+        "operationId": "createLink",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The link, its URL and token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedShareLink"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/permissions": {
+      "get": {
+        "tags": [
+          "sharing"
+        ],
+        "summary": "List a node's grants: direct ones, then inherited ones with the folder they come from.",
+        "operationId": "listPermissions",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of grants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PermissionList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "sharing"
+        ],
+        "summary": "Grant a role to a user, group or the organization. The grant is in force when this\nreturns; 503 if the authorization service did not confirm it (nothing is kept).",
+        "operationId": "createPermission",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePermissionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Permission"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/permissions/{permissionId}": {
+      "delete": {
+        "tags": [
+          "sharing"
+        ],
+        "summary": "Revoke a direct grant; the access it gave ends when this returns.",
+        "operationId": "deletePermission",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "permissionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "sharing"
+        ],
+        "summary": "Change a direct grant's role. 409 `last_owner` for the only owner of a personal-drive node;\n409 `conflict` for an inherited grant.",
+        "operationId": "updatePermission",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "permissionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePermissionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The changed grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Permission"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/files/{fileId}/restore": {
       "post": {
         "tags": [
@@ -1456,6 +2143,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/File"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/transfer-ownership": {
+      "post": {
+        "tags": [
+          "sharing"
+        ],
+        "summary": "Make another user of the tenant the node's owner (personal drives; owner only). The\nprevious owner keeps `editor` unless the request names another role.",
+        "operationId": "transferOwnership",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferOwnershipRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The new owner's grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Permission"
                 }
               }
             }
@@ -1827,6 +2573,590 @@
         ]
       }
     },
+    "/v1/folders/{folderId}/requests": {
+      "get": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "List a folder's file requests, newest first.",
+        "operationId": "listFileRequests",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileRequestList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Create an upload-only request on a folder. The answer carries the URL and token; nothing\nreturns them again.",
+        "operationId": "createFileRequest",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFileRequestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The request, its URL and token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedFileRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/links/{linkId}": {
+      "delete": {
+        "tags": [
+          "links"
+        ],
+        "summary": "Revoke a link; its next use on any node answers 410.",
+        "operationId": "revokeLink",
+        "parameters": [
+          {
+            "name": "linkId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/r/{token}": {
+      "get": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "What an uploader sees: the request's title, instructions and limits.",
+        "operationId": "openFileRequest",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "The request's token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicFileRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/r/{token}/uploads": {
+      "post": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Upload one file to a request; the body is the file's bytes. The file lands in the\nuploader's subfolder and is quarantined until scanned.",
+        "operationId": "uploadToFileRequest",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "The request's token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "The file's name; a name already taken in the uploader's subfolder gets a suffix.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "uploaderName",
+            "in": "query",
+            "description": "Required from anonymous uploaders and shown as unverified; ignored when signed in.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "$ref": "#/components/schemas/Binary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The upload was received",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadReceipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/requests/{requestId}": {
+      "delete": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Delete a request; files already uploaded stay in the folder.",
+        "operationId": "deleteFileRequest",
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "requests"
+        ],
+        "summary": "Change a request's settings, or close it.",
+        "operationId": "updateFileRequest",
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateFileRequestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The changed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/s/{token}": {
+      "get": {
+        "tags": [
+          "links"
+        ],
+        "summary": "Open a share link: the linked node, or a node inside it, with one page of children.",
+        "operationId": "openLink",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "The link's token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rustdrive-link-password",
+            "in": "header",
+            "description": "The link's password, if it has one",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "nodeId",
+            "in": "query",
+            "description": "A node inside the linked subtree; the linked node when absent. Outside it: 404.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100 (folder children).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The node and its children",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicShare"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/s/{token}/content": {
+      "get": {
+        "tags": [
+          "links"
+        ],
+        "summary": "Download a file through a share link; counts against the link's download cap.",
+        "operationId": "downloadLinkContent",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "The link's token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rustdrive-link-password",
+            "in": "header",
+            "description": "The link's password, if it has one",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "nodeId",
+            "in": "query",
+            "description": "A file inside the linked subtree; the linked file when absent.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file's content",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/shared-with-me": {
+      "get": {
+        "tags": [
+          "sharing"
+        ],
+        "summary": "List what was shared with the caller.",
+        "operationId": "listSharedWithMe",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of shared items",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedWithMeList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/trash": {
       "get": {
         "tags": [
@@ -2142,9 +3472,10 @@
     "schemas": {
       "Access": {
         "type": "string",
-        "description": "What the caller may do in a drive.",
+        "description": "What the caller may do in a drive or on a node, weakest first: `read < comment < write <\nmanage`.",
         "enum": [
           "read",
+          "comment",
           "write",
           "manage"
         ]
@@ -2353,6 +3684,77 @@
           }
         }
       },
+      "CreateFileRequestRequest": {
+        "type": "object",
+        "description": "`POST /v1/folders/{folderId}/requests` (needs `write` on the folder). Absent limits are\nunlimited up to the deployment's caps.",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "allowedMimeTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "MIME types such as `application/pdf` or `image/*`, checked against the content; empty\nallows any type."
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "instructions": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxFileBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxFiles": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "maxTotalBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "requireSignIn": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateGroupRequest": {
+        "type": "object",
+        "description": "`POST /v1/admin/groups`.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "CreateKind": {
         "type": "string",
         "description": "What `POST /v1/files` with a JSON body creates.",
@@ -2360,6 +3762,100 @@
           "folder",
           "shortcut"
         ]
+      },
+      "CreateLinkRequest": {
+        "type": "object",
+        "description": "`POST /v1/files/{fileId}/links` (needs `manage`).",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "maxDownloads": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stored as an Argon2id hash; never returned."
+          },
+          "role": {
+            "$ref": "#/components/schemas/LinkRole"
+          }
+        }
+      },
+      "CreatePermissionRequest": {
+        "type": "object",
+        "description": "`POST /v1/files/{fileId}/permissions`: grant a role (needs `manage`).",
+        "required": [
+          "subject",
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/ShareRole"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/Subject"
+          }
+        }
+      },
+      "CreatedFileRequest": {
+        "type": "object",
+        "description": "The answer to creating a request: the only time its URL and token are returned.",
+        "required": [
+          "request",
+          "url",
+          "token"
+        ],
+        "properties": {
+          "request": {
+            "$ref": "#/components/schemas/FileRequest"
+          },
+          "token": {
+            "type": "string",
+            "description": "32 random bytes, base64url without padding."
+          },
+          "url": {
+            "type": "string",
+            "description": "`<links.public_base_url>/r/<token>`, or `/r/<token>` without a base URL."
+          }
+        }
+      },
+      "CreatedShareLink": {
+        "type": "object",
+        "description": "The answer to creating a link: the only time its URL and token are returned.",
+        "required": [
+          "link",
+          "url",
+          "token"
+        ],
+        "properties": {
+          "link": {
+            "$ref": "#/components/schemas/ShareLink"
+          },
+          "token": {
+            "type": "string",
+            "description": "32 random bytes, base64url without padding."
+          },
+          "url": {
+            "type": "string",
+            "description": "`<links.public_base_url>/s/<token>`, or `/s/<token>` without a base URL."
+          }
+        }
       },
       "Drive": {
         "type": "object",
@@ -2509,7 +4005,13 @@
           "integrity",
           "not_implemented",
           "role_claims_missing",
-          "unavailable"
+          "unavailable",
+          "last_owner",
+          "invalid_role_for_subject",
+          "invalid_subject",
+          "link_gone",
+          "rate_limited",
+          "password_required"
         ]
       },
       "File": {
@@ -2646,6 +4148,218 @@
               "null"
             ],
             "description": "Absent on the last page."
+          }
+        }
+      },
+      "FileRequest": {
+        "type": "object",
+        "description": "A file request as its managers see it. The token is never part of it.",
+        "required": [
+          "id",
+          "folderId",
+          "title",
+          "allowedMimeTypes",
+          "requireSignIn",
+          "uploadCount",
+          "totalBytes",
+          "createdBy",
+          "createdAt"
+        ],
+        "properties": {
+          "allowedMimeTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "closedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "folderId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Uploads land in per-uploader subfolders of this folder."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "instructions": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxFileBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxFiles": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "maxTotalBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "requireSignIn": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "totalBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "uploadCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "FileRequestList": {
+        "type": "object",
+        "required": [
+          "requests"
+        ],
+        "properties": {
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileRequest"
+            }
+          }
+        }
+      },
+      "Group": {
+        "type": "object",
+        "description": "A group of users of the tenant (decision B5).",
+        "required": [
+          "id",
+          "name",
+          "memberCount",
+          "createdBy",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "memberCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "GroupList": {
+        "type": "object",
+        "required": [
+          "groups"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Group"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "GroupMember": {
+        "type": "object",
+        "required": [
+          "subject",
+          "addedBy",
+          "addedAt"
+        ],
+        "properties": {
+          "addedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "addedBy": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string",
+            "description": "The member's identity-provider subject."
+          }
+        }
+      },
+      "GroupMemberList": {
+        "type": "object",
+        "required": [
+          "members"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GroupMember"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -2808,6 +4522,15 @@
           }
         }
       },
+      "LinkRole": {
+        "type": "string",
+        "description": "What a link lets its holder do.",
+        "enum": [
+          "view",
+          "comment",
+          "edit"
+        ]
+      },
       "OrderBy": {
         "type": "string",
         "enum": [
@@ -2815,6 +4538,65 @@
           "modifiedTime",
           "size"
         ]
+      },
+      "Permission": {
+        "type": "object",
+        "description": "A grant on a node, direct or inherited from an ancestor folder.",
+        "required": [
+          "id",
+          "subject",
+          "role",
+          "grantedBy",
+          "grantedAt"
+        ],
+        "properties": {
+          "grantedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "grantedBy": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "inheritedFrom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The ancestor folder the grant is made on; absent for a direct grant. Inherited grants\nare changed or revoked on that folder (409 here)."
+          },
+          "role": {
+            "$ref": "#/components/schemas/ShareRole"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/Subject"
+          }
+        }
+      },
+      "PermissionList": {
+        "type": "object",
+        "description": "`GET /v1/files/{fileId}/permissions`: direct grants first, then inherited ones from the\nnearest ancestor up.",
+        "required": [
+          "permissions"
+        ],
+        "properties": {
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            }
+          }
+        }
       },
       "Problem": {
         "type": "object",
@@ -2857,6 +4639,155 @@
           }
         }
       },
+      "PublicFileRequest": {
+        "type": "object",
+        "description": "`GET /v1/r/{token}`: what an uploader sees before uploading. Never the folder's contents.",
+        "required": [
+          "title",
+          "allowedMimeTypes",
+          "requireSignIn"
+        ],
+        "properties": {
+          "allowedMimeTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "instructions": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxFileBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxFiles": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "maxTotalBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "requireSignIn": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "PublicNode": {
+        "type": "object",
+        "description": "A node as an anonymous link holder sees it: no drive, owner or audit fields.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "size",
+          "modifiedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FileKind"
+          },
+          "mimeType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "modifiedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "PublicShare": {
+        "type": "object",
+        "description": "`GET /v1/s/{token}`: the requested node and, for a folder, one page of its children.",
+        "required": [
+          "role",
+          "rootId",
+          "node",
+          "children"
+        ],
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicNode"
+            }
+          },
+          "downloadsLeft": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Downloads left before the link's cap; absent without a cap.",
+            "minimum": 0
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node": {
+            "$ref": "#/components/schemas/PublicNode"
+          },
+          "role": {
+            "$ref": "#/components/schemas/LinkRole"
+          },
+          "rootId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The linked node: the root of everything the link reaches."
+          }
+        }
+      },
       "PutDriveMemberRequest": {
         "type": "object",
         "description": "`PUT /v1/drives/{driveId}/members/{subject}`: add a member or change their role.",
@@ -2876,6 +4807,160 @@
           "completed",
           "failed"
         ]
+      },
+      "ShareLink": {
+        "type": "object",
+        "description": "A share link as its managers see it. The token is never part of it.",
+        "required": [
+          "id",
+          "fileId",
+          "role",
+          "hasPassword",
+          "downloads",
+          "createdBy",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "downloads": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "fileId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The linked file or folder."
+          },
+          "hasPassword": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "maxDownloads": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "revokedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "role": {
+            "$ref": "#/components/schemas/LinkRole"
+          }
+        }
+      },
+      "ShareLinkList": {
+        "type": "object",
+        "required": [
+          "links"
+        ],
+        "properties": {
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShareLink"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ShareRole": {
+        "type": "string",
+        "description": "A grant's role. Users can hold any role; groups `viewer` or `editor`; the organization\n`viewer` only (422 `invalid_role_for_subject` otherwise).",
+        "enum": [
+          "viewer",
+          "commenter",
+          "editor",
+          "owner"
+        ]
+      },
+      "SharedItem": {
+        "type": "object",
+        "description": "A node shared with the caller.",
+        "required": [
+          "file",
+          "role",
+          "via",
+          "sharedAt"
+        ],
+        "properties": {
+          "file": {
+            "$ref": "#/components/schemas/File"
+          },
+          "role": {
+            "$ref": "#/components/schemas/ShareRole",
+            "description": "The caller's role through this share."
+          },
+          "sharedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sharedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who shared it; absent for group and organization shares found through the graph."
+          },
+          "via": {
+            "$ref": "#/components/schemas/SubjectType",
+            "description": "Through whom: the caller directly, a group, or the organization."
+          }
+        }
+      },
+      "SharedWithMeList": {
+        "type": "object",
+        "description": "`GET /v1/shared-with-me`, newest share first.",
+        "required": [
+          "items",
+          "truncated"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SharedItem"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Group and organization shares were cut at 10,000 candidates."
+          }
+        }
       },
       "ShredRequest": {
         "type": "object",
@@ -2921,6 +5006,56 @@
         "properties": {
           "cursor": {
             "type": "string"
+          }
+        }
+      },
+      "Subject": {
+        "type": "object",
+        "description": "Who a grant is for.",
+        "required": [
+          "type",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "A user's identity-provider subject, a group's UUID, or the organization's ID."
+          },
+          "type": {
+            "$ref": "#/components/schemas/SubjectType"
+          }
+        }
+      },
+      "SubjectType": {
+        "type": "string",
+        "description": "The kind of subject a node is shared with.",
+        "enum": [
+          "user",
+          "group",
+          "org"
+        ]
+      },
+      "TransferOwnershipRequest": {
+        "type": "object",
+        "description": "`POST /v1/files/{fileId}/transfer-ownership`: make another user of the tenant the owner\n(personal drives only; owner only).",
+        "required": [
+          "newOwner"
+        ],
+        "properties": {
+          "newOwner": {
+            "type": "string",
+            "description": "The new owner's identity-provider subject."
+          },
+          "previousOwnerRole": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ShareRole",
+                "description": "The previous owner's role afterwards; `editor` when absent. `owner` is not allowed."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -2976,6 +5111,88 @@
           }
         }
       },
+      "UpdateFileRequestRequest": {
+        "type": "object",
+        "description": "`PATCH /v1/requests/{requestId}`: change settings, or close with `closed: true` (the link\nthen answers 410; uploaded files stay).",
+        "properties": {
+          "allowedMimeTypes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "closed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "instructions": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxFileBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxFiles": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "maxTotalBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "requireSignIn": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdatePermissionRequest": {
+        "type": "object",
+        "description": "`PATCH /v1/files/{fileId}/permissions/{permissionId}`: change a direct grant's role.",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/ShareRole"
+          }
+        }
+      },
       "UpdateVersionRequest": {
         "type": "object",
         "description": "`PATCH /v1/files/{fileId}/versions/{versionId}`. Absent properties stay unchanged.",
@@ -2992,6 +5209,30 @@
               "null"
             ],
             "description": "An empty string clears the label."
+          }
+        }
+      },
+      "UploadReceipt": {
+        "type": "object",
+        "description": "All an uploader learns about an accepted upload.",
+        "required": [
+          "id",
+          "size",
+          "receivedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "receivedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -3174,8 +5415,20 @@
       "description": "Change feed"
     },
     {
+      "name": "sharing",
+      "description": "Grants, ownership transfer and shared-with-me"
+    },
+    {
+      "name": "links",
+      "description": "Share links and their public resolution"
+    },
+    {
+      "name": "requests",
+      "description": "File requests and their public uploads"
+    },
+    {
       "name": "admin",
-      "description": "Audit log, keys and jobs"
+      "description": "Audit log, keys, jobs and groups"
     }
   ]
 }

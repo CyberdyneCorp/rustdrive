@@ -31,13 +31,18 @@ use crate::routes;
         (name = "versions", description = "File versions"),
         (name = "drives", description = "Drives and shared-drive membership"),
         (name = "changes", description = "Change feed"),
-        (name = "admin", description = "Audit log, keys and jobs"),
+        (name = "sharing", description = "Grants, ownership transfer and shared-with-me"),
+        (name = "links", description = "Share links and their public resolution"),
+        (name = "requests", description = "File requests and their public uploads"),
+        (name = "admin", description = "Audit log, keys, jobs and groups"),
     ),
 )]
 pub(crate) struct ApiDoc;
 
-/// The `bearer` security scheme every operation names: a Pyloros access token whose scopes
-/// (`rustdrive:read`, `rustdrive:write`, `rustdrive:admin`) each operation lists.
+/// The `bearer` security scheme every authenticated operation names: a Pyloros access token
+/// whose scopes (`rustdrive:read`, `rustdrive:write`, `rustdrive:admin`) each operation lists.
+/// The public `/v1/s/{token}` and `/v1/r/{token}` operations name none: their path token is
+/// the credential.
 struct BearerAuth;
 
 impl Modify for BearerAuth {

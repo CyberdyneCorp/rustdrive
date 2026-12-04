@@ -22,6 +22,8 @@ use uuid::Uuid;
 
 use crate::tenant_a::{FOLDER, IDEMPOTENCY_KEY, Markers, TenantA, children, folder};
 
+mod pending;
+
 /// What an outsider's call must answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expect {
@@ -35,6 +37,9 @@ enum Expect {
     /// The input is bound to tenant A (a cursor across tenants, a tenant confirmation): 400
     /// `invalid_request`, never a success.
     Invalid,
+    /// A contract stub whose stream has not landed: 501 `not_implemented`, which carries
+    /// nothing. The implementing stream replaces it with one of the expectations above.
+    Pending,
 }
 
 /// One call and its answer, rendered as text (success) or kept as the error.
@@ -75,6 +80,7 @@ impl Case {
             Expect::NoLeak => error.is_none(),
             Expect::Refused => error.is_none_or(is_invalid),
             Expect::Invalid => error.is_some_and(is_invalid),
+            Expect::Pending => error.is_some_and(|e| e.code() == Some(ErrorCode::NotImplemented)),
         };
         (!fine).then(|| format!("expected {:?}, got {:?}", self.expect, self.outcome))
     }
@@ -259,7 +265,12 @@ impl Attacker {
 
     /// `GET path?query` as raw text; an error answer becomes the client's error.
     async fn raw(&self, path: &str, query: &[(&str, &str)]) -> Result<String> {
-        let mut request = self.http.get(format!("{}{path}", self.base)).query(query);
+        let request = self.http.get(format!("{}{path}", self.base)).query(query);
+        self.send(request).await
+    }
+
+    /// Sends `request` with the attacker's token; an error answer becomes the client's error.
+    async fn send(&self, mut request: reqwest::RequestBuilder) -> Result<String> {
         if let Some(token) = self.token {
             request = request.bearer_auth(token);
         }
@@ -292,6 +303,7 @@ impl Attacker {
         cases.extend(self.changes(a).await);
         cases.extend(self.admin(a).await);
         cases.extend(self.raw_reads().await);
+        cases.extend(self.pending(a).await);
         cases
     }
 

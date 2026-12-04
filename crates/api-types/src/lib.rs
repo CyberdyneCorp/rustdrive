@@ -7,9 +7,12 @@
 pub mod admin;
 pub mod changes;
 pub mod drives;
+pub mod file_requests;
 pub mod files;
 pub mod headers;
+pub mod links;
 pub mod problem;
+pub mod sharing;
 pub mod versions;
 
 pub use problem::{ErrorCode, Problem};

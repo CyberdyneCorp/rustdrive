@@ -274,12 +274,50 @@ async fn every_documented_operation_reaches_its_route() {
         assert_reaches_route(operation, result);
     }
     let called: BTreeSet<String> = calls.iter().map(|(op, _)| (*op).to_owned()).collect();
+    let pending: BTreeSet<String> = PENDING_CLIENT_METHODS
+        .iter()
+        .map(|(op, _)| (*op).to_owned())
+        .collect();
+    assert!(
+        called.is_disjoint(&pending),
+        "an operation with a client method is no longer pending: {:?}",
+        called.intersection(&pending).collect::<Vec<_>>()
+    );
     assert_eq!(
-        called,
+        &called | &pending,
         support::documented_operations(),
-        "the client must cover exactly the documented operations"
+        "the client must cover exactly the documented operations, or list them as pending"
     );
 }
+
+/// Documented phase-2 operations whose client method lands with the stream that implements
+/// them; each stream moves its entries into the calls above. A new operation missing from both
+/// fails the test.
+const PENDING_CLIENT_METHODS: &[(&str, &str)] = &[
+    ("listPermissions", "W3-SHARING"),
+    ("createPermission", "W3-SHARING"),
+    ("updatePermission", "W3-SHARING"),
+    ("deletePermission", "W3-SHARING"),
+    ("transferOwnership", "W3-SHARING"),
+    ("listSharedWithMe", "W3-SHARING"),
+    ("listGroups", "W3-SHARING"),
+    ("createGroup", "W3-SHARING"),
+    ("deleteGroup", "W3-SHARING"),
+    ("listGroupMembers", "W3-SHARING"),
+    ("putGroupMember", "W3-SHARING"),
+    ("removeGroupMember", "W3-SHARING"),
+    ("listLinks", "W3-LINKS"),
+    ("createLink", "W3-LINKS"),
+    ("revokeLink", "W3-LINKS"),
+    ("openLink", "W3-LINKS"),
+    ("downloadLinkContent", "W3-LINKS"),
+    ("listFileRequests", "W3-REQUESTS"),
+    ("createFileRequest", "W3-REQUESTS"),
+    ("updateFileRequest", "W3-REQUESTS"),
+    ("deleteFileRequest", "W3-REQUESTS"),
+    ("openFileRequest", "W3-REQUESTS"),
+    ("uploadToFileRequest", "W3-REQUESTS"),
+];
 
 #[tokio::test]
 async fn partial_and_conditional_reads_reach_their_routes() {
