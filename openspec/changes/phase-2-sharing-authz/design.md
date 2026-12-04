@@ -87,6 +87,8 @@ This gives the specified behavior: a returned 201 means Pyloros has the relation
 
 Every node has a `parent` tuple (B3). Create, upload commit, copy, restore and move write it through the same outbox and the same synchronous delivery, so a caller who creates a file in a shared folder can read it at once; on a Pyloros failure they compensate and answer 503. A move rewrites one `parent` tuple: delivery deletes the old tuple and writes the new one in a single Pyloros write. A resumable `rebac_backfill` singleton writes the tuples of phase-1 drives (organizer; member as `drive#member` plus an `editor` grant on the root folder, D-2.2) and nodes and records its progress in `rebac_backfill_progress`, so existing data keeps its phase-1 access after the upgrade.
 
+Two failures keep their entries pending for the relay instead of cancelling them: creating a drive, which is not undone (there is no drive delete), and restoring an item to the drive root because its folder is gone, which goes back to the trash but stays at the root. Use cases enqueue even when `authz.backend = "postgres"`; nothing delivers those entries until Pyloros is configured, and the relay then delivers them in order.
+
 ### D-2.5 Checks in the hot paths
 
 | Path | Mechanism |
