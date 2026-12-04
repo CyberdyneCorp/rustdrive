@@ -3,14 +3,17 @@
 //! - A Pyloros that does not answer makes authorized requests 503, never 404 or 200: an
 //!   undetermined decision is neither a denial nor an allow (decision A15). Needs
 //!   `RUSTDRIVE_TEST_DATABASE_URL` (and `psql`) and `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3
-//!   store with the dev credentials); skipped when either is unset.
+//!   store with the dev credentials); skipped when either is unset, unless
+//!   `RUSTDRIVE_REQUIRE_DATABASE`, `RUSTDRIVE_REQUIRE_CONFORMANCE` or `RUSTDRIVE_REQUIRE_PYLOROS`
+//!   is set, which makes a missing one a failure.
 //! - Task 2.5 over live Pyloros: two API nodes on one database, a grant and a revocation made on
 //!   the first, and the grantee reading through the second, whose decision cache must drop the
 //!   revoked access within 2 s. Also needs a Pyloros with the Rustdrive model, its service
 //!   client and two real accounts (`RUSTDRIVE_TEST_PYLOROS_URL`, `_CLIENT_ID`,
 //!   `_CLIENT_SECRET`, `_USERS`, `_ORG`; `tests/pyloros/rebac_contract.py --test sharing_nodes`
 //!   creates the accounts and sets them); skipped when unset, unless
-//!   `RUSTDRIVE_REQUIRE_PYLOROS` is set.
+//!   `RUSTDRIVE_REQUIRE_PYLOROS` is set. It deletes its folder at the end, which removes the
+//!   folder's `parent` tuple; the two personal drives' tuples stay in the graph.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 mod support;
@@ -35,12 +38,28 @@ const DEADLINE: Duration = Duration::from_secs(2);
 /// this plus one second.
 const WRITE_TIMEOUT_MS: u64 = 2000;
 
+/// Any of these makes a missing database or object store a failure instead of a skip: CI sets
+/// the first two, `tests/pyloros/rebac_contract.py` the last.
+const REQUIRE: [&str; 3] = [
+    "RUSTDRIVE_REQUIRE_DATABASE",
+    "RUSTDRIVE_REQUIRE_CONFORMANCE",
+    "RUSTDRIVE_REQUIRE_PYLOROS",
+];
+
 /// The shared database and object store, or `None` (and a note) when the test is skipped.
 fn backing_services() -> Option<(String, String)> {
     let (Ok(db), Ok(s3)) = (
         std::env::var("RUSTDRIVE_TEST_DATABASE_URL"),
         std::env::var("RUSTDRIVE_CONFORMANCE_ENDPOINT"),
     ) else {
+        let required: Vec<&str> = REQUIRE
+            .into_iter()
+            .filter(|name| std::env::var_os(name).is_some())
+            .collect();
+        assert!(
+            required.is_empty(),
+            "{required:?} set but RUSTDRIVE_TEST_DATABASE_URL or RUSTDRIVE_CONFORMANCE_ENDPOINT is not"
+        );
         eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL or RUSTDRIVE_CONFORMANCE_ENDPOINT unset");
         return None;
     };
@@ -268,4 +287,7 @@ async fn a_revocation_on_one_node_is_refused_by_another_within_two_seconds() {
         .await
         .unwrap();
     assert!(listed.items.iter().all(|i| i.file.id != shared));
+
+    // Leave the shared dev graph as clean as the API allows: the folder's `parent` tuple goes.
+    alice_1.delete_file(shared).await.unwrap();
 }

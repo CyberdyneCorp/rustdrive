@@ -9,7 +9,9 @@ writes to fresh object ids and deletes its relationships, so the dev graph is le
 Usage: python3 tests/pyloros/rebac_contract.py [--env-file PATH] [--pyloros-url URL] [--keep]
        [--package NAME --test NAME] [-- extra cargo test arguments]
 `--package rustdrive --test sharing_nodes` runs the two-node sharing test (task 2.5) on the same
-accounts instead; it also needs RUSTDRIVE_TEST_DATABASE_URL and RUSTDRIVE_CONFORMANCE_ENDPOINT.
+accounts instead; it also needs RUSTDRIVE_TEST_DATABASE_URL and RUSTDRIVE_CONFORMANCE_ENDPOINT, and
+fails without them. That test deletes its folder, but the `organizer` and root `parent` tuples of
+the two test users' personal drives stay in the dev graph.
 Needs the operator's and the service client's credentials in the env file
 (deploy/pyloros/seed-dev.sh writes them) and the cyberauth CLI (on PATH or $CYBERAUTH).
 """

@@ -122,7 +122,8 @@ python3 tests/pyloros/rebac_contract.py            # against the dev stack in de
 python3 tests/pyloros/rebac_contract.py -- --nocapture
 # Task 2.5 on the same accounts: two `rustdrive serve` nodes on one database, a revocation on
 # the first refused by the second within 2 s (needs RUSTDRIVE_TEST_DATABASE_URL and
-# RUSTDRIVE_CONFORMANCE_ENDPOINT too)
+# RUSTDRIVE_CONFORMANCE_ENDPOINT too, and fails without them; the test users' personal-drive
+# tuples stay in the graph)
 python3 tests/pyloros/rebac_contract.py --package rustdrive --test sharing_nodes -- --nocapture
 ```
 
@@ -138,6 +139,6 @@ The cases cover inheritance down folders, each role's levels, sibling isolation,
 | --- | --- |
 | `offline` | `test_offline.py` |
 | `gate` | Reports whether the `PYLOROS_READ_TOKEN` secret is available; without it, `contract` is skipped with a notice |
-| `contract` | Builds the pinned Pyloros image and `cyberauth` from the private repository, starts Postgres and Pyloros from `deploy/compose.yaml`, runs `seed-dev.sh`, the model contract test, the ReBAC adapter contract suite, `setup.sh --check`, then `test_setup.py` |
+| `contract` | Builds the pinned Pyloros image and `cyberauth` from the private repository, starts Postgres, Pyloros and single-node RustFS from `deploy/compose.yaml`, runs `seed-dev.sh`, the model contract test, the ReBAC adapter contract suite, the two-node sharing test (task 2.5, `--package rustdrive --test sharing_nodes`), `setup.sh --check`, then `test_setup.py` |
 
-The workflow runs on pull requests and pushes to `main` that touch `deploy/pyloros/`, `tests/pyloros/`, `deploy/compose.yaml`, the ReBAC adapter (`crates/adapters/auth-pyloros/`), the contract suite, the in-memory evaluator, the `RebacPort` (`crates/application/src/ports/rebac.rs`) and the domain ReBAC types it sends (`crates/domain/src/rebac.rs`), the Pyloros clone script, the Rust setup action or the workflow itself, and on demand (`workflow_dispatch`). The image is built from the private Pyloros repository, so `contract` cannot run until the repository has the `PYLOROS_READ_TOKEN` secret (decision B6).
+The workflow runs on pull requests and pushes to `main` that touch `deploy/pyloros/`, `tests/pyloros/`, `deploy/compose.yaml`, the ReBAC adapter (`crates/adapters/auth-pyloros/`), the contract suite, the in-memory evaluator, the `RebacPort` (`crates/application/src/ports/rebac.rs`) and the domain ReBAC types it sends (`crates/domain/src/rebac.rs`), the outbox (`crates/application/src/outbox/`), the sharing use cases and their two-node test, the Pyloros clone script, the Rust setup action or the workflow itself, and on demand (`workflow_dispatch`). The image is built from the private Pyloros repository, so `contract` cannot run until the repository has the `PYLOROS_READ_TOKEN` secret (decision B6).
