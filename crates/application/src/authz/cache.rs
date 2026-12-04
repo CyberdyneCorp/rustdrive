@@ -7,11 +7,16 @@
 //! drop theirs when the event bus wakes them with `permission.*`, `file.moved` or `node.*`
 //! events and they call [`CachedRebac::invalidate_all`] (wired by W2-BUS-CACHE).
 //!
+//! A check that was in flight while the cache was cleared does not store its answer: the
+//! answer may predate the change. Every clear bumps a generation counter, and an answer is
+//! kept only if the generation did not move while it was computed.
+//!
 //! Dropping everything on a write is deliberately coarse: a `parent` or grant change affects
 //! every descendant's decisions, which the cache cannot enumerate, and writes are rare next to
 //! checks.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -28,6 +33,8 @@ const MAX_ENTRIES: u64 = 100_000;
 pub struct CachedRebac {
     inner: Arc<dyn RebacPort>,
     decisions: Cache<Check, Decision>,
+    /// Bumped by every clear; shared by clones.
+    generation: Arc<AtomicU64>,
 }
 
 impl CachedRebac {
@@ -38,17 +45,31 @@ impl CachedRebac {
                 .time_to_live(ttl)
                 .max_capacity(MAX_ENTRIES)
                 .build(),
+            generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
     /// Drops every cached decision (a relationship changed somewhere).
     pub fn invalidate_all(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
         self.decisions.invalidate_all();
     }
 
-    fn remember(&self, check: Check, decision: Decision) {
-        if decision != Decision::Undetermined {
-            self.decisions.insert(check, decision);
+    /// The generation to pass to [`Self::remember`]; read it before asking the inner port.
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Stores a decision computed since `asked_at`, unless the cache was cleared meanwhile.
+    /// Insert first, then re-read: a clear that lands between the two is seen and undone; one
+    /// that lands after the re-read removes the entry itself.
+    fn remember(&self, check: Check, decision: Decision, asked_at: u64) {
+        if decision == Decision::Undetermined || self.generation() != asked_at {
+            return;
+        }
+        self.decisions.insert(check.clone(), decision);
+        if self.generation() != asked_at {
+            self.decisions.invalidate(&check);
         }
     }
 }
@@ -59,8 +80,9 @@ impl RebacPort for CachedRebac {
         if let Some(hit) = self.decisions.get(check) {
             return Ok(hit);
         }
+        let asked_at = self.generation();
         let decision = self.inner.check(check).await?;
-        self.remember(check.clone(), decision);
+        self.remember(check.clone(), decision, asked_at);
         Ok(decision)
     }
 
@@ -79,12 +101,13 @@ impl RebacPort for CachedRebac {
         }
         let request = BulkCheck::new(checks.tenant(), checks.user().clone(), misses)
             .map_err(|e| RebacError::Rejected(e.to_string()))?;
+        let asked_at = self.generation();
         let mut fresh = self.inner.check_bulk(&request).await?.into_iter();
         let mut out = Vec::with_capacity(all.len());
         for (check, hit) in all.into_iter().zip(cached) {
             let decision = hit.unwrap_or_else(|| {
                 let d = fresh.next().unwrap_or(Decision::Undetermined);
-                self.remember(check, d);
+                self.remember(check, d, asked_at);
                 d
             });
             out.push(decision);
@@ -164,6 +187,66 @@ mod tests {
         cache.write(&revoke("u")).await.unwrap();
         assert_eq!(cache.check(&read("u")).await.unwrap(), Decision::Denied);
         assert_eq!(fake.calls(), 4);
+    }
+
+    /// An inner port that revokes through the cache after answering a check but before the
+    /// cache stores the answer: the in-flight answer predates the revocation.
+    #[derive(Debug)]
+    struct RevokesMidCheck {
+        fake: Arc<FakeRebac>,
+        cache: std::sync::OnceLock<CachedRebac>,
+    }
+
+    #[async_trait]
+    impl RebacPort for RevokesMidCheck {
+        async fn check(&self, check: &Check) -> Result<Decision, RebacError> {
+            let decision = self.fake.check(check).await?;
+            self.cache.get().unwrap().write(&revoke("u")).await?;
+            Ok(decision)
+        }
+        async fn check_bulk(&self, checks: &BulkCheck) -> Result<Vec<Decision>, RebacError> {
+            let decisions = self.fake.check_bulk(checks).await?;
+            self.cache.get().unwrap().write(&revoke("u")).await?;
+            Ok(decisions)
+        }
+        async fn lookup_resources(
+            &self,
+            lookup: &Lookup,
+            page: &LookupPage,
+        ) -> Result<ResourcePage, RebacError> {
+            self.fake.lookup_resources(lookup, page).await
+        }
+        async fn write(&self, batch: &RelationshipBatch) -> Result<(), RebacError> {
+            self.fake.write(batch).await
+        }
+    }
+
+    fn racing() -> CachedRebac {
+        let fake = Arc::new(FakeRebac::default());
+        let inner = Arc::new(RevokesMidCheck {
+            fake,
+            cache: std::sync::OnceLock::new(),
+        });
+        let cache = CachedRebac::new(inner.clone(), Duration::from_secs(5));
+        inner.cache.set(cache.clone()).unwrap();
+        cache
+    }
+
+    #[tokio::test]
+    async fn an_answer_in_flight_during_a_revocation_is_not_cached() {
+        let cache = racing();
+        cache.write(&viewer("u")).await.unwrap();
+        assert_eq!(
+            cache.check(&read("u")).await.unwrap(),
+            Decision::Allowed,
+            "answered before the revocation"
+        );
+        assert_eq!(cache.decisions.get(&read("u")), None, "not stored");
+
+        cache.write(&viewer("u")).await.unwrap();
+        let bulk = BulkCheck::new(T, SubjectId::new("u"), vec![(file(), Access::Read)]).unwrap();
+        assert_eq!(cache.check_bulk(&bulk).await.unwrap(), [Decision::Allowed]);
+        assert_eq!(cache.decisions.get(&read("u")), None, "not stored");
     }
 
     #[tokio::test]
