@@ -20,8 +20,10 @@ Status: phase 0 (foundations). The workspace, the role-based binary with health 
 | [docs/authz.md](docs/authz.md) | Tenants, permissions, the phase-1 access rule, 404 vs 403, denial audit, phase-2 ReBAC |
 | [docs/encryption.md](docs/encryption.md) | Blob encryption format and key hierarchy |
 | [docs/audit.md](docs/audit.md) | Hash-chained audit log, checkpoints and verification |
+| [docs/api/files.md](docs/api/files.md) | Uploading (simple and tus) and downloading, with curl examples the CI smoke job runs |
 | [docs/api/downloads.md](docs/api/downloads.md) | Streamed downloads: ranges, `If-Range`, 410 for shredded content, integrity aborts |
 | [docs/keys.md](docs/keys.md) | KEK rotation and crypto-shredding |
+| [docs/ci.md](docs/ci.md) | CI and nightly workflows, named exit-gate tests, smoke tests, the cognitive-complexity gate |
 | [deploy/README.md](deploy/README.md) | Local development stack: start, stop, reset, login |
 | [openspec/](openspec/) | Specs and change proposals (OpenSpec) |
 
@@ -45,6 +47,8 @@ cargo test --workspace
 ```
 
 Tests that need PostgreSQL or an object store skip themselves unless configured: set `RUSTDRIVE_TEST_DATABASE_URL` for the database tests, and see [docs/blob-store.md](docs/blob-store.md#running-against-rustfs-or-minio) for the blob store conformance suite.
+
+Functions stay within cognitive complexity 15 (Rust, enforced by clippy) and 12 (web, enforced by eslint); `python3 scripts/check_complexity_gate.py` checks that both limits are configured. [docs/ci.md](docs/ci.md) lists every CI check and how to run the smoke tests and the nightly 5 GiB upload test locally.
 
 Run: start the development stack as described in [deploy/README.md](deploy/README.md), then:
 

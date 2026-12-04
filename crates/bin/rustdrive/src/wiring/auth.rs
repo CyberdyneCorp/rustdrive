@@ -1,37 +1,33 @@
 //! Request authentication: Pyloros token verification (`AuthPort`, `rustdrive-auth-pyloros`)
-//! plus tenant resolution.
+//! plus tenant resolution (the tenancy use case's `Provisioner`, built in [`super::app_state`]).
 //!
-//! The tenant resolver is a placeholder until the tenancy use case lands (W2-TENANCY): a valid
-//! token then gets 503 `unavailable`. Without `identity.issuer` or `identity.roles_client_id`
-//! every authenticated request gets 503 too, because roles could not be mapped.
+//! Without `identity.issuer` or `identity.roles_client_id` every authenticated request gets
+//! 503, because roles could not be mapped.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use rustdrive_application::auth::{
-    AuthRequest, Authenticator, Caller, RequestAuthenticator, TenantResolver,
+    AuthRequest, Authenticator, RequestAuthenticator, TenantResolver,
 };
 use rustdrive_application::{AppError, ErrorCode, RequestContext};
 use rustdrive_auth_pyloros::{IntrospectionCredentials, PylorosAuth, PylorosConfig};
-use rustdrive_domain::TenantId;
 
 use super::not_wired;
 use crate::config::{Config, IdentityConfig};
 
-pub fn authenticator(config: &Config) -> Arc<dyn RequestAuthenticator> {
+pub fn authenticator(
+    config: &Config,
+    tenants: Arc<dyn TenantResolver>,
+) -> Arc<dyn RequestAuthenticator> {
     match token_verifier(&config.identity) {
-        Ok(tokens) => Arc::new(Authenticator::new(Arc::new(tokens), tenant_resolver())),
+        Ok(tokens) => Arc::new(Authenticator::new(Arc::new(tokens), tenants)),
         Err(reason) => {
             tracing::error!(reason, "token verification is disabled");
             Arc::new(PendingAuthenticator { reason })
         }
     }
-}
-
-/// The tenancy use case (W2-TENANCY) replaces this.
-fn tenant_resolver() -> Arc<dyn TenantResolver> {
-    Arc::new(PendingTenantResolver)
 }
 
 /// The Pyloros verifier for the `identity` section, or why it cannot be built.
@@ -91,19 +87,27 @@ impl RequestAuthenticator for PendingAuthenticator {
     }
 }
 
-#[derive(Debug)]
-struct PendingTenantResolver;
-
-#[async_trait]
-impl TenantResolver for PendingTenantResolver {
-    async fn resolve(&self, _caller: &Caller) -> Result<TenantId, AppError> {
-        Err(not_wired("tenant resolution"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use rustdrive_application::auth::Caller;
+    use rustdrive_domain::TenantId;
+
     use super::*;
+
+    /// Never reached: these tests fail before tenant resolution.
+    #[derive(Debug)]
+    struct NoTenants;
+
+    #[async_trait]
+    impl TenantResolver for NoTenants {
+        async fn resolve(&self, _caller: &Caller) -> Result<TenantId, AppError> {
+            unreachable!("tenant resolution after a failed authentication")
+        }
+    }
+
+    fn authenticator(config: &Config) -> Arc<dyn RequestAuthenticator> {
+        super::authenticator(config, Arc::new(NoTenants))
+    }
 
     fn identity() -> IdentityConfig {
         IdentityConfig {

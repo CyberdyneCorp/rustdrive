@@ -37,7 +37,7 @@ Repeating a call with the same cursor returns the same changes, so a client that
 
 ### Resume example
 
-Fetch a start cursor, let five changes happen, then list from the cursor. `scripts/smoke/changes.sh` runs exactly this block against a server and checks its output, so the example stays correct.
+Fetch a start cursor, let five changes happen, then list from the cursor. `scripts/smoke/changes.sh` runs exactly this block against a server and checks that it prints the output below, so the example stays correct; the CI `smoke` job runs it on every pull request.
 
 <!-- smoke:resume:begin -->
 ```bash
@@ -67,6 +67,7 @@ done
 
 It prints the five changes in commit order:
 
+<!-- smoke:resume-output:begin -->
 ```text
 {"kind":"drive.created","name":"Feed demo"}
 {"kind":"drive.updated","name":"Feed demo 1"}
@@ -74,6 +75,7 @@ It prints the five changes in commit order:
 {"kind":"drive.updated","name":"Feed demo 3"}
 {"kind":"drive.updated","name":"Feed demo 4"}
 ```
+<!-- smoke:resume-output:end -->
 
 ## Ordering
 

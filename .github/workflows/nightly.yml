@@ -1,0 +1,103 @@
+name: Nightly
+
+# Checks too slow for every pull request. Task 14.1: a 5 GiB resumable upload through two API
+# nodes on one PostgreSQL and one RustFS, with node 1 killed mid-chunk and node 2 finishing the
+# upload (crates/bin/rustdrive/tests/resumable_5gb.rs).
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      bytes:
+        description: Upload size in bytes (at least 10485760)
+        default: "5368709120"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  resumable-upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+      RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
+      RUSTDRIVE_RESUMABLE_TEST_BYTES: ${{ inputs.bytes || '5368709120' }}
+    steps:
+      # RustFS keeps the staged parts and the committed copy (two to three times the upload), so
+      # its data lives on the runner's temp disk (/mnt) instead of the root disk, which keeps the
+      # release target directory; the preinstalled SDKs make room there too.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/rustfs
+          sudo chmod 0777 /mnt/rustfs
+          df -h / /mnt
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Start RustFS
+        run: |
+          docker run -d --name blob -p 127.0.0.1:9000:9000 -v /mnt/rustfs:/data \
+            -e RUSTFS_VOLUMES=/data -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      # Release build: the test streams and hashes every byte twice (source and download).
+      - run: cargo build --locked --release -p rustdrive --tests
+      - name: Resumable upload across a killed node (task 14.1)
+        run: >-
+          cargo test --locked --release -p rustdrive --test resumable_5gb --
+          --ignored --exact resumable_upload_finishes_on_another_node_after_a_kill --nocapture
+      - name: Disk and RustFS logs
+        if: failure()
+        run: |
+          df -h / /mnt
+          docker logs --tail 200 blob
+
+  # A failed scheduled run would otherwise only email whoever last edited the cron: open an issue
+  # for it, or comment on the one still open.
+  report-failure:
+    needs: resumable-upload
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the nightly failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly: resumable upload test failed"
+          number=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "Failed again: $RUN_URL"
+          else
+            gh issue create --title "$title" --body "The task 14.1 exit test (crates/bin/rustdrive/tests/resumable_5gb.rs) failed in the nightly workflow: $RUN_URL"
+          fi

@@ -1,0 +1,209 @@
+//! Real `rustdrive` nodes sharing one database, one S3 bucket, one master key and the test
+//! issuer, so any node can continue another's work.
+
+use std::net::TcpListener;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_rustdrive");
+const BUCKET: &str = "rustdrive-nodes";
+const ACCESS_KEY: &str = "rustdrive";
+const SECRET_KEY: &str = "rustdrive-dev-secret";
+
+pub fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("free port")
+        .port()
+}
+
+/// A database of its own on the server `RUSTDRIVE_TEST_DATABASE_URL` names (its role may
+/// create databases). Needs `psql`.
+pub fn fresh_database(admin_url: &str) -> String {
+    let name = format!(
+        "rd_nodes_{}_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after 1970")
+            .as_nanos(),
+        std::process::id(),
+    );
+    let status = Command::new("psql")
+        .arg(admin_url)
+        .args(["-q", "-c", &format!("CREATE DATABASE {name}")])
+        .status()
+        .expect("psql is needed");
+    assert!(status.success(), "create database {name}");
+    let (base, _) = admin_url
+        .rsplit_once('/')
+        .expect("database URL with a name");
+    format!("{base}/{name}")
+}
+
+/// What every node of a cluster shares.
+#[derive(Debug)]
+pub struct Cluster {
+    env: Vec<(String, String)>,
+}
+
+impl Cluster {
+    /// Creates the bucket, writes a master key into `dir`, and migrates `database_url`.
+    pub async fn new(database_url: &str, s3_endpoint: &str, issuer: &str, dir: &Path) -> Self {
+        ensure_bucket(s3_endpoint).await;
+        let key_file = write_master_key(dir);
+        let env = [
+            ("RUSTDRIVE_DATABASE__URL", database_url),
+            ("RUSTDRIVE_BLOB__ENDPOINT", s3_endpoint),
+            ("RUSTDRIVE_BLOB__ALLOW_HTTP", "true"),
+            ("RUSTDRIVE_BLOB__BUCKET", BUCKET),
+            ("RUSTDRIVE_BLOB__ACCESS_KEY_ID", ACCESS_KEY),
+            ("RUSTDRIVE_BLOB__SECRET_ACCESS_KEY", SECRET_KEY),
+            ("RUSTDRIVE_IDENTITY__ISSUER", issuer),
+            ("RUSTDRIVE_IDENTITY__AUDIENCE", super::issuer::AUDIENCE),
+            (
+                "RUSTDRIVE_IDENTITY__ROLES_CLIENT_ID",
+                super::issuer::ROLES_CLIENT,
+            ),
+            ("RUSTDRIVE_KMS__LOCAL_KEY_FILE", &key_file),
+            ("RUSTDRIVE_API__SIGNING_KEY", &"s".repeat(32)),
+            ("RUSTDRIVE_LOG__LEVEL", "warn"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let cluster = Self { env };
+        let status = cluster.command(&["migrate"]).status().expect("run migrate");
+        assert!(status.success(), "migrate failed");
+        cluster
+    }
+
+    /// Starts a node with `roles` and waits until it is ready.
+    pub async fn start(&self, roles: &str) -> Node {
+        let port = free_port();
+        let metrics = format!("127.0.0.1:{}", free_port());
+        let child = self
+            .command(&["serve", "--role", roles])
+            .env("RUSTDRIVE_API__LISTEN", format!("127.0.0.1:{port}"))
+            .env("RUSTDRIVE_OBSERVABILITY__METRICS_ADDR", &metrics)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn rustdrive");
+        let node = Node {
+            child,
+            port,
+            metrics,
+        };
+        node.wait_ready().await;
+        node
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(BIN);
+        command
+            .args(args)
+            .env_clear()
+            .envs(self.env.iter().map(|(k, v)| (k, v)));
+        command
+    }
+}
+
+async fn ensure_bucket(endpoint: &str) {
+    rustdrive_rustfs::S3BlobStore::new(&rustdrive_rustfs::S3Settings {
+        endpoint: endpoint.to_owned(),
+        region: "us-east-1".to_owned(),
+        bucket: BUCKET.to_owned(),
+        access_key_id: ACCESS_KEY.to_owned(),
+        secret_access_key: SECRET_KEY.to_owned(),
+        force_path_style: true,
+        allow_http: true,
+    })
+    .expect("blob settings")
+    .ensure_bucket()
+    .await
+    .expect("create bucket");
+}
+
+/// A local-file master key (32 random bytes as hex, readable by the owner only).
+fn write_master_key(dir: &Path) -> String {
+    use std::fmt::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let path = dir.join("master.key");
+    let mut bytes = [0u8; 32];
+    std::io::Read::read_exact(
+        &mut std::fs::File::open("/dev/urandom").expect("open /dev/urandom"),
+        &mut bytes,
+    )
+    .expect("read /dev/urandom");
+    let hex = bytes.iter().fold(String::new(), |mut hex, b| {
+        let _ = write!(hex, "{b:02x}");
+        hex
+    });
+    std::fs::write(&path, format!("{hex}\n")).expect("write master key");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod key");
+    path.to_str().expect("UTF-8 path").to_owned()
+}
+
+/// A running node, killed when dropped so a failed assertion leaves nothing behind.
+#[derive(Debug)]
+pub struct Node {
+    child: Child,
+    pub port: u16,
+    metrics: String,
+}
+
+impl Node {
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// Kills the process at once (SIGKILL): no drain, no cleanup.
+    pub fn kill(&mut self) {
+        self.child.kill().expect("kill node");
+        self.child.wait().expect("reap node");
+    }
+
+    /// `rustdrive_upload_bytes_total` of this node: request-body bytes it has read.
+    pub async fn upload_bytes(&self) -> u64 {
+        let text = reqwest::get(format!("http://{}/metrics", self.metrics))
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .expect("metrics")
+            .text()
+            .await
+            .expect("metrics body");
+        text.lines()
+            .find(|line| line.starts_with("rustdrive_upload_bytes_total"))
+            .and_then(|line| line.split_whitespace().last())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0)
+    }
+
+    async fn wait_ready(&self) {
+        let start = Instant::now();
+        let url = format!("{}/readyz", self.url());
+        loop {
+            if let Ok(response) = reqwest::get(&url).await
+                && response.status().is_success()
+            {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "node on port {} never became ready",
+                self.port
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}

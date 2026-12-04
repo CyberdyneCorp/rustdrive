@@ -188,7 +188,7 @@ The wrapping and Ed25519 signing keys for every key id are derived from that one
 
 ### Testing the adapters
 
-`cargo test -p rustdrive-kms` runs the shared adapter suite on `local-file`. It also runs on `vault-transit` when `RUSTDRIVE_TEST_VAULT_ADDR` and `RUSTDRIVE_TEST_VAULT_TOKEN` are set, e.g. to the compose Vault (`http://127.0.0.1:28200`, token `rustdrive-dev-root`). The suite mounts its own transit engine at `rustdrive-kms-test` and creates its keys if they are missing, so the token must be allowed to do that.
+`cargo test -p rustdrive-kms` runs the shared adapter suite on `local-file`. It also runs on `vault-transit` when `RUSTDRIVE_TEST_VAULT_ADDR` and `RUSTDRIVE_TEST_VAULT_TOKEN` are set, e.g. to the compose Vault (`http://127.0.0.1:28200`, token `rustdrive-dev-root`). The suite mounts its own transit engine at `rustdrive-kms-test` and creates its keys if they are missing, so the token must be allowed to do that. CI's `test` job sets both against a dev-mode Vault service, so the vault-transit leg runs on every pull request ([ci.md](ci.md)).
 ## Background jobs
 
 Worker nodes (`--role worker`) run durable jobs from the `jobs` table and the periodic singleton tasks. Any number of worker nodes may run; they coordinate only through PostgreSQL.
