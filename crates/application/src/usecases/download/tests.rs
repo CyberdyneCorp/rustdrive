@@ -327,3 +327,47 @@ async fn a_corrupted_segment_aborts_the_stream_after_the_verified_bytes() {
     assert_eq!(received, b"");
     assert_eq!(err.code(), ErrorCode::Integrity);
 }
+
+/// Decision B9 on the content and version reads, under both authorization backends: a
+/// quarantined upload is 404 to everyone, its owner included, until the scan releases it.
+#[tokio::test]
+async fn a_quarantined_file_has_no_content_or_versions_until_released() {
+    use crate::fakes::TestAuthz;
+    use crate::ports::page::PageRequest;
+    use crate::usecases::versions::list_versions;
+
+    for backend in [TestAuthz::Phase1, TestAuthz::Rebac] {
+        let world = FakeWorld::with_authz(backend);
+        let (_, root) = world.personal_drive("alice").await;
+        let file = seed_file(&world, &root, "upload.bin", &[b"scan me"], SEGMENT).await;
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.tree()
+            .quarantine(world.tenant(), file.node.id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let alice = world.ctx("alice");
+
+        let err = locate(&world.services, &alice, file.node.id, None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NotFound, "{backend:?}");
+        let page = PageRequest::first(10);
+        let err = list_versions(&world.services, &alice, file.node.id, &page)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NotFound, "{backend:?}");
+
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.tree()
+            .release_quarantine(world.tenant(), file.node.id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            read_bytes(&world, &file, None).await,
+            b"scan me",
+            "{backend:?}"
+        );
+    }
+}
