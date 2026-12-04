@@ -1,5 +1,6 @@
-//! The phase-2 contract stubs: every sharing, link, file-request and group operation is routed
-//! and answers 501 problem+json until its stream lands; the public token routes need no bearer
+//! The phase-2 contract stubs: every link and file-request operation is routed and answers 501
+//! problem+json until its stream lands (grants, shared-with-me and groups are tested in
+//! `permissions.rs`); the public token routes need no bearer
 //! token and answer 404 for anything that is not a well-formed token.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
@@ -90,26 +91,8 @@ async fn assert_not_implemented(req: Request<Body>) {
 async fn authenticated_phase_2_operations_are_501_stubs() {
     use Method as M;
     let file = "/v1/files/0190a5e0-0000-7000-8000-000000000001";
-    let permission = format!("{file}/permissions/0190a5e0-0000-7000-8000-000000000006");
     let request_id = "/v1/requests/0190a5e0-0000-7000-8000-000000000008";
-    let group = "/v1/admin/groups/0190a5e0-0000-7000-8000-000000000007";
-    let member = format!("{group}/members/carol");
-    let grant = r#"{"subject":{"type":"group","id":"0190a5e0-0000-7000-8000-000000000007"},"role":"editor"}"#;
     let cases: Vec<(Method, String, Option<&str>)> = vec![
-        (M::GET, format!("{file}/permissions"), None),
-        (M::POST, format!("{file}/permissions"), Some(grant)),
-        (
-            M::PATCH,
-            permission.clone(),
-            Some(r#"{"role":"commenter"}"#),
-        ),
-        (M::DELETE, permission, None),
-        (
-            M::POST,
-            format!("{file}/transfer-ownership"),
-            Some(r#"{"newOwner":"carol","previousOwnerRole":"viewer"}"#),
-        ),
-        (M::GET, "/v1/shared-with-me".into(), None),
         (M::GET, format!("{file}/links"), None),
         (
             M::POST,
@@ -133,16 +116,6 @@ async fn authenticated_phase_2_operations_are_501_stubs() {
         ),
         (M::PATCH, request_id.into(), Some(r#"{"closed":true}"#)),
         (M::DELETE, request_id.into(), None),
-        (M::GET, "/v1/admin/groups".into(), None),
-        (
-            M::POST,
-            "/v1/admin/groups".into(),
-            Some(r#"{"name":"Finance"}"#),
-        ),
-        (M::DELETE, group.into(), None),
-        (M::GET, format!("{group}/members"), None),
-        (M::PUT, member.clone(), None),
-        (M::DELETE, member, None),
     ];
     for (method, path, body) in cases {
         assert_not_implemented(request(method, &path, body, true)).await;

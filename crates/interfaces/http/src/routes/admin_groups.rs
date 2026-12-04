@@ -2,13 +2,19 @@
 //! `drive.admin.groups` permission (403 otherwise, recorded as an `authz.denied` event).
 //! Membership changes reach the authorization graph through the relationship outbox.
 
+use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::sharing::{
     CreateGroupRequest, Group, GroupList, GroupMember, GroupMemberList,
 };
+use rustdrive_application::usecases::sharing::groups as uc;
+use rustdrive_domain::{self as domain, GroupId, SubjectId};
 
+use super::permissions::page_request;
 use super::prelude::*;
 use crate::auth::AdminGroups;
+use crate::conventions::{PageTokens, QueryBinding};
+use crate::state::AppState;
 
 /// List the tenant's groups.
 #[utoipa::path(
@@ -24,10 +30,22 @@ use crate::auth::AdminGroups;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn list_groups(
-    _caller: RequireScope<Admin, AdminGroups>,
-    ApiQuery(_query): ApiQuery<PageQuery>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Admin, AdminGroups>,
+    tokens: PageTokens,
+    ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<GroupList>> {
-    Err(ApiError::not_implemented("groups.list"))
+    let binding = QueryBinding::new("groups.list");
+    let now = app.services.clock.now();
+    let page = page_request(&tokens, &ctx, &binding, query, now)?;
+    let groups = uc::list_groups(&app.services, &ctx, &page).await?;
+    Ok(Json(GroupList {
+        next_page_token: groups
+            .next
+            .map(|c| tokens.sign(ctx.tenant, &binding, &c, now))
+            .transpose()?,
+        groups: groups.items.into_iter().map(group_dto).collect(),
+    }))
 }
 
 /// Create a group; names are unique within the tenant (409 otherwise).
@@ -44,10 +62,12 @@ pub(crate) async fn list_groups(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn create_group(
-    _caller: RequireScope<Admin, AdminGroups>,
-    ApiJson(_body): ApiJson<CreateGroupRequest>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Admin, AdminGroups>,
+    ApiJson(body): ApiJson<CreateGroupRequest>,
 ) -> ApiResult<(StatusCode, Json<Group>)> {
-    Err(ApiError::not_implemented("groups.create"))
+    let group = uc::create_group(&app.services, &ctx, &body.name).await?;
+    Ok((StatusCode::CREATED, Json(group_dto(group))))
 }
 
 /// Delete a group; every grant made to it ends.
@@ -64,10 +84,12 @@ pub(crate) async fn create_group(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn delete_group(
-    _caller: RequireScope<Admin, AdminGroups>,
-    ApiPath(_id): ApiPath<Uuid>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Admin, AdminGroups>,
+    ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented("groups.delete"))
+    uc::delete_group(&app.services, &ctx, GroupId::from_uuid(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// List a group's members.
@@ -84,11 +106,23 @@ pub(crate) async fn delete_group(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn list_group_members(
-    _caller: RequireScope<Admin, AdminGroups>,
-    ApiPath(_id): ApiPath<Uuid>,
-    ApiQuery(_query): ApiQuery<PageQuery>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Admin, AdminGroups>,
+    tokens: PageTokens,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<GroupMemberList>> {
-    Err(ApiError::not_implemented("groups.members.list"))
+    let binding = QueryBinding::new("groups.members.list").param("groupId", &id.to_string());
+    let now = app.services.clock.now();
+    let page = page_request(&tokens, &ctx, &binding, query, now)?;
+    let members = uc::list_members(&app.services, &ctx, GroupId::from_uuid(id), &page).await?;
+    Ok(Json(GroupMemberList {
+        next_page_token: members
+            .next
+            .map(|c| tokens.sign(ctx.tenant, &binding, &c, now))
+            .transpose()?,
+        members: members.items.into_iter().map(member_dto).collect(),
+    }))
 }
 
 /// Add a user to a group (idempotent).
@@ -105,10 +139,13 @@ pub(crate) async fn list_group_members(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn put_group_member(
-    _caller: RequireScope<Admin, AdminGroups>,
-    ApiPath(_ids): ApiPath<(Uuid, String)>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Admin, AdminGroups>,
+    ApiPath((id, subject)): ApiPath<(Uuid, String)>,
 ) -> ApiResult<Json<GroupMember>> {
-    Err(ApiError::not_implemented("groups.members.put"))
+    let group = GroupId::from_uuid(id);
+    let member = uc::add_member(&app.services, &ctx, group, SubjectId::new(subject)).await?;
+    Ok(Json(member_dto(member)))
 }
 
 /// Remove a user from a group.
@@ -125,8 +162,30 @@ pub(crate) async fn put_group_member(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn remove_group_member(
-    _caller: RequireScope<Admin, AdminGroups>,
-    ApiPath(_ids): ApiPath<(Uuid, String)>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Admin, AdminGroups>,
+    ApiPath((id, subject)): ApiPath<(Uuid, String)>,
 ) -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented("groups.members.remove"))
+    let group = GroupId::from_uuid(id);
+    uc::remove_member(&app.services, &ctx, group, &SubjectId::new(subject)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn group_dto(summary: domain::GroupSummary) -> Group {
+    let group = summary.group;
+    Group {
+        id: group.id.as_uuid(),
+        name: group.name,
+        member_count: summary.members,
+        created_by: group.created_by.as_str().to_owned(),
+        created_at: group.created_at,
+    }
+}
+
+fn member_dto(member: domain::GroupMember) -> GroupMember {
+    GroupMember {
+        subject: member.subject.as_str().to_owned(),
+        added_by: member.added_by.as_str().to_owned(),
+        added_at: member.added_at,
+    }
 }
