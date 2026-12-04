@@ -11,13 +11,25 @@ use crate::error::AppError;
 /// Bytes in a request token.
 pub const TOKEN_BYTES: usize = 32;
 
-/// A new request with the only copy of its token.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A new request with the only copy of its token. Its `Debug` leaves the token out, of the
+/// URL too: it is a live credential.
+#[derive(Clone, PartialEq, Eq)]
 pub struct CreatedRequest {
     pub request: FileRequest,
     /// `<public_base_url>/r/<token>`, or `/r/<token>` without a base URL.
     pub url: String,
     pub token: String,
+}
+
+impl std::fmt::Debug for CreatedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let url = self.url.replace(&self.token, "<redacted>");
+        f.debug_struct("CreatedRequest")
+            .field("request", &self.request)
+            .field("url", &url)
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 /// A fresh random token.

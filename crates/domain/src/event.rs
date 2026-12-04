@@ -102,7 +102,7 @@ event_kinds! {
     LinkCreated => "link.created", Readers, true;
     LinkRevoked => "link.revoked", Readers, true;
     FileRequestCreated => "file_request.created", Readers, true;
-    FileRequestUpdated => "file_request.updated", Readers, false;
+    FileRequestUpdated => "file_request.updated", Readers, true;
     FileRequestClosed => "file_request.closed", Readers, true;
     FileRequestDeleted => "file_request.deleted", Readers, true;
     FileRequestUploadReceived => "file_request.upload_received", Readers, false;
@@ -276,6 +276,7 @@ mod tests {
         assert!(EventKind::PermissionAdded.always_audited());
         assert!(EventKind::LinkRevoked.always_audited());
         assert!(!EventKind::FileRequestUploadReceived.always_audited());
+        assert!(EventKind::FileRequestUpdated.always_audited());
         assert!(EventKind::FileRequestDeleted.always_audited());
     }
 

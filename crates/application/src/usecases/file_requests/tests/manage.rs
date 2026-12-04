@@ -22,6 +22,9 @@ async fn creating_returns_the_token_once_and_stores_only_its_hash() {
     let stored = &state.file_requests.requests[&(env.world.tenant(), created.request.id)];
     assert_eq!(stored.token_hash, token::hash(&secret(&created.token)));
     assert!(!format!("{stored:?}").contains(&created.token));
+    let printed = format!("{created:?}");
+    assert!(!printed.contains(&created.token), "{printed}");
+    assert!(printed.contains("/r/<redacted>"), "{printed}");
     let events = env.world.uow.events_of(EventKind::FileRequestCreated).await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].node, Some(env.inbox.id));
@@ -227,6 +230,7 @@ async fn the_creator_and_managers_change_a_request_others_get_403_or_404() {
     assert_eq!(err.code(), ErrorCode::NotFound);
     let updated = env.world.uow.events_of(EventKind::FileRequestUpdated).await;
     assert_eq!(updated.len(), 1, "the second change changed nothing");
+    assert!(updated[0].audited, "every change to a request is audited");
 }
 
 #[tokio::test]
