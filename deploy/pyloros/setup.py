@@ -1,8 +1,10 @@
-"""Registers Rustdrive in Pyloros: scopes, protected resources, clients and the role catalog.
+"""Registers Rustdrive in Pyloros: scopes, resources, clients, roles, permissions and the ReBAC model.
 
 Idempotent: every object is read first and only created or updated when it is missing or
 differs from the desired state below. A second run prints "no changes" and never rotates the
-service client secret. Run it through deploy/pyloros/setup.sh.
+service client secret. With --check it changes nothing and exits 1 when the ReBAC model
+installed on the service client differs from deploy/pyloros/rebac-model.json.
+Run it through deploy/pyloros/setup.sh; docs/pyloros.md has the procedures.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import rebac
 from pyloros_cli import (
     DEFAULT_ADMIN_EMAIL,
     DEFAULT_ENV_FILE,
@@ -51,6 +54,21 @@ ROLES = {
     "admin": "Rustdrive tenant administrator",
     "member": "Rustdrive member",
     "guest": "Rustdrive guest (only what is shared with them)",
+}
+
+# The service client's permission catalog and what each role grants (docs/authz.md). User tokens
+# carry a role's permissions in `org_permissions`.
+PRODUCT_PERMISSIONS = {
+    "drive.create_shared": "Create shared drives",
+    "drive.admin.audit": "Read, export and verify the audit log",
+    "drive.admin.keys": "Rotate and shred keys",
+    "drive.admin.jobs": "List and requeue background jobs",
+    "drive.admin.groups": "Create groups and manage their members",
+}
+ROLE_PERMISSIONS = {
+    "admin": sorted(PRODUCT_PERMISSIONS),
+    "member": ["drive.create_shared"],
+    "guest": [],
 }
 
 # The web app's dev server (npm run dev) and the compose `web` profile (deploy/web).
@@ -254,6 +272,77 @@ def ensure_roles(cli: Cyberauth, report: Report, service_client_id: str) -> None
             report.changed(f"role {key} on rustdrive-service created")
 
 
+def keys(items: list) -> list[str]:
+    """Permission keys from a cyberauth listing (objects with `key`, or bare strings)."""
+    return sorted(item["key"] if isinstance(item, dict) else item for item in items)
+
+
+def ensure_permissions(cli: Cyberauth, report: Report, service_client_id: str) -> None:
+    existing = set(keys(cli.run("clients", "permissions", "list", service_client_id)["permissions"]))
+    for key, description in PRODUCT_PERMISSIONS.items():
+        if key in existing:
+            report.unchanged(f"permission {key} on rustdrive-service")
+        else:
+            cli.run("clients", "permissions", "create", service_client_id, key, "--description", description)
+            report.changed(f"permission {key} on rustdrive-service created")
+
+
+def ensure_role_permissions(cli: Cyberauth, report: Report, service_client_id: str) -> None:
+    for role, want in ROLE_PERMISSIONS.items():
+        granted = keys(cli.run("clients", "role-permissions", "get", service_client_id, role)["permissions"])
+        label = f"role {role} grants [{', '.join(want)}]"
+        if granted == want:
+            report.unchanged(label)
+            continue
+        grant = ["--permission", ",".join(want)] if want else ["--clear", "--yes"]
+        cli.run("clients", "role-permissions", "set", service_client_id, role, *grant)
+        report.changed(label)
+
+
+def service_token(url: str, env_file: Path, scopes: str) -> str:
+    stored = read_env(env_file)
+    client_id = stored.get("RUSTDRIVE_PYLOROS_SERVICE_CLIENT_ID")
+    secret = stored.get(SERVICE_SECRET_KEY)
+    if not client_id or not secret:
+        raise SetupError(f"{env_file} lacks the service client id or secret: run deploy/pyloros/setup.sh first")
+    return rebac.service_token(url, client_id, secret, scopes)
+
+
+def ensure_model(report: Report, url: str, token: str, model: dict) -> None:
+    """Installs the model unless the installed one has the same digest."""
+    want = rebac.digest(model)
+    current = rebac.installed_model(url, token)
+    if current is not None and rebac.digest(current) == want:
+        report.unchanged(f"ReBAC model sha256:{want[:12]}")
+        return
+    resp = rebac.install_model(url, token, model)
+    if resp.status == 409:
+        raise SetupError(
+            f"Pyloros refused the ReBAC model because existing relationships would become invalid "
+            f"({resp.body}); follow the model-change procedure in docs/pyloros.md"
+        )
+    if resp.status != 204:
+        raise SetupError(f"installing the ReBAC model failed ({resp.status}): {resp.body}")
+    report.changed(f"ReBAC model sha256:{want[:12]} installed")
+
+
+def check_model(url: str, env_file: Path, model_file: Path) -> int:
+    """--check: 0 when the installed model equals the repo copy, 1 otherwise. Changes nothing."""
+    want = rebac.digest(rebac.load_model(model_file))
+    current = rebac.installed_model(url, service_token(url, env_file, "rebac:read"))
+    have = rebac.digest(current) if current is not None else None
+    if have == want:
+        print(f"check: the installed ReBAC model matches {model_file} (sha256:{want[:12]})")
+        return 0
+    installed = f"sha256:{have[:12]}" if have else "none"
+    print(
+        f"check: the installed ReBAC model ({installed}) differs from {model_file} (sha256:{want[:12]}); "
+        "run deploy/pyloros/setup.sh",
+        file=sys.stderr,
+    )
+    return 1
+
+
 # --- entry point ----------------------------------------------------------------------------
 
 
@@ -276,15 +365,24 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         ),
     )
     parser.add_argument("--rotate-service-secret", action="store_true", help="issue a new service client secret")
+    parser.add_argument("--model-file", type=Path, default=rebac.MODEL_FILE, help="the ReBAC model to install or check")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="change nothing; exit 1 when the installed ReBAC model differs from --model-file",
+    )
     return parser.parse_args(argv)
 
 
 def run(args: argparse.Namespace) -> int:
     stored = read_env(args.env_file)
     url = args.pyloros_url or os.environ.get("PYLOROS_URL") or stored.get(ENV_PYLOROS_URL) or DEFAULT_PYLOROS_URL
+    if args.check:
+        return check_model(url, args.env_file, args.model_file)
     email = os.environ.get("PYLOROS_ADMIN_EMAIL") or stored.get(ENV_ADMIN_EMAIL) or DEFAULT_ADMIN_EMAIL
     password_file = os.environ.get("PYLOROS_ADMIN_PASSWORD_FILE")
     password = Path(password_file).read_text().strip() if password_file else stored.get(ENV_ADMIN_PASSWORD)
+    model = rebac.load_model(args.model_file)  # a broken file stops the run before any change
     redirect_uris = args.web_redirect_uri or [origin + CALLBACK_PATH for origin in DEFAULT_WEB_ORIGINS]
     if not args.public_url.startswith("https://"):
         raise SetupError("--public-url must be https (Pyloros only accepts https protected resources)")
@@ -315,6 +413,9 @@ def run(args: argparse.Namespace) -> int:
         else:
             report.unchanged(f"env file {args.env_file}")
         ensure_roles(cli, report, ids["service"])
+        ensure_permissions(cli, report, ids["service"])
+        ensure_role_permissions(cli, report, ids["service"])
+    ensure_model(report, url, service_token(url, args.env_file, "rebac:manage rebac:read"), model)
     print(f"setup: {len(report.changes)} change(s)" if report.changes else "setup: no changes")
     return 0
 

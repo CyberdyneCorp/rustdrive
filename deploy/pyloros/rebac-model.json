@@ -1,0 +1,103 @@
+{
+  "types": {
+    "group": {
+      "relations": {"member": ["user"]},
+      "permissions": {"member": [{"relation": "member"}]}
+    },
+    "drive": {
+      "relations": {
+        "organizer": ["user"],
+        "member": ["user"],
+        "member_group": ["group"],
+        "org": ["organization"]
+      },
+      "permissions": {
+        "manage": [{"relation": "organizer"}],
+        "write": [{"relation": "organizer"}],
+        "comment": [{"relation": "organizer"}],
+        "read": [
+          {"relation": "organizer"},
+          {"relation": "member"},
+          {"via": "member_group", "permission": "member"},
+          {"via": "org", "permission": "member"}
+        ]
+      }
+    },
+    "folder": {
+      "relations": {
+        "parent": ["drive", "folder"],
+        "owner": ["user"],
+        "editor": ["user"],
+        "commenter": ["user"],
+        "viewer": ["user"],
+        "editor_group": ["group"],
+        "viewer_group": ["group"],
+        "viewer_org": ["organization"]
+      },
+      "permissions": {
+        "manage": [{"relation": "owner"}, {"via": "parent", "permission": "manage"}],
+        "write": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"via": "editor_group", "permission": "member"},
+          {"via": "parent", "permission": "write"}
+        ],
+        "comment": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "commenter"},
+          {"via": "editor_group", "permission": "member"},
+          {"via": "parent", "permission": "comment"}
+        ],
+        "read": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "commenter"},
+          {"relation": "viewer"},
+          {"via": "editor_group", "permission": "member"},
+          {"via": "viewer_group", "permission": "member"},
+          {"via": "viewer_org", "permission": "member"},
+          {"via": "parent", "permission": "read"}
+        ]
+      }
+    },
+    "file": {
+      "relations": {
+        "parent": ["drive", "folder"],
+        "owner": ["user"],
+        "editor": ["user"],
+        "commenter": ["user"],
+        "viewer": ["user"],
+        "editor_group": ["group"],
+        "viewer_group": ["group"],
+        "viewer_org": ["organization"]
+      },
+      "permissions": {
+        "manage": [{"relation": "owner"}, {"via": "parent", "permission": "manage"}],
+        "write": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"via": "editor_group", "permission": "member"},
+          {"via": "parent", "permission": "write"}
+        ],
+        "comment": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "commenter"},
+          {"via": "editor_group", "permission": "member"},
+          {"via": "parent", "permission": "comment"}
+        ],
+        "read": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "commenter"},
+          {"relation": "viewer"},
+          {"via": "editor_group", "permission": "member"},
+          {"via": "viewer_group", "permission": "member"},
+          {"via": "viewer_org", "permission": "member"},
+          {"via": "parent", "permission": "read"}
+        ]
+      }
+    }
+  }
+}
