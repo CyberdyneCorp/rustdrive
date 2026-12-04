@@ -63,13 +63,13 @@ impl CachedRebac {
     /// Stores a decision computed since `asked_at`, unless the cache was cleared meanwhile.
     /// Insert first, then re-read: a clear that lands between the two is seen and undone; one
     /// that lands after the re-read removes the entry itself.
-    fn remember(&self, check: Check, decision: Decision, asked_at: u64) {
+    fn remember(&self, check: &Check, decision: Decision, asked_at: u64) {
         if decision == Decision::Undetermined || self.generation() != asked_at {
             return;
         }
         self.decisions.insert(check.clone(), decision);
         if self.generation() != asked_at {
-            self.decisions.invalidate(&check);
+            self.decisions.invalidate(check);
         }
     }
 }
@@ -82,7 +82,7 @@ impl RebacPort for CachedRebac {
         }
         let asked_at = self.generation();
         let decision = self.inner.check(check).await?;
-        self.remember(check.clone(), decision, asked_at);
+        self.remember(check, decision, asked_at);
         Ok(decision)
     }
 
@@ -107,7 +107,7 @@ impl RebacPort for CachedRebac {
         for (check, hit) in all.into_iter().zip(cached) {
             let decision = hit.unwrap_or_else(|| {
                 let d = fresh.next().unwrap_or(Decision::Undetermined);
-                self.remember(check, d, asked_at);
+                self.remember(&check, d, asked_at);
                 d
             });
             out.push(decision);

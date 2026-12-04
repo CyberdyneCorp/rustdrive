@@ -457,6 +457,9 @@ pub struct VirusScanConfig {
     pub clamd_addr: String,
     /// Upper bound for one scan; a timeout retries the `virus_scan` job.
     pub timeout_seconds: u64,
+    /// Accepts `backend = "fake"`, which releases everything but the EICAR test string from
+    /// quarantine. Development and tests only.
+    pub allow_fake: bool,
 }
 
 impl Default for VirusScanConfig {
@@ -465,6 +468,7 @@ impl Default for VirusScanConfig {
             backend: VirusScanBackend::Clamav,
             clamd_addr: "127.0.0.1:3310".into(),
             timeout_seconds: 120,
+            allow_fake: false,
         }
     }
 }
@@ -535,6 +539,11 @@ fn redacted<S: Serializer>(value: &Option<SecretString>, s: S) -> Result<S::Ok, 
         None => s.serialize_none(),
     }
 }
+
+/// Whether the Pyloros `AuthzPort` is wired into the server. W2-AUTHZ sets it when it wires
+/// `RebacAuthz`; until then `authz.backend = "pyloros"` stops startup instead of running with
+/// the phase-1 checks.
+const PYLOROS_AUTHZ_WIRED: bool = false;
 
 /// Configuration errors. Messages name settings, never their values.
 #[derive(Debug, thiserror::Error)]
@@ -691,11 +700,32 @@ impl Config {
         if needs_db {
             missing.extend(self.missing_authz_settings());
         }
-        if missing.is_empty() {
-            Ok(())
-        } else {
-            Err(ConfigError::Missing(missing))
+        if !missing.is_empty() {
+            return Err(ConfigError::Missing(missing));
         }
+        if needs_db {
+            self.ensure_safe_backends()?;
+        }
+        Ok(())
+    }
+
+    /// Refuses backends that would silently weaken security: the Pyloros authorization
+    /// backend until its adapter is wired (the server would keep the phase-1 drive-membership
+    /// checks), and the fake virus scanner unless `virus_scan.allow_fake` is set.
+    fn ensure_safe_backends(&self) -> Result<(), ConfigError> {
+        if self.authz.backend == AuthzBackend::Pyloros && !PYLOROS_AUTHZ_WIRED {
+            return Err(ConfigError::Invalid(
+                "authz.backend = \"pyloros\" is not available in this build".into(),
+            ));
+        }
+        if self.virus_scan.backend == VirusScanBackend::Fake && !self.virus_scan.allow_fake {
+            return Err(ConfigError::Invalid(
+                "virus_scan.backend = \"fake\" detects only the EICAR test string; \
+                 set virus_scan.allow_fake for development or tests"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn database_url(&self) -> Option<&str> {
@@ -809,7 +839,7 @@ mod tests {
     #[test]
     fn trusted_proxies_are_validated() {
         let mut config = Config::default();
-        assert!(config.trusted_proxies().unwrap().is_empty());
+        assert_eq!(config.trusted_proxies().unwrap(), []);
         config.api.trusted_proxies = vec!["10.0.0.0/8".into(), "192.0.2.7".into()];
         assert_eq!(config.trusted_proxies().unwrap().len(), 2);
         config.api.trusted_proxies.push("proxy.internal".into());
@@ -1112,6 +1142,25 @@ mod tests {
         c.authz.pyloros.url = Some("http://pyloros".into());
         c.authz.pyloros.client_id = Some("rustdrive".into());
         c.authz.pyloros.client_secret = Some(SecretString::from("s".to_owned()));
+        // Complete, but the adapter is not wired yet: startup stops rather than silently
+        // keeping the phase-1 checks.
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        assert!(err.contains("not available in this build"), "{err}");
+    }
+
+    #[test]
+    fn the_fake_virus_scanner_needs_an_explicit_opt_in() {
+        let roles: RoleSet = "worker".parse().unwrap();
+        let mut c = Config::default();
+        c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+        c.blob.endpoint = Some("https://s3".into());
+        c.blob.access_key_id = Some("k".into());
+        c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+        c.validate_for(&roles).unwrap();
+        c.virus_scan.backend = VirusScanBackend::Fake;
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        assert!(err.contains("virus_scan.allow_fake"), "{err}");
+        c.virus_scan.allow_fake = true;
         c.validate_for(&roles).unwrap();
     }
 

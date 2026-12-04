@@ -134,6 +134,10 @@ impl ScopedSubject {
         &self.subject
     }
 
+    pub fn into_subject(self) -> Subject {
+        self.subject
+    }
+
     /// Fails with [`DomainError::CrossTenant`] unless the subject belongs to `tenant`.
     pub fn ensure_in(&self, tenant: TenantId) -> Result<(), DomainError> {
         if self.tenant == tenant {
@@ -240,7 +244,7 @@ impl Grant {
             id,
             tenant,
             node,
-            subject: subject.subject().clone(),
+            subject: subject.into_subject(),
             role,
             granted_by: by.0,
             granted_at: by.1,

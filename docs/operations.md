@@ -110,7 +110,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `audit.checkpoint_every_entries` | `1000` | | Write a signed checkpoint after this many new entries of a tenant... |
 | `audit.checkpoint_every_seconds` | `300` | | ...or after this many seconds, whichever comes first |
 | `audit.retired_signing_key_ids` | `[]` | | Former `kms.signing_key_id` values whose checkpoints verification still accepts. A checkpoint signed by any other key fails verification |
-| `authz.backend` | `postgres` | | Where access decisions come from: `postgres` (the phase-1 drive-membership tables, no sharing; development without Pyloros only, removed when phase 2 ships) or `pyloros` (the Pyloros ReBAC graph) |
+| `authz.backend` | `postgres` | | Where access decisions come from: `postgres` (the phase-1 drive-membership tables, no sharing; development without Pyloros only, removed when phase 2 ships) or `pyloros` (the Pyloros ReBAC graph). **Not yet effective:** until the Pyloros adapter is wired (phase 2, W2-AUTHZ), `pyloros` stops the api and worker roles at startup rather than running with the phase-1 checks |
 | `authz.cache_ttl_seconds` | `5` | | How long one node caches a ReBAC decision. Grants and revocations clear it at once on the node that made them and through the event bus on the others; errors are never cached. `0` disables the cache |
 | `authz.pyloros.url` | | api, worker with `pyloros` | Base URL of the Pyloros ReBAC API |
 | `authz.pyloros.client_id` | | api, worker with `pyloros` | Confidential Pyloros client whose client-credentials token calls the ReBAC API |
@@ -125,9 +125,10 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `file_requests.public_base_url` | | | Origin of the web app serving `/r/{token}`, used to build file-request URLs. Defaults like `links.public_base_url` |
 | `file_requests.max_file_bytes` | `1073741824` | | Largest file one file-request upload may carry (1 GiB), whatever the request allows |
 | `file_requests.uploads_per_minute` | `10` | | Uploads allowed per file request and client address per minute; then 429 |
-| `virus_scan.backend` | `clamav` | | What scans file-request uploads before they leave quarantine: `clamav` (clamd) or `fake` (flags the EICAR test string only; development and tests only) |
+| `virus_scan.backend` | `clamav` | | What scans file-request uploads before they leave quarantine: `clamav` (clamd) or `fake` (flags the EICAR test string only and releases everything else; refused at startup unless `virus_scan.allow_fake` is set) |
 | `virus_scan.clamd_addr` | `127.0.0.1:3310` | | `clamav`: `host:port` of clamd |
 | `virus_scan.timeout_seconds` | `120` | | Upper bound for one scan; a timeout retries the `virus_scan` job |
+| `virus_scan.allow_fake` | `false` | | Accepts `virus_scan.backend = "fake"`. Development and tests only: in production it would release malware from quarantine |
 | `observability.metrics_addr` | `127.0.0.1:9464` | | Address of the Prometheus `/metrics` listener, served by every role |
 | `shutdown.readiness_grace_seconds` | `5` | | After a stop signal, keep serving with `/readyz` at 503 for this long |
 | `shutdown.drain_seconds` | `30` | | Then wait at most this long for in-flight requests |
