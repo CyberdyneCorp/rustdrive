@@ -24,6 +24,9 @@ file=$(printf 'twelve bytes' | curl -fsS -H "$auth" --data-binary @- \
 
 smoke_status 401 "$api/v1/files/$file/content"
 smoke_status 416 -H "$auth" -H "Range: bytes=100-" "$api/v1/files/$file/content"
+# The If-Range promise of the doc: a stale validator sends the whole file, not the range.
+smoke_status 206 -H "$auth" -H "Range: bytes=5-" "$api/v1/files/$file/content"
+smoke_status 200 -H "$auth" -H "Range: bytes=5-" -H 'If-Range: "stale"' "$api/v1/files/$file/content"
 smoke_status 409 -H "$auth" -H "Content-Type: text/plain" --data-binary 'again' \
   "$api/v1/files?uploadType=media&parentId=$root&name=errors-$$.txt"
 
