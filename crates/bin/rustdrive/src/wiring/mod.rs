@@ -14,6 +14,7 @@ pub mod jobs;
 pub mod kms;
 pub mod outbox;
 pub mod postgres;
+pub mod rate_limit;
 pub mod virus_scan;
 
 use std::sync::Arc;
@@ -51,6 +52,7 @@ pub fn app_state(
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
         relationships: outbox::relationships(config, db, graph),
+        rate_limiter: rate_limit::rate_limiter(),
         settings: config.app_settings(),
     };
     let tenants = Provisioner::new(&services, KmsKeyId(config.kms.key_id.clone()));

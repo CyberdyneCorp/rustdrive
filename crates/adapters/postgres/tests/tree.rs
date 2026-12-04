@@ -66,6 +66,9 @@ async fn world_with(max_depth: DepthLimit) -> Option<World> {
         clock: clock.clone(),
         ids: Arc::new(UuidV7Ids),
         relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db))),
+        rate_limiter: Arc::new(rustdrive_application::fakes::FakeRateLimiter::new(
+            clock.clone(),
+        )),
         settings: Settings {
             max_depth,
             ..Settings::default()

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use rustdrive_application::Settings;
 use rustdrive_application::audit::{CheckpointPolicy, DEFAULT_BATCH, VerifyPolicy};
+use rustdrive_application::usecases::file_requests::FileRequestSettings;
 use rustdrive_domain::DepthLimit;
 
 use crate::roles::{Role, RoleSet};
@@ -420,12 +421,14 @@ impl Default for LinksConfig {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FileRequestsConfig {
-    /// Origin of the web app that serves `/r/{token}`; defaults like `links.public_base_url`.
+    /// Origin of the web app that serves `/r/{token}`; request URLs are relative without it.
     pub public_base_url: Option<String>,
     /// Largest file one upload may carry, whatever the request allows.
     pub max_file_bytes: u64,
-    /// Uploads allowed per request and client address per minute, then 429.
+    /// Uploads allowed per client address per minute, across requests, then 429.
     pub uploads_per_minute: u32,
+    /// Uploads allowed into one request per minute, from every client, then 429.
+    pub request_uploads_per_minute: u32,
 }
 
 impl Default for FileRequestsConfig {
@@ -434,6 +437,7 @@ impl Default for FileRequestsConfig {
             public_base_url: None,
             max_file_bytes: 1024 * 1024 * 1024,
             uploads_per_minute: 10,
+            request_uploads_per_minute: 60,
         }
     }
 }
@@ -629,6 +633,18 @@ impl Config {
             event_retention: Duration::from_secs(self.changes.retention_days * DAY),
             idempotency_ttl: Duration::from_secs(self.api.idempotency_ttl_hours * HOUR),
             audit_verify: self.audit_verify_policy(),
+            file_requests: self.file_request_settings(),
+        }
+    }
+
+    /// The file-request use cases' caps and rate limits.
+    pub fn file_request_settings(&self) -> FileRequestSettings {
+        let c = &self.file_requests;
+        FileRequestSettings {
+            public_base_url: c.public_base_url.clone(),
+            max_file_bytes: c.max_file_bytes,
+            uploads_per_minute: c.uploads_per_minute,
+            request_uploads_per_minute: c.request_uploads_per_minute,
         }
     }
 

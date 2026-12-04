@@ -134,6 +134,9 @@ impl World {
             clock: Arc::new(SystemClock),
             ids: Arc::new(UuidV7Ids),
             relationships: Relationships::new(gated.clone(), uow, TIMING),
+            rate_limiter: Arc::new(rustdrive_application::fakes::FakeRateLimiter::new(
+                Arc::new(SystemClock),
+            )),
             settings: Settings::default(),
         };
         Some(World {

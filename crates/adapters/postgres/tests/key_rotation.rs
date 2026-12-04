@@ -107,6 +107,9 @@ async fn world(n: u128) -> Option<(World, Vec<(BlobId, Vec<u8>)>)> {
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
         relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db.db))),
+        rate_limiter: Arc::new(rustdrive_application::fakes::FakeRateLimiter::new(
+            Arc::new(SystemClock),
+        )),
         settings: Settings::default(),
     };
     let tenant = Provisioner::new(&services, KmsKeyId("test-master".into()))

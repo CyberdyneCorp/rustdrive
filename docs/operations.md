@@ -122,9 +122,10 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `links.max_expiry_days` | `0` | | Longest lifetime a share link may be given; `0` allows links that never expire |
 | `links.password_attempts_per_minute` | `10` | | Wrong passwords allowed per link and client address per minute; then 429 `rate_limited` with `Retry-After` |
 | `links.failed_opens_per_minute` | `30` | | Opens of unknown or gone tokens allowed per client address per minute; then 429 |
-| `file_requests.public_base_url` | | | Origin of the web app serving `/r/{token}`, used to build file-request URLs. Defaults like `links.public_base_url` |
+| `file_requests.public_base_url` | | | Origin of the web app serving `/r/{token}`, used to build file-request URLs. Without it the URL a new request returns is relative (`/r/{token}`) |
 | `file_requests.max_file_bytes` | `1073741824` | | Largest file one file-request upload may carry (1 GiB), whatever the request allows |
-| `file_requests.uploads_per_minute` | `10` | | Uploads allowed per file request and client address per minute; then 429 |
+| `file_requests.uploads_per_minute` | `10` | | Uploads allowed per client address per minute, across file requests; then 429 `rate_limited` with `Retry-After` |
+| `file_requests.request_uploads_per_minute` | `60` | | Uploads allowed into one file request per minute, from every client together; then 429 `rate_limited` with `Retry-After` |
 | `virus_scan.backend` | `clamav` | | What scans file-request uploads before they leave quarantine: `clamav` (clamd) or `fake` (flags the EICAR test string only and releases everything else; refused at startup unless `virus_scan.allow_fake` is set) |
 | `virus_scan.clamd_addr` | `127.0.0.1:3310` | | `clamav`: `host:port` of clamd |
 | `virus_scan.timeout_seconds` | `360` | | Deadline for each step of a scan: connecting, sending each chunk, and clamd's verdict after the last byte; a timeout retries the `virus_scan` job. Must exceed clamd's `MaxScanTime` (compose: 300 s). See [Virus scanning](#virus-scanning) |

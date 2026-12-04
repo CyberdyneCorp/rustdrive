@@ -49,6 +49,9 @@ impl PgStack {
             clock: Arc::new(SystemClock),
             ids: Arc::new(UuidV7Ids),
             relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db))),
+            rate_limiter: Arc::new(rustdrive_application::fakes::FakeRateLimiter::new(
+                Arc::new(SystemClock),
+            )),
             settings: Settings::default(),
         };
         let provisioner = Provisioner::new(&services, KmsKeyId("test-master".into()));
