@@ -69,6 +69,153 @@ async fn every_phase_1_table_is_tenant_scoped() {
     }
 }
 
+/// The phase-2 tables (decision B12): each has a NOT NULL `tenant_id`, and every foreign key
+/// and index it has leads with it (the outbox's delivery-order indexes excepted).
+#[tokio::test]
+async fn every_phase_2_table_is_tenant_scoped() {
+    let Some(db) = fresh_db().await else { return };
+    db.migrate().await.unwrap();
+    let tables = [
+        "groups",
+        "group_members",
+        "permissions",
+        "share_index",
+        "relationship_outbox",
+        "rebac_backfill_progress",
+        "share_links",
+        "file_requests",
+        "file_request_uploads",
+    ];
+    for table in tables {
+        let has_tenant: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                            WHERE table_name = $1 AND column_name = 'tenant_id'
+                              AND is_nullable = 'NO')",
+        )
+        .bind(table)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert!(has_tenant, "{table} lacks a NOT NULL tenant_id");
+        let foreign_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+             WHERE conrelid = $1::regclass AND contype = 'f'",
+        )
+        .bind(table)
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert!(!foreign_keys.is_empty(), "{table} has no foreign key");
+        for fk in foreign_keys {
+            assert!(fk.starts_with("FOREIGN KEY (tenant_id"), "{table}: {fk}");
+        }
+    }
+    let unscoped: Vec<String> = sqlx::query_scalar(
+        "SELECT indexname FROM pg_indexes
+         WHERE tablename = ANY($1) AND indexdef NOT LIKE '%(tenant_id%'",
+    )
+    .bind(&tables[..])
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    let mut unscoped: Vec<&str> = unscoped.iter().map(String::as_str).collect();
+    unscoped.sort_unstable();
+    assert_eq!(
+        unscoped,
+        [
+            // Deployment-wide by design: a token arrives without a tenant.
+            "file_requests_token",
+            "relationship_outbox_done",
+            "relationship_outbox_pending",
+            "relationship_outbox_pkey",
+            "share_links_token",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn nodes_are_not_quarantined_by_default() {
+    let Some(db) = fresh_db().await else { return };
+    db.migrate().await.unwrap();
+    let (default, nullable): (String, String) = sqlx::query_as(
+        "SELECT column_default, is_nullable FROM information_schema.columns
+         WHERE table_name = 'nodes' AND column_name = 'quarantined'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!((default.as_str(), nullable.as_str()), ("false", "NO"));
+}
+
+/// The role rules of the D-2.2 model hold in the schema too: groups hold viewer or editor, the
+/// organization viewer only.
+#[tokio::test]
+async fn grants_to_groups_and_the_org_are_limited_by_role() {
+    let Some(db) = fresh_db().await else { return };
+    db.migrate().await.unwrap();
+    let tenant = seed_tenant(&db).await;
+    let root = seed_drive_root(&db, tenant).await;
+    let grant = |kind: &'static str, subject: &'static str, role: &'static str| {
+        sqlx::query(
+            "INSERT INTO permissions (tenant_id, id, node_id, subject_kind, subject_id, role,
+                                      granted_by)
+             VALUES ($1, $2, $3, $4, $5, $6, 'alice')",
+        )
+        .bind(tenant.as_uuid())
+        .bind(Uuid::now_v7())
+        .bind(root)
+        .bind(kind)
+        .bind(subject)
+        .bind(role)
+        .execute(db.pool())
+    };
+    grant("user", "bob", "owner").await.unwrap();
+    grant("group", "g1", "editor").await.unwrap();
+    grant("org", "org-a", "viewer").await.unwrap();
+    for (kind, subject, role) in [
+        ("group", "g2", "owner"),
+        ("group", "g3", "commenter"),
+        ("org", "org-b", "editor"),
+    ] {
+        let err = grant(kind, subject, role).await.unwrap_err();
+        assert!(err.to_string().contains("check constraint"), "{err}");
+    }
+    let again = grant("user", "bob", "viewer").await.unwrap_err();
+    assert!(
+        again.to_string().contains("permissions_one_per_subject"),
+        "{again}"
+    );
+}
+
+/// A personal drive and its root folder, inserted raw; returns the root's id.
+async fn seed_drive_root(db: &Database, tenant: TenantId) -> Uuid {
+    let (drive, root) = (Uuid::now_v7(), Uuid::now_v7());
+    let mut tx = db.pool().begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO drives (tenant_id, id, kind, owner_id, name, root_id, created_by)
+         VALUES ($1, $2, 'personal', 'alice', 'My Drive', $3, 'alice')",
+    )
+    .bind(tenant.as_uuid())
+    .bind(drive)
+    .bind(root)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO nodes (tenant_id, id, drive_id, kind, name, path, depth, created_by)
+         VALUES ($1, $3, $2, 'folder', 'My Drive', text2ltree(replace($3::text, '-', '')), 0,
+                 'alice')",
+    )
+    .bind(tenant.as_uuid())
+    .bind(drive)
+    .bind(root)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    root
+}
+
 #[tokio::test]
 async fn job_dedup_keys_are_scoped_to_the_tenant() {
     let Some(db) = fresh_db().await else { return };
