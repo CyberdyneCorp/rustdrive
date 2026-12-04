@@ -1,4 +1,4 @@
-//! `rustdrive admin keys rotate|status|shred` (tasks 10.1 and 10.2).
+//! `rustdrive admin keys rotate|status|abort|shred` (tasks 10.1 and 10.2).
 //!
 //! The commands act as the operator (`operator:cli` in the audit log) through the database and
 //! the KMS; they need no running server. A rotation's DEKs are re-wrapped by the worker role's
@@ -30,6 +30,8 @@ pub enum KeysCommand {
     Rotate(RotateArgs),
     /// Show the tenant's active KEK version and its latest rotation.
     Status(TenantArg),
+    /// Mark the tenant's running rotation failed (its job keeps failing), so a new one can start.
+    Abort(TenantArg),
     /// Crypto-shred one blob's DEK or the tenant's KEK. Irreversible.
     Shred(ShredArgs),
 }
@@ -83,6 +85,7 @@ pub async fn run(config: &Config, command: KeysCommand) -> anyhow::Result<()> {
     match command {
         KeysCommand::Rotate(args) => rotate(&keys, &args).await,
         KeysCommand::Status(args) => status(&keys, &args.tenant).await,
+        KeysCommand::Abort(args) => abort(&keys, &args.tenant).await,
         KeysCommand::Shred(args) => shred(&keys, &args).await,
     }
 }
@@ -117,6 +120,18 @@ async fn status(keys: &KeyManager, org: &str) -> anyhow::Result<()> {
     let tenant = resolve(keys, org).await?;
     print_stdout(&render_status(org, &keys.status(tenant).await?));
     Ok(())
+}
+
+async fn abort(keys: &KeyManager, org: &str) -> anyhow::Result<()> {
+    let tenant = resolve(keys, org).await?;
+    match keys.abort_rotation(tenant, &operator()).await {
+        Ok(rotation) => {
+            print_stdout(&render_rotation(&rotation));
+            Ok(())
+        }
+        Err(err) if err.is(ErrorCode::NotFound) => bail!("tenant {org} has no running rotation"),
+        Err(err) => Err(err.into()),
+    }
 }
 
 async fn shred(keys: &KeyManager, args: &ShredArgs) -> anyhow::Result<()> {

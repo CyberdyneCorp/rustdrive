@@ -203,7 +203,7 @@ async fn a_killed_rotation_resumes_and_every_dek_names_the_new_version() {
     assert_eq!((rotation.from, rotation.to), (KekVersion(1), KekVersion(2)));
 
     // A worker commits one batch, then dies.
-    let step = w.manager().rotation_step(w.tenant, 2).await;
+    let step = w.manager().rotation_step(w.tenant, rotation.id, 2).await;
     assert_eq!(step.unwrap(), Step::More);
     let progress = w
         .manager()
@@ -293,9 +293,14 @@ async fn shredding_the_tenant_makes_old_content_unreadable_and_keeps_writes_work
     let fresh = w.store(50, b"after the shred").await;
     assert_eq!(w.read(fresh).await.unwrap(), b"after the shred");
 
-    // A later rotation marks the unreadable blobs destroyed and re-wraps the new one.
+    // A later rotation marks the unreadable blobs destroyed and re-wraps the new one. It has a
+    // job of its own; the shredded rotation's job does nothing.
     w.manager().start_rotation(w.tenant, &actor).await.unwrap();
-    assert_eq!(run_next(&w.runner(10)).await, Some(Finished::Succeeded));
+    let runner = w.runner(10);
+    for _ in 0..2 {
+        assert_eq!(run_next(&runner).await, Some(Finished::Succeeded));
+    }
+    assert_eq!(run_next(&runner).await, None);
     assert_eq!(w.kek_versions().await, [4]);
     assert_eq!(w.read(fresh).await.unwrap(), b"after the shred");
 }

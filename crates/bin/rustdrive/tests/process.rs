@@ -84,6 +84,7 @@ fn key_commands_need_the_database_url() {
     for args in [
         &["admin", "keys", "rotate", "--tenant", "org-a"][..],
         &["admin", "keys", "status", "--tenant", "org-a"][..],
+        &["admin", "keys", "abort", "--tenant", "org-a"][..],
         &[
             "admin",
             "keys",
@@ -452,7 +453,7 @@ fn audit_verify_reports_on_a_tenant_chain() {
 /// Rotation and tenant shredding through the CLI. The seeded KEK is never unwrapped (the
 /// tenant has no blobs), so its bytes need not come from this KMS.
 #[test]
-fn admin_keys_rotate_status_and_shred_a_tenant() {
+fn admin_keys_rotate_status_abort_and_shred_a_tenant() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let Some(db) = fresh_database() else { return };
@@ -491,31 +492,44 @@ fn admin_keys_rotate_status_and_shred_a_tenant() {
     let status = keys(&["status", "--tenant", "org-a"]);
     assert!(status.starts_with("tenant org-a: active KEK v2, cipher xchacha20poly1305\n"));
 
+    let aborted = keys(&["abort", "--tenant", "org-a"]);
+    assert!(aborted.contains(": v1 -> v2, failed, 0 DEKs"), "{aborted}");
+    assert!(
+        aborted.contains("error: aborted by operator:cli\n"),
+        "{aborted}"
+    );
+    let abort = ["admin", "keys", "abort", "--tenant", "org-a"];
+    assert_fails_with(&abort, &env, "no running rotation");
+    let started = keys(&["rotate", "--tenant", "org-a"]);
+    assert!(started.contains(": v2 -> v3, running"), "{started}");
+
     let shredded = keys(&["shred", "--tenant", "org-a", "--all", "--confirm", "org-a"]);
     assert_eq!(shredded, "tenant org-a: shredded every KEK\n");
     let status = keys(&["status", "--tenant", "org-a"]);
-    assert!(status.contains("active KEK v3"), "{status}");
+    assert!(status.contains("active KEK v4"), "{status}");
     assert!(
         status.contains("failed") && status.contains("error: "),
         "{status}"
     );
 
-    let out = run(&["admin", "keys", "status", "--tenant", "org-b"], &env);
-    assert!(!out.status.success());
-    assert!(stderr(&out).contains("no tenant"), "{}", stderr(&out));
-    let out = run(
-        &[
-            "admin",
-            "keys",
-            "shred",
-            "--tenant",
-            "org-a",
-            "--all",
-            "--confirm",
-            "org-b",
-        ],
-        &env,
-    );
-    assert!(!out.status.success());
-    assert!(stderr(&out).contains("--confirm"), "{}", stderr(&out));
+    let unknown = ["admin", "keys", "status", "--tenant", "org-b"];
+    assert_fails_with(&unknown, &env, "no tenant");
+    let shred_other = [
+        "admin",
+        "keys",
+        "shred",
+        "--tenant",
+        "org-a",
+        "--all",
+        "--confirm",
+        "org-b",
+    ];
+    assert_fails_with(&shred_other, &env, "--confirm");
+}
+
+/// Runs `args`, expecting failure with `needle` in stderr.
+fn assert_fails_with(args: &[&str], env: &[(&str, &str)], needle: &str) {
+    let out = run(args, env);
+    assert!(!out.status.success(), "{args:?}");
+    assert!(stderr(&out).contains(needle), "{}", stderr(&out));
 }

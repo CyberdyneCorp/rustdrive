@@ -4,7 +4,8 @@
 //!   are wrapped under it at once), the old one is retired (it still unwraps DEKs not yet
 //!   re-wrapped), and a `keys.rotate` job ([`RotationJob`]) re-wraps every live DEK batch by
 //!   batch. Content is never re-encrypted. Progress (`key_rotations.resume_after`,
-//!   `rewrapped`) commits with each batch, so a killed job resumes where it stopped.
+//!   `rewrapped`) commits with each batch, so a killed job resumes where it stopped. Each
+//!   rotation has its own job; [`KeyManager::abort_rotation`] fails one whose job cannot finish.
 //! - **DEK shredding**: the blob behind a version loses its wrapped DEK and its locator and is
 //!   marked destroyed; every version sharing it reads as 410 `content_destroyed`.
 //! - **KEK shredding**: every KEK version of the tenant is destroyed and a fresh KEK becomes
