@@ -45,6 +45,7 @@ tests/e2e/      Playwright specs and the fake issuer server
 
 `PylorosAuthService` signs in with the authorization code flow and PKCE (oauth4webapi) as the public client `rustdrive-web`:
 
+- It asks for `openid profile email roles offline_access rustdrive:read rustdrive:write rustdrive:share`, the same scopes as `deploy/pyloros/login.py`, whose tokens are the ones checked to carry the `org_roles` claim the API reads. The web scope set has not yet been checked separately against a live Pyloros.
 - Tokens live only in memory. The only thing stored in the browser is the pending sign-in (state, nonce, PKCE verifier and return route) in `sessionStorage`, removed when the callback reads it.
 - A reload loses the tokens; the shell then signs in again, which Pyloros answers without a prompt while its own session lasts.
 - The access token is refreshed 30 s before it expires, or after the API answered 401. Refresh tokens rotate, so only one refresh runs at a time. A rejected refresh ends the session and the screen offers to sign in again; a network failure keeps the session.
@@ -53,4 +54,6 @@ tests/e2e/      Playwright specs and the fake issuer server
 
 ## Errors
 
-API calls go through `createApiFetch`, which turns non-2xx responses into `ApiError` (RFC 9457 problem details plus `Retry-After`). Screens run their commands through `ErrorPresenterVM`: it shows only the problem `title`, keeps the screen's previous state, and offers a retry for network failures, 408, 429 and 5xx, enabled once the `Retry-After` delay has passed.
+API calls go through `createApiFetch`, which turns non-2xx responses into `ApiError` (RFC 9457 problem details plus `Retry-After`). Screens run their commands through `ErrorPresenterVM`: it shows only the problem `title`, keeps the screen's previous state, and offers a retry for network failures, 408, 429 and 5xx, enabled once the `Retry-After` delay has passed. A 401 that remains after the forced token refresh asks the user to sign in again.
+
+`createApiFetch` only accepts paths that start with a single `/` and stay on the API origin, so the bearer token never leaves it. Its retry after a 401 re-sends the request, so a `ReadableStream` body is not retried; pass a `Blob`, `ArrayBuffer` or string to get the retry.
