@@ -17,6 +17,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustdrive_application::ports::RebacError;
 use rustdrive_application::rebac_contract::{Accounts, Harness};
 use rustdrive_auth_pyloros::{PylorosRebac, PylorosRebacConfig};
 use rustdrive_domain::{OrgId, SubjectId};
@@ -56,7 +57,13 @@ fn pyloros() -> Option<Harness> {
         org: OrgId::new(required("RUSTDRIVE_TEST_PYLOROS_ORG")),
     };
     let rebac = PylorosRebac::new(config).expect("an HTTP client");
-    Some(Harness::new(Arc::new(rebac), accounts))
+    Some(Harness::new(Arc::new(rebac), accounts).with_limit_error(past_a_limit))
+}
+
+/// Pyloros answers a check past its hop or work limit with 503; a timeout, a lost connection
+/// or another 5xx must not pass a limit case.
+fn past_a_limit(error: &RebacError) -> bool {
+    matches!(error, RebacError::Unavailable(m) if m.contains("503 Service Unavailable"))
 }
 
 rustdrive_application::rebac_contract_tests!(async { pyloros() });

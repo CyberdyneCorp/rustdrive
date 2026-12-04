@@ -12,7 +12,9 @@
 //!
 //! A check the graph cannot decide may surface as [`Decision::Undetermined`] or as
 //! [`RebacError::Unavailable`] (Pyloros answers a single check's limit with 503); both become
-//! 503 `unavailable`, and the cases accept either, never a denial.
+//! 503 `unavailable`, and the cases accept either, never a denial. Which `Unavailable` counts
+//! as "past a limit" is the harness's [`LimitError`]: any for the fake, Pyloros' 503 for the
+//! adapter, so a timeout or a lost connection cannot pass a limit case.
 
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, resume_unwind};
@@ -40,12 +42,16 @@ pub struct Accounts {
     pub org: OrgId,
 }
 
+/// Whether an error is the backend's answer to a check past its hop or work limit.
+pub type LimitError = fn(&RebacError) -> bool;
+
 /// The port under test, wrapped so every write is recorded for cleanup.
 #[derive(Debug)]
 pub struct Harness {
     rebac: Recorder,
     tenant: TenantId,
     accounts: Accounts,
+    limit_error: LimitError,
 }
 
 impl Harness {
@@ -57,6 +63,22 @@ impl Harness {
             },
             tenant: TenantId::from_uuid(Uuid::now_v7()),
             accounts,
+            limit_error: |e| matches!(e, RebacError::Unavailable(_)),
+        }
+    }
+
+    /// Narrows which errors the limit cases accept as "past a limit".
+    #[must_use]
+    pub fn with_limit_error(mut self, limit_error: LimitError) -> Self {
+        self.limit_error = limit_error;
+        self
+    }
+
+    /// Undetermined, or the backend's limit error: never a decision.
+    fn undecided(&self, answer: &Result<Decision, RebacError>) -> bool {
+        match answer {
+            Ok(decision) => *decision == Decision::Undetermined,
+            Err(e) => (self.limit_error)(e),
         }
     }
 
@@ -177,18 +199,44 @@ impl Harness {
         member: &ScopedSubject,
         levels: usize,
     ) -> Result<Decision, RebacError> {
+        let file = self.deep_file(member, levels).await;
+        self.read(&self.user(0), file).await
+    }
+
+    /// A file `levels` folders below a new drive that `member` is a member of.
+    async fn deep_file(&self, member: &ScopedSubject, levels: usize) -> ObjectRef {
         let drive = self.drive();
         self.write(vec![
             Relationship::drive_role(drive, DriveRole::Member, member).expect("a drive member"),
         ])
         .await;
-        let (_, file) = self.chain(drive, levels).await;
-        self.read(&self.user(0), file).await
+        self.chain(drive, levels).await.1
+    }
+
+    /// A file shared with 1,025 groups nobody is in: one past the per-check work limit.
+    async fn crowded_file(&self) -> ObjectRef {
+        let file = self.file();
+        let grants = (0..=1024)
+            .map(|_| {
+                Relationship::grant(file, ShareRole::Viewer, &self.group().1).expect("a grant")
+            })
+            .collect();
+        self.write(grants).await;
+        file
     }
 
     async fn bulk(&self, user: &SubjectId, items: Vec<(ObjectRef, Access)>) -> Vec<Decision> {
+        self.bulk_answer(user, items).await.expect("the bulk check")
+    }
+
+    /// The raw answer to a bulk check, errors included.
+    async fn bulk_answer(
+        &self,
+        user: &SubjectId,
+        items: Vec<(ObjectRef, Access)>,
+    ) -> Result<Vec<Decision>, RebacError> {
         let bulk = BulkCheck::new(self.tenant, user.clone(), items).expect("a valid bulk check");
-        self.rebac.check_bulk(&bulk).await.expect("the bulk check")
+        self.rebac.check_bulk(&bulk).await
     }
 
     async fn lookup(&self, lookup: &Lookup, page: &LookupPage) -> ResourcePage {
@@ -254,7 +302,8 @@ macro_rules! rebac_contract_tests {
             a_batch_of_a_hundred_operations_is_applied,
             a_move_rewrites_the_parent_in_one_batch,
             the_hop_limit_is_undecided_not_a_denial,
-            the_work_limit_is_undecided_not_a_denial);
+            the_work_limit_is_undecided_not_a_denial,
+            a_bulk_check_leaves_only_the_items_past_a_limit_undecided);
     };
     (@cases $harness:expr; $($case:ident),+) => {
         $(
@@ -559,11 +608,11 @@ pub mod cases {
         .await;
         assert_eq!(h.deep_read(&group_subject, 14).await, Ok(Decision::Allowed));
         assert!(
-            undecided(&h.deep_read(&group_subject, 15).await),
+            h.undecided(&h.deep_read(&group_subject, 15).await),
             "group, 15"
         );
         assert_eq!(h.deep_read(&h.org(), 15).await, Ok(Decision::Allowed));
-        assert!(undecided(&h.deep_read(&h.org(), 16).await), "org, 16");
+        assert!(h.undecided(&h.deep_read(&h.org(), 16).await), "org, 16");
         let (_, file) = h.chain(h.drive(), 16).await;
         h.write(vec![grant(file, ShareRole::Viewer, &h.scoped_user(0))])
             .await;
@@ -577,12 +626,41 @@ pub mod cases {
     /// A check spends a work unit per rule and per relationship row it follows, at most 1,024;
     /// a node shared with more groups than that is undecided for a user in none of them.
     pub async fn the_work_limit_is_undecided_not_a_denial(h: &Harness) {
-        let file = h.file();
-        let grants = (0..=1024)
-            .map(|_| grant(file, ShareRole::Viewer, &h.group().1))
-            .collect();
-        h.write(grants).await;
-        assert!(undecided(&h.read(&h.user(1), file).await));
+        let file = h.crowded_file().await;
+        assert!(h.undecided(&h.read(&h.user(1), file).await));
+    }
+
+    /// `RebacAuthz`, listings, shared-with-me and the change feed ask through `check_bulk`
+    /// (D-2.1), so the limits must hold there too: an item past a limit is undecided while its
+    /// neighbours keep their decisions; a request the backend cannot answer as a whole is its
+    /// limit error. Never a denial.
+    pub async fn a_bulk_check_leaves_only_the_items_past_a_limit_undecided(h: &Harness) {
+        let (group, group_subject) = h.group();
+        h.write(vec![
+            Relationship::group_member(group, &h.scoped_user(0)).expect("a member"),
+        ])
+        .await;
+        let files = [
+            h.deep_file(&group_subject, 14).await,
+            h.deep_file(&group_subject, 15).await,
+            h.deep_file(&h.org(), 15).await,
+            h.crowded_file().await,
+            h.file(),
+        ];
+        let items = files.iter().map(|f| (*f, Access::Read)).collect();
+        match h.bulk_answer(&h.user(0), items).await {
+            Ok(decisions) => assert_eq!(
+                decisions,
+                [
+                    Decision::Allowed,
+                    Decision::Undetermined,
+                    Decision::Allowed,
+                    Decision::Undetermined,
+                    Decision::Denied,
+                ]
+            ),
+            Err(e) => assert!((h.limit_error)(&e), "{e}"),
+        }
     }
 
     const NONE: [Access; 0] = [];
@@ -598,14 +676,6 @@ pub mod cases {
 
     fn drive_role(drive: ObjectRef, role: DriveRole, subject: &ScopedSubject) -> Relationship {
         Relationship::drive_role(drive, role, subject).expect("a valid drive role")
-    }
-
-    /// Undetermined or unavailable: both answer 503, never a decision.
-    fn undecided(answer: &Result<Decision, RebacError>) -> bool {
-        matches!(
-            answer,
-            Ok(Decision::Undetermined) | Err(RebacError::Unavailable(_))
-        )
     }
 
     /// The objects of `found` that are in `ours`, in `found`'s order.
