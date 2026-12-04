@@ -5,11 +5,12 @@
  * rule (every chunk but the last a multiple of 5 MiB). A finished upload is listed in the root.
  * Every `/v1` request needs a bearer token; which one is not checked, only recorded.
  *
- * Test hooks, outside `/v1`:
- * - `GET /__uploads`: each upload's offset and length, and every upload request in arrival order
- *   (method, `Upload-Offset`, bearer token).
- * - `PUT /__hold`, `DELETE /__hold`: while held, a PATCH past the first chunk gets no answer, so a
- *   spec can reload the page mid-upload at a known offset. A held request is never answered.
+ * Test hooks, outside `/v1`, scoped by file name so specs running in parallel do not interfere:
+ * - `GET /__uploads?name=`: the uploads of that file, each with its offset, length and every
+ *   request it received in arrival order (method, `Upload-Offset`, bearer token).
+ * - `PUT /__hold?name=`, `DELETE /__hold?name=`: while held, a PATCH past the first chunk of that
+ *   file gets no answer, so a spec can reload the page mid-upload at a known offset. A held request
+ *   is never answered.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { API_PORT, API_URL, APP_ORIGIN } from './env.ts';
@@ -18,17 +19,18 @@ const CHUNK_MULTIPLE = 5 * 1024 * 1024;
 const AT = '2026-12-01T10:00:00Z';
 const DRIVE = { id: 'drive-e2e', name: 'E2E Drive', kind: 'personal', rootId: 'root-e2e', access: 'manage', createdAt: AT };
 
+interface UploadRequest {
+	method: string;
+	offset: number | null;
+	token: string;
+}
+
 interface Upload {
 	id: string;
 	length: number;
 	offset: number;
 	name: string;
-}
-
-interface UploadRequest {
-	method: string;
-	offset: number | null;
-	token: string;
+	requests: UploadRequest[];
 }
 
 type Reply = { status: number; headers?: Record<string, string>; body?: unknown } | 'hold';
@@ -63,8 +65,7 @@ function fileEntry(id: string, name: string, kind: 'file' | 'folder', size: numb
 const ROOT = fileEntry(DRIVE.rootId, DRIVE.name, 'folder', 0, null);
 const files: Array<ReturnType<typeof fileEntry>> = [];
 const uploads = new Map<string, Upload>();
-const uploadRequests: UploadRequest[] = [];
-let held = false;
+const held = new Set<string>();
 let nextId = 1;
 
 function problem(status: number, code: string, title: string): Reply {
@@ -85,15 +86,15 @@ async function bodySize(req: IncomingMessage): Promise<number> {
 	return size;
 }
 
-function createUpload(req: IncomingMessage): Reply {
+function createUpload(req: IncomingMessage, request: UploadRequest): Reply {
 	const id = `upload-${nextId++}`;
 	const name = metadata(req.headers['upload-metadata'] as string | undefined).name ?? 'unnamed';
-	uploads.set(id, { id, length: Number(req.headers['upload-length']), offset: 0, name });
+	uploads.set(id, { id, length: Number(req.headers['upload-length']), offset: 0, name, requests: [request] });
 	return { status: 201, headers: { location: `${API_URL}/v1/uploads/${id}`, 'tus-resumable': '1.0.0' } };
 }
 
 async function patchUpload(req: IncomingMessage, upload: Upload): Promise<Reply> {
-	if (held && upload.offset > 0) return 'hold';
+	if (held.has(upload.name) && upload.offset > 0) return 'hold';
 	const size = await bodySize(req);
 	if (Number(req.headers['upload-offset']) !== upload.offset) return problem(409, 'offset_mismatch', 'Offset mismatch.');
 	const last = upload.offset + size === upload.length;
@@ -103,10 +104,11 @@ async function patchUpload(req: IncomingMessage, upload: Upload): Promise<Reply>
 	return { status: 204, headers: { 'upload-offset': String(upload.offset), 'tus-resumable': '1.0.0' } };
 }
 
-async function tus(req: IncomingMessage, id: string | undefined): Promise<Reply> {
-	if (req.method === 'POST' && !id) return createUpload(req);
+async function tus(req: IncomingMessage, id: string | undefined, request: UploadRequest): Promise<Reply> {
+	if (req.method === 'POST' && !id) return createUpload(req, request);
 	const upload = uploads.get(id ?? '');
 	if (!upload) return notFound();
+	upload.requests.push(request);
 	const offsets = { 'upload-offset': String(upload.offset), 'upload-length': String(upload.length) };
 	switch (req.method) {
 		case 'HEAD':
@@ -146,12 +148,12 @@ function read(url: URL): Reply {
 }
 
 function hooks(req: IncomingMessage, url: URL): Reply {
-	if (url.pathname === '/__uploads') return { status: 200, body: { uploads: [...uploads.values()], requests: uploadRequests } };
-	if (url.pathname === '/__hold') {
-		held = req.method === 'PUT';
-		return { status: 204 };
-	}
-	return notFound();
+	const name = url.searchParams.get('name') ?? '';
+	if (url.pathname === '/__uploads') return { status: 200, body: [...uploads.values()].filter((u) => u.name === name) };
+	if (url.pathname !== '/__hold') return notFound();
+	if (req.method === 'PUT') held.add(name);
+	else held.delete(name);
+	return { status: 204 };
 }
 
 async function api(req: IncomingMessage, url: URL): Promise<Reply> {
@@ -160,8 +162,7 @@ async function api(req: IncomingMessage, url: URL): Promise<Reply> {
 	const [, , resource, id] = url.pathname.split('/');
 	if (resource !== 'uploads') return req.method === 'GET' ? read(url) : problem(405, 'invalid_request', 'Method not allowed.');
 	const offset = req.headers['upload-offset'];
-	uploadRequests.push({ method: req.method ?? '', offset: offset === undefined ? null : Number(offset), token });
-	return tus(req, id);
+	return tus(req, id, { method: req.method ?? '', offset: offset === undefined ? null : Number(offset), token });
 }
 
 function send(res: ServerResponse, reply: Reply): void {
