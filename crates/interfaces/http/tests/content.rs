@@ -1,4 +1,4 @@
-//! `GET /v1/files/{id}/content`: streamed downloads with one byte range, ETags, `If-None-Match`,
+//! `GET /v1/files/{id}/content`: streamed downloads with one byte range, entity tags, `If-None-Match`,
 //! `If-Range`, 410 for shredded content, an aborted body on integrity failure, and the download
 //! byte counter on the metrics endpoint.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
