@@ -273,6 +273,95 @@ impl UploadRepo for PgTx {
         Ok(())
     }
 
+    async fn take_lease(
+        &mut self,
+        tenant: TenantId,
+        id: UploadId,
+        owner: Uuid,
+        (now, until): (Timestamp, Timestamp),
+    ) -> Result<bool, AppError> {
+        let done = sqlx::query!(
+            r#"UPDATE uploads SET lease_owner = $3, lease_until = $5
+               WHERE tenant_id = $1 AND id = $2
+                 AND (lease_owner IS NULL OR lease_owner = $3 OR lease_until < $4)"#,
+            tenant.as_uuid(),
+            id.as_uuid(),
+            owner,
+            now,
+            until,
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn renew_lease(
+        &mut self,
+        tenant: TenantId,
+        id: UploadId,
+        owner: Uuid,
+        until: Timestamp,
+    ) -> Result<bool, AppError> {
+        let done = sqlx::query!(
+            r#"UPDATE uploads SET lease_until = $4
+               WHERE tenant_id = $1 AND id = $2 AND lease_owner = $3"#,
+            tenant.as_uuid(),
+            id.as_uuid(),
+            owner,
+            until,
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// Releases the lease and writes the upload in one transaction step: the conditional
+    /// release proves the lease and the offset, and holds the row lock for the update.
+    async fn update_leased(
+        &mut self,
+        upload: &Upload,
+        offset: u64,
+        owner: Uuid,
+    ) -> Result<bool, AppError> {
+        let done = sqlx::query!(
+            r#"UPDATE uploads SET lease_owner = NULL, lease_until = NULL
+               WHERE tenant_id = $1 AND id = $2 AND lease_owner = $3 AND "offset" = $4"#,
+            upload.tenant.as_uuid(),
+            upload.id.as_uuid(),
+            owner,
+            column(offset)?,
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        if done.rows_affected() == 0 {
+            return Ok(false);
+        }
+        self.update(upload).await?;
+        Ok(true)
+    }
+
+    async fn release_lease(
+        &mut self,
+        tenant: TenantId,
+        id: UploadId,
+        owner: Uuid,
+    ) -> Result<(), AppError> {
+        sqlx::query!(
+            r#"UPDATE uploads SET lease_owner = NULL, lease_until = NULL
+               WHERE tenant_id = $1 AND id = $2 AND lease_owner = $3"#,
+            tenant.as_uuid(),
+            id.as_uuid(),
+            owner,
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
     async fn delete(&mut self, tenant: TenantId, id: UploadId) -> Result<(), AppError> {
         sqlx::query!(
             "DELETE FROM uploads WHERE tenant_id = $1 AND id = $2",

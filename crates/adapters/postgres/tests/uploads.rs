@@ -284,6 +284,94 @@ async fn a_second_node_waits_for_the_upload_lock_and_sees_the_new_offset() {
     assert_eq!(second.await.unwrap().offset, 5 << 20);
 }
 
+#[tokio::test]
+async fn one_lease_holder_at_a_time_and_only_it_saves() {
+    let Some(db) = fresh_db().await else { return };
+    let (a, b) = (seed_tenant(&db, 0xA).await, seed_tenant(&db, 0xB).await);
+    let uow = PgUnitOfWork::new(&db);
+    let mut up = upload(a, 1, datetime!(2026-12-05 12:00 UTC));
+    let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let (now, until) = (AT, datetime!(2026-12-04 12:01 UTC));
+    let later = datetime!(2026-12-04 12:02 UTC);
+    let mut tx = uow.begin().await.unwrap();
+    let uploads = tx.uploads();
+    uploads.insert(&up).await.unwrap();
+
+    assert!(
+        !uploads
+            .take_lease(b, up.id, first, (now, until))
+            .await
+            .unwrap(),
+        "tenant scoped"
+    );
+    assert!(
+        uploads
+            .take_lease(a, up.id, first, (now, until))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !uploads
+            .take_lease(a, up.id, second, (now, until))
+            .await
+            .unwrap()
+    );
+    assert!(uploads.renew_lease(a, up.id, first, until).await.unwrap());
+    assert!(!uploads.renew_lease(a, up.id, second, until).await.unwrap());
+
+    // The holder saves at the offset it started from, which releases the lease.
+    let mut next = up.clone();
+    next.offset = 5 << 20;
+    assert!(!uploads.update_leased(&next, 0, second).await.unwrap());
+    assert!(!uploads.update_leased(&next, 7, first).await.unwrap());
+    assert_eq!(uploads.get(a, up.id).await.unwrap(), Some(up.clone()));
+    assert!(uploads.update_leased(&next, 0, first).await.unwrap());
+    assert_eq!(uploads.get(a, up.id).await.unwrap(), Some(next.clone()));
+    assert!(
+        !uploads.renew_lease(a, up.id, first, until).await.unwrap(),
+        "released"
+    );
+
+    // A lapsed lease goes to the next taker; the old holder can neither renew nor save.
+    assert!(
+        uploads
+            .take_lease(a, up.id, first, (now, until))
+            .await
+            .unwrap()
+    );
+    assert!(
+        uploads
+            .take_lease(a, up.id, second, (later, later))
+            .await
+            .unwrap()
+    );
+    assert!(!uploads.renew_lease(a, up.id, first, later).await.unwrap());
+    up = next.clone();
+    next.offset = 10 << 20;
+    assert!(
+        !uploads
+            .update_leased(&next, up.offset, first)
+            .await
+            .unwrap()
+    );
+    uploads.release_lease(a, up.id, first).await.unwrap();
+    assert!(
+        !uploads
+            .take_lease(a, up.id, first, (now, until))
+            .await
+            .unwrap(),
+        "still held"
+    );
+    uploads.release_lease(a, up.id, second).await.unwrap();
+    assert!(
+        uploads
+            .take_lease(a, up.id, first, (now, until))
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+}
+
 fn version(tenant: TenantId, file: NodeId, n: u128, number: u32) -> Version {
     Version {
         id: VersionId::from_uuid(Uuid::from_u128(n)),
