@@ -14,6 +14,8 @@ on:
       - deploy/compose.yaml
       - crates/adapters/auth-pyloros/**
       - crates/application/src/rebac_contract.rs
+      - crates/application/src/ports/rebac.rs
+      - crates/domain/src/rebac.rs
       - crates/application/src/fakes/rebac.rs
       - web/tests/stack/clone-pyloros.sh
       - .github/actions/setup-rust/**

@@ -105,7 +105,9 @@ impl ObjectRef {
         }
     }
 
-    /// An object `lookup` answered with: of the lookup's type, in the lookup's tenant.
+    /// An object `lookup` answered with: of the lookup's type, labelled with the lookup's
+    /// tenant. The label is not a check: the backend's graph spans tenants, so the id must be
+    /// re-scoped against Postgres before use.
     pub fn found_by(lookup: &Lookup, id: Uuid) -> Self {
         Self::new(lookup.tenant, lookup.ty, id)
     }
