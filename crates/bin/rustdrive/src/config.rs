@@ -504,7 +504,8 @@ impl Config {
         if needs_db && self.database.url.is_none() {
             missing.push("database.url");
         }
-        if roles.contains(Role::Api) {
+        // The worker needs blob storage too: the upload expiry task deletes staged objects.
+        if needs_db {
             if self.blob.endpoint.is_none() {
                 missing.push("blob.endpoint");
             }
@@ -514,9 +515,9 @@ impl Config {
             if self.blob.secret_access_key.is_none() {
                 missing.push("blob.secret_access_key");
             }
-            if self.identity.issuer.is_none() {
-                missing.push("identity.issuer");
-            }
+        }
+        if roles.contains(Role::Api) && self.identity.issuer.is_none() {
+            missing.push("identity.issuer");
         }
         if missing.is_empty() {
             Ok(())
@@ -734,7 +735,9 @@ mod tests {
         let worker_only: RoleSet = "worker".parse().unwrap();
         let err = c.validate_for(&worker_only).unwrap_err().to_string();
         assert!(
-            err.contains("database.url") && !err.contains("blob.endpoint"),
+            err.contains("database.url")
+                && err.contains("blob.endpoint")
+                && !err.contains("identity.issuer"),
             "{err}"
         );
     }

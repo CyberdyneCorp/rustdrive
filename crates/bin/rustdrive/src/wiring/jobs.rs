@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_application::jobs::{Backoff, JobRegistry, JobRunner, KindOverrides, WorkerSettings};
-use rustdrive_application::ports::SingletonLock;
 use rustdrive_application::ports::clock::SystemClock;
+use rustdrive_application::ports::{BlobStore, Clock, SingletonLock};
+use rustdrive_application::usecases::upload::UploadExpiry;
 use rustdrive_postgres::{Database, PgSingletonLock};
 
 use crate::config::{Config, JobsConfig};
@@ -26,12 +27,11 @@ pub fn registry(config: &Config, db: &Database) -> anyhow::Result<JobRegistry> {
 }
 
 /// Registers every job handler and singleton task (one line per kind or task).
-#[allow(
-    clippy::unnecessary_wraps,
-    clippy::needless_pass_by_ref_mut,
-    reason = "registration is fallible and mutates the registry once handlers are added"
-)]
-fn register(_registry: &mut JobRegistry, _config: &Config, _db: &Database) -> anyhow::Result<()> {
+fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyhow::Result<()> {
+    let uow = super::postgres::unit_of_work(db);
+    let blobs: Arc<dyn BlobStore> = Arc::new(super::blob::blob_store(config)?);
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    registry.register_singleton(Arc::new(UploadExpiry::new(uow, blobs, clock)))?;
     Ok(())
 }
 
