@@ -55,6 +55,6 @@ Pyloros must allow the app origin for CORS, because the browser calls its discov
 
 ## Tests
 
-`web/playwright.config.ts` runs this Caddyfile in Docker against a fresh build, a fake Pyloros and a fake API. The specs check that the CSP header is strict, that an injected inline script is blocked, that a name containing a script tag renders as text, that no token reaches web storage, and that an upload interrupted by a reload resumes. Run them with `cd web && npm run build && npm run test:e2e`. Without Docker, `E2E_APP_SERVER=preview npm run test:e2e` serves the build with `vite preview` instead; it sends no CSP, so the two CSP specs skip.
+`web/playwright.config.ts` runs this Caddyfile in Docker against a fresh build, a fake Pyloros and a fake API. The specs check that the CSP header is strict, that an injected inline script is blocked, that a name containing a script tag renders as text, that no token reaches web storage, that an upload interrupted by a reload resumes, and that the public share-link and file-request pages render under the CSP without a sign-in or a bearer token. Run them with `cd web && npm run build && npm run test:e2e`. Without Docker, `E2E_APP_SERVER=preview npm run test:e2e` serves the build with `vite preview` instead; it sends no CSP, so the two CSP specs skip.
 
 `web/playwright.stack.config.ts` runs the drive flows against the compose stack with this Caddyfile (`web` profile) and a real Pyloros; see [web/README.md](../../web/README.md#tests-against-the-compose-stack).

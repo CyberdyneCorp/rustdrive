@@ -62,7 +62,7 @@ The app is split so that the logic runs, and is tested, without a browser:
 
 ### Dependency injection
 
-`src/lib/di.ts` builds the services once per page load: it fetches `/config.json` (issuer, client ID, API base URL), then creates `PylorosAuthService`, `createApiFetch` on top of it, the drive, versions, download, upload (tus) and change-feed services. The root layout calls `loadServices()` before anything renders; pages and `DriveBrowserPage` then call `services()` and pass what each view model needs to its constructor. Nothing else creates a service, so a test or a new screen swaps an implementation by passing a different object. The upload queue and the change feed are created once per page load, so uploads keep running and one poller serves every open screen while the user navigates.
+`src/lib/di.ts` builds the services once per page load: it fetches `/config.json` (issuer, client ID, API base URL), then creates `PylorosAuthService`, `createApiFetch` on top of it, the drive, versions, download, upload (tus) and change-feed services. The root layout calls `loadServices()` before anything renders; pages and `DriveBrowserPage` then call `services()` and pass what each view model needs to its constructor. Nothing else creates a service, so a test or a new screen swaps an implementation by passing a different object. The public pages use `loadPublicServices()` / `publicServices()` instead (see [Public pages](#public-pages)), which build no auth service. The upload queue and the change feed are created once per page load, so uploads keep running and one poller serves every open screen while the user navigates.
 
 ## Layout
 
@@ -72,10 +72,13 @@ src/lib/
                 drive/ (DriveApi, download), versions/, changes/ (ChangeFeed), upload/ (tus)
   viewmodels/   one class per screen (*.svelte.ts, runes): ShellVM, AuthCallbackVM, ErrorPresenterVM,
                 drive/ (DriveListVM, DriveBrowserVM, DriveOperationsVM, DriveTrashVM), upload/, versions/
-  views/        .svelte components that only render and bind; drive/DriveBrowserPage wires a screen
+  views/        .svelte components that only render and bind; drive/DriveBrowserPage wires a screen;
+                public/ (layout and loading/failure frame of the share-link and file-request pages)
+  api/          generated/ (OpenAPI types), public.ts (PublicApiClient), publicErrors.ts
   testing/      fakes for tests: FakePyloros, MemoryStorage, FakeTimers
   di.ts         wires the services once per page load
-src/routes/     thin pages: /, /drives/[driveId], /drives/[driveId]/folders/[folderId], /drives/[driveId]/trash
+src/routes/     thin pages: /, /drives/[driveId], /drives/[driveId]/folders/[folderId], /drives/[driveId]/trash,
+                and the public /s/[token] and /r/[token]
 tests/e2e/      Playwright specs with a fake issuer (FakePyloros) and a fake API (drive listing, tus uploads)
 tests/stack/    Playwright drive flows against the compose stack and a real Pyloros
 tests/*.test.ts Vitest checks of the repository itself (this README against web.yml)
@@ -94,13 +97,22 @@ In-memory fakes of the drive services sit next to the real ones (`FakeDriveApi`,
 - A reload loses the tokens; the shell then signs in again, which Pyloros answers without a prompt while its own session lasts.
 - The access token is refreshed 30 s before it expires, or after the API answered 401. Refresh tokens rotate, so only one refresh runs at a time. A rejected refresh ends the session and the screen offers to sign in again; a network failure keeps the session.
 - Sign-out forgets the tokens, revokes the refresh token and goes to Pyloros' end-session endpoint, which returns to `/signed-out`.
-- The shell guards every route except `/auth/callback` and `/signed-out`, and only returns to paths on the app origin.
+- The shell guards every route except `/auth/callback`, `/signed-out` and the [public pages](#public-pages), and only returns to paths on the app origin.
 
 ## Errors
 
 API calls go through `createApiFetch`, which turns non-2xx responses into `ApiError` (RFC 9457 problem details plus `Retry-After`). Screens run their commands through `ErrorPresenterVM`: it shows only the problem `title`, keeps the screen's previous state, and offers a retry for network failures, 408, 429 and 5xx, enabled once the `Retry-After` delay has passed. A 401 that remains after the forced token refresh asks the user to sign in again.
 
 `createApiFetch` only accepts paths that start with a single `/` and stay on the API origin, so the bearer token never leaves it. Its retry after a 401 re-sends the request, so a `ReadableStream` body is not retried; pass a `Blob`, `ArrayBuffer` or string to get the retry.
+
+## Public pages
+
+`/s/[token]` (share link) and `/r/[token]` (file request) are for visitors without an account, so the root layout renders them without the app shell: no session bar, no sign-in, and the auth service is never loaded for them (`isPublicLinkPath` in `models/auth/guard.ts`). Their layout (`views/public/PublicLayout.svelte`) loads `/config.json` through `loadPublicServices()`, which builds only `PublicApiClient`.
+
+- **`PublicApiClient`** (`api/public.ts`) calls `/v1/s/{token}...` and `/v1/r/{token}...` with the token as the only credential. It is built from the API base URL alone, removes any `Authorization` header a caller passes and sends no cookies (`credentials: 'omit'`), so a signed-in visitor's token never reaches a public endpoint. The token is percent-encoded as one path segment; an empty or dot-segment token is treated as unknown (404) without a request. Failures reject with `ApiError`, as in `createApiFetch`.
+- **Loading and failures.** `views/public/PublicTokenPage.svelte` loads what the token points to and shows a loading state, then the page, or a failure from the error presenter with fixed wording (`api/publicErrors.ts`): 404 says the link or request does not exist, 410 that it has expired, was turned off or is closed (no retry, and no node data), 429 offers a retry once `Retry-After` has passed. Other failures show the presenter's title.
+- **Not built yet.** The pages show only a heading. `PublicLinkVM` (preview, folder contents, password prompt, downloads) and `PublicUploadVM` (tus uploads with the request token, client-side limits, receipts, sign-in when the request requires it) replace the page bodies. The response types are local stand-ins in `api/public.ts` until the phase-2 DTOs are in `api/generated`.
+- **CSP.** The pages are client-side routes served as `index.html`, and they call only the API origin, which `connect-src` already allows. `tests/e2e/public-routes.spec.ts` opens them under the Caddy CSP and checks that they start no sign-in, send no `Authorization` header and cause no CSP violation.
 
 ## Drive browser
 
