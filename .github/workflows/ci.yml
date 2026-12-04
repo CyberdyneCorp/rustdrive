@@ -30,13 +30,28 @@ jobs:
       - uses: ./.github/actions/setup-rust
       - run: cargo fmt --all --check
 
+  # Also the backend cognitive-complexity gate (task 14.4): clippy::cognitive_complexity is on for
+  # every crate, with the threshold in clippy.toml, so -D warnings fails any function above it.
   clippy:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Clippy, including cognitive complexity <= 15
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  # The gate's configuration: thresholds (backend 15, frontend 12), the lint inherited by every
+  # crate, and a reason on every exemption. The web limit is enforced by `npm run lint` (web.yml).
+  complexity-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python3 scripts/check_complexity_gate.py
 
   test:
     runs-on: ubuntu-24.04
@@ -51,9 +66,52 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+      # Dev-mode Vault (in memory, root token below), so the KMS suite runs its vault-transit leg.
+      vault:
+        image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+        env:
+          VAULT_DEV_ROOT_TOKEN_ID: rustdrive-dev-root
+          VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+          SKIP_SETCAP: "true"
+        ports: ["8200:8200"]
+        options: >-
+          --health-cmd "wget -q -O /dev/null http://127.0.0.1:8200/v1/sys/health" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      RUSTDRIVE_TEST_VAULT_ADDR: http://127.0.0.1:8200
+      RUSTDRIVE_TEST_VAULT_TOKEN: rustdrive-dev-root
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+      # The named steps below skip nothing silently: run_named_tests.sh fails unless every named
+      # test ran and passed, and the services they need are checked first.
+      - name: Services are reachable (PostgreSQL, Vault)
+        run: |
+          psql "$RUSTDRIVE_TEST_DATABASE_URL" -qtAc 'select 1'
+          curl -fsS -o /dev/null "$RUSTDRIVE_TEST_VAULT_ADDR/v1/sys/health"
+      - name: KMS suite on vault-transit (task 3.1)
+        run: >-
+          scripts/run_named_tests.sh rustdrive-kms suite
+          vault_transit_passes_the_suite
+          vault_transit_unwraps_values_wrapped_before_a_key_rotation
+          vault_transit_signatures_survive_a_signing_key_rotation
+          vault_transit_reports_a_missing_key_as_internal_not_integrity
+          vault_transit_refuses_a_bad_token
+      - name: Audit tamper detection (task 14.2)
+        run: |
+          scripts/run_named_tests.sh rustdrive-postgres audit \
+            a_row_edited_in_the_database_fails_verification_at_its_seq \
+            a_rehashed_rewrite_without_its_checkpoints_fails_verification
+          scripts/run_named_tests.sh rustdrive-http admin_audit \
+            verify_reports_an_intact_chain_and_a_tampered_one
+      - name: Crypto-shredding (task 14.2)
+        run: |
+          scripts/run_named_tests.sh rustdrive-postgres key_rotation \
+            shredding_the_tenant_makes_old_content_unreadable_and_keeps_writes_working
+          scripts/run_named_tests.sh rustdrive-http admin_keys \
+            shredding_a_blob_makes_its_versions_gone \
+            shredding_the_tenant_needs_the_tenant_id_as_confirmation
+          scripts/run_named_tests.sh rustdrive-http content \
+            shredded_content_is_410_content_destroyed
       # RustFS so the S3-backed tests (process tests: migrate, serve, SIGTERM drain) run instead of
       # skipping. The full 2 GiB case runs in blob-conformance; here it is kept small.
       - name: Start RustFS
@@ -72,6 +130,46 @@ jobs:
           RUSTDRIVE_REQUIRE_CONFORMANCE: "1"
           RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
           RUSTDRIVE_CONFORMANCE_LARGE_BYTES: "67108864"
+
+  # Tasks 7.7 and 9.4: a real server (api and worker roles) on PostgreSQL and RustFS runs the
+  # examples of docs/api/files.md and docs/api/changes.md. There is no Pyloros here: the
+  # test_issuer example serves a JWKS and mints the token, which the server verifies normally.
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Start RustFS
+        run: |
+          docker run -d --name blob -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      - run: cargo build --locked -p rustdrive --bin rustdrive --example test_issuer
+      - name: Smoke tests (docs/api/files.md, docs/api/changes.md)
+        run: scripts/smoke/run.sh
+        env:
+          SMOKE_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+          SMOKE_S3_ENDPOINT: http://127.0.0.1:9000
+      - name: RustFS logs
+        if: failure()
+        run: docker logs blob
 
   migrate-check:
     runs-on: ubuntu-24.04
