@@ -15,7 +15,7 @@ These are the commands CI runs (`.github/workflows/web.yml`):
 | `npm run lint` | ESLint, including cognitive complexity ≤ 12 per function and no `{@html}` |
 | `npm test` | Vitest: models, view models (fake services, no DOM) and views (Testing Library, jsdom) |
 | `npm run build` | Static build into `build/`, plus `build/csp-script-src.txt` (hash of the inline bootstrap script for the CSP) |
-| `npx playwright install --with-deps chromium` then `npm run test:e2e` | Playwright against `build/` served by `deploy/web/Caddyfile` (Docker) and a fake Pyloros. Run `npm run build` first |
+| `npx playwright install --with-deps chromium` then `npm run test:e2e` | Playwright against `build/` served by `deploy/web/Caddyfile` (Docker), a fake Pyloros and a fake API. Run `npm run build` first. Without Docker: `E2E_APP_SERVER=preview npm run test:e2e` (`vite preview`, no CSP; the CSP specs skip) |
 
 ## Local development
 
@@ -38,7 +38,7 @@ src/lib/
   testing/      fakes for tests: FakePyloros, MemoryStorage, FakeTimers
   di.ts         wires the services once per page load
 src/routes/     thin pages: /, /drives/[driveId], /drives/[driveId]/folders/[folderId], /drives/[driveId]/trash
-tests/e2e/      Playwright specs and the fake issuer server
+tests/e2e/      Playwright specs with a fake issuer (FakePyloros) and a fake API (drive listing, tus uploads)
 ```
 
 In-memory fakes of the drive services sit next to the real ones (`FakeDriveApi`, `FakeVersionsApi`, `FakeChangesApi`, `FakeUploadService`, `FakeTusServer`), so view-model tests run without a browser or a server.

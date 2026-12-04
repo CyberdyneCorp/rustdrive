@@ -1,0 +1,189 @@
+/**
+ * A small Rustdrive API for the Playwright suite, run by playwright.config.ts with
+ * `node tests/e2e/fake-api.ts` (Node strips the types). It serves one personal drive with an empty
+ * root folder, an empty change feed, and tus 1.0 uploads at `/v1/uploads` with the server's chunk
+ * rule (every chunk but the last a multiple of 5 MiB). A finished upload is listed in the root.
+ * Every `/v1` request needs a bearer token; which one is not checked, only recorded.
+ *
+ * Test hooks, outside `/v1`:
+ * - `GET /__uploads`: each upload's offset and length, and every upload request in arrival order
+ *   (method, `Upload-Offset`, bearer token).
+ * - `PUT /__hold`, `DELETE /__hold`: while held, a PATCH past the first chunk gets no answer, so a
+ *   spec can reload the page mid-upload at a known offset. A held request is never answered.
+ */
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { API_PORT, API_URL, APP_ORIGIN } from './env.ts';
+
+const CHUNK_MULTIPLE = 5 * 1024 * 1024;
+const AT = '2026-12-01T10:00:00Z';
+const DRIVE = { id: 'drive-e2e', name: 'E2E Drive', kind: 'personal', rootId: 'root-e2e', access: 'manage', createdAt: AT };
+
+interface Upload {
+	id: string;
+	length: number;
+	offset: number;
+	name: string;
+}
+
+interface UploadRequest {
+	method: string;
+	offset: number | null;
+	token: string;
+}
+
+type Reply = { status: number; headers?: Record<string, string>; body?: unknown } | 'hold';
+
+const CORS = {
+	'access-control-allow-origin': APP_ORIGIN,
+	'access-control-allow-methods': 'GET, POST, HEAD, PATCH, DELETE',
+	'access-control-allow-headers':
+		'authorization, accept, content-type, idempotency-key, if-match, tus-resumable, upload-length, upload-metadata, upload-offset',
+	'access-control-expose-headers': 'location, tus-resumable, upload-length, upload-offset',
+	vary: 'Origin'
+};
+
+function fileEntry(id: string, name: string, kind: 'file' | 'folder', size: number, parentId: string | null) {
+	return {
+		id,
+		name,
+		kind,
+		size,
+		parentId,
+		driveId: DRIVE.id,
+		etag: `e-${id}`,
+		starred: false,
+		trashed: false,
+		confidential: false,
+		createdBy: 'e2e-user',
+		createdAt: AT,
+		modifiedAt: AT
+	};
+}
+
+const ROOT = fileEntry(DRIVE.rootId, DRIVE.name, 'folder', 0, null);
+const files: Array<ReturnType<typeof fileEntry>> = [];
+const uploads = new Map<string, Upload>();
+const uploadRequests: UploadRequest[] = [];
+let held = false;
+let nextId = 1;
+
+function problem(status: number, code: string, title: string): Reply {
+	return { status, headers: { 'content-type': 'application/problem+json' }, body: { status, code, title } };
+}
+
+const notFound = () => problem(404, 'not_found', 'Not found.');
+
+/** `Upload-Metadata`: comma-separated `key base64value` pairs. */
+function metadata(header: string | undefined): Record<string, string> {
+	const pairs = (header ?? '').split(',').map((pair) => pair.trim().split(' '));
+	return Object.fromEntries(pairs.map(([key, value]) => [key, Buffer.from(value ?? '', 'base64').toString()]));
+}
+
+async function bodySize(req: IncomingMessage): Promise<number> {
+	let size = 0;
+	for await (const chunk of req) size += (chunk as Buffer).length;
+	return size;
+}
+
+function createUpload(req: IncomingMessage): Reply {
+	const id = `upload-${nextId++}`;
+	const name = metadata(req.headers['upload-metadata'] as string | undefined).name ?? 'unnamed';
+	uploads.set(id, { id, length: Number(req.headers['upload-length']), offset: 0, name });
+	return { status: 201, headers: { location: `${API_URL}/v1/uploads/${id}`, 'tus-resumable': '1.0.0' } };
+}
+
+async function patchUpload(req: IncomingMessage, upload: Upload): Promise<Reply> {
+	if (held && upload.offset > 0) return 'hold';
+	const size = await bodySize(req);
+	if (Number(req.headers['upload-offset']) !== upload.offset) return problem(409, 'offset_mismatch', 'Offset mismatch.');
+	const last = upload.offset + size === upload.length;
+	if (!last && size % CHUNK_MULTIPLE !== 0) return problem(400, 'invalid_request', 'Bad chunk size.');
+	upload.offset += size;
+	if (last) files.push(fileEntry(`file-${upload.id}`, upload.name, 'file', upload.length, DRIVE.rootId));
+	return { status: 204, headers: { 'upload-offset': String(upload.offset), 'tus-resumable': '1.0.0' } };
+}
+
+async function tus(req: IncomingMessage, id: string | undefined): Promise<Reply> {
+	if (req.method === 'POST' && !id) return createUpload(req);
+	const upload = uploads.get(id ?? '');
+	if (!upload) return notFound();
+	const offsets = { 'upload-offset': String(upload.offset), 'upload-length': String(upload.length) };
+	switch (req.method) {
+		case 'HEAD':
+			return { status: 200, headers: { ...offsets, 'cache-control': 'no-store', 'tus-resumable': '1.0.0' } };
+		case 'PATCH':
+			return patchUpload(req, upload);
+		case 'DELETE':
+			uploads.delete(upload.id);
+			return { status: 204, headers: { 'tus-resumable': '1.0.0' } };
+		default:
+			return problem(405, 'invalid_request', 'Method not allowed.');
+	}
+}
+
+/** The read-only drive endpoints the browser screen calls. */
+function read(url: URL): Reply {
+	const [, , resource, id] = url.pathname.split('/');
+	const json = (body: unknown): Reply => ({ status: 200, body });
+	switch (`${resource}/${id ?? ''}`) {
+		case 'drives/':
+			return json({ drives: [DRIVE] });
+		case `drives/${DRIVE.id}`:
+			return json(DRIVE);
+		case `files/${ROOT.id}`:
+			return json(ROOT);
+		case 'files/':
+			return url.searchParams.get('parentId') === ROOT.id ? json({ files }) : notFound();
+		case 'changes/start-cursor':
+			return json({ cursor: 'c0' });
+		case 'changes/':
+			return json({ changes: [], nextCursor: 'c0' });
+		default: {
+			const file = files.find((f) => `files/${f.id}` === `${resource}/${id}`);
+			return file ? json(file) : notFound();
+		}
+	}
+}
+
+function hooks(req: IncomingMessage, url: URL): Reply {
+	if (url.pathname === '/__uploads') return { status: 200, body: { uploads: [...uploads.values()], requests: uploadRequests } };
+	if (url.pathname === '/__hold') {
+		held = req.method === 'PUT';
+		return { status: 204 };
+	}
+	return notFound();
+}
+
+async function api(req: IncomingMessage, url: URL): Promise<Reply> {
+	const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+	if (!token) return problem(401, 'unauthenticated', 'Sign in.');
+	const [, , resource, id] = url.pathname.split('/');
+	if (resource !== 'uploads') return req.method === 'GET' ? read(url) : problem(405, 'invalid_request', 'Method not allowed.');
+	const offset = req.headers['upload-offset'];
+	uploadRequests.push({ method: req.method ?? '', offset: offset === undefined ? null : Number(offset), token });
+	return tus(req, id);
+}
+
+function send(res: ServerResponse, reply: Reply): void {
+	if (reply === 'hold') return;
+	const headers: Record<string, string> = { ...CORS, ...reply.headers };
+	if (reply.body === undefined) {
+		res.writeHead(reply.status, headers).end();
+		return;
+	}
+	headers['content-type'] ??= 'application/json';
+	res.writeHead(reply.status, headers).end(JSON.stringify(reply.body));
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+	const url = new URL(req.url ?? '/', API_URL);
+	if (req.method === 'OPTIONS') return send(res, { status: 204 });
+	send(res, url.pathname.startsWith('/v1/') ? await api(req, url) : hooks(req, url));
+}
+
+createServer((req, res) => {
+	handle(req, res).catch((error: unknown) => {
+		console.error(error);
+		res.writeHead(500).end();
+	});
+}).listen(API_PORT, '127.0.0.1', () => console.log(`fake API on ${API_URL}`));

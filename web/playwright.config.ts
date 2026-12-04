@@ -1,24 +1,30 @@
 import { resolve } from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
-import { API_URL, APP_ORIGIN, APP_PORT, CLIENT_ID, ISSUER } from './tests/e2e/env.ts';
+import { API_URL, APP_ORIGIN, APP_PORT, APP_SERVER, CLIENT_ID, ISSUER } from './tests/e2e/env.ts';
 
 /** The same pinned image deploy/web/README.md documents for serving the app. */
 const CADDY_IMAGE = 'caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0';
 const CONTAINER = 'rustdrive-web-e2e';
 
-// The built app (npm run build) is served by Caddy with deploy/web/Caddyfile, so the specs run
-// against the real CSP. Needs Docker.
+const appEnv = {
+	RUSTDRIVE_IDENTITY__ISSUER: ISSUER,
+	RUSTDRIVE_PYLOROS_WEB_CLIENT_ID: CLIENT_ID,
+	RUSTDRIVE_API_URL: API_URL
+};
+
+// By default the built app (npm run build) is served by Caddy with deploy/web/Caddyfile, so the
+// specs run against the real CSP. Needs Docker. E2E_APP_SERVER=preview serves it with vite preview.
 const caddy = [
+	`docker rm -f ${CONTAINER} >/dev/null 2>&1;`,
 	'docker run --rm',
 	`--name ${CONTAINER}`,
 	`-p 127.0.0.1:${APP_PORT}:8080`,
-	`-e RUSTDRIVE_IDENTITY__ISSUER=${ISSUER}`,
-	`-e RUSTDRIVE_PYLOROS_WEB_CLIENT_ID=${CLIENT_ID}`,
-	`-e RUSTDRIVE_API_URL=${API_URL}`,
+	...Object.keys(appEnv).map((name) => `-e ${name}`),
 	`-v "${resolve('build')}:/srv:ro"`,
 	`-v "${resolve('../deploy/web/Caddyfile')}:/etc/caddy/Caddyfile:ro"`,
 	CADDY_IMAGE
 ].join(' ');
+const preview = `npx vite preview --host 127.0.0.1 --port ${APP_PORT} --strictPort`;
 
 export default defineConfig({
 	testDir: 'tests/e2e',
@@ -38,7 +44,13 @@ export default defineConfig({
 			reuseExistingServer: false
 		},
 		{
-			command: `docker rm -f ${CONTAINER} >/dev/null 2>&1; ${caddy}`,
+			command: 'node tests/e2e/fake-api.ts',
+			url: `${API_URL}/__uploads`,
+			reuseExistingServer: false
+		},
+		{
+			command: APP_SERVER === 'caddy' ? caddy : preview,
+			env: appEnv,
 			url: `${APP_ORIGIN}/config.json`,
 			reuseExistingServer: false,
 			timeout: 120_000,
