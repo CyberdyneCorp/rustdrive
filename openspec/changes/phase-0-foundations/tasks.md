@@ -34,8 +34,8 @@
 
 ## 5. Continuous integration
 
-- [ ] 5.1 Add `.github/workflows/ci.yml` with fmt, clippy, test, migrate-check, blob-conformance (rustfs, minio matrix), image-pin lint, dependency-direction check and `openspec validate --all --strict`; verify a pull request runs every job green
-- [ ] 5.2 Verify the gate blocks bad input: a branch with a clippy warning and a branch with a scenario-less requirement each fail CI on the right step
+- [x] 5.1 Add `.github/workflows/ci.yml` with fmt, clippy, test, migrate-check, blob-conformance (rustfs, minio matrix), image-pin lint, dependency-direction check and `openspec validate --all --strict`; verify a pull request runs every job green
+- [x] 5.2 Verify the gate blocks bad input: a branch with a clippy warning and a branch with a scenario-less requirement each fail CI on the right step
 
 ## 6. Exit gate
 
