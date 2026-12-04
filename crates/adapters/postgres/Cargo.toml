@@ -22,6 +22,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
+futures.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 uuid.workspace = true

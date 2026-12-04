@@ -14,6 +14,7 @@ pub mod tenancy;
 pub mod tree;
 pub mod upload;
 pub mod versions;
+pub mod virus_scan;
 
 use std::sync::Arc;
 use std::time::Duration;

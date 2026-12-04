@@ -104,6 +104,8 @@ event_kinds! {
     FileRequestCreated => "file_request.created", Readers, true;
     FileRequestClosed => "file_request.closed", Readers, true;
     FileRequestUploadReceived => "file_request.upload_received", Readers, false;
+    // A quarantined upload the virus scan flagged, deleted before anyone could see it.
+    FileInfected => "file.infected", Hidden, true;
 }
 
 impl fmt::Display for EventKind {
@@ -275,6 +277,14 @@ mod tests {
             EventKind::FileStarred.feed_visibility(),
             FeedVisibility::Actor
         );
+    }
+
+    #[test]
+    fn an_infected_upload_is_audited_and_never_in_the_feed() {
+        let k = EventKind::FileInfected;
+        assert_eq!(EventKind::parse("file.infected"), Some(k));
+        assert!(k.always_audited());
+        assert_eq!(k.feed_visibility(), FeedVisibility::Hidden);
     }
 
     #[test]

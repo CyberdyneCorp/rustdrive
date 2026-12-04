@@ -145,7 +145,11 @@ async fn list_all(
 /// Items inside the subtree that were trashed on their own (before their folder) are trash
 /// roots the user still sees in the trash: they move, still trashed, to the drive root
 /// instead of dying with the folder, so restoring them later lands at the root (decision A13).
-async fn remove_subtree(tx: &mut dyn Tx, tenant: TenantId, id: NodeId) -> Result<usize, AppError> {
+pub(crate) async fn remove_subtree(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    id: NodeId,
+) -> Result<usize, AppError> {
     rescue_trash_roots(tx, tenant, id).await?;
     let deleted: Vec<DeletedNode> = tx.tree().delete_subtree(tenant, id).await?;
     for blob in deleted.iter().flat_map(|d| &d.blobs) {
