@@ -21,6 +21,8 @@ use rustdrive_application::ports::BlobStore;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::hook_runner::AcceptAll;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
+use rustdrive_application::ports::kms::KmsKeyId;
+use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_http::AppState;
 use rustdrive_postgres::Database;
 
@@ -41,8 +43,9 @@ pub fn app_state(config: &Config, db: &Database, blobs: Arc<dyn BlobStore>) -> A
         ids: Arc::new(UuidV7Ids),
         settings: config.app_settings(),
     };
+    let tenants = Provisioner::new(&services, KmsKeyId(config.kms.key_id.clone()));
     AppState {
-        auth: auth::authenticator(config),
+        auth: auth::authenticator(config, Arc::new(tenants)),
         services: Arc::new(services),
     }
 }
