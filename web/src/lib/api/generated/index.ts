@@ -5,6 +5,10 @@
  * runs before every `npm run check`; never edit it by hand. CI regenerates it and fails when the
  * committed copy differs (`.github/workflows/openapi.yml`).
  *
+ * The `overrides` block in `package.json` exists only because openapi-typescript 7.13.0 declares
+ * a `typescript ^5.x` peer while the app is on TypeScript 6; it makes the generator use the app's
+ * compiler. Drop it once openapi-typescript accepts TypeScript 6 as a peer.
+ *
  * This file is hand-written: it names the generated types and ties them to the app's models, so
  * an API change that drops or retypes a field the app reads fails `npm run check`.
  */
