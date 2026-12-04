@@ -203,6 +203,7 @@ pub async fn put_member(
         drive: id,
         subject: member.subject.clone(),
         previous,
+        after: Some(member.clone()),
         actor: ctx.subject.clone(),
     };
     s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
@@ -241,6 +242,7 @@ pub async fn remove_member(
         drive: id,
         subject: subject.clone(),
         previous: Some(member),
+        after: None,
         actor: ctx.subject.clone(),
     };
     s.relationships.deliver(ctx.tenant, &pending, &undo).await

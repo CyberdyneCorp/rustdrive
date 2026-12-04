@@ -6,6 +6,7 @@ mod relay;
 mod usecases;
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -28,6 +29,26 @@ pub(super) enum Script {
     Fail(RebacError),
     /// The write lands, but the caller sees a timeout.
     LandThenFail,
+    /// The write hangs until the test resumes it, then times out without landing: the test
+    /// runs a concurrent change between the operation's commit and its compensation.
+    Interleave(Arc<Gate>),
+}
+
+/// Holds a scripted write until the test has made its concurrent change.
+#[derive(Debug, Default)]
+pub(super) struct Gate {
+    started: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+
+impl Gate {
+    /// Runs `change` once the held write has started, then lets the write fail.
+    pub async fn meanwhile<T>(&self, change: impl Future<Output = T>) -> T {
+        self.started.notified().await;
+        let out = change.await;
+        self.resume.notify_one();
+        out
+    }
 }
 
 /// The fake graph, with scripted write failures and a record of delivered batches.
@@ -78,8 +99,14 @@ impl RebacPort for ScriptedGraph {
 
     async fn write(&self, batch: &RelationshipBatch) -> Result<(), RebacError> {
         let next = self.script.lock().unwrap().pop_front();
-        if let Some(Script::Fail(err)) = next {
-            return Err(err);
+        match next {
+            Some(Script::Fail(err)) => return Err(err),
+            Some(Script::Interleave(gate)) => {
+                gate.started.notify_one();
+                gate.resume.notified().await;
+                return Err(RebacError::Unavailable("timed out".into()));
+            }
+            _ => {}
         }
         self.rebac.write(batch).await?;
         self.written.lock().unwrap().push(batch.clone());

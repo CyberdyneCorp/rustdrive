@@ -6,7 +6,13 @@
 //!   tenant shares an object with it (`objects && objects`).
 //! - The relay reads a window of the oldest pending entries `FOR UPDATE`, picks the claimable
 //!   ones in ID order in Rust (an entry behind an untaken older change to one of its objects
-//!   waits), and leases them.
+//!   waits, and so does one before its `retry_at`), and leases them. A row of the window that
+//!   no longer decodes is marked `failed` rather than failing the pass.
+//! - The overlap test runs on a GIN index of the pending entries' `objects` (migration 0350),
+//!   so a large pending set (a backfill) does not slow down the request path's claims. The
+//!   claim gathers the overlapping pending entries in a materialized CTE keyed on the entry's
+//!   own `objects` only: with the ID or tenant range in the same scan, the planner prefers a
+//!   B-tree walk over the whole backlog.
 //!
 //! Times are the database's (`now()`), never the application clock's.
 
@@ -42,6 +48,7 @@ struct Row {
     created_at: Timestamp,
     lease_token: Option<Uuid>,
     lease_until: Option<Timestamp>,
+    retry_at: Option<Timestamp>,
 }
 
 impl Row {
@@ -63,6 +70,7 @@ impl Row {
             last_error: self.last_error,
             created_at: self.created_at,
             lease,
+            retry_at: self.retry_at,
         })
     }
 
@@ -81,6 +89,7 @@ fn state(text: &str) -> Result<OutboxState, AppError> {
         "pending" => Ok(OutboxState::Pending),
         "delivered" => Ok(OutboxState::Delivered),
         "cancelled" => Ok(OutboxState::Cancelled),
+        "failed" => Ok(OutboxState::Failed),
         other => Err(AppError::internal(format!("bad outbox state `{other}`"))),
     }
 }
@@ -112,7 +121,7 @@ fn pick(window: &[OutboxEntry], now: Timestamp, older_than: Duration, limit: usi
         let free = keys.iter().all(|k| !blocked.contains(k));
         let due = match entry.lease {
             Some(lease) => lease.until <= now,
-            None => entry.created_at + older_than <= now,
+            None => entry.created_at + older_than <= now && entry.retry_at.is_none_or(|t| t <= now),
         };
         if taken.len() < limit && free && due {
             taken.push(entry.id.0);
@@ -140,6 +149,36 @@ impl PgTx {
         .map_err(db_err)?;
         Ok(done.rows_affected() == 1)
     }
+
+    /// The window's entries; a row that no longer decodes (a relation written by a newer
+    /// version, a hand-edited payload) is marked failed so it cannot stall every pass.
+    async fn decodable(&mut self, rows: Vec<Row>) -> Result<Vec<OutboxEntry>, AppError> {
+        let mut entries = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id = row.id;
+            match row.into_entry() {
+                Ok(entry) => entries.push(entry),
+                Err(err) => self.fail_undecodable(id, &err.to_string()).await?,
+            }
+        }
+        Ok(entries)
+    }
+
+    async fn fail_undecodable(&mut self, id: i64, error: &str) -> Result<(), AppError> {
+        sqlx::query!(
+            r#"UPDATE relationship_outbox
+               SET state = 'failed', attempts = attempts + 1,
+                   last_error = left('undecodable entry: ' || $2, 2000),
+                   lease_token = NULL, lease_until = NULL
+               WHERE id = $1 AND state = 'pending'"#,
+            id,
+            error,
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -166,7 +205,7 @@ impl RelationshipOutbox for PgTx {
         let row = sqlx::query_as!(
             Row,
             r#"SELECT id, tenant_id, payload, state, attempts, last_error, created_at,
-                      lease_token, lease_until
+                      lease_token, lease_until, retry_at
                FROM relationship_outbox WHERE tenant_id = $1 AND id = $2"#,
             tenant.as_uuid(),
             id.0,
@@ -185,17 +224,19 @@ impl RelationshipOutbox for PgTx {
     ) -> Result<Option<OutboxClaim>, AppError> {
         let row = sqlx::query_as!(
             Row,
-            r#"UPDATE relationship_outbox o
+            r#"WITH sharing AS MATERIALIZED (
+                   SELECT p.id, p.tenant_id FROM relationship_outbox p
+                   WHERE p.state = 'pending' AND p.objects && (
+                       SELECT objects FROM relationship_outbox WHERE tenant_id = $1 AND id = $2))
+               UPDATE relationship_outbox o
                SET lease_token = gen_random_uuid(),
                    lease_until = now() + $3::bigint * interval '1 millisecond'
                WHERE o.tenant_id = $1 AND o.id = $2 AND o.state = 'pending'
                  AND (o.lease_until IS NULL OR o.lease_until <= now())
                  AND NOT EXISTS (
-                     SELECT 1 FROM relationship_outbox p
-                     WHERE p.tenant_id = o.tenant_id AND p.state = 'pending' AND p.id < o.id
-                       AND p.objects && o.objects)
+                     SELECT 1 FROM sharing s WHERE s.tenant_id = o.tenant_id AND s.id < o.id)
                RETURNING id, tenant_id, payload, state, attempts, last_error, created_at,
-                         lease_token, lease_until"#,
+                         lease_token, lease_until, retry_at"#,
             tenant.as_uuid(),
             id.0,
             millis(lease_for),
@@ -216,7 +257,7 @@ impl RelationshipOutbox for PgTx {
         let rows = sqlx::query_as!(
             Row,
             r#"SELECT id, tenant_id, payload, state, attempts, last_error, created_at,
-                      lease_token, lease_until
+                      lease_token, lease_until, retry_at
                FROM relationship_outbox WHERE state = 'pending'
                ORDER BY id LIMIT $1 FOR UPDATE"#,
             window,
@@ -224,10 +265,7 @@ impl RelationshipOutbox for PgTx {
         .fetch_all(self.conn())
         .await
         .map_err(db_err)?;
-        let pending = rows
-            .into_iter()
-            .map(Row::into_entry)
-            .collect::<Result<Vec<_>, _>>()?;
+        let pending = self.decodable(rows).await?;
         let now = sqlx::query_scalar!(r#"SELECT now() AS "now!""#)
             .fetch_one(self.conn())
             .await
@@ -241,7 +279,7 @@ impl RelationshipOutbox for PgTx {
                    lease_until = now() + $2::bigint * interval '1 millisecond'
                WHERE id = ANY($1)
                RETURNING id, tenant_id, payload, state, attempts, last_error, created_at,
-                         lease_token, lease_until"#,
+                         lease_token, lease_until, retry_at"#,
             &taken,
             millis(lease_for),
         )
@@ -264,10 +302,33 @@ impl RelationshipOutbox for PgTx {
         self.finish(claim, OutboxState::Cancelled).await
     }
 
-    async fn record_failure(&mut self, claim: &OutboxClaim, error: &str) -> Result<bool, AppError> {
+    async fn record_failure(
+        &mut self,
+        claim: &OutboxClaim,
+        error: &str,
+        retry_after: Duration,
+    ) -> Result<bool, AppError> {
         let done = sqlx::query!(
             r#"UPDATE relationship_outbox
                SET attempts = attempts + 1, last_error = left($3, 2000),
+                   lease_token = NULL, lease_until = NULL,
+                   retry_at = now() + $4::bigint * interval '1 millisecond'
+               WHERE id = $1 AND state = 'pending' AND lease_token = $2"#,
+            claim.entry.id.0,
+            claim.token.0,
+            error,
+            millis(retry_after),
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn mark_failed(&mut self, claim: &OutboxClaim, error: &str) -> Result<bool, AppError> {
+        let done = sqlx::query!(
+            r#"UPDATE relationship_outbox
+               SET state = 'failed', attempts = attempts + 1, last_error = left($3, 2000),
                    lease_token = NULL, lease_until = NULL
                WHERE id = $1 AND state = 'pending' AND lease_token = $2"#,
             claim.entry.id.0,
@@ -291,5 +352,21 @@ impl RelationshipOutbox for PgTx {
         .await
         .map_err(db_err)?;
         Ok(done.rows_affected() == 1)
+    }
+
+    async fn prune(&mut self, older_than: Duration, limit: u32) -> Result<u64, AppError> {
+        let done = sqlx::query!(
+            r#"DELETE FROM relationship_outbox WHERE id IN (
+                   SELECT id FROM relationship_outbox
+                   WHERE state IN ('delivered', 'cancelled')
+                     AND created_at < now() - $1::bigint * interval '1 millisecond'
+                   ORDER BY created_at LIMIT $2)"#,
+            millis(older_than),
+            i64::from(limit),
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected())
     }
 }

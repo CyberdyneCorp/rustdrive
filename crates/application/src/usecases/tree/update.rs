@@ -118,10 +118,11 @@ where
         star(tx.as_mut(), ctx, cmd.id, starred).await?;
     }
     let after = reload(tx.as_mut(), ctx.tenant, cmd.id).await?;
-    let result = view(tx.as_mut(), ctx, after).await?;
+    let result = view(tx.as_mut(), ctx, after.clone()).await?;
     tx.commit().await?;
     let undo = MoveBack {
         before: node,
+        after,
         actor: ctx.subject.clone(),
         at: s.clock.now(),
     };

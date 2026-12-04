@@ -17,20 +17,24 @@ use rustdrive_application::fakes::{
 };
 use rustdrive_application::jobs::{SingletonRunner, SingletonTask};
 use rustdrive_application::outbox::tuples::{drive_role, parent_of, reparent, writes};
-use rustdrive_application::outbox::{DeliveryTiming, OutboxRelay, RebacBackfill, Relationships};
+use rustdrive_application::outbox::{
+    DeliveryTiming, OutboxPrune, OutboxRelay, RebacBackfill, Relationships, retry_after,
+};
 use rustdrive_application::ports::Decision::{Allowed, Denied};
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::singleton_lock::SingletonGuard;
-use rustdrive_application::ports::{OutboxState, RebacPort};
+use rustdrive_application::ports::{
+    Decision, LookupPage, OutboxState, RebacError, RebacPort, ResourcePage,
+};
 use rustdrive_application::usecases::drives;
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::usecases::tree::{self, CreateFolder, UpdateNode};
 use rustdrive_application::{AppError, ErrorCode, RequestContext, Services, Settings};
 use rustdrive_domain::{
-    Access, Check, DriveRole, Node, NodeId, ObjectRef, OrgId, Relationship, RelationshipBatch,
-    RelationshipOp, Role, Scope, SubjectId,
+    Access, BulkCheck, Check, DriveRole, Lookup, Node, NodeId, ObjectRef, OrgId, Relationship,
+    RelationshipBatch, RelationshipOp, Role, Scope, SubjectId,
 };
 use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgUnitOfWork};
 use sqlx::Connection;
@@ -45,7 +49,66 @@ struct World {
     db: Database,
     services: Services,
     rebac: Arc<FakeRebac>,
+    gated: Arc<Gated>,
     _drop: DropDatabase,
+}
+
+/// The in-memory graph, whose next write can be held until a test has made a concurrent
+/// change and then times out without landing.
+#[derive(Debug)]
+struct Gated {
+    inner: Arc<FakeRebac>,
+    next: std::sync::Mutex<Option<Arc<Gate>>>,
+    /// Every write is rejected (an invalid assignment).
+    rejecting: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Debug, Default)]
+struct Gate {
+    started: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+
+impl Gate {
+    /// Runs `change` once the held write has started, then lets the write fail.
+    async fn meanwhile<T>(&self, change: impl std::future::Future<Output = T>) -> T {
+        self.started.notified().await;
+        let out = change.await;
+        self.resume.notify_one();
+        out
+    }
+}
+
+#[async_trait]
+impl RebacPort for Gated {
+    async fn check(&self, check: &Check) -> Result<Decision, RebacError> {
+        self.inner.check(check).await
+    }
+
+    async fn check_bulk(&self, checks: &BulkCheck) -> Result<Vec<Decision>, RebacError> {
+        self.inner.check_bulk(checks).await
+    }
+
+    async fn lookup_resources(
+        &self,
+        lookup: &Lookup,
+        page: &LookupPage,
+    ) -> Result<ResourcePage, RebacError> {
+        self.inner.lookup_resources(lookup, page).await
+    }
+
+    async fn write(&self, batch: &RelationshipBatch) -> Result<(), RebacError> {
+        let held = self.next.lock().unwrap().take();
+        if let Some(gate) = held {
+            gate.started.notify_one();
+            gate.resume.notified().await;
+            return Err(RebacError::Unavailable("timed out".into()));
+        }
+        if self.rejecting.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(RebacError::Rejected("invalid assignment".into()));
+        }
+        self.inner.write(batch).await
+    }
 }
 
 impl World {
@@ -55,6 +118,11 @@ impl World {
         let kms = Arc::new(FakeKms);
         let uow = Arc::new(PgUnitOfWork::new(&db));
         let rebac = Arc::new(FakeRebac::default());
+        let gated = Arc::new(Gated {
+            inner: rebac.clone(),
+            next: std::sync::Mutex::new(None),
+            rejecting: std::sync::atomic::AtomicBool::new(false),
+        });
         let services = Services {
             uow: uow.clone(),
             authz: Arc::new(PgAuthz::new(&db)),
@@ -65,13 +133,14 @@ impl World {
             hooks: Arc::new(FakeHooks::default()),
             clock: Arc::new(SystemClock),
             ids: Arc::new(UuidV7Ids),
-            relationships: Relationships::new(rebac.clone(), uow, TIMING),
+            relationships: Relationships::new(gated.clone(), uow, TIMING),
             settings: Settings::default(),
         };
         Some(World {
             db,
             services,
             rebac,
+            gated,
             _drop: drop,
         })
     }
@@ -132,13 +201,22 @@ impl World {
             .unwrap()
     }
 
+    /// Holds the next graph write of the request path.
+    fn hold_next_write(&self) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        *self.gated.next.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
     fn graph(&self) -> BTreeSet<Relationship> {
         self.rebac.relationships().into_iter().collect()
     }
 
-    /// Runs the relay once the request path's window and every lease have passed.
+    /// Runs the relay once the request path's window, every lease and a first failure's
+    /// backoff have passed.
     async fn relay(&self) {
-        tokio::time::sleep(TIMING.lease + Duration::from_millis(50)).await;
+        let wait = TIMING.lease.max(retry_after(0));
+        tokio::time::sleep(wait + Duration::from_millis(50)).await;
         let relay = OutboxRelay::new(self.rebac.clone(), self.services.uow.clone(), TIMING);
         run(Arc::new(relay)).await.unwrap();
     }
@@ -225,7 +303,12 @@ async fn entries_round_trip_and_claims_follow_the_delivery_rules() {
             .is_none(),
         "leased"
     );
-    assert!(outbox.record_failure(&first, "timeout").await.unwrap());
+    assert!(
+        outbox
+            .record_failure(&first, "timeout", Duration::ZERO)
+            .await
+            .unwrap()
+    );
     assert!(
         !outbox.mark_delivered(&first).await.unwrap(),
         "the lease is gone"
@@ -376,6 +459,204 @@ async fn a_move_rewrites_one_parent_relationship_in_one_write() {
         .filter(|r| r.object() == ObjectRef::node(&a))
         .collect();
     assert_eq!(parents, [parent_of(&moved).unwrap()]);
+}
+
+#[tokio::test]
+async fn a_promotion_before_the_compensation_of_the_add_is_kept() {
+    let Some(w) = World::new().await else { return };
+    let olga = w.sign_in("olga").await;
+    let team = drives::create_shared_drive(&w.services, &olga, "Team".into())
+        .await
+        .unwrap()
+        .drive;
+    let bob = SubjectId::new("bob");
+    let gate = w.hold_next_write();
+
+    let add = drives::put_member(&w.services, &olga, team.id, bob.clone(), DriveRole::Member);
+    let promote = gate.meanwhile(drives::put_member(
+        &w.services,
+        &olga,
+        team.id,
+        bob.clone(),
+        DriveRole::Organizer,
+    ));
+    let (added, promoted) = tokio::join!(add, promote);
+
+    assert_eq!(added.unwrap_err().code(), ErrorCode::Unavailable);
+    promoted.unwrap();
+    let role: String = sqlx::query_scalar(
+        "SELECT role FROM drive_members WHERE drive_id = $1 AND subject_id = 'bob'",
+    )
+    .bind(team.id.as_uuid())
+    .fetch_one(w.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        role, "organizer",
+        "the compensation left the promotion alone"
+    );
+    w.relay().await;
+    let expected: BTreeSet<Relationship> = drive_role(&team, &bob, DriveRole::Organizer)
+        .unwrap()
+        .into_iter()
+        .collect();
+    let bobs: BTreeSet<Relationship> = w
+        .graph()
+        .into_iter()
+        .filter(|r| r.subject() == expected.first().unwrap().subject())
+        .collect();
+    assert_eq!(bobs, expected);
+}
+
+#[tokio::test]
+async fn a_failed_add_is_reverted_when_nothing_changed_since() {
+    let Some(w) = World::new().await else { return };
+    let olga = w.sign_in("olga").await;
+    let team = drives::create_shared_drive(&w.services, &olga, "Team".into())
+        .await
+        .unwrap()
+        .drive;
+    let gate = w.hold_next_write();
+
+    let add = drives::put_member(
+        &w.services,
+        &olga,
+        team.id,
+        SubjectId::new("bob"),
+        DriveRole::Member,
+    );
+    let (added, ()) = tokio::join!(add, gate.meanwhile(async {}));
+
+    assert_eq!(added.unwrap_err().code(), ErrorCode::Unavailable);
+    assert_eq!(
+        w.count("SELECT count(*) FROM drive_members WHERE subject_id = 'bob'")
+            .await,
+        0,
+        "the member row's version matched, so the add was undone"
+    );
+}
+
+#[tokio::test]
+async fn a_second_move_before_the_compensation_of_the_first_is_kept() {
+    let Some(w) = World::new().await else { return };
+    let ctx = w.sign_in("alice").await;
+    let root = w.root(&ctx).await;
+    let from = w.folder(&ctx, root, "a").await;
+    let first_target = w.folder(&ctx, root, "b").await;
+    let last_target = w.folder(&ctx, root, "c").await;
+    let x = w.folder(&ctx, from.id, "x").await;
+    let to = |parent: NodeId| UpdateNode {
+        parent: Some(parent),
+        ..UpdateNode::new(x.id)
+    };
+    let gate = w.hold_next_write();
+
+    let first = tree::update_node(&w.services, &ctx, to(first_target.id), |_| Ok(()));
+    let second = gate.meanwhile(tree::update_node(
+        &w.services,
+        &ctx,
+        to(last_target.id),
+        |_| Ok(()),
+    ));
+    let (first, second) = tokio::join!(first, second);
+
+    assert_eq!(first.unwrap_err().code(), ErrorCode::Unavailable);
+    let moved = second.unwrap().node;
+    let parent: uuid::Uuid = sqlx::query_scalar("SELECT parent_id FROM nodes WHERE id = $1")
+        .bind(x.id.as_uuid())
+        .fetch_one(w.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(parent, last_target.id.as_uuid(), "not moved back");
+    w.relay().await;
+    let parents: Vec<_> = w
+        .graph()
+        .into_iter()
+        .filter(|r| r.object() == ObjectRef::node(&x))
+        .collect();
+    assert_eq!(parents, [parent_of(&moved).unwrap()]);
+}
+
+#[tokio::test]
+async fn rejected_and_undecodable_entries_fail_without_stalling_the_relay() {
+    let Some(w) = World::new().await else { return };
+    let ctx = w.sign_in("alice").await;
+    let root = w.root(&ctx).await;
+    let a = w.folder(&ctx, root, "a").await;
+    w.relay().await;
+    sqlx::query("DELETE FROM relationship_outbox")
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    let uow = &w.services.uow;
+    let mut tx = uow.begin().await.unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let write_a = batch(writes(vec![parent_of(&a).unwrap()]));
+        ids.push(tx.outbox().enqueue(&write_a).await.unwrap().0);
+    }
+    tx.commit().await.unwrap();
+    sqlx::query(
+        "UPDATE relationship_outbox SET payload = '{\"ops\": [{\"op\": \"grant\"}]}' \
+         WHERE id = $1",
+    )
+    .bind(ids[1])
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    let rejecting = |on| {
+        w.gated
+            .rejecting
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    };
+    rejecting(true);
+    tokio::time::sleep(TIMING.lease + Duration::from_millis(50)).await;
+    let relay = OutboxRelay::new(w.gated.clone(), w.services.uow.clone(), TIMING).with_batch(1);
+
+    let err = run(Arc::new(relay)).await.unwrap_err();
+
+    assert_eq!(err.code(), ErrorCode::Internal, "the failure is reported");
+    let rows = w.rows().await;
+    assert_eq!(rows[0].1, "failed", "rejected");
+    assert_eq!(rows[1].1, "failed", "undecodable");
+    rejecting(false);
+    w.relay().await;
+    let states: Vec<_> = w.rows().await.into_iter().map(|r| r.1).collect();
+    assert_eq!(states, ["failed", "failed", "delivered"]);
+}
+
+#[tokio::test]
+async fn settled_entries_are_pruned_by_age_and_the_rest_stay() {
+    let Some(w) = World::new().await else { return };
+    let ctx = w.sign_in("alice").await;
+    let root = w.root(&ctx).await;
+    w.folder(&ctx, root, "a").await;
+    sqlx::query(
+        "INSERT INTO relationship_outbox (tenant_id, payload, objects, state, created_at) \
+         SELECT tenant_id, payload, objects, s, now() - interval '8 days' \
+         FROM (SELECT * FROM relationship_outbox LIMIT 1) AS o, \
+              unnest(ARRAY['pending', 'cancelled', 'failed']) AS s",
+    )
+    .execute(w.db.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE relationship_outbox SET created_at = now() - interval '8 days' WHERE state = 'delivered'")
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    w.folder(&ctx, root, "b").await;
+
+    run(Arc::new(OutboxPrune::new(w.services.uow.clone())))
+        .await
+        .unwrap();
+
+    let mut left: Vec<_> = w.rows().await.into_iter().map(|r| r.1).collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["delivered", "failed", "pending"],
+        "the new delivery and the unsettled"
+    );
 }
 
 /// A lock lost after `left` checks, as when the worker running the backfill is killed.

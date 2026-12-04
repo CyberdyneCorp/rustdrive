@@ -184,12 +184,7 @@ async fn commit(
     upload.updated_at = s.clock.now();
     tx.uploads().update(&upload).await?;
     tx.commit().await?;
-    let undo = RemoveCreated {
-        tenant: ctx.tenant,
-        node: node.id,
-        actor: ctx.subject.clone(),
-        upload: Some(before),
-    };
+    let undo = RemoveCreated::new(ctx, vec![node], Some(before));
     let delivery = (!pending.is_empty()).then_some((pending, undo));
     Ok((
         progress(&upload),

@@ -104,6 +104,9 @@ event_kinds! {
     FileRequestCreated => "file_request.created", Readers, true;
     FileRequestClosed => "file_request.closed", Readers, true;
     FileRequestUploadReceived => "file_request.upload_received", Readers, false;
+    // Relationship batches reached the ReBAC graph after the domain change's own event, so
+    // other nodes drop their cached decisions again (decision B7).
+    RelationshipsDelivered => "relationships.delivered", Hidden, false;
 }
 
 impl fmt::Display for EventKind {

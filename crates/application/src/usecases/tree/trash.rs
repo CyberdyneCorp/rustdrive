@@ -97,6 +97,7 @@ pub async fn restore_node(
     let undo = Retrash {
         tenant: ctx.tenant,
         node: id,
+        restored: restored.revision,
         trash,
         at: s.clock.now(),
     };

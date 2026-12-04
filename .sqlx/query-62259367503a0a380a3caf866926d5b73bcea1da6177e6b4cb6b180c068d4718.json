@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE relationship_outbox\n               SET attempts = attempts + 1, last_error = left($3, 2000),\n                   lease_token = NULL, lease_until = NULL,\n                   retry_at = now() + $4::bigint * interval '1 millisecond'\n               WHERE id = $1 AND state = 'pending' AND lease_token = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "62259367503a0a380a3caf866926d5b73bcea1da6177e6b4cb6b180c068d4718"
+}

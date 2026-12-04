@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE relationship_outbox o\n               SET lease_token = gen_random_uuid(),\n                   lease_until = now() + $3::bigint * interval '1 millisecond'\n               WHERE o.tenant_id = $1 AND o.id = $2 AND o.state = 'pending'\n                 AND (o.lease_until IS NULL OR o.lease_until <= now())\n                 AND NOT EXISTS (\n                     SELECT 1 FROM relationship_outbox p\n                     WHERE p.tenant_id = o.tenant_id AND p.state = 'pending' AND p.id < o.id\n                       AND p.objects && o.objects)\n               RETURNING id, tenant_id, payload, state, attempts, last_error, created_at,\n                         lease_token, lease_until",
+  "query": "WITH sharing AS MATERIALIZED (\n                   SELECT p.id, p.tenant_id FROM relationship_outbox p\n                   WHERE p.state = 'pending' AND p.objects && (\n                       SELECT objects FROM relationship_outbox WHERE tenant_id = $1 AND id = $2))\n               UPDATE relationship_outbox o\n               SET lease_token = gen_random_uuid(),\n                   lease_until = now() + $3::bigint * interval '1 millisecond'\n               WHERE o.tenant_id = $1 AND o.id = $2 AND o.state = 'pending'\n                 AND (o.lease_until IS NULL OR o.lease_until <= now())\n                 AND NOT EXISTS (\n                     SELECT 1 FROM sharing s WHERE s.tenant_id = o.tenant_id AND s.id < o.id)\n               RETURNING id, tenant_id, payload, state, attempts, last_error, created_at,\n                         lease_token, lease_until, retry_at",
   "describe": {
     "columns": [
       {
@@ -101,6 +101,17 @@
             "name": "lease_until"
           }
         }
+      },
+      {
+        "ordinal": 9,
+        "name": "retry_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "relationship_outbox",
+            "name": "retry_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -119,8 +130,9 @@
       true,
       false,
       true,
+      true,
       true
     ]
   },
-  "hash": "ce33f6102042e112285773aa9fd2d9295ea23f56d402b1db5bd073f603bb344c"
+  "hash": "35810c2fe0ef9ea61f6881fef09deba17a48342193ee61b75e62221c7cd56916"
 }

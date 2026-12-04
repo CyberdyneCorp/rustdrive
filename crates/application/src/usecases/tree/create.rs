@@ -90,12 +90,7 @@ pub async fn create_node(
         .await?;
     let pending = enqueue_parents(tx.as_mut(), std::slice::from_ref(&node)).await?;
     tx.commit().await?;
-    let undo = RemoveCreated {
-        tenant: ctx.tenant,
-        node: node.id,
-        actor: ctx.subject.clone(),
-        upload: None,
-    };
+    let undo = RemoveCreated::new(ctx, vec![node.clone()], None);
     s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(node)
 }

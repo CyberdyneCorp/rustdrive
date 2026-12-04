@@ -167,7 +167,7 @@ struct Broken;
 
 #[async_trait]
 impl Compensation for Broken {
-    async fn undo(&self, _: &mut dyn Tx) -> Result<(), AppError> {
+    async fn undo(&self, _: &mut dyn Tx) -> Result<GraphUndo, AppError> {
         Err(AppError::unavailable("the database is gone"))
     }
 }
@@ -177,12 +177,8 @@ struct Keep;
 
 #[async_trait]
 impl Compensation for Keep {
-    async fn undo(&self, _: &mut dyn Tx) -> Result<(), AppError> {
-        Ok(())
-    }
-
-    fn graph(&self) -> GraphUndo {
-        GraphUndo::Keep
+    async fn undo(&self, _: &mut dyn Tx) -> Result<GraphUndo, AppError> {
+        Ok(GraphUndo::Keep)
     }
 }
 
@@ -246,8 +242,8 @@ struct Revert;
 
 #[async_trait]
 impl Compensation for Revert {
-    async fn undo(&self, _: &mut dyn Tx) -> Result<(), AppError> {
-        Ok(())
+    async fn undo(&self, _: &mut dyn Tx) -> Result<GraphUndo, AppError> {
+        Ok(GraphUndo::Revert)
     }
 }
 
@@ -294,4 +290,15 @@ async fn a_multi_entry_delivery_cancels_the_rest_and_reverts_what_it_sent_newest
         ]
     );
     assert_eq!(world.rebac.relationships(), []);
+}
+
+#[test]
+fn retries_back_off_exponentially_up_to_five_minutes() {
+    use std::time::Duration;
+    let waits: Vec<_> = [0, 1, 3, 8, 9, 40].map(crate::outbox::retry_after).into();
+    let secs = |s| Duration::from_secs(s);
+    assert_eq!(
+        waits,
+        [secs(1), secs(2), secs(8), secs(256), secs(300), secs(300)]
+    );
 }

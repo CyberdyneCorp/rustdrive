@@ -5,21 +5,34 @@
 //! to undo its domain change. Each entry is claimed, written to the graph within
 //! `authz.pyloros.write_timeout_ms` and marked delivered. When a write fails:
 //!
-//! - [`GraphUndo::Revert`]: one compensating transaction undoes the domain rows, cancels the
-//!   entries not delivered yet and enqueues the inverse of every entry that reached (or may
-//!   have reached) the graph: the delivered ones, and the failed one when its outcome is
-//!   unknown (`Unavailable`: a timeout or a 5xx may have landed). A `Rejected` write changed
-//!   nothing and is only cancelled. The inverses are delivered at once, best effort; the relay
-//!   retries what fails.
-//! - [`GraphUndo::Keep`]: the domain change stays (or is undone only in part), so the graph
-//!   must still follow it: the failed entry goes back to the relay, which retries it.
+//! The compensation first locks the rows the operation changed and checks they still hold
+//! what it wrote. It answers what it did:
+//!
+//! - [`GraphUndo::Revert`]: it undid the domain rows, so the compensating transaction also
+//!   cancels the entries not delivered yet and enqueues the inverse of every entry that
+//!   reached (or may have reached) the graph: the delivered ones, and the failed one when its
+//!   outcome is unknown (`Unavailable`: a timeout or a 5xx may have landed). A `Rejected` write
+//!   changed nothing and is only cancelled. The inverses are delivered at once, best effort;
+//!   the relay retries what fails. Because the rows still held what the operation wrote, every
+//!   later entry for the same objects that is still to be delivered was enqueued by this
+//!   compensation, so the inverse cannot overtake or undo a later change.
+//! - [`GraphUndo::Keep`]: the domain change stays (or is undone only in part), for example
+//!   because a later change already built on it. The graph must still follow it: the failed
+//!   entry goes back to the relay, which delivers it before the later entries in commit order.
 //!
 //! Either way the request answers the write's error: 503 `unavailable`, or 500 for a rejected
 //! write. If the compensating transaction itself fails, nothing is undone and the failed entry
 //! goes back to the relay, so the graph still converges on the domain state.
 //!
+//! A failed write that goes back to the relay waits [`retry_after`] its attempts (exponential
+//! backoff); a rejected one is marked `failed` instead, since sending it again cannot help.
+//!
 //! An entry the request path cannot claim (an older change to the same object is still
 //! pending, or the relay holds it) is left to the relay, which delivers it in order.
+//!
+//! Other nodes drop their cached decisions on the domain change's own event, which the bus
+//! carries at the commit, a write timeout at most before the delivery here. Entries delivered
+//! later by the relay are announced by the relay itself.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,7 +72,7 @@ impl Default for DeliveryTiming {
     }
 }
 
-/// What a failed delivery does to the graph changes of the operation.
+/// What a compensation did, and so what happens to the operation's graph changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphUndo {
     /// The domain change is undone, so its relationships are too.
@@ -71,13 +84,19 @@ pub enum GraphUndo {
 /// Undoes an operation's domain change after its relationships could not be delivered.
 #[async_trait]
 pub trait Compensation: Send + Sync {
-    /// Runs in the compensating transaction, which also settles the outbox entries.
-    async fn undo(&self, tx: &mut dyn Tx) -> Result<(), AppError>;
+    /// Runs in the compensating transaction, which also settles the outbox entries. Undoes the
+    /// domain change and answers [`GraphUndo::Revert`] only while the locked rows still hold
+    /// what the operation wrote; otherwise leaves them and answers [`GraphUndo::Keep`].
+    async fn undo(&self, tx: &mut dyn Tx) -> Result<GraphUndo, AppError>;
+}
 
-    /// What happens to the operation's relationships.
-    fn graph(&self) -> GraphUndo {
-        GraphUndo::Revert
-    }
+/// The longest wait between two attempts of an entry.
+const MAX_RETRY: Duration = Duration::from_mins(5);
+
+/// How long the relay waits after an entry's `attempts`-th failure: 1 s, doubling, at most
+/// 5 minutes.
+pub fn retry_after(attempts: u32) -> Duration {
+    Duration::from_secs(1u64 << attempts.min(9)).min(MAX_RETRY)
 }
 
 /// Delivers outbox entries to the graph on the request path.
@@ -208,8 +227,9 @@ impl Relationships {
         } else {
             // Nothing was undone: the relay delivers the change after all. If this fails too,
             // the lease expires and the relay takes the entry anyway.
-            let error = failure.error.to_string();
-            let _ = self.finish(&failure.claim, Finish::Failed(&error)).await;
+            let _ = self
+                .finish(&failure.claim, Finish::Failed(&failure.error))
+                .await;
         }
         AppError::from(failure.error)
     }
@@ -223,11 +243,9 @@ impl Relationships {
         undo: &dyn Compensation,
     ) -> Result<Vec<OutboxId>, AppError> {
         let mut tx = self.uow.begin().await?;
-        undo.undo(tx.as_mut()).await?;
-        let inverses = match undo.graph() {
+        let inverses = match undo.undo(tx.as_mut()).await? {
             GraphUndo::Keep => {
-                let error = failure.error.to_string();
-                Finish::Failed(&error)
+                Finish::Failed(&failure.error)
                     .apply(tx.as_mut(), &failure.claim)
                     .await?;
                 Vec::new()
@@ -277,7 +295,8 @@ impl Relationships {
     }
 
     /// Cancels an entry this request did not send. If someone else holds it or delivered it
-    /// already, returns its batch: its inverse must follow it.
+    /// already, returns its batch: its inverse must follow it. A cancelled or failed entry
+    /// never reached the graph.
     async fn cancel_or_keep(
         &self,
         tx: &mut dyn Tx,
@@ -291,7 +310,7 @@ impl Relationships {
         }
         let entry = tx.outbox().get(tenant, id).await?;
         Ok(entry
-            .filter(|e| e.state != OutboxState::Cancelled)
+            .filter(|e| !matches!(e.state, OutboxState::Cancelled | OutboxState::Failed))
             .map(|e| e.batch))
     }
 
@@ -305,10 +324,7 @@ impl Relationships {
         };
         let outcome = match self.write(graph.as_ref(), &claim.entry.batch).await {
             Ok(()) => self.finish(&claim, Finish::Delivered).await,
-            Err(err) => {
-                let error = err.to_string();
-                self.finish(&claim, Finish::Failed(&error)).await
-            }
+            Err(err) => self.finish(&claim, Finish::Failed(&err)).await,
         };
         // A lost finish only delays the entry: its lease expires and the relay takes it.
         drop(outcome);
@@ -319,8 +335,10 @@ impl Relationships {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Finish<'a> {
     Delivered,
-    /// Back to pending for the relay, counting an attempt.
-    Failed(&'a str),
+    /// A failed write, counting an attempt: a rejected batch is marked failed (sending it
+    /// again cannot help); an unknown outcome goes back to pending for the relay, which
+    /// retries it after [`retry_after`].
+    Failed(&'a RebacError),
     /// Back to pending without counting an attempt.
     Released,
 }
@@ -330,7 +348,13 @@ impl Finish<'_> {
         let outbox = tx.outbox();
         match self {
             Finish::Delivered => outbox.mark_delivered(claim).await?,
-            Finish::Failed(error) => outbox.record_failure(claim, error).await?,
+            Finish::Failed(err @ RebacError::Rejected(_)) => {
+                outbox.mark_failed(claim, &err.to_string()).await?
+            }
+            Finish::Failed(err @ RebacError::Unavailable(_)) => {
+                let wait = retry_after(claim.entry.attempts);
+                outbox.record_failure(claim, &err.to_string(), wait).await?
+            }
             Finish::Released => outbox.release(claim).await?,
         };
         Ok(())

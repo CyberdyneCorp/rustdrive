@@ -14,6 +14,7 @@ use crate::usecases::tree::{
     CopyNode, UpdateNode, copy_node, restore_node, trash_node, update_node,
 };
 use crate::usecases::upload::testing::{provision_keys, upload_bytes, upload_to};
+use rustdrive_domain::NodeId;
 
 fn graph_set(world: &FakeWorld) -> BTreeSet<Relationship> {
     world.rebac.relationships().into_iter().collect()
@@ -297,4 +298,144 @@ async fn membership_changes_follow_the_member_and_root_editor_rule() {
         .unwrap();
     run_relay(&world, &graph).await;
     assert!(graph_set(&world).is_empty());
+}
+
+// A change committed between an operation's commit and its compensation: the compensation
+// sees the rows no longer hold what the operation wrote, keeps them, and the relay delivers
+// both changes in commit order, so the graph ends where the domain is.
+
+#[tokio::test]
+async fn a_promotion_before_the_compensation_of_the_add_is_kept() {
+    let (world, graph) = world();
+    let (team, _) = world.shared_drive("Team", "olga").await;
+    let olga = world.ctx("olga");
+    let bob = user("bob");
+    let gate = Arc::new(Gate::default());
+    graph.then(Script::Interleave(gate.clone()));
+
+    let add = put_member(
+        &world.services,
+        &olga,
+        team.id,
+        bob.clone(),
+        DriveRole::Member,
+    );
+    let promote = gate.meanwhile(put_member(
+        &world.services,
+        &olga,
+        team.id,
+        bob.clone(),
+        DriveRole::Organizer,
+    ));
+    let (added, promoted) = tokio::join!(add, promote);
+
+    assert_eq!(added.unwrap_err().code(), ErrorCode::Unavailable);
+    promoted.expect("the promotion answers at once; the relay delivers it");
+    let rows = world.uow.state().await.drives.members;
+    assert_eq!(rows[&(team.id, bob.clone())].role, DriveRole::Organizer);
+    let removed = world.uow.events_of(EventKind::DriveMemberRemoved).await;
+    assert_eq!(removed, [], "nothing compensated");
+    run_relay(&world, &graph).await;
+    let organizer: BTreeSet<Relationship> = drive_role(&team, &bob, DriveRole::Organizer)
+        .unwrap()
+        .into_iter()
+        .collect();
+    let bobs: BTreeSet<Relationship> = graph_set(&world)
+        .into_iter()
+        .filter(|r| r.subject() == organizer.first().unwrap().subject())
+        .collect();
+    assert_eq!(bobs, organizer);
+}
+
+#[tokio::test]
+async fn a_second_move_before_the_compensation_of_the_first_is_kept() {
+    let (world, graph) = world();
+    let (_, root) = world.personal_drive("alice").await;
+    let a = folder(&world, root.id, "a").await;
+    let b = folder(&world, root.id, "b").await;
+    let c = folder(&world, root.id, "c").await;
+    let x = folder(&world, a.id, "x").await;
+    let ctx = world.ctx("alice");
+    let to = |parent: NodeId| UpdateNode {
+        parent: Some(parent),
+        ..UpdateNode::new(x.id)
+    };
+    let gate = Arc::new(Gate::default());
+    graph.then(Script::Interleave(gate.clone()));
+
+    let first = update_node(&world.services, &ctx, to(b.id), |_| Ok(()));
+    let second = gate.meanwhile(update_node(&world.services, &ctx, to(c.id), |_| Ok(())));
+    let (first, second) = tokio::join!(first, second);
+
+    assert_eq!(first.unwrap_err().code(), ErrorCode::Unavailable);
+    let moved = second.unwrap().node;
+    let state = world.uow.state().await;
+    assert_eq!(state.tree.nodes[&x.id].parent, Some(c.id), "not moved back");
+    drop(state);
+    run_relay(&world, &graph).await;
+    assert_eq!(parents(&world, x.id), [parent_of(&moved).unwrap()]);
+}
+
+#[tokio::test]
+async fn a_child_created_before_the_compensation_keeps_its_folder() {
+    let (world, graph) = world();
+    let (_, root) = world.personal_drive("alice").await;
+    let gate = Arc::new(Gate::default());
+    graph.then(Script::Interleave(gate.clone()));
+    let ctx = world.ctx("alice");
+
+    let create = create_folder(
+        &world.services,
+        &ctx,
+        CreateFolder {
+            parent: root.id,
+            name: "a".into(),
+        },
+    );
+    let child = gate.meanwhile(async {
+        let a = world
+            .uow
+            .state()
+            .await
+            .tree
+            .nodes
+            .values()
+            .find(|n| n.name.as_str() == "a")
+            .cloned();
+        folder(&world, a.unwrap().id, "child").await
+    });
+    let (created, child) = tokio::join!(create, child);
+
+    assert_eq!(created.unwrap_err().code(), ErrorCode::Unavailable);
+    let state = world.uow.state().await;
+    let a = state.tree.nodes[&child.parent.unwrap()].clone();
+    assert!(state.tree.nodes.contains_key(&child.id), "nothing deleted");
+    drop(state);
+    run_relay(&world, &graph).await;
+    assert_eq!(parents(&world, a.id), [parent_of(&a).unwrap()]);
+    assert_eq!(parents(&world, child.id), [parent_of(&child).unwrap()]);
+}
+
+#[tokio::test]
+async fn a_permanent_delete_unlinks_the_deleted_nodes_but_not_a_rescued_trash_item() {
+    let (world, graph) = world();
+    let (_, root) = world.personal_drive("alice").await;
+    let ctx = world.ctx("alice");
+    let a = folder(&world, root.id, "a").await;
+    let b = folder(&world, a.id, "b").await;
+    let kept = folder(&world, a.id, "kept").await;
+    trash_node(&world.services, &ctx, kept.id).await.unwrap();
+
+    crate::usecases::tree::delete_node(&world.services, &ctx, a.id)
+        .await
+        .unwrap();
+    run_relay(&world, &graph).await;
+
+    assert_eq!(parents(&world, a.id), []);
+    assert_eq!(parents(&world, b.id), []);
+    let at_root = rustdrive_domain::Node {
+        parent: Some(root.id),
+        ..kept.clone()
+    };
+    assert_eq!(parents(&world, kept.id), [parent_of(&at_root).unwrap()]);
 }

@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_application::jobs::JobRegistry;
-use rustdrive_application::outbox::{DeliveryTiming, OutboxRelay, RebacBackfill, Relationships};
+use rustdrive_application::outbox::{
+    DeliveryTiming, OutboxPrune, OutboxRelay, RebacBackfill, Relationships,
+};
 use rustdrive_postgres::Database;
 
 use crate::config::Config;
@@ -28,10 +30,11 @@ pub fn relationships(config: &Config, db: &Database) -> Relationships {
     }
 }
 
-/// Registers the backfill, and the relay when there is a graph to deliver to.
+/// Registers the backfill and the prune, and the relay when there is a graph to deliver to.
 pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyhow::Result<()> {
     let uow = super::postgres::unit_of_work(db);
     registry.register_singleton(Arc::new(RebacBackfill::new(uow.clone())))?;
+    registry.register_singleton(Arc::new(OutboxPrune::new(uow.clone())))?;
     if let Some(graph) = super::authz::rebac(config) {
         registry.register_singleton(Arc::new(OutboxRelay::new(graph, uow, timing(config))))?;
     }

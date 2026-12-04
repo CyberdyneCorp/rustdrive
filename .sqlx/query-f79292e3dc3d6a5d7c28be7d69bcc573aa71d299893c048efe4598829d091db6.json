@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, tenant_id, payload, state, attempts, last_error, created_at,\n                      lease_token, lease_until\n               FROM relationship_outbox WHERE tenant_id = $1 AND id = $2",
+  "query": "UPDATE relationship_outbox\n               SET lease_token = gen_random_uuid(),\n                   lease_until = now() + $2::bigint * interval '1 millisecond'\n               WHERE id = ANY($1)\n               RETURNING id, tenant_id, payload, state, attempts, last_error, created_at,\n                         lease_token, lease_until, retry_at",
   "describe": {
     "columns": [
       {
@@ -101,11 +101,22 @@
             "name": "lease_until"
           }
         }
+      },
+      {
+        "ordinal": 9,
+        "name": "retry_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "relationship_outbox",
+            "name": "retry_at"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Uuid",
+        "Int8Array",
         "Int8"
       ]
     },
@@ -118,8 +129,9 @@
       true,
       false,
       true,
+      true,
       true
     ]
   },
-  "hash": "0d073fb793d25ef14c5c0c456d233285a18a6c5eabf9c70906452bf528278ba4"
+  "hash": "f79292e3dc3d6a5d7c28be7d69bcc573aa71d299893c048efe4598829d091db6"
 }

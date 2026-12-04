@@ -88,15 +88,8 @@ pub async fn ensure_path(
     }
     let pending = enqueue_parents(tx.as_mut(), &created).await?;
     tx.commit().await?;
-    if let Some(first) = created.first() {
-        let undo = RemoveCreated {
-            tenant: ctx.tenant,
-            node: first.id,
-            actor: ctx.subject.clone(),
-            upload: None,
-        };
-        s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
-    }
+    let undo = RemoveCreated::new(ctx, created, None);
+    s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(current)
 }
 

@@ -55,14 +55,9 @@ pub async fn copy_node(
 
     let mut tx = s.uow.begin().await?;
     let copier = Copier { s, ctx };
-    let (copy, pending) = copier.run(tx.as_mut(), cmd.source, target, name).await?;
-    let undo = RemoveCreated {
-        tenant: ctx.tenant,
-        node: copy.id,
-        actor: ctx.subject.clone(),
-        upload: None,
-    };
-    let result = view(tx.as_mut(), ctx, copy).await?;
+    let (created, pending) = copier.run(tx.as_mut(), cmd.source, target, name).await?;
+    let result = view(tx.as_mut(), ctx, created[0].clone()).await?;
+    let undo = RemoveCreated::new(ctx, created, None);
     tx.commit().await?;
     s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(result)
@@ -92,7 +87,7 @@ impl Copier<'_> {
         source: NodeId,
         target: NodeId,
         name: Option<NodeName>,
-    ) -> Result<(Node, Vec<OutboxId>), AppError> {
+    ) -> Result<(Vec<Node>, Vec<OutboxId>), AppError> {
         let tenant = self.ctx.tenant;
         let source = reload(tx, tenant, source).await?;
         if source.is_trashed() {
@@ -120,7 +115,7 @@ impl Copier<'_> {
         let event = created_event(self.ctx, &copy, &target).field("copy_of", source.id.to_string());
         tx.events().append(&event).await?;
         let pending = enqueue_parents(tx, &copies).await?;
-        Ok((copy, pending))
+        Ok((copies, pending))
     }
 
     /// Same drive, a live folder as target, and the nesting limit for the source's subtree.

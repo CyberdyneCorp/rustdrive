@@ -30,11 +30,13 @@ pub use update::{UpdateNode, update_node};
 
 use std::collections::HashSet;
 
-use rustdrive_domain::{DomainError, DriveId, Node, NodeId, NodeKind, NodeName, TenantId};
+use rustdrive_domain::{
+    DomainError, DriveId, Node, NodeId, NodeKind, NodeName, RelationshipOp, TenantId,
+};
 
 use crate::context::RequestContext;
 use crate::error::AppError;
-use crate::outbox::tuples::{enqueue, reparent};
+use crate::outbox::tuples::{enqueue, parent_of, reparent};
 use crate::ports::page::PageRequest;
 use crate::ports::tree_repo::{ChildQuery, DeletedNode};
 use crate::uow::Tx;
@@ -140,23 +142,58 @@ async fn list_all(
     }
 }
 
+/// The subtree under `id` (excluded), parents before children.
+pub(crate) async fn subtree_nodes(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    id: NodeId,
+) -> Result<Vec<Node>, AppError> {
+    list_all(tx, tenant, Listing::Subtree(id)).await
+}
+
 /// Deletes `id` and its subtree for good and releases one blob reference per deleted
 /// version. Returns how many nodes were deleted.
 ///
 /// Items inside the subtree that were trashed on their own (before their folder) are trash
 /// roots the user still sees in the trash: they move, still trashed, to the drive root
 /// instead of dying with the folder, so restoring them later lands at the root (decision A13).
+///
+/// The deleted nodes' `parent` relationships are deleted through the outbox.
 pub(crate) async fn remove_subtree(
     tx: &mut dyn Tx,
     tenant: TenantId,
     id: NodeId,
 ) -> Result<usize, AppError> {
-    rescue_trash_roots(tx, tenant, id).await?;
+    let removed = delete_subtree_rows(tx, tenant, id).await?;
+    let parents = removed
+        .iter()
+        .map(parent_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    enqueue(
+        tx,
+        parents.into_iter().map(RelationshipOp::Delete).collect(),
+    )
+    .await?;
+    Ok(removed.len())
+}
+
+/// [`remove_subtree`] without the graph: returns the deleted nodes, whose `parent`
+/// relationships the caller deletes (a compensation inverts the batches that wrote them).
+pub(crate) async fn delete_subtree_rows(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    id: NodeId,
+) -> Result<Vec<Node>, AppError> {
+    let mut nodes = subtree_nodes(tx, tenant, id).await?;
+    rescue_trash_roots(tx, tenant, &nodes).await?;
+    nodes.extend(tx.tree().get(tenant, id).await?);
     let deleted: Vec<DeletedNode> = tx.tree().delete_subtree(tenant, id).await?;
     for blob in deleted.iter().flat_map(|d| &d.blobs) {
         tx.blobs().add_refs(tenant, *blob, -1).await?;
     }
-    Ok(deleted.len())
+    let gone: HashSet<NodeId> = deleted.iter().map(|d| d.node).collect();
+    nodes.retain(|n| gone.contains(&n.id));
+    Ok(nodes)
 }
 
 /// The root folder of `drive`.
@@ -168,20 +205,23 @@ async fn drive_root(tx: &mut dyn Tx, tenant: TenantId, drive: DriveId) -> Result
         .ok_or_else(|| AppError::internal("a node's drive is missing"))
 }
 
-/// Moves every separate trash root under `id` (excluded) to the drive root, keeping it
-/// trashed. Parents come before children, so a nested root moves out of its moved parent.
-/// Their `parent` rewrites go through the outbox and the relay delivers them.
-async fn rescue_trash_roots(tx: &mut dyn Tx, tenant: TenantId, id: NodeId) -> Result<(), AppError> {
-    let roots: Vec<Node> = list_all(tx, tenant, Listing::Subtree(id))
-        .await?
-        .into_iter()
+/// Moves every separate trash root of `subtree` (a subtree, parents before children) to the
+/// drive root, keeping it trashed. A nested root moves out of its moved parent. Their
+/// `parent` rewrites go through the outbox and the relay delivers them.
+async fn rescue_trash_roots(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    subtree: &[Node],
+) -> Result<(), AppError> {
+    let roots: Vec<&Node> = subtree
+        .iter()
         .filter(|n| n.trash.as_ref().is_some_and(|t| t.root == n.id))
         .collect();
     let Some(first) = roots.first() else {
         return Ok(());
     };
     let drive_root = drive_root(tx, tenant, first.drive).await?;
-    for node in &roots {
+    for node in roots {
         tx.tree().move_subtree(node, drive_root).await?;
         if let Some(old) = node.parent {
             let moved = Node {
