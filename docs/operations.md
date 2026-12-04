@@ -7,8 +7,14 @@ How to run the `rustdrive` binary: commands, roles, configuration, health checks
 | Command | What it does |
 | --- | --- |
 | `rustdrive serve --role <roles>` | Runs the listed roles in this process. Add `--migrate-on-start` to apply pending migrations instead of refusing to start. |
-| `rustdrive migrate` | Applies pending database migrations in order. Running it again applies nothing. |
+| `rustdrive migrate` | Applies pending database migrations in order. Running it again applies nothing. Migrations are forward-only: there is no revert. |
+| `rustdrive admin keys rotate --tenant <org>` | Starts or resumes rotating a tenant's KEK (every DEK is re-wrapped by a resumable job). |
+| `rustdrive admin keys shred --tenant <org> (--version-id <id> \| --all --confirm <org>)` | Crypto-shreds one blob's DEK, or the tenant's KEK. Irreversible and audited. |
+| `rustdrive admin audit verify --tenant <org> [--from <seq>]` | Re-computes a tenant's audit hash chain and checks its signed checkpoints; exits non-zero at the first failing entry. |
+| `rustdrive openapi` | Prints the OpenAPI 3.1 document of the REST API (the committed `openapi/rustdrive.json`). |
 | `rustdrive version` | Prints the version. |
+
+The `admin` commands are part of the command line already; this build answers "not implemented" until their phase-1 tasks land.
 
 `--config <file>` (or `RUSTDRIVE_CONFIG`) names a TOML config file for any command.
 
@@ -18,7 +24,7 @@ One binary runs every role. Each node is stateless, so roles scale independently
 
 | Role | Status in this build | What it serves |
 | --- | --- | --- |
-| `api` | Available | REST API, `/healthz`, `/readyz` |
+| `api` | Available | REST API (`/v1`, `/openapi.json`), `/healthz`, `/readyz` |
 | `worker` | Available | Background jobs (idle until phase 1) |
 | `s3` | Phase 4a | S3-compatible API |
 | `dav` | Phase 4a | WebDAV |
@@ -40,10 +46,10 @@ Unknown keys are rejected. Configuration errors name the setting, never its valu
 
 ### Secrets
 
-`database.url` and `blob.secret_access_key` hold secrets. They are accepted only:
+`database.url`, `database.audit_url`, `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret` and `kms.vault_token` hold secrets. They are accepted only:
 
-- from the environment (`RUSTDRIVE_DATABASE__URL`, `RUSTDRIVE_BLOB__SECRET_ACCESS_KEY`), or
-- from a file named by `database.url_file` / `blob.secret_access_key_file` (a trailing newline is removed).
+- from the environment (`RUSTDRIVE_DATABASE__URL`, `RUSTDRIVE_BLOB__SECRET_ACCESS_KEY`, ...), or
+- from a file named by the matching `*_file` setting, e.g. `database.url_file` (a trailing newline is removed).
 
 A secret written into the TOML file stops the process with an error. Secrets are never accepted as command-line arguments, and they are redacted from logs and debug output.
 
@@ -53,8 +59,13 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | --- | --- | --- | --- |
 | `api.listen` | `0.0.0.0:8080` | | Address the api role listens on |
 | `api.probe_timeout_ms` | `2000` | | Upper bound for one readiness probe |
+| `api.signing_key` | | | HMAC key for page tokens and change-feed cursors (secret). Every api node must use the same key |
+| `api.signing_key_file` | | | File holding `api.signing_key` |
+| `api.idempotency_ttl_hours` | `24` | | How long a stored `Idempotency-Key` response is replayed |
 | `database.url` | | api, worker | PostgreSQL connection string (secret) |
 | `database.url_file` | | | File holding `database.url` |
+| `database.audit_url` | `database.url` | | Connection of the audit writer, the only database role allowed to append to `audit_log` (secret). Use a separate role in production |
+| `database.audit_url_file` | | | File holding `database.audit_url` |
 | `database.max_connections` | `10` | | Pool size per process |
 | `blob.endpoint` | | api | S3 endpoint of RustFS (or another S3-compatible store). Must be `https://` unless `blob.allow_http` is set |
 | `blob.region` | `us-east-1` | | S3 region |
@@ -65,6 +76,34 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `blob.force_path_style` | `true` | | Path-style addressing; RustFS and MinIO need it |
 | `blob.allow_http` | `false` | | Allow a plain `http://` endpoint. Development only |
 | `identity.issuer` | | api | Pyloros OpenID issuer URL |
+| `identity.audience` | `rustdrive` | | Required `aud` of access tokens |
+| `identity.roles_client_id` | | | Pyloros client whose roles are Rustdrive's: `<id>:admin` becomes `rustdrive:admin`; other clients' roles are ignored |
+| `identity.jwks_cache_seconds` | `300` | | How long the JWKS is cached; a token with an unknown `kid` refreshes it at once |
+| `identity.clock_skew_seconds` | `30` | | Tolerated clock difference when checking `exp` and `nbf` |
+| `identity.introspection_client_id` | | | Client for token introspection, the fallback when a token cannot be verified locally |
+| `identity.introspection_client_secret` | | | Its secret (secret) |
+| `identity.introspection_client_secret_file` | | | File holding `identity.introspection_client_secret` |
+| `kms.backend` | `local-file` | | `local-file` (development and tests only) or `vault-transit` |
+| `kms.key_id` | `rustdrive-master` | | Master key that wraps tenant KEKs and secrets |
+| `kms.signing_key_id` | `rustdrive-audit` | | Ed25519 key that signs audit checkpoints |
+| `kms.local_key_file` | | | `local-file`: the master key file |
+| `kms.vault_addr` | | | `vault-transit`: Vault address |
+| `kms.vault_mount` | `transit` | | `vault-transit`: mount path of the transit engine |
+| `kms.vault_token` | | | `vault-transit`: Vault token (secret) |
+| `kms.vault_token_file` | | | File holding `kms.vault_token` |
+| `drive.max_depth` | `14` | | Folder levels allowed below a drive root. Pyloros permission checks stop at 16 hops, so keep it at 14 or below |
+| `drive.trash_retention_days` | `30` | | Days a trashed item is kept before the purge deletes it |
+| `upload.simple_max_bytes` | `33554432` | | Largest simple upload (32 MiB); larger files use resumable uploads |
+| `upload.max_bytes` | `1099511627776` | | Largest resumable upload (1 TiB), advertised as `Tus-Max-Size` |
+| `upload.expiry_hours` | `24` | | Hours an unfinished resumable upload lives before it is removed |
+| `changes.retention_days` | `30` | | Days events stay readable through the change feed; older cursors get 410 |
+| `jobs.concurrency` | `4` | | Jobs one worker process runs at once |
+| `jobs.lease_seconds` | `60` | | How long a claimed job is leased before another worker may take it |
+| `jobs.poll_interval_ms` | `1000` | | Pause between polls of an empty queue |
+| `jobs.max_attempts` | `5` | | Attempts before a job is dead-lettered |
+| `audit.checkpoint_every_entries` | `1000` | | Write a signed checkpoint after this many new entries of a tenant... |
+| `audit.checkpoint_every_seconds` | `300` | | ...or after this many seconds, whichever comes first |
+| `observability.metrics_addr` | `127.0.0.1:9464` | | Address of the Prometheus `/metrics` listener, served by every role |
 | `shutdown.readiness_grace_seconds` | `5` | | After a stop signal, keep serving with `/readyz` at 503 for this long |
 | `shutdown.drain_seconds` | `30` | | Then wait at most this long for in-flight requests |
 | `log.format` | `json` | | `json` (one object per line) or `pretty` |
@@ -80,6 +119,14 @@ Both endpoints are unauthenticated and served by the api role.
 | `GET /readyz` | `200` when every dependency is ready; `503` with `"failing": [...]` naming each failing dependency; `503 {"status":"draining"}` during shutdown |
 
 Dependencies checked by the api role: `database` (reachable and schema current), `blob_store` (bucket reachable with the configured credentials), `identity_provider` (Pyloros discovery document names the configured issuer). Responses never include versions, hostnames or error details; those go to the logs.
+
+## Metrics
+
+Every role serves Prometheus metrics at `GET /metrics` on `observability.metrics_addr`, a listener separate from the API port. It binds to loopback by default; expose it only to your monitoring network. Metric names start with `rustdrive_`, e.g. `rustdrive_upload_bytes_total` and `rustdrive_download_bytes_total`.
+
+## API contract
+
+The api role serves the REST API under `/v1` and its OpenAPI 3.1 document at `GET /openapi.json` (also printed by `rustdrive openapi`). Every error is `application/problem+json` with a stable `code` (for example `not_found`, `name_conflict`, `insufficient_scope`). Endpoints whose phase-1 task has not landed answer `501` with code `not_implemented`.
 
 ## Startup and the database schema
 

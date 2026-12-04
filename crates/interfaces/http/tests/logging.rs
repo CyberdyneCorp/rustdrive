@@ -9,8 +9,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::Request;
+use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::{HealthProbe, ProbeError};
-use rustdrive_http::{ApiState, REQUEST_ID_HEADER, router};
+use rustdrive_http::{ApiState, AppState, REQUEST_ID_HEADER, router};
 use tower::ServiceExt;
 
 #[derive(Debug)]
@@ -31,6 +32,13 @@ fn state() -> ApiState {
         probes: vec![Arc::new(Failing)],
         draining: Arc::new(AtomicBool::new(false)),
         probe_timeout: Duration::from_secs(1),
+    }
+}
+
+fn app_state() -> AppState {
+    AppState {
+        auth: Arc::new(FakeAuthenticator::default()),
+        services: Arc::new(FakeWorld::new().services),
     }
 }
 
@@ -65,7 +73,7 @@ async fn authorization_header_is_never_logged() {
         .header("cookie", "session=cookie-secret")
         .body(Body::empty())
         .unwrap();
-    let headers = router(state())
+    let headers = router(state(), app_state())
         .oneshot(req)
         .await
         .unwrap()

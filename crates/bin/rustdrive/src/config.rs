@@ -6,16 +6,27 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use figment::Figment;
 use figment::providers::{Env, Format, Toml};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize, Serializer};
 
+use rustdrive_application::Settings;
+use rustdrive_domain::DepthLimit;
+
 use crate::roles::{Role, RoleSet};
 
 /// Settings that hold secrets. They may not appear in the TOML file.
-const SECRET_KEYS: &[&str] = &["database.url", "blob.secret_access_key"];
+const SECRET_KEYS: &[&str] = &[
+    "database.url",
+    "database.audit_url",
+    "blob.secret_access_key",
+    "api.signing_key",
+    "identity.introspection_client_secret",
+    "kms.vault_token",
+];
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -24,6 +35,13 @@ pub struct Config {
     pub database: DatabaseConfig,
     pub blob: BlobConfig,
     pub identity: IdentityConfig,
+    pub kms: KmsConfig,
+    pub drive: DriveConfig,
+    pub upload: UploadConfig,
+    pub changes: ChangesConfig,
+    pub jobs: JobsConfig,
+    pub audit: AuditConfig,
+    pub observability: ObservabilityConfig,
     pub shutdown: ShutdownConfig,
     pub log: LogConfig,
 }
@@ -34,6 +52,12 @@ pub struct ApiConfig {
     pub listen: SocketAddr,
     /// Upper bound for one readiness probe, in milliseconds.
     pub probe_timeout_ms: u64,
+    /// HMAC key for page tokens and change-feed cursors; every api node must share it.
+    #[serde(serialize_with = "redacted")]
+    pub signing_key: Option<SecretString>,
+    pub signing_key_file: Option<PathBuf>,
+    /// How long a stored `Idempotency-Key` response is replayed.
+    pub idempotency_ttl_hours: u64,
 }
 
 impl Default for ApiConfig {
@@ -41,6 +65,9 @@ impl Default for ApiConfig {
         Self {
             listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
             probe_timeout_ms: 2000,
+            signing_key: None,
+            signing_key_file: None,
+            idempotency_ttl_hours: 24,
         }
     }
 }
@@ -51,6 +78,11 @@ pub struct DatabaseConfig {
     #[serde(serialize_with = "redacted")]
     pub url: Option<SecretString>,
     pub url_file: Option<PathBuf>,
+    /// Connection of the audit writer, whose role alone may append to `audit_log` (decision
+    /// A3). Defaults to `url`, which is enough in development.
+    #[serde(serialize_with = "redacted")]
+    pub audit_url: Option<SecretString>,
+    pub audit_url_file: Option<PathBuf>,
     pub max_connections: u32,
 }
 
@@ -59,6 +91,8 @@ impl Default for DatabaseConfig {
         Self {
             url: None,
             url_file: None,
+            audit_url: None,
+            audit_url_file: None,
             max_connections: 10,
         }
     }
@@ -93,11 +127,192 @@ impl Default for BlobConfig {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct IdentityConfig {
     /// OpenID issuer URL of Pyloros.
     pub issuer: Option<String>,
+    /// Required `aud` of access tokens.
+    pub audience: String,
+    /// Pyloros client whose roles are Rustdrive's (`<id>:admin` maps to `rustdrive:admin`).
+    pub roles_client_id: Option<String>,
+    /// How long the JWKS is cached before a refresh (an unknown `kid` refreshes at once).
+    pub jwks_cache_seconds: u64,
+    /// Tolerated clock difference when checking `exp` and `nbf`.
+    pub clock_skew_seconds: u64,
+    /// Client used for token introspection, the fallback when local verification is impossible.
+    pub introspection_client_id: Option<String>,
+    #[serde(serialize_with = "redacted")]
+    pub introspection_client_secret: Option<SecretString>,
+    pub introspection_client_secret_file: Option<PathBuf>,
+}
+
+impl Default for IdentityConfig {
+    fn default() -> Self {
+        Self {
+            issuer: None,
+            audience: "rustdrive".into(),
+            roles_client_id: None,
+            jwks_cache_seconds: 300,
+            clock_skew_seconds: 30,
+            introspection_client_id: None,
+            introspection_client_secret: None,
+            introspection_client_secret_file: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KmsBackend {
+    /// A master key in a local file. Development and tests only.
+    #[default]
+    LocalFile,
+    /// The transit engine of `HashiCorp` Vault or `OpenBao`.
+    VaultTransit,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KmsConfig {
+    pub backend: KmsBackend,
+    /// Master key that wraps tenant KEKs and secrets.
+    pub key_id: String,
+    /// Ed25519 key that signs audit checkpoints.
+    pub signing_key_id: String,
+    /// `local-file`: the master key file.
+    pub local_key_file: Option<PathBuf>,
+    /// `vault-transit`: Vault address.
+    pub vault_addr: Option<String>,
+    /// `vault-transit`: mount path of the transit engine.
+    pub vault_mount: String,
+    #[serde(serialize_with = "redacted")]
+    pub vault_token: Option<SecretString>,
+    pub vault_token_file: Option<PathBuf>,
+}
+
+impl Default for KmsConfig {
+    fn default() -> Self {
+        Self {
+            backend: KmsBackend::LocalFile,
+            key_id: "rustdrive-master".into(),
+            signing_key_id: "rustdrive-audit".into(),
+            local_key_file: None,
+            vault_addr: None,
+            vault_mount: "transit".into(),
+            vault_token: None,
+            vault_token_file: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DriveConfig {
+    /// Folder levels allowed below a drive root (Pyloros checks stop at 16 hops).
+    pub max_depth: u16,
+    /// Days a trashed item is kept before the purge deletes it.
+    pub trash_retention_days: u64,
+}
+
+impl Default for DriveConfig {
+    fn default() -> Self {
+        Self {
+            max_depth: 14,
+            trash_retention_days: 30,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UploadConfig {
+    /// Largest simple upload (`POST /v1/files?uploadType=media`); 413 above.
+    pub simple_max_bytes: u64,
+    /// Largest tus upload (`Tus-Max-Size`).
+    pub max_bytes: u64,
+    /// Hours an unfinished tus upload lives before the expiry job removes it.
+    pub expiry_hours: u64,
+}
+
+impl Default for UploadConfig {
+    fn default() -> Self {
+        Self {
+            simple_max_bytes: 32 * 1024 * 1024,
+            max_bytes: 1024 * 1024 * 1024 * 1024,
+            expiry_hours: 24,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChangesConfig {
+    /// Days events stay readable through the change feed; older cursors get 410.
+    pub retention_days: u64,
+}
+
+impl Default for ChangesConfig {
+    fn default() -> Self {
+        Self { retention_days: 30 }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JobsConfig {
+    /// Jobs one worker process runs at once.
+    pub concurrency: u32,
+    /// How long a claimed job is leased before another worker may take it.
+    pub lease_seconds: u64,
+    /// Pause between polls when the queue is empty.
+    pub poll_interval_ms: u64,
+    /// Attempts before a job is dead-lettered.
+    pub max_attempts: u32,
+}
+
+impl Default for JobsConfig {
+    fn default() -> Self {
+        Self {
+            concurrency: 4,
+            lease_seconds: 60,
+            poll_interval_ms: 1000,
+            max_attempts: 5,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuditConfig {
+    /// A signed checkpoint is written after this many new entries of a tenant, or after
+    /// `checkpoint_every_seconds`, whichever comes first.
+    pub checkpoint_every_entries: u64,
+    pub checkpoint_every_seconds: u64,
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        Self {
+            checkpoint_every_entries: 1000,
+            checkpoint_every_seconds: 300,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ObservabilityConfig {
+    /// Address of the Prometheus `/metrics` listener, served by every role (decision A10).
+    pub metrics_addr: SocketAddr,
+}
+
+impl Default for ObservabilityConfig {
+    fn default() -> Self {
+        Self {
+            metrics_addr: SocketAddr::from(([127, 0, 0, 1], 9464)),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -194,18 +409,52 @@ impl Config {
         Ok(config)
     }
 
+    /// Fills each secret from its `*_file` setting when the environment did not set it.
     fn resolve_secret_files(&mut self) -> Result<(), ConfigError> {
-        if self.database.url.is_none()
-            && let Some(path) = &self.database.url_file
-        {
-            self.database.url = Some(read_secret("database.url", path)?);
+        let db = &mut self.database;
+        fill_secret("database.url", &mut db.url, db.url_file.as_deref())?;
+        let file = db.audit_url_file.as_deref();
+        fill_secret("database.audit_url", &mut db.audit_url, file)?;
+        let blob = &mut self.blob;
+        let file = blob.secret_access_key_file.as_deref();
+        fill_secret("blob.secret_access_key", &mut blob.secret_access_key, file)?;
+        let api = &mut self.api;
+        let file = api.signing_key_file.as_deref();
+        fill_secret("api.signing_key", &mut api.signing_key, file)?;
+        let id = &mut self.identity;
+        let file = id.introspection_client_secret_file.as_deref();
+        let key = "identity.introspection_client_secret";
+        fill_secret(key, &mut id.introspection_client_secret, file)?;
+        let kms = &mut self.kms;
+        let file = kms.vault_token_file.as_deref();
+        fill_secret("kms.vault_token", &mut kms.vault_token, file)
+    }
+
+    /// The use-case settings derived from this configuration.
+    pub fn app_settings(&self) -> Settings {
+        const HOUR: u64 = 60 * 60;
+        const DAY: u64 = 24 * HOUR;
+        Settings {
+            max_depth: DepthLimit::new(self.drive.max_depth),
+            trash_retention: Duration::from_secs(self.drive.trash_retention_days * DAY),
+            simple_upload_max_bytes: self.upload.simple_max_bytes,
+            upload_expiry: Duration::from_secs(self.upload.expiry_hours * HOUR),
+            event_retention: Duration::from_secs(self.changes.retention_days * DAY),
+            idempotency_ttl: Duration::from_secs(self.api.idempotency_ttl_hours * HOUR),
         }
-        if self.blob.secret_access_key.is_none()
-            && let Some(path) = &self.blob.secret_access_key_file
-        {
-            self.blob.secret_access_key = Some(read_secret("blob.secret_access_key", path)?);
-        }
-        Ok(())
+    }
+
+    /// The audit writer's connection: `database.audit_url`, else `database.url`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the audit writer wiring (W2-AUDIT) reads it")
+    )]
+    pub fn audit_database_url(&self) -> Option<&str> {
+        self.database
+            .audit_url
+            .as_ref()
+            .map(ExposeSecret::expose_secret)
+            .or_else(|| self.database_url())
     }
 
     /// Checks that every setting the selected roles need is present.
@@ -239,6 +488,19 @@ impl Config {
     pub fn database_url(&self) -> Option<&str> {
         self.database.url.as_ref().map(ExposeSecret::expose_secret)
     }
+}
+
+fn fill_secret(
+    key: &'static str,
+    value: &mut Option<SecretString>,
+    file: Option<&Path>,
+) -> Result<(), ConfigError> {
+    if value.is_none()
+        && let Some(path) = file
+    {
+        *value = Some(read_secret(key, path)?);
+    }
+    Ok(())
 }
 
 fn read_secret(key: &'static str, path: &Path) -> Result<SecretString, ConfigError> {
@@ -436,6 +698,73 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn phase_1_sections_have_defaults() {
+        jailed(|_| {
+            let c = Config::load(None).unwrap();
+            assert_eq!(c.drive.max_depth, 14);
+            assert_eq!(c.observability.metrics_addr.port(), 9464);
+            assert!(c.observability.metrics_addr.ip().is_loopback());
+            assert_eq!(c.kms.backend, KmsBackend::LocalFile);
+            assert_eq!(c.identity.audience, "rustdrive");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn app_settings_follow_the_configuration() {
+        jailed(|jail| {
+            jail.set_env("RUSTDRIVE_DRIVE__MAX_DEPTH", "5");
+            jail.set_env("RUSTDRIVE_UPLOAD__EXPIRY_HOURS", "2");
+            let s = Config::load(None).unwrap().app_settings();
+            assert_eq!(s.max_depth.max(), 5);
+            assert_eq!(s.upload_expiry, Duration::from_hours(2));
+            Ok(())
+        });
+        let ours = Config::default().app_settings();
+        let app = Settings::default();
+        assert_eq!(ours.max_depth, app.max_depth);
+        assert_eq!(ours.trash_retention, app.trash_retention);
+        assert_eq!(ours.simple_upload_max_bytes, app.simple_upload_max_bytes);
+        assert_eq!(ours.upload_expiry, app.upload_expiry);
+        assert_eq!(ours.event_retention, app.event_retention);
+        assert_eq!(ours.idempotency_ttl, app.idempotency_ttl);
+    }
+
+    #[test]
+    fn every_phase_1_secret_is_refused_in_the_file() {
+        for (section, key) in [
+            ("database", "audit_url"),
+            ("api", "signing_key"),
+            ("identity", "introspection_client_secret"),
+            ("kms", "vault_token"),
+        ] {
+            jailed(|jail| {
+                jail.create_file("rd.toml", &format!("[{section}]\n{key} = \"s3cr3t\"\n"))?;
+                let err = Config::load(Some(Path::new("rd.toml")))
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains(&format!("{section}.{key}")), "{err}");
+                assert!(!err.contains("s3cr3t"), "{err}");
+                Ok(())
+            });
+        }
+    }
+
+    #[test]
+    fn audit_url_defaults_to_the_main_url() {
+        jailed(|jail| {
+            jail.set_env("RUSTDRIVE_DATABASE__URL", "postgres://app@h/db");
+            let c = Config::load(None).unwrap();
+            assert_eq!(c.audit_database_url(), Some("postgres://app@h/db"));
+            jail.create_file("audit-url", "postgres://audit@h/db\n")?;
+            jail.set_env("RUSTDRIVE_DATABASE__AUDIT_URL_FILE", "audit-url");
+            let c = Config::load(None).unwrap();
+            assert_eq!(c.audit_database_url(), Some("postgres://audit@h/db"));
+            Ok(())
+        });
     }
 
     #[test]

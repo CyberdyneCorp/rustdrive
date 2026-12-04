@@ -1,0 +1,66 @@
+//! Mapping sqlx errors to [`AppError`] without leaking connection strings.
+
+use rustdrive_application::AppError;
+
+/// A failed query as an [`AppError`]: connection trouble is `unavailable` (retryable), anything
+/// else `internal`. Repositories map expected constraint violations (such as a
+/// unique index meaning `name_conflict`) themselves before falling back to this.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "shaped for `map_err(db_err)`"
+)]
+pub(crate) fn db_err(err: sqlx::Error) -> AppError {
+    let message = redact(&err);
+    match err {
+        sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_) => {
+            AppError::unavailable("the database is unavailable").with_source(message)
+        }
+        _ => AppError::internal(message),
+    }
+}
+
+/// A stub method's error until its owning stream implements it.
+pub(crate) fn pending(what: &'static str) -> AppError {
+    AppError::not_implemented(what)
+}
+
+/// sqlx errors can echo the connection string; keep only the error kind.
+pub(crate) fn redact(err: &sqlx::Error) -> String {
+    match err {
+        sqlx::Error::Database(db) => format!("database error {}", db.code().unwrap_or_default()),
+        sqlx::Error::Io(io) => format!("i/o error: {}", io.kind()),
+        sqlx::Error::PoolTimedOut => "pool timed out".into(),
+        sqlx::Error::Configuration(_) => "invalid database configuration".into(),
+        other => {
+            let text = other.to_string();
+            // Drop anything that looks like a URL with credentials.
+            if text.contains("://") {
+                "database error".into()
+            } else {
+                text
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustdrive_application::ErrorCode;
+
+    #[test]
+    fn pool_exhaustion_is_retryable_and_other_errors_are_internal() {
+        assert_eq!(
+            db_err(sqlx::Error::PoolTimedOut).code(),
+            ErrorCode::Unavailable
+        );
+        assert_eq!(db_err(sqlx::Error::RowNotFound).code(), ErrorCode::Internal);
+    }
+
+    #[test]
+    fn configuration_errors_are_redacted() {
+        let err = sqlx::Error::Configuration("postgres://u:hunter2@h/db".into());
+        assert!(!redact(&err).contains("hunter2"));
+        assert!(!format!("{:?}", db_err(err)).contains("hunter2"));
+    }
+}

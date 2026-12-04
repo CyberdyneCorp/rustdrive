@@ -6,7 +6,11 @@ The system SHALL treat each Pyloros organization as exactly one tenant. A single
 #### Scenario: First request from a new organization
 - **WHEN** an authenticated user whose token names an organization with no tenant record calls the API
 - **THEN** the system SHALL create the tenant with its own key-encryption key and convergence secret
-- **AND** SHALL create a personal drive for the user in that tenant
+- **AND** SHALL create a personal drive for the user in that tenant, unless the user's only product role is guest
+
+#### Scenario: First request from a guest
+- **WHEN** a user whose only role is `rustdrive:guest` calls the API for the first time
+- **THEN** the system SHALL resolve or create the tenant and SHALL NOT create a personal drive
 
 #### Scenario: Token without an organization
 - **WHEN** a request carries a valid token with no primary organization (`org`) and no tenant selection

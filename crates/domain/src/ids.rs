@@ -1,0 +1,143 @@
+//! Typed identifiers. A `NodeId` can never be passed where a `DriveId` is expected.
+
+use std::fmt;
+use std::str::FromStr;
+
+use uuid::Uuid;
+
+macro_rules! uuid_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(Uuid);
+
+        impl $name {
+            pub const fn from_uuid(id: Uuid) -> Self {
+                Self(id)
+            }
+
+            pub const fn as_uuid(&self) -> Uuid {
+                self.0
+            }
+        }
+
+        impl From<Uuid> for $name {
+            fn from(id: Uuid) -> Self {
+                Self(id)
+            }
+        }
+
+        impl From<$name> for Uuid {
+            fn from(id: $name) -> Self {
+                id.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.0, f)
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({})", stringify!($name), self.0)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = uuid::Error;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                Uuid::parse_str(s).map(Self)
+            }
+        }
+    };
+}
+
+uuid_id!(
+    /// A tenant: one Pyloros organization.
+    TenantId
+);
+uuid_id!(
+    /// A personal or shared drive.
+    DriveId
+);
+uuid_id!(
+    /// A file, folder or shortcut (a drive root is a folder node).
+    NodeId
+);
+uuid_id!(
+    /// One version of a file's content.
+    VersionId
+);
+uuid_id!(
+    /// Stored, encrypted content referenced by versions.
+    BlobId
+);
+uuid_id!(
+    /// A resumable (tus) upload.
+    UploadId
+);
+uuid_id!(
+    /// A background job.
+    JobId
+);
+
+macro_rules! text_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn new(value: impl Into<String>) -> Self {
+                Self(value.into())
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({:?})", stringify!($name), self.0)
+            }
+        }
+    };
+}
+
+text_id!(
+    /// The identity provider's subject (`sub` claim) of a user or service.
+    SubjectId
+);
+text_id!(
+    /// The identity provider's organization ID (`org.id` claim).
+    OrgId
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_round_trip_through_text() {
+        let id = NodeId::from_uuid(Uuid::from_u128(7));
+        let parsed: NodeId = id.to_string().parse().unwrap();
+        assert_eq!(parsed, id);
+        assert!(format!("{id:?}").starts_with("NodeId("));
+    }
+
+    #[test]
+    fn text_ids_compare_by_value() {
+        assert_eq!(SubjectId::new("u1"), SubjectId::new("u1".to_owned()));
+        assert_eq!(OrgId::new("o1").as_str(), "o1");
+    }
+}

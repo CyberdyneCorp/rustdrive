@@ -1,0 +1,228 @@
+//! The single `ApiError` → problem+json mapper (streams.md section 1).
+//!
+//! Every handler returns [`ApiResult`]; extractor rejections are converted here too, so every
+//! error body is `application/problem+json` with a stable `code`.
+
+use std::borrow::Cow;
+
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use rustdrive_api_types::ErrorCode as WireCode;
+use rustdrive_application::{AppError, ErrorCode};
+
+use crate::problem::problem_response;
+
+pub type ApiResult<T> = Result<T, ApiError>;
+
+/// A failed request.
+#[derive(Debug)]
+pub struct ApiError(pub AppError);
+
+impl ApiError {
+    pub fn new(code: ErrorCode, detail: impl Into<Cow<'static, str>>) -> Self {
+        Self(AppError::new(code, detail))
+    }
+
+    /// A contract endpoint whose handler body has not landed yet.
+    pub fn not_implemented(what: &'static str) -> Self {
+        Self(AppError::not_implemented(what))
+    }
+
+    pub fn code(&self) -> ErrorCode {
+        self.0.code()
+    }
+}
+
+impl From<AppError> for ApiError {
+    fn from(err: AppError) -> Self {
+        Self(err)
+    }
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        let code = match rejection {
+            JsonRejection::MissingJsonContentType(_) => ErrorCode::UnsupportedMediaType,
+            _ if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => ErrorCode::PayloadTooLarge,
+            _ => ErrorCode::InvalidRequest,
+        };
+        Self::new(code, rejection.body_text())
+    }
+}
+
+impl From<QueryRejection> for ApiError {
+    fn from(rejection: QueryRejection) -> Self {
+        Self::new(ErrorCode::InvalidRequest, rejection.body_text())
+    }
+}
+
+impl From<PathRejection> for ApiError {
+    fn from(rejection: PathRejection) -> Self {
+        Self::new(ErrorCode::InvalidRequest, rejection.body_text())
+    }
+}
+
+/// HTTP status and wire code of an application error code.
+pub(crate) fn status_of(code: ErrorCode) -> (StatusCode, WireCode) {
+    use ErrorCode as C;
+    match code {
+        C::InvalidRequest => (StatusCode::BAD_REQUEST, WireCode::InvalidRequest),
+        C::Unauthenticated => (StatusCode::UNAUTHORIZED, WireCode::Unauthenticated),
+        C::InsufficientScope => (StatusCode::FORBIDDEN, WireCode::InsufficientScope),
+        C::Forbidden => (StatusCode::FORBIDDEN, WireCode::Forbidden),
+        C::MissingOrg => (StatusCode::FORBIDDEN, WireCode::MissingOrg),
+        C::NotFound => (StatusCode::NOT_FOUND, WireCode::NotFound),
+        C::NameConflict => (StatusCode::CONFLICT, WireCode::NameConflict),
+        C::Cycle => (StatusCode::CONFLICT, WireCode::Cycle),
+        C::OffsetMismatch => (StatusCode::CONFLICT, WireCode::OffsetMismatch),
+        C::Conflict => (StatusCode::CONFLICT, WireCode::Conflict),
+        C::ContentDestroyed => (StatusCode::GONE, WireCode::ContentDestroyed),
+        C::CursorExpired => (StatusCode::GONE, WireCode::CursorExpired),
+        C::PreconditionFailed => (
+            StatusCode::PRECONDITION_FAILED,
+            WireCode::PreconditionFailed,
+        ),
+        C::PayloadTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, WireCode::PayloadTooLarge),
+        C::UnsupportedMediaType => (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            WireCode::UnsupportedMediaType,
+        ),
+        C::RangeNotSatisfiable => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            WireCode::RangeNotSatisfiable,
+        ),
+        C::DepthLimit => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::DepthLimit),
+        C::IdempotencyMismatch => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            WireCode::IdempotencyMismatch,
+        ),
+        C::Internal => (StatusCode::INTERNAL_SERVER_ERROR, WireCode::Internal),
+        C::Integrity => (StatusCode::INTERNAL_SERVER_ERROR, WireCode::Integrity),
+        C::NotImplemented => (StatusCode::NOT_IMPLEMENTED, WireCode::NotImplemented),
+        C::RoleClaimsMissing => (StatusCode::SERVICE_UNAVAILABLE, WireCode::RoleClaimsMissing),
+        C::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, WireCode::Unavailable),
+    }
+}
+
+/// `WWW-Authenticate` for authentication and scope failures (RFC 6750).
+fn challenge(code: ErrorCode) -> Option<HeaderValue> {
+    match code {
+        ErrorCode::Unauthenticated => Some(HeaderValue::from_static("Bearer realm=\"rustdrive\"")),
+        ErrorCode::InsufficientScope => Some(HeaderValue::from_static(
+            "Bearer realm=\"rustdrive\", error=\"insufficient_scope\"",
+        )),
+        _ => None,
+    }
+}
+
+/// Whether the failure is the server's (logged as an error with its source).
+fn is_failure(err: &AppError, status: StatusCode) -> bool {
+    status.is_server_error() && err.code() != ErrorCode::NotImplemented
+}
+
+// One `tracing` macro per function: clippy counts each expansion's branches.
+fn log(err: &AppError, status: StatusCode) {
+    if is_failure(err, status) {
+        log_failure(err);
+    } else {
+        log_rejection(err);
+    }
+}
+
+fn log_failure(err: &AppError) {
+    tracing::error!(code = %err.code(), error = ?err, "request failed");
+}
+
+fn log_rejection(err: &AppError) {
+    tracing::debug!(code = %err.code(), detail = err.detail(), "request rejected");
+}
+
+/// The detail the client may see: an internal error's text stays in the log.
+fn client_detail(err: &AppError) -> Option<String> {
+    (err.code() != ErrorCode::Internal).then(|| err.detail().to_owned())
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let err = self.0;
+        let (status, code) = status_of(err.code());
+        log(&err, status);
+        let detail = client_detail(&err);
+        let mut response = problem_response(status, code, detail);
+        let headers = response.headers_mut();
+        if let Some(after) = err.retry_after() {
+            headers.insert(
+                header::RETRY_AFTER,
+                HeaderValue::from(after.as_secs().max(1)),
+            );
+        }
+        if let Some(value) = challenge(err.code()) {
+            headers.insert(header::WWW_AUTHENTICATE, value);
+        }
+        response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn every_code_has_its_own_wire_name() {
+        for code in ErrorCode::ALL {
+            let (_, wire) = status_of(code);
+            let wire = serde_json::to_value(wire).unwrap();
+            assert_eq!(wire, code.as_str(), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn statuses_follow_the_api_conventions() {
+        let cases = [
+            (ErrorCode::NotFound, 404),
+            (ErrorCode::Forbidden, 403),
+            (ErrorCode::InsufficientScope, 403),
+            (ErrorCode::NameConflict, 409),
+            (ErrorCode::DepthLimit, 422),
+            (ErrorCode::ContentDestroyed, 410),
+            (ErrorCode::RoleClaimsMissing, 503),
+            (ErrorCode::NotImplemented, 501),
+        ];
+        for (code, status) in cases {
+            assert_eq!(status_of(code).0.as_u16(), status, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn retry_after_and_challenges_become_headers() {
+        let err = AppError::new(ErrorCode::RoleClaimsMissing, "refresh")
+            .with_retry_after(Duration::from_secs(1));
+        let res = ApiError(err).into_response();
+        assert_eq!(res.headers()[header::RETRY_AFTER], "1");
+
+        let res = ApiError::new(ErrorCode::Unauthenticated, "no token").into_response();
+        assert!(
+            res.headers()[header::WWW_AUTHENTICATE]
+                .to_str()
+                .unwrap()
+                .starts_with("Bearer")
+        );
+    }
+
+    #[tokio::test]
+    async fn internal_details_are_not_sent() {
+        use http_body_util::BodyExt;
+        let res = ApiError(AppError::internal("db password hunter2")).into_response();
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            res.headers()[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("\"code\":\"internal\""), "{body}");
+        assert!(!body.contains("hunter2"), "{body}");
+    }
+}

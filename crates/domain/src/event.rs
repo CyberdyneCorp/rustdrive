@@ -1,0 +1,265 @@
+//! Events: one row per state change, written in the same transaction as the change (D9).
+//!
+//! The change feed, audit log, webhooks and cache invalidation all read them. Events carry IDs
+//! and changed fields, never file content.
+
+use std::fmt;
+
+use serde_json::{Map, Value};
+
+use crate::Timestamp;
+use crate::ids::{DriveId, NodeId, SubjectId, TenantId};
+use crate::node::Node;
+
+/// Position of an event in the global log (`events.seq`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EventSeq(pub i64);
+
+impl fmt::Display for EventSeq {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Who may see an event in the change feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedVisibility {
+    /// Callers who can read the event's node (or drive) at read time.
+    Readers,
+    /// Only the actor: stars are private per user.
+    Actor,
+    /// Never in the feed (denials, keys, admin actions); audit only.
+    Hidden,
+}
+
+macro_rules! event_kinds {
+    ($($variant:ident => $name:literal, $visibility:ident, $audited:literal;)*) => {
+        /// Every event kind phase 1 writes. The wire name is stable.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum EventKind {
+            $($variant,)*
+        }
+
+        impl EventKind {
+            pub const ALL: &'static [EventKind] = &[$(EventKind::$variant,)*];
+
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(EventKind::$variant => $name,)*
+                }
+            }
+
+            pub fn feed_visibility(self) -> FeedVisibility {
+                match self {
+                    $(EventKind::$variant => FeedVisibility::$visibility,)*
+                }
+            }
+
+            /// Kinds that always produce an audit entry. Other events are audited when the use
+            /// case flags them (for example a confidential-flag change on `file.updated`).
+            pub fn always_audited(self) -> bool {
+                match self {
+                    $(EventKind::$variant => $audited,)*
+                }
+            }
+
+            pub fn parse(name: &str) -> Option<EventKind> {
+                Self::ALL.iter().copied().find(|k| k.as_str() == name)
+            }
+        }
+    };
+}
+
+event_kinds! {
+    FileCreated => "file.created", Readers, false;
+    FileUpdated => "file.updated", Readers, false;
+    FileMoved => "file.moved", Readers, false;
+    FileRenamed => "file.renamed", Readers, false;
+    FileTrashed => "file.trashed", Readers, false;
+    FileRestored => "file.restored", Readers, false;
+    FileDeleted => "file.deleted", Readers, true;
+    FileStarred => "file.starred", Actor, false;
+    FileUnstarred => "file.unstarred", Actor, false;
+    VersionCreated => "version.created", Readers, false;
+    VersionUpdated => "version.updated", Readers, false;
+    VersionDeleted => "version.deleted", Readers, true;
+    TrashEmptied => "trash.emptied", Readers, true;
+    DriveCreated => "drive.created", Readers, false;
+    DriveUpdated => "drive.updated", Readers, false;
+    DriveMemberAdded => "drive.member_added", Readers, true;
+    DriveMemberRemoved => "drive.member_removed", Readers, true;
+    TenantCreated => "tenant.created", Hidden, true;
+    KeyRotationStarted => "key.rotation_started", Hidden, true;
+    KeyRotated => "key.rotated", Hidden, true;
+    KeyDekShredded => "key.dek_shredded", Hidden, true;
+    KeyKekShredded => "key.kek_shredded", Hidden, true;
+    JobRequeued => "admin.job_requeued", Hidden, true;
+    AuditVerified => "admin.audit_verified", Hidden, true;
+    AuditExported => "admin.audit_exported", Hidden, true;
+    AuthzDenied => "authz.denied", Hidden, true;
+}
+
+impl fmt::Display for EventKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// An event about to be written. Built with the chained helpers:
+/// `NewEvent::new(tenant, EventKind::FileRenamed, Some(actor)).node(&n).change("name", old, new)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewEvent {
+    pub tenant: TenantId,
+    pub drive: Option<DriveId>,
+    pub node: Option<NodeId>,
+    /// `None` for system actions (jobs, singletons).
+    pub actor: Option<SubjectId>,
+    pub kind: EventKind,
+    /// Changed fields and identifiers; never file content.
+    pub payload: Map<String, Value>,
+    /// Picked up by the audit writer (decision A3).
+    pub audited: bool,
+}
+
+impl NewEvent {
+    pub fn new(tenant: TenantId, kind: EventKind, actor: Option<SubjectId>) -> Self {
+        Self {
+            tenant,
+            drive: None,
+            node: None,
+            actor,
+            kind,
+            payload: Map::new(),
+            audited: kind.always_audited(),
+        }
+    }
+
+    /// Sets the drive and node from `node`.
+    #[must_use]
+    pub fn node(mut self, node: &Node) -> Self {
+        self.drive = Some(node.drive);
+        self.node = Some(node.id);
+        self
+    }
+
+    #[must_use]
+    pub fn drive(mut self, drive: DriveId) -> Self {
+        self.drive = Some(drive);
+        self
+    }
+
+    #[must_use]
+    pub fn node_id(mut self, node: NodeId) -> Self {
+        self.node = Some(node);
+        self
+    }
+
+    /// Adds `field` to the payload.
+    #[must_use]
+    pub fn field(mut self, field: &str, value: impl Into<Value>) -> Self {
+        self.payload.insert(field.to_owned(), value.into());
+        self
+    }
+
+    /// Records a changed field as `{"old": .., "new": ..}`.
+    #[must_use]
+    pub fn change(self, field: &str, old: impl Into<Value>, new: impl Into<Value>) -> Self {
+        let mut pair = Map::new();
+        pair.insert("old".into(), old.into());
+        pair.insert("new".into(), new.into());
+        self.field(field, Value::Object(pair))
+    }
+
+    /// Flags the event for the audit log even if its kind is not always audited.
+    #[must_use]
+    pub fn audited(mut self) -> Self {
+        self.audited = true;
+        self
+    }
+}
+
+/// A stored event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub seq: EventSeq,
+    pub at: Timestamp,
+    pub tenant: TenantId,
+    pub drive: Option<DriveId>,
+    pub node: Option<NodeId>,
+    pub actor: Option<SubjectId>,
+    pub kind: EventKind,
+    pub payload: Map<String, Value>,
+    pub audited: bool,
+}
+
+impl Event {
+    pub fn stored(seq: EventSeq, at: Timestamp, new: NewEvent) -> Self {
+        Self {
+            seq,
+            at,
+            tenant: new.tenant,
+            drive: new.drive,
+            node: new.node,
+            actor: new.actor,
+            kind: new.kind,
+            payload: new.payload,
+            audited: new.audited,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node::tests::root;
+
+    #[test]
+    fn kind_names_are_unique_and_parse_back() {
+        let mut names: Vec<_> = EventKind::ALL.iter().map(|k| k.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), EventKind::ALL.len());
+        for k in EventKind::ALL {
+            assert_eq!(EventKind::parse(k.as_str()), Some(*k));
+        }
+    }
+
+    #[test]
+    fn phase_one_kinds_exist() {
+        for name in [
+            "file.created",
+            "file.updated",
+            "file.moved",
+            "file.renamed",
+            "file.trashed",
+            "file.restored",
+            "file.deleted",
+            "version.created",
+        ] {
+            assert!(EventKind::parse(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn denials_are_audited_and_never_in_the_feed() {
+        let k = EventKind::AuthzDenied;
+        assert!(k.always_audited());
+        assert_eq!(k.feed_visibility(), FeedVisibility::Hidden);
+        assert_eq!(
+            EventKind::FileStarred.feed_visibility(),
+            FeedVisibility::Actor
+        );
+    }
+
+    #[test]
+    fn builder_records_node_and_changes() {
+        let n = root();
+        let e = NewEvent::new(n.tenant, EventKind::FileRenamed, Some(SubjectId::new("a")))
+            .node(&n)
+            .change("name", "old", "new");
+        assert_eq!((e.drive, e.node), (Some(n.drive), Some(n.id)));
+        assert_eq!(e.payload["name"]["new"], "new");
+        assert!(!e.audited);
+        assert!(e.audited().audited);
+    }
+}

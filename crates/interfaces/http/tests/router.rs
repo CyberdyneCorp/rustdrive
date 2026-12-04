@@ -7,8 +7,9 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::{HealthProbe, ProbeError};
-use rustdrive_http::{ApiState, REQUEST_ID_HEADER, router};
+use rustdrive_http::{ApiState, AppState, REQUEST_ID_HEADER, router};
 use tower::ServiceExt;
 
 #[derive(Debug)]
@@ -50,6 +51,15 @@ fn state(db_ok: bool) -> ApiState {
     }
 }
 
+/// The api router over fakes; these tests are about health and middleware.
+fn app(health: ApiState) -> axum::Router {
+    let app = AppState {
+        auth: Arc::new(FakeAuthenticator::default()),
+        services: Arc::new(FakeWorld::new().services),
+    };
+    router(health, app)
+}
+
 async fn call(
     app: axum::Router,
     req: Request<Body>,
@@ -67,21 +77,21 @@ fn get(path: &str) -> Request<Body> {
 
 #[tokio::test]
 async fn healthz_is_alive() {
-    let (status, _, body) = call(router(state(false)), get("/healthz")).await;
+    let (status, _, body) = call(app(state(false)), get("/healthz")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("alive"));
 }
 
 #[tokio::test]
 async fn readyz_ok_when_all_dependencies_are_up() {
-    let (status, _, body) = call(router(state(true)), get("/readyz")).await;
+    let (status, _, body) = call(app(state(true)), get("/readyz")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("\"ready\""));
 }
 
 #[tokio::test]
 async fn readyz_names_the_failing_dependency_without_details() {
-    let (status, _, body) = call(router(state(false)), get("/readyz")).await;
+    let (status, _, body) = call(app(state(false)), get("/readyz")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body.contains("\"failing\":[\"database\"]"), "{body}");
     assert!(!body.contains("db.internal"), "host leaked: {body}");
@@ -92,16 +102,16 @@ async fn readyz_names_the_failing_dependency_without_details() {
 async fn readyz_is_unavailable_while_draining_but_healthz_stays_up() {
     let s = state(true);
     s.draining.store(true, Ordering::Release);
-    let (status, _, body) = call(router(s.clone()), get("/readyz")).await;
+    let (status, _, body) = call(app(s.clone()), get("/readyz")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body.contains("draining"));
-    let (status, _, _) = call(router(s), get("/healthz")).await;
+    let (status, _, _) = call(app(s), get("/healthz")).await;
     assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn unknown_route_is_problem_json() {
-    let (status, headers, body) = call(router(state(true)), get("/nope")).await;
+    let (status, headers, body) = call(app(state(true)), get("/nope")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(headers["content-type"], "application/problem+json");
     assert!(body.contains("\"status\":404"));
@@ -109,7 +119,7 @@ async fn unknown_route_is_problem_json() {
 
 #[tokio::test]
 async fn every_response_carries_a_request_id() {
-    let (_, headers, _) = call(router(state(true)), get("/healthz")).await;
+    let (_, headers, _) = call(app(state(true)), get("/healthz")).await;
     let id = headers[REQUEST_ID_HEADER].to_str().unwrap();
     assert_eq!(id.len(), 36, "expected a UUID, got {id}");
 
@@ -117,14 +127,14 @@ async fn every_response_carries_a_request_id() {
         .header(REQUEST_ID_HEADER, "client-trace-42")
         .body(Body::empty())
         .unwrap();
-    let (_, headers, _) = call(router(state(true)), req).await;
+    let (_, headers, _) = call(app(state(true)), req).await;
     assert_eq!(headers[REQUEST_ID_HEADER], "client-trace-42");
 
     let req = Request::get("/healthz")
         .header(REQUEST_ID_HEADER, "bad id with spaces")
         .body(Body::empty())
         .unwrap();
-    let (_, headers, _) = call(router(state(true)), req).await;
+    let (_, headers, _) = call(app(state(true)), req).await;
     assert_ne!(headers[REQUEST_ID_HEADER], "bad id with spaces");
 }
 
@@ -132,7 +142,7 @@ async fn every_response_carries_a_request_id() {
 async fn in_flight_request_finishes_after_stop() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = router(state(true)).route(
+    let app = app(state(true)).route(
         "/slow",
         axum::routing::get(|| async {
             tokio::time::sleep(Duration::from_millis(500)).await;

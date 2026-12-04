@@ -2,15 +2,15 @@
 
 ## 1. Domain and application skeleton
 
-- [ ] 1.1 Create `domain` crate with tenant, drive, node, version, blob and event types and invariants (unique sibling names, no cycles); verify with unit tests for each invariant
-- [ ] 1.2 Create `application` crate with ports (`BlobStore`, `Kms`, `MetadataRepo`, `AuthPort`, `AuthzPort`, `JobQueue`, `EventBus`, `AuditLog`, `HookRunner`, `Clock`, `IdGen`) and in-memory fakes; verify `cargo test -p application` runs a create-folder use case against fakes
-- [ ] 1.3 Add migrations for tenants, drives, drive_members, nodes, versions, blobs, uploads, events, jobs, idempotency_keys, audit_log, audit_checkpoints with tenant_id everywhere; verify `rustdrive migrate` applies cleanly in CI and a second run applies nothing
+- [x] 1.1 Create `domain` crate with tenant, drive, node, version, blob and event types and invariants (unique sibling names, no cycles); verify with unit tests for each invariant
+- [x] 1.2 Create `application` crate with ports (`BlobStore`, `Kms`, `MetadataRepo`, `AuthPort`, `AuthzPort`, `JobQueue`, `EventBus`, `AuditLog`, `HookRunner`, `Clock`, `IdGen`) and in-memory fakes; verify `cargo test -p application` runs a create-folder use case against fakes
+- [x] 1.3 Add migrations for tenants, drives, drive_members, nodes, versions, blobs, uploads, events, jobs, idempotency_keys, audit_log, audit_checkpoints with tenant_id everywhere; verify `rustdrive migrate` applies cleanly in CI and a second run applies nothing
 
 ## 2. Crypto
 
-- [ ] 2.1 Implement the segmented AEAD format (header, STREAM nonces, 1 MiB segments, XChaCha20-Poly1305 default and AES-256-GCM per-tenant option) with streaming encrypt/decrypt and random-access segment decrypt; verify round-trip, truncation, extension, swap and bit-flip tests plus a proptest
-- [ ] 2.2 Implement DEK derivation (convergent and random), DEK wrapping under KEK, object-key HMAC, and zeroization; verify known-answer tests and that keys are zeroized on drop
-- [ ] 2.3 Document the blob format and key hierarchy in `docs/encryption.md`; verify the doc's example header decodes in a doctest
+- [x] 2.1 Implement the segmented AEAD format (header, STREAM nonces, 1 MiB segments, XChaCha20-Poly1305 default and AES-256-GCM per-tenant option) with streaming encrypt/decrypt and random-access segment decrypt; verify round-trip, truncation, extension, swap and bit-flip tests plus a proptest
+- [x] 2.2 Implement DEK derivation (convergent and random), DEK wrapping under KEK, object-key HMAC, and zeroization; verify known-answer tests and that keys are zeroized on drop
+- [x] 2.3 Document the blob format and key hierarchy in `docs/encryption.md`; verify the doc's example header decodes in a doctest
 
 ## 3. KMS and tenancy
 
@@ -75,11 +75,11 @@
 
 ## 12. Web app shell
 
-- [ ] 12.1 Scaffold `web/` (SvelteKit 2, Svelte 5, adapter-static, Vitest, Testing Library, Playwright, svelte-check) with the models/viewmodels/views/di layout; verify `npm run check` and `npm test` pass in CI
+- [x] 12.1 Scaffold `web/` (SvelteKit 2, Svelte 5, adapter-static, Vitest, Testing Library, Playwright, svelte-check) with the models/viewmodels/views/di layout; verify `npm run check` and `npm test` pass in CI
 - [ ] 12.2 Generate the API client from `openapi/rustdrive.json` in CI; verify a removed field breaks the web build
-- [ ] 12.3 Implement `AuthService` (PKCE, in-memory token, refresh rotation, sign-out) and the auth guard; verify view-model tests with a fake Pyloros and a Playwright check that web storage holds no tokens
-- [ ] 12.4 Configure strict CSP in the static server config; verify a Playwright test that a script-tag file name renders as text and CSP blocks inline script
-- [ ] 12.5 Implement the problem+json error presenter with retry; verify view-model tests for 4xx and 503
+- [x] 12.3 Implement `AuthService` (PKCE, in-memory token, refresh rotation, sign-out) and the auth guard; verify view-model tests with a fake Pyloros and a Playwright check that web storage holds no tokens
+- [x] 12.4 Configure strict CSP in the static server config; verify a Playwright test that a script-tag file name renders as text and CSP blocks inline script
+- [x] 12.5 Implement the problem+json error presenter with retry; verify view-model tests for 4xx and 503
 
 ## 13. Web drive browser
 

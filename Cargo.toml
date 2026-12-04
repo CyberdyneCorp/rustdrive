@@ -4,9 +4,11 @@ members = [
     "crates/domain",
     "crates/application",
     "crates/crypto",
+    "crates/api-types",
     "crates/adapters/postgres",
     "crates/adapters/rustfs",
     "crates/adapters/auth-pyloros",
+    "crates/adapters/kms",
     "crates/interfaces/http",
     "crates/bin/rustdrive",
     "crates/client",
@@ -20,6 +22,74 @@ edition = "2024"
 rust-version = "1.95"
 license = "LicenseRef-Proprietary"
 publish = false
+
+# Shared versions for phase 1. Crates opt in with `name.workspace = true`.
+[workspace.dependencies]
+# Internal crates
+rustdrive-domain = { version = "0.1.0", path = "crates/domain" }
+rustdrive-application = { version = "0.1.0", path = "crates/application" }
+rustdrive-crypto = { version = "0.1.0", path = "crates/crypto" }
+rustdrive-api-types = { version = "0.1.0", path = "crates/api-types" }
+rustdrive-postgres = { version = "0.1.0", path = "crates/adapters/postgres" }
+rustdrive-rustfs = { version = "0.1.0", path = "crates/adapters/rustfs" }
+rustdrive-auth-pyloros = { version = "0.1.0", path = "crates/adapters/auth-pyloros" }
+rustdrive-kms = { version = "0.1.0", path = "crates/adapters/kms" }
+rustdrive-http = { version = "0.1.0", path = "crates/interfaces/http" }
+rustdrive-client = { version = "0.1.0", path = "crates/client" }
+rustdrive-blob-conformance = { version = "0.1.0", path = "crates/blob-conformance" }
+# Runtime and plumbing
+anyhow = "1.0.105"
+async-trait = "0.1.92"
+bytes = "1.12.2"
+futures = "0.3.34"
+futures-core = "0.3.34"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["sync", "time"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "json"] }
+# Data
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+serde_json_canonicalizer = "0.4.1"
+time = { version = "0.3.55", features = ["serde", "formatting", "parsing", "macros"] }
+uuid = { version = "1.29.3", features = ["serde"] }
+# Storage and network
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "macros", "uuid", "time", "json"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+vaultrs = "0.8.0"
+# HTTP interface and API contract
+axum = "0.8.9"
+tower = "0.5.3"
+tower-http = { version = "0.7.1", features = ["request-id", "trace", "sensitive-headers", "util"] }
+http-body-util = "0.1.5"
+utoipa = { version = "6.0.0", features = ["uuid", "time"] }
+utoipa-axum = "0.3.0"
+# Auth and signatures
+jsonwebtoken = "12.0.0"
+ed25519-dalek = "3.0.0"
+# Observability
+metrics = "0.25.1"
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
+# Binary
+clap = { version = "4.6.10", features = ["derive", "env"] }
+figment = { version = "0.10.19", features = ["toml", "env"] }
+secrecy = { version = "0.10.3", features = ["serde"] }
+tempfile = "3.27.0"
+# Crypto primitives
+aes-gcm = { version = "0.11.1", features = ["zeroize"] }
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
+getrandom = "0.4.3"
+hex = "0.4.3"
+hkdf = "0.13.0"
+hmac = { version = "0.13.0", features = ["zeroize"] }
+proptest = "1.12.0"
+sha2 = { version = "0.11.3", features = ["zeroize"] }
+zeroize = { version = "1.9.2", features = ["derive"] }
+
+[workspace.lints.cargo]
+# Phase-1 dependencies are declared up front so parallel streams never edit this file; crates
+# adopt them as they need them.
+unused_workspace_dependencies = "allow"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
