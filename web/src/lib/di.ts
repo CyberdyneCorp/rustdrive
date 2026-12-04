@@ -1,3 +1,4 @@
+import { createPublicApiClient, type PublicApiClient } from './api/public';
 import type { AuthService } from './models/auth/AuthService';
 import { CALLBACK_PATH, SIGNED_OUT_PATH } from './models/auth/guard';
 import { PylorosAuthService } from './models/auth/PylorosAuthService';
@@ -26,11 +27,31 @@ export interface Services {
 	changes: ChangeFeed;
 }
 
+/**
+ * What the public share-link (`/s/[token]`) and file-request (`/r/[token]`) pages get: the API
+ * without a session. No auth service is built for them, so they never send a user's tokens.
+ */
+export interface PublicServices {
+	config: AppConfig;
+	publicApi: PublicApiClient;
+}
+
+let pendingConfig: Promise<AppConfig> | null = null;
 let pending: Promise<Services> | null = null;
 let current: Services | null = null;
+let pendingPublic: Promise<PublicServices> | null = null;
+let currentPublic: PublicServices | null = null;
+
+function loadConfigOnce(): Promise<AppConfig> {
+	pendingConfig ??= loadConfig(fetch).catch((error: unknown) => {
+		pendingConfig = null;
+		throw error;
+	});
+	return pendingConfig;
+}
 
 async function build(): Promise<Services> {
-	const config = await loadConfig(fetch);
+	const config = await loadConfigOnce();
 	const origin = window.location.origin;
 	const auth = new PylorosAuthService({
 		issuer: config.issuer,
@@ -71,4 +92,25 @@ export function loadServices(): Promise<Services> {
 export function services(): Services {
 	if (!current) throw new Error('services() called before loadServices() finished');
 	return current;
+}
+
+async function buildPublic(): Promise<PublicServices> {
+	const config = await loadConfigOnce();
+	currentPublic = { config, publicApi: createPublicApiClient({ baseUrl: config.apiBaseUrl }) };
+	return currentPublic;
+}
+
+/** Loads the runtime config and wires the public services; safe to call repeatedly. */
+export function loadPublicServices(): Promise<PublicServices> {
+	pendingPublic ??= buildPublic().catch((error: unknown) => {
+		pendingPublic = null;
+		throw error;
+	});
+	return pendingPublic;
+}
+
+/** The wired public services. Public pages render only after their layout loaded them. */
+export function publicServices(): PublicServices {
+	if (!currentPublic) throw new Error('publicServices() called before loadPublicServices() finished');
+	return currentPublic;
 }
