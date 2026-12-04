@@ -79,12 +79,13 @@ A missing scope is rejected before any access check and writes no event.
   - `mallory`, a member of tenant A with no access to Alice's drives.
 - **Expected answers.**
   - Addressed operations answer 404 `not_found`. Neither outsider can read the target, so A15 never allows a 403 here.
-  - Tenant-wide operations (`listDrives`, `startCursor`, the admin endpoints and so on) succeed and carry none of A's IDs, names, content or audit hashes.
-  - A's opaque tokens (a change cursor, a page token, a tenant confirmation for `shredKeys`) are refused with 400 `invalid_request`, or ignored.
+  - Tenant-wide operations (`listDrives`, `startCursor`, the admin endpoints and so on) succeed and carry none of A's IDs, names, content or audit hashes. The tenant-wide reads are also fetched raw, so a field the client's types do not know is checked too.
+  - Inputs bound to tenant A are refused with 400 `invalid_request`: A's change cursor from another tenant, and A's ID as the tenant confirmation of `shredKeys`. Within tenant A, `mallory` may read the feed from Alice's cursor, but sees none of Alice's changes. A's page token is refused with 400 or ignored.
   - A caller without the `rustdrive:admin` scope gets 403 `insufficient_scope` on the admin endpoints before any lookup.
+- **Routing check.** Every call is replayed without a token and must get 401. Authentication runs in the routes, after the router's 404 fallback for unknown paths. So a 401 proves the call reached its route, and a 404 in the sweep is the route's answer, not a client method with a wrong path.
 - **Afterwards.** A snapshot of A's data must be unchanged.
 
-The list of operations is read from the OpenAPI document, so a new endpoint without a sweep case fails the test. The sweep runs on the in-memory fakes, and on the PostgreSQL repositories and authorization when `RUSTDRIVE_TEST_DATABASE_URL` is set.
+The list of operations is read from the OpenAPI document, so a new endpoint without a sweep case fails the test. The sweep runs on the in-memory fakes, and on the PostgreSQL repositories and authorization when `RUSTDRIVE_TEST_DATABASE_URL` is set. It creates a database for the run and drops it afterwards. Set `RUSTDRIVE_REQUIRE_DATABASE=1` to fail instead of skipping when the URL is missing. CI sets it.
 
 ## Phase 2: Pyloros ReBAC
 

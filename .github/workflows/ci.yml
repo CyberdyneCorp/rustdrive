@@ -69,6 +69,7 @@ jobs:
           exit 1
       - run: cargo test --locked --workspace --no-fail-fast
         env:
+          RUSTDRIVE_REQUIRE_DATABASE: "1"
           RUSTDRIVE_REQUIRE_CONFORMANCE: "1"
           RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
           RUSTDRIVE_CONFORMANCE_LARGE_BYTES: "67108864"

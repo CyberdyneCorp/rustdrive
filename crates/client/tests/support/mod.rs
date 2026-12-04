@@ -31,6 +31,19 @@ pub async fn serve(services: Services, auth: FakeAuthenticator) -> String {
 
 /// Every operation ID of the committed OpenAPI document.
 pub fn documented_operations() -> BTreeSet<String> {
+    operation_ids(|_| true)
+}
+
+/// The operation IDs of the committed OpenAPI document that need no token (no `security`).
+#[allow(
+    dead_code,
+    reason = "not every test binary that includes this module uses it"
+)]
+pub fn public_operations() -> BTreeSet<String> {
+    operation_ids(|op| op.get("security").is_none())
+}
+
+fn operation_ids(keep: impl Fn(&serde_json::Value) -> bool) -> BTreeSet<String> {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../openapi/rustdrive.json");
     let doc: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -39,6 +52,7 @@ pub fn documented_operations() -> BTreeSet<String> {
         .unwrap()
         .values()
         .flat_map(|item| item.as_object().unwrap().values())
+        .filter(|op| keep(op))
         .map(|op| op["operationId"].as_str().unwrap().to_owned())
         .collect()
 }

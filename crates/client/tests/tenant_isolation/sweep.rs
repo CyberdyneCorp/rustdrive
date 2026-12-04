@@ -1,5 +1,6 @@
 //! One outsider's calls of every operation with tenant A's IDs, and what each answer must be.
 
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 
 use rustdrive_client::types::admin::{
@@ -13,9 +14,9 @@ use rustdrive_client::types::files::{
     CopyFileRequest, CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery, UpdateFileRequest,
 };
 use rustdrive_client::types::versions::{ListVersionsQuery, UpdateVersionRequest};
-use rustdrive_client::types::{ErrorCode, PageQuery};
+use rustdrive_client::types::{ErrorCode, PageQuery, Problem};
 use rustdrive_client::{
-    ByteStream, Client, DownloadOptions, Error, NewUpload, Result, UploadTarget,
+    ApiError, ByteStream, Client, DownloadOptions, Error, NewUpload, Result, UploadTarget,
 };
 use uuid::Uuid;
 
@@ -28,9 +29,12 @@ enum Expect {
     NotFound,
     /// Success, scoped to the outsider's own tenant and access.
     NoLeak,
-    /// The input is one of A's opaque tokens (a cursor, a page token, a tenant confirmation):
-    /// 400 `invalid_request`, or a success that carries nothing of A's.
+    /// The input is one of A's opaque tokens the outsider may hold a valid one of (a page
+    /// token): 400 `invalid_request`, or a success that carries nothing of A's.
     Refused,
+    /// The input is bound to tenant A (a cursor across tenants, a tenant confirmation): 400
+    /// `invalid_request`, never a success.
+    Invalid,
 }
 
 /// One call and its answer, rendered as text (success) or kept as the error.
@@ -69,9 +73,27 @@ impl Case {
         let fine = match self.expect {
             Expect::NotFound => error.is_some_and(is_not_found),
             Expect::NoLeak => error.is_none(),
-            Expect::Refused => error.is_none_or(|e| e.code() == Some(ErrorCode::InvalidRequest)),
+            Expect::Refused => error.is_none_or(is_invalid),
+            Expect::Invalid => error.is_some_and(is_invalid),
         };
         (!fine).then(|| format!("expected {:?}, got {:?}", self.expect, self.outcome))
+    }
+
+    /// Why an unauthenticated replay of this case did not reach a route. Authentication runs
+    /// in the routes and the router's 404 fallback before it, so a matched route answers 401
+    /// and a client method with a wrong path or method answers something else. `public`
+    /// operations need no token and are skipped.
+    pub(crate) fn unrouted(&self, public: &BTreeSet<String>) -> Option<String> {
+        if public.contains(self.operation) {
+            return None;
+        }
+        match &self.outcome {
+            Err(e) if e.status() == Some(401) => None,
+            other => Some(format!(
+                "{} [{}]: expected 401 from the route, got {other:?}",
+                self.operation, self.label
+            )),
+        }
     }
 
     /// A's data in a success body, or A's names in an error body.
@@ -87,13 +109,18 @@ impl Case {
     }
 }
 
-/// The route's own 404 `not_found` (not a router miss); `HEAD` answers carry no body, so only
-/// their status shows.
+/// 404 `not_found`; `HEAD` answers carry no body, so only their status shows. The router's
+/// fallback for unknown paths answers the same, so [`Case::unrouted`] proves separately, with
+/// an unauthenticated replay, that every call reaches its route.
 fn is_not_found(error: &Error) -> bool {
     match error {
         Error::UnexpectedStatus { status, body } => *status == 404 && body.is_empty(),
         other => other.code() == Some(ErrorCode::NotFound),
     }
+}
+
+fn is_invalid(error: &Error) -> bool {
+    error.code() == Some(ErrorCode::InvalidRequest)
 }
 
 fn case<T: Debug>(
@@ -156,11 +183,29 @@ fn new_upload(target: UploadTarget) -> NewUpload {
     }
 }
 
+/// Who calls: a token for `subject`, in tenant A or in another tenant.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Outsider {
+    pub(crate) name: &'static str,
+    pub(crate) token: &'static str,
+    pub(crate) subject: &'static str,
+    /// A member of another tenant (otherwise a member of A without access to Alice's drives).
+    pub(crate) cross_tenant: bool,
+    /// Holds the `rustdrive:admin` scope.
+    pub(crate) admin_scope: bool,
+}
+
 /// A caller outside tenant A's data, with a file and a cursor of its own to combine with A's
 /// IDs.
 pub(crate) struct Attacker {
     c: Client,
+    /// For the raw reads, which see fields the client's types drop.
+    http: reqwest::Client,
+    base: String,
+    /// `None` for the unauthenticated replay.
+    token: Option<&'static str>,
     subject: &'static str,
+    cross_tenant: bool,
     root: Uuid,
     file: Uuid,
     version: Uuid,
@@ -168,7 +213,8 @@ pub(crate) struct Attacker {
 }
 
 impl Attacker {
-    pub(crate) async fn new(c: Client, subject: &'static str) -> Self {
+    pub(crate) async fn new(base: &str, who: Outsider) -> Self {
+        let c = Client::new(base).unwrap().with_token(who.token);
         let drives = c.list_drives(&PageQuery::default()).await.unwrap();
         let root = drives
             .drives
@@ -187,12 +233,52 @@ impl Attacker {
         let cursor = c.start_cursor().await.unwrap().cursor;
         Self {
             c,
-            subject,
+            http: reqwest::Client::new(),
+            base: base.to_owned(),
+            token: Some(who.token),
+            subject: who.subject,
+            cross_tenant: who.cross_tenant,
             root,
             file: file.id,
             version,
             cursor,
         }
+    }
+
+    /// The same calls without a token, for [`Case::unrouted`].
+    pub(crate) fn unauthenticated(&self) -> Self {
+        Self {
+            c: Client::new(&self.base).unwrap(),
+            http: self.http.clone(),
+            base: self.base.clone(),
+            token: None,
+            cursor: self.cursor.clone(),
+            ..*self
+        }
+    }
+
+    /// `GET path?query` as raw text; an error answer becomes the client's error.
+    async fn raw(&self, path: &str, query: &[(&str, &str)]) -> Result<String> {
+        let mut request = self.http.get(format!("{}{path}", self.base)).query(query);
+        if let Some(token) = self.token {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        let body = response.text().await?;
+        if status.is_success() {
+            return Ok(body);
+        }
+        Err(match serde_json::from_str::<Problem>(&body) {
+            Ok(problem) => Error::Api(Box::new(ApiError {
+                problem,
+                retry_after: None,
+            })),
+            Err(_) => Error::UnexpectedStatus {
+                status: status.as_u16(),
+                body,
+            },
+        })
     }
 
     /// Calls every documented operation at least once with A's IDs.
@@ -205,7 +291,26 @@ impl Attacker {
         cases.extend(self.drives(a).await);
         cases.extend(self.changes(a).await);
         cases.extend(self.admin(a).await);
+        cases.extend(self.raw_reads().await);
         cases
+    }
+
+    /// The tenant-wide reads again, checking the raw bodies: a field of A's the client's types
+    /// do not know would otherwise go unseen.
+    async fn raw_reads(&self) -> Vec<Case> {
+        let raw = |op: &'static str, r: Result<String>| case(op, "raw body", Expect::NoLeak, r);
+        let cursor = [("cursor", self.cursor.as_str())];
+        vec![
+            raw("listDrives", self.raw("/v1/drives", &[]).await),
+            raw(
+                "startCursor",
+                self.raw("/v1/changes/start-cursor", &[]).await,
+            ),
+            raw("listChanges", self.raw("/v1/changes", &cursor).await),
+            admin(raw("listAudit", self.raw("/v1/admin/audit", &[]).await)),
+            admin(raw("listJobs", self.raw("/v1/admin/jobs", &[]).await)),
+            admin(raw("keyStatus", self.raw("/v1/admin/keys", &[]).await)),
+        ]
     }
 
     /// Listing, creating and reading files.
@@ -244,7 +349,23 @@ impl Attacker {
                 "shortcut to A's file",
                 c.create_file(&shortcut, None).await,
             ),
+            not_found(
+                "listFiles",
+                "A's drive root",
+                c.list_files(&children(a.root)).await,
+            ),
+            not_found(
+                "listFiles",
+                "A's shared drive root",
+                c.list_files(&children(a.shared_root)).await,
+            ),
             not_found("getFile", "A's file", c.get_file(a.file).await),
+            not_found("getFile", "A's drive root", c.get_file(a.root).await),
+            not_found(
+                "getFile",
+                "A's shared drive root",
+                c.get_file(a.shared_root).await,
+            ),
             not_found(
                 "getFile",
                 "A's file, partial",
@@ -495,6 +616,11 @@ impl Attacker {
                 "A's member",
                 c.remove_drive_member(a.shared, "bob").await,
             ),
+            not_found(
+                "removeDriveMember",
+                "A's organizer, same subject as tenant B's alice",
+                c.remove_drive_member(a.shared, "alice").await,
+            ),
         ]
     }
 
@@ -510,6 +636,16 @@ impl Attacker {
             drive_id: Some(a.drive),
             page_size: None,
         };
+        let their_shared = ListChangesQuery {
+            drive_id: Some(a.shared),
+            ..their_drive.clone()
+        };
+        // Cursors are bound to their tenant; within it, one reads only the caller's own drives.
+        let cursor_expectation = if self.cross_tenant {
+            Expect::Invalid
+        } else {
+            Expect::NoLeak
+        };
         vec![
             no_leak("startCursor", c.start_cursor().await),
             no_leak(
@@ -524,13 +660,18 @@ impl Attacker {
             case(
                 "listChanges",
                 "A's cursor",
-                Expect::Refused,
+                cursor_expectation,
                 c.list_changes(&their_cursor).await,
             ),
             not_found(
                 "listChanges",
                 "A's drive",
                 c.list_changes(&their_drive).await,
+            ),
+            not_found(
+                "listChanges",
+                "A's shared drive",
+                c.list_changes(&their_shared).await,
             ),
         ]
     }
@@ -574,7 +715,7 @@ impl Attacker {
             admin(case(
                 "shredKeys",
                 "confirming A's tenant",
-                Expect::Refused,
+                Expect::Invalid,
                 c.shred_keys(&tenant).await,
             )),
             // Last: it rotates the outsider's own keys.

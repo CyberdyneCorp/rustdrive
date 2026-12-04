@@ -49,6 +49,7 @@ pub(crate) struct TenantA {
     pub(crate) drive: Uuid,
     pub(crate) root: Uuid,
     pub(crate) shared: Uuid,
+    pub(crate) shared_root: Uuid,
     pub(crate) folder: Uuid,
     pub(crate) file: Uuid,
     /// The file's versions, oldest first.
@@ -76,7 +77,7 @@ impl TenantA {
         let (file, versions) = file_with_versions(alice, folder).await;
         let trashed = upload(alice, folder, "alpha-trashed.txt").await;
         alice.trash_file(trashed).await.unwrap();
-        let shared = shared_drive(alice).await;
+        let (shared, shared_root) = shared_drive(alice).await;
         let upload = pending_upload(alice, folder).await;
         let page_token = second_page_token(alice, file).await;
         let rotation = admin.rotate_keys().await.unwrap().id;
@@ -87,6 +88,7 @@ impl TenantA {
             drive,
             root,
             shared,
+            shared_root,
             folder,
             file,
             versions,
@@ -108,6 +110,7 @@ impl TenantA {
             self.drive,
             self.root,
             self.shared,
+            self.shared_root,
             self.folder,
             self.file,
             self.trashed,
@@ -149,6 +152,15 @@ impl TenantA {
             .unwrap();
         vec![
             format!("{:?}", alice.get_file(self.file).await.unwrap()),
+            format!("{:?}", alice.get_file(self.trashed).await.unwrap()),
+            format!(
+                "{:?}",
+                alice.list_files(&children(self.root)).await.unwrap()
+            ),
+            format!(
+                "{:?}",
+                alice.list_files(&children(self.shared_root)).await.unwrap()
+            ),
             format!(
                 "{:?}",
                 alice.list_files(&children(self.folder)).await.unwrap()
@@ -242,8 +254,8 @@ async fn file_with_versions(alice: &Client, parent_id: Uuid) -> (Uuid, Vec<Uuid>
     (file, versions.into_iter().map(|(_, id)| id).collect())
 }
 
-/// `alpha-secret-team`, organized by Alice, with Bob as a member.
-async fn shared_drive(alice: &Client) -> Uuid {
+/// `alpha-secret-team`, organized by Alice, with Bob as a member; returns it and its root.
+async fn shared_drive(alice: &Client) -> (Uuid, Uuid) {
     let team = CreateDriveRequest {
         name: "alpha-secret-team".into(),
     };
@@ -255,7 +267,7 @@ async fn shared_drive(alice: &Client) -> Uuid {
         .put_drive_member(drive.id, "bob", &member)
         .await
         .unwrap();
-    drive.id
+    (drive.id, drive.root_id)
 }
 
 /// An open tus session for `alpha-pending.bin`, nothing written yet.
