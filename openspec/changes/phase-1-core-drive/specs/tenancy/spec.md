@@ -1,5 +1,8 @@
 ## ADDED Requirements
 
+### Requirement: CI proof without scenario
+The system SHALL reject this requirement in CI because it has no scenario.
+
 ### Requirement: Tenant per Pyloros organization
 The system SHALL treat each Pyloros organization as exactly one tenant. A single-organization install SHALL be one tenant.
 
