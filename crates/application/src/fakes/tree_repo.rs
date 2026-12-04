@@ -1,0 +1,468 @@
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use rustdrive_domain::{BlobId, DriveId, Node, NodeId, NodeName, TenantId, Timestamp, Trash};
+
+use super::{FakeTx, paginate};
+use crate::error::{AppError, ErrorCode};
+use crate::ports::TreeRepo;
+use crate::ports::page::{Page, PageRequest};
+use crate::ports::tree_repo::{ChildOrder, ChildOrderKey, ChildQuery, DeletedNode};
+
+#[derive(Debug, Clone, Default)]
+pub struct NodeTable {
+    pub nodes: BTreeMap<NodeId, Node>,
+}
+
+impl NodeTable {
+    fn find(&self, tenant: TenantId, id: NodeId) -> Option<&Node> {
+        self.nodes.get(&id).filter(|n| n.tenant == tenant)
+    }
+
+    fn children(&self, tenant: TenantId, parent: NodeId) -> impl Iterator<Item = &Node> {
+        self.nodes
+            .values()
+            .filter(move |n| n.tenant == tenant && n.parent == Some(parent))
+    }
+
+    /// Every descendant of `id` (excluded), parents before children.
+    fn descendants(&self, tenant: TenantId, id: NodeId) -> Vec<Node> {
+        let mut out: Vec<Node> = Vec::new();
+        let mut frontier = vec![id];
+        while let Some(next) = frontier.pop() {
+            for child in self.children(tenant, next) {
+                frontier.push(child.id);
+                out.push(child.clone());
+            }
+        }
+        out.sort_by_key(|n| (n.depth, n.id));
+        out
+    }
+
+    fn name_taken(&self, node: &Node) -> bool {
+        node.parent.is_some_and(|p| {
+            self.children(node.tenant, p)
+                .any(|s| s.id != node.id && !s.is_trashed() && s.name == node.name)
+        })
+    }
+
+    /// Re-computes depth below `id` after it moved to `new_depth`.
+    fn set_depths(&mut self, tenant: TenantId, id: NodeId, new_depth: u16) {
+        let Some(old) = self.find(tenant, id).map(|n| n.depth) else {
+            return;
+        };
+        let moved: Vec<NodeId> = self.descendants(tenant, id).iter().map(|n| n.id).collect();
+        for nid in std::iter::once(id).chain(moved) {
+            if let Some(n) = self.nodes.get_mut(&nid) {
+                n.depth = n.depth - old + new_depth;
+            }
+        }
+    }
+}
+
+fn conflict() -> AppError {
+    AppError::new(ErrorCode::NameConflict, "a sibling already has this name")
+}
+
+fn compare(a: &Node, b: &Node, order: ChildOrder) -> Ordering {
+    let folders = if order.folders_first {
+        b.is_folder().cmp(&a.is_folder())
+    } else {
+        Ordering::Equal
+    };
+    let by_key = match order.key {
+        ChildOrderKey::Name => a.name.cmp(&b.name),
+        ChildOrderKey::Modified => a.updated_at.cmp(&b.updated_at),
+        ChildOrderKey::Size => a.size.cmp(&b.size),
+    };
+    let by_key = if order.descending {
+        by_key.reverse()
+    } else {
+        by_key
+    };
+    folders.then(by_key).then(a.id.cmp(&b.id))
+}
+
+#[async_trait]
+impl TreeRepo for FakeTx {
+    async fn get(&mut self, tenant: TenantId, id: NodeId) -> Result<Option<Node>, AppError> {
+        Ok(self.state().tree.find(tenant, id).cloned())
+    }
+
+    async fn get_for_update(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+    ) -> Result<Option<Node>, AppError> {
+        self.get(tenant, id).await
+    }
+
+    async fn find_child(
+        &mut self,
+        tenant: TenantId,
+        parent: NodeId,
+        name: &NodeName,
+    ) -> Result<Option<Node>, AppError> {
+        let tree = &self.state().tree;
+        Ok(tree
+            .children(tenant, parent)
+            .find(|n| !n.is_trashed() && &n.name == name)
+            .cloned())
+    }
+
+    async fn list_children(
+        &mut self,
+        tenant: TenantId,
+        parent: NodeId,
+        query: &ChildQuery,
+        page: &PageRequest,
+    ) -> Result<Page<Node>, AppError> {
+        let mut children: Vec<Node> = self
+            .state()
+            .tree
+            .children(tenant, parent)
+            .filter(|n| n.is_trashed() == query.trashed)
+            .cloned()
+            .collect();
+        children.sort_by(|a, b| compare(a, b, query.order));
+        Ok(paginate(children, page))
+    }
+
+    async fn ancestors(&mut self, tenant: TenantId, id: NodeId) -> Result<Vec<NodeId>, AppError> {
+        let tree = &self.state().tree;
+        let mut out = Vec::new();
+        let mut cursor = tree.find(tenant, id).and_then(|n| n.parent);
+        while let Some(parent) = cursor {
+            out.push(parent);
+            cursor = tree.find(tenant, parent).and_then(|n| n.parent);
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    async fn subtree_height(&mut self, tenant: TenantId, id: NodeId) -> Result<u16, AppError> {
+        let tree = &self.state().tree;
+        let base = tree.find(tenant, id).ok_or_else(AppError::not_found)?.depth;
+        let deepest = tree
+            .descendants(tenant, id)
+            .iter()
+            .map(|n| n.depth)
+            .max()
+            .unwrap_or(base);
+        Ok(deepest - base)
+    }
+
+    async fn list_subtree(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+        page: &PageRequest,
+    ) -> Result<Page<Node>, AppError> {
+        Ok(paginate(self.state().tree.descendants(tenant, id), page))
+    }
+
+    async fn insert(&mut self, node: &Node) -> Result<(), AppError> {
+        let tree = &mut self.state().tree;
+        if tree.nodes.contains_key(&node.id) {
+            return Err(AppError::conflict("node exists"));
+        }
+        if tree.name_taken(node) {
+            return Err(conflict());
+        }
+        tree.nodes.insert(node.id, node.clone());
+        Ok(())
+    }
+
+    async fn update(&mut self, node: &Node) -> Result<(), AppError> {
+        let tree = &mut self.state().tree;
+        if tree.name_taken(node) {
+            return Err(conflict());
+        }
+        let stored = tree
+            .nodes
+            .get_mut(&node.id)
+            .filter(|n| n.tenant == node.tenant)
+            .ok_or_else(AppError::not_found)?;
+        let (parent, depth, trash) = (stored.parent, stored.depth, stored.trash.clone());
+        *stored = Node {
+            parent,
+            depth,
+            trash,
+            ..node.clone()
+        };
+        Ok(())
+    }
+
+    async fn move_subtree(&mut self, node: &Node, parent: NodeId) -> Result<(), AppError> {
+        let tree = &mut self.state().tree;
+        let target_depth = tree
+            .find(node.tenant, parent)
+            .ok_or_else(AppError::not_found)?
+            .depth;
+        let moved = Node {
+            parent: Some(parent),
+            ..node.clone()
+        };
+        if tree.name_taken(&moved) {
+            return Err(conflict());
+        }
+        let stored = tree
+            .nodes
+            .get_mut(&node.id)
+            .ok_or_else(AppError::not_found)?;
+        stored.parent = Some(parent);
+        stored.name = node.name.clone();
+        stored.revision = node.revision;
+        stored.updated_at = node.updated_at;
+        tree.set_depths(node.tenant, node.id, target_depth + 1);
+        Ok(())
+    }
+
+    async fn trash_subtree(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+        trash: &Trash,
+    ) -> Result<(), AppError> {
+        let tree = &mut self.state().tree;
+        tree.find(tenant, id).ok_or_else(AppError::not_found)?;
+        let ids: Vec<NodeId> = std::iter::once(id)
+            .chain(tree.descendants(tenant, id).iter().map(|n| n.id))
+            .collect();
+        for nid in ids {
+            if let Some(n) = tree.nodes.get_mut(&nid).filter(|n| n.trash.is_none()) {
+                n.trash = Some(trash.clone());
+            }
+        }
+        Ok(())
+    }
+
+    async fn restore_subtree(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+        parent: NodeId,
+        name: &NodeName,
+    ) -> Result<(), AppError> {
+        let tree = &mut self.state().tree;
+        let parent_depth = tree
+            .find(tenant, parent)
+            .ok_or_else(AppError::not_found)?
+            .depth;
+        for n in tree.nodes.values_mut() {
+            if n.tenant == tenant && n.trash.as_ref().is_some_and(|t| t.root == id) {
+                n.trash = None;
+            }
+        }
+        let root = tree.nodes.get_mut(&id).ok_or_else(AppError::not_found)?;
+        root.parent = Some(parent);
+        root.name = name.clone();
+        tree.set_depths(tenant, id, parent_depth + 1);
+        Ok(())
+    }
+
+    async fn list_trash(
+        &mut self,
+        tenant: TenantId,
+        drive: DriveId,
+        page: &PageRequest,
+    ) -> Result<Page<Node>, AppError> {
+        let mut roots: Vec<Node> = self
+            .state()
+            .tree
+            .nodes
+            .values()
+            .filter(|n| n.tenant == tenant && n.drive == drive)
+            .filter(|n| n.trash.as_ref().is_some_and(|t| t.root == n.id))
+            .cloned()
+            .collect();
+        roots.sort_by(|a, b| trashed_at(b).cmp(&trashed_at(a)).then(a.id.cmp(&b.id)));
+        Ok(paginate(roots, page))
+    }
+
+    async fn delete_subtree(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+    ) -> Result<Vec<DeletedNode>, AppError> {
+        let state = self.state();
+        let root = state
+            .tree
+            .find(tenant, id)
+            .ok_or_else(AppError::not_found)?
+            .clone();
+        let mut doomed = state.tree.descendants(tenant, id);
+        doomed.insert(0, root);
+        let mut deleted = Vec::with_capacity(doomed.len());
+        for node in doomed {
+            let blobs: Vec<BlobId> = state
+                .versions
+                .versions
+                .values()
+                .filter(|v| v.tenant == tenant && v.node == node.id)
+                .map(|v| v.blob)
+                .collect();
+            state.versions.versions.retain(|_, v| v.node != node.id);
+            state
+                .stars
+                .stars
+                .retain(|(t, _, n), _| !(*t == tenant && *n == node.id));
+            state.tree.nodes.remove(&node.id);
+            deleted.push(DeletedNode {
+                node: node.id,
+                blobs,
+            });
+        }
+        Ok(deleted)
+    }
+
+    async fn trash_roots_before(
+        &mut self,
+        cutoff: Timestamp,
+        limit: u16,
+    ) -> Result<Vec<(TenantId, NodeId)>, AppError> {
+        Ok(self
+            .state()
+            .tree
+            .nodes
+            .values()
+            .filter(|n| {
+                n.trash
+                    .as_ref()
+                    .is_some_and(|t| t.root == n.id && t.at < cutoff)
+            })
+            .take(usize::from(limit))
+            .map(|n| (n.tenant, n.id))
+            .collect())
+    }
+}
+
+fn trashed_at(n: &Node) -> Option<Timestamp> {
+    n.trash.as_ref().map(|t| t.at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fakes::FakeWorld;
+    use crate::uow::UnitOfWork;
+    use rustdrive_domain::{DepthLimit, NewNode, NodeKind, SubjectId};
+    use uuid::Uuid;
+
+    fn child(parent: &Node, id: u128, kind: NodeKind, name: &str) -> Node {
+        let new = NewNode {
+            id: NodeId::from_uuid(Uuid::from_u128(id)),
+            kind,
+            name: NodeName::parse(name).unwrap(),
+            created_by: SubjectId::new("alice"),
+            at: parent.created_at,
+        };
+        Node::child_of(parent, new, DepthLimit::DEFAULT).unwrap()
+    }
+
+    #[tokio::test]
+    async fn listing_puts_folders_first_then_sorts_by_name() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let mut tx = world.uow.begin().await.unwrap();
+        for (i, (kind, name)) in [
+            (NodeKind::File, "b.txt"),
+            (NodeKind::Folder, "Zeta"),
+            (NodeKind::File, "a.txt"),
+            (NodeKind::Folder, "Alpha"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tx.tree()
+                .insert(&child(&root, 100 + i as u128, kind, name))
+                .await
+                .unwrap();
+        }
+        let page = tx
+            .tree()
+            .list_children(
+                world.tenant(),
+                root.id,
+                &ChildQuery::default(),
+                &PageRequest::first(10),
+            )
+            .await
+            .unwrap();
+        let names: Vec<_> = page.items.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "Zeta", "a.txt", "b.txt"]);
+    }
+
+    #[tokio::test]
+    async fn moving_recomputes_subtree_depths_and_height() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let t = world.tenant();
+        let a = child(&root, 1, NodeKind::Folder, "a");
+        let b = child(&a, 2, NodeKind::Folder, "b");
+        let c = child(&b, 3, NodeKind::File, "c");
+        let other = child(&root, 4, NodeKind::Folder, "other");
+        let mut tx = world.uow.begin().await.unwrap();
+        for n in [&a, &b, &c, &other] {
+            tx.tree().insert(n).await.unwrap();
+        }
+        assert_eq!(tx.tree().subtree_height(t, a.id).await.unwrap(), 2);
+        tx.tree().move_subtree(&a, other.id).await.unwrap();
+        let moved_c = tx.tree().get(t, c.id).await.unwrap().unwrap();
+        assert_eq!(moved_c.depth, 4);
+        assert_eq!(
+            tx.tree().ancestors(t, c.id).await.unwrap(),
+            vec![root.id, other.id, a.id, b.id]
+        );
+    }
+
+    #[tokio::test]
+    async fn trash_and_restore_follow_the_trash_root() {
+        let world = FakeWorld::new();
+        let (drive, root) = world.personal_drive("alice").await;
+        let t = world.tenant();
+        let a = child(&root, 1, NodeKind::Folder, "a");
+        let b = child(&a, 2, NodeKind::File, "b");
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.tree().insert(&a).await.unwrap();
+        tx.tree().insert(&b).await.unwrap();
+        let trash = Trash {
+            at: a.created_at,
+            by: SubjectId::new("alice"),
+            root: a.id,
+        };
+        tx.tree().trash_subtree(t, a.id, &trash).await.unwrap();
+        let listed = tx
+            .tree()
+            .list_trash(t, drive.id, &PageRequest::first(10))
+            .await
+            .unwrap();
+        assert_eq!(listed.items.len(), 1, "only the trash root is listed");
+        let name = NodeName::parse("a (1)").unwrap();
+        tx.tree()
+            .restore_subtree(t, a.id, root.id, &name)
+            .await
+            .unwrap();
+        let b_back = tx.tree().get(t, b.id).await.unwrap().unwrap();
+        assert!(!b_back.is_trashed());
+        assert_eq!(tx.tree().get(t, a.id).await.unwrap().unwrap().name, name);
+    }
+
+    #[tokio::test]
+    async fn sibling_name_clash_is_a_name_conflict() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("alice").await;
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.tree()
+            .insert(&child(&root, 1, NodeKind::Folder, "a"))
+            .await
+            .unwrap();
+        let err = tx
+            .tree()
+            .insert(&child(&root, 2, NodeKind::File, "a"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NameConflict);
+    }
+}

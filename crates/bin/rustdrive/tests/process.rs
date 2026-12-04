@@ -71,16 +71,57 @@ fn version_prints() {
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("rustdrive "));
 }
 
+#[test]
+fn openapi_prints_the_committed_document() {
+    let out = run(&["openapi"], &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let committed = include_str!("../../../../openapi/rustdrive.json");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), committed);
+}
+
+#[test]
+fn admin_commands_exist_but_are_not_implemented_yet() {
+    for args in [
+        &["admin", "keys", "rotate", "--tenant", "org-a"][..],
+        &[
+            "admin",
+            "keys",
+            "shred",
+            "--tenant",
+            "org-a",
+            "--version-id",
+            "v",
+        ][..],
+        &[
+            "admin", "audit", "verify", "--tenant", "org-a", "--from", "5",
+        ][..],
+    ] {
+        let out = run(args, &[]);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(stderr(&out).contains("not implemented"), "{}", stderr(&out));
+    }
+    let out = run(
+        &["admin", "keys", "shred", "--tenant", "org-a", "--all"],
+        &[],
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("--confirm"), "{}", stderr(&out));
+}
+
 // ---- cases with services ----
 
 fn fresh_database() -> Option<String> {
+    // The clock alone can repeat between tests started together; add pid and a counter.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let admin = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
     let name = format!(
-        "rd_proc_{}",
+        "rd_proc_{}_{}_{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
     );
     let status = Command::new("psql")
         .arg(&admin)
@@ -140,6 +181,7 @@ fn stub_issuer(control: Arc<IssuerControl>) -> String {
 const SLOW_DISCOVERY: Duration = Duration::from_millis(1500);
 
 fn service_env(db: &str, s3: &str, issuer: &str, port: u16) -> Vec<(String, String)> {
+    let metrics = format!("127.0.0.1:{}", free_port());
     [
         ("RUSTDRIVE_DATABASE__URL", db),
         ("RUSTDRIVE_BLOB__ENDPOINT", s3),
@@ -153,10 +195,13 @@ fn service_env(db: &str, s3: &str, issuer: &str, port: u16) -> Vec<(String, Stri
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
-    .chain([(
-        "RUSTDRIVE_API__LISTEN".to_owned(),
-        format!("127.0.0.1:{port}"),
-    )])
+    .chain([
+        (
+            "RUSTDRIVE_API__LISTEN".to_owned(),
+            format!("127.0.0.1:{port}"),
+        ),
+        ("RUSTDRIVE_OBSERVABILITY__METRICS_ADDR".to_owned(), metrics),
+    ])
     .collect()
 }
 
@@ -289,6 +334,7 @@ fn migrate_twice_then_serve_ready_then_drain_on_sigterm() {
     let child = spawn(&["serve", "--role", "api,worker"], &env);
     let body = wait_for(port, 200, Duration::from_secs(15));
     assert!(body.contains("\"ready\""), "{body}");
+    check_metrics_and_api_contract(&env, port);
 
     // Start a slow request, then send SIGTERM while it is in flight.
     control.slow.store(true, Ordering::SeqCst);
@@ -317,6 +363,31 @@ fn migrate_twice_then_serve_ready_then_drain_on_sigterm() {
 
     let status = child.wait();
     assert!(status.success(), "exit status {status}");
+}
+
+/// `/metrics` answers on its own listener, and `/v1` answers problem+json without a token.
+fn check_metrics_and_api_contract(env: &[(String, String)], port: u16) {
+    let metrics = &env
+        .iter()
+        .find(|(k, _)| k == "RUSTDRIVE_OBSERVABILITY__METRICS_ADDR")
+        .unwrap()
+        .1;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let res = reqwest::get(format!("http://{metrics}/metrics"))
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        let res = reqwest::get(format!("http://127.0.0.1:{port}/v1/drives"))
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 401);
+        let body: serde_json::Value = res.json().await.unwrap();
+        assert_eq!(body["code"], "unauthenticated");
+    });
 }
 
 #[test]

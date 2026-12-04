@@ -3,7 +3,10 @@
 
 Rules, read from `cargo metadata`:
 - rustdrive-domain depends on no other workspace crate.
-- rustdrive-application depends only on rustdrive-domain.
+- rustdrive-application depends only on rustdrive-domain and rustdrive-crypto (decision A1:
+  crypto is a pure crate without I/O).
+- rustdrive-api-types (wire DTOs, decision A9) depends on no other workspace crate, so the
+  client can use it without pulling in the server.
 - Only the binary may depend on adapter (crates/adapters/*) or interface (crates/interfaces/*)
   crates; dev-dependencies (tests) are exempt. Crates are classified by directory, so new
   adapters and interfaces are covered without editing this script.
@@ -20,7 +23,8 @@ from pathlib import Path
 MAY_USE_ADAPTERS = {"rustdrive"}
 ALLOWED_CORE = {
     "rustdrive-domain": set(),
-    "rustdrive-application": {"rustdrive-domain"},
+    "rustdrive-application": {"rustdrive-domain", "rustdrive-crypto"},
+    "rustdrive-api-types": set(),
 }
 
 

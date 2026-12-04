@@ -1,15 +1,18 @@
 //! The `rustdrive` server binary.
 
+mod admin;
 mod config;
 mod logging;
 mod roles;
 mod runtime;
+mod wiring;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use crate::admin::AdminCommand;
 use crate::config::Config;
 use crate::roles::RoleSet;
 
@@ -37,15 +40,27 @@ enum Command {
     },
     /// Apply pending database migrations.
     Migrate,
+    /// Operator commands: key rotation and shredding, audit verification.
+    #[command(subcommand)]
+    Admin(AdminCommand),
+    /// Print the OpenAPI document of the REST API.
+    Openapi,
     /// Print the version.
     Version,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if matches!(cli.command, Command::Version) {
-        println_version();
-        return ExitCode::SUCCESS;
+    match cli.command {
+        Command::Version => {
+            print_stdout(&format!("rustdrive {}\n", env!("CARGO_PKG_VERSION")));
+            return ExitCode::SUCCESS;
+        }
+        Command::Openapi => {
+            print_stdout(&rustdrive_http::openapi_json());
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
     }
     let config = match Config::load(cli.config.as_deref()) {
         Ok(c) => c,
@@ -56,20 +71,7 @@ fn main() -> ExitCode {
         Ok(r) => r,
         Err(err) => return fail(&err),
     };
-    let result = runtime.block_on(async {
-        match cli.command {
-            Command::Serve {
-                roles,
-                migrate_on_start,
-            } => {
-                let roles: RoleSet = roles.parse()?;
-                runtime::serve(config, roles, migrate_on_start).await
-            }
-            Command::Migrate => migrate(&config).await,
-            Command::Version => Ok(()),
-        }
-    });
-    match result {
+    match runtime.block_on(run(config, cli.command)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             tracing::error!(error = %format!("{err:#}"), "exiting");
@@ -78,8 +80,23 @@ fn main() -> ExitCode {
     }
 }
 
+async fn run(config: Config, command: Command) -> anyhow::Result<()> {
+    match command {
+        Command::Serve {
+            roles,
+            migrate_on_start,
+        } => {
+            let roles: RoleSet = roles.parse()?;
+            runtime::serve(config, roles, migrate_on_start).await
+        }
+        Command::Migrate => migrate(&config).await,
+        Command::Admin(command) => admin::run(&config, command).await,
+        Command::Openapi | Command::Version => Ok(()),
+    }
+}
+
 async fn migrate(config: &Config) -> anyhow::Result<()> {
-    let db = runtime::database(config)?;
+    let db = wiring::postgres::database(config)?;
     let applied = db.migrate().await?;
     let outcome = if applied.is_empty() {
         "schema is current; nothing applied"
@@ -90,9 +107,12 @@ async fn migrate(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[allow(clippy::print_stdout, reason = "the version command prints to stdout")]
-fn println_version() {
-    println!("rustdrive {}", env!("CARGO_PKG_VERSION"));
+#[allow(
+    clippy::print_stdout,
+    reason = "these commands print their output to stdout"
+)]
+fn print_stdout(text: &str) {
+    print!("{text}");
 }
 
 fn fail(err: &dyn std::fmt::Display) -> ExitCode {

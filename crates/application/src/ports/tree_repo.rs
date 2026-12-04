@@ -1,0 +1,149 @@
+//! The file tree. Reached through [`crate::uow::Tx::tree`].
+//!
+//! Invariants live in the domain (`rustdrive_domain::tree`); the repository also enforces
+//! sibling-name uniqueness with a unique index and reports a violation as `name_conflict`, so a
+//! race between two creates cannot slip through.
+
+use async_trait::async_trait;
+use rustdrive_domain::{BlobId, DriveId, Node, NodeId, NodeName, TenantId, Timestamp, Trash};
+
+use crate::error::AppError;
+use crate::ports::page::{Page, PageRequest};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChildOrderKey {
+    #[default]
+    Name,
+    Modified,
+    Size,
+}
+
+/// How to order a folder listing. Ties break on node ID, so pages are stable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChildOrder {
+    pub key: ChildOrderKey,
+    pub descending: bool,
+    /// Folders (and shortcuts to folders do not count) before files.
+    pub folders_first: bool,
+}
+
+impl Default for ChildOrder {
+    fn default() -> Self {
+        Self {
+            key: ChildOrderKey::Name,
+            descending: false,
+            folders_first: true,
+        }
+    }
+}
+
+/// What a folder listing returns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChildQuery {
+    pub order: ChildOrder,
+    /// List trashed children instead of live ones.
+    pub trashed: bool,
+}
+
+/// A node removed for good, with what the caller must release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedNode {
+    pub node: NodeId,
+    /// One entry per deleted version; the caller decrements each blob's reference count.
+    pub blobs: Vec<BlobId>,
+}
+
+#[async_trait]
+pub trait TreeRepo: Send {
+    async fn get(&mut self, tenant: TenantId, id: NodeId) -> Result<Option<Node>, AppError>;
+
+    /// Like [`Self::get`], and locks the row until the transaction ends (`SELECT ... FOR UPDATE`).
+    async fn get_for_update(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+    ) -> Result<Option<Node>, AppError>;
+
+    /// The non-trashed child of `parent` named `name`.
+    async fn find_child(
+        &mut self,
+        tenant: TenantId,
+        parent: NodeId,
+        name: &NodeName,
+    ) -> Result<Option<Node>, AppError>;
+
+    async fn list_children(
+        &mut self,
+        tenant: TenantId,
+        parent: NodeId,
+        query: &ChildQuery,
+        page: &PageRequest,
+    ) -> Result<Page<Node>, AppError>;
+
+    /// Ancestors of `id`, drive root first, `id` itself excluded.
+    async fn ancestors(&mut self, tenant: TenantId, id: NodeId) -> Result<Vec<NodeId>, AppError>;
+
+    /// Levels below `id` in its subtree: 0 for a file or an empty folder.
+    async fn subtree_height(&mut self, tenant: TenantId, id: NodeId) -> Result<u16, AppError>;
+
+    /// The subtree under `id` (excluded), parents before children, for copies.
+    async fn list_subtree(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+        page: &PageRequest,
+    ) -> Result<Page<Node>, AppError>;
+
+    /// Inserts a node. A clash with a non-trashed sibling's name fails with `name_conflict`.
+    async fn insert(&mut self, node: &Node) -> Result<(), AppError>;
+
+    /// Writes the node's own mutable state: name, description, confidential flag, MIME type,
+    /// size, current version, revision and `updated_at`. Placement and trash state change only
+    /// through the methods below.
+    async fn update(&mut self, node: &Node) -> Result<(), AppError>;
+
+    /// Moves `node` (already validated with `rustdrive_domain::Placement`) under `parent`,
+    /// renaming it to `node.name`, and re-computes depth and path for its whole subtree.
+    async fn move_subtree(&mut self, node: &Node, parent: NodeId) -> Result<(), AppError>;
+
+    /// Puts `id` and its live descendants in the trash with `trash` (whose `root` is `id`).
+    async fn trash_subtree(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+        trash: &Trash,
+    ) -> Result<(), AppError>;
+
+    /// Takes every node trashed together with root `id` out of the trash, renaming `id` to
+    /// `name` (the caller picks a free one) and moving it under `parent`.
+    async fn restore_subtree(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+        parent: NodeId,
+        name: &NodeName,
+    ) -> Result<(), AppError>;
+
+    /// Trash roots of a drive (what the trash view lists), newest first.
+    async fn list_trash(
+        &mut self,
+        tenant: TenantId,
+        drive: DriveId,
+        page: &PageRequest,
+    ) -> Result<Page<Node>, AppError>;
+
+    /// Deletes `id`, its subtree, their versions and stars. Returns what was deleted.
+    async fn delete_subtree(
+        &mut self,
+        tenant: TenantId,
+        id: NodeId,
+    ) -> Result<Vec<DeletedNode>, AppError>;
+
+    /// Trash roots trashed before `cutoff`, in any tenant: the retention purge singleton's
+    /// work list. The only cross-tenant read of this port.
+    async fn trash_roots_before(
+        &mut self,
+        cutoff: Timestamp,
+        limit: u16,
+    ) -> Result<Vec<(TenantId, NodeId)>, AppError>;
+}

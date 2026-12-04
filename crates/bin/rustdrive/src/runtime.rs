@@ -12,15 +12,14 @@ use anyhow::{Context, anyhow, bail};
 use rustdrive_application::HealthProbe;
 use rustdrive_auth_pyloros::DiscoveryProbe;
 use rustdrive_http::ApiState;
-use rustdrive_postgres::{Database, DbSettings};
-use rustdrive_rustfs::{S3BlobStore, S3Settings};
-use secrecy::ExposeSecret;
+use rustdrive_postgres::Database;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::Instrument;
 
 use crate::config::Config;
 use crate::roles::{Role, RoleSet};
+use crate::wiring;
 
 /// Shared shutdown state.
 #[derive(Debug, Clone)]
@@ -33,34 +32,6 @@ impl Lifecycle {
     async fn stopped(mut self) {
         let _ = self.stop.wait_for(|stopped| *stopped).await;
     }
-}
-
-pub fn database(config: &Config) -> anyhow::Result<Database> {
-    let url = config
-        .database_url()
-        .ok_or_else(|| anyhow!("database.url is not set"))?;
-    Ok(Database::connect_lazy(&DbSettings {
-        url: url.to_owned(),
-        max_connections: config.database.max_connections,
-    })?)
-}
-
-fn blob_store(config: &Config) -> anyhow::Result<S3BlobStore> {
-    let blob = &config.blob;
-    let settings = S3Settings {
-        endpoint: blob.endpoint.clone().unwrap_or_default(),
-        region: blob.region.clone(),
-        bucket: blob.bucket.clone(),
-        access_key_id: blob.access_key_id.clone().unwrap_or_default(),
-        secret_access_key: blob
-            .secret_access_key
-            .as_ref()
-            .map(|s| s.expose_secret().to_owned())
-            .unwrap_or_default(),
-        force_path_style: blob.force_path_style,
-        allow_http: blob.allow_http,
-    };
-    Ok(S3BlobStore::new(&settings)?)
 }
 
 /// Refuses to start on an outdated schema, unless told to migrate. An unreachable database does
@@ -96,7 +67,7 @@ type RoleTasks = JoinSet<anyhow::Result<()>>;
 pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> anyhow::Result<()> {
     roles.ensure_available()?;
     config.validate_for(&roles)?;
-    let db = database(&config)?;
+    let db = wiring::postgres::database(&config)?;
     check_schema(&db, migrate_on_start).await?;
 
     let (stop_tx, stop_rx) = watch::channel(false);
@@ -104,7 +75,10 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
         draining: Arc::new(AtomicBool::new(false)),
         stop: stop_rx,
     };
+    // Metrics first, so the endpoint is up by the time the roles report ready.
+    let metrics = run_metrics(&config, lifecycle.clone()).await?;
     let mut tasks = start_roles(&config, &roles, &db, &lifecycle).await?;
+    tasks.spawn(metrics.instrument(tracing::info_span!("metrics")));
     wait_for_stop(&mut tasks).await?;
     shut_down(&config, &lifecycle, &stop_tx, tasks).await
 }
@@ -183,11 +157,12 @@ async fn run_api(
     db: Database,
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
-    let blob = blob_store(config)?;
+    let blob = Arc::new(wiring::blob::blob_store(config)?);
     let issuer = config.identity.issuer.as_deref().unwrap_or_default();
     let identity = DiscoveryProbe::new(issuer).context("identity probe")?;
-    let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(db), Arc::new(blob), Arc::new(identity)];
-    let state = ApiState {
+    let app = wiring::app_state(config, &db, blob.clone());
+    let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(db), blob, Arc::new(identity)];
+    let health = ApiState {
         probes,
         draining: lifecycle.draining.clone(),
         probe_timeout: Duration::from_millis(config.api.probe_timeout_ms),
@@ -196,11 +171,30 @@ async fn run_api(
         .await
         .with_context(|| format!("bind api listener on {}", config.api.listen))?;
     tracing::info!(addr = %config.api.listen, "api listening");
-    let app = rustdrive_http::router(state);
+    let app = rustdrive_http::router(health, app);
     Ok(async move {
         rustdrive_http::serve(listener, app, lifecycle.stopped())
             .await
             .context("api server")
+    })
+}
+
+/// Prometheus `/metrics` on `observability.metrics_addr`, for every role (decision A10).
+async fn run_metrics(
+    config: &Config,
+    lifecycle: Lifecycle,
+) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
+    let handle = rustdrive_http::metrics::install_recorder().map_err(|e| anyhow!(e))?;
+    let addr = config.observability.metrics_addr;
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("bind metrics listener on {addr}"))?;
+    tracing::info!(%addr, "metrics listening");
+    let app = rustdrive_http::metrics::router(handle);
+    Ok(async move {
+        rustdrive_http::serve(listener, app, lifecycle.stopped())
+            .await
+            .context("metrics server")
     })
 }
 

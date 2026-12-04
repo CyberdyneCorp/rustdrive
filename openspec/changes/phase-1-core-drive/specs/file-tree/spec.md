@@ -26,9 +26,9 @@ A node SHALL sit at most 14 folder levels below its drive root (configurable). A
 - **WHEN** a user moves a folder whose subtree is 5 levels deep into a folder 10 levels below the root
 - **THEN** the system SHALL respond 422 and the subtree SHALL stay where it was
 
-#### Scenario: Upload by path beyond the limit
-- **WHEN** a client uploads a file whose path would create folders deeper than the limit
-- **THEN** the system SHALL respond 422 and create no folder or file
+#### Scenario: Path creation beyond the limit
+- **WHEN** the shared path-creation step, which path-based interfaces use from phase 4a on, is asked for a path that would create folders deeper than the limit
+- **THEN** it SHALL fail with the depth-limit error and create no folder or file
 
 ### Requirement: Shortcuts
 A shortcut SHALL point to another node in the same tenant. Reading a shortcut SHALL return the target's ID; the shortcut SHALL NOT grant access the caller does not otherwise have.
@@ -70,7 +70,7 @@ Each user SHALL be able to star and unstar nodes they can access; stars SHALL be
 - **THEN** user B SHALL NOT see it as starred
 
 ### Requirement: Trash, restore and permanent delete
-Trashing a node SHALL hide it and its subtree from listings and record who trashed it and when. Restoring SHALL return it to its original parent, renaming on name conflict. Permanent delete and emptying the trash SHALL require manage access (owner of a personal drive, organizer of a shared drive). Trashed nodes SHALL be purged permanently after a configurable retention period (default 30 days).
+Trashing a node SHALL hide it and its subtree from listings and record who trashed it and when. Restoring SHALL return it to its original parent, or to the drive root when that parent was deleted or is itself in the trash, renaming on name conflict. Permanent delete and emptying the trash SHALL require manage access (owner of a personal drive, organizer of a shared drive). Trashed nodes SHALL be purged permanently after a configurable retention period (default 30 days).
 
 #### Scenario: Trash and restore
 - **WHEN** a user trashes a folder and later restores it
@@ -79,6 +79,10 @@ Trashing a node SHALL hide it and its subtree from listings and record who trash
 #### Scenario: Restore with a name conflict
 - **WHEN** a restored node's name is now taken in its original parent
 - **THEN** the system SHALL restore it with a suffixed name such as "Report (1)"
+
+#### Scenario: Restore when the original parent is gone
+- **WHEN** a user restores a file whose original parent folder was permanently deleted or is itself in the trash
+- **THEN** the system SHALL restore the file to the drive root, with a suffixed name if its name is taken there
 
 #### Scenario: Permanent delete by a shared-drive member
 - **WHEN** a member who is not an organizer permanently deletes a file in a shared drive

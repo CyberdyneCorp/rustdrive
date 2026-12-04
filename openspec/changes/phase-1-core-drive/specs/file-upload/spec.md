@@ -27,8 +27,19 @@ The system SHALL implement the tus 1.0 core protocol with the creation and termi
 - **WHEN** a user sends a chunk to an upload created by another user
 - **THEN** the system SHALL respond 404
 
+### Requirement: Resumable chunk size
+Every resumable-upload chunk except the last SHALL be a whole multiple of 5 MiB. The system SHALL advertise this multiple in its `OPTIONS` response and refuse other chunk sizes without storing them.
+
+#### Scenario: Chunk that is not a multiple of 5 MiB
+- **WHEN** a client sends a 1 MiB chunk that does not complete the upload
+- **THEN** the system SHALL respond 400 and keep the stored offset
+
+#### Scenario: Short final chunk
+- **WHEN** a client sends a 1 MiB chunk that completes the upload
+- **THEN** the system SHALL accept it
+
 ### Requirement: Atomic commit
-A file or new version SHALL become visible only when all its bytes are stored. The node, version, blob reference, event and audit entry SHALL be written in one transaction; a failure SHALL leave no visible partial file.
+A file or new version SHALL become visible only when all its bytes are stored. The node, version, blob reference and event SHALL be written in one transaction, the event flagged for audit when the action is audited; the audit chain entry SHALL be appended from that event after commit. A failure SHALL leave no visible partial file and no event.
 
 #### Scenario: Failure before commit
 - **WHEN** the database transaction fails after the last chunk is stored

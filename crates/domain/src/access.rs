@@ -1,0 +1,173 @@
+//! Scopes, product roles, product permissions and node access levels.
+//!
+//! Effective product permissions are the static role → permission table (in the application
+//! layer) united with the token's `org_permissions` claim (decision A4).
+
+use std::fmt;
+use std::str::FromStr;
+
+/// OAuth scopes a token can carry (`rustdrive:read`, `rustdrive:write`, `rustdrive:admin`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Scope {
+    Read,
+    Write,
+    Admin,
+}
+
+impl Scope {
+    pub const ALL: [Scope; 3] = [Scope::Read, Scope::Write, Scope::Admin];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::Read => "rustdrive:read",
+            Scope::Write => "rustdrive:write",
+            Scope::Admin => "rustdrive:admin",
+        }
+    }
+}
+
+/// Product roles (`rustdrive:<role>` after the auth adapter maps the roles-client prefix).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Role {
+    Admin,
+    Member,
+    Guest,
+}
+
+impl Role {
+    pub const ALL: [Role; 3] = [Role::Admin, Role::Member, Role::Guest];
+
+    /// The role name without prefix: `admin`, `member`, `guest`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Admin => "admin",
+            Role::Member => "member",
+            Role::Guest => "guest",
+        }
+    }
+
+    /// Guests get no personal drive (decision A12).
+    pub fn has_personal_drive(self) -> bool {
+        !matches!(self, Role::Guest)
+    }
+}
+
+/// Product permissions (decision A4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Permission {
+    /// Create shared drives.
+    CreateSharedDrive,
+    /// Read, export and verify the audit log.
+    AdminAudit,
+    /// Rotate and shred keys.
+    AdminKeys,
+    /// List and requeue background jobs.
+    AdminJobs,
+}
+
+impl Permission {
+    pub const ALL: [Permission; 4] = [
+        Permission::CreateSharedDrive,
+        Permission::AdminAudit,
+        Permission::AdminKeys,
+        Permission::AdminJobs,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Permission::CreateSharedDrive => "drive.create_shared",
+            Permission::AdminAudit => "drive.admin.audit",
+            Permission::AdminKeys => "drive.admin.keys",
+            Permission::AdminJobs => "drive.admin.jobs",
+        }
+    }
+}
+
+macro_rules! parse_by_name {
+    ($ty:ty, $name:ident) => {
+        impl FromStr for $ty {
+            type Err = UnknownName;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                <$ty>::ALL
+                    .into_iter()
+                    .find(|v| v.$name() == s)
+                    .ok_or_else(|| UnknownName(s.to_owned()))
+            }
+        }
+
+        impl fmt::Display for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.$name())
+            }
+        }
+    };
+}
+
+parse_by_name!(Scope, as_str);
+parse_by_name!(Role, name);
+parse_by_name!(Permission, as_str);
+
+/// A scope, role or permission name this build does not know. Callers ignore unknown names.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown name `{0}`")]
+pub struct UnknownName(pub String);
+
+/// What a caller may do with a node or drive, ordered: `Read < Write < Manage`.
+///
+/// Phase 1 rule: personal drive owner ⇒ `Manage`; shared-drive organizer ⇒ `Manage`;
+/// shared-drive member ⇒ `Write`. No access is `None` at the port, which surfaces as 404;
+/// insufficient access surfaces as 403 (decision A15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Access {
+    Read,
+    Write,
+    Manage,
+}
+
+impl Access {
+    pub fn allows(self, needed: Access) -> bool {
+        self >= needed
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Access::Read => "read",
+            Access::Write => "write",
+            Access::Manage => "manage",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_round_trip() {
+        for s in Scope::ALL {
+            assert_eq!(s.as_str().parse::<Scope>().unwrap(), s);
+        }
+        for r in Role::ALL {
+            assert_eq!(r.name().parse::<Role>().unwrap(), r);
+        }
+        for p in Permission::ALL {
+            assert_eq!(p.to_string().parse::<Permission>().unwrap(), p);
+        }
+        assert!("drive.unknown".parse::<Permission>().is_err());
+    }
+
+    #[test]
+    fn access_is_ordered() {
+        assert!(Access::Manage.allows(Access::Write));
+        assert!(Access::Write.allows(Access::Read));
+        assert!(!Access::Read.allows(Access::Write));
+        assert!(!Access::Write.allows(Access::Manage));
+    }
+
+    #[test]
+    fn guests_have_no_personal_drive() {
+        assert!(!Role::Guest.has_personal_drive());
+        assert!(Role::Member.has_personal_drive());
+    }
+}

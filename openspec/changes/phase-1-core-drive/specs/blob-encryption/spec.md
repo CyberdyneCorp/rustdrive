@@ -31,7 +31,7 @@ Each blob SHALL have its own data key (DEK), stored only wrapped by the tenant's
 - **THEN** no DEK SHALL be recoverable from it
 
 ### Requirement: Per-tenant dedup
-Outside confidential folders, blobs SHALL be identified by a per-tenant content locator derived from the plaintext hash and a tenant secret, so identical content dedups within a tenant and never across tenants. No DEK SHALL be shared across tenants.
+Outside confidential folders, blobs SHALL be identified by a per-tenant content locator derived from the plaintext hash and a tenant secret, so identical content dedups within a tenant and never across tenants. No DEK SHALL be shared across tenants. Simple uploads SHALL derive the DEK from the content; resumable uploads SHALL use a random DEK and still dedup by locator when they commit. The locator and the object name SHALL be distinct keyed hashes under distinct tenant secrets.
 
 #### Scenario: Identical content in two tenants
 - **WHEN** tenants A and B store byte-identical content

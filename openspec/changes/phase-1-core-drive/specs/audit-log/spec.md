@@ -7,15 +7,26 @@ The system SHALL write a per-tenant audit entry, derived from the event stream, 
 - **WHEN** a user is denied access to a file
 - **THEN** an audit entry SHALL record actor, action, target and time
 
+### Requirement: Audit entries follow committed events
+An audited action SHALL write its event, flagged as audited, in the same transaction as the change. The audit writer SHALL append the chain entry from that event after commit, so every committed audited action reaches the chain and a rolled-back one never does.
+
+#### Scenario: Rolled-back audited action
+- **WHEN** a permanent delete fails and its transaction rolls back
+- **THEN** no event and no audit entry SHALL exist for it
+
+#### Scenario: Committed audited action
+- **WHEN** a permanent delete commits
+- **THEN** the audit writer SHALL append exactly one chain entry for its event
+
 ### Requirement: Hash chain
-Each tenant's audit entries SHALL form an ordered chain where each entry's hash is the SHA-256 of the previous entry's hash concatenated with the entry's canonical JSON. Entries SHALL be appended by a single writer per tenant at a time, so the chain cannot fork. The database role used by API nodes SHALL be able to insert audit entries but not update or delete them.
+Each tenant's audit entries SHALL form an ordered chain where each entry's hash is the SHA-256 of the previous entry's hash concatenated with the entry's canonical JSON. Entries SHALL be appended by a single writer per tenant at a time, so the chain cannot fork. Only the audit writer's database role SHALL be able to insert audit entries; the role used by API nodes SHALL only read them, and no role SHALL be able to update or delete them.
 
 #### Scenario: Concurrent appends
 - **WHEN** many nodes produce auditable events at once
 - **THEN** the resulting chain SHALL have contiguous sequence numbers and no fork
 
 #### Scenario: Update attempt by the API role
-- **WHEN** the API's database role issues an UPDATE or DELETE on the audit table
+- **WHEN** the API's database role issues an INSERT, UPDATE or DELETE on the audit table
 - **THEN** the database SHALL refuse it
 
 ### Requirement: Signed checkpoints

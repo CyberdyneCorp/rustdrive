@@ -1,13 +1,33 @@
 //! Use cases and the ports they depend on.
 //!
-//! Adapters and interfaces depend on this crate; this crate depends only on `rustdrive-domain`.
-//! Every external system (object store, database, identity provider, KMS) is reached through a
-//! port defined here, so it can be swapped or mocked (decision D1).
+//! Adapters and interfaces depend on this crate; this crate depends only on `rustdrive-domain`
+//! (and the pure `rustdrive-crypto`, decision A1). Every external system (object store,
+//! database, identity provider, KMS) is reached through a port in [`ports`], so it can be
+//! swapped or mocked (decision D1).
+//!
+//! - [`ports`]: one trait per file; [`uow`] groups the transactional ones.
+//! - [`usecases`]: what interfaces call, with [`usecases::Services`] holding the ports.
+//! - [`context`], [`error`], [`auth`]: the caller, the error type, token → context.
+//! - `fakes` (feature `fakes`): in-memory implementations of every port.
 
-pub mod blob;
-pub mod health;
+pub mod audit;
+pub mod auth;
+pub mod content;
+pub mod context;
+pub mod error;
+pub mod jobs;
+pub mod ports;
+pub mod uow;
+pub mod usecases;
 
-pub use blob::{
+#[cfg(any(test, feature = "fakes"))]
+pub mod fakes;
+
+pub use context::RequestContext;
+pub use error::{AppError, ErrorCode};
+pub use ports::blob_store::{
     BlobError, BlobStore, ByteRange, ByteStream, CompletedPart, ListPage, ObjectInfo, UploadId,
 };
-pub use health::{HealthProbe, ProbeError};
+pub use ports::health::{HealthProbe, ProbeError};
+pub use uow::{Tx, UnitOfWork};
+pub use usecases::{Services, Settings};

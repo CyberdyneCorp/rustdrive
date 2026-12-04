@@ -1,0 +1,71 @@
+//! Use cases, one module per area. Every interface (REST now; S3, WebDAV, MCP, CLI later)
+//! calls these, so authorization, events, encryption and the tree invariants apply everywhere.
+//!
+//! A use case takes `&Services`, the caller's [`RequestContext`](crate::context::RequestContext)
+//! and a command, and returns domain values. It checks access through [`access`] before it
+//! begins a transaction.
+
+pub mod access;
+pub mod changes;
+pub mod download;
+pub mod drives;
+pub mod keys;
+pub mod tenancy;
+pub mod tree;
+pub mod upload;
+pub mod versions;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustdrive_domain::DepthLimit;
+
+use crate::ports::{AuditLog, AuthzPort, BlobStore, Clock, HookRunner, IdGen, Kms};
+use crate::uow::UnitOfWork;
+
+/// Behavior settings the use cases need (from the `drive`, `upload`, `changes` and `api`
+/// config sections).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// Folder levels allowed below a drive root.
+    pub max_depth: DepthLimit,
+    /// How long trashed nodes are kept before the purge deletes them.
+    pub trash_retention: Duration,
+    /// Largest simple (single-request) upload.
+    pub simple_upload_max_bytes: u64,
+    /// How long an unfinished tus upload lives.
+    pub upload_expiry: Duration,
+    /// How long events stay readable through the change feed.
+    pub event_retention: Duration,
+    /// How long an `Idempotency-Key` response is replayed.
+    pub idempotency_ttl: Duration,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        const DAY: u64 = 24 * 60 * 60;
+        Self {
+            max_depth: DepthLimit::DEFAULT,
+            trash_retention: Duration::from_secs(30 * DAY),
+            simple_upload_max_bytes: 32 * 1024 * 1024,
+            upload_expiry: Duration::from_secs(DAY),
+            event_retention: Duration::from_secs(30 * DAY),
+            idempotency_ttl: Duration::from_secs(DAY),
+        }
+    }
+}
+
+/// Every port a request-serving use case may need. Transactional repositories are reached
+/// through `uow`.
+#[derive(Debug, Clone)]
+pub struct Services {
+    pub uow: Arc<dyn UnitOfWork>,
+    pub authz: Arc<dyn AuthzPort>,
+    pub blobs: Arc<dyn BlobStore>,
+    pub kms: Arc<dyn Kms>,
+    pub audit: Arc<dyn AuditLog>,
+    pub hooks: Arc<dyn HookRunner>,
+    pub clock: Arc<dyn Clock>,
+    pub ids: Arc<dyn IdGen>,
+    pub settings: Settings,
+}
