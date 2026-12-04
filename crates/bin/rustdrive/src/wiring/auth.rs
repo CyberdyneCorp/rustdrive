@@ -1,22 +1,81 @@
-//! Request authentication: Pyloros token verification (`AuthPort`) plus tenant resolution.
-//! Placeholder until the auth-pyloros adapter and the tenancy use case land (W2-AUTH,
-//! W2-TENANCY): requests without a token get 401, requests with one get 503.
+//! Request authentication: Pyloros token verification (`AuthPort`, `rustdrive-auth-pyloros`)
+//! plus tenant resolution.
+//!
+//! The tenant resolver is a placeholder until the tenancy use case lands (W2-TENANCY): a valid
+//! token then gets 503 `unavailable`. Without `identity.issuer` or `identity.roles_client_id`
+//! every authenticated request gets 503 too, because roles could not be mapped.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_application::auth::{AuthRequest, RequestAuthenticator};
+use rustdrive_application::auth::{
+    AuthRequest, Authenticator, Caller, RequestAuthenticator, TenantResolver,
+};
 use rustdrive_application::{AppError, ErrorCode, RequestContext};
+use rustdrive_auth_pyloros::{IntrospectionCredentials, PylorosAuth, PylorosConfig};
+use rustdrive_domain::TenantId;
 
 use super::not_wired;
-use crate::config::Config;
+use crate::config::{Config, IdentityConfig};
 
-pub fn authenticator(_config: &Config) -> Arc<dyn RequestAuthenticator> {
-    Arc::new(PendingAuthenticator)
+pub fn authenticator(config: &Config) -> Arc<dyn RequestAuthenticator> {
+    match token_verifier(&config.identity) {
+        Ok(tokens) => Arc::new(Authenticator::new(Arc::new(tokens), tenant_resolver())),
+        Err(reason) => {
+            tracing::error!(reason, "token verification is disabled");
+            Arc::new(PendingAuthenticator { reason })
+        }
+    }
 }
 
+/// The tenancy use case (W2-TENANCY) replaces this.
+fn tenant_resolver() -> Arc<dyn TenantResolver> {
+    Arc::new(PendingTenantResolver)
+}
+
+/// The Pyloros verifier for the `identity` section, or why it cannot be built.
+fn token_verifier(identity: &IdentityConfig) -> Result<PylorosAuth, &'static str> {
+    let issuer = identity
+        .issuer
+        .as_deref()
+        .ok_or("identity.issuer is not set")?;
+    let roles_client = identity
+        .roles_client_id
+        .as_deref()
+        .ok_or("identity.roles_client_id is not set")?;
+    let mut config = PylorosConfig::new(issuer, &identity.audience, roles_client);
+    config.jwks_cache = Duration::from_secs(identity.jwks_cache_seconds);
+    config.clock_skew = Duration::from_secs(identity.clock_skew_seconds);
+    config.introspection = introspection(identity);
+    PylorosAuth::new(config).map_err(|_| "the HTTP client for the issuer could not be built")
+}
+
+/// Introspection credentials, when both the client ID and its secret are configured.
+fn introspection(identity: &IdentityConfig) -> Option<IntrospectionCredentials> {
+    let id = identity.introspection_client_id.clone();
+    let secret = identity.introspection_client_secret.clone();
+    match (id, secret) {
+        (Some(client_id), Some(client_secret)) => Some(IntrospectionCredentials {
+            client_id,
+            client_secret,
+        }),
+        (None, None) => None,
+        _ => {
+            tracing::warn!(
+                "introspection needs both identity.introspection_client_id and its secret; \
+                 introspection is disabled"
+            );
+            None
+        }
+    }
+}
+
+/// Answers 401 without a token and 503 with one, naming the missing setting in the log.
 #[derive(Debug)]
-struct PendingAuthenticator;
+struct PendingAuthenticator {
+    reason: &'static str,
+}
 
 #[async_trait]
 impl RequestAuthenticator for PendingAuthenticator {
@@ -27,6 +86,91 @@ impl RequestAuthenticator for PendingAuthenticator {
                 "a bearer token is required",
             ));
         }
+        tracing::debug!(reason = self.reason, "token verification is disabled");
         Err(not_wired("token verification"))
+    }
+}
+
+#[derive(Debug)]
+struct PendingTenantResolver;
+
+#[async_trait]
+impl TenantResolver for PendingTenantResolver {
+    async fn resolve(&self, _caller: &Caller) -> Result<TenantId, AppError> {
+        Err(not_wired("tenant resolution"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity() -> IdentityConfig {
+        IdentityConfig {
+            issuer: Some("http://127.0.0.1:1".into()),
+            roles_client_id: Some("cyb_roles".into()),
+            ..IdentityConfig::default()
+        }
+    }
+
+    #[test]
+    fn the_verifier_needs_issuer_and_roles_client() {
+        assert!(token_verifier(&identity()).is_ok());
+        let mut id = identity();
+        id.roles_client_id = None;
+        assert_eq!(
+            token_verifier(&id).unwrap_err(),
+            "identity.roles_client_id is not set"
+        );
+        id.issuer = None;
+        assert_eq!(
+            token_verifier(&id).unwrap_err(),
+            "identity.issuer is not set"
+        );
+    }
+
+    #[test]
+    fn introspection_needs_both_id_and_secret() {
+        let mut id = identity();
+        assert!(introspection(&id).is_none());
+        id.introspection_client_id = Some("svc".into());
+        assert!(introspection(&id).is_none());
+        id.introspection_client_secret = Some("s".into());
+        assert_eq!(introspection(&id).unwrap().client_id, "svc");
+    }
+
+    #[tokio::test]
+    async fn without_a_roles_client_tokens_get_503_and_no_token_401() {
+        let mut config = Config::default();
+        config.identity.issuer = Some("http://127.0.0.1:1".into());
+        let auth = authenticator(&config);
+        let err = auth
+            .authenticate(&AuthRequest::default())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Unauthenticated);
+        let request = AuthRequest {
+            bearer: Some("t".into()),
+            ..AuthRequest::default()
+        };
+        let err = auth.authenticate(&request).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn a_garbage_token_is_401_once_the_verifier_is_wired() {
+        let config = Config {
+            identity: identity(),
+            ..Config::default()
+        };
+        let request = AuthRequest {
+            bearer: Some("not-a-jwt".into()),
+            ..AuthRequest::default()
+        };
+        let err = authenticator(&config)
+            .authenticate(&request)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Unauthenticated);
     }
 }

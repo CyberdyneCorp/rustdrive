@@ -3,6 +3,7 @@
 //!
 //! The HTTP extractor calls a [`RequestAuthenticator`]; [`Authenticator`] is the production one.
 
+pub mod permissions;
 pub mod roles;
 
 use std::collections::BTreeSet;
