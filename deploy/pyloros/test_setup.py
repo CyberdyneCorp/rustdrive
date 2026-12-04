@@ -1,14 +1,19 @@
 """End-to-end test of the Pyloros scripts against a throwaway Pyloros from deploy/compose.yaml.
 
 Starts its own compose project (Postgres + Pyloros only, separate ports and volumes), then:
-- seed-dev.sh on an empty tenant creates everything (scopes, resources, clients, roles, users);
+- seed-dev.sh on an empty tenant creates everything (scopes, resources, clients, roles, the
+  product permissions each role grants, the ReBAC model, users);
 - the web client has callback and post-logout redirect URIs for both web origins;
 - setup.sh run again reports "no changes" and keeps the service secret and the env file;
+- setup.sh --check passes, fails after the installed model or the repo copy is edited, and
+  passes again once setup.sh has reinstalled the model;
 - setup.sh as a non-admin stops before any change and names the missing permission;
-- setup.sh as the admin repairs drift (a deactivated scope);
+- setup.sh as the admin repairs drift (a deactivated scope; an unknown or changed catalog
+  permission, and the role grant that change removed);
 - Pyloros answers a CORS preflight to its token endpoint for both web origins, and no other;
 - the default CORS origin of the web app follows RUSTDRIVE_WEB_HOST_PORT;
-- login.sh returns, for each seeded user, a token with aud rustdrive-api and the right role.
+- login.sh returns, for each seeded user, a token with aud rustdrive-api, the right role and
+  that role's product permissions in org_permissions.
 The project is removed with its volumes at the end (unless --keep).
 
 Usage: python3 deploy/pyloros/test_setup.py [--keep]
@@ -29,8 +34,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import rebac  # noqa: E402
 from login import decode_claims  # noqa: E402
 from pyloros_cli import Cyberauth, read_env  # noqa: E402
+from setup import PRODUCT_PERMISSIONS, ROLE_PERMISSIONS, keys  # noqa: E402
 
 PROJECT = os.environ.get("TEST_COMPOSE_PROJECT", "rd-pyloros-test")
 PG_PORT = os.environ.get("TEST_PG_PORT", "35433")
@@ -101,7 +108,11 @@ def test(env_file: Path) -> None:
 
     first = script("seed-dev.sh", *file_arg)
     check(first.returncode == 0, "first seed-dev run succeeds", first)
-    check("setup: 16 change(s)" in first.stdout, "first setup run creates 7 scopes, 2 resources, 3 clients, 3 roles, env file", first)
+    check(
+        "setup: 24 change(s)" in first.stdout,
+        "first setup run creates 7 scopes, 2 resources, 3 clients, env file, 3 roles, 5 permissions, 2 role grants, the model",
+        first,
+    )
     env = read_env(env_file)
     secret = env.get("RUSTDRIVE_PYLOROS_SERVICE_CLIENT_SECRET", "")
     check(len(secret) >= 32, "env file holds the service client secret")
@@ -125,6 +136,7 @@ def test(env_file: Path) -> None:
         check(service["client_type"] == "confidential" and {"rebac:manage", "rebac:check", "rebac:read", "roles:read"} <= set(service["allowed_scopes"]), "service client is confidential with rebac and roles:read scopes")
         roles = {r["role_key"] for r in cli.run("clients", "roles", "list", service["client_id"])["roles"]}
         check(roles == {"admin", "member", "guest"}, "role catalog admin, member, guest exists")
+        test_role_permissions(cli, service["client_id"])
 
     before = env_file.read_text()
     second = script("setup.sh", *file_arg)
@@ -133,6 +145,7 @@ def test(env_file: Path) -> None:
 
     again = script("seed-dev.sh", *file_arg)
     check(again.returncode == 0 and again.stdout.strip().endswith("seed: no changes"), "second seed-dev run reports no changes", again)
+    test_model_check(env_file, file_arg)
 
     # Insufficient rights: deactivate a scope as admin, then run setup as the member.
     with Cyberauth(PYLOROS_URL) as cli:
@@ -148,6 +161,7 @@ def test(env_file: Path) -> None:
     check(repair.returncode == 0 and "scope rustdrive:admin updated" in repair.stdout and "setup: 1 change(s)" in repair.stdout, "admin run repairs the deactivated scope (so the non-admin run had left it alone)", repair)
 
     service_id = env["RUSTDRIVE_PYLOROS_SERVICE_CLIENT_ID"]
+    test_catalog_drift(env, file_arg, service_id)
     for role in ("admin", "member", "guest"):
         token = script("login.sh", role, "--env-file", str(env_file))
         check(token.returncode == 0, f"login helper returns a token for {role}", token)
@@ -156,6 +170,59 @@ def test(env_file: Path) -> None:
         check(claims["aud"] == "rustdrive-api", f"{role} token audience is rustdrive-api")
         check(claims["org"]["id"] == org and [o["id"] for o in claims["orgs"]] == [org], f"{role} token org/orgs is the dev tenant")
         check(claims["org_roles"] == {org: [f"{service_id}:{role}"]}, f"{role} token org_roles is [{service_id}:{role}]")
+        granted = sorted(claims.get("org_permissions", {}).get(org, []))
+        check(granted == ROLE_PERMISSIONS[role], f"{role} token org_permissions is {ROLE_PERMISSIONS[role]}")
+
+
+def test_role_permissions(cli: Cyberauth, service_id: str) -> None:
+    """The role catalog's product permissions (task 1.3)."""
+    catalog = set(keys(cli.run("clients", "permissions", "list", service_id)["permissions"]))
+    check(catalog == set(ROLE_PERMISSIONS["admin"]), f"permission catalog is {sorted(catalog)}")
+    for role, want in ROLE_PERMISSIONS.items():
+        granted = keys(cli.run("clients", "role-permissions", "get", service_id, role)["permissions"])
+        check(granted == want, f"role {role} grants {want}")
+
+
+def test_catalog_drift(env: dict, file_arg: list[str], service_id: str) -> None:
+    """setup.sh makes the catalog exact: an unknown key goes, a changed description is redone."""
+    with Cyberauth(PYLOROS_URL) as cli:
+        cli.login(env["RUSTDRIVE_DEV_ADMIN_EMAIL"], env["RUSTDRIVE_DEV_ADMIN_PASSWORD"])
+        cli.run("clients", "permissions", "create", service_id, "drive.retired", "--description", "Retired")
+        cli.run("clients", "permissions", "delete", service_id, "drive.admin.keys", "--yes", parse=False)
+        cli.run("clients", "permissions", "create", service_id, "drive.admin.keys", "--description", "Old text")
+        repaired = script("setup.sh", *file_arg)
+        # The unknown key, the recreated key, and admin's grant of it (lost when it was recreated).
+        check(repaired.returncode == 0 and "setup: 3 change(s)" in repaired.stdout, "setup repairs a drifted permission catalog", repaired)
+        listed = cli.run("clients", "permissions", "list", service_id)["permissions"]
+        catalog = {item["key"]: item["description"] for item in listed}
+        check(catalog == PRODUCT_PERMISSIONS, "the catalog equals PRODUCT_PERMISSIONS again, descriptions included")
+        test_role_permissions(cli, service_id)
+
+
+def test_model_check(env_file: Path, file_arg: list[str]) -> None:
+    """setup.sh --check against the installed model and the repo copy (task 1.2)."""
+    ok = script("setup.sh", *file_arg, "--check")
+    check(ok.returncode == 0 and "matches" in ok.stdout, "--check passes after setup", ok)
+
+    # A manual edit of the installed model: install a variant with the service client's token.
+    env = read_env(env_file)
+    token = rebac.service_token(PYLOROS_URL, env["RUSTDRIVE_PYLOROS_SERVICE_CLIENT_ID"], env["RUSTDRIVE_PYLOROS_SERVICE_CLIENT_SECRET"], "rebac:manage")
+    edited = rebac.load_model()
+    edited["types"]["drive"]["relations"]["auditor"] = ["user"]
+    check(rebac.install_model(PYLOROS_URL, token, edited).status == 204, "a hand-edited model can be installed")
+    drift = script("setup.sh", *file_arg, "--check")
+    check(drift.returncode == 1 and "differs" in drift.stderr, "--check fails after the installed model was edited", drift)
+    repair = script("setup.sh", *file_arg)
+    check(repair.returncode == 0 and "ReBAC model" in repair.stdout and "setup: 1 change(s)" in repair.stdout, "setup reinstalls the repo model", repair)
+    restored = script("setup.sh", *file_arg, "--check")
+    check(restored.returncode == 0, "--check passes again after the reinstall", restored)
+
+    # A manual edit of the repo copy that was not installed.
+    with tempfile.TemporaryDirectory(prefix="rustdrive-model-") as tmp:
+        copy = Path(tmp) / "rebac-model.json"
+        copy.write_text(json.dumps(edited))
+        stale = script("setup.sh", *file_arg, "--check", "--model-file", str(copy))
+    check(stale.returncode == 1 and "differs" in stale.stderr, "--check fails when the repo model was edited but not installed", stale)
 
 
 def main() -> int:

@@ -1,0 +1,106 @@
+name: Pyloros
+
+# The ReBAC model (deploy/pyloros/rebac-model.json) and the Pyloros setup script. See docs/pyloros.md.
+# It runs only for changes to the files below. `offline` always runs then. `contract` needs the pinned
+# Pyloros image, which is built from the private Pyloros repository, so it runs only when the
+# PYLOROS_READ_TOKEN secret is available.
+
+on:
+  pull_request:
+    paths: &paths
+      - deploy/pyloros/**
+      - tests/pyloros/**
+      - deploy/compose.yaml
+      - web/tests/stack/clone-pyloros.sh
+      - .github/actions/setup-rust/**
+      - .github/workflows/pyloros.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pyloros-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  # The model file's structure and Pyloros' path rule, the digest, and the role catalog table.
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python3 -m unittest discover -s tests/pyloros -p 'test_offline.py' -v
+
+  # Secrets cannot appear in a job's `if`, so this job reports whether the read token is there.
+  # Without it (forks, or not configured yet) `contract` is skipped rather than failed.
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      enabled: ${{ steps.gate.outputs.enabled }}
+    steps:
+      - id: gate
+        env:
+          PYLOROS_READ_TOKEN: ${{ secrets.PYLOROS_READ_TOKEN }}
+        run: |
+          if [ -n "$PYLOROS_READ_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::PYLOROS_READ_TOKEN is not available; skipping the ReBAC model contract test against the pinned Pyloros image"
+          fi
+
+  # Task 1.1 and 1.2 against the pinned Pyloros: the model installs and behaves as design D-2.2
+  # assumes, the setup script is idempotent, and --check catches drift.
+  contract:
+    needs: gate
+    if: needs.gate.outputs.enabled == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/setup-rust
+
+      # The token reaches only the clone (see web/tests/stack/clone-pyloros.sh); the image build and
+      # `cargo install` read the clean checkout. build-image.sh holds the pinned tag and commit.
+      - name: Clone Pyloros
+        env:
+          PYLOROS_READ_TOKEN: ${{ secrets.PYLOROS_READ_TOKEN }}
+        run: web/tests/stack/clone-pyloros.sh "$RUNNER_TEMP/pyloros"
+      - name: Build the Pyloros image
+        env:
+          PYLOROS_REPO: file://${{ runner.temp }}/pyloros
+        run: deploy/pyloros/build-image.sh
+      - name: Install cyberauth
+        run: cargo install --locked --path "$RUNNER_TEMP/pyloros/cli"
+
+      - name: Start Postgres and Pyloros
+        run: docker compose -f deploy/compose.yaml up -d --wait postgres pyloros
+      - name: Seed the dev tenant (runs setup.sh, which installs the model)
+        run: deploy/pyloros/seed-dev.sh
+      - name: Model contract test
+        run: python3 tests/pyloros/test_rebac_model.py
+      - name: The installed model matches the repo copy
+        run: deploy/pyloros/setup.sh --check
+      # Its own compose project on other ports: idempotency, --check after drift, role catalog.
+      - name: Setup script test
+        run: python3 deploy/pyloros/test_setup.py
+
+      - name: Pyloros logs
+        if: failure()
+        run: |
+          docker compose -f deploy/compose.yaml ps -a
+          docker compose -f deploy/compose.yaml logs --no-color --tail 300 pyloros pyloros-migrate
