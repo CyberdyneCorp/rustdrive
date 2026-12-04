@@ -139,8 +139,6 @@ fn stub_requests() -> Vec<Request<Body>> {
         json(Method::PATCH, &version, MEMBER, r#"{"label":"final"}"#),
         empty(Method::DELETE, &version, Some(MEMBER)),
         empty(Method::POST, &format!("{version}/restore"), Some(MEMBER)),
-        empty(Method::GET, "/v1/changes/start-cursor", Some(MEMBER)),
-        empty(Method::GET, "/v1/changes?cursor=abc", Some(MEMBER)),
         empty(Method::GET, "/v1/admin/keys", Some(ADMIN)),
         empty(Method::POST, "/v1/admin/keys/rotate", Some(ADMIN)),
         json(

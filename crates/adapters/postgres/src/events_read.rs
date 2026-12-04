@@ -1,29 +1,188 @@
-//! `EventReader` (stub; owned by W3-FEED).
+//! `EventReader`: the change feed's view of the event log (tasks 9.3, 9.4).
+//!
+//! **Safe watermark.** `events.seq` is drawn at insert, but transactions commit in another
+//! order. Every event writer holds a shared advisory lock in [`WRITER_NAMESPACE`] from just
+//! before it draws its number until it ends (`migrations/0250_events_feed.sql`). The watermark
+//! is the last number drawn, taken *before* listing the transactions that hold the lock; once
+//! all of those have ended, every number up to it is committed or rolled back. Writers that
+//! start later draw higher numbers, and transactions that write no events are never waited for.
+//! Callers read in the same READ COMMITTED transaction afterwards, so the read's snapshot sees
+//! every committed event up to the watermark.
+
+use std::time::Duration;
 
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::EventReader;
 use rustdrive_application::ports::event_reader::EventQuery;
-use rustdrive_domain::{Event, EventSeq, TenantId, Timestamp};
+use rustdrive_domain::{
+    DriveId, Event, EventKind, EventSeq, FeedVisibility, NodeId, SubjectId, TenantId, Timestamp,
+};
+use serde_json::Value;
+use uuid::Uuid;
 
-use crate::error::pending;
+use crate::error::db_err;
 use crate::tx::PgTx;
+
+/// The advisory-lock namespace event writers hold (the first key of the two-key form; see
+/// `singleton.rs` for the others). Must match `events_next_seq()` in migration 0250.
+const WRITER_NAMESPACE: i32 = 0x5244_0003;
+
+/// How long [`EventReader::safe_watermark`] waits for in-flight writers before answering
+/// `unavailable`. Writer transactions last milliseconds; this only trips on a stuck one.
+const MAX_WAIT: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(5);
+
+/// An `events` row as selected.
+struct EventRow {
+    seq: i64,
+    at: Timestamp,
+    tenant_id: Uuid,
+    drive_id: Option<Uuid>,
+    node_id: Option<Uuid>,
+    actor_id: Option<String>,
+    kind: String,
+    payload: Value,
+    audited: bool,
+}
+
+impl EventRow {
+    fn into_event(self) -> Result<Event, AppError> {
+        let kind = EventKind::parse(&self.kind)
+            .ok_or_else(|| AppError::internal(format!("unknown event kind {}", self.kind)))?;
+        let Value::Object(payload) = self.payload else {
+            return Err(AppError::internal("event payload is not an object"));
+        };
+        Ok(Event {
+            seq: EventSeq(self.seq),
+            at: self.at,
+            tenant: TenantId::from_uuid(self.tenant_id),
+            drive: self.drive_id.map(DriveId::from_uuid),
+            node: self.node_id.map(NodeId::from_uuid),
+            actor: self.actor_id.map(SubjectId::new),
+            kind,
+            payload,
+            audited: self.audited,
+        })
+    }
+}
+
+/// Wire names of the kinds with `visibility`.
+fn kinds_with(visibility: FeedVisibility) -> Vec<String> {
+    EventKind::ALL
+        .iter()
+        .filter(|k| k.feed_visibility() == visibility)
+        .map(|k| k.as_str().to_owned())
+        .collect()
+}
+
+impl PgTx {
+    /// The last sequence number any transaction has drawn, committed or not.
+    async fn last_drawn(&mut self) -> Result<i64, AppError> {
+        sqlx::query_scalar!(
+            r#"SELECT COALESCE(pg_sequence_last_value('events_seq_seq'), 0) AS "last!""#
+        )
+        .fetch_one(self.conn())
+        .await
+        .map_err(db_err)
+    }
+
+    /// Transactions of this database now holding the writer lock, limited to `among` if given.
+    async fn writers(&mut self, among: Option<&[String]>) -> Result<Vec<String>, AppError> {
+        let writers = sqlx::query_scalar!(
+            r#"SELECT virtualtransaction AS "vxid!" FROM pg_locks
+               WHERE locktype = 'advisory' AND granted
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                 AND classid = $1::int::oid AND objid = 0 AND objsubid = 2
+                 AND ($2::text[] IS NULL OR virtualtransaction = ANY($2))"#,
+            WRITER_NAMESPACE,
+            among as Option<&[String]>,
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(writers)
+    }
+}
 
 #[async_trait]
 impl EventReader for PgTx {
     async fn safe_watermark(&mut self) -> Result<EventSeq, AppError> {
-        Err(pending("EventReader::safe_watermark"))
+        // Order matters: the number first, then the writers that may still hold lower ones.
+        let last = self.last_drawn().await?;
+        let mut writers = self.writers(None).await?;
+        let deadline = tokio::time::Instant::now() + MAX_WAIT;
+        while !writers.is_empty() {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(
+                    AppError::unavailable("the change feed is busy; retry shortly")
+                        .with_retry_after(Duration::from_secs(1)),
+                );
+            }
+            tokio::time::sleep(POLL).await;
+            writers = self.writers(Some(&writers)).await?;
+        }
+        Ok(EventSeq(last))
     }
 
-    async fn read(&mut self, _query: &EventQuery) -> Result<Vec<Event>, AppError> {
-        Err(pending("EventReader::read"))
+    async fn read(&mut self, query: &EventQuery) -> Result<Vec<Event>, AppError> {
+        let drives: Option<Vec<Uuid>> = query
+            .drives
+            .as_ref()
+            .map(|ds| ds.iter().map(DriveId::as_uuid).collect());
+        let caller = query.visible_to.as_ref().map(SubjectId::as_str);
+        let rows = sqlx::query_as!(
+            EventRow,
+            r#"SELECT seq, at, tenant_id, drive_id, node_id, actor_id, kind, payload, audited
+               FROM events
+               WHERE tenant_id = $1 AND seq > $2 AND seq <= $3
+                 AND ($4::uuid[] IS NULL OR drive_id = ANY($4))
+                 AND ($5::text IS NULL OR kind = ANY($6)
+                      OR (kind = ANY($7) AND actor_id = $5))
+               ORDER BY seq
+               LIMIT $8"#,
+            query.tenant.as_uuid(),
+            query.after.0,
+            query.up_to.0,
+            drives.as_deref() as Option<&[Uuid]>,
+            caller,
+            &kinds_with(FeedVisibility::Readers),
+            &kinds_with(FeedVisibility::Actor),
+            i64::from(query.limit),
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        rows.into_iter().map(EventRow::into_event).collect()
     }
 
-    async fn oldest(&mut self, _tenant: TenantId) -> Result<Option<EventSeq>, AppError> {
-        Err(pending("EventReader::oldest"))
+    async fn oldest(&mut self, tenant: TenantId) -> Result<Option<EventSeq>, AppError> {
+        let seq = sqlx::query_scalar!(
+            "SELECT min(seq) FROM events WHERE tenant_id = $1",
+            tenant.as_uuid(),
+        )
+        .fetch_one(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(seq.map(EventSeq))
     }
 
-    async fn purge_before(&mut self, _before: Timestamp, _limit: u32) -> Result<u64, AppError> {
-        Err(pending("EventReader::purge_before"))
+    /// Audited events stay until the audit writer has chained them.
+    async fn purge_before(&mut self, before: Timestamp, limit: u32) -> Result<u64, AppError> {
+        let done = sqlx::query!(
+            r#"DELETE FROM events WHERE seq IN (
+                   SELECT e.seq FROM events e
+                   WHERE e.at < $1
+                     AND (NOT e.audited
+                          OR EXISTS (SELECT 1 FROM audit_log a WHERE a.event_seq = e.seq))
+                   ORDER BY e.at
+                   LIMIT $2)"#,
+            before,
+            i64::from(limit),
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected())
     }
 }

@@ -173,8 +173,9 @@ async fn drive_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
         label: Some("final".into()),
         keep_forever: None,
     };
+    let start = c.start_cursor().await;
     let changes = ListChangesQuery {
-        cursor: "abc".into(),
+        cursor: start.as_ref().map(|s| s.cursor.clone()).unwrap_or_default(),
         drive_id: None,
         page_size: None,
     };
@@ -224,7 +225,7 @@ async fn drive_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
             "removeDriveMember",
             c.remove_drive_member(id(4), "carol").await,
         ),
-        ("startCursor", c.start_cursor().await.map(drop)),
+        ("startCursor", start.map(drop)),
         ("listChanges", c.list_changes(&changes).await.map(drop)),
     ]
 }
