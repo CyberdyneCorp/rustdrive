@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import type { AnnotationLayerVM } from '$lib/viewmodels/annotations/AnnotationLayerVM.svelte';
 	import type { NoPreviewReason, PreviewVM } from '$lib/viewmodels/preview/PreviewVM.svelte';
+	import AnnotationSurface from '../annotations/AnnotationSurface.svelte';
 	import ErrorPanel from '../ErrorPanel.svelte';
 	import { formatDate, formatSize } from '../drive/driveFormat';
 	import MarkdownView from './MarkdownView.svelte';
@@ -9,9 +11,11 @@
 	interface Props {
 		vm: PreviewVM;
 		driveId: string;
+		/** Draws the file's annotations over the preview and lets the user add some. */
+		layer?: AnnotationLayerVM;
 	}
 
-	let { vm, driveId }: Props = $props();
+	let { vm, driveId, layer }: Props = $props();
 
 	/** "Back" goes to the file's folder, or to the drive until the file is known. */
 	const backHref = $derived(
@@ -42,19 +46,27 @@
 	{:else if vm.content === null}
 		{#if vm.loading}<p aria-live="polite">Loading preview…</p>{/if}
 	{:else if vm.content.kind === 'image'}
-		<img class="media" src={vm.content.url} alt={vm.file?.name ?? ''} data-testid="preview-image" />
+		<AnnotationSurface {layer} tool="box">
+			<img class="media" src={vm.content.url} alt={vm.file?.name ?? ''} data-testid="preview-image" />
+		</AnnotationSurface>
 	{:else if vm.content.kind === 'audio'}
-		<audio controls src={vm.content.url} data-testid="preview-audio"></audio>
+		<AnnotationSurface {layer} tool="time">
+			<audio controls src={vm.content.url} data-testid="preview-audio"></audio>
+		</AnnotationSurface>
 	{:else if vm.content.kind === 'video'}
-		<!-- File content has no captions to offer. -->
-		<!-- svelte-ignore a11y_media_has_caption -->
-		<video class="media" controls src={vm.content.url} data-testid="preview-video"></video>
+		<AnnotationSurface {layer} tool="time">
+			<!-- File content has no captions to offer. -->
+			<!-- svelte-ignore a11y_media_has_caption -->
+			<video class="media" controls src={vm.content.url} data-testid="preview-video"></video>
+		</AnnotationSurface>
 	{:else if vm.content.kind === 'text'}
-		<pre class="text" data-testid="preview-text">{vm.content.text}</pre>
+		<AnnotationSurface {layer} tool="text">
+			<pre class="text" data-testid="preview-text">{vm.content.text}</pre>
+		</AnnotationSurface>
 	{:else if vm.content.kind === 'markdown'}
-		<MarkdownView html={vm.content.html} />
+		<AnnotationSurface {layer} tool="text"><MarkdownView html={vm.content.html} /></AnnotationSurface>
 	{:else if vm.content.kind === 'pdf'}
-		<PdfView {vm} />
+		<PdfView {vm} {layer} />
 	{:else}
 		<p data-testid="preview-none">{NO_PREVIEW[vm.content.reason]}</p>
 	{/if}

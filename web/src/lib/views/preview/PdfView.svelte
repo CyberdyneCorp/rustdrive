@@ -1,7 +1,9 @@
 <script lang="ts">
+	import type { AnnotationLayerVM } from '$lib/viewmodels/annotations/AnnotationLayerVM.svelte';
 	import type { PreviewVM } from '$lib/viewmodels/preview/PreviewVM.svelte';
+	import AnnotationSurface from '../annotations/AnnotationSurface.svelte';
 
-	let { vm }: { vm: PreviewVM } = $props();
+	let { vm, layer }: { vm: PreviewVM; layer?: AnnotationLayerVM } = $props();
 
 	let canvas = $state<HTMLCanvasElement | null>(null);
 
@@ -18,9 +20,11 @@
 		<button type="button" disabled={!vm.canNextPage} onclick={() => vm.nextPage()}>Next page</button>
 	</nav>
 	{#if vm.pageFailed}<p role="alert">This page could not be shown.</p>{/if}
-	<div role="img" aria-label="Page {vm.page} of {vm.pageCount} of {vm.file?.name ?? 'the PDF'}">
-		<canvas bind:this={canvas} aria-hidden="true" data-testid="pdf-canvas"></canvas>
-	</div>
+	<AnnotationSurface {layer} tool="box" page={vm.page}>
+		<div role="img" aria-label="Page {vm.page} of {vm.pageCount} of {vm.file?.name ?? 'the PDF'}">
+			<canvas bind:this={canvas} aria-hidden="true" data-testid="pdf-canvas"></canvas>
+		</div>
+	</AnnotationSurface>
 </section>
 
 <style>
