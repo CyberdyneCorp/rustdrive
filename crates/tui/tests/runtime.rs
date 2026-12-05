@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use rustdrive_tui::app;
 use rustdrive_tui::keys::Key;
-use rustdrive_tui::remote::RemoteError;
 use rustdrive_tui::remote::fake::{Call, FakeRemote};
+use rustdrive_tui::remote::{RemoteEntry, RemoteError, RemoteFolder};
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::ScreenId;
 use rustdrive_tui::state::Level;
@@ -134,10 +134,55 @@ fn q_quits_and_the_loop_stops() {
     let fake = Arc::new(FakeRemote::demo());
     let mut runtime = start(&fake, &tokio);
     runtime.press(Key::Char(':')).unwrap();
+    let hints = runtime.screen_text().unwrap();
+    assert!(hints.contains("Down Move down"), "{hints}");
+    assert!(
+        !hints.contains("j, Down"),
+        "j is text in the palette: {hints}"
+    );
     runtime.press(Key::Char('q')).unwrap();
     assert!(!runtime.state().quit, "q is text in the palette");
     runtime.press(Key::Esc).unwrap();
     runtime.press(Key::Char('q')).unwrap();
     assert!(runtime.state().quit);
     assert!(!runtime.step(Duration::ZERO).unwrap());
+}
+
+/// Answers the drive root, then panics on every listing.
+#[derive(Debug)]
+struct PanickingRemote(FakeRemote);
+
+#[async_trait::async_trait]
+impl rustdrive_tui::remote::Remote for PanickingRemote {
+    async fn personal_root(&self) -> rustdrive_tui::remote::RemoteResult<RemoteFolder> {
+        self.0.personal_root().await
+    }
+
+    async fn list_folder(
+        &self,
+        _folder: uuid::Uuid,
+    ) -> rustdrive_tui::remote::RemoteResult<Vec<RemoteEntry>> {
+        panic!("the listing broke");
+    }
+}
+
+#[test]
+fn a_command_that_dies_still_settles_and_stops_the_spinner() {
+    let tokio = tokio();
+    let session = Session::headless(Size::new(80, 14), Theme::default()).unwrap();
+    let (state, start) = app::signed_in();
+    let remote = Arc::new(PanickingRemote(FakeRemote::demo()));
+    let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone()).unwrap();
+    for msg in start {
+        runtime.dispatch(msg).unwrap();
+    }
+    runtime.settle(SETTLE).unwrap();
+    assert!(!runtime.state().browser.loading);
+    let notice = runtime.state().notice.clone().expect("a notice");
+    assert_eq!(notice.level, Level::Warning);
+    assert!(
+        notice.text.starts_with("Browser: server unreachable"),
+        "{}",
+        notice.text
+    );
 }

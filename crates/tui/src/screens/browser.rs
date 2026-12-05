@@ -20,7 +20,13 @@ pub struct State {
     pub entries: Vec<RemoteEntry>,
     pub cursor: usize,
     pub loading: bool,
+    /// The latest request sent. Workers answer in any order, so only the reply to this one
+    /// is applied; earlier ones are stale.
+    pub request: Request,
 }
+
+/// Numbers the browser's requests, so a late reply to an earlier one is recognised.
+pub type Request = u64;
 
 impl State {
     pub fn selected(&self) -> Option<&RemoteEntry> {
@@ -45,27 +51,57 @@ impl State {
             .collect::<Vec<_>>()
             .join(" / ")
     }
+
+    /// Clears the listing for a new session. The request counter moves on, so every reply still
+    /// in flight is stale.
+    pub fn forget(&mut self) {
+        *self = Self {
+            request: self.request + 1,
+            ..Self::default()
+        };
+    }
+
+    /// Starts a new request; replies to every earlier one become stale.
+    fn next_request(&mut self) -> Request {
+        self.request += 1;
+        self.loading = true;
+        self.request
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Msg {
     Action(Action),
+    /// The root has shown a failure of this screen; stop loading.
     Failed(RemoteError),
     /// Load the personal drive's root folder.
     Start,
+    /// The answer to `request`, applied only if it is still the latest one.
+    Reply {
+        request: Request,
+        reply: Reply,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
     RootLoaded(RemoteFolder),
     Listed {
         folder: RemoteFolder,
         trail: Vec<RemoteFolder>,
         entries: Vec<RemoteEntry>,
     },
+    Failed(RemoteError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
-    LoadRoot,
+    LoadRoot {
+        request: Request,
+    },
     /// List `folder`; `trail` is the path above it once it opens.
     List {
+        request: Request,
         folder: RemoteFolder,
         trail: Vec<RemoteFolder>,
     },
@@ -79,11 +115,18 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
             Vec::new()
         }
         Msg::Start => {
-            state.loading = true;
-            vec![RootCmd::Browser(Cmd::LoadRoot)]
+            let request = state.next_request();
+            vec![RootCmd::Browser(Cmd::LoadRoot { request })]
         }
-        Msg::RootLoaded(folder) => list(state, folder, Vec::new()),
-        Msg::Listed {
+        Msg::Reply { request, reply } if request == state.request => on_reply(state, reply),
+        Msg::Reply { .. } => Vec::new(),
+    }
+}
+
+fn on_reply(state: &mut State, reply: Reply) -> Vec<RootCmd> {
+    match reply {
+        Reply::RootLoaded(folder) => list(state, folder, Vec::new()),
+        Reply::Listed {
             folder,
             trail,
             entries,
@@ -94,9 +137,15 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
                 entries,
                 cursor: 0,
                 loading: false,
+                request: state.request,
             };
             Vec::new()
         }
+        // The root shows it and hands it back as `Msg::Failed`.
+        Reply::Failed(error) => vec![RootCmd::Fail {
+            screen: ScreenId::Browser,
+            error,
+        }],
     }
 }
 
@@ -148,31 +197,35 @@ fn refresh(state: &mut State) -> Vec<RootCmd> {
 }
 
 fn list(state: &mut State, folder: RemoteFolder, trail: Vec<RemoteFolder>) -> Vec<RootCmd> {
-    state.loading = true;
-    vec![RootCmd::Browser(Cmd::List { folder, trail })]
+    let request = state.next_request();
+    vec![RootCmd::Browser(Cmd::List {
+        request,
+        folder,
+        trail,
+    })]
 }
 
 pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
-    let result = match cmd {
-        Cmd::LoadRoot => remote.personal_root().await.map(Msg::RootLoaded),
-        Cmd::List { folder, trail } => {
-            remote
-                .list_folder(folder.id)
-                .await
-                .map(|entries| Msg::Listed {
+    let (request, result) = match cmd {
+        Cmd::LoadRoot { request } => (request, remote.personal_root().await.map(Reply::RootLoaded)),
+        Cmd::List {
+            request,
+            folder,
+            trail,
+        } => {
+            let listed = remote.list_folder(folder.id).await;
+            (
+                request,
+                listed.map(|entries| Reply::Listed {
                     folder,
                     trail,
                     entries,
-                })
+                }),
+            )
         }
     };
-    result.map_or_else(
-        |error| RootMsg::Failed {
-            screen: ScreenId::Browser,
-            error,
-        },
-        RootMsg::Browser,
-    )
+    let reply = result.unwrap_or_else(Reply::Failed);
+    RootMsg::Browser(Msg::Reply { request, reply })
 }
 
 pub fn view(state: &State) -> Node {
@@ -252,20 +305,48 @@ mod tests {
         }
     }
 
+    fn listed_msg(
+        request: Request,
+        folder: RemoteFolder,
+        trail: Vec<RemoteFolder>,
+        entries: Vec<RemoteEntry>,
+    ) -> Msg {
+        Msg::Reply {
+            request,
+            reply: Reply::Listed {
+                folder,
+                trail,
+                entries,
+            },
+        }
+    }
+
     fn listed() -> State {
         let mut state = State::default();
+        let entries = vec![
+            entry(2, "docs", EntryKind::Folder),
+            entry(3, "a.txt", EntryKind::File),
+        ];
         update(
             &mut state,
-            Msg::Listed {
-                folder: folder(1, "My Drive"),
-                trail: Vec::new(),
-                entries: vec![
-                    entry(2, "docs", EntryKind::Folder),
-                    entry(3, "a.txt", EntryKind::File),
-                ],
-            },
+            listed_msg(0, folder(1, "My Drive"), Vec::new(), entries),
         );
         state
+    }
+
+    /// The request of the single listing command in `cmds`.
+    fn list_request(cmds: &[RootCmd]) -> (Request, RemoteFolder, Vec<RemoteFolder>) {
+        let [
+            RootCmd::Browser(Cmd::List {
+                request,
+                folder,
+                trail,
+            }),
+        ] = cmds
+        else {
+            panic!("expected a listing, got {cmds:?}");
+        };
+        (*request, folder.clone(), trail.clone())
     }
 
     #[test]
@@ -286,32 +367,63 @@ mod tests {
     fn opening_a_folder_lists_it_below_the_trail_and_parent_goes_back() {
         let mut state = listed();
         let cmds = update(&mut state, Msg::Action(Action::Open));
-        let expected_trail = vec![folder(1, "My Drive")];
-        let RootCmd::Browser(Cmd::List {
-            folder: docs,
-            trail,
-        }) = &cmds[0]
-        else {
-            panic!("expected a listing, got {cmds:?}");
-        };
-        assert_eq!((docs.name.as_str(), trail), ("docs", &expected_trail));
-        assert!(state.loading);
-        update(
-            &mut state,
-            Msg::Listed {
-                folder: docs.clone(),
-                trail: trail.clone(),
-                entries: Vec::new(),
-            },
+        let (request, docs, trail) = list_request(&cmds);
+        assert_eq!(
+            (docs.name.as_str(), &trail),
+            ("docs", &vec![folder(1, "My Drive")])
         );
+        assert!(state.loading);
+        update(&mut state, listed_msg(request, docs, trail, Vec::new()));
         assert_eq!(state.path(), "My Drive / docs");
         let back = update(&mut state, Msg::Action(Action::Parent));
         assert_eq!(
             back,
             vec![RootCmd::Browser(Cmd::List {
+                request: request + 1,
                 folder: folder(1, "My Drive"),
                 trail: Vec::new(),
             })]
+        );
+    }
+
+    #[test]
+    fn only_the_reply_to_the_latest_request_is_applied() {
+        let mut state = State::default();
+        let sub = vec![entry(5, "sub", EntryKind::Folder)];
+        let trail = vec![folder(1, "My Drive")];
+        update(&mut state, listed_msg(0, folder(2, "docs"), trail, sub));
+        // `l` on sub, then `h` before its listing returns: the second lists My Drive.
+        let (opened, sub, sub_trail) = list_request(&update(&mut state, Msg::Action(Action::Open)));
+        let (latest, root, root_trail) =
+            list_request(&update(&mut state, Msg::Action(Action::Parent)));
+        assert_eq!(root.name, "My Drive");
+        let newest = vec![entry(9, "fresh.txt", EntryKind::File)];
+        update(&mut state, listed_msg(latest, root, root_trail, newest));
+        // The reply to the earlier request arrives last and changes nothing.
+        let before = state.clone();
+        update(&mut state, listed_msg(opened, sub, sub_trail, Vec::new()));
+        assert_eq!(state, before);
+        assert_eq!(state.path(), "My Drive");
+        assert_eq!(state.entries[0].name, "fresh.txt");
+    }
+
+    #[test]
+    fn a_stale_failure_is_dropped_and_a_current_one_reaches_the_root() {
+        let mut state = listed();
+        let (earlier, ..) = list_request(&update(&mut state, Msg::Action(Action::Refresh)));
+        let (latest, ..) = list_request(&update(&mut state, Msg::Action(Action::Refresh)));
+        let failed = |request| Msg::Reply {
+            request,
+            reply: Reply::Failed(RemoteError::NotFound),
+        };
+        assert_eq!(update(&mut state, failed(earlier)), []);
+        assert!(state.loading, "the latest request is still running");
+        assert_eq!(
+            update(&mut state, failed(latest)),
+            vec![RootCmd::Fail {
+                screen: ScreenId::Browser,
+                error: RemoteError::NotFound,
+            }]
         );
     }
 

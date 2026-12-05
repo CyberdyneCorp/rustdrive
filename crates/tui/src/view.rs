@@ -63,11 +63,12 @@ fn notice(state: &State) -> Node {
 
 fn hints(state: &State) -> Node {
     let permits = |p: &str| state.permits(p);
-    let text = keys::offered(state.active(), permits)
+    let screen = state.active();
+    let text = keys::offered(screen, permits)
         .iter()
-        .filter(|b| !b.keys.is_empty())
+        .filter(|b| !b.live_keys(screen).is_empty())
         .take(MAX_HINTS)
-        .map(|b| format!("{} {}", b.keys_label(), b.label))
+        .map(|b| format!("{} {}", b.keys_label_on(screen), b.label))
         .collect::<Vec<_>>()
         .join(" | ");
     Node::label(HINTS, text).identified("hints")

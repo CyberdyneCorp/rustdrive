@@ -11,13 +11,14 @@ use crate::screens::{
 };
 use crate::state::{Level, Notice, State};
 
-/// Applies `msg` and returns the remote work it needs. [`Cmd::Action`]s that screens return are
-/// applied here at once, so the result holds only commands for the runner.
+/// Applies `msg` and returns the remote work it needs. [`Cmd::Action`]s and [`Cmd::Fail`]s that
+/// screens return are applied here at once, so the result holds only commands for the runner.
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
     let mut out = Vec::new();
     for cmd in step(state, msg) {
         match cmd {
             Cmd::Action(action) => out.extend(update(state, Msg::Action(action))),
+            Cmd::Fail { screen, error } => out.extend(update(state, Msg::Failed { screen, error })),
             other => out.push(other),
         }
     }
@@ -119,20 +120,31 @@ fn open_on_selection(state: &mut State, modal: ScreenId) -> Vec<Cmd> {
 fn on_failure(state: &mut State, screen: ScreenId, error: RemoteError) -> Vec<Cmd> {
     let (level, text) = match &error {
         RemoteError::Unauthenticated => {
-            state.page = ScreenId::Login;
-            state.modal = None;
-            (
-                Level::Warning,
-                "Your session has ended; sign in again.".to_owned(),
-            )
+            sign_out(state);
+            state.notice = Some(Notice {
+                level: Level::Warning,
+                text: "Your session has ended; sign in again.".to_owned(),
+            });
+            return Vec::new();
         }
-        RemoteError::Unavailable { .. } | RemoteError::Unreachable { .. } => {
+        RemoteError::Unavailable { .. }
+        | RemoteError::RateLimited { .. }
+        | RemoteError::Unreachable { .. } => {
             (Level::Warning, format!("{}: {error}", screen.title()))
         }
         _ => (Level::Error, format!("{}: {error}", screen.title())),
     };
     state.notice = Some(Notice { level, text });
     deliver(state, screen, Delivery::Failed(error))
+}
+
+/// Drops everything of the ended session (permissions, listings, open forms) so the next
+/// sign-in, perhaps as someone else, starts clean, and no reply still in flight lands in it.
+fn sign_out(state: &mut State) {
+    let mut browser = std::mem::take(&mut state.browser);
+    browser.forget();
+    *state = State::new(ScreenId::Login);
+    state.browser = browser;
 }
 
 enum Delivery {
@@ -194,18 +206,21 @@ mod tests {
         };
         update(
             &mut state,
-            Msg::Browser(browser::Msg::Listed {
-                folder: RemoteFolder {
-                    id: Uuid::from_u128(1),
-                    name: "My Drive".into(),
-                    parent: None,
+            Msg::Browser(browser::Msg::Reply {
+                request: 0,
+                reply: browser::Reply::Listed {
+                    folder: RemoteFolder {
+                        id: Uuid::from_u128(1),
+                        name: "My Drive".into(),
+                        parent: None,
+                    },
+                    trail: Vec::new(),
+                    entries: vec![
+                        entry(2, "docs", EntryKind::Folder),
+                        entry(3, "a.md", EntryKind::File),
+                        entry(4, "b.md", EntryKind::File),
+                    ],
                 },
-                trail: Vec::new(),
-                entries: vec![
-                    entry(2, "docs", EntryKind::Folder),
-                    entry(3, "a.md", EntryKind::File),
-                    entry(4, "b.md", EntryKind::File),
-                ],
             }),
         );
         state
@@ -377,10 +392,58 @@ mod tests {
     }
 
     #[test]
+    fn an_ended_session_forgets_the_previous_user() {
+        let mut state = with_listing();
+        state.permissions.insert(keys::AUDIT_PERMISSION.into());
+        let cmds = press(&mut state, "l");
+        press(&mut state, "jp");
+        assert_eq!(state.modal, Some(ScreenId::Preview));
+        let request = state.browser.request;
+        update(
+            &mut state,
+            Msg::Failed {
+                screen: ScreenId::Browser,
+                error: RemoteError::Unauthenticated,
+            },
+        );
+        let notice = state.notice.take();
+        let mut fresh = State::new(ScreenId::Login);
+        fresh.browser.request = request + 1;
+        assert_eq!(state, fresh, "nothing of the old session is kept");
+        assert!(notice.is_some());
+        // The listing asked for before the session ended is stale for the next one.
+        let [
+            Cmd::Browser(browser::Cmd::List {
+                request,
+                folder,
+                trail,
+            }),
+        ] = cmds.as_slice()
+        else {
+            panic!("expected a listing, got {cmds:?}");
+        };
+        update(
+            &mut state,
+            Msg::Browser(browser::Msg::Reply {
+                request: *request,
+                reply: browser::Reply::Listed {
+                    folder: folder.clone(),
+                    trail: trail.clone(),
+                    entries: Vec::new(),
+                },
+            }),
+        );
+        assert_eq!(state.browser.folder, None);
+    }
+
+    #[test]
     fn starting_the_browser_asks_for_the_drive_root() {
         let mut state = State::new(ScreenId::Browser);
         let cmds = update(&mut state, Msg::Browser(browser::Msg::Start));
-        assert_eq!(cmds, vec![Cmd::Browser(browser::Cmd::LoadRoot)]);
+        assert_eq!(
+            cmds,
+            vec![Cmd::Browser(browser::Cmd::LoadRoot { request: 1 })]
+        );
         assert!(state.browser.loading);
     }
 }

@@ -16,7 +16,8 @@ use tokio::runtime::Handle;
 use crate::cmd::{self, Cmd};
 use crate::keys::Key;
 use crate::msg::Msg;
-use crate::remote::Remote;
+use crate::remote::{Remote, RemoteError};
+use crate::screens::ScreenId;
 use crate::state::State;
 use crate::update::update;
 use crate::view::{ROOT, STYLESHEET, view};
@@ -90,12 +91,10 @@ impl Runtime {
     fn spawn(&mut self, cmd: Cmd) -> Result<()> {
         let remote = Arc::clone(&self.remote);
         let tokio = self.tokio.clone();
-        let outbox = self.outbox.clone();
+        let reply = Reply::new(self.outbox.clone(), cmd.screen());
         self.session
             .spawn_worker(ROOT, None, move |_cancellation| {
-                let outcome = tokio.block_on(cmd::run(cmd, remote.as_ref()));
-                // The receiver is gone only when the UI is shutting down.
-                let _ = outbox.send(outcome);
+                reply.post(tokio.block_on(cmd::run(cmd, remote.as_ref())));
                 Ok(0)
             })?;
         self.in_flight += 1;
@@ -182,6 +181,50 @@ impl Runtime {
         while self.step(poll)? {}
         self.session.close()?;
         Ok(())
+    }
+}
+
+/// Posts one command's outcome to the UI exactly once. A worker dropped before it posts (Termite
+/// cancelled it, or the command panicked) posts a failure of the command's screen instead, so
+/// no spinner waits forever and [`Runtime::settle`] still returns.
+struct Reply {
+    outbox: Sender<Outcome>,
+    screen: Option<ScreenId>,
+    posted: bool,
+}
+
+impl Reply {
+    fn new(outbox: Sender<Outcome>, screen: Option<ScreenId>) -> Self {
+        Self {
+            outbox,
+            screen,
+            posted: false,
+        }
+    }
+
+    fn post(mut self, outcome: Outcome) {
+        self.send(outcome);
+    }
+
+    fn send(&mut self, outcome: Outcome) {
+        self.posted = true;
+        // The receiver is gone only when the UI is shutting down.
+        let _ = self.outbox.send(outcome);
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        if self.posted {
+            return;
+        }
+        let interrupted = self.screen.map(|screen| Msg::Failed {
+            screen,
+            error: RemoteError::Unreachable {
+                message: "the request stopped before an answer arrived".into(),
+            },
+        });
+        self.send(interrupted);
     }
 }
 
@@ -279,6 +322,21 @@ mod tests {
         Key::Backspace,
         Key::Delete,
     ];
+
+    #[test]
+    fn a_dropped_reply_posts_a_failure_of_its_screen_once() {
+        let (outbox, inbox) = channel();
+        drop(Reply::new(outbox.clone(), Some(ScreenId::Browser)));
+        let Ok(Some(Msg::Failed { screen, error })) = inbox.try_recv() else {
+            panic!("expected a failure");
+        };
+        assert_eq!(screen, ScreenId::Browser);
+        assert!(matches!(error, RemoteError::Unreachable { .. }));
+
+        Reply::new(outbox, Some(ScreenId::Browser)).post(None);
+        assert_eq!(inbox.try_recv(), Ok(None));
+        assert!(inbox.try_recv().is_err(), "posted once");
+    }
 
     #[test]
     fn every_app_key_round_trips_through_termite_input() {

@@ -3,14 +3,22 @@
 
 use crate::keys::Action;
 use crate::msg::Msg;
-use crate::remote::Remote;
-use crate::screens::{activity, audit, browser, login, palette, preview, queue, search, share};
+use crate::remote::{Remote, RemoteError};
+use crate::screens::{
+    ScreenId, activity, audit, browser, login, palette, preview, queue, search, share,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
     /// A root action a screen asks for (open a modal, show a page). `update` applies it at
     /// once; it never reaches the runner.
     Action(Action),
+    /// A failure a screen accepted as current (not a stale reply). `update` shows it at once,
+    /// as if [`Msg::Failed`] had arrived; it never reaches the runner.
+    Fail {
+        screen: ScreenId,
+        error: RemoteError,
+    },
     Login(login::Cmd),
     Browser(browser::Cmd),
     Queue(queue::Cmd),
@@ -22,10 +30,30 @@ pub enum Cmd {
     Audit(audit::Cmd),
 }
 
+impl Cmd {
+    /// The screen whose remote work this is, which receives its failure; `None` for a root
+    /// action.
+    pub fn screen(&self) -> Option<ScreenId> {
+        Some(match self {
+            Self::Action(_) => return None,
+            Self::Fail { screen, .. } => *screen,
+            Self::Login(_) => ScreenId::Login,
+            Self::Browser(_) => ScreenId::Browser,
+            Self::Queue(_) => ScreenId::Queue,
+            Self::Activity(_) => ScreenId::Activity,
+            Self::Preview(_) => ScreenId::Preview,
+            Self::Share(_) => ScreenId::Share,
+            Self::Search(_) => ScreenId::Search,
+            Self::Palette(_) => ScreenId::Palette,
+            Self::Audit(_) => ScreenId::Audit,
+        })
+    }
+}
+
 /// Runs one command against the server. Called off the UI thread.
 pub async fn run(cmd: Cmd, remote: &dyn Remote) -> Option<Msg> {
     let msg = match cmd {
-        Cmd::Action(_) => return None,
+        Cmd::Action(_) | Cmd::Fail { .. } => return None,
         Cmd::Login(cmd) => login::run(cmd, remote).await,
         Cmd::Browser(cmd) => browser::run(cmd, remote).await,
         Cmd::Queue(cmd) => queue::run(cmd, remote).await,

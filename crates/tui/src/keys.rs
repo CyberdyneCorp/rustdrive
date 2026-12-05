@@ -122,17 +122,37 @@ pub struct Binding {
 impl Binding {
     /// The keys as shown to people, such as `j, Down` or `g g`.
     pub fn keys_label(&self) -> String {
-        self.keys
-            .iter()
-            .map(|seq| {
-                seq.iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+        label(self.keys)
     }
+
+    /// The sequences that fire on `screen`: where plain characters are text, those starting
+    /// with one type it instead.
+    pub fn live_keys(&self, screen: ScreenId) -> Vec<&'static [Key]> {
+        let keys = self.keys.iter().copied();
+        keys.filter(|seq| !typed_as_text(screen, seq)).collect()
+    }
+
+    /// [`Binding::keys_label`] limited to [`Binding::live_keys`], for the hints of `screen`.
+    pub fn keys_label_on(&self, screen: ScreenId) -> String {
+        label(&self.live_keys(screen))
+    }
+}
+
+fn label(keys: &[&[Key]]) -> String {
+    keys.iter()
+        .map(|seq| {
+            seq.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// On a screen that takes text, a sequence starting with a plain character is text.
+fn typed_as_text(screen: ScreenId, sequence: &[Key]) -> bool {
+    screen.takes_text() && matches!(sequence.first(), Some(Key::Char(_)))
 }
 
 /// The permission that gates the audit-verify action.
@@ -369,7 +389,7 @@ pub fn resolve(
 }
 
 fn lookup(screen: ScreenId, offered: &[&Binding], sequence: &[Key]) -> Resolution {
-    if screen.takes_text() && matches!(sequence.first(), Some(Key::Char(_))) {
+    if typed_as_text(screen, sequence) {
         return Resolution::Unbound;
     }
     let sequences = || {
@@ -445,6 +465,18 @@ mod tests {
             assert_eq!(on(Key::Backspace), Resolution::Action(Action::Erase));
             assert_eq!(on(Key::Ctrl('c')), Resolution::Action(Action::Quit));
         }
+    }
+
+    #[test]
+    fn text_screens_label_only_the_keys_that_fire_there() {
+        let label_on = |screen, action| {
+            let binding = BINDINGS.iter().find(|b| b.action == action).expect("bound");
+            binding.keys_label_on(screen)
+        };
+        assert_eq!(label_on(ScreenId::Browser, Action::Down), "j, Down");
+        assert_eq!(label_on(ScreenId::Palette, Action::Down), "Down");
+        assert_eq!(label_on(ScreenId::Search, Action::Quit), "Ctrl+c");
+        assert_eq!(label_on(ScreenId::Palette, Action::Top), "Home");
     }
 
     #[test]

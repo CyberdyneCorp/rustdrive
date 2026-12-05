@@ -79,6 +79,8 @@ pub enum RemoteError {
     NotFound,
     /// 503: a server dependency could not answer; retry later.
     Unavailable { retry_after: Option<Duration> },
+    /// 429: too many requests; retry after the server's `Retry-After`.
+    RateLimited { retry_after: Option<Duration> },
     /// Any other error answer, with the server's message for an inline form error.
     Rejected { status: u16, message: String },
     /// No answer arrived: connection, TLS or timeout.
@@ -93,16 +95,14 @@ impl fmt::Display for RemoteError {
             Self::Unauthenticated => f.write_str("not signed in"),
             Self::Forbidden { message } => write!(f, "permission denied: {message}"),
             Self::NotFound => f.write_str("not found"),
-            Self::Unavailable { retry_after: None } => {
-                f.write_str("service unavailable; try again")
+            Self::Unavailable { retry_after } => {
+                f.write_str("service unavailable")?;
+                write_retry(f, *retry_after)
             }
-            Self::Unavailable {
-                retry_after: Some(after),
-            } => write!(
-                f,
-                "service unavailable; try again in {}s",
-                after.as_secs().max(1)
-            ),
+            Self::RateLimited { retry_after } => {
+                f.write_str("too many requests")?;
+                write_retry(f, *retry_after)
+            }
             Self::Rejected { status, message } => write!(f, "{message} (HTTP {status})"),
             Self::Unreachable { message } => write!(f, "server unreachable: {message}"),
             Self::Protocol { message } => write!(f, "unexpected server answer: {message}"),
@@ -111,6 +111,14 @@ impl fmt::Display for RemoteError {
 }
 
 impl std::error::Error for RemoteError {}
+
+/// `; try again`, with the wait in whole seconds when the server gave one.
+fn write_retry(f: &mut fmt::Formatter<'_>, retry_after: Option<Duration>) -> fmt::Result {
+    match retry_after {
+        Some(after) => write!(f, "; try again in {}s", after.as_secs().max(1)),
+        None => f.write_str("; try again"),
+    }
+}
 
 impl From<rustdrive_client::Error> for RemoteError {
     fn from(error: rustdrive_client::Error) -> Self {
@@ -123,6 +131,9 @@ impl From<rustdrive_client::Error> for RemoteError {
         }
         match error.status() {
             Some(401) => Self::Unauthenticated,
+            Some(429) => Self::RateLimited {
+                retry_after: error.retry_after(),
+            },
             Some(503) => Self::Unavailable { retry_after: None },
             Some(status) => Self::Rejected {
                 status,
@@ -148,6 +159,7 @@ fn from_problem(
         ErrorCode::Unauthenticated => RemoteError::Unauthenticated,
         ErrorCode::Forbidden | ErrorCode::InsufficientScope => RemoteError::Forbidden { message },
         ErrorCode::NotFound => RemoteError::NotFound,
+        ErrorCode::RateLimited => RemoteError::RateLimited { retry_after },
         ErrorCode::Unavailable | ErrorCode::RoleClaimsMissing => {
             RemoteError::Unavailable { retry_after }
         }
@@ -234,6 +246,26 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn rate_limiting_keeps_the_retry_after_for_the_warning() {
+        let mapped = RemoteError::from(problem(ErrorCode::RateLimited, 429, None));
+        assert_eq!(
+            mapped,
+            RemoteError::RateLimited {
+                retry_after: Some(Duration::from_secs(3))
+            }
+        );
+        assert_eq!(mapped.to_string(), "too many requests; try again in 3s");
+        let bare = rustdrive_client::Error::UnexpectedStatus {
+            status: 429,
+            body: String::new(),
+        };
+        assert_eq!(
+            RemoteError::from(bare).to_string(),
+            "too many requests; try again"
+        );
     }
 
     #[test]
