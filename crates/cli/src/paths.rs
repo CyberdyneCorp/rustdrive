@@ -65,6 +65,12 @@ impl FromStr for RemotePath {
                 "`{s}` is not a remote path; remote paths look like {PERSONAL_DRIVE}:/folder/file"
             ))
         })?;
+        if path.starts_with("//") {
+            return Err(PathError(format!(
+                "`{s}` is a URL, not a remote path; remote paths look like \
+                 {PERSONAL_DRIVE}:/folder/file"
+            )));
+        }
         let segments: Vec<String> = path
             .split('/')
             .filter(|segment| !segment.is_empty())
@@ -148,6 +154,17 @@ mod tests {
         ] {
             let err = s.parse::<RemotePath>().unwrap_err().to_string();
             assert!(err.contains("drive:/folder/file"), "{s}: {err}");
+        }
+    }
+
+    /// `https://host/file` would otherwise read as drive `https`, folder `host`.
+    #[test]
+    fn urls_are_refused_as_remote_paths() {
+        for s in ["https://host/file", "s3://bucket/key", "drive://x"] {
+            let err = s.parse::<RemotePath>().unwrap_err().to_string();
+            assert!(err.contains("is a URL"), "{s}: {err}");
+            assert!(err.contains("drive:/folder/file"), "{s}: {err}");
+            assert!(s.parse::<Location>().is_err(), "{s}");
         }
     }
 

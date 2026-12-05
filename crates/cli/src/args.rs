@@ -24,7 +24,8 @@ pub struct ClientGlobals {
     /// The organization to act in, when the token names several (`X-Rustdrive-Tenant`).
     #[arg(long, global = true, env = "RUSTDRIVE_ORG", value_name = "ORG")]
     pub org: Option<String>,
-    /// Print results as JSON for scripts.
+    /// Print results as JSON for scripts (client commands; server commands ignore these
+    /// options, as client commands ignore `--config`).
     #[arg(long, global = true)]
     pub json: bool,
 }
@@ -356,6 +357,10 @@ pub struct ChangesArgs {
     /// Only this drive's changes (`drive` for your personal drive, or a shared drive's name).
     #[arg(long, value_name = "DRIVE")]
     pub drive: Option<String>,
+    /// Start after this cursor instead of the saved one (`--json` output carries the next
+    /// cursor, so a script can pass it back).
+    #[arg(long, value_name = "CURSOR")]
+    pub cursor: Option<String>,
     /// Keep polling and print changes as they arrive; the cursor is saved, so a restart
     /// continues where it stopped.
     #[arg(short, long)]
@@ -447,6 +452,19 @@ mod tests {
             panic!("not ls")
         };
         assert_eq!(args.path, RemotePath::personal_root());
+    }
+
+    #[test]
+    fn changes_takes_an_explicit_cursor() {
+        let cli = parse(&["changes", "--cursor", "c-42"]).unwrap();
+        let ClientCommand::Changes(args) = cli.command else {
+            panic!("not changes")
+        };
+        assert_eq!(args.cursor.as_deref(), Some("c-42"));
+        let ClientCommand::Changes(args) = parse(&["changes"]).unwrap().command else {
+            panic!("not changes")
+        };
+        assert_eq!(args.cursor, None);
     }
 
     #[test]

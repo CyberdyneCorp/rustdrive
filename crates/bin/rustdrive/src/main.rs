@@ -21,7 +21,8 @@ use crate::roles::RoleSet;
 #[derive(Debug, Parser)]
 #[command(name = "rustdrive", version, about = "Self-hosted file backend")]
 struct Cli {
-    /// TOML config file. Secrets are not accepted here; see docs/operations.md.
+    /// TOML config file of the server commands (client commands ignore it). Secrets are not
+    /// accepted here; see docs/operations.md.
     #[arg(long, global = true, env = "RUSTDRIVE_CONFIG")]
     config: Option<PathBuf>,
 
