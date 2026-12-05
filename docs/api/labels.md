@@ -23,12 +23,14 @@ Labels are addressed by ID. An ID that is not a label of the caller's tenant ans
 
 `PUT` and `DELETE /v1/files/{fileId}/labels/{labelId}` attach and detach a catalog label. They follow the usual access rule ([authz](../authz.md)): without read access to the node the answer is **404**, with read but not `write` it is **403**. Attaching a label the node already carries, or detaching one it does not carry, answers **204** and changes nothing.
 
-Labels belong to the node, not to a version: they stay through new versions, version restores, renames, moves and the trash, and a copy carries the labels of every node it copies. A node's labels are returned with it when `fields` names `labels`, and the search term `label:<name>` finds the nodes carrying a label.
+Labels belong to the node, not to a version: they stay through new versions, version restores, renames, moves and the trash, and a copy carries the labels of every node it copies. A copy racing a deletion of one of the labels waits for it and leaves that label out; an attach racing it answers **404**.
+
+Pending in later phase-3 work (search, task 1.6): returning a node's labels with it when `fields` names `labels`, and the search term `label:<name>` finding the nodes carrying a label. Until then a response carries no `labels`.
 
 ## Events
 
-- Attaching or detaching writes a `metadata.updated` event for the node in the same transaction, with `namespace` `system.labels`, the `label` ID and `change` (`attached` or `detached`). It is in the change feed for everyone who reads the node. `system.labels` is a virtual namespace: it is never stored as a metadata document, so `GET /v1/files/{id}/metadata/system.labels` answers 404 and writes 403.
-- Deleting a label writes one such `detached` event per node it was on, with `reason` `label_deleted`, in the deletion's transaction: the deletion and its events commit together or not at all. A label on 10,000 nodes is deleted in about one second against a local PostgreSQL (`crates/adapters/postgres/tests/labels.rs`).
+- Attaching or detaching writes a `metadata.updated` event for the node in the same transaction, with `namespace` `system.labels`, the `label` ID and `change` (`attached` or `detached`). It is in the change feed for everyone who reads the node. `system.labels` is a virtual namespace: it is never stored as a metadata document (once the metadata routes land, task 1.2, `GET /v1/files/{id}/metadata/system.labels` answers 404 and writes 403).
+- Deleting a label writes one such `detached` event per node it was on, with `reason` `label_deleted`, in the deletion's transaction: the deletion and its events commit together or not at all. Quarantined and trashed nodes get theirs too; the change feed shows a quarantined node's event once its scan releases it. A label on 10,000 nodes is deleted in about one second against a local PostgreSQL (`crates/adapters/postgres/tests/labels.rs`).
 - Catalog changes write `label.created`, `label.updated` (each changed property as `{old, new}`) and `label.deleted` (with the number of nodes it left). They are audited and never in the change feed.
 
 Events carry label IDs, names and colors only.
