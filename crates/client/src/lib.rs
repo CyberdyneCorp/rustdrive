@@ -14,6 +14,7 @@
 
 mod admin;
 mod annotations;
+pub mod auth;
 mod changes;
 mod client;
 mod comments;
@@ -22,11 +23,14 @@ mod drives;
 mod error;
 mod file_requests;
 mod files;
+pub mod follow;
 mod groups;
 mod labels;
 mod links;
+mod local_files;
 mod metadata;
 mod pagination;
+pub mod resume;
 mod search;
 mod sharing;
 mod uploads;

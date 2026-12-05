@@ -17,7 +17,7 @@ These GitHub Actions workflows gate the code. Every action is pinned by commit S
 | `clamav` | The clamd adapter against a real clamd (`scripts/start_test_clamd.sh`, an EICAR-only signature database, no `freshclam`): EICAR is flagged whole and split over frames, a clean multi-MiB stream passes, a stream over clamd's `StreamMaxLength` is refused, a file over its `MaxFileSize` is unscannable (`AlertExceedsMax`) rather than clean |
 | `image-pins`, `dependency-direction`, `openspec` | Image digests in `deploy/compose.yaml`, the hexagonal dependency rules, `openspec validate --all --strict` |
 
-`openapi.yml` checks the committed OpenAPI document, `fuzz.yml` fuzzes the search filter parser (below), and `web.yml` runs the web app's type check, lint (with its complexity limit), unit tests, build and Playwright tests. `pyloros.yml` checks the ReBAC model offline and, when the `PYLOROS_READ_TOKEN` secret exists, runs the model contract test and the setup script test against the pinned Pyloros image ([pyloros.md](pyloros.md#ci)).
+`openapi.yml` checks the committed OpenAPI document, `fuzz.yml` fuzzes the search filter parser (below), and `web.yml` runs the web app's type check, lint (with its complexity limit), unit tests, build and Playwright tests. `pyloros.yml` checks the ReBAC model offline and, when the `PYLOROS_READ_TOKEN` secret exists, runs the model contract test and the setup script test against the pinned Pyloros image ([pyloros.md](pyloros.md#ci)). `cli.yml` gates the phase-4b CLI and MCP server (below).
 
 ### Named test steps
 
@@ -112,3 +112,13 @@ cargo +nightly fuzz run parse_filter fuzz/corpus/parse_filter fuzz/seeds/parse_f
 ```
 
 The domain crate's tests run a property test of the same round trip on random ASTs (`cargo test -p rustdrive-domain search::parser`).
+
+## `cli.yml` (every pull request and push to `main`)
+
+Phase 4b's workflow (decisions C14, C15 of `openspec/changes/phase-4b-mcp-cli`). It is not a required check yet; the phase-4b exit gate adds named steps that turn skipped tests into failures and makes it required.
+
+| Job | What it proves |
+| --- | --- |
+| `termite-free` | `cargo tree -p rustdrive-cli -p rustdrive-client -e normal,build --target all` lists no `termite*` package (decision D10). The step first checks its matcher on a sample line of the pinned Termite release. Adding `termite-tui` (git, tag `v0.2.0`) to `crates/cli/Cargo.toml` makes it fail, naming `termite-tui` and `termite-render` |
+| `cli-e2e` | `cargo test -p rustdrive-cli --tests` against a served `api,worker` node started like the smoke job (test issuer, RustFS, PostgreSQL). The tests read `RUSTDRIVE_TEST_SERVER`, `RUSTDRIVE_TEST_ISSUER`, `RUSTDRIVE_TEST_TOKEN` and `RUSTDRIVE_TEST_ADMIN_TOKEN` (a member and an admin of one fresh organization) and skip without `RUSTDRIVE_TEST_SERVER` |
+| `mcp` | `cargo test -p rustdrive-mcp --tests`: rmcp's client against the in-process MCP router on fakes. Until the `rustdrive-mcp` crate exists the job logs a notice and passes |
