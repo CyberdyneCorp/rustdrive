@@ -108,9 +108,12 @@ def test(env_file: Path) -> None:
 
     first = script("seed-dev.sh", *file_arg)
     check(first.returncode == 0, "first seed-dev run succeeds", first)
+    # 7 scopes, 2 resources, 3 clients, the env file, 3 roles, the catalog, 2 role grants, the model
+    changes = 7 + 2 + 3 + 1 + 3 + len(PRODUCT_PERMISSIONS) + 2 + 1
     check(
-        "setup: 24 change(s)" in first.stdout,
-        "first setup run creates 7 scopes, 2 resources, 3 clients, env file, 3 roles, 5 permissions, 2 role grants, the model",
+        f"setup: {changes} change(s)" in first.stdout,
+        f"first setup run creates 7 scopes, 2 resources, 3 clients, env file, 3 roles, "
+        f"{len(PRODUCT_PERMISSIONS)} permissions, 2 role grants, the model",
         first,
     )
     env = read_env(env_file)

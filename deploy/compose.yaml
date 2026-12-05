@@ -164,6 +164,10 @@ services:
       JWT_PRIVATE_KEY_PATH: /keys/jwt.pem
       JWT_PUBLIC_KEY_PATH: /keys/jwt.pub
       OAUTH_DEVICE_GRANT_ENABLED: "true"
+      # MCP clients register themselves (public, PKCE, loopback redirect) and need the user's
+      # consent, which Pyloros renders from this bundle (docs/pyloros.md#the-mcp-resource).
+      OAUTH_DCR_ENABLED: "true"
+      PYLOROS_CONSENT_UI_PATH: /etc/pyloros/consent-ui.json
       # Pyloros rejects reserved TLDs such as .test and .localhost, hence example.com.
       ADMIN_EMAIL_LIST: ${RUSTDRIVE_PYLOROS_ADMINS:-admin@rustdrive.example.com}
       # The default of 10 logins per minute is too low for seeding plus scripted logins.
@@ -178,6 +182,7 @@ services:
       - "127.0.0.1:${RUSTDRIVE_PYLOROS_PORT:-28000}:8000"
     volumes:
       - pyloros-keys:/keys:ro
+      - ./pyloros/consent-ui.json:/etc/pyloros/consent-ui.json:ro
     depends_on:
       postgres: { condition: service_healthy }
       pyloros-keys: { condition: service_completed_successfully }

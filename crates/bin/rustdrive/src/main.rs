@@ -48,6 +48,9 @@ enum Command {
     Openapi,
     /// Print the version.
     Version,
+    /// Interactive terminal UI.
+    #[cfg(feature = "tui")]
+    Tui(rustdrive_tui::TuiArgs),
 }
 
 fn main() -> ExitCode {
@@ -60,6 +63,14 @@ fn main() -> ExitCode {
         Command::Openapi => {
             print_stdout(&rustdrive_http::openapi_json());
             return ExitCode::SUCCESS;
+        }
+        // A client: it reads no server config.
+        #[cfg(feature = "tui")]
+        Command::Tui(args) => {
+            return match rustdrive_tui::launch(&args) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => fail(&format!("{err:#}")),
+            };
         }
         _ => {}
     }
@@ -93,6 +104,8 @@ async fn run(config: Config, command: Command) -> anyhow::Result<()> {
         Command::Migrate => migrate(&config).await,
         Command::Admin(command) => admin::run(&config, command).await,
         Command::Openapi | Command::Version => Ok(()),
+        #[cfg(feature = "tui")]
+        Command::Tui(_) => Ok(()),
     }
 }
 
