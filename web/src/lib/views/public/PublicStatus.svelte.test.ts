@@ -6,44 +6,46 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PublicScope } from '$lib/api/public';
 import { PUBLIC_FAILURE_TITLES } from '$lib/api/publicErrors';
 import { ApiError } from '$lib/models/problem';
-import PublicTokenPage from './PublicTokenPage.svelte';
+import { ErrorPresenterVM } from '$lib/viewmodels/ErrorPresenterVM.svelte';
+import PublicStatus from './PublicStatus.svelte';
 
-interface Loaded {
-	title: string;
-}
-
-const titled = createRawSnippet((value: () => Loaded) => ({
-	render: () => `<h1>${value().title}</h1>`
-}));
-
-function renderPage(scope: PublicScope, load: (token: string) => Promise<Loaded>) {
-	return render(PublicTokenPage<Loaded>, { scope, token: 'tok', load, children: titled });
-}
+const content = createRawSnippet(() => ({ render: () => '<h1>Receipts</h1>' }));
 
 function apiError(status: number, retryAfterSeconds?: number) {
 	return new ApiError({ title: `Server says ${status}`, status }, retryAfterSeconds);
 }
 
-function deferred<T>() {
-	let resolve!: (value: T) => void;
-	const promise = new Promise<T>((r) => (resolve = r));
-	return { promise, resolve };
+/** A page whose load is `load`, as the public view models run theirs. */
+function renderPage(scope: PublicScope, load: () => Promise<unknown>) {
+	const presenter = new ErrorPresenterVM();
+	const state = $state({ ready: false });
+	void presenter.run(async () => {
+		await load();
+		state.ready = true;
+	});
+	return render(PublicStatus, {
+		props: {
+			scope,
+			presenter,
+			get ready() {
+				return state.ready;
+			},
+			children: content
+		}
+	});
 }
 
 afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe('PublicTokenPage', () => {
-	it('shows a loading state, then the loaded content', async () => {
-		const pending = deferred<Loaded>();
-		const load = vi.fn(() => pending.promise);
-		renderPage('r', load);
+describe('PublicStatus', () => {
+	it('shows a loading state, then the page', async () => {
+		let resolve!: () => void;
+		renderPage('s', () => new Promise<void>((r) => (resolve = r)));
 
 		expect(screen.getByRole('status')).toHaveTextContent('Loading');
-		expect(load).toHaveBeenCalledWith('tok');
-
-		pending.resolve({ title: 'Receipts' });
+		resolve();
 		expect(await screen.findByRole('heading', { name: 'Receipts' })).toBeInTheDocument();
 		expect(screen.queryByRole('status')).toBeNull();
 	});
@@ -65,10 +67,7 @@ describe('PublicTokenPage', () => {
 
 	it('offers a retry after a 429 once Retry-After has passed, and loads again', async () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-		const load = vi
-			.fn<(token: string) => Promise<Loaded>>()
-			.mockRejectedValueOnce(apiError(429, 5))
-			.mockResolvedValueOnce({ title: 'Receipts' });
+		const load = vi.fn<() => Promise<void>>().mockRejectedValueOnce(apiError(429, 5)).mockResolvedValueOnce(undefined);
 		renderPage('r', load);
 
 		const alert = await screen.findByRole('alert');

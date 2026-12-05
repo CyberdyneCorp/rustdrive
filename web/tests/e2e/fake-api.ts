@@ -153,11 +153,20 @@ function read(url: URL): Reply {
 	}
 }
 
+/** What token `open` resolves to: a folder link with one file, and an open file request. */
+const SHARE = {
+	node: { id: 'shared-e2e', kind: 'folder', name: 'Shared folder', size: 0, modifiedAt: AT },
+	rootId: 'shared-e2e',
+	role: 'view',
+	children: [{ id: 'shared-file-e2e', kind: 'file', name: 'notes.txt', size: 12, modifiedAt: AT, mimeType: 'text/plain' }]
+};
+const FILE_REQUEST = { title: 'Tax documents', requireSignIn: false, allowedMimeTypes: [] };
+
 /** `GET /v1/s/{token}` and `GET /v1/r/{token}`: answered by token, see the header comment. */
 function publicToken(req: IncomingMessage, url: URL): Reply {
 	publicRequests.push({ path: url.pathname, authorization: req.headers.authorization ?? null });
 	const [, , scope, token = ''] = url.pathname.split('/');
-	const resolved: Reply = { status: 200, body: scope === 's' ? { role: 'view' } : { title: 'Tax documents' } };
+	const resolved: Reply = { status: 200, body: scope === 's' ? SHARE : FILE_REQUEST };
 	if (token === 'open') return resolved;
 	if (token === 'gone') return problem(410, 'link_gone', 'Gone.');
 	if (!token.startsWith('busy-')) return notFound();

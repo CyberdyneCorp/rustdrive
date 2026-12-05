@@ -11,6 +11,7 @@
 		onStar: (file: DriveFile) => void;
 		onDownload: (file: DriveFile) => void;
 		onVersions: (file: DriveFile) => void;
+		onShare: (file: DriveFile) => void;
 	}
 
 	interface Props {
@@ -63,6 +64,7 @@
 		>{file.starred ? '★' : '☆'}</button
 	>
 	<button type="button" onclick={() => (renamingId = file.id)}>Rename</button>
+	<button type="button" aria-label={`Share ${file.name}`} onclick={() => actions.onShare(file)}>Share</button>
 	{#if file.kind === 'file'}
 		<button type="button" onclick={() => actions.onDownload(file)}>Download</button>
 		<button type="button" onclick={() => actions.onVersions(file)}>Versions</button>

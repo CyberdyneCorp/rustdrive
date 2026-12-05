@@ -6,8 +6,13 @@
 	import type { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
 	import type { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelte';
 	import type { UploadQueueVM } from '$lib/viewmodels/upload/UploadQueueVM.svelte';
+	import type { FileRequestManagerVM } from '$lib/viewmodels/fileRequests/FileRequestManagerVM.svelte';
+	import type { LinkManagerVM } from '$lib/viewmodels/links/LinkManagerVM.svelte';
+	import type { ShareDialogVM } from '$lib/viewmodels/share/ShareDialogVM.svelte';
 	import type { VersionHistoryVM } from '$lib/viewmodels/versions/VersionHistoryVM.svelte';
 	import ErrorPanel from '../ErrorPanel.svelte';
+	import FileRequestManager from '../fileRequests/FileRequestManager.svelte';
+	import ShareDialog from '../share/ShareDialog.svelte';
 	import { droppedFiles } from '../upload/uploadDrop';
 	import UploadQueue from '../upload/UploadQueue.svelte';
 	import VersionHistory from '../versions/VersionHistory.svelte';
@@ -28,9 +33,32 @@
 		versions: VersionHistoryVM | null;
 		onOpenVersions: (file: DriveFile) => void;
 		onCloseVersions: () => void;
+		/** The open share dialog, if any. */
+		sharing?: { vm: ShareDialogVM; links: LinkManagerVM } | null;
+		onOpenShare?: (file: DriveFile) => void;
+		onCloseShare?: () => void;
+		/** The open file-request dialog of the current folder, if any. */
+		requests?: FileRequestManagerVM | null;
+		onOpenRequests?: () => void;
+		onCloseRequests?: () => void;
 	}
 
-	let { browser, ops, queue, createPicker, versions, onOpenVersions, onCloseVersions }: Props = $props();
+	const noop = () => undefined;
+	let {
+		browser,
+		ops,
+		queue,
+		createPicker,
+		versions,
+		onOpenVersions,
+		onCloseVersions,
+		sharing = null,
+		onOpenShare = noop,
+		onCloseShare = noop,
+		requests = null,
+		onOpenRequests = noop,
+		onCloseRequests = noop
+	}: Props = $props();
 
 	type Dialog = { kind: 'none' } | { kind: 'new-folder' } | { kind: 'move' | 'copy'; tree: DriveFolderTreeVM };
 	let dialog = $state<Dialog>({ kind: 'none' });
@@ -80,6 +108,7 @@
 				</ul>
 			{/if}
 			<a href={resolve('/drives/[driveId]/trash', { driveId: drive.id })}>Trash</a>
+			<a href={resolve('/shared-with-me')}>Shared with me</a>
 		</nav>
 
 		<section
@@ -97,6 +126,10 @@
 
 			<div class="toolbar">
 				<button type="button" onclick={() => (dialog = { kind: 'new-folder' })}>New folder</button>
+				{#if drive.access === 'write' || drive.access === 'manage'}
+					<!-- Creating a file request needs write on the folder. -->
+					<button type="button" onclick={onOpenRequests}>File requests</button>
+				{/if}
 				<label class="upload">
 					Upload files
 					<input type="file" multiple onchange={(event) => choose(event.currentTarget)} />
@@ -148,7 +181,8 @@
 					onRename: (file, name) => ops.rename(file, name),
 					onStar: (file) => void ops.toggleStar(file),
 					onDownload: (file) => void ops.download(file),
-					onVersions: onOpenVersions
+					onVersions: onOpenVersions,
+					onShare: onOpenShare
 				}}
 			/>
 			{#if browser.nextPageToken}
@@ -162,6 +196,12 @@
 			<VersionHistory vm={versions} onClose={onCloseVersions} />
 		{/if}
 	</div>
+	{#if sharing}
+		<ShareDialog vm={sharing.vm} links={sharing.links} onClose={onCloseShare} />
+	{/if}
+	{#if requests && browser.folder}
+		<FileRequestManager vm={requests} folderName={browser.folder.name} onClose={onCloseRequests} />
+	{/if}
 {/if}
 
 <style>
