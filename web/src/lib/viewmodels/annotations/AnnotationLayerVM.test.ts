@@ -130,6 +130,33 @@ describe('AnnotationLayerVM', () => {
 		expect(vm.draft).toEqual({ type: 'time_range', startMs: 9000, endMs: 9000 });
 	});
 
+	it('ends a time range marked twice at the same instant', async () => {
+		const { vm } = await setup();
+		vm.markTime(3000);
+		expect(vm.markingEnd).toBe(true);
+		vm.markTime(3000);
+		expect(vm.markingEnd).toBe(false);
+		expect(vm.draft).toEqual({ type: 'time_range', startMs: 3000, endMs: 3000 });
+		vm.markTime(4000);
+		expect(vm.draft).toEqual({ type: 'time_range', startMs: 4000, endMs: 4000 });
+		expect(vm.markingEnd).toBe(true);
+		vm.selectText(0, 2);
+		expect(vm.markingEnd).toBe(false);
+	});
+
+	it('lists a saved annotation once when a reload lands before the create answer', async () => {
+		const { api, vm } = await setup();
+		const create = api.createAnnotation.bind(api);
+		api.createAnnotation = async (fileId, anchor, body) => {
+			const created = await create(fileId, anchor, body);
+			await vm.open('f');
+			return created;
+		};
+		vm.selectText(0, 5);
+		await vm.save();
+		expect(vm.annotations).toHaveLength(1);
+	});
+
 	it('marks annotations made on an older version after a new version arrives', async () => {
 		const { api, vm } = await setup();
 		vm.selectText(0, 5);

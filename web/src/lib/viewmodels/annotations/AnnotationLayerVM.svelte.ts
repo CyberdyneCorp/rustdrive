@@ -46,8 +46,8 @@ function noteText(annotation: Annotation): string {
  * The annotations drawn over a file's preview (annotations spec): text ranges on text and
  * Markdown, boxes on images and PDF pages, time ranges on audio and video. Boxes are stored
  * normalized to the page, so they land on the same place at any size. Annotations made on an
- * older version are kept and marked `older`. A text range counts characters of the text shown: a
- * text file's content, or a Markdown file's rendered text.
+ * older version are kept and marked `older`. A text range counts characters (Unicode code points,
+ * D-3.7 C17) of the text shown: a text file's content, or a Markdown file's rendered text.
  *
  * Drawing makes a `draft` anchor; `save` stores it with the `note` as `{ "text": note }` on the
  * file's current version. The server decides who may annotate, edit, resolve and delete (403s
@@ -72,6 +72,8 @@ export class AnnotationLayerVM {
 	readonly #deps: AnnotationLayerDeps;
 	/** Counts opens, so a superseded load drops its result. */
 	#generation = 0;
+	/** The draft is a time range whose start is marked and whose end is not. */
+	#markingEnd = $state(false);
 
 	constructor(deps: AnnotationLayerDeps) {
 		this.#deps = deps;
@@ -102,10 +104,9 @@ export class AnnotationLayerVM {
 		return drag ? normalizeBox(drag.from, drag.to, drag.size, drag.page) : null;
 	}
 
-	/** A time range's start is marked: the next mark ends it. */
+	/** A time range's start is marked: the next mark ends it (even at the same instant). */
 	get markingEnd(): boolean {
-		const draft = this.draft;
-		return draft?.type === 'time_range' && draft.startMs === draft.endMs;
+		return this.#markingEnd && this.draft?.type === 'time_range';
 	}
 
 	get draftLabel(): string | null {
@@ -158,14 +159,17 @@ export class AnnotationLayerVM {
 		if (this.markingEnd && draft?.type === 'time_range') {
 			const [startMs, endMs] = at < draft.startMs ? [at, draft.startMs] : [draft.startMs, at];
 			this.draft = { type: 'time_range', startMs, endMs };
+			this.#markingEnd = false;
 			return;
 		}
 		this.#startDraft({ type: 'time_range', startMs: at, endMs: at });
+		this.#markingEnd = true;
 	}
 
 	cancelDraft(): void {
 		this.draft = null;
 		this.note = '';
+		this.#markingEnd = false;
 	}
 
 	/** Stores the draft with the note on the file's current version. */
@@ -177,7 +181,9 @@ export class AnnotationLayerVM {
 			this.#deps.annotations.createAnnotation(fileId, anchor, { text: this.note.trim() })
 		);
 		if (!created || fileId !== this.fileId) return;
-		this.annotations = [...this.annotations, created];
+		// A reload that landed first may already list it.
+		const others = this.annotations.filter((a) => a.id !== created.id);
+		this.annotations = [...others, created];
 		this.cancelDraft();
 		this.selectedId = created.id;
 	}
@@ -244,6 +250,7 @@ export class AnnotationLayerVM {
 
 	#startDraft(anchor: Anchor): void {
 		this.draft = anchor;
+		this.#markingEnd = false;
 		this.selectedId = null;
 	}
 
