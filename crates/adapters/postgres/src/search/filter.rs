@@ -8,6 +8,10 @@
 //! a lookup in another table is an `EXISTS`), so `NOT` negates the whole term as the port
 //! documents: `NOT mime = "x"` matches a folder, which has no type.
 //!
+//! Precision: times are stored to the microsecond, so a literal with finer digits may compare
+//! differently from the fake by that fraction; a metadata `=` compares numbers as `jsonb`
+//! numerics (exact decimals), the fake as doubles, which differ only beyond double precision.
+//!
 //! Index use: an equality on a metadata value also emits `m.doc @> {...}` (the GIN index
 //! `metadata_doc`); `name ~` is an `ILIKE` on the trigram index `nodes_name_trgm`
 //! (migration 0600).
