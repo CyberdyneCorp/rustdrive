@@ -5,8 +5,9 @@
 //! - [`ast`]: [`FilterAst`], what a parsed query is.
 //! - `lexer`, `parser`, `printer` (W2-QUERY): text ⇄ [`FilterAst`].
 //!
-//! Limits: a query is at most [`MAX_QUERY_CHARS`] characters and [`MAX_TERMS`] terms. Errors
-//! are [`QueryError`]s with the character offset they point at (400 `invalid_query`).
+//! Limits: a query is at most [`MAX_QUERY_CHARS`] characters, [`MAX_TERMS`] terms and
+//! [`MAX_DEPTH`] levels of `AND`, `OR` and `NOT`. Errors are [`QueryError`]s with the
+//! character offset they point at (400 `invalid_query`).
 
 pub mod ast;
 pub mod fields;
@@ -20,6 +21,8 @@ pub use fields::{FIELDS, Field, FieldName, FieldSpec, KeyPath, Operator, ValueKi
 pub const MAX_QUERY_CHARS: usize = 2_000;
 /// Most terms in one query.
 pub const MAX_TERMS: usize = 20;
+/// Deepest nesting of `AND`, `OR` and `NOT` above a term.
+pub const MAX_DEPTH: usize = 32;
 /// Most values in one `in [...]` list.
 pub const MAX_IN_VALUES: usize = 100;
 

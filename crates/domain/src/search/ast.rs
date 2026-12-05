@@ -25,7 +25,7 @@ use crate::Timestamp;
 use crate::ids::NodeId;
 
 use super::fields::{Field, FieldName, Operator, ValueKind};
-use super::{MAX_IN_VALUES, MAX_TERMS, QueryError};
+use super::{MAX_DEPTH, MAX_IN_VALUES, MAX_TERMS, QueryError};
 
 /// A half-open range of character (Unicode scalar) offsets into the query text: what error
 /// offsets point at.
@@ -272,16 +272,24 @@ impl Expr {
     }
 }
 
-/// A validated filter expression: at most [`MAX_TERMS`] terms, each checked against the
-/// catalog, and no empty `And`/`Or`.
+/// A validated filter expression: at most [`MAX_DEPTH`] levels of `And`/`Or`/`Not` above any
+/// term (so every recursive walk over it, the compiler's included, stays shallow), at most
+/// [`MAX_TERMS`] terms, each checked against the catalog, and no empty `And`/`Or`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FilterAst {
     root: Expr,
 }
 
 impl FilterAst {
-    /// Validates `root`. The query-length limit is the parser's ([`super::check_length`]).
+    /// Validates `root`, hand-built or parsed. The query-length limit is the parser's
+    /// ([`super::check_length`]).
     pub fn new(root: Expr) -> Result<Self, QueryError> {
+        if let Some(offset) = too_deep(&root) {
+            return Err(QueryError::new(
+                offset,
+                format!("a query nests at most {MAX_DEPTH} levels of AND, OR and NOT"),
+            ));
+        }
         let terms = root.terms();
         if let Some(extra) = terms.get(MAX_TERMS) {
             return Err(QueryError::new(
@@ -322,6 +330,39 @@ impl FilterAst {
     pub fn without_spans(mut self) -> Self {
         self.root.clear_spans();
         self
+    }
+}
+
+/// Where the first expression nested deeper than [`MAX_DEPTH`] starts, if any. Walks with an
+/// explicit stack, so a hand-built AST of any depth is rejected without recursion.
+fn too_deep(root: &Expr) -> Option<usize> {
+    let mut stack = vec![(root, 0)];
+    while let Some((expr, depth)) = stack.pop() {
+        if depth > MAX_DEPTH {
+            return Some(first_offset(expr));
+        }
+        match expr {
+            Expr::And(items) | Expr::Or(items) => {
+                stack.extend(items.iter().rev().map(|item| (item, depth + 1)));
+            }
+            Expr::Not(inner) => stack.push((inner, depth + 1)),
+            Expr::Term(_) => {}
+        }
+    }
+    None
+}
+
+/// The start of the leftmost term under `expr`; 0 when it has none.
+fn first_offset(mut expr: &Expr) -> usize {
+    loop {
+        expr = match expr {
+            Expr::And(items) | Expr::Or(items) => match items.first() {
+                Some(first) => first,
+                None => return 0,
+            },
+            Expr::Not(inner) => inner,
+            Expr::Term(term) => return term.span.start,
+        };
     }
 }
 
@@ -405,6 +446,28 @@ mod tests {
         more.push(at(200));
         let err = FilterAst::new(Expr::and(more)).unwrap_err();
         assert_eq!(err.offset, 200);
+    }
+
+    /// `n` `NOT`s around the term at offset 40.
+    fn nots(n: usize) -> Expr {
+        (0..n).fold(at(40), |e, _| Expr::not(e))
+    }
+
+    #[test]
+    fn nesting_is_limited_to_thirty_two_levels_and_the_deep_term_is_pointed_at() {
+        assert!(FilterAst::new(nots(MAX_DEPTH)).is_ok());
+        let err = FilterAst::new(nots(MAX_DEPTH + 1)).unwrap_err();
+        assert_eq!(err.offset, 40);
+        assert!(err.message.contains("32"), "{err}");
+        // Alternating AND and OR nest too; the error points at the leftmost deep term.
+        let mut deep = at(90);
+        for level in 0..=MAX_DEPTH {
+            let wrap = if level % 2 == 0 { Expr::and } else { Expr::or };
+            deep = wrap(vec![deep, at(0)]);
+        }
+        assert_eq!(FilterAst::new(deep).unwrap_err().offset, 90);
+        // Far deeper than any parser allows: rejected, not a stack overflow.
+        assert!(FilterAst::new(nots(5_000)).is_err());
     }
 
     #[test]

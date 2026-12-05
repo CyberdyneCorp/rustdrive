@@ -12,6 +12,8 @@ use crate::error::DomainError;
 use crate::label::LabelName;
 use crate::metadata::Namespace;
 
+use super::QueryError;
+
 /// The fields a term can name, without their parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FieldName {
@@ -381,8 +383,22 @@ impl Field {
         self.name().spec()
     }
 
+    /// [`Field::from_ident`] for the parser: a failure is a [`QueryError`] at `offset`, the
+    /// term's start, so it answers 400 `invalid_query` with that offset.
+    pub fn parse_at(ident: &str, offset: usize) -> Result<Field, QueryError> {
+        Self::from_ident(ident).map_err(|e| QueryError::new(offset, e.to_string()))
+    }
+
+    /// [`Field::label`] for the parser: a failure is a [`QueryError`] at `offset`.
+    pub fn label_at(name: &str, offset: usize) -> Result<Field, QueryError> {
+        Self::label(name).map_err(|e| QueryError::new(offset, e.to_string()))
+    }
+
     /// The field an identifier names: a plain field (`name`, `modified`, ...) or
     /// `metadata.<a>.<b>.<key path>`. `label:<name>` is its own syntax; see [`Field::label`].
+    ///
+    /// The error is a [`DomainError`], which maps to 400 `invalid_request` without an offset:
+    /// the parser uses [`Field::parse_at`] instead, which points at the term.
     pub fn from_ident(ident: &str) -> Result<Field, DomainError> {
         if let Some(rest) = ident.strip_prefix(Self::METADATA_PREFIX) {
             return Self::metadata(rest);
@@ -403,7 +419,7 @@ impl Field {
         Ok(plain)
     }
 
-    /// `label:<name>`.
+    /// `label:<name>`. The parser uses [`Field::label_at`], whose error carries an offset.
     pub fn label(name: &str) -> Result<Field, DomainError> {
         Ok(Field::Label(LabelName::parse(name)?))
     }
@@ -506,5 +522,18 @@ mod tests {
         let label = Field::label("finance").unwrap();
         assert_eq!(label.to_string(), "label:finance");
         assert!(Field::label("two words").is_err());
+    }
+
+    #[test]
+    fn the_parser_helpers_point_at_the_term() {
+        assert_eq!(Field::parse_at("size", 3), Ok(Field::Size));
+        let unknown = Field::parse_at("colour", 12).unwrap_err();
+        assert_eq!(unknown.offset, 12);
+        assert_eq!(unknown.message, DomainError::UnknownField.to_string());
+        let key = Field::parse_at("metadata.legal.contract.A", 7).unwrap_err();
+        assert_eq!(key.offset, 7);
+        assert_eq!(key.message, DomainError::InvalidKeyPath.to_string());
+        assert!(Field::label_at("finance", 0).is_ok());
+        assert_eq!(Field::label_at("two words", 30).unwrap_err().offset, 30);
     }
 }
