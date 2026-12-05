@@ -56,6 +56,18 @@ describe('apiErrorFromResponse', () => {
 		expect(error.retryAfterSeconds).toBe(7);
 	});
 
+	it('keeps the body with its extension members', async () => {
+		const violations = [{ pointer: '/status', message: 'not one of draft, signed' }];
+		const error = await apiErrorFromResponse(
+			problemResponse(422, { title: 'Invalid', status: 422, code: 'schema_violation', violations }),
+			NOW
+		);
+		expect(error.body).toMatchObject({ code: 'schema_violation', violations });
+
+		const list = new Response('[1]', { status: 400, headers: { 'content-type': 'application/json' } });
+		expect((await apiErrorFromResponse(list, NOW)).body).toEqual({});
+	});
+
 	it('takes the status from the response, not the body', async () => {
 		const error = await apiErrorFromResponse(problemResponse(404, { title: 'Not found', status: 200 }), NOW);
 		expect(error.status).toBe(404);

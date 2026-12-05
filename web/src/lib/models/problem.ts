@@ -15,11 +15,17 @@ export class ApiError extends Error {
 	readonly problem: Problem;
 	/** Seconds to wait before retrying, from the `Retry-After` header. */
 	readonly retryAfterSeconds: number | undefined;
+	/**
+	 * The problem body as sent, with its extension members (`violations`, `offset`, `users`);
+	 * empty when the response had no JSON body.
+	 */
+	readonly body: Readonly<Record<string, unknown>>;
 
-	constructor(problem: Problem, retryAfterSeconds?: number) {
+	constructor(problem: Problem, retryAfterSeconds?: number, body: Record<string, unknown> = {}) {
 		super(`${problem.status} ${problem.title}`);
 		this.problem = problem;
 		this.retryAfterSeconds = retryAfterSeconds;
+		this.body = body;
 	}
 
 	get status(): number {
@@ -57,12 +63,12 @@ export function parseRetryAfter(header: string | null, now: number): number | un
 	return Math.max(0, Math.ceil((date - now) / 1000));
 }
 
-async function readProblemBody(response: Response): Promise<Partial<Problem>> {
+async function readProblemBody(response: Response): Promise<Record<string, unknown>> {
 	const type = response.headers.get('content-type') ?? '';
 	if (!type.includes('json')) return {};
 	try {
 		const body: unknown = await response.json();
-		return typeof body === 'object' && body !== null ? (body as Partial<Problem>) : {};
+		return typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
 	} catch {
 		return {};
 	}
@@ -82,5 +88,5 @@ export async function apiErrorFromResponse(response: Response, now = Date.now())
 		code: nonEmpty(body.code),
 		detail: nonEmpty(body.detail)
 	};
-	return new ApiError(problem, parseRetryAfter(response.headers.get('retry-after'), now));
+	return new ApiError(problem, parseRetryAfter(response.headers.get('retry-after'), now), body);
 }
