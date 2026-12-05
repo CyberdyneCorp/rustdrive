@@ -89,6 +89,7 @@ impl Harness {
             authenticator.clone(),
             S3Settings {
                 region: sign::REGION.into(),
+                ..S3Settings::default()
             },
         );
         Self {

@@ -11,7 +11,6 @@
 //! - [`auth`], [`tls`], [`fs`], [`props`] (W2-DAV).
 //! - [`locks`] (W2-DAV-LOCKS).
 //!
-//! Until [`locks`] lands, LOCK is not offered.
 
 pub mod auth;
 pub mod fs;

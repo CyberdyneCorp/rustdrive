@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rustdrive_application::ports::{
-    AnnotationRepo, BlobRepo, BucketAliasRepo, CommentRepo, DriveRepo, EventBus, EventReader,
-    EventWriter, FileRequestRepo, GroupRepo, IdempotencyStore, JobQueue, LabelRepo,
+    AnnotationRepo, BlobRepo, BucketAliasRepo, CommentRepo, DavLockRepo, DriveRepo, EventBus,
+    EventReader, EventWriter, FileRequestRepo, GroupRepo, IdempotencyStore, JobQueue, LabelRepo,
     MemberDirectory, MetadataRepo, MetadataSchemaRepo, ObjectKeyIndex, PermissionRepo,
     RebacBackfillRepo, RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo, TenantRepo,
     TreeRepo, UploadRepo, VersionHistory, VersionWriter,
@@ -201,6 +201,10 @@ impl Tx for PgTx {
     }
 
     fn s3_multipart(&mut self) -> &mut dyn rustdrive_application::ports::MultipartRepo {
+        self
+    }
+
+    fn dav_locks(&mut self) -> &mut dyn DavLockRepo {
         self
     }
 

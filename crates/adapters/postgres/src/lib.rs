@@ -14,6 +14,7 @@ mod blobs;
 mod bucket_aliases;
 mod comments;
 mod credentials;
+mod dav_locks;
 mod drives;
 mod event_bus;
 mod events_read;

@@ -4338,6 +4338,7 @@ dependencies = [
  "tower",
  "tracing",
  "uuid",
+ "xmltree",
 ]
 
 [[package]]

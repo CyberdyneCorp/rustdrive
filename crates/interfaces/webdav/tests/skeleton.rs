@@ -86,11 +86,3 @@ async fn missing_or_wrong_credentials_get_a_basic_challenge() {
         );
     }
 }
-
-#[tokio::test]
-async fn locks_are_not_offered_until_their_stream_lands() {
-    let h = harness(true);
-    let auth = h.basic.clone();
-    let res = send(&h, "LOCK", "/dav/personal/a.txt", Some(&auth)).await;
-    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
-}
