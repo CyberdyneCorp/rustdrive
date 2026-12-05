@@ -11,15 +11,31 @@ publish.workspace = true
 workspace = true
 
 # Decision D10 and 4b C15: rustdrive-client is the only workspace crate this crate uses, and
-# nothing here may pull in Termite (`cli.yml` job `termite-free`). The `cp` and `sync` streams
-# add `indicatif` (declared in the workspace) with their progress bars.
+# nothing here may pull in Termite (`cli.yml` job `termite-free`).
 [dependencies]
 clap = { workspace = true, features = ["derive", "env"] }
+# `sync` hashes local files for the `cli.sync` namespace (decision C13).
+hex.workspace = true
+# The `cp` upload progress bar.
+indicatif.workspace = true
+# The HTTP client the sign-in flows and `rustdrive-client` share.
+reqwest.workspace = true
 rustdrive-client.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+# `ls -l` modification times.
+time.workspace = true
 # Client commands run on a current-thread runtime (decision C11).
 tokio = { workspace = true, features = ["rt"] }
+uuid.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros"] }
+# The end-to-end tests serve the real `/v1` router over the in-memory fakes when no test server
+# is configured, and mock OIDC and tus servers (crates/cli/tests/cli_support).
+axum.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
+rustdrive-domain.workspace = true
+rustdrive-http.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }

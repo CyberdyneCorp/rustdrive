@@ -552,11 +552,12 @@ fn help_lists_the_client_commands() {
 }
 
 #[test]
-fn client_commands_need_no_server_config_and_report_not_implemented() {
+fn client_commands_need_no_server_config() {
     // `database.url` and friends are unset: a client command must not load the server config.
+    // Without a session it exits 3 (not authenticated), naming `login`.
     let out = run(&["ls"], &[]);
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(stderr(&out), "rustdrive: `ls` is not implemented yet\n");
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    assert!(stderr(&out).contains("rustdrive login"), "{}", stderr(&out));
     let out = run(&["mv", "not-remote", "drive:/b"], &[]);
     assert_eq!(out.status.code(), Some(2), "usage errors exit 2");
 }
