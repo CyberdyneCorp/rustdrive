@@ -381,7 +381,17 @@ async fn a_taken_name_gets_the_next_suffix_and_the_totals_follow_the_records() {
         .upload_for_node(w.ctx.tenant, second.node)
         .await
         .unwrap();
-    assert_eq!(found.as_ref(), Some(&second));
+    // Postgres keeps microseconds; the clock may give nanoseconds (Linux).
+    let found = found.expect("the upload's record");
+    assert_eq!(
+        found.received_at.unix_timestamp_nanos() / 1_000,
+        second.received_at.unix_timestamp_nanos() / 1_000
+    );
+    let stored = RequestUpload {
+        received_at: second.received_at,
+        ..found
+    };
+    assert_eq!(stored, second);
     assert!(tx.file_requests().remove_upload(&second).await.unwrap());
     assert!(!tx.file_requests().remove_upload(&second).await.unwrap());
     tx.commit().await.unwrap();
