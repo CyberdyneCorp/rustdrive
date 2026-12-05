@@ -38,7 +38,7 @@ User-supplied values and key paths SHALL be passed to the database only as bound
 - **THEN** results SHALL contain only nodes named exactly `x' OR 1=1 --`, which is none
 
 ### Requirement: Search results respect authorization
-Search SHALL return only nodes the caller can `read`, and only within the caller's tenant. The result count SHALL NOT reveal unreadable nodes. Results SHALL be paginated with a cursor and ordered by `orderBy` (`modified`, `name`, `created`, `size`, ascending or descending; default `modified desc`).
+Search SHALL return only nodes the caller can `read`, and only within the caller's tenant. The result count SHALL NOT reveal unreadable nodes. Results SHALL be paginated with a signed page token (50 results per page by default, at most 100) and ordered by `orderBy` (`modifiedTime`, `name`, `createdTime`, `size`) with `descending`, as listings are; the default SHALL be `modifiedTime` descending.
 
 #### Scenario: Unreadable match is hidden
 - **WHEN** a file named `salaries.xlsx` exists in a folder the caller cannot read and the caller searches `name ~ "salaries"`
