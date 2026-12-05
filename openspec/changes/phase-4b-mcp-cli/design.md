@@ -63,7 +63,7 @@ Phases 1–3 shipped code that D-4b.1 to D-4b.4 did not assume: one token audien
 
 | Risk | Mitigation in this change |
 | --- | --- |
-| Termite is young, with no license (phase 4 register) | CLI has no Termite dependency; enforced by a `cargo tree` check in CI |
+| Termite is young (phase 4 register; `MIT OR Apache-2.0`, pinned at `v0.2.0`) | CLI has no Termite dependency, so the CLI-only build stays lean; enforced by a `cargo tree` check in CI |
 | An agent leaks or over-shares data | Scope-gated tool list plus per-call check; destructive hints on share tools; every denial audited; `read_file` bounded and text-only |
 | Prompt-injected agents calling write tools | Tokens without `rustdrive:write`/`share` cannot call them, so the default suggested scope is read-only; documented in `docs/mcp.md` |
 | Pyloros still under development (phase 2 register) | Only documented OAuth endpoints; the phase-2 contract tests are extended to the `/mcp` resource and DCR |
