@@ -24,14 +24,14 @@ Phases 1–2 give Rustdrive a tree, versions, encryption, an event stream (D9) a
 | `MetadataRepo` | `adapters/postgres` | `metadata`, `metadata_schemas`; ETag = hash of `(node_id, namespace, updated_at, doc)` |
 | `SchemaValidator` | `application` (jsonschema crate, draft 2020-12) | Compiled schemas cached per `(tenant, namespace, version)` |
 | `AnnotationRepo`, `CommentRepo`, `LabelRepo` | `adapters/postgres` | `annotations`, `comments`, `labels`, `node_labels` |
-| `SearchIndex` | `adapters/postgres` | Compiles a `FilterAst` to SQL; later adapters (pgvector, external) implement the same port |
-| `AuthzPort` | existing Pyloros adapter | `check_bulk` on search candidates |
+| `SearchIndex` | `adapters/postgres` | Compiles a `FilterAst` to SQL over a `SearchScope`; later adapters (pgvector, external) implement the same port |
+| `AuthzPort` | phase-2 `RebacAuthz` over `RebacPort` (Pyloros, behind `CachedRebac`) | `readable_nodes` (`check_bulk`, ≤ 100 per call) on search candidates; new `readers_among` for mentions (D-3.7 C7) |
 
-Use cases enforce namespace ownership: the caller kind (`User`, `Hook(name)`, `System`) decides which namespaces it may write. The REST, MCP, S3 and WebDAV interfaces only pass the caller kind; none decides itself.
+Use cases enforce namespace ownership: the caller kind (`User`, `Hook(name)`, `System`) decides which namespaces it may write. The REST, MCP, S3 and WebDAV interfaces only pass the caller kind; none decides itself. The caller kind is a use-case argument (`MetadataWriter`), not a `RequestContext` field (D-3.7 C3).
 
 ### D-3.2 Metadata storage and indexing
 
-- `metadata(node_id, namespace, doc JSONB, schema_id, schema_version, etag, updated_by, updated_at)`, with primary key `(node_id, namespace)`.
+- `metadata(tenant_id, node_id, namespace, doc JSONB, schema_id, schema_version, revision, updated_by, updated_at)`, with primary key `(tenant_id, node_id, namespace)`. The ETag is derived from `(node_id, namespace, revision)`; `revision` is bumped on every write, so the ETag never depends on timestamp precision (D-3.7 C5).
 - A GIN index with `jsonb_path_ops` on `doc`, and a btree on `(namespace, node_id)`.
 - Equality terms compile to `doc @> $1`, which uses the GIN index. Range terms compile to `(doc #>> $path)::numeric > $2`, or to a timestamptz cast, guarded by a `jsonb_typeof` check so a type mismatch is no match rather than an error.
 - Labels are stored in `node_labels`, not in `metadata`. For events they are exposed as the virtual namespace `system.labels`, so consumers have one event kind to follow.
@@ -43,18 +43,18 @@ Hand-written recursive-descent parser in `domain` (no I/O), producing a `FilterA
 
 ### D-3.4 Authz-filtered search (D5)
 
-1. Run the compiled SQL scoped by `tenant_id`, excluding trashed nodes, ordered by `orderBy`, fetching batches of 200 candidates after the cursor.
-2. Short-circuit candidates whose ancestor folder is readable. One `check` per distinct parent is cached for the request.
-3. Run `check_bulk` on the rest, in chunks of 100.
-4. Fill the page of 50 readable results and encode the last examined candidate in the cursor.
-5. Stop after 5 batches with a partial page and a cursor, so a query with sparse access cannot scan the whole tenant in one request.
+1. Build the caller's `SearchScope` before any candidate is read: the drives the caller reads (`AuthzPort::readable_drives`) plus the share roots, the `share_index` rows of the caller, their groups and their organization (at most 10,000, as for shared-with-me), minus roots inside a readable drive. The ReBAC model has no exclusion (read flows from drive to every descendant, and from a granted node to its subtree), so every node in the scope is readable unless a grant changed since the rows were read.
+2. Run the compiled SQL scoped by `tenant_id` and the scope (`drive_id = ANY($drives) OR path <@ ANY($roots)`), excluding trashed (unless the query names `trashed`) and quarantined nodes, ordered by `orderBy` then `id`, fetching batches of 200 candidates after the cursor.
+3. Confirm each batch with `AuthzPort::readable_nodes` (one `read` item per node, `check_bulk` chunks of 100), so a revocation the scope has not seen yet still hides the node.
+4. Fill the page (default 50, at most 100) with readable results and encode the last examined candidate in the signed page token.
+5. Stop after 5 batches with a partial page and a token, so a query cannot scan without bound in one request.
 
-No total count is returned, so unreadable matches are never revealed. The 1,000,000-node perf test runs against compose with Pyloros co-located.
+No total count is returned, so unreadable matches are never revealed. The perf test follows the phase-2 listing perf test: in CI an instant graph answers the checks, so the run measures Rustdrive's share; with the Pyloros test variables set it runs against a co-located Pyloros (D-3.7 C11).
 
 ### D-3.5 Annotations and comments
 
 - Annotation anchors are validated by a domain enum `Anchor { TextRange, BBox, TimeRange }` with serde tagging matching the architecture doc's JSON. `version_id` is set from the node's current version at creation. `on_current_version` is computed on read.
-- Comments follow the architecture doc's `comments(id, node_id, thread_id, parent_id, …)`. A reply to a reply is normalized to the root before insert. Mentions are parsed from the body. The mentioned users are checked with one `check_bulk` for `read`, and the request fails with 422 before any write.
+- Comments follow the architecture doc's `comments(id, node_id, thread_id, parent_id, …)`. A reply to a reply is normalized to the root before insert. Mentions are parsed from the body (at most 20 distinct users). Each mentioned user must be a member of the tenant and hold `read` on the file; a bulk check is for one user only, so this is one `check` per mentioned user, run concurrently through `AuthzPort::readers_among`. The request fails with 422 before any write.
 - Bodies are stored as given. Sanitizing is the client's job: the web app renders Markdown without raw HTML. Events never carry bodies.
 
 ### D-3.6 Web (D11)
@@ -62,11 +62,33 @@ No total count is returned, so unreadable matches are never revealed. The 1,000,
 - New view models: `PreviewVM` (type routing), `MetadataPanelVM`, `SchemaFormVM` (JSON Schema → field descriptors; the generated form covers string, number, integer, boolean, enum, date, array of primitives, and nested objects to depth 2, with a JSON fallback beyond), `AnnotationLayerVM`, `CommentsVM` and `SearchVM` (with an AST-level suggestion helper shared with the parser's token list exported in the OpenAPI extension `x-filter-fields`).
 - PDF rendering uses pdf.js in a worker. Markdown uses a renderer with raw HTML disabled. Images, audio and video use object URLs from the streamed download. Previews never execute file content in the app origin; HTML files are not previewed.
 
+### D-3.7 Decisions taken before wave 1 (C1–C15)
+
+Phase 2 shipped code that D-3.1 to D-3.6 did not assume: `AuthzPort` answered by `RebacAuthz` over `RebacPort`, bulk checks for one user at a time, the `share_index` projection, quarantine (B9), the `NotWired` accessor defaults, and signed page tokens with a `fields` projection. These decisions, recorded in [streams.md](streams.md) section 0, settle the differences; every stream treats them as fixed. Where this table refines D-3.1 to D-3.6, this table wins.
+
+| # | Decision |
+| --- | --- |
+| C1 | Migrations 0500–0549 create every phase-3 table (`metadata`, `metadata_schemas`, `labels`, `node_labels`, `annotations`, `comments`, `comment_mentions`) and the `pg_trgm` extension. Every table carries `tenant_id` and references `nodes (tenant_id, id)` with `ON DELETE CASCADE`, so purge needs no new code. `annotations.version_id` has no foreign key: an annotation outlives a deleted version and reads `on_current_version: false`. Later streams add indexes in reserved ranges (0550–0649) |
+| C2 | New transactional repositories are `Tx` accessors (`metadata`, `metadata_schemas`, `labels`, `annotations`, `comments`) with `NotWired` defaults, as in phase 2, until each owning stream overrides them on `PgTx`. `SearchIndex` and `SchemaValidator` are `Services` ports (not transactional). Phase-2 task 8.6 removes only the phase-2 defaults; phase-3 task 8.6 removes the rest |
+| C3 | The caller kind is a domain enum `MetadataWriter { User, Hook(HookName), System }` passed to the metadata use cases as an argument, not a `RequestContext` field. HTTP passes `User`. The namespace write rule (`hook.<name>` only by `Hook(name)`, `system.*` only by `System`) is a pure domain function |
+| C4 | A namespace is exactly two segments (`legal.contract`), so in `metadata.<a>.<b>.<key path>` the first two segments are the namespace. `system.labels` is virtual: never stored, absent from `fields=metadata`, `GET` on it answers 404 and writes 403 |
+| C5 | Metadata ETags derive from a per-document `revision` bumped on every write, not from `updated_at` (timestamp precision bit phase 2). Copy duplicates `metadata` and `node_labels` rows per copied node: W1 adds the two calls (`tx.metadata().copy_node`, `tx.labels().copy_node`) in `usecases/tree/copy.rs`; the owning streams implement them |
+| C6 | New event kinds, all `Readers` in the change feed: `metadata.updated`, `annotation.created|updated|resolved|deleted`, `comment.created|updated|deleted|resolved|reopened`. `annotation.deleted` and `comment.deleted` are always audited; the others are audited like `file.updated`. Hidden and audited: `metadata_schema.registered`, `label.created|updated|deleted`. Deleting a label detaches it and writes one `metadata.updated` (`system.labels`) per affected node in the same transaction |
+| C7 | Mentions are `@` followed by `[A-Za-z0-9._:-]{1,255}`, at most 20 distinct users per comment. Each must be a tenant member (`MemberDirectory`) and a reader: `AuthzPort` gains `readers_among(ctx, node, users) -> Vec<bool>`, answered by `RebacAuthz` with one `check` per user, run concurrently through the decision cache (a `BulkCheck` is for one user only). Annotations and comments attach to files only; a folder or shortcut answers 400 `invalid_request` |
+| C8 | Search is scoped before it is checked (D-3.4): a `SearchScope { drives, roots }` from `readable_drives` and the `share_index` rows of the caller, their groups and their organization. W1 moves the subject-list helper out of `usecases/sharing/shared_with_me.rs` into `usecases/subjects.rs` so search and shared-with-me share it |
+| C9 | Search is `GET /v1/files?q=`. `parentId` becomes optional: exactly one of `parentId` and `q` (400 `invalid_request` otherwise; filter by folder with the `parent` term). With `q`, the `trashed` and `foldersFirst` parameters answer 400 (use the `trashed` term). `orderBy` gains `createdTime`; search defaults to `modifiedTime` descending, `pageSize` 50, at most 100. The page token binds `q`, `orderBy` and `descending`. The `owner` term matches the node's creator (`created_by`) |
+| C10 | `metadata` and `labels` are expansions: returned only when named in `fields` (not when `fields` is absent or `*`). `labels` works on get, listing and search with one batched read per page; `metadata` on `GET /v1/files/{id}` only |
+| C11 | The search perf test is `crates/bin/rustdrive/tests/search_perf.rs`, built like the phase-2 listing perf test: a 1,000,000-node tenant seeded with set-based SQL, an instant graph in CI, a co-located Pyloros when its test variables are set. The parser fuzz target is a `cargo fuzz` crate under `fuzz/` (outside the workspace members), run 10 minutes by `.github/workflows/fuzz.yml` on pull requests touching the parser and nightly |
+| C12 | New error codes: `invalid_query` (400, problem field `offset`), `schema_violation` (422, `violations` of `{pointer, message}`), `invalid_anchor` (422), `invalid_mention` (422, `users`). A duplicate label is `name_conflict` (409); an oversize document `payload_too_large` (413); a stale `If-Match` `precondition_failed` (412) |
+| C13 | Schema registration needs the new product permission `drive.admin.metadata_schemas`, in the admin role's static table. The label catalog follows the labels spec by role: admin and member create, admin renames, recolors and deletes |
+| C14 | Web: W1 adds the preview dependencies (`pdfjs-dist`, a Markdown renderer with raw HTML disabled), the CSP additions they need (`worker-src 'self'`, `blob:` for `img-src` and `media-src`, nothing for `script-src`), the model interfaces, types and fakes of every phase-3 area, and their wiring in `di.ts`. Later web streams fill the HTTP mapping of their own area only |
+| C15 | Quarantine (B9) and A15 apply unchanged: metadata, labels, annotations and comments of a quarantined or unreadable node answer 404 through `TreeRepo` and `AuthzPort`; `SearchIndex` reads `nodes` itself, so its SQL excludes `quarantined` nodes explicitly |
+
 ## Risks / Trade-offs
 
 | Risk | Mitigation |
 | --- | --- |
-| Search scans many unreadable candidates for users with narrow access | Parent-readable shortcut, batch cap of 5 per request with a continuation cursor, perf test with a narrow-access user profile |
+| Search scans many unreadable candidates for users with narrow access | Candidates come only from the caller's readable drives and share roots (C8), batch cap of 5 per request with a continuation token, perf test with a narrow-access user profile |
 | Token theft from the browser (XSS), register item for phase 1, widened by previews | Raw HTML disabled in Markdown, pdf.js in a worker, no HTML preview, strict CSP kept; a Playwright test asserts that a script inside Markdown does not execute |
 | JSONB range queries bypass the GIN index | Equality-first compilation; the perf test includes range terms; expression indexes can be added per hot namespace without spec change |
 | Schema evolution breaks existing documents | Documents keep the schema version they were validated against; only new writes use the latest version |
