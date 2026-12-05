@@ -6,9 +6,13 @@
 //! `Tx` accessor on `PgTx` (or wires its service), the accessor's default returns
 //! [`NotWired`], whose methods fail with 501 `not_implemented`. The fakes implement them all.
 //!
-//! One exception keeps phase-1 behavior intact: `copy_node` succeeds without doing anything.
-//! Copying a node calls it for metadata and labels (decision C5), and without an adapter no
-//! document or label can have been stored, so there is nothing to copy.
+//! Two exceptions keep working paths intact:
+//!
+//! - `copy_node` succeeds without doing anything. Copying a node calls it for metadata and
+//!   labels (decision C5), and without an adapter no document or label can have been stored, so
+//!   there is nothing to copy.
+//! - `MetadataSchemaRepo::latest` answers `None`. Every metadata write asks it for the schema
+//!   to validate against, and without an adapter no schema can have been registered.
 //!
 //! Phase-3 task 8.6 removes this file and the accessor defaults.
 
@@ -102,7 +106,7 @@ impl MetadataSchemaRepo for NotWired {
         _: TenantId,
         _: &Namespace,
     ) -> Result<Option<MetadataSchema>, AppError> {
-        fail()
+        Ok(None)
     }
     async fn get(
         &mut self,
@@ -275,7 +279,7 @@ mod tests {
     use crate::error::ErrorCode;
 
     #[tokio::test]
-    async fn every_call_is_not_implemented_but_copies_have_nothing_to_copy() {
+    async fn every_call_is_not_implemented_but_copies_and_schema_lookups_find_nothing() {
         let t = TenantId::from_uuid(Uuid::from_u128(1));
         let n = NodeId::from_uuid(Uuid::from_u128(2));
         let ns = Namespace::parse("legal.contract").unwrap();
@@ -294,6 +298,8 @@ mod tests {
                 .is_ok()
         );
         assert!(LabelRepo::copy_node(repo, t, n, n, &who, at).await.is_ok());
+        let schema = MetadataSchemaRepo::latest(repo, t, &ns).await.unwrap();
+        assert_eq!(schema, None, "no schema can have been registered");
         let err = NotWired.check_schema(&Value::Bool(true)).unwrap_err();
         assert_eq!(err.code(), ErrorCode::NotImplemented);
     }
