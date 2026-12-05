@@ -18,6 +18,9 @@ use rustdrive_application::Settings;
 use rustdrive_application::audit::{CheckpointPolicy, DEFAULT_BATCH, VerifyPolicy};
 use rustdrive_application::usecases::file_requests::FileRequestSettings;
 use rustdrive_application::usecases::links::{LinkSettings, PasswordChecks};
+use rustdrive_application::usecases::metadata::MetadataSettings;
+use rustdrive_application::usecases::search::SearchSettings;
+use rustdrive_domain::metadata::MAX_DOC_BYTES;
 use rustdrive_domain::{DepthLimit, Rate};
 
 use crate::roles::{Role, RoleSet};
@@ -49,6 +52,8 @@ pub struct Config {
     pub authz: AuthzConfig,
     pub links: LinksConfig,
     pub file_requests: FileRequestsConfig,
+    pub metadata: MetadataConfig,
+    pub search: SearchConfig,
     pub virus_scan: VirusScanConfig,
     pub observability: ObservabilityConfig,
     pub shutdown: ShutdownConfig,
@@ -456,6 +461,50 @@ impl Default for FileRequestsConfig {
     }
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetadataConfig {
+    /// Largest metadata document in serialized bytes; 1 to 64 KiB (65536).
+    pub max_doc_bytes: u64,
+}
+
+impl Default for MetadataConfig {
+    fn default() -> Self {
+        Self {
+            max_doc_bytes: MAX_DOC_BYTES as u64,
+        }
+    }
+}
+
+/// The largest `search.batch_size` accepted: ten `check_bulk` calls of 100.
+pub const MAX_SEARCH_BATCH_SIZE: u32 = 1_000;
+/// The largest `search.max_batches` accepted.
+pub const MAX_SEARCH_BATCHES: u32 = 20;
+/// The largest `search.max_share_roots` accepted: the bound decision C8 promises.
+pub const MAX_SEARCH_SHARE_ROOTS: u32 = 10_000;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SearchConfig {
+    /// Candidates read per batch before their authorization check; 1 to 1000.
+    pub batch_size: u32,
+    /// Batches per search request before a partial page is returned; 1 to 20.
+    pub max_batches: u32,
+    /// Most share roots in a caller's search scope; 1 to 10000.
+    pub max_share_roots: u32,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        let d = SearchSettings::default();
+        Self {
+            batch_size: d.batch_size,
+            max_batches: d.max_batches,
+            max_share_roots: d.max_share_roots,
+        }
+    }
+}
+
 /// What scans file-request uploads before they leave quarantine (decision B10).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -649,6 +698,26 @@ impl Config {
             audit_verify: self.audit_verify_policy(),
             links: self.link_settings(),
             file_requests: self.file_request_settings(),
+            metadata: self.metadata_settings(),
+            search: self.search_settings(),
+        }
+    }
+
+    /// The metadata document cap: between 1 byte and the 64 KiB the API promises.
+    pub fn metadata_settings(&self) -> MetadataSettings {
+        let max = usize::try_from(self.metadata.max_doc_bytes).unwrap_or(MAX_DOC_BYTES);
+        MetadataSettings {
+            max_doc_bytes: max.clamp(1, MAX_DOC_BYTES),
+        }
+    }
+
+    /// The search batch sizes and caps; each at least 1.
+    pub fn search_settings(&self) -> SearchSettings {
+        let c = &self.search;
+        SearchSettings {
+            batch_size: c.batch_size.max(1),
+            max_batches: c.max_batches.max(1),
+            max_share_roots: c.max_share_roots.max(1),
         }
     }
 
@@ -758,10 +827,55 @@ impl Config {
         if needs_db {
             self.ensure_safe_backends()?;
         }
-        if self.links.max_expiry_days > MAX_LINK_EXPIRY_DAYS {
-            return Err(ConfigError::Invalid(format!(
-                "links.max_expiry_days must be at most {MAX_LINK_EXPIRY_DAYS}"
-            )));
+        self.ensure_limits_in_range()
+    }
+
+    /// The numeric limits whose out-of-range value would silently change what the API
+    /// promises, as `(key, value, min, max)`.
+    fn bounded_limits(&self) -> [(&'static str, u64, u64, u64); 5] {
+        let search = &self.search;
+        [
+            (
+                "links.max_expiry_days",
+                self.links.max_expiry_days,
+                0,
+                MAX_LINK_EXPIRY_DAYS,
+            ),
+            (
+                "metadata.max_doc_bytes",
+                self.metadata.max_doc_bytes,
+                1,
+                MAX_DOC_BYTES as u64,
+            ),
+            (
+                "search.batch_size",
+                search.batch_size.into(),
+                1,
+                MAX_SEARCH_BATCH_SIZE.into(),
+            ),
+            (
+                "search.max_batches",
+                search.max_batches.into(),
+                1,
+                MAX_SEARCH_BATCHES.into(),
+            ),
+            (
+                "search.max_share_roots",
+                search.max_share_roots.into(),
+                1,
+                MAX_SEARCH_SHARE_ROOTS.into(),
+            ),
+        ]
+    }
+
+    /// Refuses a limit outside its range instead of clamping it silently.
+    fn ensure_limits_in_range(&self) -> Result<(), ConfigError> {
+        for (key, value, min, max) in self.bounded_limits() {
+            if !(min..=max).contains(&value) {
+                return Err(ConfigError::Invalid(format!(
+                    "{key} must be between {min} and {max}, not {value}"
+                )));
+            }
         }
         Ok(())
     }
@@ -903,6 +1017,19 @@ mod tests {
             .push("https://app.example.com/".into());
         let err = config.cors_origins().unwrap_err().to_string();
         assert!(err.contains("https://app.example.com/"), "{err}");
+    }
+
+    #[test]
+    fn metadata_and_search_settings_are_bounded() {
+        let mut config = Config::default();
+        assert_eq!(config.metadata_settings().max_doc_bytes, MAX_DOC_BYTES);
+        assert_eq!(config.search_settings(), SearchSettings::default());
+        config.metadata.max_doc_bytes = 1 << 20;
+        config.search.batch_size = 0;
+        assert_eq!(config.metadata_settings().max_doc_bytes, MAX_DOC_BYTES);
+        assert_eq!(config.search_settings().batch_size, 1);
+        config.metadata.max_doc_bytes = 1024;
+        assert_eq!(config.app_settings().metadata.max_doc_bytes, 1024);
     }
 
     #[test]
@@ -1266,6 +1393,66 @@ mod tests {
         c.links.max_expiry_days = 10_000_000;
         let err = c.validate_for(&roles).unwrap_err().to_string();
         assert!(err.contains("links.max_expiry_days"), "{err}");
+    }
+
+    /// Metadata and search limits outside their range stop startup instead of being clamped:
+    /// a document cap above the 64 KiB the API promises, more share roots than decision C8
+    /// allows, or unbounded batches.
+    #[test]
+    fn metadata_and_search_limits_out_of_range_stop_startup() {
+        type Change = fn(&mut Config);
+        let roles: RoleSet = "api".parse().unwrap();
+        let config = |change: Change| {
+            let mut c = Config::default();
+            c.identity.issuer = Some("https://id.example.com".into());
+            c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+            c.blob.endpoint = Some("https://s3".into());
+            c.blob.access_key_id = Some("k".into());
+            c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+            c.virus_scan.allow_fake = true;
+            change(&mut c);
+            c.validate_for(&roles).err().map(|e| e.to_string())
+        };
+        assert_eq!(config(|_| {}), None);
+        assert_eq!(
+            config(|c| {
+                c.metadata.max_doc_bytes = 65_536;
+                c.search.batch_size = MAX_SEARCH_BATCH_SIZE;
+                c.search.max_batches = MAX_SEARCH_BATCHES;
+                c.search.max_share_roots = MAX_SEARCH_SHARE_ROOTS;
+            }),
+            None
+        );
+        let invalid: [(Change, &str); 6] = [
+            (
+                |c| c.metadata.max_doc_bytes = 65_537,
+                "metadata.max_doc_bytes must be between 1 and 65536, not 65537",
+            ),
+            (
+                |c| c.metadata.max_doc_bytes = 0,
+                "metadata.max_doc_bytes must be between 1 and 65536, not 0",
+            ),
+            (
+                |c| c.search.max_share_roots = 10_001,
+                "search.max_share_roots must be between 1 and 10000, not 10001",
+            ),
+            (
+                |c| c.search.batch_size = 1_001,
+                "search.batch_size must be between 1 and 1000, not 1001",
+            ),
+            (
+                |c| c.search.batch_size = 0,
+                "search.batch_size must be between 1 and 1000, not 0",
+            ),
+            (
+                |c| c.search.max_batches = 21,
+                "search.max_batches must be between 1 and 20, not 21",
+            ),
+        ];
+        for (change, message) in invalid {
+            let err = config(change).unwrap_or_default();
+            assert!(err.contains(message), "{err}");
+        }
     }
 
     #[test]

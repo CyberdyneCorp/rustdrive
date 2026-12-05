@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Annotations with typed anchors
-A user with `comment` on a file SHALL be able to create an annotation through `POST /v1/files/{id}/annotations` with an anchor and a JSON body. The anchor type SHALL be one of:
+A user with `comment` on a file SHALL be able to create an annotation through `POST /v1/files/{id}/annotations` with an anchor and a JSON object body. The anchor type SHALL be one of:
 - `text_range` with `start` and `end` character offsets
 - `bbox` with `page` and normalized `x`, `y`, `w`, `h` between 0 and 1
 - `time_range` with `start_ms` and `end_ms`
@@ -19,6 +19,10 @@ The system SHALL reject an anchor with an unknown type, missing fields, `end` be
 #### Scenario: Viewer cannot annotate
 - **WHEN** a user with only `read` on file F posts an annotation
 - **THEN** the system SHALL respond with HTTP 403
+
+#### Scenario: Body limits
+- **WHEN** a commenter posts an annotation whose body is not a JSON object, or is larger than 32 KiB serialized
+- **THEN** the system SHALL respond with HTTP 400 or HTTP 413 respectively
 
 ### Requirement: Annotations are kept across versions
 Each annotation SHALL record the version it was made on. Uploading a new version SHALL NOT delete or move annotations. Listing annotations SHALL return all of them by default and SHALL accept a `version` filter. Each item SHALL say whether it was made on the current version.
@@ -39,7 +43,7 @@ Users with `read` on a file SHALL be able to list and read its annotations. The 
 - **THEN** the system SHALL respond with HTTP 403
 
 ### Requirement: Annotation changes are evented and audited
-Creating, updating, resolving and deleting an annotation SHALL write `annotation.created`, `annotation.updated`, `annotation.resolved` or `annotation.deleted` events in the same transaction. Events SHALL carry ids and anchor type, not the body.
+Creating, updating, resolving, reopening and deleting an annotation SHALL write `annotation.created`, `annotation.updated`, `annotation.resolved`, `annotation.reopened` or `annotation.deleted` events in the same transaction. Events SHALL carry ids and anchor type, not the body.
 
 #### Scenario: Created event
 - **WHEN** an annotation is created on file F

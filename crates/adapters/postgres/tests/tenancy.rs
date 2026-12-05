@@ -48,6 +48,8 @@ async fn world() -> Option<World> {
         ids: Arc::new(UuidV7Ids),
         relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db))),
         rate_limiter: Arc::new(PgRateLimiter::new(&db)),
+        search: Arc::new(rustdrive_application::not_wired::NotWired),
+        schemas: Arc::new(rustdrive_application::not_wired::NotWired),
         settings: Settings::default(),
     };
     let provisioner = Provisioner::new(&services, KmsKeyId("test-master".into()));

@@ -4,11 +4,16 @@
 //! it with `RUSTDRIVE_UPDATE_OPENAPI=1 cargo test -p rustdrive-http --test openapi` (or
 //! `rustdrive openapi > openapi/rustdrive.json`). The test fails when the file is stale.
 
+use serde_json::{Value, json};
 use utoipa::Modify;
 use utoipa::OpenApi;
+use utoipa::openapi::extensions::ExtensionsBuilder;
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 
+use rustdrive_api_types::annotations::Anchor;
 use rustdrive_api_types::files::{OrderBy, UploadType};
+use rustdrive_domain::search::fields::KEYWORDS;
+use rustdrive_domain::search::{FIELDS, FieldSpec, MAX_IN_VALUES, MAX_QUERY_CHARS, MAX_TERMS};
 
 use crate::routes;
 
@@ -22,8 +27,9 @@ use crate::routes;
         license(name = "Proprietary", identifier = "LicenseRef-Proprietary"),
     ),
     // Enums used only in query parameters are not collected from the routes.
-    components(schemas(OrderBy, UploadType)),
-    modifiers(&BearerAuth),
+    // `Anchor` is named by requests that take the anchor as raw JSON (validated to 422).
+    components(schemas(OrderBy, UploadType, Anchor)),
+    modifiers(&BearerAuth, &FilterFields),
     tags(
         (name = "files", description = "Files, folders and shortcuts"),
         (name = "trash", description = "Trash and restore"),
@@ -35,6 +41,10 @@ use crate::routes;
         (name = "links", description = "Share links and their public resolution"),
         (name = "requests", description = "File requests and their public uploads"),
         (name = "admin", description = "Audit log, keys, jobs and groups"),
+        (name = "metadata", description = "Namespaced metadata documents and their JSON Schemas"),
+        (name = "labels", description = "The tenant's label catalog and labels on files"),
+        (name = "annotations", description = "Anchored annotations on files"),
+        (name = "comments", description = "Threaded comments with mentions"),
     ),
 )]
 pub(crate) struct ApiDoc;
@@ -58,6 +68,46 @@ impl Modify for BearerAuth {
             ),
         );
     }
+}
+
+/// `x-filter-fields` at the document root: the search filter language's fields (the `q`
+/// parameter of `GET /v1/files`), generated from the parser's catalog so clients suggest
+/// exactly what the server accepts (task 6.7, design D-3.6).
+struct FilterFields;
+
+impl Modify for FilterFields {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let extensions = ExtensionsBuilder::new()
+            .add("x-filter-fields", filter_fields())
+            .build();
+        openapi
+            .extensions
+            .get_or_insert_with(Default::default)
+            .merge(extensions);
+    }
+}
+
+/// The catalog and the query limits as JSON.
+pub(crate) fn filter_fields() -> Value {
+    json!({
+        "maxQueryChars": MAX_QUERY_CHARS,
+        "maxTerms": MAX_TERMS,
+        "maxInValues": MAX_IN_VALUES,
+        "keywords": KEYWORDS,
+        "fields": FIELDS.iter().map(field_json).collect::<Vec<_>>(),
+    })
+}
+
+fn field_json(spec: &FieldSpec) -> Value {
+    let operators: Vec<&str> = spec.operators.iter().map(|op| op.token()).collect();
+    json!({
+        "name": spec.name.as_str(),
+        "syntax": spec.syntax,
+        "value": spec.value.as_str(),
+        "operators": operators,
+        "description": spec.description,
+        "example": spec.example,
+    })
 }
 
 /// The complete document. The version field is fixed so the committed file does not change on

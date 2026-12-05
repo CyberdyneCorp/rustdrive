@@ -18,9 +18,10 @@
 
 	# script-src allows this origin plus the hash of SvelteKit's one inline bootstrap script,
 	# written at build time by web/scripts/csp-hashes.ts. No other inline script can run.
-	# connect-src is limited to this origin, the API and Pyloros.
+	# connect-src is limited to this origin, the API and Pyloros. File previews add blob: for
+	# img-src and media-src (object URLs of downloaded content) and worker-src 'self' (pdf.js).
 	header {
-		Content-Security-Policy "default-src 'none'; script-src 'self' {file./srv/csp-script-src.txt}; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' {$RUSTDRIVE_API_URL}/ {$RUSTDRIVE_IDENTITY__ISSUER}/; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+		Content-Security-Policy "default-src 'none'; script-src 'self' {file./srv/csp-script-src.txt}; style-src 'self'; img-src 'self' data: blob:; media-src blob:; worker-src 'self'; font-src 'self'; connect-src 'self' {$RUSTDRIVE_API_URL}/ {$RUSTDRIVE_IDENTITY__ISSUER}/; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY
 		Referrer-Policy no-referrer

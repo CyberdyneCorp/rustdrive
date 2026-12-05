@@ -2,7 +2,7 @@
 
 ## 1. Metadata store
 
-- [ ] 1.1 Add migrations for `metadata` and `metadata_schemas` with the GIN and btree indexes; verify with `sqlx migrate run` and `EXPLAIN` showing the GIN index for an `@>` query
+- [x] 1.1 Add migrations for `metadata` and `metadata_schemas` with the GIN and btree indexes; verify with `sqlx migrate run` and `EXPLAIN` showing the GIN index for an `@>` query
 - [ ] 1.2 Implement `MetadataRepo` and the get, put, merge-patch and delete use cases with the 64 KiB limit and ETag `If-Match`; verify with integration tests for write/read, merge patch, 413 and 412
 - [ ] 1.3 Enforce `read`/`write` permissions and namespace ownership by caller kind (`User`, `Hook`, `System`); verify with tests for viewer → 403 and user → `hook.*` 403
 - [ ] 1.4 Keep metadata across new versions, restore, rename and move, and copy it on node copy; verify with integration tests for each operation
@@ -26,7 +26,7 @@
 
 ## 4. Annotations
 
-- [ ] 4.1 Add the `annotations` migration and the `Anchor` domain enum with validation; verify with unit tests for each anchor type and each 422 case
+- [x] 4.1 Add the `annotations` migration and the `Anchor` domain enum with validation; verify with unit tests for each anchor type and each 422 case
 - [ ] 4.2 Implement create, list (with `version` and `resolved` filters and `on_current_version`), update by the author, resolve/reopen and delete; verify with integration tests including viewer → 403 and non-author edit → 403
 - [ ] 4.3 Verify that annotations survive a new version with an integration test that uploads version 2 and lists them
 - [ ] 4.4 Emit `annotation.*` events without bodies; verify with change-feed assertions
@@ -52,8 +52,8 @@
 
 ## 7. Web metadata screens
 
-- [ ] 7.1 Regenerate the API client; verify `svelte-check` passes
-- [ ] 7.2 Build `PreviewVM` and preview views (image, PDF via pdf.js worker, text, Markdown without raw HTML, audio, video, fallback); verify with Vitest view-model tests and a Testing Library test that a script in Markdown is not in the DOM
+- [x] 7.1 Regenerate the API client; verify `svelte-check` passes
+- [x] 7.2 Build `PreviewVM` and preview views (image, PDF via pdf.js worker, text, Markdown without raw HTML, audio, video, fallback); verify with Vitest view-model tests and a Testing Library test that a script in Markdown is not in the DOM
 - [ ] 7.3 Build `MetadataPanelVM` and `SchemaFormVM` with the JSON fallback and 412/422 handling; verify with Vitest tests for the enum select, required field and conflict cases
 - [ ] 7.4 Build `AnnotationLayerVM` and the text, box and timeline tools; verify with Vitest tests for normalized coordinates and older-version marking
 - [ ] 7.5 Build `CommentsVM` with threads, mentions limited to readers, and live updates from the change feed; verify with a Vitest test feeding a fake `comment.created` event

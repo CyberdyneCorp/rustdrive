@@ -95,6 +95,12 @@ argon2 = "0.6.0"
 subtle = "2.6.1"
 infer = "0.22.0"
 ipnet = "2.12.3"
+# Phase 3 (metadata and search). JSON Schema draft 2020-12 for the `SchemaValidator` adapter,
+# without default features: no HTTP or file retrieval of remote `$ref`s (an admin-supplied schema
+# must never make the server fetch a URL). JSON Merge Patch is in-house
+# (`rustdrive_domain::metadata::merge_patch`); `libfuzzer-sys` is declared in `fuzz/`, outside
+# the workspace.
+jsonschema = { version = "0.64.1", default-features = false }
 
 [workspace.lints.cargo]
 # Phase-1 dependencies are declared up front so parallel streams never edit this file; crates

@@ -40,8 +40,12 @@ fn document_is_openapi_3_1_with_bearer_security() {
         .flat_map(|item| item.as_object().unwrap().values())
         .count();
     // 38 phase-1 operations; phase 2 adds 6 sharing, 3 link, 4 request, 4 public and 6 group
+    // operations; phase 3 adds 4 metadata, 3 schema, 6 label, 5 annotation and 5 comment
     // operations.
-    assert_eq!(operations, 61, "every phase-1 and phase-2 operation");
+    assert_eq!(
+        operations, 84,
+        "every phase-1, phase-2 and phase-3 operation"
+    );
     assert!(doc["components"]["schemas"]["Problem"].is_object());
 }
 
@@ -53,5 +57,41 @@ fn every_schema_reference_resolves() {
     for part in json.split("\"#/components/schemas/").skip(1) {
         let name = part.split('"').next().unwrap();
         assert!(schemas.contains_key(name), "dangling reference to {name}");
+    }
+}
+
+/// Task 6.7: the filter language's catalog is exported at the root as `x-filter-fields`, one
+/// entry per field of the parser's catalog, with its operators and an example.
+#[test]
+fn the_filter_fields_are_exported() {
+    let doc = serde_json::to_value(rustdrive_http::openapi()).unwrap();
+    let exported = &doc["x-filter-fields"];
+    assert_eq!(exported["maxQueryChars"], 2000);
+    assert_eq!(exported["maxTerms"], 20);
+    let fields = exported["fields"].as_array().unwrap();
+    let names: Vec<&str> = fields.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "name", "mime", "owner", "parent", "under", "created", "modified", "size", "label",
+            "starred", "trashed", "metadata"
+        ]
+    );
+    let metadata = &fields[11];
+    assert_eq!(metadata["syntax"], "metadata.<namespace>.<key path>");
+    assert_eq!(metadata["value"], "json");
+    assert!(
+        metadata["operators"]
+            .as_array()
+            .unwrap()
+            .contains(&"exists".into())
+    );
+    assert_eq!(
+        fields[8]["operators"],
+        serde_json::json!([]),
+        "label is a flag"
+    );
+    for field in fields {
+        assert!(!field["example"].as_str().unwrap().is_empty(), "{field}");
     }
 }

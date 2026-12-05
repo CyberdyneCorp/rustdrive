@@ -46,6 +46,62 @@ pub enum DomainError {
     /// A `ReBAC` request is empty, too large, or mixes callers.
     #[error("invalid authorization request: {0}")]
     RebacRequest(&'static str),
+    /// A metadata namespace or hook name breaks the naming rules (400).
+    #[error("invalid namespace: {0}")]
+    InvalidNamespace(&'static str),
+    /// The writer may not write this namespace (`hook.*`, `system.*`; 403, decision C3).
+    #[error("this namespace is not writable by the caller")]
+    NamespaceNotWritable,
+    /// A metadata document that is not a JSON object (400).
+    #[error("invalid metadata document: {0}")]
+    InvalidDocument(&'static str),
+    /// A metadata document over the size limit (413).
+    #[error("a metadata document is at most {max} bytes")]
+    DocumentTooLarge { max: usize },
+    /// A label name or color breaks the catalog rules (400).
+    #[error("invalid label: {0}")]
+    InvalidLabel(&'static str),
+    /// An annotation body that is not a JSON object (400).
+    #[error("an annotation body is a JSON object")]
+    InvalidAnnotationBody,
+    /// An annotation body over the size limit (413).
+    #[error("an annotation body is at most {max} bytes")]
+    AnnotationBodyTooLarge { max: usize },
+    /// An invalid annotation or comment anchor (422 `invalid_anchor`).
+    #[error("invalid anchor: {0}")]
+    InvalidAnchor(#[from] AnchorError),
+    /// An empty or oversized comment body (400).
+    #[error("invalid comment: {0}")]
+    InvalidComment(&'static str),
+    /// A comment mentions too many users (400).
+    #[error("a comment mentions at most {max} users")]
+    TooManyMentions { max: usize },
+    /// Annotations and comments attach to files only (400, decision C7).
+    #[error("annotations and comments attach to files only")]
+    NotAFile,
+    /// A metadata key path in a query breaks `[a-z0-9_]+(\.[a-z0-9_]+)*`.
+    #[error("a metadata field is metadata.<namespace>.<key path> with lowercase segments")]
+    InvalidKeyPath,
+    /// A query names a field the filter language does not have.
+    #[error("unknown field")]
+    UnknownField,
+}
+
+/// Why an anchor is invalid (annotations spec): each is 422 `invalid_anchor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AnchorError {
+    #[error("an anchor is a JSON object")]
+    NotAnObject,
+    #[error("the anchor type must be text_range, bbox or time_range")]
+    UnknownType,
+    #[error("the anchor lacks `{0}`")]
+    MissingField(&'static str),
+    #[error("the anchor's `{0}` has the wrong type or range")]
+    InvalidField(&'static str),
+    #[error("the range ends before it starts")]
+    Reversed,
+    #[error("the box must be non-empty and inside the unit square")]
+    OutsideUnitSquare,
 }
 
 fn role_names(roles: &[ShareRole]) -> String {

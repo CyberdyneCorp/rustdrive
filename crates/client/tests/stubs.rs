@@ -12,7 +12,13 @@ use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_client::types::admin::{
     AuditQuery, ListJobsQuery, ShredRequest, ShredTarget, VerifyAuditRequest,
 };
+use rustdrive_client::types::annotations::{
+    CreateAnnotationRequest, ListAnnotationsQuery, UpdateAnnotationRequest,
+};
 use rustdrive_client::types::changes::ListChangesQuery;
+use rustdrive_client::types::comments::{
+    CreateCommentRequest, ListCommentsQuery, UpdateCommentRequest,
+};
 use rustdrive_client::types::drives::{
     CreateDriveRequest, DriveRole, PutDriveMemberRequest, UpdateDriveRequest,
 };
@@ -22,9 +28,11 @@ use rustdrive_client::types::file_requests::{
 use rustdrive_client::types::files::{
     CopyFileRequest, CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery, UpdateFileRequest,
 };
+use rustdrive_client::types::labels::{CreateLabelRequest, UpdateLabelRequest};
 use rustdrive_client::types::links::{
     CreateLinkRequest, LinkRole, PublicContentQuery, PublicShareQuery,
 };
+use rustdrive_client::types::metadata::RegisterMetadataSchemaRequest;
 use rustdrive_client::types::sharing::{
     CreateGroupRequest, CreatePermissionRequest, ShareRole, Subject, SubjectType,
     TransferOwnershipRequest, UpdatePermissionRequest,
@@ -59,14 +67,8 @@ fn id(n: u128) -> Uuid {
 
 fn list_files_query() -> ListFilesQuery {
     ListFilesQuery {
-        parent_id: id(9),
-        order_by: None,
-        descending: None,
-        folders_first: None,
-        trashed: None,
-        page_size: None,
-        page_token: None,
-        fields: None,
+        parent_id: Some(id(9)),
+        ..ListFilesQuery::default()
     }
 }
 
@@ -388,6 +390,127 @@ async fn group_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
     ]
 }
 
+/// Calls the phase-3 metadata, schema and label operations.
+async fn metadata_calls(c: &Client, admin: &Client) -> Vec<(&'static str, Result<()>)> {
+    let page = PageQuery::default();
+    let doc = serde_json::json!({"status": "signed"});
+    let ns = "legal.contract";
+    let schema = RegisterMetadataSchemaRequest {
+        namespace: ns.into(),
+        schema: serde_json::json!({"type": "object"}),
+    };
+    let label = CreateLabelRequest {
+        name: "finance".into(),
+        color: "#2e7d32".into(),
+    };
+    let recolor = UpdateLabelRequest {
+        color: Some("#000000".into()),
+        ..UpdateLabelRequest::default()
+    };
+    let search = ListFilesQuery {
+        q: Some("label:finance AND metadata.legal.contract.status = \"signed\"".into()),
+        ..ListFilesQuery::default()
+    };
+    vec![
+        ("listFiles", c.search_files(&search).await.map(drop)),
+        ("getMetadata", c.get_metadata(id(1), ns).await.map(drop)),
+        (
+            "putMetadata",
+            c.put_metadata(id(1), ns, &doc, None).await.map(drop),
+        ),
+        (
+            "patchMetadata",
+            c.patch_metadata(id(1), ns, &doc, Some("\"r1\""))
+                .await
+                .map(drop),
+        ),
+        ("deleteMetadata", c.delete_metadata(id(1), ns, None).await),
+        (
+            "registerMetadataSchema",
+            admin.register_metadata_schema(&schema).await.map(drop),
+        ),
+        (
+            "listMetadataSchemas",
+            c.list_metadata_schemas(&page).await.map(drop),
+        ),
+        (
+            "getMetadataSchema",
+            c.get_metadata_schema(ns, Some(1)).await.map(drop),
+        ),
+        ("listLabels", c.list_labels(&page).await.map(drop)),
+        ("createLabel", c.create_label(&label).await.map(drop)),
+        (
+            "updateLabel",
+            admin.update_label(id(10), &recolor).await.map(drop),
+        ),
+        ("deleteLabel", admin.delete_label(id(10)).await),
+        ("attachLabel", c.attach_label(id(1), id(10)).await),
+        ("detachLabel", c.detach_label(id(1), id(10)).await),
+    ]
+}
+
+/// Calls the phase-3 annotation and comment operations.
+async fn annotation_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
+    let anchor =
+        serde_json::json!({"type": "bbox", "page": 1, "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.2});
+    let annotation = CreateAnnotationRequest {
+        anchor: anchor.clone(),
+        body: serde_json::json!({"text": "typo"}),
+    };
+    let resolve = UpdateAnnotationRequest {
+        resolved: Some(true),
+        ..UpdateAnnotationRequest::default()
+    };
+    let comment = CreateCommentRequest {
+        body: "Looks good @bob".into(),
+        anchor: Some(anchor),
+        parent_id: None,
+    };
+    let edit = UpdateCommentRequest {
+        body: Some("Looks great".into()),
+        ..UpdateCommentRequest::default()
+    };
+    let resolved = ListAnnotationsQuery {
+        resolved: Some(false),
+        ..ListAnnotationsQuery::default()
+    };
+    vec![
+        (
+            "listAnnotations",
+            c.list_annotations(id(1), &resolved).await.map(drop),
+        ),
+        (
+            "createAnnotation",
+            c.create_annotation(id(1), &annotation).await.map(drop),
+        ),
+        (
+            "getAnnotation",
+            c.get_annotation(id(1), id(11)).await.map(drop),
+        ),
+        (
+            "updateAnnotation",
+            c.update_annotation(id(1), id(11), &resolve).await.map(drop),
+        ),
+        ("deleteAnnotation", c.delete_annotation(id(1), id(11)).await),
+        (
+            "listComments",
+            c.list_comments(id(1), &ListCommentsQuery::default())
+                .await
+                .map(drop),
+        ),
+        (
+            "createComment",
+            c.create_comment(id(1), &comment).await.map(drop),
+        ),
+        ("getComment", c.get_comment(id(1), id(12)).await.map(drop)),
+        (
+            "updateComment",
+            c.update_comment(id(1), id(12), &edit).await.map(drop),
+        ),
+        ("deleteComment", c.delete_comment(id(1), id(12)).await),
+    ]
+}
+
 /// The call reached its route and the route accepted the request. Routes answer for real, which
 /// on these placeholder IDs is often a domain error such as `not_found`; 501 `not_implemented`
 /// (a bare 501 for `HEAD`) is tolerated only for future contract-first stubs. What must not happen is
@@ -432,6 +555,8 @@ async fn every_documented_operation_reaches_its_route() {
     calls.extend(link_calls(&member).await);
     calls.extend(request_calls(&member).await);
     calls.extend(group_calls(&admin).await);
+    calls.extend(metadata_calls(&member, &admin).await);
+    calls.extend(annotation_calls(&member).await);
 
     for (operation, result) in &calls {
         assert_reaches_route(operation, result);

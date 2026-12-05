@@ -6,6 +6,16 @@ Rules every `/v1` endpoint follows. The code lives in `crates/interfaces/http/sr
 
 Every error is `application/problem+json` (RFC 9457) with `type`, `title`, `status` and a stable `code` (`not_found`, `precondition_failed`, `cursor_expired`, ...). Internal errors never carry their cause.
 
+Some codes add one member to the problem:
+
+| Code | Status | Member |
+| --- | --- | --- |
+| `invalid_query` | 400 | `offset`: the character in `q` where the search query goes wrong |
+| `schema_violation` | 422 | `violations`: `[{"pointer": "/status", "message": "..."}]`, one per violation, each pointer an RFC 6901 JSON Pointer into the document (or into the schema, when registering one) |
+| `invalid_mention` | 422 | `users`: the mentioned users who cannot read the file |
+
+`invalid_anchor` (422) has no extra member; `detail` says what is wrong with the anchor.
+
 ## Pagination
 
 List endpoints take `pageSize` (1 to 1000, default 100) and `pageToken`, and return `nextPageToken` until the last page. A listing filtered by access can return fewer than `pageSize` items, or none, with a `nextPageToken` ([authz.md](../authz.md#listings)): only a missing `nextPageToken` ends it.

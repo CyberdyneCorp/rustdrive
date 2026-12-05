@@ -236,6 +236,8 @@ impl Bench {
             ids: Arc::new(UuidV7Ids),
             relationships: Relationships::new(cached, uow, DeliveryTiming::default()),
             rate_limiter: Arc::new(PgRateLimiter::new(db)),
+            search: Arc::new(rustdrive_application::not_wired::NotWired),
+            schemas: Arc::new(rustdrive_application::not_wired::NotWired),
             settings: Settings::default(),
         };
         Self {

@@ -1,9 +1,14 @@
 //! Files, folders and shortcuts (`/v1/files`, `/v1/trash`).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use time::OffsetDateTime;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
+
+use crate::labels::Label;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +49,14 @@ pub struct File {
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub modified_at: OffsetDateTime,
+    /// Expansion: present only when `fields` names `labels` (get, listing and search).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<Label>>,
+    /// Expansion: present only when `fields` names `metadata` (`GET /v1/files/{fileId}`), the
+    /// documents of every namespace the caller may read, by namespace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<HashMap<String, Object>>)]
+    pub metadata: Option<BTreeMap<String, Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -136,22 +149,32 @@ pub enum OrderBy {
     Name,
     ModifiedTime,
     Size,
+    /// Search only (`q`); a folder listing answers 400.
+    CreatedTime,
 }
 
-/// `GET /v1/files`: list a folder's children.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, IntoParams)]
+/// `GET /v1/files`: list a folder's children (`parentId`) or search (`q`); exactly one of the
+/// two (400 `invalid_request` otherwise).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]
 #[into_params(parameter_in = Query, rename_all = "camelCase")]
 pub struct ListFilesQuery {
-    pub parent_id: Uuid,
+    /// The folder to list.
+    pub parent_id: Option<Uuid>,
+    /// A search query in the filter language (`x-filter-fields` lists its fields), e.g.
+    /// `mime = "application/pdf" AND metadata.legal.contract.status = "signed"`. Results come
+    /// from every drive and share the caller reads, newest change first by default; no total
+    /// is returned. At most 2,000 characters and 20 terms (400 `invalid_query` otherwise).
+    pub q: Option<String>,
+    /// `createdTime` is for search only.
     pub order_by: Option<OrderBy>,
     /// Reverse the order within each group.
     pub descending: Option<bool>,
-    /// List folders before files (default `true`).
+    /// List folders before files (default `true`). Not with `q`.
     pub folders_first: Option<bool>,
-    /// List trashed children instead of live ones.
+    /// List trashed children instead of live ones. Not with `q`: use the `trashed` term.
     pub trashed: Option<bool>,
-    /// 1 to 1000, default 100.
+    /// 1 to 1000, default 100; with `q`, 1 to 100, default 50.
     pub page_size: Option<u16>,
     pub page_token: Option<String>,
     /// Comma-separated properties to return, e.g. `id,name`.

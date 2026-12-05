@@ -45,6 +45,14 @@ describe('DriveBrowserView', () => {
 		expect(screen.getByRole('link', { name: 'Trash' }).getAttribute('href')).toBe(`/drives/${drive.id}/trash`);
 	});
 
+	it('links each file to its preview', async () => {
+		const { api, drive } = await setup();
+		const file = api.children(drive.rootId).find((f) => f.name === 'a.txt')!;
+
+		const link = screen.getByRole('link', { name: /a\.txt/ });
+		expect(link.getAttribute('href')).toBe(`/drives/${drive.id}/files/${file.id}`);
+	});
+
 	it('shows a rename conflict and keeps the old name', async () => {
 		await setup();
 		const row = screen.getByText(/a\.txt/).closest('tr')!;

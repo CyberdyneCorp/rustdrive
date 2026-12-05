@@ -120,10 +120,17 @@ class RoleCatalog(unittest.TestCase):
         self.assertEqual(setup.ROLE_PERMISSIONS["member"], ["drive.create_shared"])
         self.assertEqual(setup.ROLE_PERMISSIONS["guest"], [])
 
-    def test_the_catalog_has_the_phase_2_permissions(self) -> None:
+    def test_the_catalog_has_the_phase_3_permissions(self) -> None:
         self.assertEqual(
             sorted(setup.PRODUCT_PERMISSIONS),
-            ["drive.admin.audit", "drive.admin.groups", "drive.admin.jobs", "drive.admin.keys", "drive.create_shared"],
+            [
+                "drive.admin.audit",
+                "drive.admin.groups",
+                "drive.admin.jobs",
+                "drive.admin.keys",
+                "drive.admin.metadata_schemas",
+                "drive.create_shared",
+            ],
         )
 
     def test_roles_grant_only_catalog_permissions_in_sorted_order(self) -> None:

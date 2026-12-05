@@ -10,6 +10,18 @@ import { httpChangesApi } from './models/changes/ChangesApi';
 import { httpDriveApi, type DriveApi } from './models/drive/DriveApi';
 import { httpFileRequestsApi, type FileRequestsApi } from './models/sharing/FileRequestsApi';
 import { httpLinksApi, type LinksApi } from './models/sharing/LinksApi';
+import type { AnnotationsApi } from './models/annotations/AnnotationsApi';
+import { httpAnnotationsApi } from './models/annotations/httpAnnotationsApi';
+import type { CommentsApi } from './models/comments/CommentsApi';
+import { httpCommentsApi } from './models/comments/httpCommentsApi';
+import { httpLabelsApi } from './models/labels/httpLabelsApi';
+import type { LabelsApi } from './models/labels/LabelsApi';
+import { httpMetadataApi } from './models/metadata/httpMetadataApi';
+import type { MetadataApi } from './models/metadata/MetadataApi';
+import { httpFileContent, type FileContent } from './models/preview/content';
+import { httpSearchApi } from './models/search/httpSearchApi';
+import type { SearchApi } from './models/search/SearchApi';
+import { createPdfLoader, type PdfLoader } from './models/preview/pdf';
 import { httpSharingApi, type SharingApi } from './models/sharing/SharingApi';
 import { browserSaveFile, createDownloader, type Downloader } from './models/drive/download';
 import { TusUploadService } from './models/upload/TusUploadService';
@@ -31,6 +43,14 @@ export interface Services {
 	uploads: UploadService;
 	/** One change-feed poller per page load, shared by the open view models. */
 	changes: ChangeFeed;
+	/** File previews: content from the download endpoint, and one pdf.js worker per page load. */
+	preview: { content: FileContent; loadPdf: PdfLoader };
+	/** Phase-3 areas. Their HTTP clients reject with NotWiredError until wave 3 maps them. */
+	metadata: MetadataApi;
+	labels: LabelsApi;
+	annotations: AnnotationsApi;
+	comments: CommentsApi;
+	search: SearchApi;
 }
 
 /**
@@ -89,7 +109,13 @@ async function build(): Promise<Services> {
 			tokens: auth,
 			urlStorage: new UploadUrlStorage(window.sessionStorage)
 		}),
-		changes: new ChangeFeed(httpChangesApi(api))
+		changes: new ChangeFeed(httpChangesApi(api)),
+		preview: { content: httpFileContent(api), loadPdf: createPdfLoader() },
+		metadata: httpMetadataApi(api),
+		labels: httpLabelsApi(api),
+		annotations: httpAnnotationsApi(api),
+		comments: httpCommentsApi(api),
+		search: httpSearchApi(api)
 	};
 	return current;
 }

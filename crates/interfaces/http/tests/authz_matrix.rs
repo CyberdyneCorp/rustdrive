@@ -18,7 +18,7 @@
 //! Pyloros adapter (`tests/pyloros/authz_matrix.py` creates the accounts and runs it); each
 //! cell starts its IDs at a random point and deletes the relationships it wrote.
 //!
-//! Phase-2 operations whose stream has not landed yet answer 501 for every role. Only the
+//! Operations whose stream has not landed yet answer 501 for every role. Only the
 //! operations listed in [`PENDING`] may: a 501 from any other operation fails its table, and so
 //! does an operation of [`PENDING`] that no longer answers 501, so the list shrinks as each
 //! stream lands. A test reads the operation list from the OpenAPI document, so a new endpoint
@@ -541,6 +541,14 @@ enum Setup {
     Link,
     FileRequest,
     UploadSession,
+    /// A `legal.contract` document on the file.
+    Metadata,
+    /// A catalog label (its id).
+    Label,
+    /// An annotation on the file by the drive owner.
+    Annotation,
+    /// A comment thread on the file by the drive owner.
+    Comment,
 }
 
 impl Setup {
@@ -557,6 +565,16 @@ impl Setup {
             )
             .json(json!({"title": "Receipts"})),
             Setup::UploadSession => tus_create(f.shared.id),
+            Setup::Metadata => {
+                Call::new(Method::PUT, f.file_path(METADATA)).json(json!({"status": "draft"}))
+            }
+            Setup::Label => Call::new(Method::POST, "/v1/labels")
+                .json(json!({"name": "finance", "color": "#2e7d32"})),
+            Setup::Annotation => Call::new(Method::POST, f.file_path("/annotations"))
+                .json(json!({"anchor": {"type": "text_range", "start": 0, "end": 2}, "body": {}})),
+            Setup::Comment => {
+                Call::new(Method::POST, f.file_path("/comments")).json(json!({"body": "hello"}))
+            }
         }
     }
 
@@ -566,9 +584,16 @@ impl Setup {
             Setup::Link => reply.body["link"]["id"].as_str().unwrap().to_owned(),
             Setup::FileRequest => reply.body["request"]["id"].as_str().unwrap().to_owned(),
             Setup::UploadSession => reply.headers["location"].to_str().unwrap().to_owned(),
+            Setup::Metadata => METADATA.to_owned(),
+            Setup::Label | Setup::Annotation | Setup::Comment => {
+                reply.body["id"].as_str().unwrap().to_owned()
+            }
         }
     }
 }
+
+/// The metadata document the phase-3 rows address, relative to the file.
+const METADATA: &str = "/metadata/legal.contract";
 
 fn tus_create(parent: NodeId) -> Call {
     let metadata = format!(
@@ -693,7 +718,123 @@ fn node_rows() -> Vec<NodeRow> {
     ]
     .into_iter()
     .chain(sharing_rows())
+    .chain(metadata_rows())
+    .chain(annotation_rows())
     .collect()
+}
+
+/// Phase 3: metadata documents and labels on files (W2-METADATA, W2-LABELS).
+fn metadata_rows() -> Vec<NodeRow> {
+    use Access::{Read, Write};
+    vec![
+        with_setup(
+            row("getMetadata", Read, |f, id| {
+                Call::get(f.file_path(id.unwrap()))
+            }),
+            Setup::Metadata,
+        ),
+        row("putMetadata", Write, |f, _| {
+            Call::new(Method::PUT, f.file_path(METADATA)).json(json!({"status": "signed"}))
+        }),
+        with_setup(
+            row("patchMetadata", Write, |f, id| {
+                Call::new(Method::PATCH, f.file_path(id.unwrap()))
+                    .header("content-type", "application/merge-patch+json")
+                    .bytes(br#"{"status": "signed"}"#)
+            }),
+            Setup::Metadata,
+        ),
+        with_setup(
+            row("deleteMetadata", Write, |f, id| {
+                Call::new(Method::DELETE, f.file_path(id.unwrap()))
+            }),
+            Setup::Metadata,
+        ),
+        with_setup(
+            row("attachLabel", Write, |f, id| {
+                Call::new(
+                    Method::PUT,
+                    f.file_path(&format!("/labels/{}", id.unwrap())),
+                )
+            }),
+            Setup::Label,
+        ),
+        with_setup(
+            row("detachLabel", Write, |f, id| {
+                Call::new(
+                    Method::DELETE,
+                    f.file_path(&format!("/labels/{}", id.unwrap())),
+                )
+            }),
+            Setup::Label,
+        ),
+    ]
+}
+
+/// Phase 3: annotations and comments (W2-ANNOTATIONS, W2-COMMENTS). The drive owner wrote the
+/// setup's annotation or comment, so deleting it as someone else needs `manage`.
+fn annotation_rows() -> Vec<NodeRow> {
+    use Access::{Comment, Manage, Read};
+    vec![
+        row("listAnnotations", Read, |f, _| {
+            Call::get(f.file_path("/annotations"))
+        }),
+        row("createAnnotation", Comment, |f, _| {
+            Call::new(Method::POST, f.file_path("/annotations")).json(
+                json!({"anchor": {"type": "time_range", "start_ms": 0, "end_ms": 9}, "body": {}}),
+            )
+        }),
+        with_setup(
+            row("getAnnotation", Read, |f, id| {
+                Call::get(f.file_path(&format!("/annotations/{}", id.unwrap())))
+            }),
+            Setup::Annotation,
+        ),
+        with_setup(
+            row("updateAnnotation", Comment, |f, id| {
+                let path = format!("/annotations/{}", id.unwrap());
+                Call::new(Method::PATCH, f.file_path(&path)).json(json!({"resolved": true}))
+            }),
+            Setup::Annotation,
+        ),
+        with_setup(
+            row("deleteAnnotation", Manage, |f, id| {
+                Call::new(
+                    Method::DELETE,
+                    f.file_path(&format!("/annotations/{}", id.unwrap())),
+                )
+            }),
+            Setup::Annotation,
+        ),
+        row("listComments", Read, |f, _| {
+            Call::get(f.file_path("/comments"))
+        }),
+        row("createComment", Comment, |f, _| {
+            Call::new(Method::POST, f.file_path("/comments")).json(json!({"body": "hi"}))
+        }),
+        with_setup(
+            row("getComment", Read, |f, id| {
+                Call::get(f.file_path(&format!("/comments/{}", id.unwrap())))
+            }),
+            Setup::Comment,
+        ),
+        with_setup(
+            row("updateComment", Comment, |f, id| {
+                let path = format!("/comments/{}", id.unwrap());
+                Call::new(Method::PATCH, f.file_path(&path)).json(json!({"resolved": true}))
+            }),
+            Setup::Comment,
+        ),
+        with_setup(
+            row("deleteComment", Manage, |f, id| {
+                Call::new(
+                    Method::DELETE,
+                    f.file_path(&format!("/comments/{}", id.unwrap())),
+                )
+            }),
+            Setup::Comment,
+        ),
+    ]
 }
 
 /// Phase 2: sharing (W3-SHARING), links (W3-LINKS), file requests (W3-REQUESTS).
@@ -807,7 +948,36 @@ fn judge(expect: Expect, allowed: Allowed, reply: &Reply) -> Result<(), String> 
 
 /// The operations whose route may still answer 501 because their stream has not landed: remove
 /// each one when its stream merges (a table fails while a listed operation answers otherwise).
-const PENDING: [&str; 0] = [];
+const PENDING: [&str; 23] = [
+    // W2-METADATA
+    "getMetadata",
+    "putMetadata",
+    "patchMetadata",
+    "deleteMetadata",
+    // W2-SCHEMAS
+    "registerMetadataSchema",
+    "listMetadataSchemas",
+    "getMetadataSchema",
+    // W2-LABELS
+    "listLabels",
+    "createLabel",
+    "updateLabel",
+    "deleteLabel",
+    "attachLabel",
+    "detachLabel",
+    // W2-ANNOTATIONS
+    "listAnnotations",
+    "createAnnotation",
+    "getAnnotation",
+    "updateAnnotation",
+    "deleteAnnotation",
+    // W2-COMMENTS
+    "listComments",
+    "createComment",
+    "getComment",
+    "updateComment",
+    "deleteComment",
+];
 
 /// Results of one table: failures, the operations run and those that answered 501.
 #[derive(Default)]
@@ -1087,7 +1257,9 @@ struct ProductRow {
 }
 
 fn product_rows() -> Vec<ProductRow> {
-    use Permission::{AdminAudit, AdminGroups, AdminJobs, AdminKeys, CreateSharedDrive};
+    use Permission::{
+        AdminAudit, AdminGroups, AdminJobs, AdminKeys, AdminMetadataSchemas, CreateSharedDrive,
+    };
     let r = |op, permission, allowed, call| ProductRow {
         op,
         permission,
@@ -1156,7 +1328,93 @@ fn product_rows() -> Vec<ProductRow> {
                 "/v1/admin/groups/00000000-0000-0000-0000-00000000beef/members/bob",
             )
         }),
+        r(
+            "registerMetadataSchema",
+            AdminMetadataSchemas,
+            strict,
+            || {
+                Call::new(Method::POST, "/v1/metadata-schemas")
+                    .json(json!({"namespace": "legal.contract", "schema": {"type": "object"}}))
+            },
+        ),
     ]
+}
+
+/// Tenant-wide operations whose rule is the caller's role, not a permission (labels spec,
+/// decision C13): which token roles may call each.
+struct CatalogRow {
+    op: &'static str,
+    allowed_roles: &'static [TokenRole],
+    allowed: Allowed,
+    call: fn() -> Call,
+}
+
+fn catalog_rows() -> Vec<CatalogRow> {
+    use TokenRole::{Admin, Guest, Member};
+    let r = |op, allowed_roles, allowed, call| CatalogRow {
+        op,
+        allowed_roles,
+        allowed,
+        call,
+    };
+    let everyone: &'static [TokenRole] = &[Admin, Member, Guest];
+    let unknown = Allowed::Or(&[404]);
+    vec![
+        r("listLabels", everyone, Allowed::Success, || {
+            Call::get("/v1/labels")
+        }),
+        r("createLabel", &[Admin, Member], Allowed::Success, || {
+            Call::new(Method::POST, "/v1/labels")
+                .json(json!({"name": "finance", "color": "#2e7d32"}))
+        }),
+        r("updateLabel", &[Admin], unknown, || {
+            Call::new(
+                Method::PATCH,
+                "/v1/labels/00000000-0000-0000-0000-00000000beef",
+            )
+            .json(json!({"color": "#000000"}))
+        }),
+        r("deleteLabel", &[Admin], unknown, || {
+            Call::new(
+                Method::DELETE,
+                "/v1/labels/00000000-0000-0000-0000-00000000beef",
+            )
+        }),
+        r("listMetadataSchemas", everyone, Allowed::Success, || {
+            Call::get("/v1/metadata-schemas")
+        }),
+        r("getMetadataSchema", everyone, unknown, || {
+            Call::get("/v1/metadata-schemas/legal.contract")
+        }),
+    ]
+}
+
+/// The label catalog and schema reads: every member lists labels and reads schemas; admins and
+/// members create labels, guests do not; only admins rename, recolor and delete them.
+#[tokio::test]
+async fn catalog_operations_answer_by_the_tokens_role() {
+    let mut out = Outcome::default();
+    for row in catalog_rows() {
+        for role in TokenRole::ALL {
+            let world = FakeWorld::new();
+            let auth = FakeAuthenticator::default();
+            auth.insert(TOKEN, role.ctx(&world));
+            let app = app_for(&world, auth);
+            let reply = send(&app, TOKEN, &(row.call)()).await;
+            if !out.answered(row.op, reply.status) {
+                continue;
+            }
+            let expect = if row.allowed_roles.contains(&role) {
+                Expect::Allowed
+            } else {
+                Expect::Forbidden
+            };
+            if let Err(why) = judge(expect, row.allowed, &reply) {
+                out.failures.push(format!("{} as {role:?}: {why}", row.op));
+            }
+        }
+    }
+    out.finish("catalog table");
 }
 
 /// Task 3.5: product permissions come from the token's roles; a guest creates no shared drive
@@ -1293,6 +1551,7 @@ fn every_operation_has_a_row() {
     let mut covered: BTreeSet<&str> = node_rows().iter().map(|r| r.op).collect();
     covered.extend(drive_rows().iter().map(|r| r.op));
     covered.extend(product_rows().iter().map(|r| r.op));
+    covered.extend(catalog_rows().iter().map(|r| r.op));
     covered.extend([
         "startCursor",
         "listChanges",

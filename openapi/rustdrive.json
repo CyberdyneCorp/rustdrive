@@ -1262,22 +1262,33 @@
         "tags": [
           "files"
         ],
-        "summary": "List a folder's children.",
-        "description": "Folders first by default, then by `orderBy`; trashed children only with `trashed=true`.\nOnly children the caller can read are listed. In a folder the caller cannot read (they hold\ngrants on some children only) a page can be short, even empty, while `nextPageToken` is\npresent: only a missing `nextPageToken` ends the listing. A folder the caller cannot read and\nholds nothing readable in answers 404.",
+        "summary": "List a folder's children, or search.",
+        "description": "Exactly one of `parentId` and `q`. With `parentId`: folders first by default, then by\n`orderBy`; trashed children only with `trashed=true`.\nOnly children the caller can read are listed. In a folder the caller cannot read (they hold\ngrants on some children only) a page can be short, even empty, while `nextPageToken` is\npresent: only a missing `nextPageToken` ends the listing. A folder the caller cannot read and\nholds nothing readable in answers 404.",
         "operationId": "listFiles",
         "parameters": [
           {
             "name": "parentId",
             "in": "query",
-            "required": true,
+            "description": "The folder to list.",
+            "required": false,
             "schema": {
               "type": "string",
               "format": "uuid"
             }
           },
           {
+            "name": "q",
+            "in": "query",
+            "description": "A search query in the filter language (`x-filter-fields` lists its fields), e.g.\n`mime = \"application/pdf\" AND metadata.legal.contract.status = \"signed\"`. Results come\nfrom every drive and share the caller reads, newest change first by default; no total\nis returned. At most 2,000 characters and 20 terms (400 `invalid_query` otherwise).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "orderBy",
             "in": "query",
+            "description": "`createdTime` is for search only.",
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/OrderBy"
@@ -1295,7 +1306,7 @@
           {
             "name": "foldersFirst",
             "in": "query",
-            "description": "List folders before files (default `true`).",
+            "description": "List folders before files (default `true`). Not with `q`.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -1304,7 +1315,7 @@
           {
             "name": "trashed",
             "in": "query",
-            "description": "List trashed children instead of live ones.",
+            "description": "List trashed children instead of live ones. Not with `q`: use the `trashed` term.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -1313,7 +1324,7 @@
           {
             "name": "pageSize",
             "in": "query",
-            "description": "1 to 1000, default 100.",
+            "description": "1 to 1000, default 100; with `q`, 1 to 100, default 50.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -1341,7 +1352,7 @@
         ],
         "responses": {
           "200": {
-            "description": "One page of children",
+            "description": "One page of children or search results",
             "content": {
               "application/json": {
                 "schema": {
@@ -1617,6 +1628,628 @@
         ]
       }
     },
+    "/v1/files/{fileId}/annotations": {
+      "get": {
+        "tags": [
+          "annotations"
+        ],
+        "summary": "List a file's annotations, oldest first.",
+        "operationId": "listAnnotations",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "versionId",
+            "in": "query",
+            "description": "Only annotations of this version.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "resolved",
+            "in": "query",
+            "description": "Only resolved (`true`) or open (`false`) annotations.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of annotations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnotationList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "annotations"
+        ],
+        "summary": "Annotate the file's current version.",
+        "operationId": "createAnnotation",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAnnotationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new annotation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Annotation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/annotations/{annotationId}": {
+      "get": {
+        "tags": [
+          "annotations"
+        ],
+        "summary": "Read one annotation.",
+        "operationId": "getAnnotation",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "annotationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The annotation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Annotation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "annotations"
+        ],
+        "summary": "Delete an annotation (author or manager).",
+        "operationId": "deleteAnnotation",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "annotationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "annotations"
+        ],
+        "summary": "Edit the body (author), or resolve or reopen (any commenter).",
+        "operationId": "updateAnnotation",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "annotationId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAnnotationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The updated annotation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Annotation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/comments": {
+      "get": {
+        "tags": [
+          "comments"
+        ],
+        "summary": "List a file's threads, newest first, each with its replies.",
+        "operationId": "listComments",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "resolved",
+            "in": "query",
+            "description": "Only resolved (`true`) or open (`false`) threads.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of threads",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentThreadList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "comments"
+        ],
+        "summary": "Start a thread, or reply to one with `parentId`.",
+        "operationId": "createComment",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCommentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new comment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Comment"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/comments/{commentId}": {
+      "get": {
+        "tags": [
+          "comments"
+        ],
+        "summary": "Read one comment.",
+        "operationId": "getComment",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "commentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The comment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Comment"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "comments"
+        ],
+        "summary": "Delete a comment (author or manager). A root with replies stays as deleted for them.",
+        "operationId": "deleteComment",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "commentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "comments"
+        ],
+        "summary": "Edit the body (author), or resolve or reopen a thread through its root (any commenter).",
+        "operationId": "updateComment",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "commentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCommentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The updated comment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Comment"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/files/{fileId}/content": {
       "get": {
         "tags": [
@@ -1750,6 +2383,106 @@
         ]
       }
     },
+    "/v1/files/{fileId}/labels/{labelId}": {
+      "put": {
+        "tags": [
+          "labels"
+        ],
+        "summary": "Attach a label from the catalog; attaching it again changes nothing.",
+        "operationId": "attachLabel",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "labelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Attached"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "labels"
+        ],
+        "summary": "Detach a label; detaching one the node does not carry changes nothing.",
+        "operationId": "detachLabel",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "labelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Detached"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/files/{fileId}/links": {
       "get": {
         "tags": [
@@ -1851,6 +2584,246 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CreatedShareLink"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/files/{fileId}/metadata/{namespace}": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Read one namespace's document.",
+        "operationId": "getMetadata",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "legal.contract"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document; `ETag` names its revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataDocument"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Replace one namespace's document with a JSON object of at most 64 KiB (413 above). A\nnamespace with a registered schema validates it (422 `schema_violation`).",
+        "operationId": "putMetadata",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "legal.contract"
+          }
+        ],
+        "requestBody": {
+          "description": "The whole document",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The stored document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataDocument"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Delete one namespace's document.",
+        "operationId": "deleteMetadata",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "legal.contract"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Merge an RFC 7396 patch into one namespace's document (`null` removes a member). The merged\ndocument is what the size limit and the schema check.",
+        "operationId": "patchMetadata",
+        "parameters": [
+          {
+            "name": "fileId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "namespace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "legal.contract"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/merge-patch+json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The merged document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataDocument"
                 }
               }
             }
@@ -2698,6 +3671,210 @@
         ]
       }
     },
+    "/v1/labels": {
+      "get": {
+        "tags": [
+          "labels"
+        ],
+        "summary": "List the tenant's labels by name.",
+        "operationId": "listLabels",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of labels",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "labels"
+        ],
+        "summary": "Create a label; names are unique in the tenant ignoring case (409 `name_conflict`).",
+        "operationId": "createLabel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateLabelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new label",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Label"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/labels/{labelId}": {
+      "delete": {
+        "tags": [
+          "labels"
+        ],
+        "summary": "Delete a label (admins); it leaves every node it was on.",
+        "operationId": "deleteLabel",
+        "parameters": [
+          {
+            "name": "labelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "labels"
+        ],
+        "summary": "Rename or recolor a label (admins).",
+        "operationId": "updateLabel",
+        "parameters": [
+          {
+            "name": "labelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateLabelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The updated label",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Label"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/links/{linkId}": {
       "delete": {
         "tags": [
@@ -2735,6 +3912,171 @@
           {
             "bearer": [
               "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/metadata-schemas": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "The latest schema of each namespace.",
+        "operationId": "listMetadataSchemas",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of schemas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataSchemaList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "Register the namespace's next schema version; later writes to the namespace are validated\nagainst it. A schema that is itself invalid is 422 `schema_violation`.",
+        "operationId": "registerMetadataSchema",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterMetadataSchemaRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new schema version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataSchema"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/metadata-schemas/{namespace}": {
+      "get": {
+        "tags": [
+          "metadata"
+        ],
+        "summary": "One namespace's schema: the latest version, or `version`.",
+        "operationId": "getMetadataSchema",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "legal.contract"
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "description": "A specific version; the latest by default.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The schema",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataSchema"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
             ]
           }
         ]
@@ -3516,6 +4858,190 @@
           "manage"
         ]
       },
+      "Anchor": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Characters `start..end` of the text, `start <= end`.",
+            "required": [
+              "start",
+              "end",
+              "type"
+            ],
+            "properties": {
+              "end": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "start": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text_range"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A box on a page (from 1), in coordinates normalized to the page: `x`, `y`, `w`, `h`\nwithin 0 and 1, `w` and `h` positive, the box inside the page.",
+            "required": [
+              "page",
+              "x",
+              "y",
+              "w",
+              "h",
+              "type"
+            ],
+            "properties": {
+              "h": {
+                "type": "number",
+                "format": "double"
+              },
+              "page": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "bbox"
+                ]
+              },
+              "w": {
+                "type": "number",
+                "format": "double"
+              },
+              "x": {
+                "type": "number",
+                "format": "double"
+              },
+              "y": {
+                "type": "number",
+                "format": "double"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Milliseconds `start_ms..end_ms` of audio or video, `start_ms <= end_ms`.",
+            "required": [
+              "start_ms",
+              "end_ms",
+              "type"
+            ],
+            "properties": {
+              "end_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "start_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "time_range"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Where an annotation or comment points. Requests send it as JSON and the server validates\nit, so an unknown type, a missing field, an end before its start or a box outside the unit\nsquare is 422 `invalid_anchor`, not a 400."
+      },
+      "Annotation": {
+        "type": "object",
+        "required": [
+          "id",
+          "fileId",
+          "versionId",
+          "onCurrentVersion",
+          "anchor",
+          "body",
+          "author",
+          "createdAt"
+        ],
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/Anchor"
+          },
+          "author": {
+            "type": "string"
+          },
+          "body": {
+            "type": "object",
+            "description": "The client's JSON object (text, color, shape...), as given."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "editedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "fileId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "onCurrentVersion": {
+            "type": "boolean",
+            "description": "Whether `versionId` is still the file's current version."
+          },
+          "resolution": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Resolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "versionId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The version annotated: the current one when it was created."
+          }
+        }
+      },
+      "AnnotationList": {
+        "type": "object",
+        "description": "Oldest first.",
+        "required": [
+          "annotations"
+        ],
+        "properties": {
+          "annotations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Annotation"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "AuditEntry": {
         "type": "object",
         "description": "One entry of the tenant's hash-chained audit log.",
@@ -3657,6 +5183,137 @@
           }
         }
       },
+      "Comment": {
+        "type": "object",
+        "required": [
+          "id",
+          "fileId",
+          "threadId",
+          "author",
+          "mentions",
+          "createdAt"
+        ],
+        "properties": {
+          "anchor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "author": {
+            "type": "string"
+          },
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Markdown as stored: render it as untrusted (no raw HTML). Absent once deleted."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deletedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set on a deleted root kept for its replies."
+          },
+          "editedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "fileId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mentions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The users the body mentions (`@user`)."
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The root, for a reply; absent on a root."
+          },
+          "resolution": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Resolution",
+                "description": "Roots only: the thread's resolution."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "threadId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The thread's root comment; a root names itself."
+          }
+        }
+      },
+      "CommentThread": {
+        "type": "object",
+        "description": "A root comment with its replies, oldest reply first.",
+        "required": [
+          "root",
+          "replies"
+        ],
+        "properties": {
+          "replies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Comment"
+            }
+          },
+          "root": {
+            "$ref": "#/components/schemas/Comment"
+          }
+        }
+      },
+      "CommentThreadList": {
+        "type": "object",
+        "description": "Newest thread first.",
+        "required": [
+          "threads"
+        ],
+        "properties": {
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "threads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommentThread"
+            }
+          }
+        }
+      },
       "CopyFileRequest": {
         "type": "object",
         "description": "`POST /v1/files/{fileId}/copy`.",
@@ -3675,6 +5332,53 @@
             ],
             "format": "uuid",
             "description": "Defaults to the source's parent."
+          }
+        }
+      },
+      "CreateAnnotationRequest": {
+        "type": "object",
+        "description": "`POST /v1/files/{fileId}/annotations` (needs `comment`).",
+        "required": [
+          "anchor",
+          "body"
+        ],
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/Anchor"
+          },
+          "body": {
+            "type": "object",
+            "description": "A JSON object of at most 32 KiB serialized (400 otherwise, 413 when larger)."
+          }
+        }
+      },
+      "CreateCommentRequest": {
+        "type": "object",
+        "description": "`POST /v1/files/{fileId}/comments` (needs `comment`). With `parentId` it replies to that\ncomment's thread; a reply to a reply joins the root's thread.",
+        "required": [
+          "body"
+        ],
+        "properties": {
+          "anchor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "body": {
+            "type": "string",
+            "description": "Markdown, 1 to 10,000 characters; at most 20 distinct `@user` mentions, each a reader\nof the file (422 `invalid_mention` otherwise)."
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -3803,6 +5507,22 @@
           "folder",
           "shortcut"
         ]
+      },
+      "CreateLabelRequest": {
+        "type": "object",
+        "description": "`POST /v1/labels` (admins and members).",
+        "required": [
+          "name",
+          "color"
+        ],
+        "properties": {
+          "color": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       },
       "CreateLinkRequest": {
         "type": "object",
@@ -4052,7 +5772,11 @@
           "invalid_subject",
           "link_gone",
           "rate_limited",
-          "password_required"
+          "password_required",
+          "invalid_query",
+          "schema_violation",
+          "invalid_anchor",
+          "invalid_mention"
         ]
       },
       "File": {
@@ -4111,6 +5835,29 @@
           },
           "kind": {
             "$ref": "#/components/schemas/FileKind"
+          },
+          "labels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Label"
+            },
+            "description": "Expansion: present only when `fields` names `labels` (get, listing and search)."
+          },
+          "metadata": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Expansion: present only when `fields` names `metadata` (`GET /v1/files/{fileId}`), the\ndocuments of every namespace the caller may read, by namespace.",
+            "additionalProperties": {
+              "type": "object"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           },
           "mimeType": {
             "type": [
@@ -4563,6 +6310,60 @@
           }
         }
       },
+      "Label": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "color",
+          "createdBy",
+          "createdAt"
+        ],
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "`#rrggbb`, lowercase.",
+            "example": "#2e7d32"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 64 letters, digits, `-` and `_`; unique in the tenant, ignoring case.",
+            "example": "finance"
+          }
+        }
+      },
+      "LabelList": {
+        "type": "object",
+        "description": "By name, ignoring case.",
+        "required": [
+          "labels"
+        ],
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Label"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "LinkRole": {
         "type": "string",
         "description": "What a link lets its holder do.",
@@ -4572,12 +6373,107 @@
           "edit"
         ]
       },
+      "MetadataDocument": {
+        "type": "object",
+        "description": "One namespace's document on a file or folder. The `ETag` header (and `etag`) changes on\nevery write; send it in `If-Match` to update without overwriting someone else's change.",
+        "required": [
+          "namespace",
+          "doc",
+          "etag",
+          "updatedBy",
+          "updatedAt"
+        ],
+        "properties": {
+          "doc": {
+            "type": "object",
+            "description": "A JSON object of at most 64 KiB serialized."
+          },
+          "etag": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string",
+            "description": "Two dot-separated lowercase segments, e.g. `legal.contract`.",
+            "example": "legal.contract"
+          },
+          "schemaVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The version of the namespace's schema the document was validated against; absent when\nthe namespace had no schema.",
+            "minimum": 0
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedBy": {
+            "type": "string"
+          }
+        }
+      },
+      "MetadataSchema": {
+        "type": "object",
+        "description": "A registered schema version.",
+        "required": [
+          "namespace",
+          "version",
+          "schema",
+          "createdBy",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "object"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 for the first registration, increasing by one.",
+            "minimum": 0
+          }
+        }
+      },
+      "MetadataSchemaList": {
+        "type": "object",
+        "description": "The latest version of each namespace's schema, by namespace.",
+        "required": [
+          "schemas"
+        ],
+        "properties": {
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schemas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MetadataSchema"
+            }
+          }
+        }
+      },
       "OrderBy": {
         "type": "string",
         "enum": [
           "name",
           "modifiedTime",
-          "size"
+          "size",
+          "createdTime"
         ]
       },
       "Permission": {
@@ -4666,6 +6562,15 @@
             ],
             "description": "The request ID, for support."
           },
+          "offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`invalid_query`: the character offset in `q` where the error starts.",
+            "minimum": 0
+          },
           "status": {
             "type": "integer",
             "format": "int32",
@@ -4677,6 +6582,26 @@
           "type": {
             "type": "string",
             "description": "URI naming the problem type (`about:blank` or a documented Rustdrive URI)."
+          },
+          "users": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "`invalid_mention`: the mentioned users who cannot read the file."
+          },
+          "violations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/SchemaViolation"
+            },
+            "description": "`schema_violation`: every violation found."
           }
         }
       },
@@ -4841,6 +6766,41 @@
           }
         }
       },
+      "RegisterMetadataSchemaRequest": {
+        "type": "object",
+        "description": "`POST /v1/metadata-schemas`: register the namespace's next schema version.",
+        "required": [
+          "namespace",
+          "schema"
+        ],
+        "properties": {
+          "namespace": {
+            "type": "string",
+            "example": "legal.contract"
+          },
+          "schema": {
+            "type": "object",
+            "description": "A JSON Schema (draft 2020-12)."
+          }
+        }
+      },
+      "Resolution": {
+        "type": "object",
+        "description": "Who resolved an annotation or a comment thread, and when.",
+        "required": [
+          "resolvedBy",
+          "resolvedAt"
+        ],
+        "properties": {
+          "resolvedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resolvedBy": {
+            "type": "string"
+          }
+        }
+      },
       "RotationState": {
         "type": "string",
         "enum": [
@@ -4848,6 +6808,24 @@
           "completed",
           "failed"
         ]
+      },
+      "SchemaViolation": {
+        "type": "object",
+        "description": "One place a document breaks its schema.",
+        "required": [
+          "pointer",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "pointer": {
+            "type": "string",
+            "description": "RFC 6901 JSON Pointer into the document (or the schema, at registration).",
+            "example": "/status"
+          }
+        }
       },
       "ShareLink": {
         "type": "object",
@@ -5100,6 +7078,43 @@
           }
         }
       },
+      "UpdateAnnotationRequest": {
+        "type": "object",
+        "description": "`PATCH /v1/files/{fileId}/annotations/{annotationId}`. Only the author edits `body`; any\ncommenter resolves (`resolved: true`) or reopens (`false`). Absent properties stay unchanged.",
+        "properties": {
+          "body": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The new body: a JSON object of at most 32 KiB serialized."
+          },
+          "resolved": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateCommentRequest": {
+        "type": "object",
+        "description": "`PATCH /v1/files/{fileId}/comments/{commentId}`. Only the author edits `body`; any\ncommenter resolves or reopens a thread through its root. Absent properties stay unchanged.",
+        "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resolved": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
       "UpdateDriveRequest": {
         "type": "object",
         "description": "`PATCH /v1/drives/{driveId}`: rename a shared drive (organizers only).",
@@ -5215,6 +7230,24 @@
             ]
           },
           "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateLabelRequest": {
+        "type": "object",
+        "description": "`PATCH /v1/labels/{labelId}` (admins). Absent properties stay unchanged.",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
             "type": [
               "string",
               "null"
@@ -5470,6 +7503,178 @@
     {
       "name": "admin",
       "description": "Audit log, keys, jobs and groups"
+    },
+    {
+      "name": "metadata",
+      "description": "Namespaced metadata documents and their JSON Schemas"
+    },
+    {
+      "name": "labels",
+      "description": "The tenant's label catalog and labels on files"
+    },
+    {
+      "name": "annotations",
+      "description": "Anchored annotations on files"
+    },
+    {
+      "name": "comments",
+      "description": "Threaded comments with mentions"
     }
-  ]
+  ],
+  "x-filter-fields": {
+    "fields": [
+      {
+        "description": "The file or folder name; `~` matches a case-insensitive substring",
+        "example": "name ~ \"q4\"",
+        "name": "name",
+        "operators": [
+          "=",
+          "!=",
+          "~",
+          "in"
+        ],
+        "syntax": "name",
+        "value": "string"
+      },
+      {
+        "description": "The MIME type of the current version",
+        "example": "mime ~ \"image/\"",
+        "name": "mime",
+        "operators": [
+          "=",
+          "!=",
+          "~",
+          "in"
+        ],
+        "syntax": "mime",
+        "value": "string"
+      },
+      {
+        "description": "The user who created the node",
+        "example": "owner = \"alice\"",
+        "name": "owner",
+        "operators": [
+          "=",
+          "!=",
+          "in"
+        ],
+        "syntax": "owner",
+        "value": "string"
+      },
+      {
+        "description": "Direct children of a folder",
+        "example": "parent = \"0190a5e0-0000-7000-8000-000000000001\"",
+        "name": "parent",
+        "operators": [
+          "="
+        ],
+        "syntax": "parent",
+        "value": "id"
+      },
+      {
+        "description": "Anywhere below a folder",
+        "example": "under = \"0190a5e0-0000-7000-8000-000000000001\"",
+        "name": "under",
+        "operators": [
+          "="
+        ],
+        "syntax": "under",
+        "value": "id"
+      },
+      {
+        "description": "When the node was created (RFC 3339)",
+        "example": "created >= \"2026-10-01T00:00:00Z\"",
+        "name": "created",
+        "operators": [
+          "=",
+          "!=",
+          "<",
+          "<=",
+          ">",
+          ">="
+        ],
+        "syntax": "created",
+        "value": "datetime"
+      },
+      {
+        "description": "When the node last changed (RFC 3339)",
+        "example": "modified < \"2026-12-01T00:00:00Z\"",
+        "name": "modified",
+        "operators": [
+          "=",
+          "!=",
+          "<",
+          "<=",
+          ">",
+          ">="
+        ],
+        "syntax": "modified",
+        "value": "datetime"
+      },
+      {
+        "description": "Size of the current version in bytes",
+        "example": "size < 1048576",
+        "name": "size",
+        "operators": [
+          "=",
+          "!=",
+          "<",
+          "<=",
+          ">",
+          ">="
+        ],
+        "syntax": "size",
+        "value": "number"
+      },
+      {
+        "description": "Carries the label (case-insensitive)",
+        "example": "label:finance",
+        "name": "label",
+        "operators": [],
+        "syntax": "label:<name>",
+        "value": "flag"
+      },
+      {
+        "description": "Starred by the caller",
+        "example": "starred",
+        "name": "starred",
+        "operators": [],
+        "syntax": "starred",
+        "value": "flag"
+      },
+      {
+        "description": "In the trash; without this field trashed nodes are left out",
+        "example": "trashed",
+        "name": "trashed",
+        "operators": [],
+        "syntax": "trashed",
+        "value": "flag"
+      },
+      {
+        "description": "A value in a metadata document; the namespace is the first two segments",
+        "example": "metadata.legal.contract.status = \"signed\"",
+        "name": "metadata",
+        "operators": [
+          "=",
+          "!=",
+          "<",
+          "<=",
+          ">",
+          ">=",
+          "in",
+          "exists"
+        ],
+        "syntax": "metadata.<namespace>.<key path>",
+        "value": "json"
+      }
+    ],
+    "keywords": [
+      "AND",
+      "OR",
+      "NOT"
+    ],
+    "maxInValues": 100,
+    "maxQueryChars": 2000,
+    "maxTerms": 20
+  }
 }

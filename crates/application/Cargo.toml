@@ -34,6 +34,9 @@ moka.workspace = true
 infer.workspace = true
 base64.workspace = true
 getrandom.workspace = true
+# Adopted by the `SchemaValidator` adapter (W2-SCHEMAS); locked here so parallel streams do not
+# edit Cargo.lock.
+jsonschema.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

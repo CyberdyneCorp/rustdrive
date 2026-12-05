@@ -103,6 +103,18 @@ uuid_id!(
     /// One upload received through a file request; its ID is the uploader's receipt.
     ReceiptId
 );
+uuid_id!(
+    /// A label of the tenant's catalog.
+    LabelId
+);
+uuid_id!(
+    /// An annotation on one version of a file.
+    AnnotationId
+);
+uuid_id!(
+    /// A comment on a file; a thread is named by its root comment's ID.
+    CommentId
+);
 
 macro_rules! text_id {
     ($(#[$doc:meta])* $name:ident) => {
