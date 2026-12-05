@@ -31,12 +31,15 @@ struct LoggedOut {
 /// the decision, then stores the session and remembers the server. A denied or expired
 /// request stores nothing.
 pub async fn login(args: LoginArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result<(), Failure> {
-    let server = ctx.server().map_err(|_| {
-        Failure::new(
-            Exit::Usage,
-            "which server? pass `--server URL` (it is remembered for later commands)",
-        )
-    })?;
+    let server = match ctx.server() {
+        Err(failure) if failure.exit == Exit::Unauthenticated => {
+            return Err(Failure::new(
+                Exit::Usage,
+                "which server? pass `--server URL` (it is remembered for later commands)",
+            ));
+        }
+        other => other?,
+    };
     let store = ctx.env.store()?;
     let options = LoginOptions {
         server: server.clone(),
