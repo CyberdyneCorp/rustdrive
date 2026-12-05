@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use rustdrive_domain::{Label, LabelId, LabelName, NodeId, SubjectId, TenantId, Timestamp};
@@ -13,6 +15,8 @@ pub struct LabelTable {
     pub labels: BTreeMap<(TenantId, LabelId), Label>,
     /// `(tenant, node, label)` of every attached label.
     pub on_nodes: BTreeSet<(TenantId, NodeId, LabelId)>,
+    /// Calls of `labels_of`, committed or not (the one-read-per-page tests of `fields=labels`).
+    pub reads: Arc<AtomicUsize>,
 }
 
 impl LabelTable {
@@ -163,6 +167,7 @@ impl LabelRepo for FakeTx {
         nodes: &[NodeId],
     ) -> Result<BTreeMap<NodeId, Vec<Label>>, AppError> {
         let table = &self.state().labels;
+        table.reads.fetch_add(1, Ordering::SeqCst);
         let mut out = BTreeMap::new();
         for node in nodes {
             let mut labels: Vec<Label> = table
