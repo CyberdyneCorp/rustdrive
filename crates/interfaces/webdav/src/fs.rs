@@ -1,30 +1,54 @@
-//! The filesystem dav-server sees (tasks 3.1 and 3.2): `/<bucket>/<path>` resolved on every
-//! call through `usecases::object_paths` (nothing is cached across requests: dav-server is
-//! path-based and other nodes write too), with the credential's scope checked first. `/` lists
-//! the readable drives; GET and HEAD stream the current version (with `Range`); PUT streams
-//! into the upload use case (a new version over an existing file); DELETE trashes; MKCOL, COPY
-//! and MOVE use the tree use cases (MOVE keeps the node ID).
+//! The filesystem dav-server sees (tasks 3.1 and 3.2).
 //!
-//! Owned by W2-DAV. Until then every call answers `501 Not Implemented`.
+//! `/dav/<bucket>/<path>` is resolved on every call through `usecases::object_paths` ([`locate`]),
+//! with the credential's scope checked first; nothing is cached across requests, since
+//! dav-server is path-based and other nodes write too. A folder-scoped credential sees its
+//! folder as `/dav/` itself.
+//!
+//! - `/` lists the readable drives ([`tree::read_dir`]); a folder lists its live children.
+//! - GET and HEAD stream the current version, with `Range` ([`read`]).
+//! - PUT goes through the upload use cases ([`write`], decision C8): a new version over an
+//!   existing file, keeping its ID.
+//! - DELETE trashes, MKCOL creates a folder, MOVE renames or reparents (keeping the node ID),
+//!   COPY copies a file sharing its blob ([`tree`]).
+//!
+//! Each operation authorizes the node it acts on through `object_paths::authorize` (404 for
+//! what the caller cannot read or the credential cannot reach, 403 for a write it may not make,
+//! `authz.denied` recorded), then runs the use case as the credential's user. Failures that
+//! dav-server cannot express (`503`, `423`) go through the request's [`Exchange`].
+
+mod exchange;
+mod locate;
+mod meta;
+mod read;
+mod tree;
+mod write;
 
 use std::fmt;
 use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::extract::Request;
+use axum::http::{HeaderValue, Method, StatusCode};
 use dav_server::davpath::DavPath;
 use dav_server::fs::{
-    DavDirEntry, DavFile, DavMetaData, DavProp, FsError, FsFuture, FsStream, GuardedFileSystem,
-    OpenOptions, ReadDirMeta,
+    DavDirEntry, DavFile, DavMetaData, DavProp, FsFuture, FsStream, GuardedFileSystem, OpenOptions,
+    ReadDirMeta,
 };
-use rustdrive_application::Services;
 use rustdrive_application::credentials::Principal;
+use rustdrive_application::{AppError, Services};
+
+pub use exchange::Exchange;
+pub(crate) use locate::node_at;
 
 use crate::props;
 
-/// The application core as a dav-server filesystem, for one authenticated principal per call.
+const DEPTH: &str = "depth";
+
+/// The application core as a dav-server filesystem; one per request.
 #[derive(Clone)]
 pub struct NodeFs {
     services: Arc<Services>,
+    exchange: Exchange,
 }
 
 impl fmt::Debug for NodeFs {
@@ -34,49 +58,113 @@ impl fmt::Debug for NodeFs {
 }
 
 impl NodeFs {
-    pub fn new(services: Arc<Services>) -> Self {
-        Self { services }
+    pub fn new(services: Arc<Services>, exchange: Exchange) -> Self {
+        Self { services, exchange }
+    }
+
+    /// Runs `op`, turning its error into dav-server's (recorded in the exchange).
+    fn run<'a, T: Send + 'a>(
+        &'a self,
+        op: impl Future<Output = Result<T, AppError>> + Send + 'a,
+    ) -> FsFuture<'a, T> {
+        Box::pin(async move { op.await.map_err(|err| self.exchange.fail(&err)) })
     }
 }
 
-fn not_implemented<'a, T: Send + 'a>() -> FsFuture<'a, T> {
-    Box::pin(std::future::ready(Err(FsError::NotImplemented)))
+/// Rewrites what dav-server would get wrong for Rustdrive before it sees the request.
+///
+/// DELETE of a folder: dav-server deletes a folder's members one by one before the folder
+/// unless `Depth: 0`; trashing them one by one would make each its own trash entry, which a
+/// restore of the folder would not bring back. Rustdrive trashes a folder with its subtree in
+/// one step, so DELETE always runs as `Depth: 0`, which RFC 4918 section 9.6.1 makes mean the
+/// same.
+pub fn prepare(req: &mut Request) {
+    if req.method() == Method::DELETE {
+        req.headers_mut()
+            .insert(DEPTH, HeaderValue::from_static("0"));
+    }
 }
 
 impl GuardedFileSystem<Principal> for NodeFs {
     fn open<'a>(
         &'a self,
-        _path: &'a DavPath,
-        _options: OpenOptions,
-        _principal: &'a Principal,
+        path: &'a DavPath,
+        options: OpenOptions,
+        principal: &'a Principal,
     ) -> FsFuture<'a, Box<dyn DavFile>> {
-        not_implemented()
+        let services = self.services.clone();
+        let exchange = self.exchange.clone();
+        self.run(async move {
+            if options.write {
+                write::open(services, exchange, principal, path, &options).await
+            } else {
+                read::open(services, exchange, principal, path).await
+            }
+        })
     }
 
     fn read_dir<'a>(
         &'a self,
-        _path: &'a DavPath,
+        path: &'a DavPath,
         _meta: ReadDirMeta,
-        _principal: &'a Principal,
+        principal: &'a Principal,
     ) -> FsFuture<'a, FsStream<Box<dyn DavDirEntry>>> {
-        not_implemented()
+        self.run(tree::read_dir(&self.services, principal, path))
     }
 
     fn metadata<'a>(
         &'a self,
-        _path: &'a DavPath,
-        _principal: &'a Principal,
+        path: &'a DavPath,
+        principal: &'a Principal,
     ) -> FsFuture<'a, Box<dyn DavMetaData>> {
-        not_implemented()
+        self.run(meta::of_path(&self.services, principal, path))
     }
 
     fn symlink_metadata<'a>(
         &'a self,
-        _path: &'a DavPath,
-        _principal: &'a Principal,
+        path: &'a DavPath,
+        principal: &'a Principal,
     ) -> FsFuture<'a, Box<dyn DavMetaData>> {
         // Rustdrive has no symbolic links.
-        not_implemented()
+        self.metadata(path, principal)
+    }
+
+    fn create_dir<'a>(&'a self, path: &'a DavPath, principal: &'a Principal) -> FsFuture<'a, ()> {
+        self.run(tree::create_dir(&self.services, principal, path))
+    }
+
+    fn remove_dir<'a>(&'a self, path: &'a DavPath, principal: &'a Principal) -> FsFuture<'a, ()> {
+        self.run(tree::remove(&self.services, principal, path))
+    }
+
+    fn remove_file<'a>(&'a self, path: &'a DavPath, principal: &'a Principal) -> FsFuture<'a, ()> {
+        self.run(tree::remove(&self.services, principal, path))
+    }
+
+    fn rename<'a>(
+        &'a self,
+        from: &'a DavPath,
+        to: &'a DavPath,
+        principal: &'a Principal,
+    ) -> FsFuture<'a, ()> {
+        self.run(tree::rename(&self.services, principal, from, to))
+    }
+
+    fn copy<'a>(
+        &'a self,
+        from: &'a DavPath,
+        to: &'a DavPath,
+        principal: &'a Principal,
+    ) -> FsFuture<'a, ()> {
+        self.run(tree::copy(&self.services, principal, from, to))
+    }
+
+    fn have_props<'a>(
+        &'a self,
+        path: &'a DavPath,
+        principal: &'a Principal,
+    ) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(std::future::ready(props::have_props(principal, path)))
     }
 
     fn patch_props<'a>(
@@ -85,7 +173,7 @@ impl GuardedFileSystem<Principal> for NodeFs {
         changes: Vec<(bool, DavProp)>,
         principal: &'a Principal,
     ) -> FsFuture<'a, Vec<(StatusCode, DavProp)>> {
-        Box::pin(props::patch_props(&self.services, principal, path, changes))
+        self.run(props::patch_props(&self.services, principal, path, changes))
     }
 
     fn get_props<'a>(
@@ -94,11 +182,20 @@ impl GuardedFileSystem<Principal> for NodeFs {
         do_content: bool,
         principal: &'a Principal,
     ) -> FsFuture<'a, Vec<DavProp>> {
-        Box::pin(props::get_props(
+        self.run(props::get_props(
             &self.services,
             principal,
             path,
             do_content,
         ))
+    }
+
+    fn get_prop<'a>(
+        &'a self,
+        path: &'a DavPath,
+        prop: DavProp,
+        principal: &'a Principal,
+    ) -> FsFuture<'a, Vec<u8>> {
+        self.run(props::get_prop(&self.services, principal, path, prop))
     }
 }

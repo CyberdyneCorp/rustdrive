@@ -13,14 +13,19 @@ workspace = true
 [dependencies]
 axum.workspace = true
 base64.workspace = true
+bytes.workspace = true
 dav-server.workspace = true
 futures.workspace = true
+ipnet.workspace = true
 rustdrive-application.workspace = true
 rustdrive-domain.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
+time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tower.workspace = true
+uuid.workspace = true

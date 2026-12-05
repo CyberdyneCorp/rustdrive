@@ -50,7 +50,8 @@ pub async fn run_dav(
     let blobs = Arc::new(wiring::blob::blob_store(config)?);
     let services = wiring::app_state(config, db, blobs)?.services;
     let credentials = wiring::credentials::authenticator(config, db);
-    let gateway = DavGateway::new(services, credentials, config.dav.gateway_settings());
+    let gateway = DavGateway::new(services, credentials, config.dav.gateway_settings())
+        .trusting(config.trusted_proxies()?);
     if config.dav.allow_insecure_http {
         // Decision C13: development only, and said so at every start.
         tracing::warn!(

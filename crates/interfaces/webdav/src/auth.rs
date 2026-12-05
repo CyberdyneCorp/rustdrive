@@ -2,8 +2,10 @@
 //! username is the app password's key ID, the password its secret. Verifying, caching and the
 //! failure limits are the credential authenticator's.
 //!
-//! W2-DAV owns this file (the client address for the failure limits, request IDs).
+//! The client address (for the per-IP failure limit) follows the API's trusted-proxy rules
+//! ([`crate::tls::client_ip`]); a proxy's `X-Request-Id` becomes the principal's request ID.
 
+use axum::extract::Request;
 use axum::http::HeaderMap;
 use axum::http::header::AUTHORIZATION;
 use base64::Engine;
@@ -14,23 +16,42 @@ use rustdrive_application::{AppError, ErrorCode};
 use rustdrive_domain::CredentialSecret;
 
 use crate::handler::DavGateway;
+use crate::tls;
+
+const REQUEST_ID: &str = "x-request-id";
+/// Longest request ID taken from a client or proxy; longer ones are ignored.
+const MAX_REQUEST_ID: usize = 128;
 
 /// The principal of the request's Basic credentials; a missing or malformed header is
 /// `unauthenticated`.
-pub async fn authenticate(
+///
+/// Everything is read from the request before the first `await`: the request body is not
+/// `Sync`, so the request cannot be held across one.
+pub fn authenticate(
     gateway: &DavGateway,
-    headers: &HeaderMap,
-) -> Result<Principal, AppError> {
-    let (key_id, password) = basic(headers)
-        .ok_or_else(|| AppError::new(ErrorCode::Unauthenticated, "Basic credentials required"))?;
-    let presented = Presented {
-        key_id,
-        client_ip: None,
-    };
-    gateway
-        .credentials
-        .basic(&presented, &CredentialSecret::presented(password))
-        .await
+    req: &Request,
+) -> impl Future<Output = Result<Principal, AppError>> + Send + use<> {
+    let credentials = gateway.credentials.clone();
+    let basic = basic(req.headers());
+    let client_ip = tls::client_ip(gateway.trusted(), req);
+    let request_id = request_id(req.headers());
+    async move {
+        let (key_id, password) = basic.ok_or_else(|| {
+            AppError::new(ErrorCode::Unauthenticated, "Basic credentials required")
+        })?;
+        let presented = Presented { key_id, client_ip };
+        let principal = credentials
+            .basic(&presented, &CredentialSecret::presented(password))
+            .await?;
+        Ok(principal.for_request(request_id))
+    }
+}
+
+/// A printable `X-Request-Id` of reasonable length, for correlating logs and audit rows.
+fn request_id(headers: &HeaderMap) -> Option<String> {
+    let id = headers.get(REQUEST_ID)?.to_str().ok()?;
+    let printable = id.bytes().all(|b| b.is_ascii_graphic());
+    (printable && !id.is_empty() && id.len() <= MAX_REQUEST_ID).then(|| id.to_owned())
 }
 
 /// The username and password of an `Authorization: Basic` header.
@@ -64,6 +85,19 @@ mod tests {
             basic(&headers(&format!("basic {encoded}"))),
             Some(("RDKABC".into(), "pa:ss".into()))
         );
+    }
+
+    #[test]
+    fn request_ids_are_short_and_printable() {
+        let mut map = HeaderMap::new();
+        assert_eq!(request_id(&map), None);
+        map.insert(REQUEST_ID, HeaderValue::from_static("req-1"));
+        assert_eq!(request_id(&map).as_deref(), Some("req-1"));
+        map.insert(REQUEST_ID, HeaderValue::from_static("a b"));
+        assert_eq!(request_id(&map), None);
+        let long = "x".repeat(MAX_REQUEST_ID + 1);
+        map.insert(REQUEST_ID, HeaderValue::from_str(&long).unwrap());
+        assert_eq!(request_id(&map), None);
     }
 
     #[test]
