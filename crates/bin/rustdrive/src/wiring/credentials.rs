@@ -34,6 +34,11 @@ impl CredentialAuthenticator for PendingCredentials {
         Err(pending())
     }
 
+    /// Nothing to count: no secret is ever handed out, so no signature can be compared.
+    async fn s3_signature_failed(&self, _presented: &Presented) -> Result<(), AppError> {
+        Ok(())
+    }
+
     async fn s3_principal(&self, _presented: &Presented) -> Result<Principal, AppError> {
         Err(pending())
     }

@@ -887,7 +887,7 @@ impl Config {
                 )));
             }
         }
-        Ok(())
+        self.s3.ensure_valid_region().map_err(ConfigError::Invalid)
     }
 
     /// The numeric limits whose out-of-range value would silently change what the API
@@ -1630,6 +1630,11 @@ mod tests {
             assert!(c.dav.allow_insecure_http);
             let err = c.ensure_protocol_limits_in_range().unwrap_err();
             assert!(err.to_string().contains("dav.max_lock_seconds"), "{err}");
+            jail.set_env("RUSTDRIVE_DAV__MAX_LOCK_SECONDS", "60");
+            jail.set_env("RUSTDRIVE_S3__REGION", "US East");
+            let c = Config::load(None).unwrap();
+            let err = c.ensure_protocol_limits_in_range().unwrap_err();
+            assert!(err.to_string().contains("s3.region"), "{err}");
             Ok(())
         });
     }

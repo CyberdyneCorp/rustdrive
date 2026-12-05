@@ -13,6 +13,7 @@ use crate::ports::{CredentialAuthenticator, Presented};
 #[derive(Debug, Default)]
 pub struct FakeCredentialAuthenticator {
     issued: Mutex<BTreeMap<KeyId, (CredentialSecret, Principal)>>,
+    signature_failures: Mutex<Vec<Presented>>,
 }
 
 impl FakeCredentialAuthenticator {
@@ -32,6 +33,14 @@ impl FakeCredentialAuthenticator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         issued.remove(key);
+    }
+
+    /// The S3 signature failures reported so far, oldest first.
+    pub fn signature_failures(&self) -> Vec<Presented> {
+        self.signature_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn lookup(&self, presented: &Presented) -> Result<(CredentialSecret, Principal), AppError> {
@@ -54,6 +63,14 @@ fn refused() -> AppError {
 impl CredentialAuthenticator for FakeCredentialAuthenticator {
     async fn s3_secret(&self, presented: &Presented) -> Result<CredentialSecret, AppError> {
         Ok(self.lookup(presented)?.0)
+    }
+
+    async fn s3_signature_failed(&self, presented: &Presented) -> Result<(), AppError> {
+        self.signature_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(presented.clone());
+        Ok(())
     }
 
     async fn s3_principal(&self, presented: &Presented) -> Result<Principal, AppError> {

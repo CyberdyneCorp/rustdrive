@@ -15,6 +15,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use rustdrive_application::ports::CredentialAuthenticator;
 use rustdrive_application::{AppError, ErrorCode, Services};
+use s3s::config::{S3Config, StaticConfigProvider};
 use s3s::dto::{
     AbortMultipartUploadInput, AbortMultipartUploadOutput, CompleteMultipartUploadInput,
     CompleteMultipartUploadOutput, CopyObjectInput, CopyObjectOutput, CreateMultipartUploadInput,
@@ -36,7 +37,7 @@ use crate::{auth, buckets, list, multipart, read, tagging, write};
 /// The `s3.*` settings the gateway needs (config C18).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct S3Settings {
-    /// Returned by `GetBucketLocation` and expected in signatures (`s3.region`).
+    /// Returned by `GetBucketLocation`; signatures for another region are refused (`s3.region`).
     pub region: String,
 }
 
@@ -81,24 +82,42 @@ impl S3Gateway {
 }
 
 /// The router serving `gateway` on every path: anonymous requests are refused with
-/// `403 AccessDenied`, signed ones are verified through [`auth::CredentialAuth`].
+/// `403 AccessDenied`, signed ones are verified through [`auth::CredentialAuth`] for
+/// `s3.region`, and a `SignatureDoesNotMatch` answer is reported to the authenticator.
 pub fn router(gateway: S3Gateway) -> Router {
-    let auth = auth::CredentialAuth::new(gateway.credentials.clone());
+    let credentials = gateway.credentials.clone();
+    let config = s3s_config(&gateway.settings);
     let mut builder = S3ServiceBuilder::new(gateway);
-    builder.set_auth(auth);
+    builder.set_auth(auth::CredentialAuth::new(credentials.clone()));
+    builder.set_config(Arc::new(StaticConfigProvider::new(Arc::new(config))));
     let service = builder.build();
     Router::new().fallback(move |req: Request| {
         let service = service.clone();
+        let credentials = credentials.clone();
         async move {
-            match service.oneshot(req).await {
+            let key_id = auth::signing_key_id(&req);
+            let res = match service.oneshot(req).await {
                 Ok(res) => res.map(Body::new),
                 Err(err) => {
                     tracing::error!(error = ?err, "s3 request failed outside the protocol");
-                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                 }
-            }
+            };
+            auth::report_signature_failure(credentials.as_ref(), key_id, res).await
         }
     })
+}
+
+/// The s3s settings: signatures must name `s3.region`. Configuration validation refuses a
+/// region s3s cannot parse; one that still gets here leaves the region unchecked, and is
+/// logged.
+fn s3s_config(settings: &S3Settings) -> S3Config {
+    let mut config = S3Config::default();
+    config.expected_region = settings.region.parse().ok();
+    if config.expected_region.is_none() {
+        tracing::warn!(region = %settings.region, "s3.region is not a valid region name");
+    }
+    config
 }
 
 /// The S3 error for a use-case error. A missing node is `NoSuchKey`; bucket lookups map

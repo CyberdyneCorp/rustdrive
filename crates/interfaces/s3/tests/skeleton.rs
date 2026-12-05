@@ -24,6 +24,7 @@ struct Harness {
     app: axum::Router,
     key: String,
     secret: String,
+    authenticator: Arc<FakeCredentialAuthenticator>,
 }
 
 fn harness() -> Harness {
@@ -36,7 +37,7 @@ fn harness() -> Harness {
     authenticator.issue(principal, secret);
     let gateway = S3Gateway::new(
         Arc::new(world.services.clone()),
-        authenticator,
+        authenticator.clone(),
         S3Settings {
             region: REGION.into(),
         },
@@ -45,6 +46,7 @@ fn harness() -> Harness {
         app: router(gateway),
         key,
         secret: exposed,
+        authenticator,
     }
 }
 
@@ -75,6 +77,18 @@ fn signed(
     key: &str,
     secret: &str,
 ) -> Request<Body> {
+    signed_in(REGION, method, path, query, body, (key, secret))
+}
+
+/// [`signed`] with the credential scope naming `region`.
+fn signed_in(
+    region: &str,
+    method: &str,
+    path: &str,
+    query: &str,
+    body: &[u8],
+    (key, secret): (&str, &str),
+) -> Request<Body> {
     let now = time::OffsetDateTime::now_utc();
     let date = format!(
         "{:04}{:02}{:02}",
@@ -93,13 +107,13 @@ fn signed(
     let canonical = format!(
         "{method}\n{path}\n{query}\nhost:{HOST}\nx-amz-content-sha256:{payload}\nx-amz-date:{stamp}\n\n{signed_headers}\n{payload}"
     );
-    let scope = format!("{date}/{REGION}/s3/aws4_request");
+    let scope = format!("{date}/{region}/s3/aws4_request");
     let to_sign = format!(
         "AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{}",
         hex_sha256(canonical.as_bytes())
     );
     let mut signing = format!("AWS4{secret}").into_bytes();
-    for part in [date.as_str(), REGION, "s3", "aws4_request"] {
+    for part in [date.as_str(), region, "s3", "aws4_request"] {
         signing = hmac(&signing, part);
     }
     let signature = hex(&hmac(&signing, &to_sign));
@@ -154,6 +168,32 @@ async fn a_wrong_secret_is_signature_does_not_match() {
         body.contains("<Code>SignatureDoesNotMatch</Code>"),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn a_wrong_secret_is_reported_to_the_authenticator_for_the_failure_limits() {
+    let h = harness();
+    let (status, _) = send(&h.app, signed("GET", "/", "", b"", &h.key, &h.secret)).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert!(
+        h.authenticator.signature_failures().is_empty(),
+        "a valid one"
+    );
+
+    let (status, body) = send(&h.app, signed("GET", "/", "", b"", &h.key, "wrong")).await;
+    assert!(body.contains("SignatureDoesNotMatch"), "{status} {body}");
+    let failures = h.authenticator.signature_failures();
+    let keys: Vec<&str> = failures.iter().map(|p| p.key_id.as_str()).collect();
+    assert_eq!(keys, [h.key.as_str()]);
+}
+
+#[tokio::test]
+async fn a_signature_for_another_region_is_refused() {
+    let h = harness();
+    let req = signed_in("eu-west-1", "GET", "/", "", b"", (&h.key, &h.secret));
+    let (status, body) = send(&h.app, req).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("AuthorizationHeaderMalformed"), "{body}");
 }
 
 #[tokio::test]
