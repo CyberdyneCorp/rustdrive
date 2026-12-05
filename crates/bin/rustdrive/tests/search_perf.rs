@@ -351,7 +351,7 @@ fn services(db: &Database, graph: Arc<dyn RebacPort>) -> Services {
         relationships: Relationships::new(cached, uow, DeliveryTiming::default()),
         rate_limiter: Arc::new(PgRateLimiter::new(db)),
         search: Arc::new(PgSearchIndex::new(db)),
-        schemas: Arc::new(rustdrive_application::not_wired::NotWired),
+        schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
         settings: Settings::default(),
     }
 }

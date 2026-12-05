@@ -22,7 +22,6 @@ use std::fmt;
 use async_trait::async_trait;
 
 use crate::error::AppError;
-use crate::not_wired::NotWired;
 use crate::ports::{
     AnnotationRepo, BlobRepo, CommentRepo, DriveRepo, EventReader, EventWriter, FileRequestRepo,
     GroupRepo, IdempotencyStore, JobQueue, LabelRepo, MemberDirectory, MetadataRepo,
@@ -67,28 +66,15 @@ pub trait Tx: Send {
     fn share_links(&mut self) -> &mut dyn ShareLinkRepo;
     fn file_requests(&mut self) -> &mut dyn FileRequestRepo;
 
-    // Phase 3. The defaults answer 501 until the stream owning each adapter overrides them
-    // (decision C2, see `crate::not_wired`); phase-3 task 8.6 removes them.
-
     /// Namespaced metadata documents.
-    fn metadata(&mut self) -> &mut dyn MetadataRepo {
-        NotWired::get()
-    }
+    fn metadata(&mut self) -> &mut dyn MetadataRepo;
     /// Registered JSON Schemas.
-    fn metadata_schemas(&mut self) -> &mut dyn MetadataSchemaRepo {
-        NotWired::get()
-    }
+    fn metadata_schemas(&mut self) -> &mut dyn MetadataSchemaRepo;
     /// The label catalog and the labels on nodes.
-    fn labels(&mut self) -> &mut dyn LabelRepo {
-        NotWired::get()
-    }
-    fn annotations(&mut self) -> &mut dyn AnnotationRepo {
-        NotWired::get()
-    }
+    fn labels(&mut self) -> &mut dyn LabelRepo;
+    fn annotations(&mut self) -> &mut dyn AnnotationRepo;
     /// Comments and their mentions.
-    fn comments(&mut self) -> &mut dyn CommentRepo {
-        NotWired::get()
-    }
+    fn comments(&mut self) -> &mut dyn CommentRepo;
 
     /// Commits. On error nothing was written.
     async fn commit(self: Box<Self>) -> Result<(), AppError>;

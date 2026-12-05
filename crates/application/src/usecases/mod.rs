@@ -113,7 +113,7 @@ pub struct Services {
     pub rate_limiter: Arc<dyn RateLimiter>,
     /// Search candidates (design D-3.4): `PgSearchIndex` in production.
     pub search: Arc<dyn SearchIndex>,
-    /// JSON Schema validation of metadata documents; `NotWired` until its adapter lands.
+    /// JSON Schema validation of metadata documents: `JsonSchemaValidator` in production.
     pub schemas: Arc<dyn SchemaValidator>,
     pub settings: Settings,
 }
