@@ -683,7 +683,6 @@ async fn permanent_delete_and_empty_trash_need_an_organizer() {
 
 /// Decision C9: `GET /v1/files` lists a folder (`parentId`) or searches (`q`), never both or
 /// neither; search takes no folder-listing parameters, and `createdTime` orders search only.
-/// Search answers 501 until W3-SEARCH lands.
 #[tokio::test]
 async fn listing_takes_exactly_one_of_parent_id_and_q() {
     let api = api();
@@ -707,10 +706,7 @@ async fn listing_takes_exactly_one_of_parent_id_and_q() {
             format!("/v1/files?parentId={root}&orderBy=createdTime"),
             StatusCode::BAD_REQUEST,
         ),
-        (
-            format!("/v1/files?{q}&orderBy=createdTime"),
-            StatusCode::NOT_IMPLEMENTED,
-        ),
+        (format!("/v1/files?{q}&orderBy=createdTime"), StatusCode::OK),
         (format!("/v1/files?parentId={root}"), StatusCode::OK),
     ];
     for (path, status) in cases {

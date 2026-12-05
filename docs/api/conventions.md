@@ -39,6 +39,8 @@ A repository cursor may be at most `MAX_CURSOR_LEN` (1024) bytes; `sign` answers
 
 Resource endpoints accept `fields`, a comma-separated list of top-level property names: `fields=id,name` returns only those properties. On a list the selection applies to each item, and the list's own properties such as `nextPageToken` are always present. Unknown names are ignored; a malformed list (empty names, characters other than letters, digits and `_`) answers 400. Handlers keep their typed DTO and call `Fields::respond` or `Fields::respond_items`.
 
+A few properties are expansions: they cost extra reads, so they are returned only when `fields` names them, never for an absent `fields` or `*` (`Fields::names`). Files have two, `labels` (get, listing, search) and `metadata` (get only); see [search](search.md#expansions).
+
 ## ETags and conditional requests
 
 Files and folders carry an `etag` property and an `ETag` header that change on every state change (`EntityTag::for_revision`). Tags hold visible ASCII only (`EntityTag::strong` refuses anything else).

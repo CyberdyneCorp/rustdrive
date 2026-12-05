@@ -328,12 +328,23 @@ export interface paths {
         };
         /**
          * List a folder's children, or search.
-         * @description Exactly one of `parentId` and `q`. With `parentId`: folders first by default, then by
-         *     `orderBy`; trashed children only with `trashed=true`.
-         *     Only children the caller can read are listed. In a folder the caller cannot read (they hold
-         *     grants on some children only) a page can be short, even empty, while `nextPageToken` is
-         *     present: only a missing `nextPageToken` ends the listing. A folder the caller cannot read and
-         *     holds nothing readable in answers 404.
+         * @description Exactly one of `parentId` and `q`.
+         *
+         *     With `parentId`: folders first by default, then by `orderBy`; trashed children only with
+         *     `trashed=true`. Only children the caller can read are listed. In a folder the caller cannot
+         *     read (they hold grants on some children only) a page can be short, even empty, while
+         *     `nextPageToken` is present: only a missing `nextPageToken` ends the listing. A folder the
+         *     caller cannot read and holds nothing readable in answers 404.
+         *
+         *     With `q`: the nodes matching the filter expression in every drive the caller reads and
+         *     every subtree shared with them, their groups or their organization, newest change first
+         *     unless `orderBy` says otherwise (`descending` defaults to `true` without `orderBy`, `false`
+         *     with it). `pageSize` is 1 to 100, default 50. A page may be short, even empty, while
+         *     `nextPageToken` is present (one request examines a bounded number of candidates); only a
+         *     missing `nextPageToken` ends the search. No total is returned. A query that does not parse
+         *     answers 400 `invalid_query` with the character `offset` of the error.
+         *
+         *     `fields=labels` adds each item's labels (one read per page).
          */
         get: operations["listFiles"];
         put?: never;
@@ -359,7 +370,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get a file's or folder's metadata. */
+        /**
+         * Get a file's or folder's metadata.
+         * @description `fields` may name two expansions, returned only when named: `labels` (the node's labels)
+         *     and `metadata` (every stored metadata document, by namespace). A response with an
+         *     expansion carries an `ETag` that also changes with the expanded labels and documents (a
+         *     metadata write does not change the node's own `etag`); send the `etag` property, not that
+         *     header, in `If-Match` when updating the file.
+         */
         get: operations["getFile"];
         put?: never;
         post?: never;
