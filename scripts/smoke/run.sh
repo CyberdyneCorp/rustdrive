@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Starts a real server and runs every smoke script against it: the CI `smoke` job, and the same
 # locally. No Pyloros is needed: the `test_issuer` example serves a discovery document and a
-# JWKS with a key generated at start, and writes a member token signed with it. The server
-# verifies that token like any other; nothing in the product is bypassed.
+# JWKS with a key generated at start, and writes a member token and an admin token of the same
+# organization signed with it. The server verifies them like any other; nothing in the product
+# is bypassed.
 #
 #   cargo build -p rustdrive --bin rustdrive --example test_issuer
 #   SMOKE_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive \
@@ -90,9 +91,11 @@ export RUSTDRIVE_URL="http://127.0.0.1:$api_port"
 wait_for 60 "the server to be ready" curl -fs -m 2 -o /dev/null "$RUSTDRIVE_URL/readyz"
 
 RUSTDRIVE_TOKEN=$(cat "$work/token")
-export RUSTDRIVE_TOKEN
+RUSTDRIVE_ADMIN_TOKEN=$(cat "$work/token.admin")
+export RUSTDRIVE_TOKEN RUSTDRIVE_ADMIN_TOKEN
 "$here/files.sh"
 "$here/changes.sh"
 "$here/links.sh"
 "$here/requests.sh"
+"$here/labels.sh"
 echo "all smoke tests passed"

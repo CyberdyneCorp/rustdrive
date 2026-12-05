@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 /// The `aud` of every token.
 pub const AUDIENCE: &str = "rustdrive-api";
-/// The roles client: tokens carry `<ROLES_CLIENT>:member`.
+/// The roles client: tokens carry `<ROLES_CLIENT>:member` or `<ROLES_CLIENT>:admin`.
 pub const ROLES_CLIENT: &str = "rustdrive-test";
 const KID: &str = "test-issuer-1";
 
@@ -50,6 +50,30 @@ impl TestIssuer {
     /// A token for `subject`, a member of `org`, with the read and write scopes, valid for
     /// `lifetime`.
     pub fn member_token(&self, subject: &str, org: &str, lifetime: Duration) -> String {
+        self.token(
+            subject,
+            org,
+            "member",
+            "rustdrive:read rustdrive:write",
+            lifetime,
+        )
+    }
+
+    /// A token for `subject`, an admin of `org`, with the read, write and admin scopes, valid
+    /// for `lifetime`.
+    pub fn admin_token(&self, subject: &str, org: &str, lifetime: Duration) -> String {
+        let scopes = "rustdrive:read rustdrive:write rustdrive:admin";
+        self.token(subject, org, "admin", scopes, lifetime)
+    }
+
+    fn token(
+        &self,
+        subject: &str,
+        org: &str,
+        role: &str,
+        scope: &str,
+        lifetime: Duration,
+    ) -> String {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after 1970")
@@ -61,8 +85,8 @@ impl TestIssuer {
             "iat": now,
             "exp": now + lifetime.as_secs(),
             "org": { "id": org },
-            "roles": [format!("{ROLES_CLIENT}:member")],
-            "scope": "rustdrive:read rustdrive:write",
+            "roles": [format!("{ROLES_CLIENT}:{role}")],
+            "scope": scope,
         }))
     }
 
