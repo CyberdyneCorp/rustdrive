@@ -4288,11 +4288,13 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "futures",
  "hmac",
  "http-body-util",
  "rustdrive-application",
  "rustdrive-domain",
  "s3s",
+ "serde_json",
  "sha2",
  "time",
  "tokio",

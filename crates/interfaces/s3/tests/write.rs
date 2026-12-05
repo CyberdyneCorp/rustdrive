@@ -1,0 +1,678 @@
+//! S3 writes end to end over the fakes (W2-S3-WRITE, tasks 2.4 to 2.7): `PutObject`,
+//! `CopyObject`, `DeleteObject`, multipart uploads through two gateways sharing one store,
+//! object tagging, and the unsupported operations' `501`.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, Response, StatusCode};
+use futures::TryStreamExt;
+use hmac::{Hmac, KeyInit, Mac};
+use http_body_util::BodyExt;
+use rustdrive_application::content::ContentKeys;
+use rustdrive_application::credentials::{CredentialScope, Principal};
+use rustdrive_application::error::ErrorCode;
+use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
+use rustdrive_application::usecases::Services;
+use rustdrive_application::usecases::download::{locate, open};
+use rustdrive_application::usecases::metadata::{
+    Change, WriteMetadata, get_metadata, write_metadata,
+};
+use rustdrive_application::usecases::upload::testing::{provision_keys, upload_bytes, upload_to};
+use rustdrive_domain::{CredentialSecret, EventKind, MetadataWriter, Node, NodeKind, UploadTarget};
+use rustdrive_s3::{S3Gateway, S3Settings, router};
+use sha2::{Digest, Sha256};
+use tower::ServiceExt;
+
+const REGION: &str = "us-east-1";
+const HOST: &str = "s3.test";
+const MIB: usize = 1024 * 1024;
+
+struct Key {
+    id: String,
+    secret: String,
+}
+
+struct Harness {
+    world: FakeWorld,
+    /// Two gateways over one store, as two nodes behind a load balancer.
+    nodes: [axum::Router; 2],
+    alice: Key,
+    reader: Key,
+    principal: Principal,
+}
+
+impl Harness {
+    fn app(&self) -> &axum::Router {
+        &self.nodes[0]
+    }
+}
+
+fn issue(authenticator: &FakeCredentialAuthenticator, principal: Principal, fill: u8) -> Key {
+    let secret = CredentialSecret::s3(&[fill; CredentialSecret::S3_BYTES]);
+    let key = Key {
+        id: principal.key_id.as_str().to_owned(),
+        secret: secret.expose().to_owned(),
+    };
+    authenticator.issue(principal, secret);
+    key
+}
+
+async fn harness() -> Harness {
+    let world = FakeWorld::new();
+    provision_keys(&world).await;
+    world.personal_drive("alice").await;
+    let authenticator = Arc::new(FakeCredentialAuthenticator::default());
+    let principal = world.principal("alice", CredentialScope::UNRESTRICTED);
+    let alice = issue(&authenticator, principal.clone(), 7);
+    let read_only = CredentialScope {
+        read_only: true,
+        root: None,
+    };
+    // Another key of alice's: the fake world derives key IDs from the subject, so rename it.
+    let mut reader_principal = world.principal("alice", read_only);
+    reader_principal.key_id = world.principal("alice-reader", read_only).key_id;
+    let reader = issue(&authenticator, reader_principal, 8);
+    let second = Services {
+        keys: ContentKeys::new(world.kms.clone()),
+        ..world.services.clone()
+    };
+    let gateway = |services: Services| {
+        let settings = S3Settings {
+            region: REGION.into(),
+            ..S3Settings::default()
+        };
+        router(S3Gateway::new(
+            Arc::new(services),
+            authenticator.clone(),
+            settings,
+        ))
+    };
+    let nodes = [gateway(world.services.clone()), gateway(second)];
+    Harness {
+        world,
+        nodes,
+        alice,
+        reader,
+        principal,
+    }
+}
+
+fn hex_sha256(data: &[u8]) -> String {
+    hex(&Sha256::digest(data))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+fn hmac(key: &[u8], data: &str) -> Vec<u8> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).unwrap();
+    mac.update(data.as_bytes());
+    mac.finalize().into_bytes().to_vec()
+}
+
+/// A request signed with AWS Signature Version 4 (header form, signed payload) whose
+/// `headers` are signed too. `query` is already canonical (sorted, encoded).
+fn signed(
+    (method, path, query): (&str, &str, &str),
+    headers: &[(&str, &str)],
+    body: &[u8],
+    key: &Key,
+) -> Request<Body> {
+    let now = time::OffsetDateTime::now_utc();
+    let date = format!(
+        "{:04}{:02}{:02}",
+        now.year(),
+        u8::from(now.month()),
+        now.day()
+    );
+    let stamp = format!(
+        "{date}T{:02}{:02}{:02}Z",
+        now.hour(),
+        now.minute(),
+        now.second()
+    );
+    let payload = hex_sha256(body);
+    let mut signed: BTreeMap<String, String> = headers
+        .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), (*v).to_owned()))
+        .collect();
+    signed.insert("host".into(), HOST.into());
+    signed.insert("x-amz-content-sha256".into(), payload.clone());
+    signed.insert("x-amz-date".into(), stamp.clone());
+    let canonical_headers = signed
+        .iter()
+        .map(|(k, v)| format!("{k}:{v}\n"))
+        .collect::<Vec<_>>()
+        .concat();
+    let names = signed.keys().cloned().collect::<Vec<_>>().join(";");
+    let canonical = format!("{method}\n{path}\n{query}\n{canonical_headers}\n{names}\n{payload}");
+    let scope = format!("{date}/{REGION}/s3/aws4_request");
+    let to_sign = format!(
+        "AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{}",
+        hex_sha256(canonical.as_bytes())
+    );
+    let mut signing = format!("AWS4{}", key.secret).into_bytes();
+    for part in [date.as_str(), REGION, "s3", "aws4_request"] {
+        signing = hmac(&signing, part);
+    }
+    let signature = hex(&hmac(&signing, &to_sign));
+    let uri = if query.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{query}")
+    };
+    let mut req = Request::builder().method(method).uri(uri);
+    for (name, value) in &signed {
+        req = req.header(name, value);
+    }
+    req.header("content-length", body.len())
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={names}, Signature={signature}",
+                key.id
+            ),
+        )
+        .body(Body::from(body.to_vec()))
+        .unwrap()
+}
+
+struct Answer {
+    status: StatusCode,
+    etag: Option<String>,
+    body: String,
+}
+
+async fn send(app: &axum::Router, req: Request<Body>) -> Answer {
+    let res: Response<Body> = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let etag = res
+        .headers()
+        .get("etag")
+        .map(|v| v.to_str().unwrap().to_owned());
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    Answer {
+        status,
+        etag,
+        body: String::from_utf8_lossy(&body).into_owned(),
+    }
+}
+
+async fn put(h: &Harness, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
+    let req = signed(("PUT", path, ""), headers, body, &h.alice);
+    send(h.app(), req).await
+}
+
+/// The text between `<tag>` and `</tag>`.
+fn element<'a>(xml: &'a str, tag: &str) -> &'a str {
+    let open = format!("<{tag}>");
+    let start = xml.find(&open).unwrap_or_else(|| panic!("{tag} in {xml}")) + open.len();
+    let end = xml[start..].find(&format!("</{tag}>")).unwrap() + start;
+    &xml[start..end]
+}
+
+async fn node_named(world: &FakeWorld, name: &str) -> Option<Node> {
+    let state = world.uow.state().await;
+    state
+        .tree
+        .nodes
+        .values()
+        .find(|n| n.name.as_str() == name && n.trash.is_none())
+        .cloned()
+}
+
+async fn content(h: &Harness, node: &Node) -> Vec<u8> {
+    let s = &h.world.services;
+    let file = locate(s, &h.principal.ctx, node.id, None).await.unwrap();
+    let opened = open(s, &file, None).await.unwrap();
+    let chunks: Vec<axum::body::Bytes> = opened.body.try_collect().await.unwrap();
+    chunks.concat()
+}
+
+async fn current_blob(world: &FakeWorld, node: &Node) -> rustdrive_domain::BlobId {
+    let state = world.uow.state().await;
+    state.versions.versions[&node.current_version.unwrap()].blob
+}
+
+#[tokio::test]
+async fn put_object_creates_the_folders_and_a_file_like_a_rest_upload() {
+    let h = harness().await;
+    let headers = [
+        ("content-type", "text/plain"),
+        ("x-amz-meta-Colour", "blue"),
+        ("x-amz-tagging", "team=red&stage=draft%201"),
+    ];
+    let answer = put(&h, "/personal/docs/2026/a.txt", &headers, b"hello").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let etag = answer.etag.expect("an ETag");
+    assert_eq!(etag.len(), 66, "a quoted SHA-256: {etag}");
+
+    let file = node_named(&h.world, "a.txt").await.unwrap();
+    assert_eq!(file.kind, NodeKind::File);
+    assert_eq!(file.mime_type.as_deref(), Some("text/plain"));
+    assert_eq!(content(&h, &file).await, b"hello");
+    assert!(node_named(&h.world, "2026").await.is_some());
+    let created = h.world.uow.events_of(EventKind::FileCreated).await;
+    assert_eq!(created.len(), 3, "docs/, 2026/ and the file");
+
+    let s = &h.world.services;
+    let tags = get_metadata(s, &h.principal.ctx, file.id, "s3.tags")
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::Value::Object(tags.doc.as_map().clone()),
+        serde_json::json!({"team": "red", "stage": "draft 1"})
+    );
+    let meta = get_metadata(s, &h.principal.ctx, file.id, "s3.meta")
+        .await
+        .unwrap();
+    assert_eq!(meta.doc.as_map()["colour"], "blue");
+
+    // Overwriting is a new version with a new ETag.
+    let again = put(&h, "/personal/docs/2026/a.txt", &[], b"bye").await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_ne!(again.etag.unwrap(), etag);
+    assert_eq!(
+        h.world.uow.events_of(EventKind::VersionCreated).await.len(),
+        1
+    );
+}
+
+/// Every committed event as (kind, whether audited, payload keys): what the audit chain and
+/// the change feed derive their rows from.
+async fn event_shapes(world: &FakeWorld) -> Vec<(EventKind, bool, Vec<String>)> {
+    let state = world.uow.state().await;
+    state
+        .events
+        .events
+        .iter()
+        .map(|e| (e.kind, e.audited, e.payload.keys().cloned().collect()))
+        .collect()
+}
+
+#[tokio::test]
+async fn put_object_commits_the_events_and_versions_of_a_rest_upload() {
+    let h = harness().await;
+    let rest = FakeWorld::new();
+    provision_keys(&rest).await;
+    let (_, root) = rest.personal_drive("alice").await;
+    let before = (event_shapes(&h.world).await, event_shapes(&rest).await);
+    assert_eq!(before.0, before.1, "the same seeded worlds");
+
+    let octets = [("content-type", "application/octet-stream")];
+    put(&h, "/personal/a.txt", &octets, b"one").await;
+    let ctx = rest.ctx("alice");
+    let first = upload_bytes(&rest, &ctx, root.id, "a.txt", b"one").await;
+    put(&h, "/personal/a.txt", &octets, b"two").await;
+    let target = UploadTarget::NewVersion {
+        file: first.node.id,
+    };
+    upload_to(&rest, &ctx, target, b"two").await;
+
+    assert_eq!(event_shapes(&h.world).await, event_shapes(&rest).await);
+    let s3_file = node_named(&h.world, "a.txt").await.unwrap();
+    let rest_file = node_named(&rest, "a.txt").await.unwrap();
+    let versions = |state: &rustdrive_application::fakes::FakeState, file: &Node| {
+        let mut numbers: Vec<_> = state
+            .versions
+            .versions
+            .values()
+            .filter(|v| v.node == file.id)
+            .map(|v| (v.number, v.size, v.mime_type.clone()))
+            .collect();
+        numbers.sort_unstable();
+        numbers
+    };
+    assert_eq!(
+        versions(&h.world.uow.state().await, &s3_file),
+        versions(&rest.uow.state().await, &rest_file)
+    );
+}
+
+#[tokio::test]
+async fn a_folder_marker_is_an_empty_folder() {
+    let h = harness().await;
+    let answer = put(&h, "/personal/empty/", &[], b"").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let folder = node_named(&h.world, "empty").await.unwrap();
+    assert_eq!(folder.kind, NodeKind::Folder);
+
+    let answer = put(&h, "/personal/full/", &[], b"data").await;
+    assert_ne!(
+        answer.status,
+        StatusCode::OK,
+        "a folder marker has no content"
+    );
+}
+
+#[tokio::test]
+async fn copy_object_reuses_the_source_blob() {
+    let h = harness().await;
+    put(
+        &h,
+        "/personal/a.txt",
+        &[("x-amz-tagging", "k=v")],
+        b"shared",
+    )
+    .await;
+    let headers = [("x-amz-copy-source", "/personal/a.txt")];
+    let answer = put(&h, "/personal/copies/b.txt", &headers, b"").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert!(
+        answer.body.contains("<CopyObjectResult>"),
+        "{}",
+        answer.body
+    );
+
+    let source = node_named(&h.world, "a.txt").await.unwrap();
+    let copy = node_named(&h.world, "b.txt").await.unwrap();
+    assert_eq!(
+        current_blob(&h.world, &source).await,
+        current_blob(&h.world, &copy).await
+    );
+    assert_eq!(content(&h, &copy).await, b"shared");
+    let tags = get_metadata(&h.world.services, &h.principal.ctx, copy.id, "s3.tags")
+        .await
+        .unwrap();
+    assert_eq!(
+        tags.doc.as_map()["k"],
+        "v",
+        "COPY carries the source's tags"
+    );
+
+    let headers = [("x-amz-copy-source", "/personal/missing.txt")];
+    let answer = put(&h, "/personal/c.txt", &headers, b"").await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND, "{}", answer.body);
+    assert!(answer.body.contains("NoSuchKey"), "{}", answer.body);
+}
+
+#[tokio::test]
+async fn delete_object_trashes_and_is_idempotent() {
+    let h = harness().await;
+    put(&h, "/personal/a.txt", &[], b"a").await;
+    for _ in 0..2 {
+        let req = signed(("DELETE", "/personal/a.txt", ""), &[], b"", &h.alice);
+        let answer = send(h.app(), req).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+    }
+    assert!(node_named(&h.world, "a.txt").await.is_none());
+    assert_eq!(h.world.uow.events_of(EventKind::FileTrashed).await.len(), 1);
+}
+
+#[tokio::test]
+async fn delete_objects_reports_each_key() {
+    let h = harness().await;
+    put(&h, "/personal/a.txt", &[], b"a").await;
+    put(&h, "/personal/b.txt", &[], b"b").await;
+    let xml = "<Delete><Object><Key>a.txt</Key></Object><Object><Key>b.txt</Key></Object>\
+               <Object><Key>missing.txt</Key></Object></Delete>";
+    let req = signed(
+        ("POST", "/personal", "delete="),
+        &[],
+        xml.as_bytes(),
+        &h.alice,
+    );
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(
+        answer.body.matches("<Deleted>").count(),
+        3,
+        "{}",
+        answer.body
+    );
+    assert!(node_named(&h.world, "a.txt").await.is_none());
+    assert!(node_named(&h.world, "b.txt").await.is_none());
+}
+
+#[tokio::test]
+async fn a_read_only_key_cannot_write() {
+    let h = harness().await;
+    let req = signed(("PUT", "/personal/a.txt", ""), &[], b"a", &h.reader);
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
+    assert!(answer.body.contains("AccessDenied"), "{}", answer.body);
+    assert!(node_named(&h.world, "a.txt").await.is_none());
+}
+
+async fn create_upload(h: &Harness, path: &str) -> String {
+    let req = signed(("POST", path, "uploads="), &[], b"", &h.alice);
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    element(&answer.body, "UploadId").to_owned()
+}
+
+async fn upload_part(
+    h: &Harness,
+    node: usize,
+    path: &str,
+    id: &str,
+    number: u16,
+    data: &[u8],
+) -> String {
+    let query = format!("partNumber={number}&uploadId={id}");
+    let req = signed(("PUT", path, &query), &[], data, &h.alice);
+    let answer = send(&h.nodes[node], req).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    answer.etag.expect("a part ETag")
+}
+
+fn completion(parts: &[(u16, &str)]) -> String {
+    let parts = parts
+        .iter()
+        .map(|(n, etag)| format!("<Part><PartNumber>{n}</PartNumber><ETag>{etag}</ETag></Part>"))
+        .collect::<Vec<_>>()
+        .concat();
+    format!("<CompleteMultipartUpload>{parts}</CompleteMultipartUpload>")
+}
+
+fn pattern(len: usize, seed: u8) -> Vec<u8> {
+    (0..len)
+        .map(|i| u8::try_from(i % 251).unwrap().wrapping_add(seed))
+        .collect()
+}
+
+#[tokio::test]
+async fn multipart_parts_arrive_out_of_order_on_two_nodes() {
+    let h = harness().await;
+    let path = "/personal/big/video.bin";
+    let id = create_upload(&h, path).await;
+    let one = pattern(5 * MIB, 1);
+    let two = pattern(1000, 2);
+
+    let e2 = upload_part(&h, 1, path, &id, 2, &two).await;
+    let earlier = upload_part(&h, 0, path, &id, 1, b"too small, and resent").await;
+    let e1 = upload_part(&h, 0, path, &id, 1, &one).await;
+    assert_ne!(earlier, e1);
+
+    let query = format!("uploadId={id}");
+    let req = signed(("GET", path, &query), &[], b"", &h.alice);
+    let listed = send(&h.nodes[1], req).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert_eq!(listed.body.matches("<Part>").count(), 2, "{}", listed.body);
+
+    let xml = completion(&[(1, &e1), (2, &e2)]);
+    let req = signed(("POST", path, &query), &[], xml.as_bytes(), &h.alice);
+    let answer = send(&h.nodes[1], req).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert!(answer.body.contains("<ETag>"), "{}", answer.body);
+
+    let file = node_named(&h.world, "video.bin").await.unwrap();
+    assert_eq!(content(&h, &file).await, [one, two].concat());
+    let state = h.world.uow.state().await;
+    assert!(state.s3_multipart.uploads.is_empty());
+    let staged: Vec<_> = state
+        .s3_multipart
+        .orphans
+        .iter()
+        .filter(|o| h.world.blobs.object(&o.staging_key).is_some())
+        .collect();
+    assert!(staged.is_empty(), "the parts' objects are deleted");
+
+    let req = signed(("POST", path, &query), &[], xml.as_bytes(), &h.alice);
+    let answer = send(h.app(), req).await;
+    assert!(answer.body.contains("NoSuchUpload"), "{}", answer.body);
+}
+
+#[tokio::test]
+async fn completion_reports_s3_part_errors() {
+    let h = harness().await;
+    let path = "/personal/a.bin";
+    let id = create_upload(&h, path).await;
+    let e1 = upload_part(&h, 0, path, &id, 1, b"small").await;
+    let e2 = upload_part(&h, 1, path, &id, 2, b"last").await;
+    let query = format!("uploadId={id}");
+    let cases = [
+        (completion(&[(1, &e1), (2, &e2)]), "EntityTooSmall"),
+        (completion(&[(2, &e2), (1, &e1)]), "InvalidPartOrder"),
+        (completion(&[(1, &e2)]), "InvalidPart"),
+    ];
+    for (xml, code) in cases {
+        let req = signed(("POST", path, &query), &[], xml.as_bytes(), &h.alice);
+        let answer = send(h.app(), req).await;
+        assert_eq!(
+            answer.status,
+            StatusCode::BAD_REQUEST,
+            "{code}: {}",
+            answer.body
+        );
+        assert!(
+            answer.body.contains(&format!("<Code>{code}</Code>")),
+            "{}",
+            answer.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn abort_leaves_nothing_behind() {
+    let h = harness().await;
+    let path = "/personal/gone/a.bin";
+    let id = create_upload(&h, path).await;
+    upload_part(&h, 0, path, &id, 1, b"one").await;
+    upload_part(&h, 1, path, &id, 2, b"two").await;
+
+    let req = signed(("GET", "/personal", "uploads="), &[], b"", &h.alice);
+    let listed = send(h.app(), req).await;
+    assert!(listed.body.contains(&id), "{}", listed.body);
+
+    let query = format!("uploadId={id}");
+    let req = signed(("DELETE", path, &query), &[], b"", &h.alice);
+    let answer = send(&h.nodes[1], req).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+
+    assert!(node_named(&h.world, "a.bin").await.is_none());
+    assert!(node_named(&h.world, "gone").await.is_none());
+    let state = h.world.uow.state().await;
+    assert!(state.versions.versions.is_empty());
+    assert!(state.s3_multipart.parts.is_empty());
+    assert!(
+        state
+            .s3_multipart
+            .orphans
+            .iter()
+            .all(|o| h.world.blobs.object(&o.staging_key).is_none()),
+        "no staged object"
+    );
+    drop(state);
+
+    let req = signed(("DELETE", path, &query), &[], b"", &h.alice);
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND, "{}", answer.body);
+    assert!(answer.body.contains("NoSuchUpload"), "{}", answer.body);
+}
+
+#[tokio::test]
+async fn tags_round_trip_and_rest_cannot_write_them() {
+    let h = harness().await;
+    put(&h, "/personal/a.txt", &[], b"a").await;
+    let xml = "<Tagging><TagSet><Tag><Key>team</Key><Value>red</Value></Tag></TagSet></Tagging>";
+    let req = signed(
+        ("PUT", "/personal/a.txt", "tagging="),
+        &[],
+        xml.as_bytes(),
+        &h.alice,
+    );
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+
+    let req = signed(("GET", "/personal/a.txt", "tagging="), &[], b"", &h.alice);
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert!(
+        answer.body.contains("<Key>team</Key><Value>red</Value>"),
+        "{}",
+        answer.body
+    );
+
+    // REST reads them (`GET /v1/files/{id}/metadata/s3.tags`) but cannot write them.
+    let file = node_named(&h.world, "a.txt").await.unwrap();
+    let s = &h.world.services;
+    let ctx = &h.principal.ctx;
+    let tags = get_metadata(s, ctx, file.id, "s3.tags").await.unwrap();
+    assert_eq!(tags.doc.as_map()["team"], "red");
+    let rest = WriteMetadata {
+        node: file.id,
+        namespace: "s3.tags".into(),
+        writer: MetadataWriter::User,
+        change: Change::Replace(serde_json::json!({"team": "blue"})),
+    };
+    let err = write_metadata(s, ctx, rest, |_| Ok(())).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Forbidden);
+
+    let req = signed(
+        ("DELETE", "/personal/a.txt", "tagging="),
+        &[],
+        b"",
+        &h.alice,
+    );
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+    let req = signed(("GET", "/personal/a.txt", "tagging="), &[], b"", &h.alice);
+    let answer = send(h.app(), req).await;
+    assert!(!answer.body.contains("<Tag>"), "{}", answer.body);
+
+    let many = (0..11)
+        .map(|i| format!("<Tag><Key>k{i}</Key><Value>v</Value></Tag>"))
+        .collect::<Vec<_>>()
+        .concat();
+    let xml = format!("<Tagging><TagSet>{many}</TagSet></Tagging>");
+    let req = signed(
+        ("PUT", "/personal/a.txt", "tagging="),
+        &[],
+        xml.as_bytes(),
+        &h.alice,
+    );
+    let answer = send(h.app(), req).await;
+    assert!(answer.body.contains("InvalidTag"), "{}", answer.body);
+}
+
+#[tokio::test]
+async fn bucket_policy_and_object_lock_are_not_implemented() {
+    let h = harness().await;
+    let policy = br#"{"Version":"2012-10-17","Statement":[]}"#;
+    let lock = b"<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled>\
+                 </ObjectLockConfiguration>";
+    for (query, body) in [("policy=", &policy[..]), ("object-lock=", &lock[..])] {
+        let req = signed(("PUT", "/personal", query), &[], body, &h.alice);
+        let answer = send(h.app(), req).await;
+        assert_eq!(
+            answer.status,
+            StatusCode::NOT_IMPLEMENTED,
+            "{query}: {}",
+            answer.body
+        );
+        assert!(
+            answer.body.contains("<Code>NotImplemented</Code>"),
+            "{}",
+            answer.body
+        );
+    }
+}

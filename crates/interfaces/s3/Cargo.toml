@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
+futures.workspace = true
 rustdrive-application.workspace = true
 rustdrive-domain.workspace = true
 s3s.workspace = true
@@ -23,7 +24,8 @@ tracing.workspace = true
 http-body-util.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-# SigV4 signing in tests/skeleton.rs.
+# SigV4 signing in tests/skeleton.rs and tests/write.rs.
 hmac.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 time.workspace = true

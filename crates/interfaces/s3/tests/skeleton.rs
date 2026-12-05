@@ -40,6 +40,7 @@ fn harness() -> Harness {
         authenticator.clone(),
         S3Settings {
             region: REGION.into(),
+            ..S3Settings::default()
         },
     );
     Harness {
@@ -212,14 +213,6 @@ async fn supported_operations_answer_not_implemented_until_their_stream_lands() 
         ("GET", "/", "", "ListBuckets"),
         ("GET", "/personal", "list-type=2", "ListObjectsV2"),
         ("GET", "/personal/a.txt", "", "GetObject"),
-        ("PUT", "/personal/a.txt", "", "PutObject"),
-        (
-            "POST",
-            "/personal/a.txt",
-            "uploads=",
-            "CreateMultipartUpload",
-        ),
-        ("GET", "/personal/a.txt", "tagging=", "GetObjectTagging"),
     ];
     for (method, path, query, operation) in cases {
         let req = signed(method, path, query, b"", &h.key, &h.secret);
