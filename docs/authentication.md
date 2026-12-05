@@ -68,9 +68,21 @@ Each route declares its scope and, where needed, its permission in the handler s
 | `/v1/admin/keys/*` | `rustdrive:admin` | `drive.admin.keys` |
 | `/v1/admin/jobs/*` | `rustdrive:admin` | `drive.admin.jobs` |
 
+## Signing in from a terminal (CLI and TUI)
+
+The CLI and the TUI sign in through `rustdrive_client::auth` (phase 4b, decision D-4b.5 C10), hand-written over the client's `reqwest`:
+
+1. **Discovery.** `<server>/.well-known/oauth-protected-resource` (RFC 9728) names the issuer (`authorization_servers`) and the public client the CLI signs in as (`rustdrive_cli_client_id`); `--issuer` and `--client-id` override them, and with both the server is not asked. The issuer's `/.well-known/openid-configuration` must name the same `issuer`. Every OAuth URL must be HTTPS, or HTTP on a loopback address.
+2. **Device grant** (RFC 8628). The CLI asks for `openid profile email roles offline_access rustdrive:read rustdrive:write rustdrive:share` (not `rustdrive:admin`) unless told otherwise, shows the verification URL and user code, and polls the token endpoint at the issuer's interval (5 s by default, 5 s longer after each `slow_down`). `access_denied`, `expired_token` or the code's lifetime running out end the login with an error, and nothing is stored.
+3. **Refresh.** An access token within 60 s of its expiry is refreshed before use. A rotated refresh token is saved before the new access token is used, so a crash never loses the only valid one. A refused refresh token (`invalid_grant`) means signing in again.
+4. **Sign-out** deletes the stored session first, then revokes the refresh token (RFC 7009), so a failed revocation still leaves nothing on the machine.
+
+Sessions are stored per server URL (a trailing `/` ignored) in the OS keychain (service `rustdrive`: macOS Keychain, Windows Credential Manager, the Secret Service elsewhere) when one answers, else in `$XDG_CONFIG_HOME/rustdrive/tokens.json` (default `~/.config/rustdrive/tokens.json`), written whole through a temporary file with mode 0600 in a 0700 directory. The client crate also keeps the tus upload resume cache in `$XDG_CACHE_HOME/rustdrive/uploads.json` and change-feed cursors in `$XDG_STATE_HOME/rustdrive/cursor-<tenant>[-<label>]` (defaults under `~/.cache` and `~/.local/state`).
+
 ## Tests
 
 - `cargo test -p rustdrive-auth-pyloros` runs the verifier against a local fake issuer with generated keys: valid, expired, not yet valid, wrong audience or issuer, bad signature, `alg` confusion, rotated key, throttled unknown-kid refreshes, JWKS outage (failing and hanging), a moved JWKS, introspection, and the discovery and introspection back-off.
 - `crates/interfaces/http/tests/auth.rs` covers tenant selection (primary, second and non-member organization), absent role claims, the role × endpoint table (including the permission denials) and the scope × endpoint table.
 - `crates/bin/rustdrive/tests/support/issuer.rs` is a test issuer (discovery, a JWKS with a key generated at start, member tokens) for tests that run the real binary, and for the CI smoke job through the `test_issuer` example. The server verifies its tokens like Pyloros tokens ([ci.md](ci.md#smoke-tests)).
 - Against a running Pyloros (skipped unless set): `RUSTDRIVE_TEST_PYLOROS_ISSUER=http://127.0.0.1:28000` checks that the live JWKS is fetched and a forged token is rejected. Add `RUSTDRIVE_TEST_PYLOROS_TOKEN=$(deploy/pyloros/login.sh member)` and `RUSTDRIVE_TEST_PYLOROS_ROLES_CLIENT_ID` (the service client ID) to verify a real token and its role. `RUSTDRIVE_TEST_PYLOROS_AUDIENCE` overrides the audience (default `rustdrive-api`).
+- `crates/client/tests/auth.rs` runs the terminal sign-in against a mock OIDC server on a paused clock: discovery and its overrides, approval after `authorization_pending` and `slow_down` (with the exact polling intervals), denial, an expired code, refresh-token rotation, sign-out with revocation. The token stores (0600 file, keychain behind an in-memory mock) are unit-tested in `crates/client/src/auth/store.rs`. With `RUSTDRIVE_TEST_PYLOROS_ISSUER` and `RUSTDRIVE_TEST_PYLOROS_CLI_CLIENT_ID` (`RUSTDRIVE_PYLOROS_CLI_CLIENT_ID` from `deploy/.env.local`) set, it also starts a device authorization at Pyloros, sees it pending and revokes a token.

@@ -14,6 +14,7 @@
 
 mod admin;
 mod annotations;
+pub mod auth;
 mod changes;
 mod client;
 mod comments;
@@ -25,6 +26,7 @@ mod files;
 mod groups;
 mod labels;
 mod links;
+mod local_files;
 mod metadata;
 mod pagination;
 mod search;

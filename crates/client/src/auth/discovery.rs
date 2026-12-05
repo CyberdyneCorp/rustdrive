@@ -1,0 +1,206 @@
+//! Finding the authorization server: the Rustdrive server's protected-resource document
+//! (RFC 9728) names the issuer and the CLI's client ID, and the issuer's OpenID configuration
+//! names its endpoints.
+
+use std::net::IpAddr;
+
+use reqwest::{StatusCode, Url};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use super::error::AuthError;
+use super::store::server_key;
+
+/// Path of the protected-resource document under the server's base URL (decision C10).
+const PROTECTED_RESOURCE_PATH: &str = ".well-known/oauth-protected-resource";
+/// Path of the OpenID configuration under the issuer (OpenID Connect Discovery 1.0).
+const OPENID_CONFIGURATION_PATH: &str = ".well-known/openid-configuration";
+
+/// What `login` learns from the Rustdrive server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerAuth {
+    /// The authorization server (the first of `authorization_servers`).
+    pub issuer: String,
+    /// The public OAuth client the CLI and TUI sign in as (`rustdrive_cli_client_id`).
+    pub client_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ProtectedResource {
+    #[serde(default)]
+    authorization_servers: Vec<String>,
+    #[serde(default)]
+    rustdrive_cli_client_id: Option<String>,
+}
+
+/// The issuer's endpoints the device flow, refresh and sign-out use.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ProviderMetadata {
+    pub issuer: String,
+    pub token_endpoint: String,
+    /// Absent when the issuer does not offer the device grant; login then fails.
+    #[serde(default)]
+    pub device_authorization_endpoint: Option<String>,
+    /// Absent when the issuer offers no revocation; sign-out then only forgets the tokens.
+    #[serde(default)]
+    pub revocation_endpoint: Option<String>,
+}
+
+/// Reads `<server>/.well-known/oauth-protected-resource`.
+pub async fn discover_server(
+    http: &reqwest::Client,
+    server: &str,
+) -> Result<ServerAuth, AuthError> {
+    let url = well_known(&server_key(server), PROTECTED_RESOURCE_PATH)?;
+    let document: ProtectedResource = get_json(http, url).await?;
+    let issuer = document
+        .authorization_servers
+        .into_iter()
+        .next()
+        .ok_or_else(|| AuthError::Discovery(format!("{server} names no authorization server")))?;
+    require_secure(&issuer)?;
+    Ok(ServerAuth {
+        issuer,
+        client_id: document.rustdrive_cli_client_id,
+    })
+}
+
+impl ProviderMetadata {
+    /// Reads `<issuer>/.well-known/openid-configuration`. Its `issuer` must be the one asked
+    /// for, and every endpoint must be secure.
+    pub async fn discover(http: &reqwest::Client, issuer: &str) -> Result<Self, AuthError> {
+        require_secure(issuer)?;
+        let url = well_known(issuer, OPENID_CONFIGURATION_PATH)?;
+        let metadata: Self = get_json(http, url).await?;
+        if trim_slash(&metadata.issuer) != trim_slash(issuer) {
+            return Err(AuthError::Discovery(format!(
+                "the configuration of {issuer} names another issuer, {}",
+                metadata.issuer
+            )));
+        }
+        metadata.check_endpoints()?;
+        Ok(metadata)
+    }
+
+    fn check_endpoints(&self) -> Result<(), AuthError> {
+        require_secure(&self.token_endpoint)?;
+        for endpoint in [
+            &self.device_authorization_endpoint,
+            &self.revocation_endpoint,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            require_secure(endpoint)?;
+        }
+        Ok(())
+    }
+}
+
+/// Tokens and codes travel to these URLs, so they must use HTTPS, or HTTP on a loopback
+/// address (a local stack).
+pub(crate) fn require_secure(url: &str) -> Result<(), AuthError> {
+    let parsed = Url::parse(url).map_err(|e| AuthError::Discovery(format!("{url}: {e}")))?;
+    let secure = match parsed.scheme() {
+        "https" => true,
+        "http" => is_loopback(&parsed),
+        _ => false,
+    };
+    if secure {
+        Ok(())
+    } else {
+        Err(AuthError::Discovery(format!(
+            "{url} is not HTTPS (plain HTTP is allowed on loopback addresses only)"
+        )))
+    }
+}
+
+fn is_loopback(url: &Url) -> bool {
+    match url.host_str() {
+        Some("localhost") => true,
+        Some(host) => host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => false,
+    }
+}
+
+/// `<base>/<path>`, keeping any path prefix of `base`.
+fn well_known(base: &str, path: &str) -> Result<Url, AuthError> {
+    let joined = format!("{}/{path}", trim_slash(base));
+    Url::parse(&joined).map_err(|e| AuthError::Discovery(format!("{base}: {e}")))
+}
+
+fn trim_slash(url: &str) -> &str {
+    url.trim_end_matches('/')
+}
+
+async fn get_json<T: DeserializeOwned>(http: &reqwest::Client, url: Url) -> Result<T, AuthError> {
+    let response = http.get(url.clone()).send().await?;
+    let status = response.status();
+    if status != StatusCode::OK {
+        return Err(AuthError::Discovery(format!("{url} answered {status}")));
+    }
+    let body = response.bytes().await?;
+    serde_json::from_slice(&body).map_err(|e| AuthError::Discovery(format!("{url}: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn https_or_loopback_http_only() {
+        for ok in [
+            "https://id.example.com",
+            "http://127.0.0.1:28000",
+            "http://localhost:8080/realm",
+            "http://[::1]:9000",
+        ] {
+            assert!(require_secure(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://id.example.com",
+            "http://10.0.0.5",
+            "ftp://127.0.0.1",
+            "not a url",
+        ] {
+            assert!(
+                matches!(require_secure(bad), Err(AuthError::Discovery(_))),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn well_known_paths_keep_the_base_path() {
+        assert_eq!(
+            well_known("https://drive.example.com/", PROTECTED_RESOURCE_PATH)
+                .unwrap()
+                .as_str(),
+            "https://drive.example.com/.well-known/oauth-protected-resource"
+        );
+        assert_eq!(
+            well_known("https://id.example.com/realms/a", OPENID_CONFIGURATION_PATH)
+                .unwrap()
+                .as_str(),
+            "https://id.example.com/realms/a/.well-known/openid-configuration"
+        );
+    }
+
+    #[test]
+    fn insecure_endpoints_in_the_configuration_are_refused() {
+        let metadata = ProviderMetadata {
+            issuer: "https://id.example.com".into(),
+            token_endpoint: "https://id.example.com/token".into(),
+            device_authorization_endpoint: Some("http://id.example.com/device".into()),
+            revocation_endpoint: None,
+        };
+        assert!(matches!(
+            metadata.check_endpoints(),
+            Err(AuthError::Discovery(_))
+        ));
+    }
+}
