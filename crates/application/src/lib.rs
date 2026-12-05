@@ -11,15 +11,18 @@
 //! - [`metadata_schemas`]: the JSON Schema validator adapter (in-process, no I/O).
 //! - `fakes` (feature `fakes`): in-memory implementations of every port.
 //! - `rebac_contract` (feature `fakes`): the contract suite every `RebacPort` adapter passes.
+//! - [`credentials`]: who an S3 or WebDAV credential acts as (phase 4a).
 
 pub mod audit;
 pub mod auth;
 pub mod authz;
 pub mod content;
 pub mod context;
+pub mod credentials;
 pub mod error;
 pub mod jobs;
 pub mod metadata_schemas;
+pub mod not_wired;
 pub mod outbox;
 pub mod ports;
 #[cfg(any(test, feature = "fakes"))]

@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    Drive, DriveId, DriveKind, DriveMember, DriveRole, NewNode, Node, NodeKind, NodeName,
-    SubjectId, TenantId,
+    Drive, DriveId, DriveKind, DriveMember, DriveRole, DriveSlug, NewNode, Node, NodeKind,
+    NodeName, SubjectId, TenantId,
 };
 
 use super::{FakeTx, paginate};
@@ -62,11 +62,45 @@ impl DriveRepo for FakeTx {
             .cloned())
     }
 
+    async fn by_slug(
+        &mut self,
+        tenant: TenantId,
+        slug: &DriveSlug,
+    ) -> Result<Option<Drive>, AppError> {
+        let drives = &self.state().drives.drives;
+        Ok(drives
+            .values()
+            .find(|d| d.tenant == tenant && &d.slug == slug)
+            .cloned())
+    }
+
+    async fn slugs_like(
+        &mut self,
+        tenant: TenantId,
+        base: &DriveSlug,
+    ) -> Result<Vec<DriveSlug>, AppError> {
+        let suffixed = format!("{}-", base.as_str());
+        let numbered = |s: &str| {
+            s.strip_prefix(suffixed.as_str())
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let drives = &self.state().drives.drives;
+        Ok(drives
+            .values()
+            .filter(|d| d.tenant == tenant)
+            .filter(|d| &d.slug == base || numbered(d.slug.as_str()))
+            .map(|d| d.slug.clone())
+            .collect())
+    }
+
     async fn insert_if_absent(&mut self, drive: &Drive) -> Result<bool, AppError> {
         if let DriveKind::Personal { owner } = &drive.kind
             && self.personal(drive.tenant, owner).await?.is_some()
         {
             return Ok(false);
+        }
+        if self.by_slug(drive.tenant, &drive.slug).await?.is_some() {
+            return Err(AppError::conflict("another drive has this slug"));
         }
         let root = root_of(drive)?;
         let state = self.state();

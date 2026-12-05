@@ -12,7 +12,7 @@ use rustdrive_domain::{DomainError, LinkGone, QueryError, RequestGone, SubjectId
 
 use crate::ports::blob_store::BlobError;
 
-/// Every error code of phases 1 to 3. The wire names are stable. [`ErrorCode::Quarantined`]
+/// Every error code of phases 1 to 4a. The wire names are stable. [`ErrorCode::Quarantined`]
 /// is internal: it never reaches a client, which sees `not_found` instead (decision B9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
@@ -50,10 +50,12 @@ pub enum ErrorCode {
     SchemaViolation,
     InvalidAnchor,
     InvalidMention,
+    /// A WebDAV lock held by someone else blocks the write (423, decision C14 of D-4a.6).
+    Locked,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 34] = [
+    pub const ALL: [ErrorCode; 35] = [
         ErrorCode::InvalidRequest,
         ErrorCode::Unauthenticated,
         ErrorCode::InsufficientScope,
@@ -88,6 +90,7 @@ impl ErrorCode {
         ErrorCode::SchemaViolation,
         ErrorCode::InvalidAnchor,
         ErrorCode::InvalidMention,
+        ErrorCode::Locked,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -126,6 +129,7 @@ impl ErrorCode {
             ErrorCode::SchemaViolation => "schema_violation",
             ErrorCode::InvalidAnchor => "invalid_anchor",
             ErrorCode::InvalidMention => "invalid_mention",
+            ErrorCode::Locked => "locked",
         }
     }
 }
@@ -223,6 +227,22 @@ impl AppError {
             RequestGone::Closed => "the file request is closed",
         };
         Self::new(ErrorCode::LinkGone, detail)
+    }
+
+    /// 501: `what` arrives with a later work stream.
+    pub fn not_implemented(what: &'static str) -> Self {
+        Self::new(
+            ErrorCode::NotImplemented,
+            format!("{what} is not implemented in this build"),
+        )
+    }
+
+    /// 423: a WebDAV lock held by someone else covers the node (decision C14 of D-4a.6).
+    pub fn locked() -> Self {
+        Self::new(
+            ErrorCode::Locked,
+            "the item is locked by another user; retry once the lock is released",
+        )
     }
 
     /// 429 with `Retry-After`.
@@ -327,7 +347,10 @@ impl From<DomainError> for AppError {
             | DomainError::TooManyMentions { .. }
             | DomainError::NotAFile
             | DomainError::InvalidKeyPath
-            | DomainError::UnknownField => ErrorCode::InvalidRequest,
+            | DomainError::UnknownField
+            | DomainError::InvalidCredential(_)
+            | DomainError::InvalidSlug
+            | DomainError::InvalidLockToken => ErrorCode::InvalidRequest,
         };
         let detail = match &err {
             // The node ID is the caller's own; still, keep details generic.

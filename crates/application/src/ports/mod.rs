@@ -60,6 +60,14 @@ pub mod upload_repo;
 pub mod version_history;
 pub mod version_writer;
 pub mod virus_scan;
+// Phase 4a (S3 and WebDAV, decision C3 of D-4a.6).
+pub mod bucket_alias_repo;
+pub mod credential_authenticator;
+pub mod credential_store;
+pub mod dav_lock_repo;
+pub mod multipart_repo;
+pub mod object_key_index;
+pub mod role_directory;
 
 pub use annotation_repo::{AnnotationFilter, AnnotationRepo};
 pub use audit_log::AuditLog;
@@ -107,3 +115,11 @@ pub use upload_repo::UploadRepo;
 pub use version_history::VersionHistory;
 pub use version_writer::VersionWriter;
 pub use virus_scan::{ScanVerdict, VirusScanPort};
+// Phase 4a.
+pub use bucket_alias_repo::BucketAliasRepo;
+pub use credential_authenticator::{CredentialAuthenticator, Presented};
+pub use credential_store::{CredentialStore, StoredCredential, StoredSecret};
+pub use dav_lock_repo::DavLockRepo;
+pub use multipart_repo::{MultipartPart, MultipartRepo, MultipartUpload};
+pub use object_key_index::{KeyEntry, KeyQuery, ObjectKeyIndex};
+pub use role_directory::{RoleDirectory, RoleGrant};

@@ -6,7 +6,7 @@ use rustdrive_domain::{Access, DomainError, DriveId, EventKind, NewEvent, NodeId
 use super::{Listing, list_all, lock_node, remove_subtree};
 use crate::context::RequestContext;
 use crate::error::AppError;
-use crate::usecases::{Services, access};
+use crate::usecases::{Services, access, locks};
 
 /// Deletes a node, its subtree, their versions and stars for good, releases their blob
 /// references, and records `file.deleted` (audited). The node may be live or trashed. Items
@@ -19,6 +19,7 @@ pub async fn delete_node(s: &Services, ctx: &RequestContext, id: NodeId) -> Resu
     if node.is_root() {
         return Err(DomainError::DriveRoot.into());
     }
+    locks::ensure_writable(tx.as_mut(), ctx, id, s.clock.now()).await?;
     let removed = remove_subtree(tx.as_mut(), ctx.tenant, id).await?;
     let event = NewEvent::new(
         ctx.tenant,

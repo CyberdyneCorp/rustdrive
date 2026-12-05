@@ -201,6 +201,7 @@ async fn other_tenant(world: &FakeWorld, subject: &str) -> (RequestContext, Node
                     owner: SubjectId::new(subject),
                 },
                 name: "My Drive".into(),
+                slug: rustdrive_domain::DriveSlug::personal(drive),
                 root: root.id,
                 created_by: SubjectId::new(subject),
                 created_at: at,

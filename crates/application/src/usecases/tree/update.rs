@@ -11,7 +11,7 @@ use crate::outbox::tuples::{enqueue, reparent};
 use crate::outbox::undo::MoveBack;
 use crate::ports::OutboxId;
 use crate::uow::Tx;
-use crate::usecases::{Services, access};
+use crate::usecases::{Services, access, locks};
 
 /// Changes to one node. `None` leaves a property unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +183,7 @@ async fn apply(
     if node == before && target.is_none() {
         return Ok(Vec::new());
     }
+    locks::ensure_writable(tx, ctx, before.id, s.clock.now()).await?;
     if before.is_root() && (renamed || target.is_some()) {
         return Err(DomainError::DriveRoot.into());
     }

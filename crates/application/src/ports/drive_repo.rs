@@ -5,7 +5,7 @@
 //! caller's own role under the drive's row lock (see `usecases::drives`).
 
 use async_trait::async_trait;
-use rustdrive_domain::{Drive, DriveId, DriveMember, SubjectId, TenantId};
+use rustdrive_domain::{Drive, DriveId, DriveMember, DriveSlug, SubjectId, TenantId};
 
 use crate::error::AppError;
 use crate::ports::page::{Page, PageRequest};
@@ -32,11 +32,27 @@ pub trait DriveRepo: Send {
         owner: &SubjectId,
     ) -> Result<Option<Drive>, AppError>;
 
+    /// The drive whose slug is `slug` (phase 4a, decision C6 of D-4a.6).
+    async fn by_slug(
+        &mut self,
+        tenant: TenantId,
+        slug: &DriveSlug,
+    ) -> Result<Option<Drive>, AppError>;
+
+    /// The slugs in `tenant` that are `base` or `base-<n>`: what
+    /// [`DriveSlug::first_free`] steps over when a new shared drive is named.
+    async fn slugs_like(
+        &mut self,
+        tenant: TenantId,
+        base: &DriveSlug,
+    ) -> Result<Vec<DriveSlug>, AppError>;
+
     /// Inserts `drive` together with its root folder (ID `drive.root`, named after the drive at
     /// creation, created by `drive.created_by`) and returns `true`. Roots cannot be renamed, so
     /// [`Self::rename`] leaves the root's name as it was; the drive's name is the one to show. Returns `false` and inserts nothing
     /// when it would be a second personal drive of the same owner (a concurrent first request
-    /// won). Fails with `invalid_request` when the drive name is not a valid node name.
+    /// won). Fails with `invalid_request` when the drive name is not a valid node name, and
+    /// `conflict` when another drive of the tenant has the slug (a concurrent creation took it).
     async fn insert_if_absent(&mut self, drive: &Drive) -> Result<bool, AppError>;
 
     async fn rename(&mut self, tenant: TenantId, id: DriveId, name: &str) -> Result<(), AppError>;

@@ -50,6 +50,14 @@ mod upload_repo;
 mod version_history;
 mod version_writer;
 mod virus_scan;
+// Phase 4a.
+mod bucket_alias_repo;
+mod credential_authenticator;
+mod credential_store;
+mod dav_lock_repo;
+mod multipart_repo;
+mod object_key_index;
+mod role_directory;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -57,9 +65,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    Cipher, Drive, DriveId, DriveKind, DriveMember, DriveRole, Event, EventKind, NewNode, Node,
-    NodeId, NodeKind, NodeName, OrgId, Permission, Role, Scope, SubjectId, Tenant, TenantId,
-    Timestamp,
+    Cipher, Drive, DriveId, DriveKind, DriveMember, DriveRole, DriveSlug, Event, EventKind,
+    NewNode, Node, NodeId, NodeKind, NodeName, OrgId, Permission, Role, Scope, SubjectId, Tenant,
+    TenantId, Timestamp,
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
@@ -103,6 +111,13 @@ pub use tree_repo::NodeTable;
 pub use upload_repo::UploadTable;
 pub use version_writer::VersionTable;
 pub use virus_scan::{EICAR, FakeVirusScan};
+// Phase 4a.
+pub use bucket_alias_repo::BucketAliasTable;
+pub use credential_authenticator::FakeCredentialAuthenticator;
+pub use credential_store::CredentialTable;
+pub use dav_lock_repo::DavLockTable;
+pub use multipart_repo::MultipartTable;
+pub use role_directory::FakeRoleDirectory;
 
 use crate::context::RequestContext;
 use crate::error::AppError;
@@ -144,6 +159,11 @@ pub struct FakeState {
     pub labels: LabelTable,
     pub annotations: AnnotationTable,
     pub comments: CommentTable,
+    // Phase 4a.
+    pub credentials: CredentialTable,
+    pub bucket_aliases: BucketAliasTable,
+    pub dav_locks: DavLockTable,
+    pub s3_multipart: MultipartTable,
 }
 
 /// The fake database.
@@ -319,6 +339,21 @@ impl Tx for FakeTx {
         self
     }
     fn comments(&mut self) -> &mut dyn CommentRepo {
+        self
+    }
+    fn credentials(&mut self) -> &mut dyn crate::ports::CredentialStore {
+        self
+    }
+    fn bucket_aliases(&mut self) -> &mut dyn crate::ports::BucketAliasRepo {
+        self
+    }
+    fn dav_locks(&mut self) -> &mut dyn crate::ports::DavLockRepo {
+        self
+    }
+    fn s3_multipart(&mut self) -> &mut dyn crate::ports::MultipartRepo {
+        self
+    }
+    fn object_keys(&mut self) -> &mut dyn crate::ports::ObjectKeyIndex {
         self
     }
 
@@ -500,6 +535,27 @@ impl FakeWorld {
         }
     }
 
+    /// An S3 or WebDAV caller: `subject` as a member, through a credential with `scope`
+    /// (phase 4a). The key ID is derived from the subject, so each subject has one.
+    pub fn principal(
+        &self,
+        subject: &str,
+        scope: crate::credentials::CredentialScope,
+    ) -> crate::credentials::Principal {
+        let ctx = RequestContext {
+            scopes: scope.token_scopes(),
+            ..self.ctx(subject)
+        };
+        let seed = subject.bytes().fold(0u8, u8::wrapping_add);
+        crate::credentials::Principal {
+            ctx,
+            scope,
+            key_id: rustdrive_domain::KeyId::generate(
+                &[seed; rustdrive_domain::KeyId::RANDOM_BYTES],
+            ),
+        }
+    }
+
     /// Records `subject` as a user of the seeded tenant, as their first request would
     /// (grants and group memberships name only such users).
     pub async fn join(&self, subject: &str) {
@@ -555,16 +611,29 @@ impl FakeWorld {
                 at,
             },
         );
+        let mut state = self.uow.state.lock().await;
+        let slug = match kind {
+            DriveKind::Personal { .. } => DriveSlug::personal(drive_id),
+            DriveKind::Shared => {
+                let taken: Vec<DriveSlug> = state
+                    .drives
+                    .drives
+                    .values()
+                    .map(|d| d.slug.clone())
+                    .collect();
+                DriveSlug::from_name(name).first_free(&taken)
+            }
+        };
         let drive = Drive {
             id: drive_id,
             tenant: self.tenant,
             kind,
             name: name.to_owned(),
+            slug,
             root: root.id,
             created_by: SubjectId::new(by),
             created_at: at,
         };
-        let mut state = self.uow.state.lock().await;
         state.drives.drives.insert(drive.id, drive.clone());
         state.tree.nodes.insert(root.id, root.clone());
         (drive, root)

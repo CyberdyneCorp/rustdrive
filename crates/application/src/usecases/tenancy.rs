@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    Cipher, Drive, DriveId, DriveKind, EventKind, KekState, KekVersion, NewEvent, NodeId, OrgId,
-    SubjectId, Tenant, TenantId, TenantKek,
+    Cipher, Drive, DriveId, DriveKind, DriveSlug, EventKind, KekState, KekVersion, NewEvent,
+    NodeId, OrgId, SubjectId, Tenant, TenantId, TenantKek,
 };
 
 use crate::auth::{Caller, TenantResolver};
@@ -123,13 +123,16 @@ impl Provisioner {
         if let Some(drive) = tx.drives().personal(tenant, owner).await? {
             return Ok(drive);
         }
+        let id = DriveId::from_uuid(self.ids.next());
         let drive = Drive {
-            id: DriveId::from_uuid(self.ids.next()),
+            id,
             tenant,
             kind: DriveKind::Personal {
                 owner: owner.clone(),
             },
             name: PERSONAL_DRIVE_NAME.to_owned(),
+            // Never a bucket: the owner reaches it as `personal` (decision C6 of D-4a.6).
+            slug: DriveSlug::personal(id),
             root: NodeId::from_uuid(self.ids.next()),
             created_by: owner.clone(),
             created_at: self.clock.now(),

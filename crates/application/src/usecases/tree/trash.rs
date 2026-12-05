@@ -8,7 +8,7 @@ use crate::error::AppError;
 use crate::outbox::tuples::{enqueue, reparent};
 use crate::outbox::undo::Retrash;
 use crate::uow::Tx;
-use crate::usecases::{Services, access};
+use crate::usecases::{Services, access, locks};
 
 /// Puts a node and its live subtree in the trash and records `file.trashed`. Needs write
 /// access; a drive root cannot be trashed and a trashed node cannot be trashed again.
@@ -28,6 +28,7 @@ pub async fn trash_node(
         return Err(DomainError::TrashState.into());
     }
     let at = s.clock.now();
+    locks::ensure_writable(tx.as_mut(), ctx, id, at).await?;
     let trash = Trash {
         at,
         by: ctx.subject.clone(),
