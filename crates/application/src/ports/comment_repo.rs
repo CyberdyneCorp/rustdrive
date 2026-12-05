@@ -7,9 +7,11 @@
 //!
 //! A deleted root that has replies stays as a row without a body ([`CommentRepo::update`]);
 //! other deletions remove the row ([`CommentRepo::delete`]). The two are told apart with
-//! [`CommentRepo::reply_count`], which a concurrent reply can make stale: then `delete` fails
-//! with 409 `conflict` (the replies' foreign keys forbid it) and never takes a reply with it.
-//! Deleting the file removes every thread at once.
+//! [`CommentRepo::reply_count`], which locks the root first: a reply inserted meanwhile waits
+//! for the deleting transaction and then fails with 409 `conflict` (its thread is gone), and a
+//! reply committed first is counted. Should a count still go stale, `delete` fails with 409
+//! `conflict` (the replies' foreign keys forbid it) and never takes a reply with it. Deleting
+//! the file removes every thread at once.
 
 use async_trait::async_trait;
 use rustdrive_domain::{Comment, CommentId, NodeId, TenantId};
@@ -26,10 +28,20 @@ pub struct Thread {
 
 #[async_trait]
 pub trait CommentRepo: Send {
-    /// Stores the comment and its mentions.
+    /// Stores the comment and its mentions. A reply whose root is gone (deleted since it was
+    /// read) is 409 `conflict`.
     async fn insert(&mut self, comment: &Comment) -> Result<(), AppError>;
 
     async fn get(
+        &mut self,
+        tenant: TenantId,
+        node: NodeId,
+        id: CommentId,
+    ) -> Result<Option<Comment>, AppError>;
+
+    /// Like [`Self::get`], locking the comment until the transaction ends (edits, resolution
+    /// and deletion read it this way).
+    async fn get_for_update(
         &mut self,
         tenant: TenantId,
         node: NodeId,
@@ -60,7 +72,8 @@ pub trait CommentRepo: Send {
     ) -> Result<bool, AppError>;
 
     /// How many replies the thread rooted at `root` has (a root with replies is kept on
-    /// deletion).
+    /// deletion). Locks the root until the transaction ends, so no reply can join the thread
+    /// between this count and the root's deletion.
     async fn reply_count(
         &mut self,
         tenant: TenantId,

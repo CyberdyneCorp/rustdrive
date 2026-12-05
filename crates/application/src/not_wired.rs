@@ -220,6 +220,14 @@ impl CommentRepo for NotWired {
     ) -> Result<Option<Comment>, AppError> {
         fail()
     }
+    async fn get_for_update(
+        &mut self,
+        _: TenantId,
+        _: NodeId,
+        _: CommentId,
+    ) -> Result<Option<Comment>, AppError> {
+        fail()
+    }
     async fn list_threads(
         &mut self,
         _: TenantId,
