@@ -17,6 +17,9 @@
 //!   grant on the root folder (B2), so they keep the phase-1 `write`; `manage` on a drive only
 //!   ever comes from the drive itself, and a caller who cannot read the drive gets nothing from
 //!   a grant on its root folder.
+//! - **Readers among users** ([`AuthzPort::readers_among`], comment mentions): one `read`
+//!   check per user, sent concurrently through the decision cache, since a bulk check is for one
+//!   user only (decision C7).
 //! - **Readable drives**: candidates from the Postgres membership rows, each confirmed by the
 //!   graph as above. Never `lookup_resources`: Pyloros answers 503 once its walk passes 10,000
 //!   objects or 20,000 relationship rows, and the walk from one drive membership covers every
@@ -31,7 +34,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rustdrive_domain::rebac::MAX_BULK_CHECKS;
-use rustdrive_domain::{Access, BulkCheck, DomainError, Drive, DriveId, Node, NodeId, ObjectRef};
+use rustdrive_domain::{
+    Access, BulkCheck, Check, DomainError, Drive, DriveId, Node, NodeId, ObjectRef, SubjectId,
+};
 
 use super::relationships::parent_object;
 use crate::context::RequestContext;
@@ -299,6 +304,27 @@ impl AuthzPort for RebacAuthz {
     ) -> Result<Vec<bool>, AppError> {
         let objects: Vec<ObjectRef> = nodes.iter().map(ObjectRef::node).collect();
         self.holds(ctx, &objects, Access::Read).await
+    }
+
+    /// One `read` check per user, concurrently; an unknown or quarantined node is readable by
+    /// nobody, without a port call.
+    async fn readers_among(
+        &self,
+        ctx: &RequestContext,
+        node: NodeId,
+        users: &[SubjectId],
+    ) -> Result<Vec<bool>, AppError> {
+        let Some(node) = self.nodes(ctx, &[node]).await?.pop().flatten() else {
+            return Ok(vec![false; users.len()]);
+        };
+        let object = ObjectRef::node(&node);
+        let checks = users.iter().map(|user| async move {
+            let check =
+                Check::new(ctx.tenant, user.clone(), Access::Read, object).map_err(cross_tenant)?;
+            let decision = self.rebac.check(&check).await?;
+            Ok::<bool, AppError>(decision.allowed()?)
+        });
+        futures::future::try_join_all(checks).await
     }
 
     async fn drive_access(
@@ -648,6 +674,35 @@ mod tests {
             f.authz.readable_drives(&alice).await.unwrap(),
             [(drive.id, Access::Read)]
         );
+    }
+
+    /// Mentions (decision C7): one `read` check per user, each user's own grants deciding.
+    #[tokio::test]
+    async fn readers_among_checks_each_user() {
+        let f = fixture();
+        let (drive, root) = f.world.personal_drive("alice").await;
+        let drive_ref = ObjectRef::drive(f.world.tenant(), drive.id);
+        let root_ref = ObjectRef::node(&root);
+        f.rebac.seed([
+            Relationship::parent(root_ref, drive_ref).unwrap(),
+            Relationship::drive_role(drive_ref, DriveRole::Organizer, &user(&f.world, "alice"))
+                .unwrap(),
+            Relationship::grant(root_ref, ShareRole::Viewer, &user(&f.world, "bob")).unwrap(),
+        ]);
+        let users = ["bob", "carol", "alice"].map(SubjectId::new);
+        let alice = f.world.ctx("alice");
+        let readers = f.authz.readers_among(&alice, root.id, &users);
+        assert_eq!(readers.await.unwrap(), [true, false, true]);
+        assert_eq!(f.rebac.calls(), 3, "one check per user");
+
+        let missing = NodeId::from_uuid(Uuid::from_u128(0xDEAD));
+        let none = f.authz.readers_among(&alice, missing, &users);
+        assert_eq!(none.await.unwrap(), [false; 3]);
+        assert_eq!(f.rebac.calls(), 3, "an unknown node costs no check");
+
+        f.rebac.set_unavailable(true);
+        let err = f.authz.readers_among(&alice, root.id, &users);
+        assert_eq!(err.await.unwrap_err().code(), ErrorCode::Unavailable);
     }
 
     #[tokio::test]

@@ -125,6 +125,22 @@ mod tests {
     use crate::ports::AuthzPort;
     use crate::uow::UnitOfWork;
 
+    /// The trait's default: each user's own phase-1 access, one at a time.
+    #[tokio::test]
+    async fn readers_among_follows_each_users_drive_membership() {
+        use rustdrive_domain::{DriveRole, NodeId, SubjectId};
+        let world = FakeWorld::new();
+        let (drive, root) = world.shared_drive("Team", "alice").await;
+        world.add_member(drive.id, "bob", DriveRole::Member).await;
+        let users = ["bob", "carol"].map(SubjectId::new);
+        let alice = world.ctx("alice");
+        let readers = world.authz.readers_among(&alice, root.id, &users);
+        assert_eq!(readers.await.unwrap(), [true, false]);
+        let missing = NodeId::from_uuid(uuid::Uuid::from_u128(0xDEAD));
+        let none = world.authz.readers_among(&alice, missing, &users);
+        assert_eq!(none.await.unwrap(), [false, false]);
+    }
+
     #[tokio::test]
     async fn a_quarantined_node_gives_no_access_until_released() {
         let world = FakeWorld::new();

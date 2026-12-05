@@ -20,6 +20,7 @@ use crate::error::AppError;
 use crate::ports::ShareEntry;
 use crate::ports::page::{PageCursor, PageRequest};
 use crate::usecases::Services;
+use crate::usecases::subjects::subjects_of;
 
 /// One node shared with the caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,12 +87,7 @@ pub async fn shared_with_me(
 
 async fn reader(s: &Services, ctx: &RequestContext) -> Result<Reader, AppError> {
     let mut tx = s.uow.begin().await?;
-    let mut subjects = vec![Subject::User(ctx.subject.clone())];
-    let groups = tx.groups().groups_of(ctx.tenant, &ctx.subject).await?;
-    subjects.extend(groups.into_iter().map(Subject::Group));
-    if let Some(tenant) = tx.tenants().get(ctx.tenant).await? {
-        subjects.push(Subject::Org(tenant.org));
-    }
+    let subjects = subjects_of(tx.as_mut(), ctx).await?;
     let own_drive = tx.drives().personal(ctx.tenant, &ctx.subject).await?;
     Ok(Reader {
         subjects,

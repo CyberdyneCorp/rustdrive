@@ -135,6 +135,8 @@ impl World {
             ids: Arc::new(UuidV7Ids),
             relationships: Relationships::new(gated.clone(), uow, TIMING),
             rate_limiter: Arc::new(PgRateLimiter::new(&db)),
+            search: Arc::new(rustdrive_application::not_wired::NotWired),
+            schemas: Arc::new(rustdrive_application::not_wired::NotWired),
             settings: Settings::default(),
         };
         Some(World {
