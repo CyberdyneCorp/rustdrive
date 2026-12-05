@@ -4,8 +4,10 @@
 //! It polls through [`Remote::next_activity`] (decision D-4c.5) from the first time the page
 //! is shown until the session ends. Each batch is committed (the cursor persisted) only after
 //! it is on screen, together with the request for the next one, so a restart resumes after the
-//! last batch shown: nothing is skipped. A failed poll is retried after [`RETRY`]; an ended
-//! session stops it, and its late replies are dropped.
+//! last batch shown: nothing is skipped. A failed poll is retried after [`RETRY`], doubling up
+//! to [`MAX_RETRY`] (or the server's `Retry-After`, when longer) while failures repeat; errors a
+//! retry cannot fix stop the feed until the page is shown again. An ended session stops it, and
+//! its late replies are dropped.
 
 use std::time::Duration;
 
@@ -20,6 +22,9 @@ use crate::screens::search::{human_size, timestamp};
 
 /// The wait before polling again after a failure.
 pub const RETRY: Duration = Duration::from_secs(5);
+
+/// The longest wait between retries while failures repeat.
+pub const MAX_RETRY: Duration = Duration::from_secs(60);
 
 /// Events kept on screen; older ones drop off.
 pub const MAX_EVENTS: usize = 200;
@@ -40,6 +45,8 @@ pub struct State {
     pub uncommitted: bool,
     /// The feed's cursor expired once, so some activity is missing.
     pub missed: bool,
+    /// Failed polls since the last batch arrived.
+    pub failures: u32,
 }
 
 impl State {
@@ -89,11 +96,13 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
     match msg {
         Msg::Start if state.polling.is_none() => {
             state.generation += 1;
+            state.failures = 0;
             state.polling = Some(state.generation);
             state.next(state.generation, Duration::ZERO)
         }
         Msg::Reply { generation, result } if state.polling == Some(generation) => match result {
             Ok(batch) => {
+                state.failures = 0;
                 show(state, batch);
                 state.next(generation, Duration::ZERO)
             }
@@ -103,15 +112,58 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
                 error,
             }],
         },
-        Msg::Failed(_) => match state.polling {
-            Some(generation) => state.next(generation, RETRY),
-            None => Vec::new(),
-        },
+        Msg::Failed(error) => on_failed(state, &error),
         Msg::Action(action) => {
             on_action(state, action);
             Vec::new()
         }
         Msg::Start | Msg::Reply { .. } => Vec::new(),
+    }
+}
+
+/// Polls again after a wait that grows while failures repeat, or stops the feed when retrying
+/// cannot help, so a lasting error is not shown again every few seconds.
+fn on_failed(state: &mut State, error: &RemoteError) -> Vec<RootCmd> {
+    let Some(generation) = state.polling else {
+        return Vec::new();
+    };
+    if !retryable(error) {
+        state.polling = None;
+        return Vec::new();
+    }
+    let wait = retry_wait(error, state.failures);
+    state.failures = state.failures.saturating_add(1);
+    state.next(generation, wait)
+}
+
+/// A refusal, a client-side error (such as an unwritable cursor file) or another 4xx answer
+/// stays the same on every retry.
+fn retryable(error: &RemoteError) -> bool {
+    !matches!(
+        error,
+        RemoteError::Forbidden { .. }
+            | RemoteError::Protocol { .. }
+            | RemoteError::Rejected {
+                status: 400..=499,
+                ..
+            }
+    )
+}
+
+/// [`RETRY`] doubled for each earlier failure, at most [`MAX_RETRY`], or the server's
+/// `Retry-After` when it asks for longer.
+fn retry_wait(error: &RemoteError, failures: u32) -> Duration {
+    let backoff = RETRY
+        .saturating_mul(2_u32.saturating_pow(failures))
+        .min(MAX_RETRY);
+    match error {
+        RemoteError::Unavailable {
+            retry_after: Some(after),
+        }
+        | RemoteError::RateLimited {
+            retry_after: Some(after),
+        } => backoff.max(*after),
+        _ => backoff,
     }
 }
 
@@ -372,6 +424,77 @@ mod tests {
             next(1, true, RETRY)
         );
         assert_eq!(names(&state), ["a"], "nothing is hidden");
+    }
+
+    fn failing(state: &mut State, error: RemoteError) -> Vec<RootCmd> {
+        update(state, Msg::Failed(error))
+    }
+
+    #[test]
+    fn repeated_failures_back_off_and_a_batch_resets_the_wait() {
+        let mut state = State::default();
+        update(&mut state, Msg::Start);
+        let unreachable = || RemoteError::Unreachable {
+            message: "down".into(),
+        };
+        let waits: Vec<_> = (0..6).map(|_| failing(&mut state, unreachable())).collect();
+        let secs = |s| next(1, false, Duration::from_secs(s));
+        assert_eq!(
+            waits,
+            [secs(5), secs(10), secs(20), secs(40), secs(60), secs(60)]
+        );
+        let reply = Msg::Reply {
+            generation: 1,
+            result: batch(Vec::new()),
+        };
+        update(&mut state, reply);
+        assert_eq!(failing(&mut state, unreachable()), secs(5));
+    }
+
+    #[test]
+    fn a_longer_retry_after_from_the_server_is_honoured() {
+        let mut state = State::default();
+        update(&mut state, Msg::Start);
+        let limited = RemoteError::RateLimited {
+            retry_after: Some(Duration::from_secs(30)),
+        };
+        assert_eq!(
+            failing(&mut state, limited),
+            next(1, false, Duration::from_secs(30))
+        );
+        let soon = RemoteError::Unavailable {
+            retry_after: Some(Duration::from_secs(1)),
+        };
+        assert_eq!(
+            failing(&mut state, soon),
+            next(1, false, Duration::from_secs(10)),
+            "never sooner than the backoff"
+        );
+    }
+
+    #[test]
+    fn errors_a_retry_cannot_fix_stop_the_feed_until_it_is_shown_again() {
+        for error in [
+            RemoteError::Forbidden {
+                message: "no".into(),
+            },
+            RemoteError::Protocol {
+                message: "cannot write the cursor file".into(),
+            },
+            RemoteError::Rejected {
+                status: 400,
+                message: "bad cursor".into(),
+            },
+        ] {
+            let mut state = State::default();
+            update(&mut state, Msg::Start);
+            assert_eq!(failing(&mut state, error), [] as [RootCmd; 0]);
+            assert_eq!(state.polling, None);
+            assert_eq!(
+                update(&mut state, Msg::Start),
+                next(2, false, Duration::ZERO)
+            );
+        }
     }
 
     #[test]
