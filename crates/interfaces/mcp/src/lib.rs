@@ -15,6 +15,7 @@ pub mod catalog;
 pub mod inputs;
 pub mod metadata_doc;
 pub mod server;
+pub mod tools;
 
 use std::fmt;
 use std::sync::Arc;
