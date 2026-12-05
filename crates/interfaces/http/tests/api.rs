@@ -1,5 +1,5 @@
-//! The `/v1` contract: authentication, scopes, the `POST /v1/files` dispatcher and the 501
-//! stubs, all answering problem+json with a stable code.
+//! The `/v1` contract: authentication, scopes and the `POST /v1/files` dispatcher, all
+//! answering problem+json with a stable code.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::collections::BTreeSet;

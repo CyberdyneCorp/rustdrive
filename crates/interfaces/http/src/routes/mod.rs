@@ -4,9 +4,8 @@
 //! through utoipa-axum's `OpenApiRouter`, so the OpenAPI document and the router cannot drift
 //! apart and a stream that implements an area edits only its own file.
 #![allow(
-    clippy::unused_async,
     clippy::needless_pass_by_value,
-    reason = "contract stubs: handler bodies land with each stream"
+    reason = "handlers own their extractors and the DTO mappers are passed to `map`"
 )]
 
 pub(crate) mod admin_audit;

@@ -1,4 +1,4 @@
-//! Wire behavior the 501 stubs cannot show: what the client sends (credentials, tenant,
+//! Wire behavior the in-process router cannot show: what the client sends (credentials, tenant,
 //! queries, conditional and idempotency headers, tus headers) and how it reads answers
 //! (success bodies, problem+json, other errors, pages, ranges), against a scripted server.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
