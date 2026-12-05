@@ -15,6 +15,8 @@ anyhow.workspace = true
 async-trait.workspace = true
 clap = { workspace = true, features = ["derive"] }
 rustdrive-client.workspace = true
+# Reads the fields of change-feed events (`Change::fields` is a JSON object).
+serde_json.workspace = true
 # Pinned by tag here and by commit in Cargo.lock (decision D-4c.2). Not a workspace dependency,
 # so no other crate picks it up by accident. License record: TERMITE_LICENSE.md.
 termite-tui = { git = "https://github.com/vanedaltro/termite", tag = "v0.2.0" }
@@ -23,4 +25,10 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 uuid.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+# The HTTP implementations of `remote::Remote` are tested against the real `/v1` router over
+# the application's fakes, served in process.
+axum.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
+rustdrive-http.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }

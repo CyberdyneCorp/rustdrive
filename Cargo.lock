@@ -4306,8 +4306,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "clap",
+ "rustdrive-application",
  "rustdrive-client",
+ "rustdrive-http",
+ "serde_json",
+ "tempfile",
  "termite-tui",
  "time",
  "tokio",

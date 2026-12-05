@@ -5,6 +5,10 @@
 //! [`RemoteError`] (for example `Unavailable`, the answer when the authorization service is
 //! down). Each area extends it in `remote/fake/<area>.rs`.
 
+mod admin;
+pub mod feed;
+mod search;
+
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -12,7 +16,10 @@ use async_trait::async_trait;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use super::{EntryKind, Remote, RemoteEntry, RemoteError, RemoteFolder, RemoteResult};
+use super::{
+    ActivityBatch, AuditReport, EntryKind, Remote, RemoteEntry, RemoteError, RemoteFolder,
+    RemoteResult, SearchPage,
+};
 
 /// 2026-01-01T00:00:00Z: entries are dated from here, one day apart, so frames are stable.
 const EPOCH: i64 = 1_767_225_600;
@@ -22,6 +29,10 @@ const EPOCH: i64 = 1_767_225_600;
 pub enum Call {
     PersonalRoot,
     ListFolder(Uuid),
+    Search(String),
+    NextActivity,
+    CommitActivity,
+    VerifyAudit,
 }
 
 #[derive(Debug, Default)]
@@ -37,6 +48,9 @@ struct Inner {
     folders: HashMap<Uuid, Vec<(RemoteEntry, bool)>>,
     failures: HashMap<Call, RemoteError>,
     calls: Vec<Call>,
+    feed: feed::FakeFeed,
+    /// The report audit verification returns; `None` passes.
+    audit: Option<AuditReport>,
 }
 
 impl FakeRemote {
@@ -67,6 +81,7 @@ impl FakeRemote {
         fake.add_file(root, "budget.xlsx", 48_213);
         fake.add_file(projects, "plan.md", 5_120);
         fake.add_file(projects, "notes.txt", 312);
+        feed::demo(&fake);
         fake
     }
 
@@ -189,6 +204,29 @@ impl Remote for FakeRemote {
             .filter(|(_, readable)| *readable)
             .map(|(entry, _)| entry.clone())
             .collect())
+    }
+
+    async fn search(&self, query: &str) -> RemoteResult<SearchPage> {
+        let inner = self.begin(Call::Search(query.to_owned()))?;
+        Ok(search::search(&inner, query))
+    }
+
+    async fn next_activity(&self) -> RemoteResult<ActivityBatch> {
+        let batch = self.begin(Call::NextActivity)?.feed.next();
+        if batch == ActivityBatch::default() {
+            feed::idle();
+        }
+        Ok(batch)
+    }
+
+    async fn commit_activity(&self) -> RemoteResult<()> {
+        self.begin(Call::CommitActivity)?.feed.commit();
+        Ok(())
+    }
+
+    async fn verify_audit(&self) -> RemoteResult<AuditReport> {
+        let inner = self.begin(Call::VerifyAudit)?;
+        Ok(admin::report(&inner))
     }
 }
 
