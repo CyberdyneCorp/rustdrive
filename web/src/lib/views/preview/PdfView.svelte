@@ -2,7 +2,7 @@
 	import type { PdfDocument } from '$lib/models/preview/pdf';
 	import type { PreviewVM } from '$lib/viewmodels/preview/PreviewVM.svelte';
 
-	let { vm, document }: { vm: PreviewVM; document: PdfDocument } = $props();
+	let { vm, pdf }: { vm: PreviewVM; pdf: PdfDocument } = $props();
 
 	/** Renders at the device's pixel density, so the page stays sharp when CSS scales it down. */
 	const SCALE = 1.5 * (globalThis.devicePixelRatio || 1);
@@ -15,7 +15,7 @@
 		const page = vm.page;
 		if (!target) return;
 		failed = false;
-		document.render(page, target, SCALE).catch(() => (failed = true));
+		pdf.render(page, target, SCALE).catch(() => (failed = true));
 	});
 </script>
 

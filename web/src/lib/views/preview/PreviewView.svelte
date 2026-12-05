@@ -54,7 +54,7 @@
 	{:else if vm.content.kind === 'markdown'}
 		<MarkdownView html={vm.content.html} />
 	{:else if vm.content.kind === 'pdf'}
-		<PdfView {vm} document={vm.content.document} />
+		<PdfView {vm} pdf={vm.content.document} />
 	{:else}
 		<p data-testid="preview-none">{NO_PREVIEW[vm.content.reason]}</p>
 	{/if}
