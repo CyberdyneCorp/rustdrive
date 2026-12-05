@@ -4,12 +4,21 @@ import { ApiError, type Problem } from '../problem';
 export const MAX_COMMENT_CHARS = 10_000;
 export const MAX_MENTIONS = 20;
 
-/** `@` and a user id: letters, digits, `.`, `_`, `:` and `-`, at most 255 (D-3.7 C7). */
-const MENTION = /@([A-Za-z0-9._:-]{1,255})/g;
+/** `@` and a run of user-id characters, where the `@` does not follow one of them. */
+const MENTION = /(?<![A-Za-z0-9._:-])@([A-Za-z0-9._:-]+)/g;
+const MAX_MENTION_CHARS = 255;
 
-/** The distinct user ids mentioned in `body`, in order of first mention. */
+/**
+ * The distinct user ids mentioned in `body`, in order of first mention: the same rule as the
+ * server's `mentions` (D-3.7 C7). A mention is `@` and 1 to 255 of `[A-Za-z0-9._:-]`, where the `@`
+ * starts the body or follows another character (so `bob@example.com` mentions nobody). Trailing
+ * `.` and `:` end a sentence rather than the id; a longer run is not a mention.
+ */
 export function parseMentions(body: string): string[] {
-	return [...new Set([...body.matchAll(MENTION)].map((match) => match[1]!))];
+	const ids = [...body.matchAll(MENTION)]
+		.map((match) => match[1]!.replace(/[.:]+$/, ''))
+		.filter((id) => id.length > 0 && id.length <= MAX_MENTION_CHARS);
+	return [...new Set(ids)];
 }
 
 /** One comment. Bodies are untrusted Markdown: render them with `renderMarkdown` only. */
@@ -47,7 +56,6 @@ export interface NewComment {
 
 export interface ThreadFilter {
 	resolved?: boolean;
-	pageToken?: string;
 }
 
 /** 422 `invalid_mention`: mentioned users who are not tenant members or cannot read the file. */

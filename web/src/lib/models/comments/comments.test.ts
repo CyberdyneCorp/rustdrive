@@ -3,14 +3,19 @@ import { FakeCommentsApi } from './FakeCommentsApi';
 import { InvalidMentionError, parseMentions } from './types';
 
 describe('parseMentions', () => {
-	it('returns distinct user ids in order', () => {
-		expect(parseMentions('@grace look, and @linus: @grace again; mail@example is not one.')).toEqual([
-			'grace',
-			'linus:',
-			'example'
-		]);
-		expect(parseMentions('@usr_1.a-b')).toEqual(['usr_1.a-b']);
-		expect(parseMentions('no mentions @ all')).toEqual([]);
+	// The same vectors as the domain's `mentions` tests (crates/domain/src/comment.rs).
+	it.each([
+		['@alice please check with @bob-2 and @alice.', ['alice', 'bob-2']],
+		['(@0190a5e0-0000-7000-8000-000000000001)', ['0190a5e0-0000-7000-8000-000000000001']],
+		['cc @org:user.name: thanks', ['org:user.name']],
+		['mail bob@example.com', []],
+		['@ alone, @@x, and @', ['x']],
+		[`@${'a'.repeat(256)}`, []],
+		[`@${'a'.repeat(255)}`, ['a'.repeat(255)]],
+		['héllo @é', []],
+		['@grace look, and @linus: @grace again', ['grace', 'linus']]
+	])('parses %s', (body, expected) => {
+		expect(parseMentions(body)).toEqual(expected);
 	});
 });
 
@@ -27,6 +32,9 @@ describe('FakeCommentsApi', () => {
 		const { items } = await api.listThreads('f');
 		expect(items.map((t) => t.root.id)).toEqual([second.id, first.id]);
 		expect(items[1]!.replies.map((c) => c.id)).toEqual([reply.id, nested.id]);
+		api.pageSize = 1;
+		const page = await api.listThreads('f', {});
+		expect((await api.listThreads('f', {}, page.nextPageToken)).items.map((t) => t.root.id)).toEqual([first.id]);
 	});
 
 	it('rejects mentions of users who cannot read the file and stores nothing', async () => {

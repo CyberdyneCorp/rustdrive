@@ -41,11 +41,11 @@ export class FakeCommentsApi implements CommentsApi {
 		this.files.set(fileId, access);
 	}
 
-	async listThreads(fileId: string, filter: ThreadFilter = {}): Promise<Page<CommentThread>> {
+	async listThreads(fileId: string, filter: ThreadFilter = {}, pageToken?: string): Promise<Page<CommentThread>> {
 		this.#access(fileId);
 		const roots = [...this.comments.values()].filter((c) => c.fileId === fileId && c.parentId === null).reverse();
 		const threads = roots.map((root) => this.#thread(root)).filter((t) => matches(t, filter.resolved));
-		return pageOfItems(threads, this.pageSize, filter.pageToken);
+		return pageOfItems(threads, this.pageSize, pageToken);
 	}
 
 	async createComment(fileId: string, input: NewComment): Promise<Comment> {

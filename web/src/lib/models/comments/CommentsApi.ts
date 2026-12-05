@@ -9,7 +9,7 @@ import type { Comment, CommentThread, NewComment, ThreadFilter } from './types';
  */
 export interface CommentsApi {
 	/** Threads newest first. */
-	listThreads(fileId: string, filter?: ThreadFilter): Promise<Page<CommentThread>>;
+	listThreads(fileId: string, filter?: ThreadFilter, pageToken?: string): Promise<Page<CommentThread>>;
 	/** Starts a thread, or replies when `parentId` is set (a reply to a reply goes to the root). */
 	createComment(fileId: string, comment: NewComment): Promise<Comment>;
 	/** The author only. */
