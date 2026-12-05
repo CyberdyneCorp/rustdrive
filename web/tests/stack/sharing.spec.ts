@@ -72,7 +72,7 @@ test('the owner shares a folder and the grantee opens it from Shared with me', a
 		const form = dialog.getByRole('form', { name: 'Share with' });
 		await form.getByLabel('Share with').selectOption('user');
 		await form.getByLabel('User ID').fill(guestSubject);
-		await form.getByLabel('Role', { exact: true }).selectOption('viewer');
+		await form.getByLabel('Role').selectOption('viewer');
 		await form.getByRole('button', { name: 'Share' }).click();
 		await expect(dialog.getByTestId('grant').filter({ hasText: `User ${guestSubject}` })).toBeVisible();
 		await dialog.getByRole('button', { name: 'Close', exact: true }).click();

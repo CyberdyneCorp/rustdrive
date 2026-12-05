@@ -136,7 +136,7 @@ Sharing needs the API to run with `authz.backend = "pyloros"` (`docs/api/sharing
 5. **Ask for files.** In a folder of a drive where you can write, click **File requests**. In "File requests for “folder”", fill in **Title** (the rest is optional) and click **Create request**; the **Request link** is shown once, like a new share link's. The list below shows each request's status and uploads, with **Close** and **Delete**.
 6. **Answer a request.** A visitor opens `/r/{token}`, enters **Your name**, and picks files with **Choose files**; each upload is listed with its receipt ("Received …"). The owner finds the files in a subfolder named "<name> (unverified) <date>" of the request's folder, each once the virus scan has released it from quarantine.
 
-There are no screenshots yet: the steps above were checked against the views and routes, not captured from a running app.
+`tests/stack/sharing.spec.ts` walks these steps in the running app with the same labels, so a renamed control fails it. There are no screenshots.
 
 ## Drive browser
 
@@ -159,6 +159,7 @@ The specs in `tests/stack/` (config `playwright.stack.config.ts`, project `stack
 - **The grantee's ID.** The share dialog takes a user's identity-provider subject. The sharing spec reads it from the bearer token of the guest's own `/v1/shared-with-me` call, which also proves the API has seen the guest.
 - **Second version.** The app only uploads new files, so the drive spec uploads the second version through the API (`POST /v1/files?uploadType=media&fileId=...`) with a token from `deploy/pyloros/login.sh member`.
 - **Virus scan.** `serve-rustdrive.sh` runs the fake scanner (`virus_scan.backend = "fake"` with `virus_scan.allow_fake`), which flags only the EICAR test string, so the stack needs no clamd. To use the compose clamd instead, start it (`docker compose -f deploy/compose.yaml up -d --wait clamav`) and set `RUSTDRIVE_VIRUS_SCAN__BACKEND=clamav` and `RUSTDRIVE_VIRUS_SCAN__CLAMD_ADDR=127.0.0.1:23310` before running the script.
+- **A stack that ran with the `postgres` backend.** Its drives reach Pyloros only through the `rebac.backfill` singleton (every 5 minutes), so for the first minutes after switching the seeded users may see "You have no drives yet." and the drive flows fail; run them again once the backfill has delivered (`docs/authz.md`, "Switching to Pyloros"). A fresh stack, as in CI, has no such backlog.
 - **Configuration.** `tests/stack/env.ts` reads `deploy/.env.local` (another file with `RUSTDRIVE_ENV_FILE`); variables already set win. `RUSTDRIVE_WEB_URL` (default `http://127.0.0.1:28080`), `RUSTDRIVE_API_URL` (default `http://127.0.0.1:8080`) and `RUSTDRIVE_PYLOROS_URL` point it elsewhere.
 
 To run it locally (Docker, the Pyloros image and `cyberauth`; see `deploy/README.md`), from the repository root:
