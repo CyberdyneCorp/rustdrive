@@ -49,7 +49,7 @@ set -a; . ../deploy/.env.local; set +a   # RUSTDRIVE_IDENTITY__ISSUER, RUSTDRIVE
 npm run dev                             # http://127.0.0.1:5173, the redirect URI setup.sh registers
 ```
 
-`vite dev` serves `/config.json` from `RUSTDRIVE_IDENTITY__ISSUER`, `RUSTDRIVE_PYLOROS_WEB_CLIENT_ID` and `RUSTDRIVE_API_URL` (default `http://127.0.0.1:8080`). The dev server sends no CSP; the Playwright suite tests the real one.
+`vite dev` serves `/config.json` from `RUSTDRIVE_IDENTITY__ISSUER`, `RUSTDRIVE_PYLOROS_WEB_CLIENT_ID` and `RUSTDRIVE_API_URL` (default `http://127.0.0.1:8080`), plus the optional `RUSTDRIVE_S3_PUBLIC_URL` and `RUSTDRIVE_DAV_PUBLIC_URL` that Settings → Access keys shows with a new credential. The dev server sends no CSP; the Playwright suite tests the real one.
 
 ## Architecture (MVVM)
 
@@ -72,24 +72,26 @@ src/lib/
                 drive/ (DriveApi, download), versions/, changes/ (ChangeFeed), upload/ (tus),
                 sharing/ (SharingApi, LinksApi, FileRequestsApi, public file-request uploads and limits),
                 preview/ (type routing, content, Markdown, pdf.js), and the phase-3 contracts metadata/,
-                labels/, annotations/, comments/, search/ (types, *Api interface, Fake*, http* client)
+                labels/, annotations/, comments/, search/ (types, *Api interface, Fake*, http* client),
+                accessKeys/ (AccessKeysService, FakeAccessKeysService, endpoints)
   viewmodels/   one class per screen (*.svelte.ts, runes): ShellVM, AuthCallbackVM, ErrorPresenterVM,
                 drive/ (DriveListVM, DriveBrowserVM, DriveOperationsVM, DriveTrashVM), upload/, versions/,
                 share/ (ShareDialogVM), links/, fileRequests/, sharedWithMe/, public/ (PublicLinkVM, PublicUploadVM),
                 preview/ (PreviewVM), metadata/ (MetadataPanelVM, SchemaFormVM), annotations/ (AnnotationLayerVM),
-                comments/ (CommentsVM), labels/ (FileLabelsVM), search/ (SearchVM)
+                comments/ (CommentsVM), labels/ (FileLabelsVM), search/ (SearchVM),
+                accessKeys/ (AccessKeysVM, RootFolderPickerVM)
   views/        .svelte components that only render and bind; drive/DriveBrowserPage wires a screen;
                 share/, links/, fileRequests/, sharedWithMe/ (the sharing screens);
                 public/ (layout, loading/failure frame and pages of the share-link and file-request routes),
                 preview/ (PreviewPage wires the file preview), metadata/ (panel, schema form, JSON editor),
                 annotations/ (a surface per tool, the list), comments/ (panel, composer), labels/ (chips, labels panel),
-                search/ (box, results)
+                search/ (box, results), accessKeys/ (AccessKeysPage wires Settings → Access keys)
   api/          generated/ (OpenAPI types), public.ts (PublicApiClient), publicErrors.ts
   testing/      fakes for tests: FakePyloros, MemoryStorage, FakeTimers
   di.ts         wires the services once per page load
 src/routes/     thin pages: /, /drives/[driveId], /drives/[driveId]/folders/[folderId], /drives/[driveId]/trash,
                 /drives/[driveId]/files/[fileId] (preview),
-                /shared-with-me, and the public /s/[token] and /r/[token]
+                /shared-with-me, /settings/access-keys, and the public /s/[token] and /r/[token]
 tests/e2e/      Playwright specs with a fake issuer (FakePyloros) and a fake API (drive listing, tus uploads,
                 preview files)
 tests/stack/    Playwright drive, sharing and metadata flows against the compose stack and a real Pyloros
@@ -175,6 +177,17 @@ Step by step, as `tests/stack/metadata.spec.ts` drives it:
 5. **Search shows only what you can read.** A search such as `name ~ "report"` lists the matches in every drive and shared folder the user reads; another user running the same search does not see a file they cannot read.
 
 `tests/stack/metadata.spec.ts` walks these steps in the running app with the same labels, so a renamed control fails it.
+
+## Settings: access keys
+
+**Settings** in the header opens `/settings/access-keys` (`AccessKeysVM`, `views/accessKeys/`, decision D-4a.5): the caller's S3 access keys and WebDAV app passwords (`GET /v1/access-keys`, every page), newest first, with label, kind, key ID, scope (read-only or read and write; all drives or one root folder, named by looking the folder up, or "a folder you can no longer open"), creation, expiry and last use. Secrets are never listed: the API does not return them after creation.
+
+- **Create.** **New credential** opens a dialog: kind (S3 access key or WebDAV app password), label (1 to 100 characters), **Read-only**, an optional root folder and an optional expiry in days. **Choose folder** opens a picker (`RootFolderPickerVM`): the drives the caller can open, then the chosen drive's folder tree, built only from what the API lists, so it offers only folders the caller can read; a drive's root stands for the whole drive. After **Create** the dialog shows the key ID (the S3 access key ID, or the WebDAV username), the secret with **Copy secret**, a warning that it is shown only now, and the S3 endpoint or WebDAV mount URL from `config.json` (`s3Url`, `davUrl`; without them the screen says to ask an administrator).
+- **The secret is shown once.** It lives only in the view model's `created` state; **Done**, **Close** or Escape clears it, and nothing writes it to storage, the URL or a log.
+- **Guests.** `GET /v1/me` gives the caller's roles; a caller with no role but `guest` sees no create action, and the API answers a direct attempt with 403, shown in the error panel. Until the roles are known (or when `/v1/me` fails) the action stays hidden.
+- **Revoke.** **Revoke** on a row asks for confirmation; the row leaves the list once the API confirms, and a failure keeps both the row and the confirmation so it can be retried.
+
+`FakeAccessKeysService` applies the API's rules (guest 403, label 400, unreadable root 404, a root that is not a folder 400, unknown key 404), so the view-model and Testing Library tests run without the server.
 
 ## Tests against the compose stack
 
