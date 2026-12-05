@@ -39,6 +39,7 @@ rustdrive-kms = { version = "0.1.0", path = "crates/adapters/kms" }
 rustdrive-clamav = { version = "0.1.0", path = "crates/adapters/clamav" }
 rustdrive-http = { version = "0.1.0", path = "crates/interfaces/http" }
 rustdrive-client = { version = "0.1.0", path = "crates/client" }
+rustdrive-tui = { version = "0.1.0", path = "crates/tui" }
 rustdrive-blob-conformance = { version = "0.1.0", path = "crates/blob-conformance" }
 # Runtime and plumbing
 anyhow = "1.0.105"

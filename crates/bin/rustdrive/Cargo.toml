@@ -28,7 +28,7 @@ rustdrive-http.workspace = true
 rustdrive-kms.workspace = true
 rustdrive-postgres.workspace = true
 rustdrive-rustfs.workspace = true
-rustdrive-tui = { path = "../../tui", optional = true }
+rustdrive-tui = { workspace = true, optional = true }
 secrecy = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
