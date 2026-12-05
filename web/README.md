@@ -38,7 +38,7 @@ Job `stack`, the drive and sharing flows against the compose stack ([below](#tes
 | `docker compose -f deploy/compose.yaml up -d --wait postgres rustfs-single pyloros` | Postgres, one RustFS node and Pyloros (`COMPOSE_PROFILES=single,web`) |
 | `deploy/pyloros/seed-dev.sh` | Registers Rustdrive in Pyloros, seeds the dev users and writes `deploy/.env.local` |
 | `web/tests/stack/start-web.sh` | `docker compose ... up -d --wait --force-recreate web` with `deploy/.env.local` loaded: the built app on `http://127.0.0.1:28080`. Recreated on every run, because the container bind-mounts `web/build`, which `npm run build` replaces |
-| `web/tests/stack/serve-rustdrive.sh` | `rustdrive migrate`, then `rustdrive serve --role api,worker` on `127.0.0.1:8080`, configured for the stack (`authz.backend = "pyloros"` with the seeded service client, the fake virus scanner), until `/readyz` answers 200. Its dev master key, log and pid file stay in `target/stack-state` (`STATE_DIR`): the stack's database keeps tenant keys wrapped with that key, so it must outlive the run |
+| `web/tests/stack/serve-rustdrive.sh` | `rustdrive migrate`, then `rustdrive serve --role api,worker` on `127.0.0.1:8080`, configured for the stack (`authz.backend = "pyloros"` with the seeded service client, the fake virus scanner), until `/readyz` answers 200. Its dev master key, log and pid file stay in `.stack-state` (`STATE_DIR`; git-ignored and outside `target/`, so `cargo clean` keeps the key): the stack's database keeps tenant keys wrapped with that key, so it must outlive the run |
 | `npm run test:stack` | In `web/`: `playwright.stack.config.ts`, the specs in `tests/stack/` |
 | `web/tests/stack/stack-logs.sh` | After a failure: the compose services' state and logs, and rustdrive's log |
 

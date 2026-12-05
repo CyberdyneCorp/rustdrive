@@ -71,11 +71,13 @@ test('a member fills in metadata against a schema an admin registered', async ()
 	const FILE = `contract ${RUN}.txt`;
 	const panel = member.getByRole('region', { name: 'Metadata' });
 	let fileId = '';
+	let registeredVersion = 0;
 
 	await test.step('an admin registers the schema through the API', async () => {
 		const admin = accessToken(devUser('admin'), { adminScope: true });
 		const schema = await sendJson<{ version: number }>(admin, 'POST', '/v1/metadata-schemas', { namespace: NAMESPACE, schema: SCHEMA });
 		expect(schema.version).toBeGreaterThan(0);
+		registeredVersion = schema.version;
 	});
 
 	await test.step('the member opens a file and gets a form for the namespace', async () => {
@@ -99,7 +101,7 @@ test('a member fills in metadata against a schema an admin registered', async ()
 		await expect(panel.getByRole('button', { name: 'Delete' })).toBeVisible();
 		const stored = await getJson<{ doc: unknown; schemaVersion?: number }>(memberToken, `/v1/files/${fileId}/metadata/${NAMESPACE}`);
 		expect(stored.doc).toEqual({ status: 'signed', value: 12000 });
-		expect(stored.schemaVersion).toBeGreaterThan(0);
+		expect(stored.schemaVersion).toBe(registeredVersion);
 	});
 
 	await test.step('it is there after a reload', async () => {

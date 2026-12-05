@@ -2,7 +2,7 @@
 import { expect, type Page } from '@playwright/test';
 import { contents, row } from './drive.ts';
 import { API_URL } from './env.ts';
-import { api } from './session.ts';
+import { api, bearerToken } from './session.ts';
 
 /**
  * The bearer token the signed-in app sends to the API, read from its next request while it
@@ -14,9 +14,7 @@ export async function bearerOf(page: Page): Promise<string> {
 		page.waitForRequest(async (r) => r.url().startsWith(API_URL) && !!(await r.allHeaders()).authorization),
 		page.goto('/')
 	]);
-	const token = /^Bearer (.+)$/.exec((await request.allHeaders()).authorization ?? '')?.[1];
-	if (!token) throw new Error(`${request.url()} carries no bearer token`);
-	return token;
+	return bearerToken(request);
 }
 
 /** Sends `body` as JSON with `method` and returns the parsed answer. */

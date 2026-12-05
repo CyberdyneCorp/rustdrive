@@ -36,15 +36,21 @@ export async function api(token: string, path: string, init: RequestInit = {}): 
 	return response;
 }
 
+/** The bearer token in the authorization header of `request`, or an error naming its URL. */
+export async function bearerToken(request: Request): Promise<string> {
+	const token = /^Bearer (.+)$/.exec((await request.allHeaders()).authorization ?? '')?.[1];
+	if (!token) throw new Error(`${request.url()} carries no bearer token`);
+	return token;
+}
+
 /**
  * The identity-provider subject (the ID the share dialog takes for a user) of whoever sent
  * `request`, an API call of the signed-in app: read from its bearer token, so finding it costs no
  * extra sign-in against Pyloros' login rate limit.
  */
 export async function subjectOf(request: Request): Promise<string> {
-	const token = /^Bearer (.+)$/.exec((await request.allHeaders()).authorization ?? '')?.[1];
-	const payload = token?.split('.')[1];
-	if (!payload) throw new Error(`${request.url()} carries no bearer token`);
+	const payload = (await bearerToken(request)).split('.')[1];
+	if (!payload) throw new Error(`the access token sent to ${request.url()} is not a JWT`);
 	const { sub } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { sub?: string };
 	if (!sub) throw new Error(`the access token sent to ${request.url()} has no sub`);
 	return sub;

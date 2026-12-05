@@ -1,4 +1,5 @@
 /target
+/.stack-state
 **/*.rs.bk
 /deploy/.env.local
 /web/node_modules

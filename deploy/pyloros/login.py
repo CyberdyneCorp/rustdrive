@@ -100,6 +100,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def scope_for(args: argparse.Namespace) -> str:
+    """The scope to request: the product scopes, plus the admin scope with --admin-scope."""
+    return f"{SCOPE} {ADMIN_SCOPE}" if args.admin_scope else SCOPE
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     env = read_env(args.env_file)
@@ -114,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
             env["RUSTDRIVE_PYLOROS_WEB_REDIRECT_URI"],
             env[f"{prefix}_EMAIL"],
             env[f"{prefix}_PASSWORD"],
-            f"{SCOPE} {ADMIN_SCOPE}" if args.admin_scope else SCOPE,
+            scope_for(args),
         )
     except SetupError as err:
         fail(str(err))

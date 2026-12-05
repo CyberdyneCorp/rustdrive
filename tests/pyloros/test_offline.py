@@ -19,6 +19,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # keep __pycache__ out of deploy/pyloros
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy" / "pyloros"))
 
+import login  # noqa: E402
 import rebac  # noqa: E402
 import setup  # noqa: E402
 from pyloros_cli import SetupError  # noqa: E402
@@ -245,6 +246,18 @@ class LiveTestArguments(unittest.TestCase):
         import rebac_contract
 
         self.assertNotIn("--", rebac_contract.cargo_command("p", "t", []))
+
+
+class LoginScope(unittest.TestCase):
+    """login.sh --admin-scope adds the admin scope to the product scopes (the stack's schema flow needs it)."""
+
+    def test_product_scopes_by_default(self):
+        self.assertEqual(login.scope_for(login.parse_args(["member"])), login.SCOPE)
+
+    def test_admin_scope_flag_adds_the_admin_scope(self):
+        scope = login.scope_for(login.parse_args(["admin", "--admin-scope"]))
+        self.assertEqual(scope.split(), [*login.SCOPE.split(), login.ADMIN_SCOPE])
+        self.assertEqual(login.ADMIN_SCOPE, "rustdrive:admin")
 
 
 if __name__ == "__main__":
