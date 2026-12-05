@@ -274,6 +274,9 @@ services:
       # From deploy/.env.local (written by deploy/pyloros/setup.sh): export it before `up`.
       RUSTDRIVE_PYLOROS_WEB_CLIENT_ID: ${RUSTDRIVE_PYLOROS_WEB_CLIENT_ID:-}
       RUSTDRIVE_API_URL: ${RUSTDRIVE_API_URL:-http://127.0.0.1:8080}
+      # Optional: shown with new access keys and app passwords (Settings -> Access keys).
+      RUSTDRIVE_S3_PUBLIC_URL: ${RUSTDRIVE_S3_PUBLIC_URL:-}
+      RUSTDRIVE_DAV_PUBLIC_URL: ${RUSTDRIVE_DAV_PUBLIC_URL:-}
       RUSTDRIVE_WEB_PORT: "8080"
     ports:
       - "127.0.0.1:${RUSTDRIVE_WEB_HOST_PORT:-28080}:8080"

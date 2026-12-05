@@ -33,6 +33,8 @@ Cross-Origin-Opener-Policy: same-origin, Cross-Origin-Resource-Policy: same-orig
 | `RUSTDRIVE_PYLOROS_WEB_CLIENT_ID` | from `deploy/.env.local` | `config.json`: the `rustdrive-web` public client registered by `deploy/pyloros/setup.sh` |
 | `RUSTDRIVE_API_URL` | `http://127.0.0.1:8080` | `config.json` and `connect-src`. An origin, without a path |
 | `RUSTDRIVE_WEB_PORT` | `8080` (default) | Listen port inside the container |
+| `RUSTDRIVE_S3_PUBLIC_URL` | unset | `config.json`: the S3 endpoint URL Settings → Access keys shows with a new S3 key. Unset or empty, the screen tells the user to ask an administrator |
+| `RUSTDRIVE_DAV_PUBLIC_URL` | unset | `config.json`: the WebDAV mount URL (for example `https://dav.drive.example/dav/`) shown with a new app password. Unset or empty, as above |
 
 The same variables feed `/config.json` under `npm run dev` (see `web/vite.config.ts`), so one env file works for both.
 

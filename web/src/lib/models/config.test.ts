@@ -12,12 +12,20 @@ describe('parseConfig', () => {
 		expect(parseConfig({ ...VALID, extra: true })).toEqual(VALID);
 	});
 
+	it('reads the optional protocol URLs, treating an empty one as absent', () => {
+		const urls = { s3Url: 'https://s3.drive.example', davUrl: 'https://dav.drive.example/dav/' };
+		expect(parseConfig({ ...VALID, ...urls })).toStrictEqual({ ...VALID, ...urls });
+		expect(parseConfig({ ...VALID, s3Url: '', davUrl: '' })).toStrictEqual(VALID);
+	});
+
 	it.each([
 		['not an object', 'x'],
 		['missing client id', { ...VALID, clientId: '' }],
 		['missing issuer', { clientId: 'c', apiBaseUrl: VALID.apiBaseUrl }],
 		['issuer not a URL', { ...VALID, issuer: 'pyloros' }],
-		['api not a URL', { ...VALID, apiBaseUrl: 'api' }]
+		['api not a URL', { ...VALID, apiBaseUrl: 'api' }],
+		['S3 URL not a URL', { ...VALID, s3Url: 's3' }],
+		['WebDAV URL not a string', { ...VALID, davUrl: 42 }]
 	])('rejects %s', (_name, raw) => {
 		expect(() => parseConfig(raw)).toThrow(ConfigError);
 	});
