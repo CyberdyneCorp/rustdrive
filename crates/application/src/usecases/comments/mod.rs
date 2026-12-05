@@ -25,7 +25,8 @@ mod update;
 mod tests;
 
 use rustdrive_domain::{
-    Comment, DomainError, EventKind, NewEvent, Node, NodeId, TenantId, ensure_annotatable,
+    Comment, DomainError, EventKind, NewEvent, Node, NodeId, SubjectId, TenantId,
+    ensure_annotatable,
 };
 
 pub use create::{NewComment, create_comment};
@@ -60,7 +61,7 @@ async fn load_live_file(tx: &mut dyn Tx, tenant: TenantId, id: NodeId) -> Result
 /// The `comment.*` event of `kind` on `comment`: file, thread, comment and mentioned users,
 /// never the body.
 fn event(ctx: &RequestContext, kind: EventKind, node: &Node, comment: &Comment) -> NewEvent {
-    let mentions: Vec<&str> = comment.mentions.iter().map(|m| m.as_str()).collect();
+    let mentions: Vec<&str> = comment.mentions.iter().map(SubjectId::as_str).collect();
     NewEvent::new(ctx.tenant, kind, Some(ctx.subject.clone()))
         .node(node)
         .field("thread_id", comment.thread.to_string())

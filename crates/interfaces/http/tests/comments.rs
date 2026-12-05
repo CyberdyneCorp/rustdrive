@@ -144,17 +144,16 @@ async fn a_thread_with_replies_pages_newest_first_and_filters_by_resolution() {
     assert_eq!(replies, [id(&reply), id(&nested)]);
     assert!(rest.get("nextPageToken").is_none());
     // A token only continues the listing that issued it.
-    let path = api.comments(&format!("?resolved=true&pageToken={token}"));
-    let (status, _) = api.call(Method::GET, &path, VIC, None).await;
+    let other_listing = api.comments(&format!("?resolved=true&pageToken={token}"));
+    let (status, _) = api.call(Method::GET, &other_listing, VIC, None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    let patch = json!({"resolved": true});
     let (status, resolved) = api
         .call(
             Method::PATCH,
             &api.comments(&format!("/{}", id(&first))),
             BOB,
-            Some(patch),
+            Some(json!({"resolved": true})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{resolved}");

@@ -429,7 +429,7 @@ async fn a_mention_of_a_non_reader_is_refused_naming_them_and_writes_nothing() {
     assert_eq!(err.code(), ErrorCode::InvalidMention);
     assert_eq!(refused(&err), ["zed", "nina"]);
     assert_eq!(s.stored().await, 0);
-    assert!(s.events(EventKind::CommentCreated).await.is_empty());
+    assert_eq!(s.events(EventKind::CommentCreated).await.len(), 0);
 
     let comment = s.post("alice", "fine").await;
     let err = s
@@ -439,7 +439,7 @@ async fn a_mention_of_a_non_reader_is_refused_naming_them_and_writes_nothing() {
     assert_eq!(refused(&err), ["nina"]);
     let stored = s.get(comment.id).await.unwrap();
     assert_eq!(stored.body.as_ref().unwrap().as_str(), "fine");
-    assert!(s.events(EventKind::CommentUpdated).await.is_empty());
+    assert_eq!(s.events(EventKind::CommentUpdated).await.len(), 0);
 }
 
 #[tokio::test]
