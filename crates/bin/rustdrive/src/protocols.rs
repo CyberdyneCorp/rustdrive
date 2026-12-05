@@ -23,7 +23,7 @@ pub async fn run_s3(
 ) -> anyhow::Result<Serving> {
     let blobs = Arc::new(wiring::blob::blob_store(config)?);
     let services = wiring::app_state(config, db, blobs)?.services;
-    let credentials = wiring::credentials::authenticator(config, db);
+    let credentials = wiring::credentials::authenticator(config, db, &services)?;
     let gateway = S3Gateway::new(services, credentials, config.s3.gateway_settings());
     let addr = config.s3.listen;
     let listener = TcpListener::bind(addr)
@@ -49,7 +49,7 @@ pub async fn run_dav(
 ) -> anyhow::Result<Serving> {
     let blobs = Arc::new(wiring::blob::blob_store(config)?);
     let services = wiring::app_state(config, db, blobs)?.services;
-    let credentials = wiring::credentials::authenticator(config, db);
+    let credentials = wiring::credentials::authenticator(config, db, &services)?;
     let gateway = DavGateway::new(services, credentials, config.dav.gateway_settings());
     if config.dav.allow_insecure_http {
         // Decision C13: development only, and said so at every start.
