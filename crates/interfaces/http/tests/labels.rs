@@ -181,7 +181,7 @@ async fn only_an_admin_renames_recolors_and_deletes() {
     assert_eq!(reply.status, StatusCode::NO_CONTENT);
     let reply = api.call(Method::DELETE, &path, ADMIN, None).await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
-    assert!(api.names("").await.0.is_empty());
+    assert_eq!(api.names("").await.0.len(), 0);
 }
 
 #[tokio::test]

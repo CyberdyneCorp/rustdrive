@@ -262,7 +262,7 @@ impl LabelRepo for PgTx {
         tenant: TenantId,
         nodes: &[NodeId],
     ) -> Result<BTreeMap<NodeId, Vec<Label>>, AppError> {
-        let ids: Vec<Uuid> = nodes.iter().map(|n| n.as_uuid()).collect();
+        let ids: Vec<Uuid> = nodes.iter().map(NodeId::as_uuid).collect();
         let rows = sqlx::query!(
             r#"SELECT nl.node_id, l.tenant_id, l.id, l.name, l.color, l.created_by, l.created_at
                FROM node_labels nl

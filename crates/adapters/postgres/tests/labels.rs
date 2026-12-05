@@ -375,7 +375,7 @@ async fn another_tenants_labels_are_not_found() {
     let page = labels::list_labels(s, &outsider, &PageRequest::first(10))
         .await
         .unwrap();
-    assert!(page.items.is_empty());
+    assert_eq!(page.items.len(), 0);
     let recolor = LabelChanges {
         color: Some("#000000".into()),
         ..LabelChanges::default()

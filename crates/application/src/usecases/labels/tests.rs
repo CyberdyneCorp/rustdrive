@@ -154,7 +154,7 @@ async fn a_guest_cannot_create_labels_and_the_denial_is_recorded() {
     let denials = env.world.uow.events_of(EventKind::AuthzDenied).await;
     assert_eq!(denials.len(), 1);
     assert_eq!(denials[0].payload["operation"], "labels.create");
-    assert!(env.page(&env.ctx("bob")).await.is_empty());
+    assert_eq!(env.page(&env.ctx("bob")).await.len(), 0);
 }
 
 #[tokio::test]
@@ -293,7 +293,7 @@ async fn another_tenants_label_is_not_found() {
     let s = &env.world.services;
     let err = delete_label(s, &outsider, label.id).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);
-    assert!(env.page(&outsider).await.is_empty());
+    assert_eq!(env.page(&outsider).await.len(), 0);
     let err = env
         .attach("alice", env.file.id, unknown())
         .await
@@ -317,7 +317,7 @@ async fn deleting_a_label_detaches_it_with_one_event_per_node() {
         .unwrap();
 
     assert_eq!(env.labels_on(env.file.id).await, ["legal"]);
-    assert!(env.labels_on(env.folder.id).await.is_empty());
+    assert_eq!(env.labels_on(env.folder.id).await.len(), 0);
     assert_eq!(env.page(&env.ctx("bob")).await, ["legal"]);
     let deleted = env.world.uow.events_of(EventKind::LabelDeleted).await;
     assert_eq!(deleted.len(), 1);
@@ -350,7 +350,7 @@ async fn an_editor_attaches_and_detaches_with_one_event_each() {
 
     env.detach("eve", env.file.id, label.id).await.unwrap();
     env.detach("eve", env.file.id, label.id).await.unwrap();
-    assert!(env.labels_on(env.file.id).await.is_empty());
+    assert_eq!(env.labels_on(env.file.id).await.len(), 0);
 
     let events = env.label_events().await;
     let changes: Vec<_> = events.iter().map(|e| &e.payload["change"]).collect();
@@ -386,7 +386,7 @@ async fn a_viewer_cannot_label_and_a_stranger_does_not_see_the_file() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);
-    assert!(env.labels_on(env.file.id).await.is_empty());
+    assert_eq!(env.labels_on(env.file.id).await.len(), 0);
     let denials = env.world.uow.events_of(EventKind::AuthzDenied).await;
     let ops: Vec<_> = denials.iter().map(|e| &e.payload["operation"]).collect();
     assert_eq!(ops, ["labels.attach", "labels.detach", "labels.attach"]);
@@ -409,7 +409,7 @@ async fn an_unknown_label_or_node_is_not_found() {
     let missing = NodeId::from_uuid(Uuid::from_u128(0xF00D));
     let err = env.attach("alice", missing, label.id).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);
-    assert!(env.label_events().await.is_empty());
+    assert_eq!(env.label_events().await.len(), 0);
 }
 
 #[tokio::test]
