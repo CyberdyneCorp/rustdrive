@@ -10,7 +10,8 @@ Rules, read from `cargo metadata`:
 - Only the binary may depend on adapter (crates/adapters/*) or interface (crates/interfaces/*)
   crates; dev-dependencies (tests) are exempt. Crates are classified by directory, so new
   adapters and interfaces are covered without editing this script.
-- rustdrive-cli never depends on Termite (decision D10).
+- rustdrive-cli never depends on Termite (decision D10), directly or through rustdrive-tui.
+  Only direct dependencies are visible here; the TUI workflow's `cargo tree` job covers the rest.
 - rustdrive-tui depends on no workspace crate but rustdrive-client: the TUI is a client of the
   REST API like the CLI (phase 4c, D-4c.1).
 
@@ -72,9 +73,14 @@ def violations(graph, kinds):
         uses_interfaces = normal & interfaces
         if uses_interfaces and crate not in MAY_USE_ADAPTERS:
             found.append(f"{crate} must not depend on interfaces {sorted(uses_interfaces)}")
-        if crate == "rustdrive-cli" and any(n.startswith("termite") for n in every):
+        if crate == "rustdrive-cli" and pulls_in_termite(every):
             found.append("rustdrive-cli must not depend on Termite")
     return found
+
+
+def pulls_in_termite(deps):
+    """True for a direct Termite dependency or one on rustdrive-tui, which wraps Termite."""
+    return "rustdrive-tui" in deps or any(n.startswith("termite") for n in deps)
 
 
 def main():
