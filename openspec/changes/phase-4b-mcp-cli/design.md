@@ -69,6 +69,13 @@ Settled while building W1-CORE (they refine C2, C3, C8, C10 and C11):
 - `mcp.resource_url` must have the path `/mcp`: the role serves `/mcp` and `/.well-known/oauth-protected-resource/mcp` only, and every 401 names the document derived from that URL. The mcp role refuses an empty `mcp.audience` or one equal to `identity.audience` (either would accept REST tokens at `/mcp`). The api's document lists only the REST scopes (`read`, `write`, `admin`).
 - `changes --cursor <C>` starts after an explicit cursor instead of the saved one; `--json` output carries the next cursor. A remote argument whose path starts with `//` (`https://host/file`) is refused as a URL. `share add` names its subject with `--user`, `--group` or `--everyone`; `link create` reads a password with `--password-stdin`, never from the command line.
 
+Settled while building W2-MCP-READ (they refine C5, C7 and C8):
+
+- The gate (`gate.rs`) checks the scope before the arguments are parsed, so an out-of-scope call is a recorded `mcp.tool_denied` whatever it carries; the call is refused even if the event cannot be written. Unknown tool names stay a protocol error (`invalid_params`). Use-case failures are tool errors `{code, detail}` (plus `retryAfterSeconds` when retryable): `not_found` for anything unreadable, `unavailable` when authorization is undetermined, never an empty result.
+- `search_files` uses the REST default order (newest change first); `list_folder` the REST default (folders first, by name). MCP cursors bind to `mcp.search_files` + `q`, `mcp.list_folder` + `folderId` and `mcp.get_changes`, so a REST token is not an MCP cursor. A `get_changes` cursor carries `"{seq}:{at}"` like the REST feed's and is refused once `at` leaves the retention window; the signer's 24-hour token lifetime also applies (the trait has no per-call lifetime), so an agent returning after a day starts again without a cursor.
+- `read_file` judges text by the version's MIME type (parameters ignored; `text/*`, JSON, XML, YAML, Markdown, NDJSON and the `+json`/`+xml` suffixes) and by the returned chunk decoding as UTF-8; every chunk is checked, so a binary tail of a text-typed file is refused too. A non-zero `offset` inside a character is `invalid_request`. The size limit needs an explicit `length`.
+- `rustdrive://file/{id}` answers a JSON metadata part (`file`, `contentIncluded`, `nextOffset`) and, for text within `mcp.read_max_file_bytes`, the first `read_file` chunk; `rustdrive://folder/{id}` the first `list_folder` page. Unreadable and missing nodes are the same `resource_not_found` "resource not found"; an undetermined answer is an internal error, never a not-found.
+
 ## Risks / Trade-offs
 
 | Risk | Mitigation in this change |

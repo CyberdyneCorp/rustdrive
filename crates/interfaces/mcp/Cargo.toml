@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 axum.workspace = true
+futures.workspace = true
 rmcp.workspace = true
 rustdrive-api-types.workspace = true
 rustdrive-application.workspace = true
@@ -19,10 +20,12 @@ rustdrive-domain.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+time.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+bytes.workspace = true
 http-body-util.workspace = true
 # rmcp's own client drives the router in the tool tests (decision C14).
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
