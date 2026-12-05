@@ -10,7 +10,9 @@
 //!
 //! Conditional headers follow RFC 9110 section 13.2.2: `If-Match`, else
 //! `If-Unmodified-Since` (412 `PreconditionFailed`); then `If-None-Match`, else
-//! `If-Modified-Since` (304 `NotModified`). Dates compare at whole seconds, as HTTP sends them.
+//! `If-Modified-Since` (304 `NotModified`). Dates compare at whole seconds, as HTTP sends them;
+//! `If-Match` compares `ETag`s strongly, `If-None-Match` weakly. `HeadObject` checks a `Range`
+//! (416 when unsatisfiable) but answers 200 with the whole object's length.
 //!
 //! Owned by W2-S3-READ.
 
@@ -26,7 +28,7 @@ use rustdrive_application::usecases::download::{self, FileContent, Selection};
 use rustdrive_application::usecases::metadata::get_metadata;
 use rustdrive_application::usecases::object_paths::{self, Bucket, Resolved};
 use rustdrive_application::{AppError, ErrorCode, Services};
-use rustdrive_domain::{Access, BlobId, Node, Version, VersionId};
+use rustdrive_domain::{Access, BlobId, Node, NodeKind, Version, VersionId};
 use s3s::dto::{
     ETag, ETagCondition, GetObjectInput, GetObjectOutput, HeadObjectInput, HeadObjectOutput,
     Metadata, Range, StreamingBlob, Timestamp,
@@ -140,12 +142,14 @@ pub async fn head_object(
     };
     let services = gateway.services();
     let located = locate(services, principal, object).await?;
+    // s3s answers HEAD with 200 only, so a satisfiable range changes nothing: on a 200 the
+    // length is the whole object's and there is no Content-Range (RFC 9110). An
+    // unsatisfiable range is still 416.
     let selection =
         download::select(&located.content, located.range).map_err(|err| s3_error(&err))?;
     let metadata = user_metadata(services, &located).await?;
     Ok(S3Response::new(HeadObjectOutput {
-        content_length: Some(length(&selection)),
-        content_range: content_range(&selection),
+        content_length: Some(i64::try_from(selection.size).unwrap_or(i64::MAX)),
         accept_ranges: Some("bytes".into()),
         content_type: Some(located.content.version.mime_type.clone()),
         e_tag: Some(located.etag),
@@ -187,21 +191,46 @@ async fn readable_file(
     key: &str,
     operation: &'static str,
 ) -> S3Result<Node> {
-    let resolved = object_paths::resolve_path(services, &bucket.root, key)
+    let (node, exists) = deepest_node(services, &bucket.root, key)
         .await
-        .map_err(|err| object_error(&err))?;
-    let (node, exists) = match resolved {
-        Resolved::Found(node) => (node, true),
-        Resolved::Missing { parent, .. } => (parent, false),
-    };
+        .map_err(|err| s3_error(&err))?;
     object_paths::authorize(services, principal, &node, Access::Read, operation)
         .await
         .map_err(|err| denied(&err))?;
-    if exists && node.kind == rustdrive_domain::NodeKind::File {
+    if exists && node.kind == NodeKind::File {
         Ok(node)
     } else {
         Err(no_such_key())
     }
+}
+
+/// The node at `key` (`true`), or the deepest existing node on its path (`false`): a missing
+/// key's parent folder, or the file a key descends through (`file.txt/x`). The caller
+/// authorizes that node before answering 404, so a key below a file it may not read is 403
+/// like any other.
+async fn deepest_node(
+    services: &Services,
+    root: &Node,
+    key: &str,
+) -> Result<(Node, bool), AppError> {
+    match object_paths::resolve_path(services, root, key).await {
+        Ok(Resolved::Found(node)) => return Ok((node, true)),
+        Ok(Resolved::Missing { parent, .. }) => return Ok((parent, false)),
+        Err(err) if err.code() == ErrorCode::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    // `resolve_path` descended into a file: the longest prefix that resolves is that file.
+    let segments: Vec<&str> = key.trim_matches('/').split('/').collect();
+    for end in (1..segments.len()).rev() {
+        match object_paths::resolve_path(services, root, &segments[..end].join("/")).await {
+            Ok(Resolved::Found(node) | Resolved::Missing { parent: node, .. }) => {
+                return Ok((node, false));
+            }
+            Err(err) if err.code() == ErrorCode::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok((root.clone(), false))
 }
 
 /// A recorded denial is `403 AccessDenied`; anything else keeps its own answer (`503` stays).
@@ -235,7 +264,7 @@ fn evaluate(c: &Conditions, tag: &ETag, modified: &Timestamp) -> S3Result<()> {
         .as_ref()
         .is_some_and(|since| modified > seconds(since));
     let precondition_failed = match &c.matching {
-        Some(cond) => !matches(cond, tag),
+        Some(cond) => !matches(cond, tag, Comparison::Strong),
         None => unmodified_failed,
     };
     if precondition_failed {
@@ -246,7 +275,7 @@ fn evaluate(c: &Conditions, tag: &ETag, modified: &Timestamp) -> S3Result<()> {
         .as_ref()
         .is_some_and(|since| modified <= seconds(since));
     let not_modified = match &c.none_matching {
-        Some(cond) => matches(cond, tag),
+        Some(cond) => matches(cond, tag, Comparison::Weak),
         None => not_modified_since,
     };
     if not_modified {
@@ -255,10 +284,22 @@ fn evaluate(c: &Conditions, tag: &ETag, modified: &Timestamp) -> S3Result<()> {
     Ok(())
 }
 
-fn matches(cond: &ETagCondition, tag: &ETag) -> bool {
+/// RFC 9110 section 8.8.3.2: `If-Match` compares strongly (a weak validator never matches),
+/// `If-None-Match` weakly.
+#[derive(Clone, Copy)]
+enum Comparison {
+    Strong,
+    Weak,
+}
+
+fn matches(cond: &ETagCondition, tag: &ETag, comparison: Comparison) -> bool {
     match cond {
         ETagCondition::Any => true,
-        ETagCondition::ETag(presented) => presented.value() == tag.value(),
+        ETagCondition::ETag(presented) => {
+            let strong = matches!((presented, tag), (ETag::Strong(_), ETag::Strong(_)));
+            let comparable = strong || matches!(comparison, Comparison::Weak);
+            comparable && presented.value() == tag.value()
+        }
     }
 }
 
@@ -367,6 +408,11 @@ mod tests {
             ..Conditions::default()
         };
         assert_eq!(code(evaluate(&both, &current, &modified)), fail);
+        let weak = Conditions {
+            matching: Some(ETagCondition::ETag(ETag::Weak("abc".into()))),
+            ..Conditions::default()
+        };
+        assert_eq!(code(evaluate(&weak, &current, &modified)), fail);
     }
 
     #[test]
@@ -391,6 +437,11 @@ mod tests {
             ..Conditions::default()
         };
         assert_eq!(code(evaluate(&same_tag, &current, &modified)), not_modified);
+        let weak_tag = Conditions {
+            none_matching: Some(ETagCondition::ETag(ETag::Weak("abc".into()))),
+            ..Conditions::default()
+        };
+        assert_eq!(code(evaluate(&weak_tag, &current, &modified)), not_modified);
     }
 
     #[test]

@@ -163,20 +163,58 @@ async fn a_read_without_permission_is_403_and_audited_whether_or_not_the_key_exi
     assert_eq!(missing_inside.status, StatusCode::NOT_FOUND);
     assert_eq!(h.denials().await.len(), 0);
 
-    for path in ["/personal/diary.md", "/personal/nothing.md"] {
+    // A key below an existing file must not answer differently from one below a missing name.
+    let paths = [
+        "/personal/diary.md",
+        "/personal/nothing.md",
+        "/personal/diary.md/x",
+        "/personal/nothing.md/x",
+    ];
+    for path in paths {
         let reply = h.get(&scoped, path, &[]).await;
         assert_eq!(reply.status, StatusCode::FORBIDDEN, "{path}");
         assert_eq!(reply.one("Code").as_deref(), Some("AccessDenied"), "{path}");
         assert!(!reply.text().contains("secret"));
     }
+    for path in ["/personal/diary.md/x", "/personal/nothing.md/x"] {
+        let head = h.send(scoped.request("HEAD", path, &[], &[])).await;
+        assert_eq!(head.status, StatusCode::FORBIDDEN, "HEAD {path}");
+    }
     let denials = h.denials().await;
-    assert_eq!(denials.len(), 2);
-    assert!(
-        denials
-            .iter()
-            .all(|d| d.payload["operation"] == "s3.get_object")
-    );
+    let operations: Vec<_> = denials
+        .iter()
+        .map(|d| d.payload["operation"].clone())
+        .collect();
+    let expected = [&["s3.get_object"; 4][..], &["s3.head_object"; 2][..]].concat();
+    assert_eq!(operations, expected);
     assert!(denials.iter().all(|d| d.audited));
+}
+
+#[tokio::test]
+async fn a_key_below_a_readable_file_is_no_such_key() {
+    let h = Harness::new().await;
+    seed_file(&h.world, &h.root, "diary.md", &[b"secret"], 1024).await;
+    let reply = h.get(&h.alice, "/personal/diary.md/x", &[]).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(reply.one("Code").as_deref(), Some("NoSuchKey"));
+    assert_eq!(h.denials().await.len(), 0);
+}
+
+#[tokio::test]
+async fn head_with_a_range_reports_the_whole_object() {
+    let h = Harness::new().await;
+    let (_, data) = big_file(&h).await;
+    let ranged = |range| {
+        h.alice
+            .request("HEAD", "/personal/big.bin", &[], &[("range", range)])
+    };
+    let head = h.send(ranged("bytes=0-9")).await;
+    assert_eq!(head.status, StatusCode::OK);
+    let size = data.len().to_string();
+    assert_eq!(head.header("content-length"), Some(size.as_str()));
+    assert_eq!(head.header("content-range"), None);
+    let past = h.send(ranged("bytes=9999999-")).await;
+    assert_eq!(past.status, StatusCode::RANGE_NOT_SATISFIABLE);
 }
 
 #[tokio::test]
