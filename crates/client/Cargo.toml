@@ -11,15 +11,24 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# tus `Upload-Metadata` values. Declared here, not in the workspace, so the shared manifest
-# stays untouched; the version is the one already in Cargo.lock.
+# tus `Upload-Metadata` values.
 base64.workspace = true
 bytes.workspace = true
-reqwest = { workspace = true, features = ["query"] }
+# Resume-cache keys (hex SHA-256 of the local file).
+hex.workspace = true
+# The OS keychain behind `auth::KeyringStore`: macOS Keychain, Windows Credential Manager, and
+# the Secret Service over pure-Rust zbus elsewhere. Declared here, not in the workspace, so the
+# shared manifest stays untouched.
+keyring = "4.2.0"
+# `form`: the OAuth device, token and revocation requests (`auth`).
+reqwest = { workspace = true, features = ["query", "form"] }
 rustdrive-api-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
+# Timers only: device-flow polling and the change-feed follower's backoff.
+tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
@@ -31,4 +40,6 @@ rustdrive-http.workspace = true
 # The tenant-isolation sweep's PostgreSQL stack (tests/tenant_isolation/postgres.rs).
 rustdrive-postgres.workspace = true
 sqlx.workspace = true
-tokio = { workspace = true, features = ["full"] }
+tempfile.workspace = true
+# `test-util`: paused clocks for the device-flow and follower backoff tests.
+tokio = { workspace = true, features = ["full", "test-util"] }

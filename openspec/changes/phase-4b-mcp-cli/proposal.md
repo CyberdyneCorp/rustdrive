@@ -43,5 +43,5 @@ Not planned:
 - New crate `crates/interfaces/mcp`; `crates/cli` (an empty skeleton today) is filled. `crates/client` gains auth helpers (device flow, refresh), the tus resume cache and the change-feed follower, shared by CLI and TUI.
 - New REST endpoint `GET /v1/me`.
 - `rustdrive serve` gains the `mcp` role. The CLI is built as a separate `rustdrive` subcommand set in `bin/rustdrive`. It shares the binary, but its dependency tree excludes Termite.
-- Pyloros setup script: confirm `/mcp` is a registered protected resource and that dynamic client registration is enabled for it (already scripted in phase 0; verified here).
+- Pyloros: `setup.py` already registers the `/mcp` protected resource with the four product scopes (phase 0). Dynamic client registration was not enabled: the Pyloros service needs `OAUTH_DCR_ENABLED=true` and a consent page (`PYLOROS_CONSENT_UI_PATH`, bundle `deploy/pyloros/consent-ui.json`), now set in `deploy/compose.yaml` and required in every deployment that serves MCP (task 2.7, docs/pyloros.md).
 - CI: MCP tool tests with an MCP client against compose; CLI end-to-end suite against compose; a `cargo tree` check that `crates/cli` has no Termite dependency.
