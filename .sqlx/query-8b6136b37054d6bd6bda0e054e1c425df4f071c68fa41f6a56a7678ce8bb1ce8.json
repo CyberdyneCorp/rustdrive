@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE comments\n               SET body = $4, edited_at = $5, deleted_at = $6, resolved_by = $7,\n                   resolved_at = $8\n               WHERE tenant_id = $1 AND node_id = $2 AND id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8b6136b37054d6bd6bda0e054e1c425df4f071c68fa41f6a56a7678ce8bb1ce8"
+}

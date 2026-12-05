@@ -39,8 +39,14 @@ impl CommentTable {
 #[async_trait]
 impl CommentRepo for FakeTx {
     async fn insert(&mut self, comment: &Comment) -> Result<(), AppError> {
+        let table = &mut self.state().comments;
+        // The thread's foreign key in Postgres (migration 0504) refuses a reply to a gone root.
+        let root = (comment.tenant, comment.node, comment.thread);
+        if !comment.is_root() && !table.comments.contains_key(&root) {
+            return Err(AppError::conflict("the thread was deleted"));
+        }
         let key = (comment.tenant, comment.node, comment.id);
-        self.state().comments.comments.insert(key, comment.clone());
+        table.comments.insert(key, comment.clone());
         Ok(())
     }
 
@@ -56,6 +62,16 @@ impl CommentRepo for FakeTx {
             .comments
             .get(&(tenant, node, id))
             .cloned())
+    }
+
+    async fn get_for_update(
+        &mut self,
+        tenant: TenantId,
+        node: NodeId,
+        id: CommentId,
+    ) -> Result<Option<Comment>, AppError> {
+        // The fake's state is behind one lock already; nothing else to hold.
+        CommentRepo::get(self, tenant, node, id).await
     }
 
     async fn list_threads(
