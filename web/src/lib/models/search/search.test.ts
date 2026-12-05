@@ -38,14 +38,15 @@ describe('FakeSearchApi', () => {
 			file('c', 'Q4 old.pdf', '2026-09-01T00:00:00Z', true),
 			file('d', 'budget.xlsx', '2026-12-01T00:00:00Z')
 		];
-		api.labels.set('a', [{ id: 'l1', name: 'finance', color: '#2e7d32' }]);
+		const finance = { id: 'l1', name: 'finance', color: '#2e7d32', createdBy: 'ada', createdAt: '2026-01-01T00:00:00Z' };
+		api.labels.set('a', [finance]);
 
 		const page = await api.search({ q: 'name ~ "q4"', withLabels: true, pageSize: 1 });
 
 		expect(page.items.map((f) => f.id)).toEqual(['b']);
 		expect(page.items[0]!.labels).toEqual([]);
 		const next = await api.search({ q: 'name ~ "q4"', withLabels: true, pageSize: 1, pageToken: page.nextPageToken });
-		expect(next).toEqual({ items: [{ ...api.files[0], labels: [{ id: 'l1', name: 'finance', color: '#2e7d32' }] }] });
+		expect(next).toEqual({ items: [{ ...api.files[0], labels: [finance] }] });
 		expect((await api.search({ q: 'name ~ "q4"', orderBy: 'name', descending: false })).items.map((f) => f.id)).toEqual(['b', 'a']);
 	});
 

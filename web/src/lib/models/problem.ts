@@ -6,6 +6,8 @@ export interface Problem {
 	/** Stable machine-readable code, such as `not_found` or `name_conflict`. */
 	code?: string;
 	detail?: string;
+	/** `invalid_query`: the character (Unicode code point) offset in `q` the error starts at. */
+	offset?: number;
 }
 
 /** A non-2xx API response, parsed. */
@@ -68,6 +70,10 @@ async function readProblemBody(response: Response): Promise<Partial<Problem>> {
 	}
 }
 
+function offsetOf(value: unknown): number | undefined {
+	return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : undefined;
+}
+
 function nonEmpty(value: unknown): string | undefined {
 	return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
@@ -80,7 +86,8 @@ export async function apiErrorFromResponse(response: Response, now = Date.now())
 		title: nonEmpty(body.title) ?? fallbackTitle(response.status),
 		status: response.status,
 		code: nonEmpty(body.code),
-		detail: nonEmpty(body.detail)
+		detail: nonEmpty(body.detail),
+		offset: offsetOf(body.offset)
 	};
 	return new ApiError(problem, parseRetryAfter(response.headers.get('retry-after'), now));
 }

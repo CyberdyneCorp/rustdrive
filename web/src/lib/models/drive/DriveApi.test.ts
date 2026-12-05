@@ -7,6 +7,8 @@ import { httpDriveApi } from './DriveApi';
 import { browserSaveFile, createDownloader } from './download';
 import { FakeDriveApi } from './FakeDriveApi';
 import { withQuery } from './request';
+import { FIELDS_WITH_LABELS, FILE_PROPERTIES } from './types';
+import openapi from '../../../../../openapi/rustdrive.json';
 
 interface Sent {
 	path: string;
@@ -43,6 +45,20 @@ describe('httpDriveApi', () => {
 			method: 'GET',
 			accept: 'application/json'
 		});
+	});
+
+	it('asks for whole files plus labels with withLabels', async () => {
+		const { api, sent } = recordingApi({ files: [] });
+
+		await httpDriveApi(api).listChildren('p1', { withLabels: true });
+
+		expect(sent[0]!.path).toBe(withQuery('/v1/files', { parentId: 'p1', fields: FIELDS_WITH_LABELS }));
+	});
+
+	it('names every File property but the expansions in FILE_PROPERTIES', () => {
+		const properties = Object.keys(openapi.components.schemas.File.properties);
+		const expansions = ['labels', 'metadata'];
+		expect([...FILE_PROPERTIES].sort()).toEqual(properties.filter((p) => !expansions.includes(p)).sort());
 	});
 
 	it('maps a null next page token to the last page', async () => {

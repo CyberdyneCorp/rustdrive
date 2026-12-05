@@ -25,12 +25,8 @@ describe('loadServices', () => {
 		const calls = [
 			() => app.metadata.listDocuments('f'),
 			() => app.metadata.listSchemas(),
-			() => app.labels.listLabels(),
-			() => app.labels.attachLabel('f', 'finance'),
 			() => app.annotations.listAnnotations('f'),
-			() => app.comments.listThreads('f'),
-			() => app.search.search({ q: 'name ~ "q4"' }),
-			() => app.search.filterFields()
+			() => app.comments.listThreads('f')
 		];
 		for (const call of calls) await expect(call()).rejects.toBeInstanceOf(NotWiredError);
 		// Not wired means no request either: the only fetch was the runtime config.

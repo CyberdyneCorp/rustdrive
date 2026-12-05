@@ -42,7 +42,7 @@ function sharedPart(driveId: string, top: DriveFile): Drive {
 }
 
 /**
- * One drive folder on screen: the folder's items (list or grid, sorted by the server, paged),
+ * One drive folder on screen: the folder's items with their labels (list or grid, sorted by the server, paged),
  * its breadcrumbs, the drive's folder tree and the selection. A folder the user cannot read
  * shows as not found, as the API answers 404 for it (A15).
  */
@@ -210,7 +210,7 @@ export class DriveBrowserVM {
 	}
 
 	#list(folderId: string, pageToken?: string): Promise<Page<DriveFile>> {
-		return this.#api.listChildren(folderId, { ...this.sort, pageToken });
+		return this.#api.listChildren(folderId, { ...this.sort, pageToken, withLabels: true });
 	}
 
 	#show({ drive, folder, breadcrumbs, listing }: OpenFolder): void {
