@@ -93,6 +93,7 @@ When a scheduled run fails, the `report-failure` job opens an issue titled "Nigh
 
 ```sh
 cargo install cargo-fuzz --version 0.13.2 --locked
+mkdir -p fuzz/corpus/parse_filter  # libFuzzer needs its output corpus to exist
 cargo +nightly fuzz run parse_filter fuzz/corpus/parse_filter fuzz/seeds/parse_filter -- -max_total_time=600
 ```
 
