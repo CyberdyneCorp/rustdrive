@@ -15,7 +15,7 @@ pub mod problem;
 pub mod sharing;
 pub mod versions;
 
-pub use problem::{ErrorCode, Problem};
+pub use problem::{ErrorCode, Problem, SchemaViolation};
 
 use serde::{Deserialize, Serialize};
 use utoipa::IntoParams;

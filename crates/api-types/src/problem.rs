@@ -68,6 +68,25 @@ pub enum ErrorCode {
     RateLimited,
     /// 401: the share link needs a password, or the one sent is wrong.
     PasswordRequired,
+    /// 400: the search query `q` does not parse or uses a field wrongly; `offset` is the
+    /// character where the error starts.
+    InvalidQuery,
+    /// 422: the metadata document (or a registered schema) breaks its JSON Schema;
+    /// `violations` lists each one.
+    SchemaViolation,
+    /// 422: the annotation or comment anchor does not fit its kind (`detail` says why).
+    InvalidAnchor,
+    /// 422: a comment mentions users who cannot read the file; `users` lists them.
+    InvalidMention,
+}
+
+/// One place a document breaks its schema.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SchemaViolation {
+    /// RFC 6901 JSON Pointer into the document (or the schema, at registration).
+    #[schema(example = "/status")]
+    pub pointer: String,
+    pub message: String,
 }
 
 /// `application/problem+json` body.
@@ -85,6 +104,15 @@ pub struct Problem {
     /// The request ID, for support.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
+    /// `invalid_query`: the character offset in `q` where the error starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    /// `schema_violation`: every violation found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub violations: Option<Vec<SchemaViolation>>,
+    /// `invalid_mention`: the mentioned users who cannot read the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub users: Option<Vec<String>>,
 }
 
 #[cfg(test)]
@@ -106,10 +134,39 @@ mod tests {
             code: ErrorCode::NotFound,
             detail: None,
             instance: None,
+            offset: None,
+            violations: None,
+            users: None,
         };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["type"], "about:blank");
         assert_eq!(v["code"], "not_found");
-        assert!(v.get("detail").is_none());
+        for absent in ["detail", "offset", "violations", "users"] {
+            assert!(v.get(absent).is_none(), "{absent}");
+        }
+    }
+
+    #[test]
+    fn extras_name_their_fields() {
+        let p = Problem {
+            kind: "about:blank".into(),
+            title: "Unprocessable Entity".into(),
+            status: 422,
+            code: ErrorCode::SchemaViolation,
+            detail: None,
+            instance: None,
+            offset: Some(4),
+            violations: Some(vec![SchemaViolation {
+                pointer: "/status".into(),
+                message: "is required".into(),
+            }]),
+            users: Some(vec!["bob".into()]),
+        };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["code"], "schema_violation");
+        assert_eq!(v["offset"], 4);
+        assert_eq!(v["violations"][0]["pointer"], "/status");
+        assert_eq!(v["users"][0], "bob");
+        assert_eq!(serde_json::from_value::<Problem>(v).unwrap(), p);
     }
 }

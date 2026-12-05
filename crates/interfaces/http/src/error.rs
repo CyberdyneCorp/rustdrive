@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use rustdrive_api_types::ErrorCode as WireCode;
 use rustdrive_application::{AppError, ErrorCode};
 
-use crate::problem::problem_response;
+use crate::problem::problem_with;
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
@@ -112,6 +112,10 @@ pub(crate) fn status_of(code: ErrorCode) -> (StatusCode, WireCode) {
         C::LinkGone => (StatusCode::GONE, WireCode::LinkGone),
         C::RateLimited => (StatusCode::TOO_MANY_REQUESTS, WireCode::RateLimited),
         C::PasswordRequired => (StatusCode::UNAUTHORIZED, WireCode::PasswordRequired),
+        C::InvalidQuery => (StatusCode::BAD_REQUEST, WireCode::InvalidQuery),
+        C::SchemaViolation => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::SchemaViolation),
+        C::InvalidAnchor => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::InvalidAnchor),
+        C::InvalidMention => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::InvalidMention),
     }
 }
 
@@ -159,7 +163,7 @@ impl IntoResponse for ApiError {
         let (status, code) = status_of(err.code());
         log(&err, status);
         let detail = client_detail(&err);
-        let mut response = problem_response(status, code, detail);
+        let mut response = problem_with(status, code, detail, err.extra());
         let headers = response.headers_mut();
         if let Some(after) = err.retry_after() {
             headers.insert(
@@ -254,6 +258,44 @@ mod tests {
                 .unwrap()
                 .starts_with("Bearer")
         );
+    }
+
+    async fn body_of(err: AppError) -> (StatusCode, serde_json::Value) {
+        use http_body_util::BodyExt;
+        let res = ApiError(err).into_response();
+        let status = res.status();
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn phase_three_codes_carry_their_extra_member() {
+        use rustdrive_application::SchemaViolation;
+        use rustdrive_domain::{QueryError, SubjectId};
+
+        let (status, body) = body_of(QueryError::new(7, "unknown field `nmae`").into()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "invalid_query");
+        assert_eq!(body["offset"], 7);
+
+        let violation = SchemaViolation {
+            pointer: "/status".into(),
+            message: "is required".into(),
+        };
+        let (status, body) = body_of(AppError::schema_violation(vec![violation])).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["violations"][0]["pointer"], "/status");
+        assert_eq!(body["violations"][0]["message"], "is required");
+
+        let users = vec![SubjectId::new("bob")];
+        let (status, body) = body_of(AppError::invalid_mention(users)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["code"], "invalid_mention");
+        assert_eq!(body["users"], serde_json::json!(["bob"]));
+
+        let (status, body) = body_of(AppError::new(ErrorCode::InvalidAnchor, "end < start")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body.get("offset").is_none() && body.get("users").is_none());
     }
 
     #[tokio::test]
