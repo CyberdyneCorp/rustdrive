@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO node_labels (tenant_id, node_id, label_id, added_by, added_at)\n               VALUES ($1, $2, $3, $4, $5)\n               ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f7f42bfa8b25934529deec6fd98d0b01a9748199f7c6662f5fcf306bd681f6cb"
+}

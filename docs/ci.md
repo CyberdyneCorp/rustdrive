@@ -1,6 +1,6 @@
 # Continuous integration
 
-Three GitHub Actions workflows gate the code. Every action is pinned by commit SHA, every image by tag and digest, and every job has a `timeout-minutes`.
+These GitHub Actions workflows gate the code. Every action is pinned by commit SHA, every image by tag and digest, and every job has a `timeout-minutes`.
 
 ## `ci.yml` (every pull request and push to `main`)
 
@@ -17,7 +17,7 @@ Three GitHub Actions workflows gate the code. Every action is pinned by commit S
 | `clamav` | The clamd adapter against a real clamd (`scripts/start_test_clamd.sh`, an EICAR-only signature database, no `freshclam`): EICAR is flagged whole and split over frames, a clean multi-MiB stream passes, a stream over clamd's `StreamMaxLength` is refused, a file over its `MaxFileSize` is unscannable (`AlertExceedsMax`) rather than clean |
 | `image-pins`, `dependency-direction`, `openspec` | Image digests in `deploy/compose.yaml`, the hexagonal dependency rules, `openspec validate --all --strict` |
 
-`openapi.yml` checks the committed OpenAPI document, and `web.yml` runs the web app's type check, lint (with its complexity limit), unit tests, build and Playwright tests. `pyloros.yml` checks the ReBAC model offline and, when the `PYLOROS_READ_TOKEN` secret exists, runs the model contract test and the setup script test against the pinned Pyloros image ([pyloros.md](pyloros.md#ci)).
+`openapi.yml` checks the committed OpenAPI document, `fuzz.yml` fuzzes the search filter parser (below), and `web.yml` runs the web app's type check, lint (with its complexity limit), unit tests, build and Playwright tests. `pyloros.yml` checks the ReBAC model offline and, when the `PYLOROS_READ_TOKEN` secret exists, runs the model contract test and the setup script test against the pinned Pyloros image ([pyloros.md](pyloros.md#ci)).
 
 ### Named test steps
 
@@ -44,10 +44,15 @@ The named tests also run again in the full `cargo test --workspace`, and the pac
 - `scripts/smoke/files.sh`: the examples of [api/files.md](api/files.md) (simple upload, new version, tus upload, download, ranges, a resumed download), then 401 and 416 answers, `If-Range` with a stale validator sending the whole file (200), and 409 for a duplicate name.
 - `scripts/smoke/changes.sh`: the resume example of [api/changes.md](api/changes.md), then 400 for a tampered cursor.
 - `scripts/smoke/requests.sh`: the example of [api/file-requests.md](api/file-requests.md) (create, open, anonymous upload, a disguised executable refused with 415, the scanned file appearing, the token refused as a bearer token, 410 after closing), then an EICAR upload that never appears while a clean one sent after it does, 404 for an unknown token, and 400 without an uploader name. The server runs the fake scanner (`virus_scan.backend = "fake"`), which flags only the EICAR test string.
+- `scripts/smoke/metadata.sh`: the example of [api/metadata.md](api/metadata.md) (write, merge patch with `If-Match`, 412 for the stale `ETag`, 403 for a hook namespace, 413 for a 70 KiB document, the `metadata.updated` keys in the change feed, delete), then 401 without a token, 400 for a three-segment namespace and for an array document, 404 for `system.labels` and an unknown node, 403 for writing `system.labels`, and 412 for `If-Match: *` on a missing document.
+- `scripts/smoke/metadata-schemas.sh`: the examples of [api/metadata-schemas.md](api/metadata-schemas.md) (register, a member refused with 403, a remote `$ref` refused with 422, version 2, reads by version; then, in the same shell, a valid document recording version 2 and an invalid one refused at `/status`), then 404 for an unknown namespace and 400 for a malformed one. Until the metadata routes answer anything but 501, only the registration example runs.
+- `scripts/smoke/labels.sh`: the example of [api/labels.md](api/labels.md) (create, a duplicate name, attach, the `system.labels` change, an admin recolor and delete detaching the label), then 404 for an unknown label, 400 for a malformed ID, and 403 for a member deleting a label.
+- `scripts/smoke/annotations.sh`: the example of [api/annotations.md](api/annotations.md) (annotate, 422 for a reversed range, the annotation kept across a new version, resolve, reopen with a new body, delete, the `annotation.*` events without bodies), then 400 for an annotation on a folder and 404 for an unknown file.
+- `scripts/smoke/comments.sh`: the example of [api/comments.md](api/comments.md) (a thread, a reply to a reply joining the root, a mention, 422 `invalid_mention` for a user who cannot read the file, resolve, a deleted root kept for its replies, the `comment.*` changes), then 400 for a comment on a folder and 404 for an unknown comment.
 
 The scripts do not copy the documented commands: `scripts/smoke/lib.sh` extracts the fenced blocks between `<!-- smoke:NAME:begin -->` and `<!-- smoke:NAME:end -->`, runs them with `bash -euo pipefail` in a scratch directory, and compares what they print with the `NAME-output` block of the same document. Editing an example without updating its output fails the job.
 
-There is no Pyloros in CI. The `test_issuer` example (`crates/bin/rustdrive/tests/support/issuer.rs`) serves a discovery document and a JWKS with an RS256 key generated at start, and writes a member token signed with it. The server verifies it like any Pyloros token; nothing in the product is bypassed.
+There is no Pyloros in CI. The `test_issuer` example (`crates/bin/rustdrive/tests/support/issuer.rs`) serves a discovery document and a JWKS with an RS256 key generated at start, and writes a member token and an admin token of one organization (the admin one exported as `RUSTDRIVE_ADMIN_TOKEN`) signed with it. The server verifies it like any Pyloros token; nothing in the product is bypassed.
 
 Run them locally against any PostgreSQL and S3 store with the dev credentials:
 
@@ -84,3 +89,17 @@ It takes about a minute and a half at that size, mostly waiting for the killed n
 RustFS stores its data on the runner's temp disk (`/mnt`), since the staged parts and the committed copy take two to three times the upload size.
 
 When a scheduled run fails, the `report-failure` job opens an issue titled "Nightly: resumable upload test failed", or comments on it while it is open, so a regression does not depend on who last edited the cron. GitHub disables scheduled workflows after 60 days without repository activity; re-enable `nightly.yml` from the Actions tab if the repository goes quiet.
+
+## `fuzz.yml` (pull requests touching the parser, daily, and on demand)
+
+`parse-filter` runs the `cargo fuzz` target `fuzz/fuzz_targets/parse_filter.rs` for ten minutes (task 6.2, decision C11): on pull requests that change `crates/domain/src/search/**`, `fuzz/**` or the workflow, and every night. On arbitrary UTF-8 input the filter-language parser must not panic, every error offset must lie within the query (or just past its end), and every accepted query must print to a form that parses back to the same AST. libFuzzer starts from the seeds in `fuzz/seeds/parse_filter`; a crashing input is uploaded as the `fuzz-artifacts` artifact, and a failed scheduled run opens or updates the issue "Fuzz: filter parser crashed".
+
+`fuzz/` is its own Cargo workspace, outside the main one, because `cargo fuzz` needs a nightly toolchain (pinned in the workflow) and libFuzzer. Run it locally with:
+
+```sh
+cargo install cargo-fuzz --version 0.13.2 --locked
+mkdir -p fuzz/corpus/parse_filter  # libFuzzer needs its output corpus to exist
+cargo +nightly fuzz run parse_filter fuzz/corpus/parse_filter fuzz/seeds/parse_filter -- -max_total_time=600
+```
+
+The domain crate's tests run a property test of the same round trip on random ASTs (`cargo test -p rustdrive-domain search::parser`).

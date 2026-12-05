@@ -8,6 +8,7 @@
 //! - [`ports`]: one trait per file; [`uow`] groups the transactional ones.
 //! - [`usecases`]: what interfaces call, with [`usecases::Services`] holding the ports.
 //! - [`context`], [`error`], [`auth`]: the caller, the error type, token → context.
+//! - [`metadata_schemas`]: the JSON Schema validator adapter (in-process, no I/O).
 //! - `fakes` (feature `fakes`): in-memory implementations of every port.
 //! - `rebac_contract` (feature `fakes`): the contract suite every `RebacPort` adapter passes.
 
@@ -18,6 +19,7 @@ pub mod content;
 pub mod context;
 pub mod error;
 pub mod jobs;
+pub mod metadata_schemas;
 pub mod not_wired;
 pub mod outbox;
 pub mod ports;

@@ -795,7 +795,9 @@ export interface paths {
         put?: never;
         /**
          * Register the namespace's next schema version; later writes to the namespace are validated
-         *     against it. A schema that is itself invalid is 422 `schema_violation`.
+         *     against it; documents already stored keep the version they were validated against. A schema
+         *     that is not valid draft 2020-12, or whose `$ref` points outside the schema itself, is 422
+         *     `schema_violation` (nothing is ever fetched); one over 64 KiB is 413.
          */
         post: operations["registerMetadataSchema"];
         delete?: never;

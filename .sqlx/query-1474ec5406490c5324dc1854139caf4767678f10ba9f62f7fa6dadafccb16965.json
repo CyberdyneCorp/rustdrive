@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH source AS (\n                   SELECT nl.label_id\n                   FROM node_labels nl\n                   JOIN labels l ON l.tenant_id = nl.tenant_id AND l.id = nl.label_id\n                   WHERE nl.tenant_id = $1 AND nl.node_id = $2\n                   FOR KEY SHARE OF l\n               )\n               INSERT INTO node_labels (tenant_id, node_id, label_id, added_by, added_at)\n               SELECT $1, $3, label_id, $4, $5 FROM source\n               ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1474ec5406490c5324dc1854139caf4767678f10ba9f62f7fa6dadafccb16965"
+}

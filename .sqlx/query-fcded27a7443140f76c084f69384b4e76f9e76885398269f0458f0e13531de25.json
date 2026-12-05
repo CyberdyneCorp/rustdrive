@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM metadata WHERE tenant_id = $1 AND node_id = $2 AND namespace = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fcded27a7443140f76c084f69384b4e76f9e76885398269f0458f0e13531de25"
+}

@@ -20,7 +20,7 @@ pub struct NodeTable {
 }
 
 impl NodeTable {
-    fn find(&self, tenant: TenantId, id: NodeId) -> Option<&Node> {
+    pub(crate) fn find(&self, tenant: TenantId, id: NodeId) -> Option<&Node> {
         self.nodes.get(&id).filter(|n| n.tenant == tenant)
     }
 

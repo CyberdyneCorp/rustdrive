@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use rustdrive_application::Services;
 use rustdrive_application::content::ContentKeys;
+use rustdrive_application::metadata_schemas::JsonSchemaValidator;
 use rustdrive_application::ports::BlobStore;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::hook_runner::AcceptAll;
@@ -54,7 +55,7 @@ pub fn app_state(
         relationships: outbox::relationships(config, db, graph),
         rate_limiter: rate_limiter::rate_limiter(db),
         search: Arc::new(rustdrive_application::not_wired::NotWired),
-        schemas: Arc::new(rustdrive_application::not_wired::NotWired),
+        schemas: Arc::new(JsonSchemaValidator::new()),
         settings: config.app_settings(),
     };
     let tenants = Provisioner::new(&services, KmsKeyId(config.kms.key_id.clone()));

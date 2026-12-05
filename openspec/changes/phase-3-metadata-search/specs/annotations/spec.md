@@ -40,7 +40,7 @@ Users with `read` on a file SHALL be able to list and read its annotations. The 
 
 #### Scenario: Non-author cannot edit
 - **WHEN** a commenter who is not the author edits an annotation's body
-- **THEN** the system SHALL respond with HTTP 403
+- **THEN** the system SHALL respond with HTTP 403 and record an audited `authz.denied` event naming the operation `annotation.edit_body`
 
 ### Requirement: Annotation changes are evented and audited
 Creating, updating, resolving, reopening and deleting an annotation SHALL write `annotation.created`, `annotation.updated`, `annotation.resolved`, `annotation.reopened` or `annotation.deleted` events in the same transaction. Events SHALL carry ids and anchor type, not the body.

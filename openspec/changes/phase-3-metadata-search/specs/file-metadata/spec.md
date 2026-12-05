@@ -55,6 +55,10 @@ A tenant admin SHALL be able to register a JSON Schema (draft 2020-12) for a nam
 - **WHEN** an editor writes `{"status":"maybe"}` to `legal.contract`
 - **THEN** the system SHALL respond with HTTP 422 naming `/status` as the violating path
 
+#### Scenario: System namespaces take no schema
+- **WHEN** a tenant admin posts a schema for `system.audit`
+- **THEN** the request SHALL be rejected with HTTP 400 and no schema SHALL be stored, so Rustdrive's own writes cannot be made to fail
+
 #### Scenario: Non-admin cannot register a schema
 - **WHEN** a `rustdrive:member` without admin rights posts a schema
 - **THEN** the system SHALL respond with HTTP 403

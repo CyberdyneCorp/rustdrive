@@ -3,11 +3,19 @@
 //! rule (`hook.*` and `system.*` are not the caller's) answers 403. `system.labels` is virtual:
 //! reading it is 404, writing it 403. Writes honor `If-Match` with the document's `ETag`.
 
-use serde_json::Value;
-
+use axum::extract::State;
 use rustdrive_api_types::metadata::MetadataDocument;
+use rustdrive_application::usecases::metadata::{
+    self as uc, Change, DeleteMetadata, WriteMetadata,
+};
+use rustdrive_application::{AppError, ErrorCode};
+use rustdrive_domain::{MetadataEntry, MetadataWriter, NodeId};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::prelude::*;
+use crate::conventions::{EntityTag, IfMatch, Tagged};
+use crate::state::AppState;
 
 /// Read one namespace's document.
 #[utoipa::path(
@@ -23,10 +31,12 @@ use super::prelude::*;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_metadata(
-    _caller: RequireScope<Read>,
-    ApiPath(_ids): ApiPath<(Uuid, String)>,
-) -> ApiResult<Json<MetadataDocument>> {
-    Err(ApiError::not_implemented("metadata.get"))
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Read>,
+    ApiPath((id, namespace)): ApiPath<(Uuid, String)>,
+) -> ApiResult<Tagged<Json<MetadataDocument>>> {
+    let entry = uc::get_metadata(&app.services, &ctx, NodeId::from_uuid(id), &namespace).await?;
+    Ok(tagged(&entry))
 }
 
 /// Replace one namespace's document with a JSON object of at most 64 KiB (413 above). A
@@ -45,11 +55,15 @@ pub(crate) async fn get_metadata(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn put_metadata(
-    _caller: RequireScope<Write>,
-    ApiPath(_ids): ApiPath<(Uuid, String)>,
-    ApiJson(_doc): ApiJson<Value>,
-) -> ApiResult<Json<MetadataDocument>> {
-    Err(ApiError::not_implemented("metadata.put"))
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    if_match: IfMatch,
+    ApiPath((id, namespace)): ApiPath<(Uuid, String)>,
+    ApiJson(doc): ApiJson<Value>,
+) -> ApiResult<Tagged<Json<MetadataDocument>>> {
+    let cmd = write(id, namespace, Change::Replace(doc));
+    let entry = uc::write_metadata(&app.services, &ctx, cmd, precondition(&if_match)).await?;
+    Ok(tagged(&entry))
 }
 
 /// Merge an RFC 7396 patch into one namespace's document (`null` removes a member). The merged
@@ -68,10 +82,15 @@ pub(crate) async fn put_metadata(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn patch_metadata(
-    _caller: RequireScope<Write>,
-    ApiPath(_ids): ApiPath<(Uuid, String)>,
-) -> ApiResult<Json<MetadataDocument>> {
-    Err(ApiError::not_implemented("metadata.patch"))
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    if_match: IfMatch,
+    ApiPath((id, namespace)): ApiPath<(Uuid, String)>,
+    ApiJson(patch): ApiJson<Value>,
+) -> ApiResult<Tagged<Json<MetadataDocument>>> {
+    let cmd = write(id, namespace, Change::Merge(patch));
+    let entry = uc::write_metadata(&app.services, &ctx, cmd, precondition(&if_match)).await?;
+    Ok(tagged(&entry))
 }
 
 /// Delete one namespace's document.
@@ -88,8 +107,69 @@ pub(crate) async fn patch_metadata(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn delete_metadata(
-    _caller: RequireScope<Write>,
-    ApiPath(_ids): ApiPath<(Uuid, String)>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    if_match: IfMatch,
+    ApiPath((id, namespace)): ApiPath<(Uuid, String)>,
 ) -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented("metadata.delete"))
+    let cmd = DeleteMetadata {
+        node: NodeId::from_uuid(id),
+        namespace,
+        writer: MetadataWriter::User,
+    };
+    uc::delete_metadata(&app.services, &ctx, cmd, precondition(&if_match)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A write through REST: always [`MetadataWriter::User`] (decision C3).
+fn write(id: Uuid, namespace: String, change: Change) -> WriteMetadata {
+    WriteMetadata {
+        node: NodeId::from_uuid(id),
+        namespace,
+        writer: MetadataWriter::User,
+        change,
+    }
+}
+
+/// `If-Match` against the current document: a missing document matches no condition, not even
+/// `*` (RFC 9110 section 13.1.1), so any `If-Match` on it is 412.
+fn precondition(
+    if_match: &IfMatch,
+) -> impl Fn(Option<&MetadataEntry>) -> Result<(), AppError> + Send + Sync + '_ {
+    move |current| match (current, &if_match.0) {
+        (Some(entry), _) => if_match.check(&etag(entry)).map_err(|e| e.0),
+        (None, Some(_)) => Err(AppError::new(
+            ErrorCode::PreconditionFailed,
+            "the document does not exist; fetch it again",
+        )),
+        (None, None) => Ok(()),
+    }
+}
+
+/// A document's entity tag: a hash of its node, namespace and revision (decision C5), so it
+/// changes with every write and never repeats across namespaces or nodes.
+/// The node's own `ETag` does not cover its documents: a response embedding them (C10's
+/// `fields=metadata`) must fold their revisions into its tag.
+pub(crate) fn etag(entry: &MetadataEntry) -> EntityTag {
+    let mut hash = Sha256::new();
+    hash.update(entry.node.as_uuid().as_bytes());
+    hash.update(entry.namespace.as_str().as_bytes());
+    hash.update([0]);
+    hash.update(entry.revision.to_be_bytes());
+    let digest = hex::encode(hash.finalize());
+    EntityTag::strong(&digest[..32]).expect("hex digits are valid tag characters")
+}
+
+/// The document on the wire, with its `ETag` header.
+fn tagged(entry: &MetadataEntry) -> Tagged<Json<MetadataDocument>> {
+    let tag = etag(entry);
+    let dto = MetadataDocument {
+        namespace: entry.namespace.to_string(),
+        doc: Value::Object(entry.doc.as_map().clone()),
+        schema_version: entry.schema_version,
+        etag: tag.to_string(),
+        updated_by: entry.updated_by.to_string(),
+        updated_at: entry.updated_at,
+    };
+    Tagged(tag, Json(dto))
 }

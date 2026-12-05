@@ -1,7 +1,12 @@
 //! Labels on files and folders (owned by W2-LABELS). Attaching and detaching need `write` on
 //! the node; an unknown label is 404. Read them with `fields=labels` on the file.
 
+use axum::extract::State;
+use rustdrive_application::usecases::labels as uc;
+use rustdrive_domain::{LabelId, NodeId};
+
 use super::prelude::*;
+use crate::state::AppState;
 
 /// Attach a label from the catalog; attaching it again changes nothing.
 #[utoipa::path(
@@ -17,10 +22,13 @@ use super::prelude::*;
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn attach_label(
-    _caller: RequireScope<Write>,
-    ApiPath(_ids): ApiPath<(Uuid, Uuid)>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiPath((file, label)): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented("file_labels.attach"))
+    let (file, label) = (NodeId::from_uuid(file), LabelId::from_uuid(label));
+    uc::attach_label(&app.services, &ctx, file, label).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Detach a label; detaching one the node does not carry changes nothing.
@@ -37,8 +45,11 @@ pub(crate) async fn attach_label(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn detach_label(
-    _caller: RequireScope<Write>,
-    ApiPath(_ids): ApiPath<(Uuid, Uuid)>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiPath((file, label)): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented("file_labels.detach"))
+    let (file, label) = (NodeId::from_uuid(file), LabelId::from_uuid(label));
+    uc::detach_label(&app.services, &ctx, file, label).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

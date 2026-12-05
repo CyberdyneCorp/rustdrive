@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO comment_mentions (tenant_id, comment_id, node_id, subject_id)\n               SELECT $1, $2, $3, s FROM unnest($4::text[]) AS s",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "271efbb066c7576db796801e272eea7e5731d82150ce704b17e46addeb561a90"
+}
