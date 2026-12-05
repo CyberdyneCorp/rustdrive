@@ -323,7 +323,7 @@ impl Endpoint {
     }
 
     /// Only these roles may call it, by a role rule rather than a permission (the label
-    /// catalog, decision C13); the others get 403 `forbidden`.
+    /// catalog, decision C13; access keys); the others get 403 `forbidden`.
     fn roles(mut self, allowed: Matrix) -> Self {
         self.allowed = allowed;
         self
@@ -472,14 +472,16 @@ fn endpoints() -> Vec<Endpoint> {
     .collect()
 }
 
-/// The authenticated phase-4a endpoints: access keys and bucket aliases. Their 501 stubs check
-/// only the scope; W2-CREDS and W2-S3-READ narrow the roles (no guests creating keys, admins
-/// only for aliases) and update these rows.
+/// The authenticated phase-4a endpoints: access keys and bucket aliases. Guests create no
+/// credential (access-keys spec); the bucket aliases' 501 stubs check only the scope until
+/// W2-S3-READ narrows them to admins and updates these rows.
 fn protocol_endpoints() -> Vec<Endpoint> {
     use Method as M;
     use Scope::{Admin as SA, Read as SR, Write as SW};
     vec![
-        ep(M::POST, "/v1/access-keys", SW).json(r#"{"kind":"s3","label":"backup"}"#),
+        ep(M::POST, "/v1/access-keys", SW)
+            .json(r#"{"kind":"webdav","label":"backup"}"#)
+            .roles([true, true, false]),
         ep(M::GET, "/v1/access-keys", SR),
         ep(M::DELETE, "/v1/access-keys/RDKABCDEFGHIJKLMNOPQ", SW),
         ep(M::GET, "/v1/admin/bucket-aliases", SA),
