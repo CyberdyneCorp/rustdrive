@@ -58,13 +58,13 @@
 - [x] 7.4 Build `AnnotationLayerVM` and the text, box and timeline tools; verify with Vitest tests for normalized coordinates and older-version marking
 - [x] 7.5 Build `CommentsVM` with threads, mentions limited to readers, and live updates from the change feed; verify with a Vitest test feeding a fake `comment.created` event
 - [x] 7.6 Build label chips and `SearchVM` with field suggestions and error positions; verify with Vitest tests for the error-offset case
-- [ ] 7.7 Document the preview, metadata, comments and search screens in `web/README.md`; verify that the steps match the running app
+- [x] 7.7 Document the preview, metadata, comments and search screens in `web/README.md`; verify that the steps match the running app
 
 ## 8. Exit gate
 
-- [ ] 8.1 Metadata survives new versions: the integration test uploads three versions and restores the first, with metadata, labels and annotations unchanged throughout
+- [x] 8.1 Metadata survives new versions: the integration test uploads three versions and restores the first, with metadata, labels and annotations unchanged throughout
 - [ ] 8.2 Search respects authz: the authz matrix is extended with search queries per role and passes in CI against the pinned Pyloros image
-- [ ] 8.3 Search perf test passes in CI
-- [ ] 8.4 Playwright flows pass against compose: edit schema-backed metadata, annotate a PDF page, comment with a mention, label a file and find it by search, and see an unreadable file absent from a second user's results
+- [x] 8.3 Search perf test passes in CI
+- [x] 8.4 Playwright flows pass against compose: edit schema-backed metadata, annotate a PDF page, comment with a mention, label a file and find it by search, and see an unreadable file absent from a second user's results
 - [ ] 8.5 `openspec validate --all --strict`, `cargo clippy -D warnings`, `cargo test` and the web test suite pass; ROADMAP.md phase 3 marked done
-- [ ] 8.6 Remove the `NotWired` defaults of the phase-3 `Tx` accessors (`metadata`, `metadata_schemas`, `labels`, `annotations`, `comments`) and, with phase-2 task 8.6 done, `application/src/not_wired.rs`; verify the workspace builds (D-3.7 C2)
+- [x] 8.6 Remove the `NotWired` defaults of the phase-3 `Tx` accessors (`metadata`, `metadata_schemas`, `labels`, `annotations`, `comments`) and, with phase-2 task 8.6 done, `application/src/not_wired.rs`; verify the workspace builds (D-3.7 C2)
