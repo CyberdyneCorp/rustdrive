@@ -29,6 +29,8 @@ tokio = { workspace = true, features = ["rt"] }
 uuid.workspace = true
 
 [dev-dependencies]
+# The harness's revocable test authenticator (a `RequestAuthenticator`).
+async-trait.workspace = true
 # The end-to-end suites also run against the real `/v1` router over the application's fakes,
 # in process: no server to start, and fixtures (a tampered audit chain, an expired change-feed
 # cursor) a served node cannot offer. Dev-dependencies only, so decision D10 holds.

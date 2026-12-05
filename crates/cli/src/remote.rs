@@ -39,6 +39,10 @@ pub struct Env {
 #[derive(Debug)]
 pub struct Remote {
     pub client: Client,
+    /// The session the client's access token comes from.
+    tokens: TokenSource,
+    /// `--org`: the tenant every request names.
+    tenant: Option<String>,
     /// `--org`, else the `org` claim of the access token when it is a JWT.
     org: Option<String>,
     me: Option<Me>,
@@ -49,7 +53,8 @@ pub async fn connect(globals: &ClientGlobals, env: &Env) -> Result<Remote, Failu
     let server = globals.server.as_deref().ok_or_else(|| {
         Failure::new(
             Exit::Unauthenticated,
-            "no server: pass --server URL or set RUSTDRIVE_SERVER",
+            "no server: pass --server URL or set RUSTDRIVE_SERVER \
+             (sign in first with `rustdrive login --server URL`)",
         )
     })?;
     let store = match &env.tokens {
@@ -57,19 +62,35 @@ pub async fn connect(globals: &ClientGlobals, env: &Env) -> Result<Remote, Failu
         None => default_store()?,
     };
     let mut tokens = TokenSource::load(reqwest::Client::new(), store, server)?;
-    let mut client = tokens.client().await?;
-    if let Some(org) = &globals.org {
-        client = client.with_tenant(org.clone());
-    }
+    let client = signed_in(&mut tokens, globals.org.as_deref()).await?;
     let org = globals
         .org
         .clone()
         .or_else(|| org_claim(&tokens.session().tokens.access_token));
     Ok(Remote {
         client,
+        tokens,
+        tenant: globals.org.clone(),
         org,
         me: None,
     })
+}
+
+/// An API client with the session's fresh access token, naming `tenant` when given.
+async fn signed_in(tokens: &mut TokenSource, tenant: Option<&str>) -> Result<Client, Failure> {
+    let client = tokens.client().await?;
+    Ok(match tenant {
+        Some(tenant) => client.with_tenant(tenant.to_owned()),
+        None => client,
+    })
+}
+
+/// Exit 3, telling the user to sign in again.
+fn sign_in_again(reason: &str) -> Failure {
+    Failure::new(
+        Exit::Unauthenticated,
+        format!("{reason}; run `rustdrive login` again"),
+    )
 }
 
 /// The `org` claim of a JWT access token, read without verifying it: the server checks the
@@ -84,6 +105,32 @@ fn org_claim(token: &str) -> Option<String> {
 }
 
 impl Remote {
+    /// After a 401: refreshes the access token, even one that looks valid here (clock skew,
+    /// no known expiry, a rotated signing key), and replaces [`Remote::client`] with one using
+    /// the new token. Exit 3 when the refresh fails, hands back the refused token, or the
+    /// server refuses the new one as well, so a caller retrying after each 401 always makes
+    /// progress or stops.
+    pub async fn reauthenticate(&mut self) -> Result<(), Failure> {
+        let refused = self.tokens.session().tokens.access_token.clone();
+        self.tokens.refresh().await?;
+        if self.tokens.session().tokens.access_token == refused {
+            return Err(sign_in_again(
+                "the server refused the access token and refreshing did not replace it",
+            ));
+        }
+        let client = signed_in(&mut self.tokens, self.tenant.as_deref()).await?;
+        match client.get_me().await {
+            Err(e) if e.status() == Some(401) => {
+                return Err(sign_in_again(
+                    "the server refused the refreshed access token too",
+                ));
+            }
+            other => other?,
+        };
+        self.client = client;
+        Ok(())
+    }
+
     /// The caller's organization; exit 1 when neither `--org` nor the token names it.
     pub fn org(&self) -> Result<&str, Failure> {
         self.org.as_deref().ok_or_else(|| {

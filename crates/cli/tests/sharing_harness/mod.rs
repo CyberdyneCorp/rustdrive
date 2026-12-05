@@ -18,12 +18,19 @@
     reason = "each suite that includes this module uses part of it"
 )]
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
+use axum::Json;
+use axum::extract::State;
+use axum::routing::{get, post};
 use clap::Parser;
-use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::auth::{AuthRequest, RequestAuthenticator};
+use rustdrive_application::fakes::FakeWorld;
+use rustdrive_application::{AppError, ErrorCode, RequestContext};
 use rustdrive_cli::{ClientCommand, ClientGlobals, Env, Exit, Io};
 use rustdrive_client::Client;
 use rustdrive_client::auth::{FileTokenStore, Session, TokenSet, TokenStore};
@@ -102,13 +109,15 @@ pub struct Harness {
     pub server: String,
     /// The fakes behind the server; `None` for the served node.
     pub world: Option<FakeWorld>,
+    /// The access tokens the fakes' server accepts; `None` for the served node.
+    pub tokens: Option<Arc<Tokens>>,
     pub owner: User,
     pub member: User,
     pub admin: User,
     _dir: TempDir,
 }
 
-const OWNER_TOKEN: &str = "owner-token";
+pub const OWNER_TOKEN: &str = "owner-token";
 const MEMBER_TOKEN: &str = "member-token";
 const ADMIN_TOKEN: &str = "admin-token";
 
@@ -116,7 +125,7 @@ impl Harness {
     /// The `/v1` router over a fresh [`FakeWorld`], served in process.
     pub async fn fakes() -> Self {
         let world = FakeWorld::new();
-        let auth = FakeAuthenticator::default();
+        let auth = Arc::new(Tokens::default());
         let users = [
             ("olivia", OWNER_TOKEN, world.ctx("olivia")),
             ("mia", MEMBER_TOKEN, world.ctx("mia")),
@@ -127,13 +136,14 @@ impl Harness {
             world.personal_drive(subject).await;
             auth.insert(token, ctx);
         }
-        let server = serve(&world, auth).await;
+        let server = serve(&world, auth.clone()).await;
         let dir = tempfile::tempdir().expect("a temporary directory");
         Self {
             owner: user(&dir, &server, "olivia", OWNER_TOKEN),
             member: user(&dir, &server, "mia", MEMBER_TOKEN),
             admin: user(&dir, &server, "root", ADMIN_TOKEN),
             world: Some(world),
+            tokens: Some(auth),
             server,
             _dir: dir,
         }
@@ -167,6 +177,7 @@ impl Harness {
         Some(Self {
             server,
             world: None,
+            tokens: None,
             owner,
             member,
             admin,
@@ -289,6 +300,159 @@ impl Harness {
     }
 }
 
+/// The access tokens the fakes' server accepts, each mapped straight to a request context
+/// (like `FakeAuthenticator`), and revocable, so a test can expire a token mid-run.
+#[derive(Debug, Default)]
+pub struct Tokens {
+    contexts: Mutex<HashMap<String, RequestContext>>,
+}
+
+impl Tokens {
+    fn contexts(&self) -> MutexGuard<'_, HashMap<String, RequestContext>> {
+        self.contexts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn insert(&self, token: &str, ctx: RequestContext) {
+        self.contexts().insert(token.to_owned(), ctx);
+    }
+
+    /// From now on the server answers 401 to `token`.
+    pub fn revoke(&self, token: &str) {
+        self.contexts().remove(token);
+    }
+
+    fn context_of(&self, token: &str) -> Option<RequestContext> {
+        self.contexts().get(token).cloned()
+    }
+}
+
+#[async_trait]
+impl RequestAuthenticator for Tokens {
+    async fn authenticate(&self, request: &AuthRequest) -> Result<RequestContext, AppError> {
+        let token = request.bearer.as_deref().unwrap_or_default();
+        let mut ctx = self
+            .context_of(token)
+            .ok_or_else(|| AppError::new(ErrorCode::Unauthenticated, "invalid token"))?;
+        ctx.request_id.clone_from(&request.request_id);
+        Ok(ctx)
+    }
+}
+
+/// A test OpenID issuer for one user's CLI session: each refresh issues a new access token the
+/// fakes' server accepts or, after [`Issuer::hand_back_the_same_token`], the current one again.
+#[derive(Debug, Clone)]
+pub struct Issuer {
+    state: Arc<IssuerState>,
+}
+
+#[derive(Debug)]
+struct IssuerState {
+    url: String,
+    tokens: Arc<Tokens>,
+    ctx: RequestContext,
+    subject: String,
+    /// Every access token issued, the session's first one included.
+    issued: Mutex<Vec<String>>,
+    same_token: AtomicBool,
+}
+
+impl IssuerState {
+    fn issued(&self) -> MutexGuard<'_, Vec<String>> {
+        self.issued.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Issuer {
+    /// The access token issued last.
+    pub fn current(&self) -> String {
+        self.state.issued().last().cloned().unwrap()
+    }
+
+    /// How many refreshes issued a new token.
+    pub fn refreshes(&self) -> usize {
+        self.state.issued().len() - 1
+    }
+
+    /// Waits (up to 10 s) until `n` refreshes have issued a new token.
+    pub async fn wait_for_refreshes(&self, n: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while self.refreshes() < n {
+            assert!(tokio::time::Instant::now() < deadline, "no refresh {n}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    pub fn hand_back_the_same_token(&self) {
+        self.state.same_token.store(true, Ordering::SeqCst);
+    }
+}
+
+async fn openid_configuration(State(state): State<Arc<IssuerState>>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "issuer": state.url,
+        "token_endpoint": format!("{}/token", state.url),
+    }))
+}
+
+async fn token_endpoint(State(state): State<Arc<IssuerState>>) -> Json<serde_json::Value> {
+    let mut issued = state.issued();
+    if !state.same_token.load(Ordering::SeqCst) {
+        let fresh = format!("{}-session-{}", state.subject, issued.len());
+        state.tokens.insert(&fresh, state.ctx.clone());
+        issued.push(fresh);
+    }
+    // Valid for an hour as far as the client can tell: a refresh after a 401 is forced.
+    Json(serde_json::json!({
+        "access_token": issued.last().unwrap(),
+        "token_type": "Bearer",
+        "expires_in": 3600,
+    }))
+}
+
+impl Harness {
+    /// Replaces `user`'s CLI session (not their set-up client, which keeps `setup_token`) with
+    /// a refreshable one from a new [`Issuer`]. Fakes only.
+    pub async fn refreshable_session(&self, user: &User, setup_token: &str) -> Issuer {
+        let tokens = self.tokens.clone().expect("the fakes");
+        let ctx = tokens.context_of(setup_token).expect("a known token");
+        let first = format!("{}-session-0", user.subject);
+        tokens.insert(&first, ctx.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let state = Arc::new(IssuerState {
+            url: url.clone(),
+            tokens,
+            ctx,
+            subject: user.subject.clone(),
+            issued: Mutex::new(vec![first.clone()]),
+            same_token: AtomicBool::new(false),
+        });
+        let app = axum::Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                get(openid_configuration),
+            )
+            .route("/token", post(token_endpoint))
+            .with_state(state.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let session = Session {
+            server: self.server.clone(),
+            issuer: url,
+            client_id: "rustdrive-cli-test".to_owned(),
+            tokens: TokenSet {
+                access_token: first,
+                refresh_token: Some("refresh".to_owned()),
+                expires_at: None,
+                scope: None,
+            },
+        };
+        user.env.tokens.as_ref().unwrap().save(&session).unwrap();
+        Issuer { state }
+    }
+}
+
 /// A name no other test run uses, so suites can share a served organization.
 pub fn unique(prefix: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -327,14 +491,14 @@ fn user(dir: &TempDir, server: &str, subject: &str, token: &str) -> User {
 }
 
 /// Serves the api router over `world` on a loopback port; returns its base URL.
-async fn serve(world: &FakeWorld, auth: FakeAuthenticator) -> String {
+async fn serve(world: &FakeWorld, auth: Arc<Tokens>) -> String {
     let health = ApiState {
         probes: Vec::new(),
         draining: Arc::new(AtomicBool::new(false)),
         probe_timeout: Duration::from_secs(1),
     };
     let state = AppState {
-        auth: Arc::new(auth),
+        auth,
         services: Arc::new(world.services.clone()),
     };
     let app = router(health, state);

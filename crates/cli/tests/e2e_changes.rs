@@ -1,6 +1,7 @@
 //! `changes` end to end (phase 4b task 3.5): `--follow` stopped and restarted continues with no
 //! gap and no duplicate, an expired cursor exits 5, `--resync` restarts at the feed's end, and
-//! `--cursor` and `--drive`.
+//! `--cursor` and `--drive`. `--follow` outlives access-token expiries on a quiet feed and exits
+//! 3 only when refreshing yields no token the server accepts.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 mod sharing_harness;
@@ -8,7 +9,7 @@ mod sharing_harness;
 use std::time::Duration;
 
 use rustdrive_cli::Exit;
-use sharing_harness::{Harness, User, unique};
+use sharing_harness::{Harness, Issuer, OWNER_TOKEN, User, unique};
 use uuid::Uuid;
 
 /// Long enough for a follower's first polls (it waits 1 s after a quiet one).
@@ -182,4 +183,64 @@ async fn follow_with_resync_continues_after_an_expired_cursor() {
     assert!(err.contains("restarted at the end"), "{err}");
     assert_eq!(counts(&out, &made), [1], "{out}");
     assert_eq!(counts(&out, &missed), [0], "{out}");
+}
+
+/// Expires the access token the CLI session holds now.
+fn expire_token(h: &Harness, issuer: &Issuer) {
+    h.tokens.as_ref().unwrap().revoke(&issuer.current());
+}
+
+#[tokio::test]
+async fn follow_outlives_token_expiries_on_a_quiet_feed() {
+    let h = Harness::fakes().await;
+    let issuer = h.refreshable_session(&h.owner, OWNER_TOKEN).await;
+    let root = h.personal_root(&h.owner).await;
+    h.run(&h.owner, &["changes"]).await;
+
+    // Two expiries with no change in between, then a change.
+    let expire_then_change = async {
+        for refresh in 1..=2 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            expire_token(&h, &issuer);
+            issuer.wait_for_refreshes(refresh).await;
+        }
+        folders(&h, &h.owner, root, 1).await
+    };
+    let follow = h.run_for(&h.owner, &["changes", "--follow"], Duration::from_secs(5));
+    let ((exit, out, err), made) = tokio::join!(follow, expire_then_change);
+    assert_eq!(exit, None, "still following: {err}");
+    assert_eq!(counts(&out, &made), [1], "{out}");
+    assert_eq!(issuer.refreshes(), 2);
+}
+
+#[tokio::test]
+async fn follow_exits_3_when_a_refresh_hands_back_the_refused_token() {
+    let h = Harness::fakes().await;
+    let issuer = h.refreshable_session(&h.owner, OWNER_TOKEN).await;
+    h.run(&h.owner, &["changes"]).await;
+    issuer.hand_back_the_same_token();
+
+    let expire = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        expire_token(&h, &issuer);
+    };
+    let follow = h.run_for(&h.owner, &["changes", "--follow"], Duration::from_secs(5));
+    let ((exit, out, err), ()) = tokio::join!(follow, expire);
+    assert_eq!(exit, Some(Exit::Unauthenticated), "{err}");
+    assert!(err.contains("rustdrive login"), "{err}");
+    assert_eq!(out, "");
+}
+
+#[tokio::test]
+async fn an_explicit_cursor_prints_the_next_one_on_stderr() {
+    let h = Harness::fakes().await;
+    let start = h.run(&h.owner, &["--json", "changes"]).await.json();
+    let cursor = start["nextCursor"].as_str().unwrap();
+    let page = h.run(&h.owner, &["changes", "--cursor", cursor]).await;
+    assert_eq!(page.exit, Exit::Success, "{page:?}");
+    let next = page
+        .err
+        .strip_prefix("next cursor: ")
+        .expect("a cursor line");
+    assert!(!next.trim().is_empty(), "{page:?}");
 }

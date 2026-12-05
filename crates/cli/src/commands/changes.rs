@@ -5,7 +5,8 @@
 //! run, or a restarted `--follow`, continues with no gap and no duplicate (decision C12; the
 //! polling and backoff are `rustdrive_client::follow`). The first run starts at the feed's end.
 //! `--cursor` starts after an explicit cursor: a one-shot run then leaves the saved cursor
-//! alone (scripts pass back the `nextCursor` it prints), and `--follow` saves from there.
+//! alone (scripts pass back the `nextCursor` it prints with `--json`; without it, `next cursor: <c>`
+//! goes to stderr), and `--follow` saves from there.
 //!
 //! A cursor older than the retention window exits 5; `--resync` restarts at the feed's end
 //! instead, saying so on stderr.
@@ -20,7 +21,7 @@ use super::when;
 use crate::args::{ChangesArgs, ClientGlobals};
 use crate::exit::{Exit, Failure};
 use crate::output::{Io, Output};
-use crate::remote::{Env, connect};
+use crate::remote::{Env, Remote, connect};
 
 /// What a one-shot run prints with `--json`.
 #[derive(Debug, Serialize)]
@@ -49,14 +50,12 @@ pub async fn run(
             file.save(cursor).map_err(|e| cursor_failure(&e))?;
         }
         let follow = Follow {
-            globals,
-            env,
             file,
             drive_id,
             resync: args.resync,
             output,
         };
-        follow.run(remote.client, io).await
+        follow.run(remote, io).await
     } else {
         let feed = Feed {
             client: &remote.client,
@@ -155,6 +154,9 @@ async fn once(
     if saved {
         file.save(&page.next_cursor)
             .map_err(|e| cursor_failure(&e))?;
+    } else if !output.json {
+        // Nothing saved it: say where to continue from.
+        let _ = writeln!(io.err, "next cursor: {}", page.next_cursor);
     }
     Ok(())
 }
@@ -170,38 +172,37 @@ async fn saved_or_start(client: &Client, file: &CursorFile) -> Result<String, Fa
 }
 
 /// A `--follow` run.
-struct Follow<'a> {
-    globals: &'a ClientGlobals,
-    env: &'a Env,
+struct Follow {
     file: CursorFile,
     drive_id: Option<Uuid>,
     resync: bool,
     output: Output,
 }
 
-impl Follow<'_> {
+impl Follow {
     /// Prints changes as they arrive until an error ends it. Each batch is committed right
-    /// after it is printed, with no await in between, so stopping the command at any point
-    /// loses nothing and repeats nothing. A 401 (the access token expired while following)
-    /// reconnects once with a refreshed token and continues from the saved cursor.
-    async fn run(&self, client: Client, io: &mut Io<'_>) -> Result<(), Failure> {
-        let mut follower = self.start(client).await?;
-        let mut reconnected = false;
+    /// after it is printed and flushed, with no await in between: a run dropped at an await
+    /// (as the tests stop it) loses and repeats nothing, and a process killed between the two
+    /// (Ctrl-C) repeats at most that last batch on restart.
+    ///
+    /// A 401 (the access token expired, or the server stopped accepting it) refreshes the
+    /// token and continues from the saved cursor, as often as tokens expire; it ends with exit
+    /// 3 only when the session cannot produce a token the server accepts.
+    async fn run(&self, mut remote: Remote, io: &mut Io<'_>) -> Result<(), Failure> {
+        let mut follower = self.start(remote.client.clone()).await?;
         loop {
             match follower.next_batch().await {
                 Ok(batch) => {
                     print_batch(&batch, self.output, io)?;
                     follower.commit().map_err(follow_failure)?;
-                    reconnected = false;
                 }
                 Err(FollowError::CursorExpired) if self.resync => {
                     resync_notice(io);
                     follower.resync().await.map_err(follow_failure)?;
                 }
-                Err(FollowError::Api(e)) if e.status() == Some(401) && !reconnected => {
-                    let client = connect(self.globals, self.env).await?.client;
-                    follower = self.start(client).await?;
-                    reconnected = true;
+                Err(FollowError::Api(e)) if e.status() == Some(401) => {
+                    remote.reauthenticate().await?;
+                    follower = self.start(remote.client.clone()).await?;
                 }
                 Err(e) => return Err(follow_failure(e)),
             }
