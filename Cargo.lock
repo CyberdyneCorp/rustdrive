@@ -4325,14 +4325,19 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "bytes",
  "dav-server",
  "futures",
  "http-body-util",
+ "ipnet",
  "rustdrive-application",
  "rustdrive-domain",
+ "serde_json",
+ "time",
  "tokio",
  "tower",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
