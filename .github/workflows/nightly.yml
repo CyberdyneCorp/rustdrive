@@ -121,7 +121,12 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="Nightly: a check failed"
-          number=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          # The issue an earlier version of this job opened counts as the same one.
+          number=""
+          for known in "$title" "Nightly: resumable upload test failed"; do
+            number=$(gh issue list --state open --search "\"$known\" in:title" --json number --jq '.[0].number // empty')
+            [ -n "$number" ] && break
+          done
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "Failed again: $RUN_URL"
           else
