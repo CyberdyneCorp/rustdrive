@@ -106,9 +106,13 @@ jobs:
       - name: Model contract test
         run: python3 tests/pyloros/test_rebac_model.py
       # Phase 4b task 2.7: the /mcp resource, dynamic client registration with consent and PKCE,
-      # and a rustdrive-mcp token that carries the user's organization roles.
+      # and a rustdrive-mcp token that carries the user's organization roles, for each seeded
+      # role (one registration each, within Pyloros' 10 per hour).
       - name: MCP resource contract test
-        run: python3 tests/pyloros/test_mcp_resource.py
+        run: |
+          for user in member admin guest; do
+            python3 tests/pyloros/test_mcp_resource.py --user "$user"
+          done
       # Tasks 2.3, 2.4: the RebacPort contract suite on the Pyloros adapter (the in-memory
       # evaluator runs the same list in ci.yml's cargo test).
       - name: ReBAC adapter contract suite

@@ -8,9 +8,10 @@ It proves what the MCP server (design D-4b.5 C3, C4) assumes of the pinned Pylor
 - a seeded user signs in, approves the consent page, and the authorization-code flow with PKCE
   and `resource=<the /mcp URL>` yields an access token with `aud` `rustdrive-mcp`, the client's
   id and the product scopes; a replayed code and a wrong PKCE verifier are refused;
-- that token, and the one a refresh returns, carry the user's organization role claims
-  (`org_roles` holds `<rustdrive-service id>:<role>` for the dev organization), which is what
-  Rustdrive's claims mapper reads (open question 1 of the 4b streams). `org_permissions` is
+- that token, and the one a refresh returns, carry everything Rustdrive's authenticator reads:
+  the dev organization as primary `org` and in `orgs` (what `select_org` needs) and the user's
+  organization role claims (`org_roles` holds `<rustdrive-service id>:<role>` for it), which
+  settles open question 1 of the 4b streams. `org_permissions` is
   printed, not asserted: Pyloros fills it only for an audience some admin client also uses,
   and Rustdrive derives product permissions from the role (decision A4).
 
@@ -51,6 +52,7 @@ from pyloros_cli import (  # noqa: E402
     ENV_ADMIN_EMAIL,
     ENV_ADMIN_PASSWORD,
     ENV_PYLOROS_URL,
+    CliError,
     Cyberauth,
     admin_session,
     read_env,
@@ -147,7 +149,9 @@ def mcp_resource(cli: Cyberauth) -> str:
     return resource["resource"]
 
 
-def register_client(browser: Browser) -> dict:
+def register(browser: Browser) -> Reply:
+    """Registers the test's MCP client. The caller keeps its id before checking the reply, so
+    the client is deleted even when a later check fails."""
     discovery = browser.get("/.well-known/openid-configuration").json()
     endpoint = discovery.get("registration_endpoint")
     check(
@@ -155,7 +159,7 @@ def register_client(browser: Browser) -> dict:
         "discovery advertises dynamic client registration (OAUTH_DCR_ENABLED, see docs/pyloros.md)",
         endpoint,
     )
-    reply = browser.post_json(endpoint, {
+    return browser.post_json(endpoint, {
         "client_name": "rustdrive-mcp-contract",
         "redirect_uris": [REDIRECT_URI],
         "grant_types": ["authorization_code", "refresh_token"],
@@ -163,12 +167,14 @@ def register_client(browser: Browser) -> dict:
         "token_endpoint_auth_method": "none",
         "scope": " ".join(["openid", "offline_access", *PRODUCT]),
     })
+
+
+def check_registration(reply: Reply) -> None:
     check(reply.status == 201, "an MCP client registers itself", (reply.status, reply.body))
     client = reply.json()
     check(client.get("token_endpoint_auth_method") == "none", "the registered client is public (PKCE, no secret)", client)
     offered = set(client.get("scope", "").split())
     check(set(PRODUCT) <= offered, "the registered client may ask for the four product scopes", client.get("scope"))
-    return client
 
 
 def sign_in(browser: Browser, email: str, password: str) -> None:
@@ -188,6 +194,19 @@ def authorize_query(client_id: str, resource: str, challenge: str | None, state:
     if challenge:
         params |= {"code_challenge": challenge, "code_challenge_method": "S256"}
     return f"{OAUTH}/authorize?{urllib.parse.urlencode(params)}"
+
+
+def check_pkce_refusal(reply: Reply) -> None:
+    """Pyloros redirects with `error=invalid_request` and "PKCE required: code_challenge + ...";
+    any other refusal (login, scope, resource) would not prove PKCE is enforced."""
+    refusal = query_of(reply.location())
+    check(
+        reply.status in (302, 303)
+        and refusal.get("error") == "invalid_request"
+        and "code_challenge" in refusal.get("error_description", ""),
+        "authorize without a PKCE challenge is refused for the missing challenge",
+        (reply.status, reply.location()),
+    )
 
 
 def code_from(reply: Reply, state: str) -> str:
@@ -230,7 +249,17 @@ def check_token(claims: dict, client_id: str, label: str) -> None:
     check(set(PRODUCT) <= scopes, f"{label} carries the four product scopes", claims.get("scope"))
 
 
+def check_org_claims(claims: dict, org_id: str, label: str) -> None:
+    """What `select_org` reads before any role: the primary `org` (no `X-Rustdrive-Tenant`)
+    and the `orgs` memberships (with it)."""
+    primary = (claims.get("org") or {}).get("id")
+    check(primary == org_id, f"{label} names the dev organization as its primary org", claims.get("org"))
+    members = [o.get("id") for o in claims.get("orgs") or []]
+    check(org_id in members, f"{label} lists the dev organization in orgs", claims.get("orgs"))
+
+
 def check_role_claims(claims: dict, org_id: str, role: str, label: str) -> None:
+    check_org_claims(claims, org_id, label)
     org_roles = claims.get("org_roles")
     check(isinstance(org_roles, dict), f"{label} carries org_roles", org_roles)
     check(role in (org_roles.get(org_id) or []), f"{label} holds {role} in the dev organization", org_roles)
@@ -249,9 +278,7 @@ def token_flow(base_url: str, client_id: str, resource: str, account: Account) -
     browser = Browser(base_url)
     sign_in(browser, account.email, account.password)
 
-    no_pkce = browser.get(authorize_query(client_id, resource, None, "s0"))
-    refused = query_of(no_pkce.location()).get("error") or (no_pkce.status >= 400 and str(no_pkce.status))
-    check(bool(refused), "authorize without a PKCE challenge is refused", (no_pkce.status, no_pkce.location()))
+    check_pkce_refusal(browser.get(authorize_query(client_id, resource, None, "s0")))
 
     verifier, challenge = pkce_pair()
     code = approve_consent(browser, browser.get(authorize_query(client_id, resource, challenge, "s1")), resource, "s1")
@@ -312,14 +339,24 @@ def main(argv: list[str] | None = None) -> int:
     with Cyberauth(url) as cli:
         admin_session(cli, env.get(ENV_ADMIN_EMAIL, ""), env.get(ENV_ADMIN_PASSWORD))
         resource = mcp_resource(cli)
-        client = register_client(Browser(url))
+        reply = register(Browser(url))
+        client_id = reply.json().get("client_id") if reply.status == 201 else None
         try:
-            token_flow(url, client["client_id"], resource, user)
+            check_registration(reply)
+            token_flow(url, client_id, resource, user)
         finally:
-            if not args.keep:
-                cli.run("clients", "delete", client["client_id"], "--yes", check=False, parse=False)
+            if client_id and not args.keep:
+                delete_client(cli, client_id)
     print("mcp resource contract: all checks passed")
     return 0
+
+
+def delete_client(cli: Cyberauth, client_id: str) -> None:
+    """A failed delete fails the run, so no dynamic client is left behind unnoticed."""
+    try:
+        cli.run("clients", "delete", client_id, "--yes", parse=False)
+    except CliError as err:
+        raise SystemExit(f"error: could not delete the dynamic client {client_id}: {err}") from err
 
 
 if __name__ == "__main__":
