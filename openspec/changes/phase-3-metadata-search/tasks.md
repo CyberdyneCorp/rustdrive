@@ -7,7 +7,7 @@
 - [x] 1.3 Enforce `read`/`write` permissions and namespace ownership by caller kind (`User`, `Hook`, `System`); verify with tests for viewer → 403 and user → `hook.*` 403
 - [x] 1.4 Keep metadata across new versions, restore, rename and move, and copy it on node copy; verify with integration tests for each operation
 - [x] 1.5 Emit `metadata.updated` with changed top-level keys and no values; verify with change-feed assertions
-- [ ] 1.6 Expose `?fields=metadata` on `GET /v1/files/{id}` and `?fields=labels` on get, listing and search (expansions returned only when named, D-3.7 C10); verify that only readable namespaces are returned and that a page of labels is one query
+- [x] 1.6 Expose `?fields=metadata` on `GET /v1/files/{id}` and `?fields=labels` on get, listing and search (expansions returned only when named, D-3.7 C10); verify that only readable namespaces are returned and that a page of labels is one query
 - [x] 1.7 Document the metadata API in `docs/api/metadata.md`; verify the examples run with `curl` against compose
 
 ## 2. JSON Schemas
@@ -43,21 +43,21 @@
 ## 6. Search
 
 - [x] 6.1 Implement the filter-language parser in `domain` with spans, limits and key-path validation; verify with unit tests for every term type, the error-offset cases, and a property test for print → parse round trips
-- [ ] 6.2 Add a `cargo fuzz` target for the parser; verify it runs 10 minutes in CI without a crash
+- [x] 6.2 Add a `cargo fuzz` target for the parser; verify it runs 10 minutes in CI without a crash
 - [x] 6.3 Implement the Postgres `SearchIndex` compiler with bound parameters only; verify with the injection test and an `EXPLAIN` check that equality metadata terms use the GIN index
-- [ ] 6.4 Implement the authz-filtered pagination loop (search scope from readable drives and share roots, `readable_nodes` confirmation in `check_bulk` chunks, batch cap, signed page token; D-3.4); verify with the unreadable-match and shared-match tests and a no-count assertion on the response
+- [x] 6.4 Implement the authz-filtered pagination loop (search scope from readable drives and share roots, `readable_nodes` confirmation in `check_bulk` chunks, batch cap, signed page token; D-3.4); verify with the unreadable-match and shared-match tests and a no-count assertion on the response
 - [x] 6.5 Add a trigram index on `nodes.name` for `name ~`; verify with `EXPLAIN`
-- [ ] 6.6 Add the search perf test on a seeded 1,000,000-node tenant (broad-access and narrow-access users); verify p95 < 500 ms for the first page
-- [ ] 6.7 Document the filter language in `docs/api/search.md` and export the field list as `x-filter-fields` in OpenAPI; verify that a docs test parses every example in the doc
+- [x] 6.6 Add the search perf test on a seeded 1,000,000-node tenant (broad-access and narrow-access users); verify p95 < 500 ms for the first page
+- [x] 6.7 Document the filter language in `docs/api/search.md` and export the field list as `x-filter-fields` in OpenAPI; verify that a docs test parses every example in the doc
 
 ## 7. Web metadata screens
 
 - [x] 7.1 Regenerate the API client; verify `svelte-check` passes
 - [x] 7.2 Build `PreviewVM` and preview views (image, PDF via pdf.js worker, text, Markdown without raw HTML, audio, video, fallback); verify with Vitest view-model tests and a Testing Library test that a script in Markdown is not in the DOM
-- [ ] 7.3 Build `MetadataPanelVM` and `SchemaFormVM` with the JSON fallback and 412/422 handling; verify with Vitest tests for the enum select, required field and conflict cases
-- [ ] 7.4 Build `AnnotationLayerVM` and the text, box and timeline tools; verify with Vitest tests for normalized coordinates and older-version marking
-- [ ] 7.5 Build `CommentsVM` with threads, mentions limited to readers, and live updates from the change feed; verify with a Vitest test feeding a fake `comment.created` event
-- [ ] 7.6 Build label chips and `SearchVM` with field suggestions and error positions; verify with Vitest tests for the error-offset case
+- [x] 7.3 Build `MetadataPanelVM` and `SchemaFormVM` with the JSON fallback and 412/422 handling; verify with Vitest tests for the enum select, required field and conflict cases
+- [x] 7.4 Build `AnnotationLayerVM` and the text, box and timeline tools; verify with Vitest tests for normalized coordinates and older-version marking
+- [x] 7.5 Build `CommentsVM` with threads, mentions limited to readers, and live updates from the change feed; verify with a Vitest test feeding a fake `comment.created` event
+- [x] 7.6 Build label chips and `SearchVM` with field suggestions and error positions; verify with Vitest tests for the error-offset case
 - [ ] 7.7 Document the preview, metadata, comments and search screens in `web/README.md`; verify that the steps match the running app
 
 ## 8. Exit gate
