@@ -16,7 +16,8 @@ async function openPanel() {
 		me: 'ada',
 		timers: new FakeTimers()
 	});
-	await vm.open('f', 'd');
+	await vm.open('f');
+	await vm.loadReaders('d');
 	render(CommentsPanel, { vm });
 	return { api, vm };
 }

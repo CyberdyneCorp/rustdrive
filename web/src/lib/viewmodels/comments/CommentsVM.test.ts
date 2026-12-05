@@ -26,7 +26,8 @@ async function setup(access: 'read' | 'comment' | 'manage' = 'comment') {
 		me: 'ada',
 		timers: new FakeTimers()
 	});
-	await vm.open('f', 'd');
+	await vm.open('f');
+	await vm.loadReaders('d');
 	return { api, vm, asked };
 }
 
@@ -44,6 +45,12 @@ describe('mention helpers', () => {
 	it('suggests matching readers, case ignored', () => {
 		expect(suggestMentions(['ada', 'Grace', 'gregor'], 'cc @GR', 6)).toEqual(['Grace', 'gregor']);
 		expect(suggestMentions(['ada'], 'no mention', 10)).toEqual([]);
+	});
+
+	it('never suggests an id a mention cannot spell', () => {
+		const readers = ['auth0|123', 'a@example.com', 'ada', 'x'.repeat(256), 'auth0:123'];
+		expect(suggestMentions(readers, '@', 1)).toEqual(['ada', 'auth0:123']);
+		expect(suggestMentions(readers, '@auth', 5)).toEqual(['auth0:123']);
 	});
 
 	it('completes the mention and moves the caret after it', () => {
@@ -205,6 +212,37 @@ describe('CommentsVM', () => {
 		expect(vm.nextPageToken).toBeUndefined();
 	});
 
+	it('drops a next page that lands after the filter changed', async () => {
+		const { api, vm } = await setup();
+		for (const body of ['one', 'two', 'three']) await api.createComment('f', { body });
+		api.pageSize = 2;
+		await vm.setFilter('all');
+		let release = () => {};
+		const held = new Promise<void>((resolve) => (release = resolve));
+		const list = api.listThreads.bind(api);
+		api.listThreads = async (fileId, filter, pageToken) => {
+			const page = await list(fileId, filter, pageToken);
+			if (pageToken) await held;
+			return page;
+		};
+
+		const more = vm.loadMore();
+		await vm.setFilter('open');
+		release();
+		await more;
+
+		expect(bodies(vm)).toEqual([['three'], ['two']]);
+		expect(new Set(vm.threads.map((t) => t.root.id)).size).toBe(vm.threads.length);
+	});
+
+	it('loads readers for the open file only', async () => {
+		const { vm, asked } = await setup();
+		vm.close();
+		await vm.loadReaders('d');
+		expect(asked).toEqual(['f@d']);
+		expect(vm.readers).toEqual([]);
+	});
+
 	it('renders bodies as Markdown without raw HTML', async () => {
 		const { vm } = await setup();
 		vm.draft.set('**Bold** <img src=x onerror="alert(1)">');
@@ -221,7 +259,7 @@ describe('CommentsVM', () => {
 		expect(vm.errors.error).toMatchObject({ status: 403 });
 		expect(vm.draft.text).toBe('x');
 
-		await vm.open('missing', 'd');
+		await vm.open('missing');
 		expect(vm.notFound).toBe(true);
 		expect(vm.draft.text).toBe('');
 	});

@@ -1,6 +1,9 @@
 /** The characters of a user id in a mention (the same set as `parseMentions`). */
 const ID_CHAR = /[A-Za-z0-9._:-]/;
 
+/** A whole user id that a mention can spell; others (`auth0|123`) would mention someone else. */
+const MENTION_ID = /^[A-Za-z0-9._:-]{1,255}$/;
+
 /** At most this many users are suggested at once. */
 export const MAX_SUGGESTIONS = 8;
 
@@ -21,12 +24,16 @@ export function mentionAt(text: string, caret: number): PartialMention | null {
 	return { start, prefix: text.slice(at, caret) };
 }
 
-/** The users among `readers` whose id starts with what is typed after the `@`, case ignored. */
+/**
+ * The users among `readers` whose id starts with what is typed after the `@`, case ignored. Ids a
+ * mention cannot spell are left out: `@auth0|123` would mention `auth0`.
+ */
 export function suggestMentions(readers: readonly string[], text: string, caret: number): string[] {
 	const partial = mentionAt(text, caret);
 	if (!partial) return [];
 	const prefix = partial.prefix.toLowerCase();
-	return readers.filter((user) => user.toLowerCase().startsWith(prefix)).slice(0, MAX_SUGGESTIONS);
+	const matches = (user: string) => MENTION_ID.test(user) && user.toLowerCase().startsWith(prefix);
+	return readers.filter(matches).slice(0, MAX_SUGGESTIONS);
 }
 
 /**

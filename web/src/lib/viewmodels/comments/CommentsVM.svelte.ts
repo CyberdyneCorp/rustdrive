@@ -73,14 +73,22 @@ export class CommentsVM {
 		this.edit = new Composer(readers);
 	}
 
-	/** Shows the threads of `fileId` in `driveId` and loads who can be mentioned. */
-	async open(fileId: string, driveId: string): Promise<void> {
+	/** Shows the threads of `fileId`. */
+	async open(fileId: string): Promise<void> {
 		if (this.fileId !== fileId) this.#clear();
 		this.fileId = fileId;
 		this.#pages = 1;
-		const readers = this.#deps.readers.readersOf(fileId, driveId).catch(() => [] as string[]);
 		await this.#reload();
-		const offered = await readers;
+	}
+
+	/**
+	 * Loads who can be mentioned on the open file, which is in `driveId`. Pass the drive of the
+	 * loaded file, not one named by the URL, so a stale link never offers another drive's members.
+	 */
+	async loadReaders(driveId: string): Promise<void> {
+		const fileId = this.fileId;
+		if (!fileId) return;
+		const offered = await this.#deps.readers.readersOf(fileId, driveId).catch(() => [] as string[]);
 		if (this.fileId === fileId) this.readers = offered;
 	}
 
@@ -100,9 +108,12 @@ export class CommentsVM {
 		const fileId = this.fileId;
 		const pageToken = this.nextPageToken;
 		if (!fileId || !pageToken) return;
+		// A reload, a new filter or another file started meanwhile replaces the list: drop the page.
+		const generation = this.#generation;
 		const page = await this.errors.run(() => this.#deps.comments.listThreads(fileId, FILTERS[this.filter], pageToken));
-		if (!page || fileId !== this.fileId) return;
-		this.threads = [...this.threads, ...page.items];
+		if (!page || generation !== this.#generation) return;
+		const shown = this.threads.map((thread) => thread.root.id);
+		this.threads = [...this.threads, ...page.items.filter((thread) => !shown.includes(thread.root.id))];
 		this.nextPageToken = page.nextPageToken;
 		this.#pages++;
 	}

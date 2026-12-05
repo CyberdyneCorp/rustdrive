@@ -32,12 +32,18 @@
 
 	// Open the file named by the URL, again on every navigation; release it on leaving.
 	$effect(() => {
-		const [id, drive] = [fileId, driveId];
+		const id = fileId;
 		untrack(() => {
 			void vm.open(id);
 			void layer.open(id);
-			void comments.open(id, drive);
+			void comments.open(id);
 		});
+	});
+	// Mentions are offered from the drive the loaded file is in, never the one the URL names.
+	const fileDrive = $derived(vm.file?.id === fileId ? vm.file.driveId : null);
+	$effect(() => {
+		const drive = fileDrive;
+		if (drive) untrack(() => void comments.loadReaders(drive));
 	});
 	$effect(() => () => {
 		vm.close();
