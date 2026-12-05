@@ -57,6 +57,8 @@ impl Runtime {
         tokio: Handle,
     ) -> Result<Self> {
         session.set_stylesheet(STYLESHEET)?;
+        // Copies (`Cmd::Copy`) reach the terminal's clipboard over OSC 52.
+        session.set_clipboard_export(true)?;
         session.submit(view(&state))?;
         let (outbox, inbox) = channel();
         Ok(Self {
@@ -82,7 +84,12 @@ impl Runtime {
     /// Applies one message, starts the commands it asks for and re-renders.
     pub fn dispatch(&mut self, msg: Msg) -> Result<()> {
         for cmd in update(&mut self.state, msg) {
-            self.spawn(cmd)?;
+            match cmd {
+                Cmd::Copy(text) => {
+                    self.session.copy_to_clipboard(text)?;
+                }
+                cmd => self.spawn(cmd)?,
+            }
         }
         self.session.submit(view(&self.state))?;
         Ok(())
