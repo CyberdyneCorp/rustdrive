@@ -155,12 +155,23 @@ fn search_order(query: &ListFilesQuery) -> SearchOrder {
     }
 }
 
-/// A search's page token only continues the same query in the same order.
+/// A search's page token only continues the same query in the same order. The order is bound
+/// by its `orderBy` wire name, so renaming a Rust variant does not invalidate issued tokens.
 fn search_binding(q: &str, order: SearchOrder) -> QueryBinding {
     QueryBinding::new("files.search")
         .param("q", q)
-        .param("orderBy", &format!("{:?}", order.key))
+        .param("orderBy", order_by_name(order.key))
         .param("descending", &order.descending.to_string())
+}
+
+/// The `orderBy` value that selects `key`.
+const fn order_by_name(key: SearchOrderKey) -> &'static str {
+    match key {
+        SearchOrderKey::Name => "name",
+        SearchOrderKey::Modified => "modifiedTime",
+        SearchOrderKey::Created => "createdTime",
+        SearchOrderKey::Size => "size",
+    }
 }
 
 fn child_query(query: &ListFilesQuery) -> ApiResult<ChildQuery> {
@@ -474,5 +485,32 @@ pub(crate) fn file_dto(view: &NodeView) -> File {
         modified_at: node.updated_at,
         labels: None,
         metadata: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The binding is part of every issued search token: it must not follow Rust names.
+    #[test]
+    fn a_search_binding_names_the_order_by_its_wire_value() {
+        let order = SearchOrder {
+            key: SearchOrderKey::Modified,
+            descending: true,
+        };
+        let expected = QueryBinding::new("files.search")
+            .param("q", "label:finance")
+            .param("orderBy", "modifiedTime")
+            .param("descending", "true");
+        assert_eq!(search_binding("label:finance", order), expected);
+        let names = [
+            (SearchOrderKey::Name, "name"),
+            (SearchOrderKey::Created, "createdTime"),
+            (SearchOrderKey::Size, "size"),
+        ];
+        for (key, name) in names {
+            assert_eq!(order_by_name(key), name);
+        }
     }
 }
