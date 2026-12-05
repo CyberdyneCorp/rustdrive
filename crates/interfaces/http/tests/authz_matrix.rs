@@ -512,7 +512,8 @@ impl NodeFixture {
         self.file.versions[0].id.to_string()
     }
 
-    /// Runs `setup` as the drive owner; `None` when its route is not wired yet (501).
+    /// Runs `setup` as the drive owner; `None` when the setup route answers 501 (only allowed
+    /// for operations in `PENDING`).
     async fn prepare(&self, setup: Option<Setup>) -> Option<Option<String>> {
         let Some(setup) = setup else {
             return Some(None);

@@ -83,8 +83,9 @@ jobs:
             echo "::notice::PYLOROS_READ_TOKEN is not available; skipping the Playwright flows against the compose stack"
           fi
 
-  # Playwright drive flows (web/tests/stack) against the compose stack with a real Pyloros,
-  # RustFS and Postgres, and rustdrive running on the host. See web/README.md.
+  # Playwright drive and sharing flows (web/tests/stack) against the compose stack with a real
+  # Pyloros, RustFS and Postgres, and rustdrive running on the host (api and worker roles,
+  # authz.backend = "pyloros", the fake virus scanner: serve-rustdrive.sh). See web/README.md.
   #
   # The app (http://127.0.0.1:28080) calls the API (http://127.0.0.1:8080) cross-origin, allowed
   # by api.cors_allowed_origins in serve-rustdrive.sh. Not a required check until it has run

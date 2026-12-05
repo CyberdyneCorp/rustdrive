@@ -14,7 +14,7 @@ use rustdrive_application::auth::{
 use rustdrive_application::{AppError, ErrorCode, RequestContext};
 use rustdrive_auth_pyloros::{IntrospectionCredentials, PylorosAuth, PylorosConfig};
 
-use super::not_wired;
+use super::unavailable_in_build;
 use crate::config::{Config, IdentityConfig};
 
 pub fn authenticator(
@@ -83,7 +83,7 @@ impl RequestAuthenticator for PendingAuthenticator {
             ));
         }
         tracing::debug!(reason = self.reason, "token verification is disabled");
-        Err(not_wired("token verification"))
+        Err(unavailable_in_build("token verification"))
     }
 }
 

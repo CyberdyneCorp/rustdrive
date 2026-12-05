@@ -1,7 +1,7 @@
-//! The client against the real `/v1` router (implemented routes and 501 stubs over in-memory fakes),
-//! served in process on a loopback port. Proves that every operation of
-//! `openapi/rustdrive.json` has a client method that reaches its route with a request the route
-//! accepts, and that auth failures come back as typed errors.
+//! The client against the real `/v1` router over in-memory fakes, served in process on a
+//! loopback port. Proves that every operation of `openapi/rustdrive.json` has a client method
+//! that reaches its route with a request the route accepts, and that auth failures come back as
+//! typed errors.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 mod support;
@@ -388,9 +388,9 @@ async fn group_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
     ]
 }
 
-/// The call reached its route and the route accepted the request. Routes still stubbed answer
-/// 501 `not_implemented` (a bare 501 for `HEAD`); implemented routes answer for real, which on
-/// these placeholder IDs is often a domain error such as `not_found`. What must not happen is
+/// The call reached its route and the route accepted the request. Routes answer for real, which
+/// on these placeholder IDs is often a domain error such as `not_found`; 501 `not_implemented`
+/// (a bare 501 for `HEAD`) is tolerated only for future contract-first stubs. What must not happen is
 /// an answer that blames the request shape or auth, or a success the client cannot decode: that
 /// means the client and the contract disagree.
 fn assert_reaches_route(operation: &str, result: &Result<()>) {

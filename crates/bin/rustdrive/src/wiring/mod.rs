@@ -62,7 +62,7 @@ pub fn app_state(
     })
 }
 
-/// The error placeholders answer with.
-fn not_wired(port: &'static str) -> rustdrive_application::AppError {
+/// The 503 the placeholders answer with when their settings are unusable.
+fn unavailable_in_build(port: &'static str) -> rustdrive_application::AppError {
     rustdrive_application::AppError::unavailable(format!("{port} is not available in this build"))
 }

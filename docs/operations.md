@@ -110,7 +110,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `audit.checkpoint_every_entries` | `1000` | | Write a signed checkpoint after this many new entries of a tenant... |
 | `audit.checkpoint_every_seconds` | `300` | | ...or after this many seconds, whichever comes first |
 | `audit.retired_signing_key_ids` | `[]` | | Former `kms.signing_key_id` values whose checkpoints verification still accepts. A checkpoint signed by any other key fails verification |
-| `authz.backend` | `postgres` | | Where access decisions come from: `postgres` (the phase-1 drive-membership tables, no sharing; development without Pyloros only, removed when phase 2 ships) or `pyloros` (the Pyloros ReBAC graph decides every node and drive; the membership tables only name candidate drives). Until the build includes the Pyloros ReBAC adapter, `pyloros` stops the api and worker roles at startup rather than answering 503 to every request |
+| `authz.backend` | `postgres` | | Where access decisions come from: `postgres` (the phase-1 drive-membership tables, no sharing; development without Pyloros only, removed when phase 2 ships) or `pyloros` (the Pyloros ReBAC graph decides every node and drive; the membership tables only name candidate drives). With `pyloros`, `authz.pyloros.*` must name the service client; an unreachable graph answers 503, never a denial or an allow |
 | `authz.cache_ttl_seconds` | `5` | | How long one node caches a ReBAC decision. Grants and revocations clear it at once on the node that made them and through the event bus on the others; errors are never cached. `0` disables the cache |
 | `authz.pyloros.url` | | api, worker with `pyloros` | Base URL of the Pyloros ReBAC API |
 | `authz.pyloros.client_id` | | api, worker with `pyloros` | Confidential Pyloros client whose client-credentials token calls the ReBAC API |
@@ -157,7 +157,7 @@ Every role serves Prometheus metrics at `GET /metrics` on `observability.metrics
 
 ## API contract
 
-The api role serves the REST API under `/v1` and its OpenAPI 3.1 document at `GET /openapi.json` (also printed by `rustdrive openapi`). Every error is `application/problem+json` with a stable `code` (for example `not_found`, `name_conflict`, `insufficient_scope`). Endpoints whose phase-1 task has not landed answer `501` with code `not_implemented`.
+The api role serves the REST API under `/v1` and its OpenAPI 3.1 document at `GET /openapi.json` (also printed by `rustdrive openapi`). Every error is `application/problem+json` with a stable `code` (for example `not_found`, `name_conflict`, `insufficient_scope`). An endpoint published in the contract before its implementation lands answers `501` with code `not_implemented`; every phase-1 and phase-2 endpoint is implemented.
 
 ## Startup and the database schema
 

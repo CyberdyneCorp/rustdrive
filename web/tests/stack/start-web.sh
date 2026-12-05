@@ -11,4 +11,6 @@ set -a
 # shellcheck source=/dev/null # written by seed-dev.sh, git-ignored
 . "${RUSTDRIVE_ENV_FILE:-$root/deploy/.env.local}"
 set +a
-exec docker compose -f "$root/deploy/compose.yaml" --profile web up -d --wait web
+# Recreated every time: the container bind-mounts web/build, and `npm run build` replaces that
+# directory, so a container started before the last build would serve the old, emptied one.
+exec docker compose -f "$root/deploy/compose.yaml" --profile web up -d --wait --force-recreate web

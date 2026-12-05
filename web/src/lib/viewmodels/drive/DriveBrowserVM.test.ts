@@ -101,6 +101,34 @@ describe('DriveBrowserVM', () => {
 		}
 	});
 
+	it('opens a folder shared with the user in a drive they cannot read, from the shared folder down', async () => {
+		const { api, drive, docs, reports, vm } = setup();
+		// The API answers 404 for the drive and its root folder; Docs and below are shared.
+		api.drives.delete(drive.id);
+		api.files.delete(drive.rootId);
+
+		await vm.open(drive.id, reports.id);
+
+		expect(vm.notFound).toBe(false);
+		expect(names(vm)).toEqual(['Archive', 'q1.pdf', 'q2.pdf']);
+		expect(vm.breadcrumbs.map((f) => f.name)).toEqual(['Docs', 'Reports']);
+		expect(vm.drive).toMatchObject({ id: drive.id, name: 'Docs', rootId: docs.id, access: 'read' });
+		expect(vm.tree.root?.folder.id).toBe(docs.id);
+		expect(vm.tree.selectedId).toBe(reports.id);
+
+		await vm.open(drive.id);
+		expect(vm.notFound).toBe(true);
+	});
+
+	it('still fails when a parent of a folder in a readable drive cannot be loaded', async () => {
+		const { api, drive, reports, vm } = setup();
+		api.files.delete(drive.rootId);
+
+		await vm.open(drive.id, reports.id);
+
+		expect(vm.notFound).toBe(true);
+	});
+
 	it('keeps the folder on screen when loading fails for another reason', async () => {
 		const { api, drive, docs, reports, vm } = setup();
 		await vm.open(drive.id, reports.id);

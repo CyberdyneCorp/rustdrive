@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { contents, createFolder, downloaded, openDriveRoot, openFolder, row } from './drive.ts';
 import { devUser } from './env.ts';
 import { accessToken, fileId, signIn, uploadVersion } from './session.ts';
 
@@ -12,35 +12,8 @@ const RENAMED = `minutes ${RUN}.txt`;
 const FIRST = `first version ${RUN}\n`;
 const SECOND = `second version ${RUN}\n`;
 
-const contents = (page: Page) => page.getByRole('region', { name: 'Folder contents' });
-const row = (page: Page, name: string) => contents(page).getByRole('row', { name });
-
-async function openFolder(page: Page, name: string): Promise<void> {
-	await contents(page).getByRole('link', { name }).click();
-	await expect(page.getByRole('navigation', { name: 'Breadcrumbs' })).toContainText(name);
-}
-
-async function openDriveRoot(page: Page): Promise<void> {
-	await page.goto('/');
-	await page.getByRole('listitem').filter({ hasText: 'Personal' }).getByRole('link').click();
-	await expect(contents(page)).toBeVisible();
-}
-
-async function createFolder(page: Page, name: string): Promise<void> {
-	await page.getByRole('button', { name: 'New folder' }).click();
-	await page.getByLabel('Folder name').fill(name);
-	await page.getByRole('button', { name: 'Create' }).click();
-	await expect(row(page, name)).toBeVisible();
-}
-
 async function select(page: Page, name: string): Promise<void> {
 	await contents(page).getByRole('checkbox', { name: `Select ${name}` }).check();
-}
-
-/** Clicks `button` and returns the text of the file the browser saves. */
-async function downloaded(page: Page, button: Locator): Promise<string> {
-	const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
-	return readFile(await download.path(), 'utf8');
 }
 
 /** The folder id of the open folder, from `/drives/{driveId}/folders/{folderId}`. */
