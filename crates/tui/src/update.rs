@@ -1,0 +1,386 @@
+//! The root `update`: resolves keys, applies root actions (routing between pages and modals),
+//! shows failures, and hands everything else to the active screen's `update` (decisions
+//! D-4c.1 and D-4c.7 C6). Plain Rust: no I/O, no clock, no Termite.
+
+use crate::cmd::Cmd;
+use crate::keys::{self, Action, Key, Resolution};
+use crate::msg::Msg;
+use crate::remote::RemoteError;
+use crate::screens::{
+    ScreenId, activity, audit, browser, login, palette, preview, queue, search, share,
+};
+use crate::state::{Level, Notice, State};
+
+/// Applies `msg` and returns the remote work it needs. [`Cmd::Action`]s that screens return are
+/// applied here at once, so the result holds only commands for the runner.
+pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
+    let mut out = Vec::new();
+    for cmd in step(state, msg) {
+        match cmd {
+            Cmd::Action(action) => out.extend(update(state, Msg::Action(action))),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn step(state: &mut State, msg: Msg) -> Vec<Cmd> {
+    match msg {
+        Msg::Key(key) => on_key(state, key),
+        Msg::Action(action) => on_action(state, action),
+        Msg::Failed { screen, error } => on_failure(state, screen, error),
+        Msg::Login(msg) => login::update(&mut state.login, msg),
+        Msg::Browser(msg) => browser::update(&mut state.browser, msg),
+        Msg::Queue(msg) => queue::update(&mut state.queue, msg),
+        Msg::Activity(msg) => activity::update(&mut state.activity, msg),
+        Msg::Preview(msg) => preview::update(&mut state.preview, msg),
+        Msg::Share(msg) => share::update(&mut state.share, msg),
+        Msg::Search(msg) => search::update(&mut state.search, msg),
+        Msg::Palette(msg) => palette::update(&mut state.palette, msg),
+        Msg::Audit(msg) => audit::update(&mut state.audit, msg),
+    }
+}
+
+fn on_key(state: &mut State, key: Key) -> Vec<Cmd> {
+    state.notice = None;
+    let pending = std::mem::take(&mut state.pending);
+    let permissions = state.permissions.clone();
+    let permits = |p: &str| permissions.contains(p);
+    match keys::resolve(state.active(), permits, &pending, key) {
+        Resolution::Action(action) => on_action(state, action),
+        Resolution::Pending => {
+            state.pending = pending;
+            state.pending.push(key);
+            Vec::new()
+        }
+        Resolution::Unbound => Vec::new(),
+    }
+}
+
+fn on_action(state: &mut State, action: Action) -> Vec<Cmd> {
+    match action {
+        Action::Quit => state.quit = true,
+        Action::Back => back(state),
+        Action::ShowBrowser => show_page(state, ScreenId::Browser),
+        Action::ShowQueue => show_page(state, ScreenId::Queue),
+        Action::ShowActivity => show_page(state, ScreenId::Activity),
+        Action::Search => open_modal(state, ScreenId::Search),
+        Action::Palette => open_modal(state, ScreenId::Palette),
+        Action::AuditVerify if state.permits(keys::AUDIT_PERMISSION) => {
+            open_modal(state, ScreenId::Audit);
+        }
+        Action::AuditVerify => {}
+        Action::Preview => return open_on_selection(state, ScreenId::Preview),
+        Action::Share => return open_on_selection(state, ScreenId::Share),
+        other => return deliver(state, state.active(), Delivery::Action(other)),
+    }
+    Vec::new()
+}
+
+/// Esc: close the modal, else return to the browser.
+fn back(state: &mut State) {
+    if state.modal.take().is_none() && state.signed_in() {
+        state.page = ScreenId::Browser;
+    }
+}
+
+fn show_page(state: &mut State, page: ScreenId) {
+    if state.signed_in() {
+        state.modal = None;
+        state.page = page;
+    }
+}
+
+fn open_modal(state: &mut State, modal: ScreenId) {
+    if state.signed_in() {
+        state.modal = Some(modal);
+    }
+}
+
+/// Opens the preview or share modal on the node selected in the browser.
+fn open_on_selection(state: &mut State, modal: ScreenId) -> Vec<Cmd> {
+    let Some(target) = state.browser.target() else {
+        return Vec::new();
+    };
+    if !state.signed_in() {
+        return Vec::new();
+    }
+    state.modal = Some(modal);
+    match modal {
+        ScreenId::Share => share::update(&mut state.share, share::Msg::Open(target)),
+        _ => preview::update(&mut state.preview, preview::Msg::Open(target)),
+    }
+}
+
+/// Shows a failed command, then lets its screen react (stop a spinner, keep a form open).
+///
+/// `Unavailable` is a warning to retry, never a denial: nothing is hidden or refused because the
+/// server could not decide.
+fn on_failure(state: &mut State, screen: ScreenId, error: RemoteError) -> Vec<Cmd> {
+    let (level, text) = match &error {
+        RemoteError::Unauthenticated => {
+            state.page = ScreenId::Login;
+            state.modal = None;
+            (
+                Level::Warning,
+                "Your session has ended; sign in again.".to_owned(),
+            )
+        }
+        RemoteError::Unavailable { .. } | RemoteError::Unreachable { .. } => {
+            (Level::Warning, format!("{}: {error}", screen.title()))
+        }
+        _ => (Level::Error, format!("{}: {error}", screen.title())),
+    };
+    state.notice = Some(Notice { level, text });
+    deliver(state, screen, Delivery::Failed(error))
+}
+
+enum Delivery {
+    Action(Action),
+    Failed(RemoteError),
+}
+
+/// Hands an action or a failure to one screen.
+fn deliver(state: &mut State, screen: ScreenId, delivery: Delivery) -> Vec<Cmd> {
+    macro_rules! to {
+        ($module:ident, $field:ident) => {
+            $module::update(
+                &mut state.$field,
+                match delivery {
+                    Delivery::Action(action) => $module::Msg::Action(action),
+                    Delivery::Failed(error) => $module::Msg::Failed(error),
+                },
+            )
+        };
+    }
+    match screen {
+        ScreenId::Login => to!(login, login),
+        ScreenId::Browser => to!(browser, browser),
+        ScreenId::Queue => to!(queue, queue),
+        ScreenId::Activity => to!(activity, activity),
+        ScreenId::Preview => to!(preview, preview),
+        ScreenId::Share => to!(share, share),
+        ScreenId::Search => to!(search, search),
+        ScreenId::Palette => to!(palette, palette),
+        ScreenId::Audit => to!(audit, audit),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use time::OffsetDateTime;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::remote::{EntryKind, RemoteEntry, RemoteFolder};
+
+    fn press(state: &mut State, keys: &str) -> Vec<Cmd> {
+        keys.chars()
+            .flat_map(|c| update(state, Msg::Key(Key::Char(c))))
+            .collect()
+    }
+
+    fn with_listing() -> State {
+        let mut state = State::new(ScreenId::Browser);
+        let entry = |n: u128, name: &str, kind| RemoteEntry {
+            id: Uuid::from_u128(n),
+            name: name.into(),
+            kind,
+            size: 10,
+            modified: OffsetDateTime::UNIX_EPOCH,
+            shared: false,
+        };
+        update(
+            &mut state,
+            Msg::Browser(browser::Msg::Listed {
+                folder: RemoteFolder {
+                    id: Uuid::from_u128(1),
+                    name: "My Drive".into(),
+                    parent: None,
+                },
+                trail: Vec::new(),
+                entries: vec![
+                    entry(2, "docs", EntryKind::Folder),
+                    entry(3, "a.md", EntryKind::File),
+                    entry(4, "b.md", EntryKind::File),
+                ],
+            }),
+        );
+        state
+    }
+
+    #[test]
+    fn number_keys_switch_pages_and_esc_returns_to_the_browser() {
+        let mut state = with_listing();
+        press(&mut state, "2");
+        assert_eq!(state.page, ScreenId::Queue);
+        press(&mut state, "3");
+        assert_eq!(state.page, ScreenId::Activity);
+        update(&mut state, Msg::Key(Key::Esc));
+        assert_eq!(state.page, ScreenId::Browser);
+        update(&mut state, Msg::Key(Key::Esc));
+        assert_eq!(state.page, ScreenId::Browser);
+    }
+
+    #[test]
+    fn modals_take_input_and_esc_closes_them_over_the_same_page() {
+        let mut state = with_listing();
+        press(&mut state, "/");
+        assert_eq!(state.active(), ScreenId::Search);
+        // `q` and `2` are text in the search prompt, not quit or a page switch.
+        press(&mut state, "q2");
+        assert!(!state.quit);
+        assert_eq!(
+            (state.page, state.modal),
+            (ScreenId::Browser, Some(ScreenId::Search))
+        );
+        update(&mut state, Msg::Key(Key::Esc));
+        assert_eq!((state.page, state.modal), (ScreenId::Browser, None));
+        press(&mut state, ":");
+        assert_eq!(state.modal, Some(ScreenId::Palette));
+        press(&mut state, "2");
+        assert_eq!(state.page, ScreenId::Browser, "typed into the palette");
+    }
+
+    #[test]
+    fn vim_keys_reach_the_browser_and_gg_needs_both_keys() {
+        let mut state = with_listing();
+        press(&mut state, "jj");
+        assert_eq!(state.browser.cursor, 2);
+        press(&mut state, "g");
+        assert_eq!((state.browser.cursor, state.pending.len()), (2, 1));
+        press(&mut state, "g");
+        assert_eq!((state.browser.cursor, state.pending.len()), (0, 0));
+        let cmds = press(&mut state, "l");
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Browser(browser::Cmd::List { folder, .. })] if folder.name == "docs"
+        ));
+    }
+
+    #[test]
+    fn preview_and_share_open_on_the_selected_node() {
+        let mut state = with_listing();
+        press(&mut state, "jp");
+        assert_eq!(state.modal, Some(ScreenId::Preview));
+        assert_eq!(
+            state.preview.target.as_ref().map(|t| t.name.as_str()),
+            Some("a.md")
+        );
+        update(&mut state, Msg::Key(Key::Esc));
+        // A palette entry reaches the root as an action, as if its key had been pressed.
+        press(&mut state, ":");
+        update(&mut state, Msg::Action(Action::Share));
+        assert_eq!(state.modal, Some(ScreenId::Share));
+        assert_eq!(
+            state.share.target.as_ref().map(|t| t.name.as_str()),
+            Some("a.md")
+        );
+    }
+
+    #[test]
+    fn nothing_opens_without_a_selection() {
+        let mut state = State::new(ScreenId::Browser);
+        press(&mut state, "ps");
+        assert_eq!(state.modal, None);
+    }
+
+    #[test]
+    fn audit_verify_needs_the_permission() {
+        let mut state = with_listing();
+        update(&mut state, Msg::Action(Action::AuditVerify));
+        assert_eq!(state.modal, None);
+        state.permissions.insert(keys::AUDIT_PERMISSION.into());
+        update(&mut state, Msg::Action(Action::AuditVerify));
+        assert_eq!(state.modal, Some(ScreenId::Audit));
+    }
+
+    #[test]
+    fn the_login_page_only_lets_you_quit() {
+        let mut state = State::new(ScreenId::Login);
+        press(&mut state, "23/:");
+        update(&mut state, Msg::Action(Action::AuditVerify));
+        assert_eq!((state.page, state.modal), (ScreenId::Login, None));
+        update(&mut state, Msg::Key(Key::Esc));
+        assert_eq!(state.page, ScreenId::Login);
+        press(&mut state, "q");
+        assert!(state.quit);
+    }
+
+    #[test]
+    fn ctrl_c_quits_from_a_modal_too() {
+        let mut state = with_listing();
+        press(&mut state, "/");
+        update(&mut state, Msg::Key(Key::Ctrl('c')));
+        assert!(state.quit);
+    }
+
+    #[test]
+    fn an_unavailable_service_is_a_warning_that_keeps_the_screen() {
+        let mut state = with_listing();
+        press(&mut state, "r");
+        assert!(state.browser.loading);
+        update(
+            &mut state,
+            Msg::Failed {
+                screen: ScreenId::Browser,
+                error: RemoteError::Unavailable {
+                    retry_after: Some(Duration::from_secs(5)),
+                },
+            },
+        );
+        let notice = state.notice.clone().expect("a notice");
+        assert_eq!(notice.level, Level::Warning);
+        assert_eq!(notice.text, "Browser: service unavailable; try again in 5s");
+        assert!(!state.browser.loading);
+        assert_eq!(state.browser.entries.len(), 3, "nothing is hidden");
+        assert_eq!(state.page, ScreenId::Browser);
+    }
+
+    #[test]
+    fn a_denial_is_an_error_and_the_next_key_clears_it() {
+        let mut state = with_listing();
+        update(
+            &mut state,
+            Msg::Failed {
+                screen: ScreenId::Browser,
+                error: RemoteError::Forbidden {
+                    message: "you cannot write here".into(),
+                },
+            },
+        );
+        let notice = state.notice.clone().expect("a notice");
+        assert_eq!(notice.level, Level::Error);
+        assert_eq!(
+            notice.text,
+            "Browser: permission denied: you cannot write here"
+        );
+        press(&mut state, "j");
+        assert_eq!(state.notice, None);
+    }
+
+    #[test]
+    fn an_ended_session_returns_to_the_login_page() {
+        let mut state = with_listing();
+        press(&mut state, "/");
+        update(
+            &mut state,
+            Msg::Failed {
+                screen: ScreenId::Search,
+                error: RemoteError::Unauthenticated,
+            },
+        );
+        assert_eq!((state.page, state.modal), (ScreenId::Login, None));
+        assert_eq!(state.notice.map(|n| n.level), Some(Level::Warning));
+    }
+
+    #[test]
+    fn starting_the_browser_asks_for_the_drive_root() {
+        let mut state = State::new(ScreenId::Browser);
+        let cmds = update(&mut state, Msg::Browser(browser::Msg::Start));
+        assert_eq!(cmds, vec![Cmd::Browser(browser::Cmd::LoadRoot)]);
+        assert!(state.browser.loading);
+    }
+}

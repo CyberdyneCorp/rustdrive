@@ -11,6 +11,8 @@ Rules, read from `cargo metadata`:
   crates; dev-dependencies (tests) are exempt. Crates are classified by directory, so new
   adapters and interfaces are covered without editing this script.
 - rustdrive-cli never depends on Termite (decision D10).
+- rustdrive-tui depends on no workspace crate but rustdrive-client: the TUI is a client of the
+  REST API like the CLI (phase 4c, D-4c.1).
 
 Usage: scripts/check_dependency_direction.py [--manifest-path Cargo.toml]
 """
@@ -25,6 +27,7 @@ ALLOWED_CORE = {
     "rustdrive-domain": set(),
     "rustdrive-application": {"rustdrive-domain", "rustdrive-crypto"},
     "rustdrive-api-types": set(),
+    "rustdrive-tui": {"rustdrive-client"},
 }
 
 

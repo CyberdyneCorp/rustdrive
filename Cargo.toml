@@ -15,6 +15,7 @@ members = [
     "crates/client",
     "crates/cli",
     "crates/blob-conformance",
+    "crates/tui",
 ]
 
 [workspace.package]
