@@ -39,6 +39,18 @@ use crate::{auth, buckets, list, multipart, read, tagging, write};
 pub struct S3Settings {
     /// Returned by `GetBucketLocation`; signatures for another region are refused (`s3.region`).
     pub region: String,
+    /// How long a multipart upload may stay incomplete (`s3.multipart_expiry_hours`).
+    pub multipart_expiry: std::time::Duration,
+}
+
+impl Default for S3Settings {
+    /// The configuration's defaults: `us-east-1`, 168 hours.
+    fn default() -> Self {
+        Self {
+            region: "us-east-1".into(),
+            multipart_expiry: std::time::Duration::from_hours(168),
+        }
+    }
 }
 
 /// The S3 operations over the application core.

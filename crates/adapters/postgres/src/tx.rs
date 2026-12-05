@@ -200,6 +200,10 @@ impl Tx for PgTx {
         self
     }
 
+    fn s3_multipart(&mut self) -> &mut dyn rustdrive_application::ports::MultipartRepo {
+        self
+    }
+
     async fn commit(self: Box<Self>) -> Result<(), AppError> {
         self.tx.commit().await.map_err(db_err)?;
         if let (Some(bus), Some(seq)) = (self.bus, self.last_event)

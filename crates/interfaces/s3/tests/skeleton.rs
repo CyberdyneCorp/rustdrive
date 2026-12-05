@@ -40,6 +40,7 @@ fn harness() -> Harness {
         authenticator.clone(),
         S3Settings {
             region: REGION.into(),
+            ..S3Settings::default()
         },
     );
     Harness {
@@ -203,27 +204,6 @@ async fn an_unknown_key_is_refused() {
     let (status, body) = send(&h.app, req).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("<Code>InvalidAccessKeyId</Code>"), "{body}");
-}
-
-#[tokio::test]
-async fn supported_operations_answer_not_implemented_until_their_stream_lands() {
-    let h = harness();
-    let cases = [
-        ("PUT", "/personal/a.txt", "", "PutObject"),
-        (
-            "POST",
-            "/personal/a.txt",
-            "uploads=",
-            "CreateMultipartUpload",
-        ),
-        ("GET", "/personal/a.txt", "tagging=", "GetObjectTagging"),
-    ];
-    for (method, path, query, operation) in cases {
-        let req = signed(method, path, query, b"", &h.key, &h.secret);
-        let (status, body) = send(&h.app, req).await;
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{operation}: {body}");
-        assert!(body.contains(operation), "{operation}: {body}");
-    }
 }
 
 #[tokio::test]

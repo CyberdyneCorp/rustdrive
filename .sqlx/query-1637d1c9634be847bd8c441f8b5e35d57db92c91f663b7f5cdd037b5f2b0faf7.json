@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM s3_multipart_orphans o\n             USING unnest($1::uuid[], $2::text[]) AS f (tenant_id, staging_key)\n             WHERE o.tenant_id = f.tenant_id AND o.staging_key = f.staging_key",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1637d1c9634be847bd8c441f8b5e35d57db92c91f663b7f5cdd037b5f2b0faf7"
+}

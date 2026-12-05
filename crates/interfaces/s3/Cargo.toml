@@ -32,3 +32,7 @@ uuid = { workspace = true, features = ["v4"] }
 http-body-util.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# SigV4 signing in tests/skeleton.rs and tests/write.rs.
+serde_json.workspace = true
+sha2.workspace = true
+time.workspace = true

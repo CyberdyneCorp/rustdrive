@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE s3_multipart_uploads\n             SET completion_token = $3, completion_until = $5\n             WHERE tenant_id = $1 AND id = $2\n               AND (completion_token IS NULL OR completion_token = $3 OR completion_until < $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6d63a119a89023780d019eb2d94bb1eb29ee5a1d21ef5a5f6e288e1e4ddfd7f4"
+}

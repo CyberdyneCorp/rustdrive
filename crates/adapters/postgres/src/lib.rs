@@ -32,6 +32,7 @@ mod outbox;
 mod permissions;
 mod rate_limits;
 mod rebac_backfill;
+mod s3_multipart;
 mod search;
 mod share_index;
 mod share_links;

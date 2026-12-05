@@ -79,6 +79,10 @@ PutObject SHALL create the file (and missing parent folders) or add a new versio
 - **WHEN** a client deletes key `a/b.txt`
 - **THEN** the file SHALL be trashed, restorable through the REST API, and SHALL no longer appear in listings
 
+#### Scenario: Deleting a key the caller cannot see
+- **WHEN** a caller deletes a key naming a file they cannot read, or one outside their credential's folder
+- **THEN** the system SHALL answer as for a missing key (`204`, or `Deleted` in DeleteObjects), trash nothing, and write the denial to the audit log
+
 #### Scenario: Write without permission
 - **WHEN** a caller with only read permission on the folder puts an object
 - **THEN** the system SHALL respond `403 AccessDenied` and nothing SHALL be written
@@ -97,6 +101,14 @@ The S3 endpoint SHALL support CreateMultipartUpload, UploadPart, UploadPartCopy,
 #### Scenario: Abort leaves nothing behind
 - **WHEN** a client aborts a multipart upload
 - **THEN** no node, version or event SHALL be created, and staged data SHALL be removed
+
+#### Scenario: A retried completion commits once
+- **WHEN** a client sends CompleteMultipartUpload again, on any node, while its first completion is still streaming
+- **THEN** the second request SHALL fail with `409 OperationAborted` and the object SHALL get exactly one new version
+
+#### Scenario: A folder-scoped credential and other uploads
+- **WHEN** a credential limited to folder `F` lists, lists the parts of, or aborts an upload of its user's whose key lies outside `F`
+- **THEN** the upload SHALL not be listed and the other requests SHALL fail with `404 NoSuchUpload`, leaving the upload intact
 
 ### Requirement: Tags and user metadata
 PutObjectTagging, GetObjectTagging and DeleteObjectTagging SHALL read and write the file's `s3.tags` metadata namespace. `x-amz-meta-*` headers SHALL be stored in the `s3.meta` namespace and returned on Get and Head. Metadata namespaces starting with `s3.` SHALL be writable only through the S3 endpoint; the REST API and MCP SHALL refuse writes to them with `403` and SHALL still return them to readers.

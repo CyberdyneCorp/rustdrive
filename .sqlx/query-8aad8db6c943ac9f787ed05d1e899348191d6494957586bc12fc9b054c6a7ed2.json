@@ -1,0 +1,164 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tenant_id, id, root_id, object_key, dek_wrapped, kek_version, cipher,\n                      mime_type, metadata, created_by, created_at, expires_at\n               FROM s3_multipart_uploads\n               WHERE tenant_id = $1 AND root_id = $2\n                 AND ($3::text IS NULL\n                      OR (object_key COLLATE \"C\", id) > ($3::text COLLATE \"C\", $4::uuid))\n               ORDER BY object_key COLLATE \"C\", id\n               LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "s3_multipart_uploads",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "s3_multipart_uploads",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "root_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "s3_multipart_uploads",
+            "name": "root_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "object_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "s3_multipart_uploads",
+            "name": "object_key"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "dek_wrapped",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "s3_multipart_uploads",
+            "name": "dek_wrapped"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "kek_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "s3_multipart_uploads",
+            "name": "kek_version"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "cipher",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "s3_multipart_uploads",
+            "name": "cipher"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "mime_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "s3_multipart_uploads",
+            "name": "mime_type"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "metadata",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "s3_multipart_uploads",
+            "name": "metadata"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "created_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "s3_multipart_uploads",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "s3_multipart_uploads",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "s3_multipart_uploads",
+            "name": "expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "8aad8db6c943ac9f787ed05d1e899348191d6494957586bc12fc9b054c6a7ed2"
+}

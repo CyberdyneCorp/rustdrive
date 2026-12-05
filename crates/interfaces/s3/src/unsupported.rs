@@ -2,7 +2,8 @@
 //! lifecycle, replication, versioning configuration, bucket creation and deletion. The gateway
 //! does not override them, so s3s answers `501 NotImplemented`, never a silent success.
 //!
-//! Owned by W2-S3-WRITE (the `PutBucketPolicy` and `PutObjectLockConfiguration` tests).
+//! Owned by W2-S3-WRITE; `tests/write.rs` checks `PutBucketPolicy` and
+//! `PutObjectLockConfiguration`.
 
 use s3s::{S3Error, S3ErrorCode};
 

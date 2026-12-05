@@ -32,6 +32,7 @@ impl S3Config {
     pub fn gateway_settings(&self) -> rustdrive_s3::S3Settings {
         rustdrive_s3::S3Settings {
             region: self.region.clone(),
+            multipart_expiry: std::time::Duration::from_hours(self.multipart_expiry_hours),
         }
     }
 
