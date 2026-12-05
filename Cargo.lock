@@ -4225,6 +4225,8 @@ name = "rustdrive-mcp"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bytes",
+ "futures",
  "http-body-util",
  "reqwest",
  "rmcp",
@@ -4234,6 +4236,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "time",
  "tokio",
  "tower",
  "tracing",

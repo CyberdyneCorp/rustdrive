@@ -1,23 +1,24 @@
 //! The MCP server: rmcp's streamable-HTTP service, stateless with JSON responses (C2), over
 //! [`RustdriveMcp`], whose tools come from the [catalog](crate::catalog).
 //!
-//! Phase-4b wave 1 lists the whole catalog and answers every call with a "not implemented"
-//! tool error; wave 2 adds the scope gate (`gate.rs`) and the tools (`tools/*.rs`).
+//! The tool list and every call pass the scope [gate](crate::gate); admitted calls run their
+//! [tool](crate::tools). Resources are read through [`crate::resources`].
 
 use std::sync::Arc;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, Implementation, ListResourceTemplatesResult,
+    ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse,
+    ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{MaybeSendFuture, RequestContext};
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 
-use crate::McpState;
 use crate::auth::principal;
 use crate::catalog::{self, ToolSpec};
+use crate::{McpState, gate, resources, tools};
 
 /// What an agent is told about this server when it connects.
 const INSTRUCTIONS: &str = "Rustdrive: search, read and organize the files you can access. \
@@ -47,7 +48,6 @@ pub fn service(state: McpState) -> StreamableHttpService<RustdriveMcp, NeverSess
 /// The MCP handler of one request.
 #[derive(Debug, Clone)]
 pub struct RustdriveMcp {
-    #[allow(dead_code, reason = "the tools of phase-4b wave 2 use it")]
     state: McpState,
 }
 
@@ -55,55 +55,76 @@ impl RustdriveMcp {
     pub fn new(state: McpState) -> Self {
         Self { state }
     }
+
+    /// A call's answer: the caller is authenticated, the tool exists (else a protocol error),
+    /// and the gate admits it (else a tool error, recorded); then the tool runs.
+    async fn answer(
+        &self,
+        request: CallToolRequestParams,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let ctx = principal(context)?;
+        let spec = catalog::find(&request.name).ok_or_else(|| {
+            ErrorData::invalid_params(format!("unknown tool `{}`", request.name), None)
+        })?;
+        if let Err(denied) = gate::admit(&self.state.services, ctx, spec).await {
+            return Ok(denied.into());
+        }
+        let arguments = request.arguments.unwrap_or_default();
+        Ok(tools::call(&self.state, ctx, spec, arguments).await.into())
+    }
 }
 
 impl ServerHandler for RustdriveMcp {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .build();
+        ServerConfig::new(capabilities)
             .with_server_info(Implementation::new("rustdrive", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
 
-    // Wave 2 makes these `async`: the gate awaits the audit log and the tools their use cases.
+    /// The tools the token's scopes allow (C4).
     fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + MaybeSendFuture + '_ {
-        std::future::ready(principal(&context).map(|_| {
-            ListToolsResult::with_all_items(catalog::CATALOG.iter().map(ToolSpec::tool).collect())
-        }))
+        let tools = principal(&context).map(gate::visible_tools);
+        std::future::ready(tools.map(ListToolsResult::with_all_items))
     }
 
-    fn call_tool(
+    async fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<CallToolResponse, ErrorData>> + MaybeSendFuture + '_ {
-        std::future::ready(answer(&request, &context))
+    ) -> Result<CallToolResponse, ErrorData> {
+        self.answer(request, &context).await
+    }
+
+    fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListResourceTemplatesResult, ErrorData>> + MaybeSendFuture + '_
+    {
+        let templates = principal(&context).map(|_| resources::templates());
+        std::future::ready(templates.map(ListResourceTemplatesResult::with_all_items))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let ctx = principal(&context)?;
+        let result = resources::read(&self.state, ctx, &request.uri).await?;
+        Ok(result.into())
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
         catalog::find(name).map(ToolSpec::tool)
     }
-}
-
-/// A call's answer: the caller must be authenticated and the tool must exist.
-fn answer(
-    request: &CallToolRequestParams,
-    context: &RequestContext<RoleServer>,
-) -> Result<CallToolResponse, ErrorData> {
-    principal(context)?;
-    let spec = catalog::find(&request.name).ok_or_else(|| {
-        ErrorData::invalid_params(format!("unknown tool `{}`", request.name), None)
-    })?;
-    Ok(not_implemented(spec).into())
-}
-
-/// The tool error every tool answers until its wave-2 stream implements it.
-fn not_implemented(spec: &ToolSpec) -> CallToolResult {
-    CallToolResult::error(vec![ContentBlock::text(format!(
-        "`{}` is not implemented yet",
-        spec.name
-    ))])
 }
