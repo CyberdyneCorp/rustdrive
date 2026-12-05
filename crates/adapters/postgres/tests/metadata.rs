@@ -228,12 +228,12 @@ impl World {
 async fn documents_are_written_patched_listed_and_deleted() {
     let Some(w) = world().await else { return };
     let first = w.put(json!({"status": "draft", "party": "Acme"})).await;
-    assert_eq!((first.revision, first.schema_version), (1, None));
+    assert_eq!(first.schema_version, None);
     assert_eq!(w.get(w.file.id).await.unwrap(), first, "round trip");
 
     let patch = json!({"status": "signed", "party": null, "terms": {"days": 30}});
     let patched = w.write(w.file.id, Change::Merge(patch)).await.unwrap();
-    assert_eq!(patched.revision, 2);
+    assert_eq!(patched.revision, first.revision + 1);
     let stored = w.get(w.file.id).await.unwrap();
     assert_eq!(
         stored.doc.into_value(),
@@ -283,12 +283,18 @@ async fn documents_are_written_patched_listed_and_deleted() {
             (json!(CONTRACT), json!(["status", "terms"])),
         ]
     );
+
+    let again = w.put(json!({"status": "draft"})).await;
+    assert!(
+        again.revision != first.revision && again.revision != patched.revision,
+        "a recreated document does not repeat a deleted one's revision"
+    );
 }
 
 #[tokio::test]
 async fn a_failed_write_leaves_the_stored_document_and_no_event() {
     let Some(w) = world().await else { return };
-    w.put(json!({"status": "draft"})).await;
+    let first = w.put(json!({"status": "draft"})).await;
     let big = json!({"x": "y".repeat(70 * 1024)});
     let err = w.write(w.file.id, Change::Merge(big)).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::PayloadTooLarge);
@@ -306,7 +312,7 @@ async fn a_failed_write_leaves_the_stored_document_and_no_event() {
     let stored = w.get(w.file.id).await.unwrap();
     assert_eq!(
         (stored.doc.into_value(), stored.revision),
-        (json!({"status": "draft"}), 1)
+        (json!({"status": "draft"}), first.revision)
     );
     assert_eq!(w.updates().await.len(), 1);
 }
@@ -320,7 +326,11 @@ async fn concurrent_first_writes_get_distinct_revisions() {
     );
     let mut revisions = [a.unwrap().revision, b.unwrap().revision];
     revisions.sort_unstable();
-    assert_eq!(revisions, [1, 2]);
+    assert_eq!(
+        revisions[1],
+        revisions[0] + 1,
+        "the second write bumps the first"
+    );
     let stored = w.get(w.file.id).await.unwrap();
     assert_eq!(
         stored.doc.into_value(),
@@ -394,7 +404,7 @@ async fn metadata_survives_versions_restores_renames_and_moves() {
 async fn a_copy_duplicates_every_copied_nodes_documents() {
     let Some(w) = world().await else { return };
     w.put(json!({"status": "signed"})).await;
-    w.put(json!({"status": "signed"})).await;
+    let source_revision = w.put(json!({"status": "signed"})).await.revision;
     w.write(w.folder.id, Change::Replace(json!({"kind": "folder"})))
         .await
         .unwrap();
@@ -422,7 +432,7 @@ async fn a_copy_duplicates_every_copied_nodes_documents() {
     assert_eq!(copied.updated_by, SubjectId::new("alice"));
     assert_eq!(
         w.get(w.file.id).await.unwrap().revision,
-        2,
+        source_revision,
         "the source keeps its own"
     );
 }

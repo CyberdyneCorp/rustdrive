@@ -9,6 +9,8 @@
 //!   namespace the writer does not own is 403 after the access check.
 //! - `system.labels` is virtual (C4): reading it is 404, writing it 403.
 //! - Every write bumps the document's `revision`, from which interfaces derive the `ETag` (C5).
+//!   A new document starts at a revision drawn from a fresh ID, so a document deleted and
+//!   written again never repeats a revision (an `ETag`) of the deleted one.
 //!   The caller's precondition (`If-Match`) sees the current document under its row lock,
 //!   before anything changes.
 //! - A namespace with a registered schema validates the whole new document against the latest

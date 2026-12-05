@@ -129,26 +129,26 @@ impl Fixture {
 async fn a_document_is_written_and_read_back_with_a_bumped_revision() {
     let f = fixture().await;
     let first = f.put(json!({"status": "draft"})).await;
-    assert_eq!((first.revision, first.schema_version), (1, None));
+    assert_eq!(first.schema_version, None);
     assert_eq!(first.updated_by, SubjectId::new("alice"));
     assert_eq!(f.doc().await, json!({"status": "draft"}));
 
     let second = f.put(json!({"status": "signed"})).await;
-    assert_eq!(second.revision, 2);
+    assert_eq!(second.revision, first.revision + 1);
     assert_eq!(f.get_as("alice", CONTRACT).await.unwrap(), second);
 }
 
 #[tokio::test]
 async fn a_merge_patch_follows_rfc_7396() {
     let f = fixture().await;
-    f.put(json!({"status": "draft", "party": "Acme"})).await;
+    let first = f.put(json!({"status": "draft", "party": "Acme"})).await;
     let merged = f
         .patch(json!({"status": "signed", "signed_at": "2026-12-01"}))
         .await
         .unwrap();
     let expected = json!({"status": "signed", "party": "Acme", "signed_at": "2026-12-01"});
     assert_eq!(merged.doc.clone().into_value(), expected);
-    assert_eq!(merged.revision, 2);
+    assert_eq!(merged.revision, first.revision + 1);
     f.patch(json!({"party": null})).await.unwrap();
     assert_eq!(
         f.doc().await,
@@ -163,7 +163,7 @@ async fn a_patch_on_a_missing_document_creates_it() {
         .patch(json!({"status": "draft", "x": null}))
         .await
         .unwrap();
-    assert_eq!(created.revision, 1);
+    assert!(created.revision >= 1);
     assert_eq!(f.doc().await, json!({"status": "draft"}));
 }
 
@@ -209,7 +209,7 @@ async fn a_failed_precondition_changes_nothing_and_sees_the_current_document() {
     let f = fixture().await;
     let current = f.put(json!({"status": "draft"})).await;
     let stale = |doc: Option<&MetadataEntry>| match doc {
-        Some(e) if e.revision == 2 => Ok(()),
+        Some(e) if e.revision == current.revision + 1 => Ok(()),
         _ => Err(AppError::new(ErrorCode::PreconditionFailed, "stale")),
     };
     let (s, alice) = (&f.world.services, f.world.ctx("alice"));
@@ -230,7 +230,7 @@ async fn a_failed_precondition_changes_nothing_and_sees_the_current_document() {
     assert_eq!(f.get_as("alice", CONTRACT).await.unwrap(), current);
 
     let fresh = |doc: Option<&MetadataEntry>| match doc {
-        Some(e) if e.revision == 1 => Ok(()),
+        Some(e) if e.revision == current.revision => Ok(()),
         _ => Err(AppError::new(ErrorCode::PreconditionFailed, "stale")),
     };
     let cmd = write(
@@ -256,14 +256,32 @@ async fn a_failed_precondition_changes_nothing_and_sees_the_current_document() {
 #[tokio::test]
 async fn delete_removes_the_document_and_a_missing_one_is_not_found() {
     let f = fixture().await;
-    f.put(json!({"status": "draft"})).await;
+    let deleted = f.put(json!({"status": "draft"})).await;
     f.delete_as("alice", CONTRACT).await.unwrap();
     let err = f.get_as("alice", CONTRACT).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);
     let err = f.delete_as("alice", CONTRACT).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);
-    // Written again, it starts over at revision 1.
-    assert_eq!(f.put(json!({"status": "draft"})).await.revision, 1);
+    // Written again, it does not repeat the deleted document's revision (its ETag).
+    let again = f.put(json!({"status": "draft"})).await;
+    assert_ne!(again.revision, deleted.revision);
+}
+
+#[tokio::test]
+async fn a_recreated_document_fails_a_precondition_on_the_deleted_ones_revision() {
+    let f = fixture().await;
+    let deleted = f.put(json!({"status": "draft"})).await;
+    f.delete_as("alice", CONTRACT).await.unwrap();
+    f.put(json!({"status": "other"})).await;
+    let stale = |doc: Option<&MetadataEntry>| match doc {
+        Some(e) if e.revision == deleted.revision => Ok(()),
+        _ => Err(AppError::new(ErrorCode::PreconditionFailed, "stale")),
+    };
+    let (s, alice) = (&f.world.services, f.world.ctx("alice"));
+    let cmd = write(f.file.id, CONTRACT, Change::Merge(json!({"x": 1})));
+    let err = write_metadata(s, &alice, cmd, stale).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::PreconditionFailed);
+    assert_eq!(f.doc().await, json!({"status": "other"}));
 }
 
 #[tokio::test]
@@ -628,7 +646,7 @@ async fn a_copy_carries_the_documents_of_every_copied_node() {
     let f = fixture().await;
     let (s, alice) = (&f.world.services, f.world.ctx("alice"));
     f.put(json!({"status": "signed"})).await;
-    f.put(json!({"status": "signed"})).await;
+    let source_revision = f.put(json!({"status": "signed"})).await.revision;
     let cmd = write(
         f.folder.id,
         "team.info",
@@ -664,5 +682,8 @@ async fn a_copy_carries_the_documents_of_every_copied_node() {
     assert_eq!(doc.doc.into_value(), json!({"status": "signed"}));
     assert_eq!(doc.revision, 1, "a copy starts over");
     // The source keeps its own document and revision.
-    assert_eq!(f.get_as("alice", CONTRACT).await.unwrap().revision, 2);
+    assert_eq!(
+        f.get_as("alice", CONTRACT).await.unwrap().revision,
+        source_revision
+    );
 }

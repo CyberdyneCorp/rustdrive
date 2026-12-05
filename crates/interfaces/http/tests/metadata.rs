@@ -146,7 +146,8 @@ impl Api {
     async fn patch(&self, token: &str, patch: &Value, headers: &[(&str, &str)]) -> Reply {
         let body = Some(("application/merge-patch+json", patch.to_string()));
         let target = self.path("legal.contract");
-        self.send(Method::PATCH, &target, token, body, headers).await
+        self.send(Method::PATCH, &target, token, body, headers)
+            .await
     }
 
     async fn delete(&self, namespace: &str, token: &str, headers: &[(&str, &str)]) -> Reply {
@@ -264,6 +265,27 @@ async fn concurrent_patches_with_the_read_etag_let_only_the_first_win() {
         .delete("legal.contract", ALICE, &[("if-match", &current)])
         .await;
     assert_eq!(delete.status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn a_deleted_documents_etag_does_not_match_its_recreation() {
+    let api = api().await;
+    let old = etag(
+        &api.put("legal.contract", ALICE, &json!({"status": "draft"}))
+            .await,
+    );
+    let delete = api.delete("legal.contract", ALICE, &[]).await;
+    assert_eq!(delete.status, StatusCode::NO_CONTENT);
+    let recreated = api
+        .put("legal.contract", ALICE, &json!({"status": "draft"}))
+        .await;
+    assert_ne!(etag(&recreated), old);
+    let stale = api
+        .patch(ALICE, &json!({"status": "signed"}), &[("if-match", &old)])
+        .await;
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED);
+    let doc = api.get("legal.contract", ALICE).await;
+    assert_eq!(doc.body["doc"], json!({"status": "draft"}), "unchanged");
 }
 
 #[tokio::test]

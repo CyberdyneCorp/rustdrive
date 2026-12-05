@@ -148,6 +148,8 @@ fn precondition(
 
 /// A document's entity tag: a hash of its node, namespace and revision (decision C5), so it
 /// changes with every write and never repeats across namespaces or nodes.
+/// The node's own `ETag` does not cover its documents: a response embedding them (C10's
+/// `fields=metadata`) must fold their revisions into its tag.
 pub(crate) fn etag(entry: &MetadataEntry) -> EntityTag {
     let mut hash = Sha256::new();
     hash.update(entry.node.as_uuid().as_bytes());

@@ -77,7 +77,9 @@ where
         namespace,
         doc,
         schema_version,
-        revision: old.as_ref().map_or(1, |e| e.revision + 1),
+        revision: old
+            .as_ref()
+            .map_or_else(|| first_revision(s), |e| e.revision + 1),
         updated_by: ctx.subject.clone(),
         updated_at: s.clock.now(),
     };
@@ -140,8 +142,18 @@ async fn authorize_write(
     Ok(writer.ensure_may_write(namespace)?)
 }
 
+/// The revision a new document starts at: drawn from a fresh ID instead of 1, so a document
+/// deleted and written again does not repeat the revisions, hence the `ETag`s, of the deleted
+/// one, which a client may still hold (C5). Only equality and `+ 1` are ever used; 48 bits leave
+/// room for increments within a `bigint`.
+fn first_revision(s: &Services) -> u64 {
+    const MASK: u64 = (1 << 48) - 1;
+    let (_, low) = s.ids.next().as_u64_pair();
+    (low & MASK).max(1)
+}
+
 /// The node, locked until the transaction ends so writes of its documents are serialized (two
-/// first writes of a namespace cannot both start at revision 1); `not_found` when it is gone or
+/// first writes of a namespace cannot both start a new document); `not_found` when it is gone or
 /// quarantined, `conflict` while it is in the trash.
 async fn lock_live_node(tx: &mut dyn Tx, tenant: TenantId, id: NodeId) -> Result<Node, AppError> {
     let node = tx
