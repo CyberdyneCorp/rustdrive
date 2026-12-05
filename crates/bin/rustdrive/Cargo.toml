@@ -10,6 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `rustdrive tui` (decision D-4c.3). Off by default so server images and CLI-only builds carry
+# none of Termite's dependencies; release CLI builds enable it.
+tui = ["dep:rustdrive-tui"]
+
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
@@ -23,6 +28,7 @@ rustdrive-http.workspace = true
 rustdrive-kms.workspace = true
 rustdrive-postgres.workspace = true
 rustdrive-rustfs.workspace = true
+rustdrive-tui = { workspace = true, optional = true }
 secrecy = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

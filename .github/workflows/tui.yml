@@ -1,0 +1,87 @@
+name: TUI
+
+# Phase 4c (decision D-4c.7 C5). `ci.yml` already runs the TUI's update and replay tests, since
+# crates/tui is a workspace member. This workflow holds what it cannot: release builds of the
+# binary without and with the `tui` feature, each checked for the presence of the subcommand.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tui-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  release-build:
+    name: release build (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: default features
+            features: ""
+            expect_tui: "false"
+          - name: features tui
+            features: tui
+            expect_tui: "true"
+    env:
+      FEATURES: ${{ matrix.features }}
+      EXPECT_TUI: ${{ matrix.expect_tui }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Release build of rustdrive
+        run: cargo build --locked --release -p rustdrive --features "$FEATURES"
+      - name: rustdrive --help lists tui exactly when the feature is on
+        run: |
+          help="$(target/release/rustdrive --help)"
+          printf '%s\n' "$help"
+          if printf '%s\n' "$help" | grep -Eq '^[[:space:]]+tui[[:space:]]'; then
+            listed=true
+          else
+            listed=false
+          fi
+          if [ "$listed" != "$EXPECT_TUI" ]; then
+            echo "::error::rustdrive --help lists tui: $listed, expected $EXPECT_TUI (features: '$FEATURES')"
+            exit 1
+          fi
+      - name: The binary's tui_feature test
+        run: cargo test --locked --release -p rustdrive --features "$FEATURES" --test tui_feature
+
+  termite-free:
+    # Task 1.4 (D-4c.2): Termite reaches only the tui-featured binary. The default build and the
+    # plain CLI (crates/cli, from phase 4b, checked once it exists) resolve no Termite crate,
+    # directly or transitively.
+    name: default build and CLI are Termite-free
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: cargo tree shows no Termite under the default binary or the CLI
+        run: |
+          packages="rustdrive"
+          if [ -f crates/cli/Cargo.toml ]; then packages="$packages rustdrive-cli"; fi
+          for package in $packages; do
+            if cargo tree --locked -p "$package" -e normal,build --prefix none | grep -q '^termite'; then
+              echo "::error::$package pulls in Termite"
+              exit 1
+            fi
+            echo "$package is Termite-free"
+          done
+          if ! cargo tree --locked -p rustdrive --features tui -e normal --prefix none | grep -q '^termite-tui '; then
+            echo "::error::the check is blind: rustdrive --features tui does not show termite-tui"
+            exit 1
+          fi
