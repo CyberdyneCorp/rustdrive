@@ -163,10 +163,9 @@ jobs:
           scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive listing_perf \
             listing_a_folder_of_1000_children_stays_within_the_budget
       # Seeding 1,000,000 nodes takes one to two minutes, more than this job can spare: the full
-      # size runs in nightly.yml, a tenth of it here.
+      # size runs in nightly.yml (RUSTDRIVE_SEARCH_PERF_NODES), the test's default of 100,000
+      # here and in the workspace run below.
       - name: Search latency budget, first page p95 < 500 ms, 100,000 nodes (task 6.6)
-        env:
-          RUSTDRIVE_SEARCH_PERF_NODES: "100000"
         run: |
           scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive search_perf \
             a_first_search_page_on_a_large_tenant_stays_within_the_budget

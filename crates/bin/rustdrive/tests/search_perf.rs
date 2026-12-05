@@ -5,7 +5,7 @@
 //! The API runs in this process over PostgreSQL (`PgSearchIndex`, `PgUnitOfWork`), with
 //! `RebacAuthz` behind the decision cache as `serve` wires it. The tenant is seeded with
 //! set-based SQL (`INSERT ... SELECT generate_series`): 1,000 folders under one personal drive,
-//! the other nodes files spread over them, with a MIME type, a size and one modification second
+//! the other nodes files spread over them, with a MIME type, a size and a modification time
 //! each, a `legal.contract` document on every tenth file and the `finance` label on every
 //! twentieth. Two callers run every query of [`QUERIES`] several times:
 //!
@@ -16,14 +16,26 @@
 //!   those subtrees alone (decision C8), so they do not exhaust the batch cap on nodes they
 //!   cannot read.
 //!
-//! The graph answers instantly from the test's decisions, so the run measures Rustdrive's own
-//! share of a search (the scope, the SQL, the bulk checks it sends, serialization), as the
-//! listing budget does in CI; the decision cache is on, as in production.
+//! The graph (decision C11, as in `listing_perf.rs`):
 //!
-//! The size is `RUSTDRIVE_SEARCH_PERF_NODES` (default 1,000,000; at least 10,000). Seeding a
-//! million nodes takes about a minute on a laptop, more than the per-pull-request `test` job can
-//! spare, so `ci.yml` runs this test with 100,000 nodes and `nightly.yml` with the full
-//! 1,000,000 (docs/ci.md).
+//! - By default, an instant graph that answers from the test's decisions: the run measures
+//!   Rustdrive's own share of a search (the scope, the SQL, the bulk checks it sends,
+//!   serialization), and both callers must stay within the budget.
+//! - With `RUSTDRIVE_TEST_PYLOROS_URL`, `RUSTDRIVE_TEST_PYLOROS_CLIENT_ID`,
+//!   `RUSTDRIVE_TEST_PYLOROS_CLIENT_SECRET` and `RUSTDRIVE_TEST_MATRIX_USERS` set
+//!   (`tests/pyloros/authz_matrix.py` sets them), a live Pyloros co-located with the test. The
+//!   run writes the drive's ownership, a `parent` relationship per node and the narrow caller's
+//!   grants, so every check is a real `check/bulk` round trip, and deletes them at the end. Both
+//!   callers' budgets are asserted.
+//!
+//! The decision cache is on in both cases, as in production. Each query's first, cold run is
+//! measured with the others: on Pyloros it is the one whose checks miss the cache (100-300 ms
+//! for the broad caller on a local Pyloros v0.1.0, docs/ci.md).
+//!
+//! The size is `RUSTDRIVE_SEARCH_PERF_NODES` (at least 10,000). It defaults to 100,000 on the
+//! instant graph and to 10,000 on Pyloros, whose graph gets one relationship per node. Seeding
+//! the spec's 1,000,000 nodes takes one to two minutes, more than the per-pull-request `test`
+//! job can spare, so `ci.yml` runs the default and `nightly.yml` sets 1,000,000 (docs/ci.md).
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (and `psql`); skipped when unset, unless
 //! `RUSTDRIVE_REQUIRE_DATABASE` is set. The run drops its database at the end;
@@ -44,7 +56,7 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::auth::roles::permissions_for;
 use rustdrive_application::auth::{Caller, TenantResolver};
-use rustdrive_application::authz::{CachedRebac, RebacAuthz};
+use rustdrive_application::authz::{CachedRebac, RebacAuthz, relationships};
 use rustdrive_application::content::ContentKeys;
 use rustdrive_application::fakes::{
     FakeAuditLog, FakeAuthenticator, FakeBlobStore, FakeClock, FakeHooks, FakeKms,
@@ -57,13 +69,16 @@ use rustdrive_application::ports::{
 };
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::{RequestContext, Services, Settings, UnitOfWork};
+use rustdrive_auth_pyloros::{PylorosRebac, PylorosRebacConfig};
 use rustdrive_domain::{
-    BulkCheck, Check, Lookup, ObjectRef, OrgId, RelationshipBatch, Role, Scope, SubjectId,
+    BulkCheck, Check, Drive, Lookup, NodeId, ObjectRef, OrgId, Relationship, RelationshipBatch,
+    RelationshipOp, Role, Scope, ScopedSubject, ShareRole, SubjectId, TenantId,
 };
 use rustdrive_http::{ApiState, AppState, router};
 use rustdrive_postgres::{
     Database, DbSettings, PgAuthz, PgRateLimiter, PgSearchIndex, PgUnitOfWork,
 };
+use secrecy::SecretString;
 use serde_json::Value;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -74,10 +89,19 @@ use support::node::fresh_database;
 const FOLDERS: usize = 1_000;
 /// Folders shared with the narrow caller: every 50th, about 2% of the tenant.
 const SHARED_EVERY: usize = 50;
-/// Runs of each query per caller, after one warm-up run.
+/// Runs of each query per caller after its first, cold run (both are measured).
 const RUNS: usize = 5;
 /// The spec's budget for a first page at the 95th percentile.
 const BUDGET: Duration = Duration::from_millis(500);
+/// Nodes seeded without `RUSTDRIVE_SEARCH_PERF_NODES` on the instant graph.
+const DEFAULT_NODES: usize = 100_000;
+/// Nodes seeded without `RUSTDRIVE_SEARCH_PERF_NODES` on Pyloros: one relationship each.
+const PYLOROS_NODES: usize = 10_000;
+/// The smallest size every query of [`QUERIES`] finds something at, for both callers.
+const MIN_NODES: usize = 10_000;
+/// The size the modification times are spread for: smaller tenants space them further apart,
+/// so the time-range query selects the same share of the files at every size.
+const FULL_SIZE: usize = 1_000_000;
 
 /// The measured queries: the spec's metadata-plus-label search first, then one of each kind
 /// of term (metadata equality and range, label, name substring, MIME and size, a time range).
@@ -94,11 +118,11 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
-fn nodes_wanted() -> usize {
-    let nodes = env("RUSTDRIVE_SEARCH_PERF_NODES").map_or(1_000_000, |n| n.parse().unwrap());
+fn nodes_wanted(default: usize) -> usize {
+    let nodes = env("RUSTDRIVE_SEARCH_PERF_NODES").map_or(default, |n| n.parse().unwrap());
     assert!(
-        nodes >= 10_000,
-        "RUSTDRIVE_SEARCH_PERF_NODES is at least 10000"
+        nodes >= MIN_NODES,
+        "RUSTDRIVE_SEARCH_PERF_NODES is at least {MIN_NODES}"
     );
     nodes
 }
@@ -152,6 +176,145 @@ impl RebacPort for InstantGraph {
     }
 }
 
+/// The graph under test.
+enum Graph {
+    Instant(Arc<InstantGraph>),
+    Pyloros {
+        port: Arc<PylorosRebac>,
+        users: Vec<String>,
+    },
+}
+
+impl Graph {
+    fn from_env() -> Self {
+        let (Some(url), Some(users)) = (
+            env("RUSTDRIVE_TEST_PYLOROS_URL"),
+            env("RUSTDRIVE_TEST_MATRIX_USERS"),
+        ) else {
+            return Graph::Instant(Arc::default());
+        };
+        let secret = env("RUSTDRIVE_TEST_PYLOROS_CLIENT_SECRET").expect("the client secret");
+        let client = env("RUSTDRIVE_TEST_PYLOROS_CLIENT_ID").expect("the client ID");
+        let config = PylorosRebacConfig::new(&url, &client, SecretString::from(secret));
+        Graph::Pyloros {
+            port: Arc::new(PylorosRebac::new(config).expect("an HTTP client")),
+            users: users.split(',').map(|u| u.trim().to_owned()).collect(),
+        }
+    }
+
+    fn port(&self) -> Arc<dyn RebacPort> {
+        match self {
+            Graph::Instant(graph) => graph.clone(),
+            Graph::Pyloros { port, .. } => port.clone(),
+        }
+    }
+
+    /// The broad and the narrow caller's subjects: Pyloros needs real accounts.
+    fn subjects(&self) -> (String, String) {
+        match self {
+            Graph::Instant(_) => ("broad-user".into(), "narrow-user".into()),
+            Graph::Pyloros { users, .. } => (users[0].clone(), users[4].clone()),
+        }
+    }
+
+    fn default_nodes(&self) -> usize {
+        match self {
+            Graph::Instant(_) => DEFAULT_NODES,
+            Graph::Pyloros { .. } => PYLOROS_NODES,
+        }
+    }
+
+    /// Gives the broad caller the drive and the narrow caller the shared folders; returns the
+    /// relationships written to a live graph, to delete at the end.
+    async fn grant(&self, db_url: &str, seeded: &Seeded, narrow: &SubjectId) -> Vec<Relationship> {
+        match self {
+            Graph::Instant(graph) => {
+                *graph.broad.lock().unwrap() = Some(seeded.owner.clone());
+                let readable = seeded.readable.iter().map(|id| id.parse::<Uuid>().unwrap());
+                graph.narrow.lock().unwrap().extend(readable);
+                Vec::new()
+            }
+            Graph::Pyloros { .. } => {
+                let tuples = live_tuples(db_url, &seeded.drive, narrow);
+                self.write(&tuples, RelationshipOp::Write).await;
+                tuples
+            }
+        }
+    }
+
+    async fn write(&self, tuples: &[Relationship], op: fn(Relationship) -> RelationshipOp) {
+        let port = self.port();
+        for chunk in tuples.chunks(100) {
+            let batch = RelationshipBatch::new(chunk.iter().cloned().map(op).collect()).unwrap();
+            port.write(&batch).await.unwrap();
+        }
+    }
+}
+
+/// What the seed made.
+struct Seeded {
+    drive: Drive,
+    /// The broad caller, who owns the drive.
+    owner: SubjectId,
+    /// The IDs the narrow caller reads.
+    readable: HashSet<String>,
+}
+
+/// The relationships a live graph needs: the drive's ownership, every node's `parent`, and
+/// the narrow caller's `viewer` grants on the shared folders.
+fn live_tuples(db_url: &str, drive: &Drive, narrow: &SubjectId) -> Vec<Relationship> {
+    let mut tuples = relationships::ownership(drive).unwrap();
+    let nodes = psql(
+        db_url,
+        &format!(
+            "SELECT id, kind, coalesce(parent_id::text, '') FROM nodes \
+             WHERE tenant_id = '{}' AND drive_id = '{}'",
+            drive.tenant, drive.id
+        ),
+    );
+    tuples.extend(nodes.lines().map(|row| parent_tuple(drive, row)));
+    let user = ScopedSubject::caller(drive.tenant, narrow.clone());
+    let shared = psql(
+        db_url,
+        &format!(
+            "SELECT node_id FROM share_index WHERE tenant_id = '{}' AND subject_id = '{}'",
+            drive.tenant,
+            narrow.as_str()
+        ),
+    );
+    tuples.extend(shared.lines().map(|id| {
+        let folder = ObjectRef::folder(drive.tenant, node_id(id));
+        Relationship::grant(folder, ShareRole::Viewer, &user).unwrap()
+    }));
+    tuples
+}
+
+/// The `parent` relationship of one `id|kind|parent_id` row of `drive`'s nodes.
+fn parent_tuple(drive: &Drive, row: &str) -> Relationship {
+    let mut fields = row.split('|');
+    let (id, kind, parent) = (
+        fields.next().unwrap(),
+        fields.next().unwrap(),
+        fields.next().unwrap(),
+    );
+    let tenant: TenantId = drive.tenant;
+    let child = if kind == "folder" {
+        ObjectRef::folder(tenant, node_id(id))
+    } else {
+        ObjectRef::file(tenant, node_id(id))
+    };
+    let parent = if parent.is_empty() {
+        ObjectRef::drive(tenant, drive.id)
+    } else {
+        ObjectRef::folder(tenant, node_id(parent))
+    };
+    Relationship::parent(child, parent).unwrap()
+}
+
+fn node_id(text: &str) -> NodeId {
+    NodeId::from_uuid(text.parse().unwrap())
+}
+
 /// Runs `sql` with `psql`; returns its unaligned, tuples-only output.
 fn psql(db_url: &str, sql: &str) -> String {
     let out = std::process::Command::new("psql")
@@ -167,7 +330,7 @@ fn psql(db_url: &str, sql: &str) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-fn services(db: &Database, graph: Arc<InstantGraph>) -> Services {
+fn services(db: &Database, graph: Arc<dyn RebacPort>) -> Services {
     let uow: Arc<dyn UnitOfWork> = Arc::new(PgUnitOfWork::new(db));
     let cached: Arc<dyn RebacPort> = Arc::new(CachedRebac::new(graph, Duration::from_secs(5)));
     let kms = Arc::new(FakeKms);
@@ -213,14 +376,14 @@ async fn sign_in(services: &Services, org: &OrgId, subject: &str) -> RequestCont
 }
 
 /// Seeds the tenant of `owner` with `nodes` nodes, their documents and labels, and the narrow
-/// caller's share rows; returns the IDs the narrow caller reads.
+/// caller's share rows.
 async fn seed(
     services: &Services,
     db_url: &str,
     owner: &RequestContext,
     narrow: &RequestContext,
     nodes: usize,
-) -> HashSet<String> {
+) -> Seeded {
     let provisioner = Provisioner::new(services, KmsKeyId("test-master".into()));
     let drive = provisioner
         .ensure_personal_drive(owner.tenant, &owner.subject)
@@ -250,14 +413,20 @@ async fn seed(
          AND (n.id = s.node_id OR n.parent_id = s.node_id) WHERE s.subject_id = '{}'",
         narrow.subject.as_str()
     );
-    psql(db_url, &readable).lines().map(str::to_owned).collect()
+    Seeded {
+        drive,
+        owner: owner.subject.clone(),
+        readable: psql(db_url, &readable).lines().map(str::to_owned).collect(),
+    }
 }
 
 /// The set-based seed: folders, files, documents, the label and its attachments. IDs are
 /// `md5('folder' || i)` and `md5('file' || i)`, paths one hex label per node as the tree
-/// repository writes them.
+/// repository writes them. Modification times are `step` seconds apart, so they span the same
+/// period at every size.
 fn seed_sql(tenant: &str, drive: &str, root: &str, nodes: usize) -> String {
     let files = nodes - FOLDERS - 1;
+    let step = (FULL_SIZE / nodes).max(1);
     format!(
         "BEGIN;
          CREATE TEMP TABLE root AS SELECT path FROM nodes WHERE tenant_id = '{tenant}' AND id = '{root}';
@@ -275,13 +444,13 @@ fn seed_sql(tenant: &str, drive: &str, root: &str, nodes: usize) -> String {
                   || text2ltree(md5('file' || i)), 2,
                 (ARRAY['application/pdf', 'application/msword', 'image/png', 'text/plain'])[i % 4 + 1],
                 (i::bigint * 7919) % 5000000, 'perf',
-                timestamptz '2026-01-01T00:00:00Z' + i * interval '1 second',
-                timestamptz '2026-01-01T00:00:00Z' + i * interval '1 second'
+                timestamptz '2026-01-01T00:00:00Z' + i * {step} * interval '1 second',
+                timestamptz '2026-01-01T00:00:00Z' + i * {step} * interval '1 second'
          FROM generate_series(0, {last_file}) AS i;
          INSERT INTO metadata (tenant_id, node_id, namespace, doc, revision, updated_by)
          SELECT '{tenant}', md5('file' || i)::uuid, 'legal.contract',
                 jsonb_build_object('status', (ARRAY['draft', 'signed', 'archived'])[i % 3 + 1],
-                                   'value', i % 100000, 'party', 'acme'), 1, 'perf'
+                                   'value', (i::bigint * 7919) % 100000, 'party', 'acme'), 1, 'perf'
          FROM generate_series(0, {last_file}, 10) AS i;
          INSERT INTO labels (tenant_id, id, name, color, created_by)
          VALUES ('{tenant}', md5('label')::uuid, 'finance', '#2e7d32', 'perf');
@@ -346,7 +515,8 @@ async fn first_page(app: &axum::Router, token: &str, q: &str) -> (Duration, Vec<
     (elapsed, ids)
 }
 
-/// Runs every query [`RUNS`] times as `token` after a warm-up; returns the latencies.
+/// Runs every query once cold and [`RUNS`] times more as `token`; returns the latencies, the
+/// cold ones included: on Pyloros they are the ones whose checks miss the decision cache.
 /// Every result must be readable by the caller (`readable`, or anything for the broad one).
 async fn measure(
     app: &axum::Router,
@@ -355,19 +525,19 @@ async fn measure(
 ) -> Vec<Duration> {
     let mut samples = Vec::new();
     for q in QUERIES {
-        let (_, ids) = first_page(app, token, q).await;
+        let (cold, ids) = first_page(app, token, q).await;
         assert!(!ids.is_empty(), "{token}: {q} finds something");
         if let Some(readable) = readable {
             assert!(ids.iter().all(|id| readable.contains(id)), "{token}: {q}");
         }
-        let mut latencies = Vec::new();
+        let mut latencies = vec![cold];
         for _ in 0..RUNS {
             latencies.push(first_page(app, token, q).await.0);
         }
         eprintln!(
-            "{token}: {q}: {} results, max {:?}",
+            "{token}: {q}: {} results, cold {cold:?}, warm max {:?}",
             ids.len(),
-            latencies.iter().max().unwrap()
+            latencies[1..].iter().max().unwrap()
         );
         samples.extend(latencies);
     }
@@ -404,7 +574,8 @@ async fn a_first_search_page_on_a_large_tenant_stays_within_the_budget() {
         eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL is not set");
         return;
     };
-    let nodes = nodes_wanted();
+    let graph = Graph::from_env();
+    let nodes = nodes_wanted(graph.default_nodes());
     let db_url = fresh_database(&admin_url);
     let db = Database::connect_lazy(&DbSettings {
         url: db_url.clone(),
@@ -412,23 +583,19 @@ async fn a_first_search_page_on_a_large_tenant_stays_within_the_budget() {
     })
     .unwrap();
     db.migrate().await.unwrap();
-    let graph = Arc::new(InstantGraph::default());
-    let services = services(&db, graph.clone());
+    let services = services(&db, graph.port());
     let org = OrgId::new(format!("perf-{}", UuidV7Ids.next()));
-    let broad = sign_in(&services, &org, "broad-user").await;
-    let narrow = sign_in(&services, &org, "narrow-user").await;
-    let readable = seed(&services, &db_url, &broad, &narrow, nodes).await;
-    *graph.broad.lock().unwrap() = Some(broad.subject.clone());
-    graph
-        .narrow
-        .lock()
-        .unwrap()
-        .extend(readable.iter().map(|id| id.parse::<Uuid>().unwrap()));
+    let (broad_subject, narrow_subject) = graph.subjects();
+    let broad = sign_in(&services, &org, &broad_subject).await;
+    let narrow = sign_in(&services, &org, &narrow_subject).await;
+    let seeded = seed(&services, &db_url, &broad, &narrow, nodes).await;
+    let written = graph.grant(&db_url, &seeded, &narrow.subject).await;
     let app = app(&services, broad, narrow);
 
     let broad_pages = measure(&app, "broad", None).await;
-    let narrow_pages = measure(&app, "narrow", Some(&readable)).await;
+    let narrow_pages = measure(&app, "narrow", Some(&seeded.readable)).await;
 
+    graph.write(&written, RelationshipOp::Delete).await;
     drop(app);
     drop(services);
     drop(db);

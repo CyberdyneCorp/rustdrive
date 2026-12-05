@@ -1,12 +1,13 @@
-"""Runs the role x endpoint authorization matrix and the listing perf budget on a running Pyloros.
+"""Runs the role x endpoint authorization matrix and the perf budgets on a running Pyloros.
 
-Tasks 3.1 and 3.7 (exit gates 8.1 and 8.3). The matrix (crates/interfaces/http/tests/
-authz_matrix.rs) grants roles to real accounts, which Pyloros requires, so this script creates
-six users, runs the matrix and the perf budget (crates/bin/rustdrive/tests/listing_perf.rs,
-which also needs RUSTDRIVE_TEST_DATABASE_URL) against the Rustdrive service client (whose graph
-holds the installed model), and removes the users again. Every matrix cell starts its
-object IDs at a random point and deletes the relationships it wrote, so the dev graph is left
-as it was.
+Tasks 3.1 and 3.7 (exit gates 8.1 and 8.3), and phase-3 task 6.6. The matrix (crates/interfaces/
+http/tests/authz_matrix.rs) grants roles to real accounts, which Pyloros requires, so this script
+creates six users, runs the matrix and the listing and search perf budgets (crates/bin/rustdrive/
+tests/listing_perf.rs and search_perf.rs, which also need RUSTDRIVE_TEST_DATABASE_URL; the search
+budget seeds 10,000 nodes unless RUSTDRIVE_SEARCH_PERF_NODES says otherwise) against the
+Rustdrive service client (whose graph holds the installed model), and removes the users again.
+Every matrix cell starts its object IDs at a random point and every test deletes the
+relationships it wrote, so the dev graph is left as it was.
 
 Usage: python3 tests/pyloros/authz_matrix.py [--env-file PATH] [--pyloros-url URL] [--keep]
        [-- test binary arguments, e.g. --nocapture or a test name]
@@ -41,9 +42,9 @@ from pyloros_cli import (  # noqa: E402
 from rebac_contract import cargo_command, service_client  # noqa: E402
 from test_rebac_model import Fixtures  # noqa: E402
 
-# The test targets: the matrix, and the listing perf budget (which skips without
+# The test targets: the matrix, and the listing and search perf budgets (which skip without
 # RUSTDRIVE_TEST_DATABASE_URL).
-TARGETS = (("rustdrive-http", "authz_matrix"), ("rustdrive", "listing_perf"))
+TARGETS = (("rustdrive-http", "authz_matrix"), ("rustdrive", "listing_perf"), ("rustdrive", "search_perf"))
 
 # The matrix's accounts, in the order of RUSTDRIVE_TEST_MATRIX_USERS.
 USERS = ("drive-owner", "owner", "editor", "commenter", "viewer", "stranger")
