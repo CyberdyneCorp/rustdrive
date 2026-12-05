@@ -3,7 +3,8 @@
 //! - [`fields`]: the field catalog (names, value kinds, operators), shared by the parser, the
 //!   compiler and the OpenAPI extension `x-filter-fields`.
 //! - [`ast`]: [`FilterAst`], what a parsed query is.
-//! - `lexer`, `parser`, `printer` (W2-QUERY): text ⇄ [`FilterAst`].
+//! - [`lexer`], [`parser`], [`printer`]: text ⇄ [`FilterAst`] ([`parse`], and `Display` for the
+//!   canonical text).
 //!
 //! Limits: a query is at most [`MAX_QUERY_CHARS`] characters, [`MAX_TERMS`] terms and
 //! [`MAX_DEPTH`] levels of `AND`, `OR` and `NOT`. Errors are [`QueryError`]s with the
@@ -11,11 +12,15 @@
 
 pub mod ast;
 pub mod fields;
+pub mod lexer;
+pub mod parser;
+pub mod printer;
 
 use std::fmt;
 
 pub use ast::{CompareOp, Expr, FilterAst, Literal, Span, Term, Test};
 pub use fields::{FIELDS, Field, FieldName, FieldSpec, KeyPath, Operator, ValueKind};
+pub use parser::parse;
 
 /// Longest query, in characters.
 pub const MAX_QUERY_CHARS: usize = 2_000;

@@ -25,7 +25,9 @@
 //!
 //! Term semantics (the fake in `crate::fakes` is the executable reference):
 //!
-//! - `~` is a case-insensitive substring match; `=`/`!=` compare exactly (names byte for byte).
+//! - `~` is a case-insensitive substring match, folding Unicode case (`É` matches `é`);
+//!   `=`/`!=` compare exactly (names byte for byte). The PostgreSQL adapter folds as its
+//!   database collation does, so it needs a UTF-8 collation, not `C`/`POSIX`, to keep this.
 //! - A comparison other than `exists` matches only nodes that have the value: a node without a
 //!   MIME type matches neither `mime = "x"` nor `mime != "x"`, and a document without the key
 //!   matches no comparison of it. `NOT` negates the whole term.

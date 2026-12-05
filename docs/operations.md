@@ -169,6 +169,8 @@ The api role serves the REST API under `/v1` and its OpenAPI 3.1 document at `GE
 
 Both `rustdrive migrate` and `--migrate-on-start` connect with `database.url`, and the role that runs the migrations owns the tables. In production `database.url` is the `rustdrive_api` login, which must not own the tables: an owner is not bound by grants and can disable the audit triggers ([audit.md](audit.md#database-roles)). Run `rustdrive migrate` with `RUSTDRIVE_DATABASE__URL` set to a separate schema-owner credential, and do not use `--migrate-on-start` there.
 
+Create the database with a UTF-8 collation (`en_US.UTF-8` or similar; the default of the official PostgreSQL images). Search's `name ~ "..."` folds case as the collation does: under `C` or `POSIX` only ASCII letters fold, so `name ~ "ÉTÉ"` would miss `été.txt`.
+
 ## Shutdown
 
 On SIGTERM or SIGINT:

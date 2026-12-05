@@ -30,12 +30,12 @@ use crate::error::db_err;
 use crate::tx::PgTx;
 
 /// Every column of `nodes` except `path`, in [`NodeRow`] order.
-const COLUMNS: &str = "tenant_id, id, drive_id, parent_id, kind, shortcut_target_id, name, \
+pub(crate) const COLUMNS: &str = "tenant_id, id, drive_id, parent_id, kind, shortcut_target_id, name, \
      depth, mime_type, size, current_version_id, description, confidential, revision, \
      trashed_at, trashed_by, trash_root_id, created_by, created_at, updated_at";
 
 #[derive(sqlx::FromRow)]
-struct NodeRow {
+pub(crate) struct NodeRow {
     tenant_id: Uuid,
     id: Uuid,
     drive_id: Uuid,
@@ -99,7 +99,7 @@ impl NodeRow {
     }
 }
 
-fn into_nodes(rows: Vec<NodeRow>) -> Result<Vec<Node>, AppError> {
+pub(crate) fn into_nodes(rows: Vec<NodeRow>) -> Result<Vec<Node>, AppError> {
     rows.into_iter().map(NodeRow::into_node).collect()
 }
 
