@@ -43,9 +43,9 @@ impl Feed {
     /// and reports the gap as [`ActivityBatch::missed`].
     pub async fn next(&self) -> RemoteResult<ActivityBatch> {
         let mut guard = self.follower.lock().await;
-        let follower = match guard.take() {
-            Some(follower) => guard.insert(follower),
-            None => guard.insert(self.start().await?),
+        let follower = match &mut *guard {
+            Some(follower) => follower,
+            slot => slot.insert(self.start().await?),
         };
         match follower.next_batch().await {
             Ok(changes) => Ok(ActivityBatch {

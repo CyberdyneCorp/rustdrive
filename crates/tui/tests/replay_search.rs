@@ -118,3 +118,29 @@ fn an_unavailable_server_keeps_the_previous_results() {
     assert!(text.contains("service unavailable; try again"), "{text}");
     assert!(text.contains("README.md"), "nothing is hidden: {text}");
 }
+
+#[test]
+fn a_long_table_scrolls_to_keep_the_selection_in_view() {
+    let tokio = tokio();
+    let fake = Arc::new(FakeRemote::demo());
+    for n in 1..=20 {
+        fake.add_file(fake.root_id(), &format!("report-{n:02}.md"), 1);
+    }
+    let session = Session::headless(Size::new(80, 24), Theme::default()).unwrap();
+    let (state, start) = app::signed_in();
+    let remote = Arc::clone(&fake) as Arc<dyn Remote>;
+    let mut runtime = Runtime::new(session, state, remote, tokio.handle().clone()).unwrap();
+    for msg in start {
+        runtime.dispatch(msg).unwrap();
+    }
+    runtime.settle(SETTLE).unwrap();
+    runtime.press(Key::Char('/')).unwrap();
+    search(&mut runtime, r#"name ~ "report""#);
+    assert!(runtime.screen_text().unwrap().contains("> report-01.md"));
+
+    runtime.press(Key::End).unwrap();
+    let text = runtime.screen_text().unwrap();
+    assert!(text.contains("> report-20.md"), "{text}");
+    assert!(text.contains("  report-09.md"), "{text}");
+    assert!(!text.contains("report-08.md"), "{text}");
+}

@@ -12,6 +12,9 @@ use crate::msg::Msg as RootMsg;
 use crate::remote::{EntryKind, Remote, RemoteError, SearchHit, SearchPage};
 use crate::screens::ScreenId;
 
+/// Result rows shown at once; the table scrolls to keep the selection in view.
+const VISIBLE: usize = 12;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
     /// The query being typed.
@@ -150,7 +153,15 @@ pub fn view(state: &State) -> Node {
             None => line,
         });
     }
-    rows.extend(state.results.hits.iter().enumerate().map(|(index, hit)| {
+    let first = (state.cursor + 1).saturating_sub(VISIBLE);
+    let shown = state
+        .results
+        .hits
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(VISIBLE);
+    rows.extend(shown.map(|(index, hit)| {
         Node::label(base + 10 + index as u64, row(hit, index == state.cursor))
     }));
     if state.results.more {
