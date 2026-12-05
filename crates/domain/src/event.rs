@@ -99,6 +99,11 @@ event_kinds! {
     AuthzDenied => "authz.denied", Hidden, true;
     PermissionAdded => "permission.added", Readers, true;
     PermissionRemoved => "permission.removed", Readers, true;
+    // Groups (decision B5): administered by tenant admins, never in the change feed.
+    GroupCreated => "group.created", Hidden, true;
+    GroupDeleted => "group.deleted", Hidden, true;
+    GroupMemberAdded => "group.member_added", Hidden, true;
+    GroupMemberRemoved => "group.member_removed", Hidden, true;
     LinkCreated => "link.created", Readers, true;
     LinkRevoked => "link.revoked", Readers, true;
     FileRequestCreated => "file_request.created", Readers, true;

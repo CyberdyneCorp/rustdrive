@@ -36,19 +36,29 @@ A user with `read` on a node SHALL be able to list its direct grants. Inherited 
 - **THEN** the system SHALL respond with HTTP 409 and point to A as the grant's source
 
 ### Requirement: A node keeps at least one owner
-A file or folder in a personal drive SHALL always have at least one owner. The last owner grant SHALL NOT be revoked or downgraded. Nodes in a shared drive SHALL be owned by the drive, and drive organizers SHALL hold `manage`.
+A file or folder in a personal drive SHALL always have at least one owner. The owner of a personal drive SHALL own every node in it through the drive and keep `manage` whatever the node's grants say; owner grants SHALL make further owners. The last owner grant of a node SHALL NOT be revoked or downgraded by anyone but the drive's owner, who MAY do so because the node stays theirs. Nodes in a shared drive SHALL be owned by the drive, and drive organizers SHALL hold `manage`.
 
 #### Scenario: Remove the only owner
-- **WHEN** the owner tries to downgrade their own `owner` grant on a personal-drive file to `editor`
+- **WHEN** user U, who holds the only `owner` grant on a file in O's personal drive, tries to downgrade it to `editor`
 - **THEN** the system SHALL respond with HTTP 409 and keep the grant
 
+#### Scenario: The drive owner is never locked out
+- **WHEN** O, the owner of a personal drive, revokes the only `owner` grant on a file in it, held by user U
+- **THEN** the grant SHALL be revoked
+- **AND** O SHALL keep `manage` on the file
+
 ### Requirement: Transfer ownership
-The owner of a node in a personal drive SHALL be able to transfer ownership to another user of the same tenant through `POST /v1/files/{id}/transfer-ownership`. The previous owner SHALL keep `editor` access unless the request says otherwise. A folder transfer SHALL move ownership of the folder only; descendants keep their owners and inherit access as before.
+The owner of a node in a personal drive SHALL be able to transfer ownership to another user of the same tenant through `POST /v1/files/{id}/transfer-ownership`. The caller's own grant SHALL become `editor` unless the request names another lesser role. A folder transfer SHALL move ownership of the folder only; descendants keep their owners and inherit access as before.
 
 #### Scenario: Transfer to a colleague
-- **WHEN** owner O transfers file F to user U
+- **WHEN** user O, who holds an `owner` grant on file F in another user's personal drive, transfers F to user U
 - **THEN** U SHALL hold `owner` on F
-- **AND** O SHALL hold `editor` on F
+- **AND** O SHALL hold `editor` on F and no longer `manage` it
+
+#### Scenario: The drive owner transfers
+- **WHEN** the owner of the personal drive holding file F transfers F to user U
+- **THEN** U SHALL hold `owner` on F
+- **AND** the drive's owner SHALL hold an `editor` grant on F and keep `manage` through the drive
 
 #### Scenario: Non-owner cannot transfer
 - **WHEN** an editor of file F requests an ownership transfer

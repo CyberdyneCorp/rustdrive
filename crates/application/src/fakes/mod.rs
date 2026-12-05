@@ -20,11 +20,13 @@ mod event_bus;
 mod event_reader;
 mod event_writer;
 mod file_request_repo;
+mod group_repo;
 mod hook_runner;
 mod id_gen;
 mod idempotency_store;
 mod job_queue;
 mod kms;
+mod member_directory;
 mod permission_repo;
 mod rate_limiter;
 mod rebac;
@@ -65,11 +67,13 @@ pub use drive_repo::DriveTable;
 pub use event_bus::FakeEventBus;
 pub use event_writer::EventTable;
 pub use file_request_repo::FileRequestTable;
+pub use group_repo::GroupTable;
 pub use hook_runner::FakeHooks;
 pub use id_gen::FakeIds;
 pub use idempotency_store::IdempotencyTable;
 pub use job_queue::JobTable;
 pub use kms::FakeKms;
+pub use member_directory::MemberTable;
 pub use permission_repo::PermissionTable;
 pub use rate_limiter::FakeRateLimiter;
 pub use rebac::FakeRebac;
@@ -91,9 +95,10 @@ use crate::error::AppError;
 use crate::outbox::{DeliveryTiming, Relationships};
 use crate::ports::page::{Page, PageCursor, PageRequest};
 use crate::ports::{
-    BlobRepo, Clock, DriveRepo, EventReader, EventWriter, FileRequestRepo, IdempotencyStore,
-    JobQueue, PermissionRepo, RebacBackfillRepo, RelationshipOutbox, ShareIndex, ShareLinkRepo,
-    StarRepo, TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
+    BlobRepo, Clock, DriveRepo, EventReader, EventWriter, FileRequestRepo, GroupRepo,
+    IdempotencyStore, JobQueue, MemberDirectory, PermissionRepo, RebacBackfillRepo,
+    RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo, TenantRepo, TreeRepo, UploadRepo,
+    VersionHistory, VersionWriter,
 };
 use crate::uow::{Tx, UnitOfWork};
 use crate::usecases::{Services, Settings};
@@ -117,6 +122,8 @@ pub struct FakeState {
     pub share_index: ShareIndexTable,
     pub share_links: ShareLinkTable,
     pub file_requests: FileRequestTable,
+    pub groups: GroupTable,
+    pub members: MemberTable,
 }
 
 /// The fake database.
@@ -256,6 +263,12 @@ impl Tx for FakeTx {
         self
     }
     fn rebac_backfill(&mut self) -> &mut dyn RebacBackfillRepo {
+        self
+    }
+    fn groups(&mut self) -> &mut dyn GroupRepo {
+        self
+    }
+    fn members(&mut self) -> &mut dyn MemberDirectory {
         self
     }
     fn outbox(&mut self) -> &mut dyn RelationshipOutbox {
@@ -447,6 +460,14 @@ impl FakeWorld {
             scopes: Scope::ALL.into_iter().collect(),
             ..self.ctx(subject)
         }
+    }
+
+    /// Records `subject` as a user of the seeded tenant, as their first request would
+    /// (grants and group memberships name only such users).
+    pub async fn join(&self, subject: &str) {
+        let mut state = self.uow.state.lock().await;
+        let key = (self.tenant, SubjectId::new(subject));
+        state.members.users.insert(key, self.clock.now());
     }
 
     /// Seeds `owner`'s personal drive and its root folder.

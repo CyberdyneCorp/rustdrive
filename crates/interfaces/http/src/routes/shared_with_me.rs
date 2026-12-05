@@ -1,10 +1,17 @@
 //! The caller's "Shared with me" listing (owned by W3-SHARING): nodes granted to the caller
 //! directly, through a group, or to the organization, newest share first.
 
+use axum::extract::State;
 use rustdrive_api_types::PageQuery;
-use rustdrive_api_types::sharing::SharedWithMeList;
+use rustdrive_api_types::sharing::{SharedItem, SharedWithMeList};
+use rustdrive_application::usecases::sharing::shared_with_me::{self as uc, SharedNode};
+use rustdrive_application::usecases::tree::NodeView;
 
+use super::files::file_dto;
+use super::permissions::{page_request, role_dto, subject_type};
 use super::prelude::*;
+use crate::conventions::{PageTokens, QueryBinding};
+use crate::state::AppState;
 
 /// List what was shared with the caller.
 #[utoipa::path(
@@ -20,8 +27,37 @@ use super::prelude::*;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_shared_with_me(
-    _caller: RequireScope<Read>,
-    ApiQuery(_query): ApiQuery<PageQuery>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Read>,
+    tokens: PageTokens,
+    ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<SharedWithMeList>> {
-    Err(ApiError::not_implemented("sharing.shared_with_me"))
+    // A token names a position in the caller's own listing.
+    let binding =
+        QueryBinding::new("sharing.shared_with_me").param("subject", ctx.subject.as_str());
+    let now = app.services.clock.now();
+    let page = page_request(&tokens, &ctx, &binding, query, now)?;
+    let shared = uc::shared_with_me(&app.services, &ctx, &page).await?;
+    Ok(Json(SharedWithMeList {
+        next_page_token: shared
+            .next
+            .map(|c| tokens.sign(ctx.tenant, &binding, &c, now))
+            .transpose()?,
+        truncated: shared.truncated,
+        items: shared.items.into_iter().map(item_dto).collect(),
+    }))
+}
+
+fn item_dto(shared: SharedNode) -> SharedItem {
+    let view = NodeView {
+        node: shared.node,
+        starred: shared.starred,
+    };
+    SharedItem {
+        file: file_dto(&view),
+        role: role_dto(shared.role),
+        via: subject_type(shared.via),
+        shared_by: Some(shared.shared_by.as_str().to_owned()),
+        shared_at: shared.shared_at,
+    }
 }

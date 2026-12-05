@@ -81,6 +81,12 @@ impl Cluster {
         cluster
     }
 
+    /// Sets `key` for every node started afterwards (an authorization backend, say).
+    pub fn set(&mut self, key: &str, value: &str) {
+        self.env.retain(|(k, _)| k != key);
+        self.env.push((key.to_owned(), value.to_owned()));
+    }
+
     /// Starts a node with `roles` and waits until it is ready.
     pub async fn start(&self, roles: &str) -> Node {
         let port = free_port();

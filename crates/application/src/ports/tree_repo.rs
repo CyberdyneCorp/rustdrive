@@ -74,6 +74,9 @@ pub struct DeletedNode {
 pub trait TreeRepo: Send {
     async fn get(&mut self, tenant: TenantId, id: NodeId) -> Result<Option<Node>, AppError>;
 
+    /// [`Self::get`] for each of `ids` in one query: the nodes found, in no particular order.
+    async fn get_many(&mut self, tenant: TenantId, ids: &[NodeId]) -> Result<Vec<Node>, AppError>;
+
     /// Like [`Self::get`], and locks the row until the transaction ends (`SELECT ... FOR UPDATE`).
     async fn get_for_update(
         &mut self,

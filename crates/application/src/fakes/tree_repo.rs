@@ -183,6 +183,14 @@ impl TreeRepo for FakeTx {
         Ok(self.state().tree.find_visible(tenant, id).cloned())
     }
 
+    async fn get_many(&mut self, tenant: TenantId, ids: &[NodeId]) -> Result<Vec<Node>, AppError> {
+        let state = self.state();
+        Ok(ids
+            .iter()
+            .filter_map(|id| state.tree.find_visible(tenant, *id).cloned())
+            .collect())
+    }
+
     async fn get_for_update(
         &mut self,
         tenant: TenantId,

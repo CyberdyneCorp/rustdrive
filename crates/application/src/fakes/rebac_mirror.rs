@@ -13,6 +13,7 @@ use super::{FakeAuthz, FakeRebac, FakeState};
 use crate::authz::relationships;
 use crate::error::AppError;
 use crate::ports::{Decision, LookupPage, RebacError, RebacPort, ResourcePage};
+use crate::usecases::sharing::tuples as sharing;
 
 /// A [`FakeRebac`] whose graph mirrors the fake database: every answer is computed over the
 /// relationships the outbox and `rebac_backfill` write for the current drives, memberships and
@@ -25,6 +26,9 @@ use crate::ports::{Decision, LookupPage, RebacError, RebacPort, ResourcePage};
 /// `commenter` or `editor` grant on the root folder, `manage` is `drive#organizer`.
 ///
 /// Like [`FakeAuthz`], it reads the shared fake state, so call it outside a transaction.
+///
+/// Direct grants and group memberships are mirrored too ([`crate::usecases::sharing`]), and
+/// every user who joined a tenant ([`super::FakeWorld::join`]) is a member of its organization.
 ///
 /// Limitation: the graph is rebuilt from the database on every call, and deleting a mirrored
 /// tuple has no effect, so the graph always agrees with the database. Suites run over it prove
@@ -73,6 +77,13 @@ impl MirroredRebac {
         let graph = FakeRebac::default();
         graph.seed(mirrored(&state, &self.authz.overrides())?);
         graph.seed(self.written.relationships());
+        // Pyloros knows organization memberships itself: everyone who signed in to a tenant
+        // belongs to its organization.
+        for (tenant, user) in state.members.users.keys() {
+            if let Some(tenant) = state.tenants.tenants.get(tenant) {
+                graph.add_org_member(&tenant.org, user);
+            }
+        }
         Ok(graph)
     }
 
@@ -121,6 +132,21 @@ fn mirrored(state: &FakeState, overrides: &Overrides) -> Result<Vec<Relationship
     }
     for node in state.tree.nodes.values() {
         out.push(relationships::parent(node)?);
+    }
+    out.extend(sharing_relationships(state)?);
+    Ok(out)
+}
+
+/// The grants and group memberships of the database, as the sharing use cases write them.
+fn sharing_relationships(state: &FakeState) -> Result<Vec<Relationship>, AppError> {
+    let mut out = Vec::new();
+    for grant in state.permissions.grants.values() {
+        if let Some(node) = state.tree.nodes.get(&grant.node) {
+            out.push(sharing::grant_tuple(grant, node.kind)?);
+        }
+    }
+    for member in state.groups.members.values() {
+        out.push(sharing::member_tuple(member)?);
     }
     Ok(out)
 }

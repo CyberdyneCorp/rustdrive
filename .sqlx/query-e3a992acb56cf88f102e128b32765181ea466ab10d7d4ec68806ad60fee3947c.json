@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM share_index\n               WHERE tenant_id = $1 AND subject_kind = $2 AND subject_id = $3 AND node_id = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e3a992acb56cf88f102e128b32765181ea466ab10d7d4ec68806ad60fee3947c"
+}

@@ -357,6 +357,23 @@ impl TreeRepo for PgTx {
         row.map(NodeRow::into_node).transpose()
     }
 
+    async fn get_many(&mut self, tenant: TenantId, ids: &[NodeId]) -> Result<Vec<Node>, AppError> {
+        let ids: Vec<Uuid> = ids.iter().map(NodeId::as_uuid).collect();
+        let rows = sqlx::query_as!(
+            NodeRow,
+            r#"SELECT tenant_id, id, drive_id, parent_id, kind, shortcut_target_id, name, depth,
+                      mime_type, size, current_version_id, description, confidential, revision,
+                      trashed_at, trashed_by, trash_root_id, created_by, created_at, updated_at
+               FROM nodes WHERE tenant_id = $1 AND id = ANY($2) AND NOT quarantined"#,
+            tenant.as_uuid(),
+            &ids,
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        rows.into_iter().map(NodeRow::into_node).collect()
+    }
+
     async fn get_for_update(
         &mut self,
         tenant: TenantId,

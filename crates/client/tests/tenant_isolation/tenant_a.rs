@@ -7,6 +7,7 @@ use rustdrive_client::types::drives::{
     CreateDriveRequest, DriveKind, DriveRole, PutDriveMemberRequest,
 };
 use rustdrive_client::types::files::{CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery};
+use rustdrive_client::types::sharing::CreateGroupRequest;
 use rustdrive_client::types::versions::ListVersionsQuery;
 use rustdrive_client::{Client, DownloadOptions, NewUpload, UploadTarget};
 use uuid::Uuid;
@@ -23,14 +24,18 @@ pub(crate) const IDEMPOTENCY_KEY: &str = "alpha-folder-key";
 pub(crate) const FOLDER: &str = "alpha-secret-folder";
 
 /// A's names and content (every body starts with its file's name or with this phrase).
-const NAMES: [&str; 6] = [
+const NAMES: [&str; 7] = [
     FOLDER,
     "alpha-secret.txt",
     "alpha-trashed.txt",
     "alpha-secret-team",
     "alpha-pending.bin",
     "alpha secret content",
+    GROUP,
 ];
+
+/// A's group, administered by its admin.
+const GROUP: &str = "alpha-secret-group";
 
 /// What must never appear in an answer to an outsider.
 #[derive(Debug, Default)]
@@ -60,6 +65,7 @@ pub(crate) struct TenantA {
     /// A page token handed to Alice (`listVersions` of the file).
     pub(crate) page_token: String,
     pub(crate) job: Uuid,
+    pub(crate) group: Uuid,
     pub(crate) markers: Markers,
 }
 
@@ -81,6 +87,8 @@ impl TenantA {
         let upload = pending_upload(alice, folder).await;
         let page_token = second_page_token(alice, file).await;
         let rotation = admin.rotate_keys().await.unwrap().id;
+        let group = CreateGroupRequest { name: GROUP.into() };
+        let group = admin.create_group(&group).await.unwrap().id;
         // Last: the audit chain takes in every event above.
         let job = stack.seed_admin_data().await;
         let mut a = Self {
@@ -97,6 +105,7 @@ impl TenantA {
             cursor,
             page_token,
             job,
+            group,
             markers: Markers::default(),
         };
         a.markers = a.markers(rotation, audit_hashes(admin).await);
@@ -116,6 +125,7 @@ impl TenantA {
             self.trashed,
             self.upload,
             self.job,
+            self.group,
             rotation,
         ];
         let ids = ids.iter().chain(&self.versions).map(Uuid::to_string);
@@ -142,14 +152,6 @@ impl TenantA {
             state: Some(JobState::Dead),
             ..Default::default()
         };
-        let content = alice
-            .download(self.file, &DownloadOptions::default())
-            .await
-            .unwrap()
-            .unwrap()
-            .bytes()
-            .await
-            .unwrap();
         vec![
             format!("{:?}", alice.get_file(self.file).await.unwrap()),
             format!("{:?}", alice.get_file(self.trashed).await.unwrap()),
@@ -181,8 +183,33 @@ impl TenantA {
             ),
             format!("{:?}", admin.list_jobs(&dead).await.unwrap()),
             format!("{:?}", admin.key_status().await.unwrap()),
-            String::from_utf8(content.to_vec()).unwrap(),
+            self.content(alice).await,
+            self.sharing_snapshot(alice, admin).await,
         ]
+    }
+
+    /// The file's current content.
+    async fn content(&self, alice: &Client) -> String {
+        let content = alice
+            .download(self.file, &DownloadOptions::default())
+            .await
+            .unwrap()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        String::from_utf8(content.to_vec()).unwrap()
+    }
+
+    /// The file's grants and A's group with its members.
+    async fn sharing_snapshot(&self, alice: &Client, admin: &Client) -> String {
+        let page = PageQuery::default();
+        format!(
+            "{:?} {:?} {:?}",
+            alice.list_permissions(self.file, &page).await.unwrap(),
+            admin.list_groups(&page).await.unwrap(),
+            admin.list_group_members(self.group, &page).await.unwrap(),
+        )
     }
 }
 

@@ -10,6 +10,7 @@ pub mod drive;
 pub mod error;
 pub mod event;
 pub mod file_request;
+pub mod group;
 pub mod ids;
 pub mod link;
 pub mod name;
@@ -28,6 +29,7 @@ pub use drive::{Drive, DriveKind, DriveMember, DriveRole};
 pub use error::DomainError;
 pub use event::{Event, EventKind, EventSeq, FeedVisibility, NewEvent};
 pub use file_request::{FileRequest, RequestGone, RequestUpload, UploadLimits, UploadRefused};
+pub use group::{Group, GroupMember, GroupSummary, valid_group_name};
 pub use ids::{
     BlobId, DriveId, FileRequestId, GroupId, JobId, LinkId, NodeId, OrgId, PermissionId, ReceiptId,
     SubjectId, TenantId, UploadId, VersionId,
