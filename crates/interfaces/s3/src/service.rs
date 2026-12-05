@@ -47,6 +47,10 @@ pub struct S3Gateway {
     pub(crate) services: Arc<Services>,
     pub(crate) credentials: Arc<dyn CredentialAuthenticator>,
     pub(crate) settings: S3Settings,
+    /// Signs `ListObjectsV2` continuation tokens.
+    pub(crate) tokens: list::ContinuationTokens,
+    /// The client address of a request, from its peer and headers (`api.trusted_proxies`).
+    pub(crate) client_ip: Option<auth::ClientIpResolver>,
 }
 
 impl fmt::Debug for S3Gateway {
@@ -68,7 +72,25 @@ impl S3Gateway {
             services,
             credentials,
             settings,
+            tokens: list::ContinuationTokens::ephemeral(),
+            client_ip: None,
         }
+    }
+
+    /// Signs continuation tokens with `key` (`api.signing_key`), so every node accepts every
+    /// node's tokens. Without it a random per-process key is used.
+    #[must_use]
+    pub fn with_signing_key(mut self, key: &[u8]) -> Self {
+        self.tokens = list::ContinuationTokens::new(key);
+        self
+    }
+
+    /// Resolves each request's client address with `resolve` (the API's `client_ip` rule over
+    /// `api.trusted_proxies`). Without it the connection's peer is the client.
+    #[must_use]
+    pub fn with_client_ip(mut self, resolve: auth::ClientIpResolver) -> Self {
+        self.client_ip = Some(resolve);
+        self
     }
 
     /// The use cases every operation runs.
@@ -86,6 +108,7 @@ impl S3Gateway {
 /// `s3.region`, and a `SignatureDoesNotMatch` answer is reported to the authenticator.
 pub fn router(gateway: S3Gateway) -> Router {
     let credentials = gateway.credentials.clone();
+    let client_ip = gateway.client_ip.clone();
     let config = s3s_config(&gateway.settings);
     let mut builder = S3ServiceBuilder::new(gateway);
     builder.set_auth(auth::CredentialAuth::new(credentials.clone()));
@@ -94,7 +117,9 @@ pub fn router(gateway: S3Gateway) -> Router {
     Router::new().fallback(move |req: Request| {
         let service = service.clone();
         let credentials = credentials.clone();
-        async move {
+        let info = auth::RequestInfo::of(&req, client_ip.as_ref());
+        let stamp = info.clone();
+        let serve = async move {
             let key_id = auth::signing_key_id(&req);
             let res = match service.oneshot(req).await {
                 Ok(res) => res.map(Body::new),
@@ -104,7 +129,8 @@ pub fn router(gateway: S3Gateway) -> Router {
                 }
             };
             auth::report_signature_failure(credentials.as_ref(), key_id, res).await
-        }
+        };
+        async move { stamp.stamp(info.scope(serve).await) }
     })
 }
 

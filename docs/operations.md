@@ -62,11 +62,11 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | --- | --- | --- | --- |
 | `api.listen` | `0.0.0.0:8080` | | Address the api role listens on |
 | `api.probe_timeout_ms` | `2000` | | Upper bound for one readiness probe |
-| `api.signing_key` | | | HMAC key for page tokens and change-feed cursors (secret), at least 32 bytes. Every api node must use the same key; without it each process signs with a random key (single-node development only) |
+| `api.signing_key` | | | HMAC key for page tokens, change-feed cursors and S3 `ListObjectsV2` continuation tokens (secret), at least 32 bytes. Every api and s3 node must use the same key; without it each process signs with a random key (single-node development only) |
 | `api.signing_key_file` | | | File holding `api.signing_key` |
 | `api.idempotency_ttl_hours` | `24` | | How long a stored `Idempotency-Key` response is replayed |
 | `api.cors_allowed_origins` | `[]` | | Origins (`scheme://host[:port]`, no path or wildcard) of a web app served from another origin. Empty sends no CORS headers. Bearer tokens only, so credentials are never allowed. Env form: `RUSTDRIVE_API__CORS_ALLOWED_ORIGINS='["http://127.0.0.1:28080"]'` |
-| `api.trusted_proxies` | `[]` | | Reverse proxies (IP addresses or CIDR blocks) in front of the api role. When a request arrives from one of them, the client address used by the per-IP limits of the public routes (`/v1/s`, `/v1/r`) is the right-most `X-Forwarded-For` entry that is not itself a trusted proxy; entries left of it are client-written and ignored. Empty ignores `X-Forwarded-For`, so behind a proxy every client would share the proxy's address. Env form: `RUSTDRIVE_API__TRUSTED_PROXIES='["10.0.0.0/8"]'` |
+| `api.trusted_proxies` | `[]` | | Reverse proxies (IP addresses or CIDR blocks) in front of the api and s3 roles. When a request arrives from one of them, the client address used by the per-IP limits of the public routes (`/v1/s`, `/v1/r`) and of failed S3 authentications is the right-most `X-Forwarded-For` entry that is not itself a trusted proxy; entries left of it are client-written and ignored. Empty ignores `X-Forwarded-For`, so behind a proxy every client would share the proxy's address. Env form: `RUSTDRIVE_API__TRUSTED_PROXIES='["10.0.0.0/8"]'` |
 | `database.url` | | api, worker | PostgreSQL connection string (secret) |
 | `database.url_file` | | | File holding `database.url` |
 | `database.audit_url` | `database.url` | | Connection of the audit writer, the only database role allowed to append to `audit_log` (secret). Use a separate role in production |

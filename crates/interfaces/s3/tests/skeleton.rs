@@ -1,6 +1,6 @@
 //! The gateway skeleton (W1-CORE): s3s refuses anonymous and badly signed requests, verifies
-//! `SigV4` through the credential authenticator, and every supported operation answers
-//! `501 NotImplemented` until its stream lands.
+//! `SigV4` through the credential authenticator, and every supported operation whose stream has
+//! not landed answers `501 NotImplemented`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::fmt::Write as _;
@@ -174,7 +174,7 @@ async fn a_wrong_secret_is_signature_does_not_match() {
 async fn a_wrong_secret_is_reported_to_the_authenticator_for_the_failure_limits() {
     let h = harness();
     let (status, _) = send(&h.app, signed("GET", "/", "", b"", &h.key, &h.secret)).await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(status, StatusCode::OK);
     assert!(
         h.authenticator.signature_failures().is_empty(),
         "a valid one"
@@ -209,9 +209,6 @@ async fn an_unknown_key_is_refused() {
 async fn supported_operations_answer_not_implemented_until_their_stream_lands() {
     let h = harness();
     let cases = [
-        ("GET", "/", "", "ListBuckets"),
-        ("GET", "/personal", "list-type=2", "ListObjectsV2"),
-        ("GET", "/personal/a.txt", "", "GetObject"),
         ("PUT", "/personal/a.txt", "", "PutObject"),
         (
             "POST",

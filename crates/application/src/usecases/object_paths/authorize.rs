@@ -44,7 +44,7 @@ pub async fn authorize(
 ) -> Result<Access, AppError> {
     let ctx = &principal.ctx;
     if !reaches(s, principal, node.id).await? {
-        return Err(access::deny_node(s, ctx, node.id, false, needed).await);
+        return Err(access::deny_node_for(s, ctx, node.id, false, needed, operation).await);
     }
     if needed.allows(Access::Write) && !principal.scope.allows_write() {
         access::authorize_node_for(s, ctx, node.id, Access::Read, Some(operation)).await?;

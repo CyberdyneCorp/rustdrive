@@ -473,8 +473,7 @@ fn endpoints() -> Vec<Endpoint> {
 }
 
 /// The authenticated phase-4a endpoints: access keys and bucket aliases. Guests create no
-/// credential (access-keys spec); the bucket aliases' 501 stubs check only the scope until
-/// W2-S3-READ narrows them to admins and updates these rows.
+/// credential (access-keys spec); bucket aliases are for the admin role only.
 fn protocol_endpoints() -> Vec<Endpoint> {
     use Method as M;
     use Scope::{Admin as SA, Read as SR, Write as SW};
@@ -484,10 +483,11 @@ fn protocol_endpoints() -> Vec<Endpoint> {
             .roles([true, true, false]),
         ep(M::GET, "/v1/access-keys", SR),
         ep(M::DELETE, "/v1/access-keys/RDKABCDEFGHIJKLMNOPQ", SW),
-        ep(M::GET, "/v1/admin/bucket-aliases", SA),
+        ep(M::GET, "/v1/admin/bucket-aliases", SA).roles([true, false, false]),
         ep(M::POST, "/v1/admin/bucket-aliases", SA)
-            .json(r#"{"name":"invoices","folderId":"0190a5e0-0000-7000-8000-000000000009"}"#),
-        ep(M::DELETE, "/v1/admin/bucket-aliases/invoices", SA),
+            .json(r#"{"name":"invoices","folderId":"0190a5e0-0000-7000-8000-000000000009"}"#)
+            .roles([true, false, false]),
+        ep(M::DELETE, "/v1/admin/bucket-aliases/invoices", SA).roles([true, false, false]),
     ]
 }
 
