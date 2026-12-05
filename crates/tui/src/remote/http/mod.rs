@@ -4,6 +4,10 @@
 //!
 //! The session is the one `rustdrive login` stores (4b's token store); access tokens are
 //! refreshed and rotated there and never leave this module.
+//!
+//! Rust allows one `impl Remote for HttpRemote`, so it lives here and only forwards: each area
+//! implements its calls in its own file and adds one-line forwards in its own section of the
+//! impl below (the sections are kept apart so streams adding areas never touch the same lines).
 
 mod auth;
 mod files;
@@ -15,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use rustdrive_client::Client;
-use rustdrive_client::auth::{PendingLogin, TokenSource, TokenStore};
+use rustdrive_client::auth::{TokenSource, TokenStore};
 use rustdrive_client::resume::{ResumeCache, ResumeKey};
 use uuid::Uuid;
 
@@ -68,10 +72,13 @@ pub struct HttpRemote {
     config: HttpConfig,
     /// The session's tokens; `None` until signed in. Held across a refresh, hence async.
     tokens: tokio::sync::Mutex<Option<TokenSource>>,
-    /// The device authorization the login screen shows, until it is approved.
-    pending: Mutex<Option<PendingLogin>>,
+    /// The device flow in progress, if any.
+    login: auth::Login,
     /// The resume-cache key of each upload this run started or resumed.
     uploads: Mutex<HashMap<Uuid, ResumeKey>>,
+    /// Held around each read-change-write of the saved queue, so concurrent saves never
+    /// interleave.
+    queue: Mutex<()>,
     /// Upload chunk size: the server's chunk multiple, asked once.
     chunk: tokio::sync::OnceCell<u64>,
 }
@@ -86,8 +93,9 @@ impl HttpRemote {
             http,
             config,
             tokens: tokio::sync::Mutex::new(tokens),
-            pending: Mutex::new(None),
+            login: auth::Login::default(),
             uploads: Mutex::new(HashMap::new()),
+            queue: Mutex::new(()),
             chunk: tokio::sync::OnceCell::new(),
         })
     }
@@ -116,6 +124,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[async_trait]
 impl Remote for HttpRemote {
+    // Files (`files.rs`).
+
     async fn personal_root(&self) -> RemoteResult<RemoteFolder> {
         files::personal_root(&self.client().await?).await
     }
@@ -127,6 +137,8 @@ impl Remote for HttpRemote {
     async fn list_local(&self, dir: Option<PathBuf>) -> RemoteResult<LocalFolder> {
         files::list_local(dir.unwrap_or_else(|| self.config.start_dir.clone()))
     }
+
+    // Auth (`auth.rs`).
 
     async fn start_login(&self) -> RemoteResult<DeviceCode> {
         self.begin_login().await
@@ -140,6 +152,8 @@ impl Remote for HttpRemote {
         auth::me(&self.client().await?).await
     }
 
+    // Transfers (`transfers.rs`).
+
     async fn start_upload(&self, source: &Path, folder: Uuid, name: &str) -> RemoteResult<Upload> {
         self.begin_upload(source, folder, name).await
     }
@@ -148,29 +162,24 @@ impl Remote for HttpRemote {
         self.send_chunk(source, upload, offset).await
     }
 
-    async fn cancel_upload(&self, upload: Uuid) -> RemoteResult<()> {
-        self.drop_upload(upload).await
+    async fn cancel_upload(&self, transfer: &Transfer, upload: Option<Uuid>) -> RemoteResult<()> {
+        self.drop_upload(transfer, upload).await
     }
 
-    async fn start_download(&self, _file: Uuid, dest: &Path) -> RemoteResult<u64> {
-        transfers::partial_length(dest)
+    async fn start_download(&self, transfer: &Transfer) -> RemoteResult<u64> {
+        transfers::start_download(transfer)
     }
 
-    async fn download_chunk(
-        &self,
-        file: Uuid,
-        dest: &Path,
-        offset: u64,
-        size: u64,
-    ) -> RemoteResult<Step> {
-        transfers::fetch_chunk(&self.client().await?, file, dest, offset, size).await
+    async fn download_chunk(&self, transfer: &Transfer, offset: u64) -> RemoteResult<Step> {
+        transfers::fetch_chunk(&self.client().await?, transfer, offset).await
     }
 
-    async fn cancel_download(&self, dest: &Path) -> RemoteResult<()> {
-        transfers::remove_partial(dest)
+    async fn cancel_download(&self, transfer: &Transfer) -> RemoteResult<()> {
+        transfers::remove_partial(transfer)
     }
 
     async fn load_queue(&self) -> RemoteResult<Vec<Transfer>> {
+        let _serialised = lock(&self.queue);
         Ok(transfers::load_queue(
             &self.config.queue_file,
             &self.config.server,
@@ -178,6 +187,11 @@ impl Remote for HttpRemote {
     }
 
     async fn save_queue(&self, transfers: Vec<Transfer>) -> RemoteResult<()> {
+        let _serialised = lock(&self.queue);
         transfers::save_queue(&self.config.queue_file, &self.config.server, &transfers)
     }
+
+    // Content (W2-CONTENT: `content.rs`, `sharing.rs`) forwards here.
+
+    // Search, feed and admin (W2-PALETTE: `search.rs`, `feed.rs`, `admin.rs`) forward here.
 }

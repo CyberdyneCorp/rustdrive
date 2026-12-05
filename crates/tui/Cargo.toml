@@ -24,10 +24,12 @@ serde_json.workspace = true
 # so no other crate picks it up by accident. License record: TERMITE_LICENSE.md.
 termite-tui = { git = "https://github.com/vanedaltro/termite", tag = "v0.2.0" }
 time.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 uuid.workspace = true
 
 [dev-dependencies]
+# Mock OIDC and content endpoints for the HTTP remote's sign-in and download tests.
+axum.workspace = true
 # The compose smoke test (`tests/e2e_smoke.rs`) checks the uploaded bytes.
 sha2.workspace = true
 tempfile.workspace = true

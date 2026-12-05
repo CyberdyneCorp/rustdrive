@@ -72,8 +72,9 @@ fn entry(file: File) -> RemoteEntry {
         },
         size: file.size,
         modified: file.modified_at,
+        version: file.current_version_id,
         // The listing does not say whether a node is shared; the marker stays off rather than
-        // costing one permission lookup per row.
+        // costing one permission lookup per row (design D-4c.7 C13).
         shared: false,
     }
 }

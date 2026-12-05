@@ -5,7 +5,7 @@
 use crate::cmd::Cmd;
 use crate::keys::{self, Action, Key, Resolution};
 use crate::msg::Msg;
-use crate::remote::{Caller, Direction, RemoteError};
+use crate::remote::{Caller, Direction, RemoteError, Transfer};
 use crate::screens::{
     ScreenId, activity, audit, browser, login, palette, preview, queue, search, share,
 };
@@ -75,6 +75,7 @@ fn on_action(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::Preview => return open_on_selection(state, ScreenId::Preview),
         Action::Share => return open_on_selection(state, ScreenId::Share),
         Action::Copy if state.signed_in() => return copy(state),
+        Action::Refresh if state.active() == ScreenId::Browser => return refresh(state),
         other => return deliver(state, state.active(), Delivery::Action(other)),
     }
     Vec::new()
@@ -98,33 +99,58 @@ fn signed_in(state: &mut State, caller: Caller) -> Vec<Cmd> {
     cmds
 }
 
-/// The browser's copy key: queue the selected file for the other pane, or say why not.
+/// The browser's refresh key also asks `GET /v1/me` again, so permissions a failed first
+/// lookup left out (or that changed since) arrive without a restart.
+fn refresh(state: &mut State) -> Vec<Cmd> {
+    let mut cmds = deliver(state, ScreenId::Browser, Delivery::Action(Action::Refresh));
+    cmds.push(Cmd::Login(login::Cmd::Identify));
+    cmds
+}
+
+/// The browser's copy key: queue the marked files (else the selected one) for the other pane,
+/// or say why not.
 fn copy(state: &mut State) -> Vec<Cmd> {
-    match state.browser.copy_request() {
-        Ok(transfer) => {
-            let verb = match transfer.direction {
-                Direction::Upload => "upload",
-                Direction::Download => "download",
-            };
-            state.notice = Some(Notice {
-                level: Level::Info,
-                text: format!("Queued the {verb} of {}.", transfer.name),
-            });
-            on_queue(state, queue::Msg::Add(transfer))
-        }
+    let transfers = match state.browser.copy_request() {
+        Ok(transfers) => transfers,
         Err(reason) => {
             state.notice = Some(Notice {
                 level: Level::Info,
-                text: reason.to_owned(),
+                text: reason,
             });
-            Vec::new()
+            return Vec::new();
         }
+    };
+    state.browser.clear_marks();
+    let text = queued_text(&transfers);
+    let mut cmds = Vec::new();
+    for transfer in transfers {
+        cmds.extend(on_queue(state, queue::Msg::Add(transfer)));
+    }
+    state.notice = Some(Notice {
+        level: Level::Info,
+        text,
+    });
+    cmds
+}
+
+/// `Queued the upload of a.txt.` or `Queued 3 uploads.`
+fn queued_text(transfers: &[Transfer]) -> String {
+    let verb = match transfers.first().map(|t| t.direction) {
+        Some(Direction::Download) => "download",
+        _ => "upload",
+    };
+    match transfers {
+        [one] => format!("Queued the {verb} of {}.", one.name),
+        many => format!("Queued {} {verb}s.", many.len()),
     }
 }
 
 /// Hands `msg` to the queue, then lets the browser refresh the pane a finished transfer
-/// landed in.
+/// landed in. The saved queue is dropped when it answers after the session ended.
 fn on_queue(state: &mut State, msg: queue::Msg) -> Vec<Cmd> {
+    if matches!(msg, queue::Msg::Loaded(_)) && !state.signed_in() {
+        return Vec::new();
+    }
     let mut cmds = queue::update(&mut state.queue, msg);
     if let Some(transfer) = state.queue.landed.take() {
         cmds.extend(browser::update(
@@ -262,6 +288,7 @@ mod tests {
             kind,
             size: 10,
             modified: OffsetDateTime::UNIX_EPOCH,
+            version: None,
             shared: false,
         };
         update(
@@ -572,6 +599,55 @@ mod tests {
     }
 
     #[test]
+    fn refresh_asks_for_the_callers_permissions_again() {
+        let mut state = with_listing();
+        let cmds = press(&mut state, "r");
+        assert!(cmds.contains(&Cmd::Login(login::Cmd::Identify)), "{cmds:?}");
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::Browser(browser::Cmd::List { .. })))
+        );
+    }
+
+    #[test]
+    fn a_saved_queue_arriving_after_sign_out_is_dropped() {
+        let mut state = State::new(ScreenId::Login);
+        let transfer = crate::remote::Transfer {
+            direction: Direction::Upload,
+            name: "a".into(),
+            size: 1,
+            local: "/home/me/a".into(),
+            remote: Uuid::from_u128(1),
+            version: None,
+        };
+        update(&mut state, Msg::Queue(queue::Msg::Loaded(vec![transfer])));
+        assert_eq!(state.queue.items, []);
+    }
+
+    #[test]
+    fn copying_marked_files_queues_them_all_and_clears_the_marks() {
+        let mut state = with_listing();
+        update(
+            &mut state,
+            Msg::Browser(browser::Msg::LocalReply {
+                request: 0,
+                reply: browser::LocalReply::Listed(crate::remote::LocalFolder {
+                    path: "/home/me".into(),
+                    entries: Vec::new(),
+                }),
+            }),
+        );
+        // Space on docs/ (skipped: a folder), a.md and b.md.
+        press(&mut state, "   c");
+        assert_eq!(
+            state.notice.map(|n| n.text),
+            Some("Queued 2 downloads.".to_owned())
+        );
+        assert_eq!(state.queue.items.len(), 2);
+        assert_eq!(state.browser.marked, std::collections::BTreeSet::new());
+    }
+
+    #[test]
     fn a_finished_upload_refreshes_the_open_remote_folder() {
         let mut state = with_listing();
         let transfer = crate::remote::Transfer {
@@ -580,6 +656,7 @@ mod tests {
             size: 1,
             local: "/home/me/new.txt".into(),
             remote: Uuid::from_u128(1),
+            version: None,
         };
         update(&mut state, Msg::Queue(queue::Msg::Add(transfer)));
         let done = queue::Reply::Step(crate::remote::Step {

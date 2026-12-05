@@ -86,9 +86,19 @@ fn three_uploads_finish_and_appear_in_the_remote_pane() {
     let tokio = tokio();
     let (fake, _) = drive();
     let mut runtime = start(&fake, &tokio);
-    let c = Key::Char('c');
-    let j = Key::Char('j');
-    press(&mut runtime, &[Key::Tab, c, j, c, j, c]);
+    // Space marks each of the three local files; one `c` queues them all.
+    let space = Key::Char(' ');
+    press(&mut runtime, &[Key::Tab, space, space, space]);
+    let text = runtime.screen_text().unwrap();
+    assert!(
+        text.contains(" + a.txt") && text.contains(">+ c.md"),
+        "{text}"
+    );
+    press(&mut runtime, &[Key::Char('c')]);
+    assert_eq!(
+        runtime.state().notice.as_ref().map(|n| n.text.as_str()),
+        Some("Queued 3 uploads.")
+    );
     assert_eq!(
         statuses(&runtime),
         [Status::Done, Status::Done, Status::Done]
@@ -170,6 +180,61 @@ fn an_upload_cut_off_mid_way_is_paused_after_a_restart_and_resumes_from_the_serv
 }
 
 #[test]
+fn cancelling_an_upload_paused_by_a_restart_discards_it_on_the_server() {
+    let tokio = tokio();
+    let (fake, big) = drive();
+    let cut = Call::UploadChunk {
+        source: big.clone(),
+        offset: CHUNK,
+    };
+    fake.fail(
+        cut.clone(),
+        RemoteError::Unreachable {
+            message: "reset".into(),
+        },
+    );
+    let mut first = start(&fake, &tokio);
+    press(&mut first, &[Key::Tab, Key::Char('j'), Key::Char('c')]);
+    drop(first);
+    fake.recover(&cut);
+    assert_eq!(fake.upload_offset(&big), Some(CHUNK));
+    assert!(fake.resumable(&big));
+
+    // The restarted TUI knows no upload ID; `x` still discards the server's upload.
+    let mut second = start(&fake, &tokio);
+    press(&mut second, &[Key::Char('2'), Key::Char('x')]);
+    assert_eq!(statuses(&second), [Status::Cancelled]);
+    assert_eq!(
+        fake.upload_offset(&big),
+        None,
+        "the server's upload is gone"
+    );
+    assert!(!fake.resumable(&big), "and so is its resume entry");
+    assert_eq!(fake.saved(), []);
+}
+
+#[test]
+fn a_download_never_replaces_a_local_file() {
+    let tokio = tokio();
+    let (fake, _) = drive();
+    fake.add_file(fake.root_id(), "a.txt", 10);
+    let mut runtime = start(&fake, &tokio);
+    press(&mut runtime, &[Key::Char('c')]);
+    assert_eq!(runtime.state().queue.items, []);
+    let notice = runtime.state().notice.clone().expect("a notice");
+    assert!(
+        notice.text.contains("a.txt already exists"),
+        "{}",
+        notice.text
+    );
+    assert_eq!(
+        fake.local_file(&Path::new(LOCAL_HOME).join("a.txt"))
+            .map(|f| f.size),
+        Some(100)
+    );
+}
+
+#[test]
 fn a_download_lands_in_the_local_pane() {
     let tokio = tokio();
     let (fake, _) = drive();
@@ -194,6 +259,7 @@ fn every_state_has_its_row() {
         size: 10 * 1024,
         local: Path::new(LOCAL_HOME).join(name),
         remote: Uuid::from_u128(1),
+        version: None,
     };
     let names = [
         "done.txt",

@@ -4,6 +4,7 @@
 //! to the other pane through the transfer queue (the root turns [`State::copy_request`] into a
 //! queued transfer), and a transfer that lands in an open folder refreshes it.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use termite::Node;
@@ -37,6 +38,8 @@ pub struct State {
     /// The latest remote request sent. Workers answer in any order, so only the reply to this
     /// one is applied; earlier ones are stale.
     pub request: Request,
+    /// The names of the remote rows marked for copying.
+    pub marked: BTreeSet<String>,
     pub local: LocalPane,
     pub focus: Pane,
 }
@@ -59,6 +62,8 @@ pub struct LocalPane {
     pub cursor: usize,
     pub loading: bool,
     pub request: Request,
+    /// The names of the rows marked for copying.
+    pub marked: BTreeSet<String>,
 }
 
 impl State {
@@ -89,38 +94,72 @@ impl State {
             .join(" / ")
     }
 
-    /// The transfer `c` asks for: the selected file of the focused pane into the other pane's
-    /// open folder. `Err` holds what to tell the user instead.
-    pub fn copy_request(&self) -> Result<Transfer, &'static str> {
+    /// The transfers `c` asks for: the marked files of the focused pane (else the file under
+    /// the cursor) into the other pane's open folder. `Err` holds what to tell the user
+    /// instead. A download onto a name the local folder already has is refused: downloads
+    /// never replace a local file.
+    pub fn copy_request(&self) -> Result<Vec<Transfer>, String> {
         let (Some(folder), Some(dir)) = (&self.folder, &self.local.path) else {
-            return Err("Wait for both panes to load before copying.");
+            return Err("Wait for both panes to load before copying.".into());
         };
         match self.focus {
-            Pane::Local => {
-                let entry = self.local.entries.get(self.local.cursor);
-                let file = entry
-                    .filter(|e| !e.is_dir)
-                    .ok_or("Select a local file to upload.")?;
-                Ok(Transfer {
-                    direction: Direction::Upload,
-                    name: file.name.clone(),
-                    size: file.size,
-                    local: dir.join(&file.name),
-                    remote: folder.id,
-                })
-            }
-            Pane::Remote => {
-                let entry = self.selected().filter(|e| e.kind == EntryKind::File);
-                let file = entry.ok_or("Select a remote file to download.")?;
-                Ok(Transfer {
-                    direction: Direction::Download,
-                    name: file.name.clone(),
-                    size: file.size,
-                    local: dir.join(&file.name),
-                    remote: file.id,
-                })
-            }
+            Pane::Local => self.uploads(folder, dir),
+            Pane::Remote => self.downloads(dir),
         }
+    }
+
+    fn uploads(&self, folder: &RemoteFolder, dir: &Path) -> Result<Vec<Transfer>, String> {
+        let pane = &self.local;
+        let chosen = chosen(&pane.entries, &pane.marked, pane.cursor, |e| &e.name);
+        let files: Vec<_> = chosen.into_iter().filter(|e| !e.is_dir).collect();
+        if files.is_empty() {
+            return Err("Select a local file to upload.".into());
+        }
+        let upload = |file: &LocalEntry| Transfer {
+            direction: Direction::Upload,
+            name: file.name.clone(),
+            size: file.size,
+            local: dir.join(&file.name),
+            remote: folder.id,
+            version: None,
+        };
+        Ok(files.into_iter().map(upload).collect())
+    }
+
+    fn downloads(&self, dir: &Path) -> Result<Vec<Transfer>, String> {
+        let chosen = chosen(&self.entries, &self.marked, self.cursor, |e| &e.name);
+        let files: Vec<_> = chosen
+            .into_iter()
+            .filter(|e| e.kind == EntryKind::File)
+            .collect();
+        if files.is_empty() {
+            return Err("Select a remote file to download.".into());
+        }
+        let local = &self.local.entries;
+        if let Some(taken) = files
+            .iter()
+            .find(|f| local.iter().any(|l| l.name == f.name))
+        {
+            return Err(format!(
+                "{} already exists in the local folder; a download never replaces a local file.",
+                taken.name
+            ));
+        }
+        let download = |file: &RemoteEntry| Transfer {
+            direction: Direction::Download,
+            name: file.name.clone(),
+            size: file.size,
+            local: dir.join(&file.name),
+            remote: file.id,
+            version: file.version,
+        };
+        Ok(files.into_iter().map(download).collect())
+    }
+
+    /// Unmarks every row of both panes, once their files are queued.
+    pub fn clear_marks(&mut self) {
+        self.marked.clear();
+        self.local.marked.clear();
     }
 
     /// Clears both panes for a new session. The request counters move on, so every reply
@@ -142,6 +181,22 @@ impl State {
         self.loading = true;
         self.request
     }
+}
+
+/// The marked rows, else the row under the cursor.
+fn chosen<'a, T>(
+    entries: &'a [T],
+    marked: &BTreeSet<String>,
+    cursor: usize,
+    name: impl Fn(&T) -> &String,
+) -> Vec<&'a T> {
+    if marked.is_empty() {
+        return entries.get(cursor).into_iter().collect();
+    }
+    entries
+        .iter()
+        .filter(|e| marked.contains(name(e)))
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +290,7 @@ fn on_reply(state: &mut State, reply: Reply) -> Vec<RootCmd> {
             state.trail = trail;
             state.entries = entries;
             state.cursor = 0;
+            state.marked.clear();
             state.loading = false;
             Vec::new()
         }
@@ -249,6 +305,7 @@ fn on_local_reply(state: &mut State, reply: LocalReply) -> Vec<RootCmd> {
             pane.path = Some(folder.path);
             pane.entries = folder.entries;
             pane.cursor = 0;
+            pane.marked.clear();
             pane.loading = false;
             Vec::new()
         }
@@ -276,6 +333,10 @@ fn on_action(state: &mut State, action: Action) -> Vec<RootCmd> {
         Action::Open => open(state),
         Action::Parent => parent(state),
         Action::Refresh => refresh(state),
+        Action::Mark => {
+            mark(state);
+            Vec::new()
+        }
         other => {
             move_cursor(state, other);
             Vec::new()
@@ -296,6 +357,27 @@ fn move_cursor(state: &mut State, action: Action) {
         Action::Bottom => *cursor = last,
         _ => {}
     }
+}
+
+/// Marks or unmarks the row under the cursor for copying, then moves down.
+fn mark(state: &mut State) {
+    let (name, marked) = match state.focus {
+        Pane::Local => {
+            let pane = &mut state.local;
+            (
+                pane.entries.get(pane.cursor).map(|e| e.name.clone()),
+                &mut pane.marked,
+            )
+        }
+        Pane::Remote => (state.selected().map(|e| e.name.clone()), &mut state.marked),
+    };
+    let Some(name) = name else {
+        return;
+    };
+    if !marked.remove(&name) {
+        marked.insert(name);
+    }
+    move_cursor(state, Action::Down);
 }
 
 fn open(state: &mut State) -> Vec<RootCmd> {
@@ -439,7 +521,10 @@ fn local_view(state: &State, base: u64) -> Node {
         Some(path) => format!("Local: {}", path.display()),
         None => "Local:".to_owned(),
     };
-    let rows = pane.entries.iter().map(local_row);
+    let rows = pane
+        .entries
+        .iter()
+        .map(|e| local_row(e, pane.marked.contains(&e.name)));
     pane_view(
         base,
         title,
@@ -451,7 +536,10 @@ fn local_view(state: &State, base: u64) -> Node {
 }
 
 fn remote_view(state: &State, base: u64) -> Node {
-    let rows = state.entries.iter().map(remote_row);
+    let rows = state
+        .entries
+        .iter()
+        .map(|e| remote_row(e, state.marked.contains(&e.name)));
     pane_view(
         base,
         format!("Remote: {}", state.path()),
@@ -488,26 +576,35 @@ fn pane_view(
     Node::column(base, nodes)
 }
 
-/// `S name size date` after the cursor column: `*` marks a shared node.
-fn remote_row(entry: &RemoteEntry) -> String {
+/// Marks a row marked for copying, in the marker column.
+const MARKED: char = '+';
+
+/// `S name size date` after the cursor column: `+` marks a row marked for copying, else `*` a
+/// shared node.
+fn remote_row(entry: &RemoteEntry, marked: bool) -> String {
     let name = match entry.kind {
         EntryKind::Folder => format!("{}/", entry.name),
         EntryKind::File => entry.name.clone(),
         EntryKind::Shortcut => format!("{}->", entry.name),
     };
     let size = (!entry.is_folder()).then_some(entry.size);
-    let shared = if entry.shared { '*' } else { ' ' };
-    row(shared, &name, size, Some(entry.modified))
+    let sign = match (marked, entry.shared) {
+        (true, _) => MARKED,
+        (false, true) => '*',
+        (false, false) => ' ',
+    };
+    row(sign, &name, size, Some(entry.modified))
 }
 
-fn local_row(entry: &LocalEntry) -> String {
+fn local_row(entry: &LocalEntry, marked: bool) -> String {
     let name = if entry.is_dir {
         format!("{}/", entry.name)
     } else {
         entry.name.clone()
     };
     let size = (!entry.is_dir).then_some(entry.size);
-    row(' ', &name, size, entry.modified)
+    let sign = if marked { MARKED } else { ' ' };
+    row(sign, &name, size, entry.modified)
 }
 
 fn row(marker: char, name: &str, size: Option<u64>, modified: Option<OffsetDateTime>) -> String {
@@ -568,6 +665,7 @@ mod tests {
             kind,
             size: 1_536,
             modified: OffsetDateTime::UNIX_EPOCH,
+            version: (kind == EntryKind::File).then(|| Uuid::from_u128(n + 1000)),
             shared: n == 3,
         }
     }
@@ -794,23 +892,89 @@ mod tests {
         let mut state = listed();
         assert!(state.copy_request().is_err(), "docs/ is a folder");
         update(&mut state, Msg::Action(Action::Down));
-        let download = state.copy_request().unwrap();
+        let [download] = &state.copy_request().unwrap()[..] else {
+            panic!("one download");
+        };
         assert_eq!(download.direction, Direction::Download);
         assert_eq!(download.remote, Uuid::from_u128(3));
+        assert_eq!(download.version, Some(Uuid::from_u128(1003)), "pinned");
         assert_eq!(download.local, PathBuf::from("/home/me/a.txt"));
         update(&mut state, Msg::Action(Action::SwitchPane));
         assert!(state.copy_request().is_err(), "src/ is a directory");
         update(&mut state, Msg::Action(Action::Down));
-        let upload = state.copy_request().unwrap();
+        let [upload] = &state.copy_request().unwrap()[..] else {
+            panic!("one upload");
+        };
         assert_eq!(
-            (upload.direction, upload.remote, upload.local),
+            (
+                upload.direction,
+                upload.remote,
+                &upload.local,
+                upload.version
+            ),
             (
                 Direction::Upload,
                 Uuid::from_u128(1),
-                PathBuf::from("/home/me/b.txt")
+                &PathBuf::from("/home/me/b.txt"),
+                None
             )
         );
         assert!(State::default().copy_request().is_err());
+    }
+
+    #[test]
+    fn marked_files_are_copied_together_and_folders_are_skipped() {
+        let mut state = State::default();
+        let files = vec![
+            local("src", true),
+            local("a.txt", false),
+            local("b.txt", false),
+            local("c.txt", false),
+        ];
+        update(&mut state, local_msg(0, "/home/me", files));
+        update(
+            &mut state,
+            listed_msg(0, folder(1, "My Drive"), Vec::new(), Vec::new()),
+        );
+        update(&mut state, Msg::Action(Action::SwitchPane));
+        // Space on src/, a.txt and c.txt (skipping b.txt); Space again unmarks.
+        for action in [Action::Mark, Action::Mark, Action::Down, Action::Mark] {
+            update(&mut state, Msg::Action(action));
+        }
+        assert_eq!(state.local.cursor, 3, "the cursor stops on the last row");
+        let names = |state: &State| -> Vec<String> {
+            let transfers = state.copy_request().unwrap();
+            transfers.into_iter().map(|t| t.name).collect()
+        };
+        assert_eq!(names(&state), ["a.txt", "c.txt"]);
+        assert!(local_row(&state.local.entries[1], true).starts_with('+'));
+        state.local.cursor = 1;
+        update(&mut state, Msg::Action(Action::Mark));
+        assert_eq!(names(&state), ["c.txt"]);
+        state.clear_marks();
+        assert_eq!(
+            names(&state),
+            ["b.txt"],
+            "the row under the cursor, moved on by Space"
+        );
+        // A new listing drops the marks.
+        update(&mut state, Msg::Action(Action::Mark));
+        update(&mut state, Msg::Action(Action::Refresh));
+        let request = state.local.request;
+        let files = vec![local("a.txt", false), local("b.txt", false)];
+        update(&mut state, local_msg(request, "/home/me", files));
+        assert_eq!(state.local.marked, BTreeSet::new());
+    }
+
+    #[test]
+    fn a_download_onto_an_existing_local_name_is_refused() {
+        let mut state = listed();
+        let mut files = state.local.entries.clone();
+        files.push(local("a.txt", false));
+        update(&mut state, local_msg(0, "/home/me", files));
+        update(&mut state, Msg::Action(Action::Down));
+        let refused = state.copy_request().unwrap_err();
+        assert!(refused.contains("a.txt already exists"), "{refused}");
     }
 
     #[test]
@@ -822,6 +986,7 @@ mod tests {
             size: 10,
             local: PathBuf::from("/home/me/b.txt"),
             remote: Uuid::from_u128(1),
+            version: None,
         };
         let (_, refreshed, _) = list_request(&update(&mut state, Msg::Landed(upload.clone())));
         assert_eq!(refreshed.name, "My Drive");
@@ -860,14 +1025,14 @@ mod tests {
     fn rows_show_name_size_date_and_the_shared_marker() {
         let state = listed();
         assert_eq!(
-            remote_row(&state.entries[1]),
+            remote_row(&state.entries[1], false),
             format!("* {:<15} {:>9} 1970-01-01", "a.txt", "1.5 KiB")
         );
         assert_eq!(
-            remote_row(&state.entries[0]),
+            remote_row(&state.entries[0], false),
             format!("  {:<15} {:>9} 1970-01-01", "docs/", "")
         );
-        assert_eq!(local_row(&state.local.entries[0]), "  src/");
+        assert_eq!(local_row(&state.local.entries[0], false), "  src/");
         assert_eq!(cut("a-very-long-file-name.txt", 15), "a-very-long-fi~");
         assert_eq!(human_size(999), "999 B");
         assert_eq!(human_size(5 * 1024 * 1024), "5.0 MiB");

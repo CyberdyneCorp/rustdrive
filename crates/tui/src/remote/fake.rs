@@ -190,6 +190,7 @@ impl Inner {
             modified: OffsetDateTime::from_unix_timestamp(EPOCH)
                 .unwrap_or(OffsetDateTime::UNIX_EPOCH)
                 + Duration::days(days),
+            version: (kind == EntryKind::File).then(|| Uuid::from_u128(self.next_id + 1_000_000)),
             shared: false,
         }
     }
@@ -245,26 +246,20 @@ impl Remote for FakeRemote {
         self.send_chunk(source, upload, offset)
     }
 
-    async fn cancel_upload(&self, upload: Uuid) -> RemoteResult<()> {
-        self.drop_upload(upload)
+    async fn cancel_upload(&self, transfer: &Transfer, upload: Option<Uuid>) -> RemoteResult<()> {
+        self.drop_upload(transfer, upload)
     }
 
-    async fn start_download(&self, file: Uuid, dest: &Path) -> RemoteResult<u64> {
-        self.begin_download(file, dest)
+    async fn start_download(&self, transfer: &Transfer) -> RemoteResult<u64> {
+        self.begin_download(transfer)
     }
 
-    async fn download_chunk(
-        &self,
-        file: Uuid,
-        dest: &Path,
-        offset: u64,
-        size: u64,
-    ) -> RemoteResult<Step> {
-        self.fetch_chunk(file, dest, offset, size)
+    async fn download_chunk(&self, transfer: &Transfer, offset: u64) -> RemoteResult<Step> {
+        self.fetch_chunk(transfer, offset)
     }
 
-    async fn cancel_download(&self, dest: &Path) -> RemoteResult<()> {
-        self.drop_download(dest)
+    async fn cancel_download(&self, transfer: &Transfer) -> RemoteResult<()> {
+        self.drop_download(transfer)
     }
 
     async fn load_queue(&self) -> RemoteResult<Vec<Transfer>> {

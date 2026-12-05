@@ -56,7 +56,10 @@ fn step_until(runtime: &mut Runtime, done: impl Fn(&Runtime) -> bool) {
     }
 }
 
-/// The frame's text, checked for the session's token.
+/// The frame's text, checked for the session's token. A canary: the fake never hands
+/// `FAKE_TOKEN` to the screens, so this only fails if a later change starts to. What keeps
+/// tokens off screen is the types (`DeviceCode` and `Caller` have no credential field); the HTTP
+/// remote's own tests (`remote/http/auth.rs`) check its device flow never lets one out.
 fn screen(runtime: &mut Runtime) -> String {
     let text = runtime.screen_text().unwrap();
     assert!(!text.contains(FAKE_TOKEN), "a token is on screen:\n{text}");

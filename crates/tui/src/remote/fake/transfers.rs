@@ -136,40 +136,62 @@ impl FakeRemote {
         Ok(step)
     }
 
-    pub(super) fn drop_upload(&self, upload: Uuid) -> RemoteResult<()> {
+    /// Whether the resume cache names an upload for `source`.
+    pub fn resumable(&self, source: &Path) -> bool {
+        let inner = self.lock();
+        inner.transfers.resumable.keys().any(|(s, ..)| s == source)
+    }
+
+    /// Discards `upload`, or the one the resume entry names for `transfer`.
+    pub(super) fn drop_upload(
+        &self,
+        transfer: &Transfer,
+        upload: Option<Uuid>,
+    ) -> RemoteResult<()> {
+        let key = (
+            transfer.local.clone(),
+            transfer.remote,
+            transfer.name.clone(),
+        );
+        let cached = self.lock().transfers.resumable.get(&key).copied();
+        let Some(upload) = upload.or(cached) else {
+            return Ok(());
+        };
         let mut inner = self.begin(Call::CancelUpload(upload))?;
         inner.transfers.uploads.remove(&upload);
         inner.transfers.resumable.retain(|_, id| *id != upload);
         Ok(())
     }
 
-    pub(super) fn begin_download(&self, file: Uuid, dest: &Path) -> RemoteResult<u64> {
+    pub(super) fn begin_download(&self, transfer: &Transfer) -> RemoteResult<u64> {
+        let dest = &transfer.local;
         let call = Call::StartDownload {
-            file,
-            dest: dest.to_owned(),
+            file: transfer.remote,
+            dest: dest.clone(),
         };
         let inner = self.begin(call)?;
-        readable_file(&inner, file)?;
+        readable_file(&inner, transfer.remote)?;
         if !dest.parent().is_some_and(|dir| inner.local.has_dir(dir)) {
             return Err(RemoteError::Local {
                 message: format!("{}: no such directory", dest.display()),
             });
         }
+        if inner.local.file(dest).is_some() {
+            return Err(already_exists(dest));
+        }
         Ok(inner.transfers.partial.get(dest).copied().unwrap_or(0))
     }
 
-    pub(super) fn fetch_chunk(
-        &self,
-        file: Uuid,
-        dest: &Path,
-        offset: u64,
-        size: u64,
-    ) -> RemoteResult<Step> {
+    pub(super) fn fetch_chunk(&self, transfer: &Transfer, offset: u64) -> RemoteResult<Step> {
+        let (file, dest, size) = (transfer.remote, &transfer.local, transfer.size);
         let mut inner = self.begin(Call::DownloadChunk { file, offset })?;
         readable_file(&inner, file)?;
         let next = (offset + CHUNK).min(size);
         let complete = next == size;
         if complete {
+            if inner.local.file(dest).is_some() {
+                return Err(already_exists(dest));
+            }
             inner.transfers.partial.remove(dest);
             if let (Some(dir), Some(name)) =
                 (dest.parent(), dest.file_name().and_then(|n| n.to_str()))
@@ -177,7 +199,7 @@ impl FakeRemote {
                 inner.local.put(dir, local_entry(name, false, size, 3));
             }
         } else {
-            inner.transfers.partial.insert(dest.to_owned(), next);
+            inner.transfers.partial.insert(dest.clone(), next);
         }
         Ok(Step {
             offset: next,
@@ -185,10 +207,16 @@ impl FakeRemote {
         })
     }
 
-    pub(super) fn drop_download(&self, dest: &Path) -> RemoteResult<()> {
-        let mut inner = self.begin(Call::CancelDownload(dest.to_owned()))?;
+    pub(super) fn drop_download(&self, transfer: &Transfer) -> RemoteResult<()> {
+        let dest = &transfer.local;
+        let mut inner = self.begin(Call::CancelDownload(dest.clone()))?;
         inner.transfers.partial.remove(dest);
         Ok(())
+    }
+
+    /// Whether a partial file exists for a download into `dest`.
+    pub fn has_partial(&self, dest: &Path) -> bool {
+        self.lock().transfers.partial.contains_key(dest)
     }
 
     pub(super) fn saved_queue(&self) -> RemoteResult<Vec<Transfer>> {
@@ -209,6 +237,15 @@ fn finish_upload(inner: &mut Inner, upload: Uuid) {
     inner.transfers.resumable.retain(|_, id| *id != upload);
     let entry = inner.entry(&done.name, EntryKind::File, done.size);
     inner.attach(done.folder, entry, true);
+}
+
+fn already_exists(dest: &Path) -> RemoteError {
+    RemoteError::Local {
+        message: format!(
+            "{}: already exists; a download never replaces a local file",
+            dest.display()
+        ),
+    }
 }
 
 /// `file` is a file the caller can read; anything else is `NotFound`, as on the server.
@@ -279,20 +316,61 @@ mod tests {
     fn a_download_continues_its_partial_file_and_appears_locally() {
         let fake = FakeRemote::demo();
         let file = fake.add_file(fake.root_id(), "video.mp4", CHUNK + 1);
-        let dest = Path::new(LOCAL_HOME).join("video.mp4");
-        assert_eq!(fake.begin_download(file, &dest).unwrap(), 0);
-        fake.fetch_chunk(file, &dest, 0, CHUNK + 1).unwrap();
-        assert_eq!(fake.begin_download(file, &dest).unwrap(), CHUNK);
-        assert!(fake.local_file(&dest).is_none());
-        assert!(
-            fake.fetch_chunk(file, &dest, CHUNK, CHUNK + 1)
-                .unwrap()
-                .complete
-        );
-        assert_eq!(fake.local_file(&dest).map(|f| f.size), Some(CHUNK + 1));
-        assert_eq!(
-            fake.begin_download(Uuid::nil(), &dest),
-            Err(RemoteError::NotFound)
-        );
+        let t = download(file, "video.mp4", CHUNK + 1);
+        assert_eq!(fake.begin_download(&t).unwrap(), 0);
+        fake.fetch_chunk(&t, 0).unwrap();
+        assert_eq!(fake.begin_download(&t).unwrap(), CHUNK);
+        assert!(fake.local_file(&t.local).is_none());
+        assert!(fake.fetch_chunk(&t, CHUNK).unwrap().complete);
+        assert_eq!(fake.local_file(&t.local).map(|f| f.size), Some(CHUNK + 1));
+        let unknown = Transfer {
+            remote: Uuid::nil(),
+            ..download(file, "other.mp4", 1)
+        };
+        assert_eq!(fake.begin_download(&unknown), Err(RemoteError::NotFound));
+    }
+
+    #[test]
+    fn a_download_never_replaces_a_local_file() {
+        let fake = FakeRemote::demo();
+        let file = fake.add_file(fake.root_id(), "notes.md", 10);
+        let t = download(file, "notes.md", 10);
+        assert!(matches!(
+            fake.begin_download(&t),
+            Err(RemoteError::Local { message }) if message.contains("already exists")
+        ));
+    }
+
+    #[test]
+    fn cancelling_without_an_upload_id_uses_the_resume_entry() {
+        let fake = FakeRemote::demo();
+        let root = fake.root_id();
+        let source = fake.add_local_file(Path::new(LOCAL_HOME), "big.bin", 2 * CHUNK);
+        let upload = fake.begin_upload(&source, root, "big.bin").unwrap();
+        fake.send_chunk(&source, upload.id, 0).unwrap();
+        let t = Transfer {
+            direction: crate::remote::Direction::Upload,
+            name: "big.bin".into(),
+            size: 2 * CHUNK,
+            local: source.clone(),
+            remote: root,
+            version: None,
+        };
+        fake.drop_upload(&t, None).unwrap();
+        assert_eq!(fake.upload_offset(&source), None);
+        assert!(!fake.resumable(&source));
+        // Nothing left to discard is fine.
+        fake.drop_upload(&t, None).unwrap();
+    }
+
+    fn download(file: Uuid, name: &str, size: u64) -> Transfer {
+        Transfer {
+            direction: crate::remote::Direction::Download,
+            name: name.into(),
+            size,
+            local: Path::new(LOCAL_HOME).join(name),
+            remote: file,
+            version: Some(Uuid::from_u128(99)),
+        }
     }
 }

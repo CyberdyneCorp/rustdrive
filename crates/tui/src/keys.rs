@@ -78,7 +78,9 @@ pub enum Action {
     Refresh,
     Preview,
     Share,
-    /// Copy the selection to the other pane (an upload or a download).
+    /// Mark or unmark the row under the cursor for copying.
+    Mark,
+    /// Copy the marked files (else the selected one) to the other pane: uploads or downloads.
     Copy,
     PauseResume,
     Cancel,
@@ -298,6 +300,12 @@ pub const BINDINGS: &[Binding] = &[
         Action::Share,
         "Share",
         &[&[Key::Char('s')]],
+        Scope::Screens(BROWSER),
+    ),
+    bind(
+        Action::Mark,
+        "Mark a file for copying",
+        &[&[Key::Char(' ')], &[Key::Char('v')]],
         Scope::Screens(BROWSER),
     ),
     bind(

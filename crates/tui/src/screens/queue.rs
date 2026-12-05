@@ -31,6 +31,11 @@ pub struct State {
     /// A transfer that just finished, for the root to refresh the browser pane showing its
     /// destination. The root takes it after every queue message.
     pub landed: Option<Transfer>,
+    /// A save is running. Saves run one at a time, so an older snapshot never lands after a
+    /// newer one.
+    saving: bool,
+    /// The set changed while a save ran: save again when it answers.
+    save_again: bool,
     next_id: ItemId,
 }
 
@@ -48,6 +53,9 @@ pub struct Item {
     pub upload: Option<Uuid>,
     /// A command for this item is running.
     pub busy: bool,
+    /// Cancelled while a chunk ran: the discard waits for that chunk's reply, so it never
+    /// races the chunk (which may still finish the transfer).
+    pub discard: bool,
     /// The offset an interrupted transfer continued from.
     pub resumed_from: Option<u64>,
 }
@@ -77,8 +85,8 @@ pub enum Msg {
     /// Queue a transfer (the root sends it for the browser's copy key).
     Add(Transfer),
     Loaded(Vec<Transfer>),
-    /// The queue was saved.
-    Saved,
+    /// A save answered.
+    Saved(Result<(), RemoteError>),
     Reply {
         item: ItemId,
         reply: Reply,
@@ -121,7 +129,8 @@ pub enum Cmd {
 pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
     match msg {
         Msg::Action(action) => on_action(state, action),
-        Msg::Failed(_) | Msg::Saved => Vec::new(),
+        Msg::Failed(_) => Vec::new(),
+        Msg::Saved(result) => saved(state, result),
         Msg::Start if state.loaded => Vec::new(),
         Msg::Start => {
             state.loaded = true;
@@ -169,6 +178,7 @@ impl State {
             status,
             upload: None,
             busy: false,
+            discard: false,
             resumed_from: None,
         });
     }
@@ -183,9 +193,31 @@ impl State {
         items.map(|item| item.transfer.clone()).collect()
     }
 
-    fn save(&self) -> RootCmd {
-        RootCmd::Queue(Cmd::Save(self.unfinished()))
+    /// Saves the unfinished set, or saves it once the running save answers.
+    fn save(&mut self) -> Vec<RootCmd> {
+        if self.saving {
+            self.save_again = true;
+            return Vec::new();
+        }
+        self.saving = true;
+        vec![RootCmd::Queue(Cmd::Save(self.unfinished()))]
     }
+}
+
+/// A save answered: report a failure, and save the set again if it changed meanwhile.
+fn saved(state: &mut State, result: Result<(), RemoteError>) -> Vec<RootCmd> {
+    state.saving = false;
+    let mut cmds = match result {
+        Ok(()) => Vec::new(),
+        Err(error) => vec![RootCmd::Fail {
+            screen: ScreenId::Queue,
+            error,
+        }],
+    };
+    if std::mem::take(&mut state.save_again) {
+        cmds.extend(state.save());
+    }
+    cmds
 }
 
 fn add(state: &mut State, transfer: Transfer) -> Vec<RootCmd> {
@@ -193,7 +225,7 @@ fn add(state: &mut State, transfer: Transfer) -> Vec<RootCmd> {
         return Vec::new();
     }
     state.push(transfer, Status::Queued);
-    let mut cmds = vec![state.save()];
+    let mut cmds = state.save();
     cmds.extend(schedule(state));
     cmds
 }
@@ -237,7 +269,7 @@ fn on_reply(state: &mut State, id: ItemId, reply: Reply) -> Vec<RootCmd> {
     };
     item.busy = false;
     if item.status == Status::Cancelled {
-        return Vec::new();
+        return after_cancel(state, id, &reply);
     }
     match reply {
         Reply::Started { upload, offset } => {
@@ -254,7 +286,7 @@ fn on_reply(state: &mut State, id: ItemId, reply: Reply) -> Vec<RootCmd> {
             item.status = Status::Done;
             let transfer = item.transfer.clone();
             state.landed = Some(transfer);
-            let mut cmds = vec![state.save()];
+            let mut cmds = state.save();
             cmds.extend(schedule(state));
             cmds
         }
@@ -271,6 +303,40 @@ fn on_reply(state: &mut State, id: ItemId, reply: Reply) -> Vec<RootCmd> {
         }
         Reply::Cancelled => Vec::new(),
     }
+}
+
+/// The reply to a command that ran when the item was cancelled. Its discard waited for it: a
+/// chunk that finished the transfer means the file is in place (so it is done, not cancelled);
+/// anything else is discarded now.
+fn after_cancel(state: &mut State, id: ItemId, reply: &Reply) -> Vec<RootCmd> {
+    let Some(item) = state.item(id) else {
+        return Vec::new();
+    };
+    if !std::mem::take(&mut item.discard) {
+        return Vec::new();
+    }
+    match reply {
+        Reply::Step(step) if step.complete => {
+            item.done = step.offset;
+            item.status = Status::Done;
+            state.landed = Some(item.transfer.clone());
+            Vec::new()
+        }
+        Reply::Started { upload, .. } => {
+            item.upload = upload.or(item.upload);
+            vec![discard(item)]
+        }
+        _ => vec![discard(item)],
+    }
+}
+
+/// Discards what the server or the disk holds of a cancelled item.
+fn discard(item: &Item) -> RootCmd {
+    RootCmd::Queue(Cmd::Cancel {
+        item: item.id,
+        transfer: item.transfer.clone(),
+        upload: item.upload,
+    })
 }
 
 /// The next chunk of a running item; a paused one waits.
@@ -326,12 +392,13 @@ fn cancel(state: &mut State) -> Vec<RootCmd> {
         return Vec::new();
     }
     item.status = Status::Cancelled;
-    let discard = Cmd::Cancel {
-        item: item.id,
-        transfer: item.transfer.clone(),
-        upload: item.upload,
-    };
-    let mut cmds = vec![RootCmd::Queue(discard), state.save()];
+    let mut cmds = Vec::new();
+    if item.busy {
+        item.discard = true;
+    } else {
+        cmds.push(discard(item));
+    }
+    cmds.extend(state.save());
     cmds.extend(schedule(state));
     cmds
 }
@@ -345,10 +412,7 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
             };
         }
         Cmd::Save(transfers) => {
-            return match remote.save_queue(transfers).await {
-                Ok(()) => RootMsg::Queue(Msg::Saved),
-                Err(error) => failed(error),
-            };
+            return RootMsg::Queue(Msg::Saved(remote.save_queue(transfers).await));
         }
         Cmd::Start { item, transfer } => (item, start(remote, &transfer).await),
         Cmd::Chunk {
@@ -361,7 +425,7 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
             item,
             transfer,
             upload,
-        } => (item, discard(remote, &transfer, upload).await),
+        } => (item, drop_transfer(remote, &transfer, upload).await),
     };
     let reply = result.unwrap_or_else(Reply::Failed);
     RootMsg::Queue(Msg::Reply { item, reply })
@@ -385,7 +449,7 @@ async fn start(remote: &dyn Remote, t: &Transfer) -> RemoteResult<Reply> {
         }
         Direction::Download => Reply::Started {
             upload: None,
-            offset: remote.start_download(t.remote, &t.local).await?,
+            offset: remote.start_download(t).await?,
         },
     })
 }
@@ -403,20 +467,21 @@ async fn chunk(
                 message: "an upload chunk without an upload".into(),
             });
         }
-        (Direction::Download, _) => {
-            remote
-                .download_chunk(t.remote, &t.local, offset, t.size)
-                .await?
-        }
+        (Direction::Download, _) => remote.download_chunk(t, offset).await?,
     };
     Ok(Reply::Step(step))
 }
 
-async fn discard(remote: &dyn Remote, t: &Transfer, upload: Option<Uuid>) -> RemoteResult<Reply> {
-    match (t.direction, upload) {
-        (Direction::Upload, Some(upload)) => remote.cancel_upload(upload).await?,
-        (Direction::Upload, None) => {}
-        (Direction::Download, _) => remote.cancel_download(&t.local).await?,
+/// Without an upload ID (after a restart or a failure) the remote finds the upload through the
+/// resume cache.
+async fn drop_transfer(
+    remote: &dyn Remote,
+    t: &Transfer,
+    upload: Option<Uuid>,
+) -> RemoteResult<Reply> {
+    match t.direction {
+        Direction::Upload => remote.cancel_upload(t, upload).await?,
+        Direction::Download => remote.cancel_download(t).await?,
     }
     Ok(Reply::Cancelled)
 }
@@ -525,7 +590,22 @@ mod tests {
             size,
             local: PathBuf::from("/home/me").join(name),
             remote: Uuid::from_u128(1),
+            version: None,
         }
+    }
+
+    /// Answers every save as it is sent, as a quick disk would.
+    fn saved_ok(state: &mut State) -> Vec<RootCmd> {
+        update(state, Msg::Saved(Ok(())))
+    }
+
+    fn saves(cmds: &[RootCmd]) -> Vec<usize> {
+        cmds.iter()
+            .filter_map(|cmd| match cmd {
+                RootCmd::Queue(Cmd::Save(saved)) => Some(saved.len()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn reply(item: ItemId, reply: Reply) -> Msg {
@@ -563,7 +643,9 @@ mod tests {
             cmds[1],
             RootCmd::Queue(Cmd::Start { item: 1, .. })
         ));
+        saved_ok(&mut state);
         let cmds = update(&mut state, Msg::Add(upload("b", 10)));
+        assert_eq!(saves(&cmds), [2], "only saved: {cmds:?}");
         assert_eq!(cmds.len(), 1, "only saved: {cmds:?}");
         assert_eq!(statuses(&state), [Status::Running, Status::Queued]);
         assert_eq!(
@@ -588,6 +670,8 @@ mod tests {
         );
         assert_eq!(state.items[0].done, 6);
         assert!(view_text(&state).contains("60%"));
+        saved_ok(&mut state);
+        saved_ok(&mut state);
         let cmds = update(&mut state, reply(1, step(10, true)));
         assert_eq!(statuses(&state), [Status::Done, Status::Running]);
         assert_eq!(state.landed.as_ref().map(|t| t.name.as_str()), Some("a"));
@@ -670,12 +754,18 @@ mod tests {
         assert!(view_text(&state).contains("(resumed at 4 B)"));
     }
 
+    fn is_cancel(cmd: &RootCmd, id: ItemId) -> bool {
+        matches!(cmd, RootCmd::Queue(Cmd::Cancel { item, .. }) if *item == id)
+    }
+
     #[test]
-    fn cancelling_discards_the_upload_and_ignores_late_replies() {
+    fn cancelling_an_idle_item_discards_it_at_once() {
         let mut state = State::default();
         update(&mut state, Msg::Add(upload("a", 10)));
-        update(&mut state, Msg::Add(upload("b", 10)));
         update(&mut state, reply(1, started(0)));
+        update(&mut state, Msg::Action(Action::PauseResume));
+        update(&mut state, reply(1, step(4, false)));
+        saved_ok(&mut state);
         let cmds = update(&mut state, Msg::Action(Action::Cancel));
         assert!(matches!(
             cmds[0],
@@ -685,14 +775,99 @@ mod tests {
                 ..
             })
         ));
-        assert!(matches!(cmds[1], RootCmd::Queue(Cmd::Save(ref saved)) if saved.len() == 1));
+        assert_eq!(saves(&cmds), [0]);
+        assert_eq!(update(&mut state, reply(1, Reply::Cancelled)), []);
+        assert_eq!(update(&mut state, Msg::Action(Action::Cancel)), []);
+    }
+
+    #[test]
+    fn cancelling_a_running_chunk_discards_only_after_its_reply() {
+        let mut state = State::default();
+        update(&mut state, Msg::Add(upload("a", 10)));
+        update(&mut state, Msg::Add(upload("b", 10)));
+        update(&mut state, reply(1, started(0)));
+        saved_ok(&mut state);
+        saved_ok(&mut state);
+        // Chunk 1 is running: the discard waits, the save and the next item go out.
+        let cmds = update(&mut state, Msg::Action(Action::Cancel));
+        assert!(!cmds.iter().any(|cmd| is_cancel(cmd, 1)), "{cmds:?}");
+        assert_eq!(saves(&cmds), [1]);
         assert!(matches!(
-            cmds[2],
+            cmds[1],
             RootCmd::Queue(Cmd::Start { item: 2, .. })
         ));
-        assert_eq!(update(&mut state, reply(1, step(4, false))), []);
         assert_eq!(state.items[0].status, Status::Cancelled);
+        let cmds = update(&mut state, reply(1, step(4, false)));
+        assert!(matches!(
+            cmds[..],
+            [RootCmd::Queue(Cmd::Cancel {
+                item: 1,
+                upload: Some(_),
+                ..
+            })]
+        ));
+        // The discard's own reply sends nothing more.
+        assert_eq!(update(&mut state, reply(1, Reply::Cancelled)), []);
         assert_eq!(update(&mut state, Msg::Action(Action::Cancel)), []);
+    }
+
+    #[test]
+    fn a_chunk_that_finished_the_transfer_before_the_cancel_counts_as_done() {
+        let mut state = State::default();
+        update(&mut state, Msg::Add(upload("a", 10)));
+        update(&mut state, reply(1, started(0)));
+        update(&mut state, Msg::Action(Action::Cancel));
+        assert_eq!(update(&mut state, reply(1, step(10, true))), []);
+        assert_eq!(statuses(&state), [Status::Done]);
+        assert_eq!(state.landed.as_ref().map(|t| t.name.as_str()), Some("a"));
+    }
+
+    #[test]
+    fn a_paused_item_from_a_saved_queue_is_cancelled_without_an_upload_id() {
+        let mut state = State::default();
+        update(&mut state, Msg::Loaded(vec![upload("a", 10)]));
+        let cmds = update(&mut state, Msg::Action(Action::Cancel));
+        assert!(matches!(
+            cmds[0],
+            RootCmd::Queue(Cmd::Cancel {
+                item: 1,
+                upload: None,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn saves_run_one_at_a_time_and_the_last_change_is_saved() {
+        let mut state = State::default();
+        let cmds = update(&mut state, Msg::Add(upload("a", 10)));
+        assert_eq!(saves(&cmds), [1]);
+        // Three changes while that save runs: none is sent yet.
+        let none: Vec<usize> = Vec::new();
+        assert_eq!(saves(&update(&mut state, Msg::Add(upload("b", 10)))), none);
+        assert_eq!(saves(&update(&mut state, Msg::Add(upload("c", 10)))), none);
+        state.cursor = 2;
+        assert_eq!(
+            saves(&update(&mut state, Msg::Action(Action::Cancel))),
+            none
+        );
+        // Its answer sends one save of the set as it is now.
+        assert_eq!(saves(&saved_ok(&mut state)), [2]);
+        assert_eq!(saves(&saved_ok(&mut state)), none, "nothing changed since");
+        // A failed save is reported, and later changes still save.
+        let error = RemoteError::Local {
+            message: "disk full".into(),
+        };
+        update(&mut state, Msg::Add(upload("d", 10)));
+        let cmds = update(&mut state, Msg::Saved(Err(error.clone())));
+        assert_eq!(
+            cmds,
+            [RootCmd::Fail {
+                screen: ScreenId::Queue,
+                error,
+            }]
+        );
+        assert_eq!(saves(&update(&mut state, Msg::Add(upload("e", 10)))), [4]);
     }
 
     #[test]
