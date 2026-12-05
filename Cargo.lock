@@ -4308,6 +4308,7 @@ dependencies = [
  "async-trait",
  "clap",
  "rustdrive-client",
+ "serde_json",
  "termite-tui",
  "time",
  "tokio",
