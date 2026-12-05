@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE dav_locks SET expires_at = $3 WHERE tenant_id = $1 AND token = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ddbe06b95183b4aa8c08debe5bb5ce6e9a1fac9280b93e7d13c4311d702d58ed"
+}

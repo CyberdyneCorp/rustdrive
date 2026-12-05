@@ -1,0 +1,114 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT l.tenant_id, l.token, l.node_id, l.owner_id, l.owner_info, l.scope,\n                      l.depth, l.expires_at\n               FROM nodes n\n               CROSS JOIN LATERAL unnest(string_to_array(n.path::text, '.')) AS a(label)\n               JOIN dav_locks l ON l.tenant_id = n.tenant_id AND l.node_id = a.label::uuid\n               WHERE n.tenant_id = $1 AND n.id = $2 AND l.expires_at > $3\n                 AND (l.node_id = n.id OR l.depth = 'infinity')\n               ORDER BY l.created_at, l.token",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "dav_locks",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "token",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "dav_locks",
+            "name": "token"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "node_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "dav_locks",
+            "name": "node_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "owner_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "dav_locks",
+            "name": "owner_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "owner_info",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "dav_locks",
+            "name": "owner_info"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "scope",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "dav_locks",
+            "name": "scope"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "depth",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "dav_locks",
+            "name": "depth"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "dav_locks",
+            "name": "expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2ad3883c461dd4a0e2a9c9fe86f394b814ee821ef261109bdb24f1b29802edab"
+}

@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rustdrive_application::ports::{
-    AnnotationRepo, BlobRepo, CommentRepo, DriveRepo, EventBus, EventReader, EventWriter,
-    FileRequestRepo, GroupRepo, IdempotencyStore, JobQueue, LabelRepo, MemberDirectory,
-    MetadataRepo, MetadataSchemaRepo, PermissionRepo, RebacBackfillRepo, RelationshipOutbox,
-    ShareIndex, ShareLinkRepo, StarRepo, TenantRepo, TreeRepo, UploadRepo, VersionHistory,
-    VersionWriter,
+    AnnotationRepo, BlobRepo, CommentRepo, DavLockRepo, DriveRepo, EventBus, EventReader,
+    EventWriter, FileRequestRepo, GroupRepo, IdempotencyStore, JobQueue, LabelRepo,
+    MemberDirectory, MetadataRepo, MetadataSchemaRepo, PermissionRepo, RebacBackfillRepo,
+    RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo, TenantRepo, TreeRepo, UploadRepo,
+    VersionHistory, VersionWriter,
 };
 use rustdrive_application::{AppError, Tx, UnitOfWork};
 use rustdrive_domain::EventSeq;
@@ -185,6 +185,10 @@ impl Tx for PgTx {
     }
 
     fn comments(&mut self) -> &mut dyn CommentRepo {
+        self
+    }
+
+    fn dav_locks(&mut self) -> &mut dyn DavLockRepo {
         self
     }
 

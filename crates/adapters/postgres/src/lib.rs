@@ -12,6 +12,7 @@ mod annotations;
 mod audit;
 mod blobs;
 mod comments;
+mod dav_locks;
 mod drives;
 mod event_bus;
 mod events_read;
