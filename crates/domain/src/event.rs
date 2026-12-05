@@ -128,6 +128,7 @@ event_kinds! {
     AnnotationCreated => "annotation.created", Readers, false;
     AnnotationUpdated => "annotation.updated", Readers, false;
     AnnotationResolved => "annotation.resolved", Readers, false;
+    AnnotationReopened => "annotation.reopened", Readers, false;
     AnnotationDeleted => "annotation.deleted", Readers, true;
     CommentCreated => "comment.created", Readers, false;
     CommentUpdated => "comment.updated", Readers, false;
@@ -342,6 +343,7 @@ mod tests {
             ("annotation.created", false),
             ("annotation.updated", false),
             ("annotation.resolved", false),
+            ("annotation.reopened", false),
             ("annotation.deleted", true),
             ("comment.created", false),
             ("comment.updated", false),
