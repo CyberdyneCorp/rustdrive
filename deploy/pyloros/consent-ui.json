@@ -1,0 +1,13 @@
+{
+  "template": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Allow access to Rustdrive?</title>\n<style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;line-height:1.5}code{font-size:.9em}button{font:inherit;padding:.4rem 1rem;margin-right:.5rem}</style>\n</head>\n<body>\n<h1>Allow access to Rustdrive?</h1>\n<p><strong>{{ client_name }}</strong>{% if self_registered %} (a self-registered application your administrator has not reviewed){% endif %} asks to use <code>{{ resource }}</code> on your behalf. After you decide, your browser returns to <code>{{ redirect_host }}</code>.</p>\n<p>It will be able to:</p>\n<ul>{% for scope in scopes %}<li>{{ scope.description or scope.name }}</li>{% endfor %}</ul>\n<form method=\"post\" action=\"{{ action }}\">\n<input type=\"hidden\" name=\"ticket\" value=\"{{ ticket }}\">\n<button type=\"submit\" name=\"decision\" value=\"approve\">Allow</button>\n<button type=\"submit\" name=\"decision\" value=\"deny\">Deny</button>\n</form>\n</body>\n</html>\n",
+  "descriptions": {
+    "email": "See your email address",
+    "offline_access": "Stay signed in until you revoke its access",
+    "openid": "Know who you are",
+    "profile": "See your name and picture",
+    "rustdrive:admin": "Administer your Rustdrive tenant",
+    "rustdrive:read": "Read your Rustdrive files and folders",
+    "rustdrive:share": "Share your Rustdrive files and folders",
+    "rustdrive:write": "Create, change and delete your Rustdrive files and folders"
+  }
+}

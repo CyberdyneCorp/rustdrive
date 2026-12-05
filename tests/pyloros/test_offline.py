@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import importlib
 import io
+import json
 import socket
 import sys
 import threading
@@ -229,6 +231,100 @@ class ServiceToken(unittest.TestCase):
             port = sock.getsockname()[1]  # released again before the request: nothing listens
         with self.assertRaisesRegex(SetupError, f"127.0.0.1:{port}"):
             rebac.service_token(f"http://127.0.0.1:{port}", "svc", "secret", "rebac:read")
+
+
+class ConsentBundle(unittest.TestCase):
+    """deploy/pyloros/consent-ui.json, the page MCP clients' users approve (docs/pyloros.md)."""
+
+    DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
+
+    def setUp(self) -> None:
+        self.bundle = json.loads((self.DEPLOY / "pyloros" / "consent-ui.json").read_text())
+
+    def test_has_exactly_a_template_and_descriptions(self) -> None:
+        self.assertEqual(sorted(self.bundle), ["descriptions", "template"])
+
+    def test_describes_every_product_scope(self) -> None:
+        self.assertLessEqual(set(setup.PRODUCT_SCOPES), set(self.bundle["descriptions"]))
+
+    def test_the_form_posts_the_ticket_and_a_decision(self) -> None:
+        template = self.bundle["template"]
+        for fragment in ('action="{{ action }}"', 'name="ticket" value="{{ ticket }}"', 'value="approve"', 'value="deny"'):
+            self.assertIn(fragment, template)
+
+    def test_compose_enables_registration_and_mounts_the_bundle(self) -> None:
+        compose = (self.DEPLOY / "compose.yaml").read_text()
+        for line in (
+            'OAUTH_DCR_ENABLED: "true"',
+            "PYLOROS_CONSENT_UI_PATH: /etc/pyloros/consent-ui.json",
+            "- ./pyloros/consent-ui.json:/etc/pyloros/consent-ui.json:ro",
+        ):
+            self.assertIn(line, compose)
+
+
+class McpContractChecks(unittest.TestCase):
+    """The assertions of test_mcp_resource.py reject what Rustdrive could not use."""
+
+    ROLE = "svc:member"
+
+    def setUp(self) -> None:
+        self.mcp = importlib.import_module("test_mcp_resource")
+
+    def claims(self, **override: object) -> dict:
+        base = {"org": {"id": "o1"}, "orgs": [{"id": "o1"}], "org_roles": {"o1": [self.ROLE]}}
+        return {k: v for k, v in (base | override).items() if v is not None}
+
+    def role_claims(self, claims: dict) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.mcp.check_role_claims(claims, "o1", self.ROLE, "token")
+
+    def test_accepts_org_membership_and_role(self) -> None:
+        self.role_claims(self.claims())
+
+    def test_role_without_primary_org_fails(self) -> None:
+        # select_org answers MissingOrg without X-Rustdrive-Tenant, whatever org_roles holds.
+        with self.assertRaises(AssertionError):
+            self.role_claims(self.claims(org=None))
+
+    def test_role_without_membership_fails(self) -> None:
+        # select_org answers Forbidden for X-Rustdrive-Tenant: o1 if o1 is not in orgs.
+        with self.assertRaises(AssertionError):
+            self.role_claims(self.claims(orgs=[{"id": "o2"}]))
+
+    def test_role_in_another_org_fails(self) -> None:
+        with self.assertRaises(AssertionError):
+            self.role_claims(self.claims(org_roles={"o2": [self.ROLE]}))
+
+    def pkce(self, location: str, status: int = 302) -> None:
+        reply = self.mcp.Reply(status, {"location": location}, "")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.mcp.check_pkce_refusal(reply)
+
+    def test_pkce_refusal_is_the_missing_challenge(self) -> None:
+        self.pkce("http://x/cb?error=invalid_request&error_description=PKCE+required%3A+code_challenge")
+
+    def test_other_refusals_do_not_prove_pkce(self) -> None:
+        for location in (
+            "http://x/cb?error=login_required",
+            "http://x/cb?error=invalid_scope&error_description=code_challenge",
+            "http://x/cb?error=invalid_request&error_description=resource+mismatch",
+        ):
+            with self.subTest(location=location), self.assertRaises(AssertionError):
+                self.pkce(location)
+
+    def test_error_page_does_not_prove_pkce(self) -> None:
+        with self.assertRaises(AssertionError):
+            self.pkce("", status=400)
+
+    def test_failed_client_delete_fails_the_run(self) -> None:
+        error = self.mcp.CliError(["clients", "delete"], 1, "boom")
+
+        class Cli:
+            def run(self, *args: str, **kwargs: object) -> None:
+                raise error
+
+        with self.assertRaises(SystemExit):
+            self.mcp.delete_client(Cli(), "dcr_1")
 
 
 class LiveTestArguments(unittest.TestCase):
