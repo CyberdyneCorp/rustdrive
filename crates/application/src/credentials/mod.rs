@@ -7,13 +7,23 @@
 //! `principal.scope` first, through `usecases::object_paths`.
 //!
 //! - [`scope`]: the read-only and folder-root checks.
-//! - `authenticator`, `cache`, `secrets`, `revocation` (W2-CREDS): verifying a presented
-//!   credential, the per-node cache and its eviction on `access_key.revoked`.
+//! - [`authenticator`]: [`CredentialVerifier`], the production `CredentialAuthenticator`.
+//! - [`cache`]: the per-node credential and role caches.
+//! - [`secrets`]: key IDs and secrets, S3 secrets sealed with the tenant KEK, app passwords
+//!   hashed with Argon2id.
+//! - [`revocation`]: evicting revoked credentials on every node.
 
+pub mod authenticator;
+pub mod cache;
+pub mod revocation;
 pub mod scope;
+pub mod secrets;
 
 use rustdrive_domain::{Credential, KeyId};
 
+pub use authenticator::{CredentialSettings, CredentialVerifier};
+pub use cache::CachedRoleDirectory;
+pub use revocation::RevocationFollower;
 pub use scope::CredentialScope;
 
 use crate::context::RequestContext;

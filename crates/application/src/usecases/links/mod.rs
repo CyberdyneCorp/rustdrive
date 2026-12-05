@@ -28,6 +28,7 @@ use rustdrive_domain::Rate;
 /// The link token type, for interfaces that decode one from a request.
 pub use rustdrive_crypto::Token;
 
+pub(crate) use guard::rate_client;
 pub use manage::{CreateLink, CreatedLink, create_link, list_links, revoke_link};
 pub use password_checks::PasswordChecks;
 pub use public::{
