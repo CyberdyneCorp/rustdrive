@@ -1,6 +1,7 @@
 //! Access keys and app passwords (owned by W2-CREDS; access-keys spec, decision C16 of
 //! D-4a.6). Creating needs `rustdrive:write` and a non-guest caller, and a scope root the
-//! caller can read (else 403); the secret is returned once. Listing shows the caller's own
+//! caller can read (else 404, like any unreadable node) that is a live folder (else 400); the
+//! secret is returned once. Listing shows the caller's own
 //! credentials, never secrets. Revoking is for the owner, or a tenant admin with
 //! `rustdrive:admin`; anyone else gets 404. Until W2-CREDS lands the handlers answer 501.
 #![allow(

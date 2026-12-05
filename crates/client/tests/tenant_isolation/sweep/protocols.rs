@@ -1,6 +1,6 @@
 //! The phase-4a operations (access keys and S3 bucket aliases) called with tenant A's IDs: a
-//! credential or alias rooted at A's folder is refused as not found, and the listings leak
-//! nothing of A.
+//! credential or alias rooted at A's folder is refused as not found (decision C16: an
+//! unreadable scope root is 404, as any unreadable node), and the listings leak nothing of A.
 //!
 //! Routes still contract-first stubs until their wave-2 streams land are wrapped in [`stub`],
 //! which also accepts 501 `not_implemented`. A stream that implements an operation removes its

@@ -353,10 +353,16 @@ async fn the_drive_repository_finds_slugs() {
         .collect();
     like.sort();
     assert_eq!(like, ["docs", "docs-2", "docs-3"]);
-    let found = tx.drives().by_slug(t, &DriveSlug::parse("docs-2").unwrap()).await;
+    let found = tx
+        .drives()
+        .by_slug(t, &DriveSlug::parse("docs-2").unwrap())
+        .await;
     assert_eq!(found.unwrap().unwrap().name, "Docs");
     let theirs = DriveSlug::parse(slug_of(&db, elsewhere).await).unwrap();
     assert_eq!(theirs.as_str(), "docs");
-    let missing = tx.drives().by_slug(t, &DriveSlug::parse("nothing").unwrap()).await;
+    let missing = tx
+        .drives()
+        .by_slug(t, &DriveSlug::parse("nothing").unwrap())
+        .await;
     assert_eq!(missing.unwrap(), None);
 }
