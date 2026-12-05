@@ -64,11 +64,18 @@ fn on_action(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::Back => back(state),
         Action::ShowBrowser => show_page(state, ScreenId::Browser),
         Action::ShowQueue => show_page(state, ScreenId::Queue),
-        Action::ShowActivity => show_page(state, ScreenId::Activity),
+        Action::ShowActivity => {
+            show_page(state, ScreenId::Activity);
+            return shown(state, ScreenId::Activity);
+        }
         Action::Search => open_modal(state, ScreenId::Search),
-        Action::Palette => open_modal(state, ScreenId::Palette),
+        Action::Palette => {
+            open_modal(state, ScreenId::Palette);
+            return shown(state, ScreenId::Palette);
+        }
         Action::AuditVerify if state.permits(keys::AUDIT_PERMISSION) => {
             open_modal(state, ScreenId::Audit);
+            return shown(state, ScreenId::Audit);
         }
         Action::AuditVerify => {}
         Action::Preview => return open_on_selection(state, ScreenId::Preview),
@@ -95,6 +102,23 @@ fn show_page(state: &mut State, page: ScreenId) {
 fn open_modal(state: &mut State, modal: ScreenId) {
     if state.signed_in() {
         state.modal = Some(modal);
+    }
+}
+
+/// Tells a screen that needs it that it is now shown: the palette gets the caller's
+/// permissions, the audit modal starts verifying, the activity feed starts polling (once).
+fn shown(state: &mut State, screen: ScreenId) -> Vec<Cmd> {
+    if state.active() != screen {
+        return Vec::new();
+    }
+    match screen {
+        ScreenId::Palette => {
+            let permissions = state.permissions.clone();
+            palette::update(&mut state.palette, palette::Msg::Open { permissions })
+        }
+        ScreenId::Audit => audit::update(&mut state.audit, audit::Msg::Open),
+        ScreenId::Activity => activity::update(&mut state.activity, activity::Msg::Start),
+        _ => Vec::new(),
     }
 }
 
@@ -143,8 +167,11 @@ fn on_failure(state: &mut State, screen: ScreenId, error: RemoteError) -> Vec<Cm
 fn sign_out(state: &mut State) {
     let mut browser = std::mem::take(&mut state.browser);
     browser.forget();
+    let mut activity = std::mem::take(&mut state.activity);
+    activity.forget();
     *state = State::new(ScreenId::Login);
     state.browser = browser;
+    state.activity = activity;
 }
 
 enum Delivery {
