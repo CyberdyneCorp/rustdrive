@@ -668,6 +668,96 @@ async fn copying_a_folder_subtree_writes_no_blob_bytes() {
     assert_eq!(w.blobs.calls(), BlobCalls::default());
 }
 
+/// The reads behind filtered listings and the change feed: the children carrying a share of
+/// the caller, a group or the organization, in listing order and resumable from any child's
+/// cursor; the drives holding shared nodes; nodes by ID; quarantined ones.
+#[tokio::test]
+async fn shared_children_follow_the_share_index_in_listing_order() {
+    let Some(w) = world().await else { return };
+    let alice = w.sign_in("alice").await;
+    let (drive, root) = w.home(&alice).await;
+    let mut kids = Vec::new();
+    for name in ["e", "d", "c", "b", "a"] {
+        kids.push(w.folder(&alice, root, name).await);
+    }
+    let shares = [
+        (&kids[0], "user", "bob"),
+        (&kids[1], "user", "carol"),
+        (&kids[2], "group", "0190a5e0-0000-7000-8000-000000000001"),
+        (&kids[3], "org", "acme"),
+        (&kids[4], "user", "bob"),
+    ];
+    for (node, kind, subject) in shares {
+        sqlx::query(
+            "INSERT INTO share_index (tenant_id, subject_kind, subject_id, node_id, role, \
+             shared_by) VALUES ($1, $2, $3, $4, 'viewer', 'alice')",
+        )
+        .bind(alice.tenant.as_uuid())
+        .bind(kind)
+        .bind(subject)
+        .bind(node.id.as_uuid())
+        .execute(w.db.pool())
+        .await
+        .unwrap();
+    }
+    let bob = SubjectId::new("bob");
+    let query = ChildQuery::default();
+    let mut tx = w.services.uow.begin().await.unwrap();
+    let repo = tx.tree();
+
+    let first = repo
+        .shared_children(alice.tenant, root, &bob, &query, &PageRequest::first(2))
+        .await
+        .unwrap();
+    let names = |nodes: &[Node]| nodes.iter().map(|n| n.name.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        names(&first.items),
+        ["a", "b"],
+        "carol's share is not bob's"
+    );
+    let after_a = repo.child_cursor(&query, &first.items[0]);
+    let rest = repo
+        .shared_children(
+            alice.tenant,
+            root,
+            &bob,
+            &query,
+            &PageRequest::after(after_a, 10),
+        )
+        .await
+        .unwrap();
+    assert_eq!(names(&rest.items), ["b", "c", "e"]);
+    assert!(rest.next.is_none());
+
+    assert_eq!(
+        repo.shared_drives(alice.tenant, &bob).await.unwrap(),
+        [drive]
+    );
+    assert_eq!(
+        repo.shared_drives(alice.tenant, &SubjectId::new("dave"))
+            .await
+            .unwrap(),
+        [drive],
+        "the group and organization shares are candidates for anyone"
+    );
+
+    repo.quarantine(alice.tenant, kids[4].id).await.unwrap();
+    let ids = [kids[0].id, kids[4].id, NodeId::from_uuid(Uuid::now_v7())];
+    let live = repo.get_many(alice.tenant, &ids).await.unwrap();
+    assert_eq!(names(&live), ["e"]);
+    let held = repo.quarantined_among(alice.tenant, &ids).await.unwrap();
+    assert_eq!(held, [kids[4].id]);
+    let visible = repo
+        .shared_children(alice.tenant, root, &bob, &query, &PageRequest::first(10))
+        .await
+        .unwrap();
+    assert_eq!(
+        names(&visible.items),
+        ["b", "c", "e"],
+        "quarantined: hidden"
+    );
+}
+
 async fn fresh_db() -> Option<Database> {
     // The clock alone collides when tests start in the same microsecond (macOS clock
     // resolution); the process id and a counter make the name unique.

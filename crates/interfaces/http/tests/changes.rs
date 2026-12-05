@@ -153,14 +153,21 @@ async fn pages_follow_next_cursor() {
         api.rename(&root, &format!("n{n}")).await;
     }
     let mut seen = Vec::new();
+    let mut up_to_date = Vec::new();
     for _ in 0..3 {
         let (_, body) = api
             .changes(&format!("cursor={cursor}&pageSize=2"), ALICE)
             .await;
         seen.extend(names(&body));
+        up_to_date.push(body["upToDate"].as_bool().unwrap());
         cursor = body["nextCursor"].as_str().unwrap().to_owned();
     }
     assert_eq!(seen, ["n0", "n1", "n2"]);
+    assert_eq!(
+        up_to_date,
+        [false, true, true],
+        "only the full page has more"
+    );
 }
 
 #[tokio::test]

@@ -37,6 +37,8 @@ aws-lc-rs = "1.19.0"
 axum.workspace = true
 base64.workspace = true
 figment = { workspace = true, features = ["test", "toml", "env"] }
+# The listing perf budget (tests/listing_perf.rs) drives the router in process.
+http-body-util.workspace = true
 reqwest.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
 rustdrive-client.workspace = true
@@ -44,5 +46,6 @@ serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full"] }
+tower.workspace = true
 uuid.workspace = true
 time.workspace = true

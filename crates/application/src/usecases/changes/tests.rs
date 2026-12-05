@@ -305,3 +305,259 @@ async fn a_position_is_as_old_as_the_backlog_it_points_into() {
         }
     );
 }
+
+mod shared_access {
+    //! Task 3.3: the feed of a caller who reads nodes through shares, not whole drives.
+
+    use rustdrive_domain::{
+        NodeId, ObjectRef, Relationship, RelationshipBatch, RelationshipOp, ScopedSubject,
+        ShareRole, Subject,
+    };
+
+    use super::*;
+    use crate::fakes::TestAuthz;
+    use crate::ports::{RebacPort, ShareEntry};
+
+    fn viewer(world: &FakeWorld, node: &Node, who: &str) -> Relationship {
+        let user = ScopedSubject::caller(world.tenant(), SubjectId::new(who));
+        Relationship::grant(ObjectRef::node(node), ShareRole::Viewer, &user).unwrap()
+    }
+
+    async fn page(world: &FakeWorld, who: &str, after: EventSeq, limit: u16) -> ChangePage {
+        let cmd = ListChanges {
+            after,
+            drive: None,
+            limit,
+        };
+        list_changes(&world.services, &world.ctx(who), &cmd)
+            .await
+            .unwrap()
+    }
+
+    /// A folder of alice's personal drive shared with bob, a file in it, and a private file.
+    async fn shared_folder(world: &FakeWorld) -> (Node, Node, Node) {
+        let (_, root) = world.personal_drive("alice").await;
+        let new = |name: &str| rustdrive_domain::NewNode {
+            id: NodeId::from_uuid(crate::ports::IdGen::next(&*world.ids)),
+            kind: rustdrive_domain::NodeKind::Folder,
+            name: rustdrive_domain::NodeName::parse(name).unwrap(),
+            created_by: SubjectId::new("alice"),
+            at: world.clock.now(),
+        };
+        let max = world.services.settings.max_depth;
+        let shared = Node::child_of(&root, new("shared"), max).unwrap();
+        let inside = Node::child_of(&shared, new("inside"), max).unwrap();
+        let private = Node::child_of(&root, new("private"), max).unwrap();
+        let mut tx = world.uow.begin().await.unwrap();
+        for node in [&shared, &inside, &private] {
+            tx.tree().insert(node).await.unwrap();
+        }
+        // As the sharing use cases do: the relationship and the share-index row.
+        let entry = ShareEntry {
+            tenant: world.tenant(),
+            subject: Subject::User(SubjectId::new("bob")),
+            node: shared.id,
+            role: ShareRole::Viewer,
+            shared_by: SubjectId::new("alice"),
+            shared_at: world.clock.now(),
+        };
+        tx.share_index().upsert(&entry).await.unwrap();
+        tx.commit().await.unwrap();
+        world.graph.seed([viewer(world, &shared, "bob")]);
+        (shared, inside, private)
+    }
+
+    async fn quarantine(world: &FakeWorld, node: &Node) {
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.tree().quarantine(world.tenant(), node.id).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    /// `count` hidden events on `node`, in one transaction.
+    async fn backlog(world: &FakeWorld, node: &Node, count: usize) {
+        let mut tx = world.uow.begin().await.unwrap();
+        for _ in 0..count {
+            let event = NewEvent::new(world.tenant(), EventKind::FileRenamed, None).node(node);
+            tx.events().append(&event).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn events_of_shared_nodes_reach_the_grantee_and_only_those() {
+        let world = FakeWorld::with_authz(TestAuthz::Rebac);
+        let (shared, inside, private) = shared_folder(&world).await;
+        let a = rename(&world, &shared, "alice", "a").await;
+        rename(&world, &private, "alice", "p").await;
+        let b = rename(&world, &inside, "alice", "b").await;
+        let tenant_wide = NewEvent::new(world.tenant(), EventKind::FileRenamed, None);
+        append(&world, tenant_wide).await;
+
+        let listed = page(&world, "bob", EventSeq(0), 100).await;
+        assert_eq!(seqs(&listed), [a, b]);
+        let alice = page(&world, "alice", EventSeq(0), 100).await;
+        assert_eq!(alice.events.len(), 3, "the owner reads the drive whole");
+    }
+
+    /// Access-control spec, "Access revoked before read".
+    #[tokio::test]
+    async fn access_revoked_before_read_hides_the_events_and_the_cursor_moves_past_them() {
+        let world = FakeWorld::with_authz(TestAuthz::Rebac);
+        let (shared, inside, _) = shared_folder(&world).await;
+        let start = start_cursor(&world.services, &world.ctx("bob"))
+            .await
+            .unwrap();
+        rename(&world, &inside, "alice", "one").await;
+        let last = rename(&world, &inside, "alice", "two").await;
+        assert_eq!(page(&world, "bob", start.seq, 100).await.events.len(), 2);
+
+        let revoke = RelationshipOp::Delete(viewer(&world, &shared, "bob"));
+        world
+            .graph
+            .write(&RelationshipBatch::new(vec![revoke]).unwrap())
+            .await
+            .unwrap();
+
+        let listed = page(&world, "bob", start.seq, 100).await;
+        assert_eq!(listed.events, []);
+        assert_eq!(listed.next.seq, last, "next points past the hidden events");
+    }
+
+    /// Hidden events between visible ones neither shorten a page nor hold back its position.
+    #[tokio::test]
+    async fn hidden_events_are_skipped_across_batches() {
+        let world = FakeWorld::with_authz(TestAuthz::Rebac);
+        let (_, inside, private) = shared_folder(&world).await;
+        let mut visible = Vec::new();
+        for n in 0..5 {
+            for _ in 0..3 {
+                rename(&world, &private, "alice", "hidden").await;
+            }
+            visible.push(rename(&world, &inside, "alice", &format!("v{n}")).await);
+        }
+
+        let first = page(&world, "bob", EventSeq(0), 2).await;
+        assert_eq!(seqs(&first), visible[..2]);
+        assert_eq!(
+            first.next.seq, visible[1],
+            "a full page stops at its last event"
+        );
+        let second = page(&world, "bob", first.next.seq, 2).await;
+        assert_eq!(seqs(&second), visible[2..4]);
+        let third = page(&world, "bob", second.next.seq, 2).await;
+        assert_eq!(seqs(&third), visible[4..]);
+        assert_eq!(third.next.seq, visible[4], "up to date: the watermark");
+    }
+
+    /// One call reads at most `SCAN_BUDGET` events; a short page then still moves the cursor
+    /// forward, so the next call continues instead of reading them again.
+    #[tokio::test]
+    async fn a_long_hidden_backlog_is_read_in_bounded_steps() {
+        let world = FakeWorld::with_authz(TestAuthz::Rebac);
+        let (_, inside, private) = shared_folder(&world).await;
+        backlog(&world, &private, SCAN_BUDGET + 5).await;
+        let shown = rename(&world, &inside, "alice", "late").await;
+
+        let first = page(&world, "bob", EventSeq(0), 1000).await;
+        assert_eq!(first.events, []);
+        assert!(first.next.seq < shown, "stopped inside the backlog");
+        assert!(
+            !first.up_to_date,
+            "an empty page inside the backlog says so"
+        );
+        let second = page(&world, "bob", first.next.seq, 1000).await;
+        assert_eq!(seqs(&second), [shown]);
+        assert!(second.up_to_date);
+    }
+
+    /// Reviewer finding: a small page over a hidden backlog reads it in batches of
+    /// `FEED_BATCH`, with one bulk check per batch, not one round per event.
+    #[tokio::test]
+    async fn a_small_page_reads_a_hidden_backlog_in_large_batches() {
+        let world = FakeWorld::with_authz(TestAuthz::Rebac);
+        let (_, inside, private) = shared_folder(&world).await;
+        backlog(&world, &private, 2_500).await;
+        let shown = rename(&world, &inside, "alice", "late").await;
+        let before = world.graph.calls();
+
+        let listed = page(&world, "bob", EventSeq(0), 1).await;
+
+        assert_eq!(seqs(&listed), [shown]);
+        let calls = world.graph.calls() - before;
+        assert!(calls <= 8, "{calls} graph calls for 3 batches");
+    }
+
+    /// Reviewer finding: events of drives the caller has no possible access to are not read,
+    /// so a busy foreign drive costs the caller nothing.
+    #[tokio::test]
+    async fn events_of_unrelated_drives_are_not_read() {
+        let world = FakeWorld::with_authz(TestAuthz::Rebac);
+        let (_, inside, _) = shared_folder(&world).await;
+        let (_, carols) = world.personal_drive("carol").await;
+        rename(&world, &inside, "alice", "x").await;
+        let before = world.graph.calls();
+        page(&world, "bob", EventSeq(0), 100).await;
+        let quiet = world.graph.calls() - before;
+
+        backlog(&world, &carols, 3_000).await;
+        let before = world.graph.calls();
+        let listed = page(&world, "bob", EventSeq(0), 100).await;
+
+        assert_eq!(listed.events.len(), 1);
+        assert!(listed.up_to_date);
+        assert_eq!(
+            world.graph.calls() - before,
+            quiet,
+            "carol's events are not checked"
+        );
+    }
+
+    /// Decision B9: an event of a quarantined node is shown to nobody, neither to a grantee
+    /// nor to the drive's owner, under both authorization backends, until it is released.
+    #[tokio::test]
+    async fn events_of_a_quarantined_node_are_hidden_from_everyone() {
+        for backend in [TestAuthz::Phase1, TestAuthz::Rebac] {
+            let world = FakeWorld::with_authz(backend);
+            let (_, inside, _) = shared_folder(&world).await;
+            let event = rename(&world, &inside, "alice", "x").await;
+            quarantine(&world, &inside).await;
+
+            assert_eq!(page(&world, "alice", EventSeq(0), 100).await.events, []);
+            assert_eq!(page(&world, "bob", EventSeq(0), 100).await.events, []);
+
+            let mut tx = world.uow.begin().await.unwrap();
+            tx.tree()
+                .release_quarantine(world.tenant(), inside.id)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            let owner = page(&world, "alice", EventSeq(0), 100).await;
+            assert_eq!(seqs(&owner), [event], "{backend:?}");
+        }
+    }
+
+    /// The deletion of a node read only through a share is not in the grantee's feed: once
+    /// the node is gone nothing grants read on it. Drive readers see it; grantees learn it from
+    /// the node's 404 (`docs/api/changes.md`, "What a caller sees").
+    #[tokio::test]
+    async fn a_shared_node_deleted_for_good_is_reported_to_drive_readers_only() {
+        let world = FakeWorld::with_authz(TestAuthz::Rebac);
+        let (_, inside, _) = shared_folder(&world).await;
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.tree()
+            .delete_subtree(world.tenant(), inside.id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let deleted = NewEvent::new(
+            world.tenant(),
+            EventKind::FileDeleted,
+            Some(SubjectId::new("alice")),
+        )
+        .node(&inside);
+        let seq = append(&world, deleted).await;
+
+        assert_eq!(seqs(&page(&world, "alice", EventSeq(0), 100).await), [seq]);
+        assert_eq!(page(&world, "bob", EventSeq(0), 100).await.events, []);
+    }
+}

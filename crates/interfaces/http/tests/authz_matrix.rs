@@ -1,0 +1,1336 @@
+//! Task 3.1: the role × endpoint authorization matrix (access-control spec, decisions A15 and
+//! B11), through the real `/v1` router over `RebacAuthz`.
+//!
+//! Every cell builds a fresh world: alice's personal drive holds folder `shared`, in it a file
+//! with two versions, a trashed file and a destination folder. Each role holds a grant on
+//! `shared` (or none) in the `ReBAC` graph, and every node's `parent` tuple and the drive's
+//! organizer are written to the same graph, exactly as the outbox writes them. The use cases'
+//! own relationship writes (creates, moves, copies) are delivered to that graph too, so a cell
+//! sees what production would. Expected answers:
+//!
+//! - a caller who cannot read the target gets 404, never 403 (A15);
+//! - a caller who reads it but lacks the needed level gets 403;
+//! - a caller with the level gets a 2xx.
+//!
+//! The graph is the in-memory evaluator (`FakeRebac`). With `RUSTDRIVE_TEST_PYLOROS_URL`,
+//! `RUSTDRIVE_TEST_PYLOROS_CLIENT_ID`, `RUSTDRIVE_TEST_PYLOROS_CLIENT_SECRET` and
+//! `RUSTDRIVE_TEST_MATRIX_USERS` (six account UUIDs) set, the graph tables run again on the
+//! Pyloros adapter (`tests/pyloros/authz_matrix.py` creates the accounts and runs it); each
+//! cell starts its IDs at a random point and deletes the relationships it wrote.
+//!
+//! Phase-2 operations whose stream has not landed yet answer 501 for every role. Only the
+//! operations listed in [`PENDING`] may: a 501 from any other operation fails its table, and so
+//! does an operation of [`PENDING`] that no longer answers 501, so the list shrinks as each
+//! stream lands. A test reads the operation list from the OpenAPI document, so a new endpoint
+//! without a row (or a documented exclusion) fails.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
+use std::collections::{BTreeSet, HashSet};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use http_body_util::BodyExt;
+use rustdrive_application::authz::{RebacAuthz, relationships};
+use rustdrive_application::fakes::{FakeAuthenticator, FakeRebac, FakeWorld, TestAuthz};
+use rustdrive_application::outbox::{DeliveryTiming, Relationships};
+use rustdrive_application::ports::{Decision, LookupPage, RebacError, RebacPort, ResourcePage};
+use rustdrive_application::usecases::download::testing::{SeededFile, seed_file};
+use rustdrive_application::usecases::keys::testing::provision_keys;
+use rustdrive_application::{RequestContext, UnitOfWork};
+use rustdrive_auth_pyloros::{PylorosRebac, PylorosRebacConfig};
+use rustdrive_domain::{
+    Access, BulkCheck, Check, Drive, DriveRole, Lookup, NewNode, Node, NodeId, NodeKind, NodeName,
+    ObjectRef, Permission, Relationship, RelationshipBatch, RelationshipOp, Role, ScopedSubject,
+    ShareRole, SubjectId,
+};
+use rustdrive_http::{ApiState, AppState, router};
+use secrecy::SecretString;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+// ---------------------------------------------------------------------------------------------
+// The graph: the in-memory evaluator or a live Pyloros, behind a recorder for clean-up.
+
+/// Records the relationships written through it, so a cell can delete them afterwards.
+#[derive(Debug)]
+struct Recorder {
+    inner: Arc<dyn RebacPort>,
+    live: Mutex<HashSet<Relationship>>,
+}
+
+impl Recorder {
+    fn new(inner: Arc<dyn RebacPort>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            live: Mutex::new(HashSet::new()),
+        })
+    }
+
+    async fn seed(&self, tuples: Vec<Relationship>) {
+        for chunk in tuples.chunks(100) {
+            let ops = chunk.iter().cloned().map(RelationshipOp::Write).collect();
+            self.write(&RelationshipBatch::new(ops).unwrap())
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Deletes every relationship this cell left in the graph.
+    async fn clean_up(&self) {
+        let left: Vec<Relationship> = self.live.lock().unwrap().drain().collect();
+        for chunk in left.chunks(100) {
+            let ops = chunk.iter().cloned().map(RelationshipOp::Delete).collect();
+            let batch = RelationshipBatch::new(ops).unwrap();
+            self.inner.write(&batch).await.unwrap();
+        }
+    }
+}
+
+#[async_trait]
+impl RebacPort for Recorder {
+    async fn check(&self, check: &Check) -> Result<Decision, RebacError> {
+        self.inner.check(check).await
+    }
+
+    async fn check_bulk(&self, checks: &BulkCheck) -> Result<Vec<Decision>, RebacError> {
+        self.inner.check_bulk(checks).await
+    }
+
+    async fn lookup_resources(
+        &self,
+        lookup: &Lookup,
+        page: &LookupPage,
+    ) -> Result<ResourcePage, RebacError> {
+        self.inner.lookup_resources(lookup, page).await
+    }
+
+    async fn write(&self, batch: &RelationshipBatch) -> Result<(), RebacError> {
+        self.inner.write(batch).await?;
+        let mut live = self.live.lock().unwrap();
+        for op in batch.ops() {
+            match op {
+                RelationshipOp::Write(r) => live.insert(r.clone()),
+                RelationshipOp::Delete(r) => live.remove(r),
+            };
+        }
+        Ok(())
+    }
+}
+
+/// Where the graph tables run.
+#[derive(Clone)]
+enum Backend {
+    /// A fresh in-memory evaluator per cell.
+    Fake,
+    /// One live Pyloros, shared by every cell.
+    Pyloros {
+        port: Arc<dyn RebacPort>,
+        users: [String; 6],
+    },
+}
+
+impl Backend {
+    fn port(&self) -> Arc<dyn RebacPort> {
+        match self {
+            Backend::Fake => Arc::new(FakeRebac::default()),
+            Backend::Pyloros { port, .. } => port.clone(),
+        }
+    }
+
+    /// The subject of account `index`: a name for the fake, a Pyloros account UUID otherwise.
+    fn user(&self, index: usize, name: &str) -> String {
+        match self {
+            Backend::Fake => name.to_owned(),
+            Backend::Pyloros { users, .. } => users[index].clone(),
+        }
+    }
+
+    fn is_live(&self) -> bool {
+        matches!(self, Backend::Pyloros { .. })
+    }
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// The live Pyloros, or `None` (with a notice) when its settings are not all set.
+fn pyloros() -> Option<Backend> {
+    let required = env("RUSTDRIVE_REQUIRE_PYLOROS").is_some();
+    let (Some(url), Some(users)) = (
+        env("RUSTDRIVE_TEST_PYLOROS_URL"),
+        env("RUSTDRIVE_TEST_MATRIX_USERS"),
+    ) else {
+        assert!(
+            !required,
+            "RUSTDRIVE_REQUIRE_PYLOROS is set but RUSTDRIVE_TEST_PYLOROS_URL or \
+             RUSTDRIVE_TEST_MATRIX_USERS is not"
+        );
+        eprintln!(
+            "skipped on Pyloros: RUSTDRIVE_TEST_PYLOROS_URL or RUSTDRIVE_TEST_MATRIX_USERS is not set"
+        );
+        return None;
+    };
+    let secret = env("RUSTDRIVE_TEST_PYLOROS_CLIENT_SECRET").expect("the client secret");
+    let client = env("RUSTDRIVE_TEST_PYLOROS_CLIENT_ID").expect("the client ID");
+    let mut config = PylorosRebacConfig::new(&url, &client, SecretString::from(secret));
+    // Cells run in parallel against one shared Pyloros.
+    config.request_timeout = Duration::from_secs(30);
+    config.write_timeout = Duration::from_secs(30);
+    let users: Vec<String> = users.split(',').map(|u| u.trim().to_owned()).collect();
+    Some(Backend::Pyloros {
+        port: Arc::new(PylorosRebac::new(config).expect("an HTTP client")),
+        users: users.try_into().expect("six account UUIDs"),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Callers.
+
+/// A caller of the node table: a drive role or a grant on the `shared` folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NodeRole {
+    /// Owns the personal drive (`drive#organizer`).
+    DriveOwner,
+    Owner,
+    Editor,
+    Commenter,
+    Viewer,
+    /// No relationship at all.
+    Stranger,
+}
+
+impl NodeRole {
+    const ALL: [NodeRole; 6] = [
+        NodeRole::DriveOwner,
+        NodeRole::Owner,
+        NodeRole::Editor,
+        NodeRole::Commenter,
+        NodeRole::Viewer,
+        NodeRole::Stranger,
+    ];
+
+    fn level(self) -> Option<Access> {
+        match self {
+            NodeRole::DriveOwner | NodeRole::Owner => Some(Access::Manage),
+            NodeRole::Editor => Some(Access::Write),
+            NodeRole::Commenter => Some(Access::Comment),
+            NodeRole::Viewer => Some(Access::Read),
+            NodeRole::Stranger => None,
+        }
+    }
+
+    fn grant(self) -> Option<ShareRole> {
+        match self {
+            NodeRole::Owner => Some(ShareRole::Owner),
+            NodeRole::Editor => Some(ShareRole::Editor),
+            NodeRole::Commenter => Some(ShareRole::Commenter),
+            NodeRole::Viewer => Some(ShareRole::Viewer),
+            NodeRole::DriveOwner | NodeRole::Stranger => None,
+        }
+    }
+
+    fn account(self) -> (usize, &'static str) {
+        match self {
+            NodeRole::DriveOwner => (0, "alice"),
+            NodeRole::Owner => (1, "olivia"),
+            NodeRole::Editor => (2, "ed"),
+            NodeRole::Commenter => (3, "cora"),
+            NodeRole::Viewer => (4, "vic"),
+            NodeRole::Stranger => (5, "mallory"),
+        }
+    }
+}
+
+/// A caller of the drive table, on a shared drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DriveCaller {
+    Organizer,
+    /// `drive#member` plus `editor` on the root folder.
+    Member,
+    /// `viewer` on a folder of the drive only: no access to the drive itself.
+    FolderViewer,
+    Stranger,
+}
+
+impl DriveCaller {
+    const ALL: [DriveCaller; 4] = [
+        DriveCaller::Organizer,
+        DriveCaller::Member,
+        DriveCaller::FolderViewer,
+        DriveCaller::Stranger,
+    ];
+
+    fn level(self) -> Option<Access> {
+        match self {
+            DriveCaller::Organizer => Some(Access::Manage),
+            DriveCaller::Member => Some(Access::Write),
+            DriveCaller::FolderViewer | DriveCaller::Stranger => None,
+        }
+    }
+
+    fn account(self) -> (usize, &'static str) {
+        match self {
+            DriveCaller::Organizer => (0, "olga"),
+            DriveCaller::Member => (1, "bob"),
+            DriveCaller::FolderViewer => (4, "vic"),
+            DriveCaller::Stranger => (5, "mallory"),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Requests and answers.
+
+#[derive(Debug, Clone)]
+struct Call {
+    method: Method,
+    path: String,
+    body: Option<Value>,
+    /// Raw bytes instead of a JSON body.
+    bytes: Option<Vec<u8>>,
+    headers: Vec<(&'static str, String)>,
+}
+
+impl Call {
+    fn new(method: Method, path: impl Into<String>) -> Self {
+        Self {
+            method,
+            path: path.into(),
+            body: None,
+            bytes: None,
+            headers: Vec::new(),
+        }
+    }
+
+    fn get(path: impl Into<String>) -> Self {
+        Self::new(Method::GET, path)
+    }
+
+    fn json(mut self, body: Value) -> Self {
+        self.body = Some(body);
+        self
+    }
+
+    fn bytes(mut self, bytes: &[u8]) -> Self {
+        self.bytes = Some(bytes.to_vec());
+        self
+    }
+
+    fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.headers.push((name, value.into()));
+        self
+    }
+}
+
+#[derive(Debug)]
+struct Reply {
+    status: StatusCode,
+    headers: axum::http::HeaderMap,
+    body: Value,
+}
+
+async fn send(app: &axum::Router, token: &str, call: &Call) -> Reply {
+    let mut builder = Request::builder()
+        .method(call.method.clone())
+        .uri(&call.path)
+        .header("authorization", format!("Bearer {token}"));
+    for (name, value) in &call.headers {
+        builder = builder.header(*name, value);
+    }
+    let req = match (&call.body, &call.bytes) {
+        (Some(body), _) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string())),
+        (None, Some(bytes)) => builder.body(Body::from(bytes.clone())),
+        (None, None) => builder.body(Body::empty()),
+    }
+    .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    Reply {
+        status,
+        headers,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    }
+}
+
+fn app_for(world: &FakeWorld, auth: FakeAuthenticator) -> axum::Router {
+    let health = ApiState {
+        probes: Vec::new(),
+        draining: Arc::new(AtomicBool::new(false)),
+        probe_timeout: Duration::from_secs(1),
+    };
+    let state = AppState {
+        auth: Arc::new(auth),
+        services: Arc::new(world.services.clone()),
+    };
+    router(health, state)
+}
+
+fn member_ctx(world: &FakeWorld, subject: &str) -> RequestContext {
+    world.ctx(subject)
+}
+
+/// A world whose `AuthzPort` is `RebacAuthz` over `graph`, and whose use cases deliver their
+/// relationship writes to it. IDs start at a random point on a live graph.
+fn world_over(backend: &Backend, graph: &Arc<Recorder>) -> FakeWorld {
+    let mut world = FakeWorld::with_authz(TestAuthz::Phase1);
+    if backend.is_live() {
+        let start = u64::from_le_bytes(uuid::Uuid::new_v4().as_bytes()[..8].try_into().unwrap());
+        world.ids.continue_after(start >> 1);
+    }
+    let port: Arc<dyn RebacPort> = graph.clone();
+    world.services.authz = Arc::new(RebacAuthz::new(
+        port.clone(),
+        world.uow.clone(),
+        world.authz.clone(),
+    ));
+    world.services.relationships =
+        Relationships::new(port, world.uow.clone(), DeliveryTiming::default());
+    world
+}
+
+/// Inserts a folder named `name` in `parent`, without events.
+async fn seed_folder(world: &FakeWorld, parent: &Node, name: &str) -> Node {
+    let new = NewNode {
+        id: NodeId::from_uuid(rustdrive_application::ports::IdGen::next(&*world.ids)),
+        kind: NodeKind::Folder,
+        name: NodeName::parse(name).unwrap(),
+        created_by: SubjectId::new("seed"),
+        at: rustdrive_application::ports::Clock::now(&*world.clock),
+    };
+    let node = Node::child_of(parent, new, world.services.settings.max_depth).unwrap();
+    let mut tx = world.uow.begin().await.unwrap();
+    tx.tree().insert(&node).await.unwrap();
+    tx.commit().await.unwrap();
+    node
+}
+
+fn parents(nodes: &[&Node]) -> Vec<Relationship> {
+    nodes
+        .iter()
+        .map(|n| relationships::parent(n).unwrap())
+        .collect()
+}
+
+fn user(world: &FakeWorld, subject: &str) -> ScopedSubject {
+    ScopedSubject::caller(world.tenant(), SubjectId::new(subject))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The node table.
+
+/// One cell's world for the node table.
+struct NodeFixture {
+    world: FakeWorld,
+    graph: Arc<Recorder>,
+    app: axum::Router,
+    /// The caller's subject.
+    caller: String,
+    drive_owner: String,
+    /// The subject holding the `owner` grant.
+    owner: String,
+    stranger: String,
+    shared: Node,
+    dest: Node,
+    file: SeededFile,
+    trashed: Node,
+}
+
+const TOKEN: &str = "caller";
+const ORGANIZER_TOKEN: &str = "organizer";
+
+impl NodeFixture {
+    async fn new(backend: &Backend, role: NodeRole) -> Self {
+        let graph = Recorder::new(backend.port());
+        let world = world_over(backend, &graph);
+        let subject = |r: NodeRole| {
+            let (index, name) = r.account();
+            backend.user(index, name)
+        };
+        let drive_owner = subject(NodeRole::DriveOwner);
+        let (drive, root) = world.personal_drive(&drive_owner).await;
+        let shared = seed_folder(&world, &root, "shared").await;
+        let dest = seed_folder(&world, &shared, "dest").await;
+        let file = seed_file(&world, &shared, "plan.txt", &[b"v1", b"v2"], 64).await;
+        let trashed = seed_file(&world, &shared, "old.txt", &[b"old"], 64)
+            .await
+            .node;
+
+        let mut tuples = relationships::ownership(&drive).unwrap();
+        tuples.extend(parents(&[&root, &shared, &dest, &file.node, &trashed]));
+        for r in NodeRole::ALL {
+            if let Some(grant) = r.grant() {
+                let to = user(&world, &subject(r));
+                tuples.push(Relationship::grant(ObjectRef::node(&shared), grant, &to).unwrap());
+            }
+        }
+        graph.seed(tuples).await;
+
+        let caller = subject(role);
+        let auth = FakeAuthenticator::default();
+        auth.insert(TOKEN, member_ctx(&world, &caller));
+        auth.insert(ORGANIZER_TOKEN, member_ctx(&world, &drive_owner));
+        let app = app_for(&world, auth);
+        let organizer = world.ctx(&drive_owner);
+        rustdrive_application::usecases::tree::trash_node(&world.services, &organizer, trashed.id)
+            .await
+            .unwrap();
+        Self {
+            world,
+            graph,
+            app,
+            caller,
+            owner: subject(NodeRole::Owner),
+            stranger: subject(NodeRole::Stranger),
+            drive_owner,
+            shared,
+            dest,
+            file,
+            trashed,
+        }
+    }
+
+    fn file_path(&self, rest: &str) -> String {
+        format!("/v1/files/{}{rest}", self.file.node.id)
+    }
+
+    fn first_version(&self) -> String {
+        self.file.versions[0].id.to_string()
+    }
+
+    /// Runs `setup` as the drive owner; `None` when its route is not wired yet (501).
+    async fn prepare(&self, setup: Option<Setup>) -> Option<Option<String>> {
+        let Some(setup) = setup else {
+            return Some(None);
+        };
+        let reply = send(&self.app, ORGANIZER_TOKEN, &setup.call(self)).await;
+        if reply.status == StatusCode::NOT_IMPLEMENTED {
+            return None;
+        }
+        assert!(
+            reply.status.is_success(),
+            "setup {setup:?}: {} {}",
+            reply.status,
+            reply.body
+        );
+        Some(Some(setup.id_of(&reply)))
+    }
+}
+
+/// What a row needs created first, as the drive owner.
+#[derive(Debug, Clone, Copy)]
+enum Setup {
+    /// A direct `viewer` grant on the file to the `owner`-grant holder (no change of anyone's
+    /// level), for the permission rows.
+    Permission,
+    Link,
+    FileRequest,
+    UploadSession,
+}
+
+impl Setup {
+    fn call(self, f: &NodeFixture) -> Call {
+        match self {
+            Setup::Permission => Call::new(Method::POST, f.file_path("/permissions"))
+                .json(json!({"subject": {"type": "user", "id": f.owner}, "role": "viewer"})),
+            Setup::Link => {
+                Call::new(Method::POST, f.file_path("/links")).json(json!({"role": "view"}))
+            }
+            Setup::FileRequest => Call::new(
+                Method::POST,
+                format!("/v1/folders/{}/requests", f.shared.id),
+            )
+            .json(json!({"title": "Receipts"})),
+            Setup::UploadSession => tus_create(f.shared.id),
+        }
+    }
+
+    fn id_of(self, reply: &Reply) -> String {
+        match self {
+            Setup::Permission | Setup::Link => reply.body["id"].as_str().unwrap().to_owned(),
+            Setup::FileRequest => reply.body["request"]["id"].as_str().unwrap().to_owned(),
+            Setup::UploadSession => reply.headers["location"].to_str().unwrap().to_owned(),
+        }
+    }
+}
+
+fn tus_create(parent: NodeId) -> Call {
+    let metadata = format!(
+        "parentId {},name {}",
+        STANDARD.encode(parent.to_string()),
+        STANDARD.encode("upload.bin")
+    );
+    Call::new(Method::POST, "/v1/uploads")
+        .header("tus-resumable", "1.0.0")
+        .header("upload-length", "3")
+        .header("upload-metadata", metadata)
+}
+
+/// How a row judges an allowed caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Allowed {
+    /// A 2xx.
+    Success,
+    /// A 2xx or one of these statuses: the row's own rules may refuse a caller who passed the
+    /// authorization check (a transfer to the caller themselves, an unknown job), which is not
+    /// what this matrix checks. Never 403, and never 404 where the target exists.
+    Or(&'static [u16]),
+}
+
+struct NodeRow {
+    op: &'static str,
+    needed: Access,
+    setup: Option<Setup>,
+    allowed: Allowed,
+    build: fn(&NodeFixture, Option<&str>) -> Call,
+}
+
+const fn row(
+    op: &'static str,
+    needed: Access,
+    build: fn(&NodeFixture, Option<&str>) -> Call,
+) -> NodeRow {
+    NodeRow {
+        op,
+        needed,
+        setup: None,
+        allowed: Allowed::Success,
+        build,
+    }
+}
+
+const fn with_setup(mut r: NodeRow, setup: Setup) -> NodeRow {
+    r.setup = Some(setup);
+    r
+}
+
+const fn or(mut r: NodeRow, statuses: &'static [u16]) -> NodeRow {
+    r.allowed = Allowed::Or(statuses);
+    r
+}
+
+/// The node rows: every operation addressed by a file, folder, version, permission, link or
+/// file request, with the level the access-control spec requires.
+fn node_rows() -> Vec<NodeRow> {
+    use Access::{Manage, Read, Write};
+    vec![
+        row("getFile", Read, |f, _| Call::get(f.file_path(""))),
+        row("listFiles", Read, |f, _| {
+            Call::get(format!("/v1/files?parentId={}", f.shared.id))
+        }),
+        row("downloadFile", Read, |f, _| {
+            Call::get(f.file_path("/content"))
+        }),
+        row("listVersions", Read, |f, _| {
+            Call::get(f.file_path("/versions"))
+        }),
+        row("getVersion", Read, |f, _| {
+            Call::get(f.file_path(&format!("/versions/{}", f.first_version())))
+        }),
+        row("updateFile", Read, |f, _| {
+            Call::new(Method::PATCH, f.file_path("")).json(json!({"starred": true}))
+        }),
+        row("updateFile", Write, |f, _| {
+            Call::new(Method::PATCH, f.file_path("")).json(json!({"name": "renamed.txt"}))
+        }),
+        row("updateFile", Write, |f, _| {
+            Call::new(Method::PATCH, f.file_path(""))
+                .json(json!({"parentId": f.dest.id.to_string()}))
+        }),
+        row("updateFile", Manage, |f, _| {
+            Call::new(Method::PATCH, format!("/v1/files/{}", f.dest.id))
+                .json(json!({"confidential": true}))
+        }),
+        row("copyFile", Write, |f, _| {
+            Call::new(Method::POST, f.file_path("/copy"))
+                .json(json!({"parentId": f.dest.id.to_string()}))
+        }),
+        row("trashFile", Write, |f, _| {
+            Call::new(Method::POST, f.file_path("/trash"))
+        }),
+        row("restoreFile", Write, |f, _| {
+            Call::new(Method::POST, format!("/v1/files/{}/restore", f.trashed.id))
+        }),
+        row("deleteFile", Manage, |f, _| {
+            Call::new(Method::DELETE, format!("/v1/files/{}", f.trashed.id))
+        }),
+        row("createFile", Write, |f, _| {
+            Call::new(Method::POST, "/v1/files")
+                .json(json!({"kind": "folder", "parentId": f.shared.id.to_string(), "name": "new"}))
+        }),
+        row("createUpload", Write, |f, _| tus_create(f.shared.id)),
+        row("updateVersion", Write, |f, _| {
+            Call::new(
+                Method::PATCH,
+                f.file_path(&format!("/versions/{}", f.first_version())),
+            )
+            .json(json!({"label": "draft"}))
+        }),
+        row("restoreVersion", Write, |f, _| {
+            let path = format!("/versions/{}/restore", f.first_version());
+            Call::new(Method::POST, f.file_path(&path))
+        }),
+        row("deleteVersion", Manage, |f, _| {
+            let path = format!("/versions/{}", f.first_version());
+            Call::new(Method::DELETE, f.file_path(&path))
+        }),
+    ]
+    .into_iter()
+    .chain(sharing_rows())
+    .collect()
+}
+
+/// Phase 2: sharing (W3-SHARING), links (W3-LINKS), file requests (W3-REQUESTS).
+fn sharing_rows() -> Vec<NodeRow> {
+    use Access::{Manage, Read, Write};
+    vec![
+        row("listPermissions", Read, |f, _| {
+            Call::get(f.file_path("/permissions"))
+        }),
+        row("createPermission", Manage, |f, _| {
+            Call::new(Method::POST, f.file_path("/permissions"))
+                .json(json!({"subject": {"type": "user", "id": f.stranger}, "role": "viewer"}))
+        }),
+        with_setup(
+            row("updatePermission", Manage, |f, id| {
+                Call::new(
+                    Method::PATCH,
+                    f.file_path(&format!("/permissions/{}", id.unwrap())),
+                )
+                .json(json!({"role": "commenter"}))
+            }),
+            Setup::Permission,
+        ),
+        with_setup(
+            row("deletePermission", Manage, |f, id| {
+                Call::new(
+                    Method::DELETE,
+                    f.file_path(&format!("/permissions/{}", id.unwrap())),
+                )
+            }),
+            Setup::Permission,
+        ),
+        // The drive owner transferring to themselves: 400.
+        or(
+            row("transferOwnership", Manage, |f, _| {
+                Call::new(Method::POST, f.file_path("/transfer-ownership"))
+                    .json(json!({"newOwner": f.drive_owner}))
+            }),
+            &[400],
+        ),
+        row("listLinks", Manage, |f, _| Call::get(f.file_path("/links"))),
+        row("createLink", Manage, |f, _| {
+            Call::new(Method::POST, f.file_path("/links")).json(json!({"role": "view"}))
+        }),
+        with_setup(
+            row("revokeLink", Manage, |_, id| {
+                Call::new(Method::DELETE, format!("/v1/links/{}", id.unwrap()))
+            }),
+            Setup::Link,
+        ),
+        row("listFileRequests", Manage, |f, _| {
+            Call::get(format!("/v1/folders/{}/requests", f.shared.id))
+        }),
+        row("createFileRequest", Write, |f, _| {
+            Call::new(
+                Method::POST,
+                format!("/v1/folders/{}/requests", f.shared.id),
+            )
+            .json(json!({"title": "Receipts"}))
+        }),
+        with_setup(
+            row("updateFileRequest", Manage, |_, id| {
+                Call::new(Method::PATCH, format!("/v1/requests/{}", id.unwrap()))
+                    .json(json!({"title": "Invoices"}))
+            }),
+            Setup::FileRequest,
+        ),
+        with_setup(
+            row("deleteFileRequest", Manage, |_, id| {
+                Call::new(Method::DELETE, format!("/v1/requests/{}", id.unwrap()))
+            }),
+            Setup::FileRequest,
+        ),
+    ]
+}
+
+/// What the matrix expects of `level` on a row needing `needed` (A15).
+fn expectation(level: Option<Access>, needed: Access) -> Expect {
+    match level {
+        None => Expect::NotFound,
+        Some(l) if !l.allows(needed) => Expect::Forbidden,
+        Some(_) => Expect::Allowed,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Expect {
+    NotFound,
+    Forbidden,
+    Allowed,
+}
+
+/// Whether `reply` meets `expect`; the message names what went wrong.
+fn judge(expect: Expect, allowed: Allowed, reply: &Reply) -> Result<(), String> {
+    let s = reply.status;
+    let ok = match expect {
+        Expect::NotFound => s == StatusCode::NOT_FOUND,
+        Expect::Forbidden => s == StatusCode::FORBIDDEN,
+        Expect::Allowed => match allowed {
+            Allowed::Success => s.is_success(),
+            Allowed::Or(statuses) => s.is_success() || statuses.contains(&s.as_u16()),
+        },
+    };
+    if ok {
+        return Ok(());
+    }
+    Err(format!("expected {expect:?}, got {s} {}", reply.body))
+}
+
+/// The operations whose route may still answer 501 because their stream has not landed: remove
+/// each one when its stream merges (a table fails while a listed operation answers otherwise).
+const PENDING: [&str; 19] = [
+    // W3-SHARING.
+    "listPermissions",
+    "createPermission",
+    "updatePermission",
+    "deletePermission",
+    "transferOwnership",
+    "listSharedWithMe",
+    "listGroups",
+    "createGroup",
+    "deleteGroup",
+    "listGroupMembers",
+    "putGroupMember",
+    "removeGroupMember",
+    // W3-LINKS.
+    "listLinks",
+    "createLink",
+    "revokeLink",
+    // W3-REQUESTS.
+    "listFileRequests",
+    "createFileRequest",
+    "updateFileRequest",
+    "deleteFileRequest",
+];
+
+/// Results of one table: failures, the operations run and those that answered 501.
+#[derive(Default)]
+struct Outcome {
+    failures: Vec<String>,
+    ran: BTreeSet<&'static str>,
+    pending: BTreeSet<&'static str>,
+}
+
+impl Outcome {
+    /// Records that `op` answered `status`; `false` when it was a 501, which ends the cell.
+    fn answered(&mut self, op: &'static str, status: StatusCode) -> bool {
+        self.ran.insert(op);
+        if status == StatusCode::NOT_IMPLEMENTED {
+            self.pending.insert(op);
+            return false;
+        }
+        true
+    }
+
+    /// Panics on any failure, on a 501 outside [`PENDING`], and on an operation of
+    /// [`PENDING`] that no longer answers 501.
+    fn finish(mut self, table: &str) {
+        for op in &self.pending {
+            if !PENDING.contains(op) {
+                self.failures
+                    .push(format!("{op}: 501, but it is not pending"));
+            }
+        }
+        for op in PENDING {
+            if self.ran.contains(op) && !self.pending.contains(op) {
+                self.failures
+                    .push(format!("{op}: wired now, remove it from PENDING"));
+            }
+        }
+        assert!(
+            self.failures.is_empty(),
+            "{table}: {} failing cells:\n{}",
+            self.failures.len(),
+            self.failures.join("\n")
+        );
+    }
+}
+
+async fn node_cell(backend: &Backend, row: &NodeRow, role: NodeRole, out: &mut Outcome) {
+    let f = NodeFixture::new(backend, role).await;
+    let Some(id) = f.prepare(row.setup).await else {
+        out.answered(row.op, StatusCode::NOT_IMPLEMENTED);
+        f.graph.clean_up().await;
+        return;
+    };
+    let call = (row.build)(&f, id.as_deref());
+    let reply = send(&f.app, TOKEN, &call).await;
+    f.graph.clean_up().await;
+    if !out.answered(row.op, reply.status) {
+        return;
+    }
+    let expect = expectation(role.level(), row.needed);
+    if let Err(why) = judge(expect, row.allowed, &reply) {
+        let caller = &f.caller;
+        out.failures.push(format!(
+            "{} {} as {role:?} ({caller}): {why}",
+            call.method, row.op
+        ));
+    }
+}
+
+async fn node_table(backend: &Backend) -> Outcome {
+    let mut out = Outcome::default();
+    for row in node_rows() {
+        for role in NodeRole::ALL {
+            node_cell(backend, &row, role, &mut out).await;
+        }
+    }
+    out
+}
+
+/// Every role × every node operation, over the in-memory graph.
+#[tokio::test]
+async fn node_operations_answer_by_the_callers_level() {
+    node_table(&Backend::Fake).await.finish("node table");
+}
+
+/// The same table over a live Pyloros (skipped without its settings).
+#[tokio::test]
+async fn node_operations_answer_by_the_callers_level_on_pyloros() {
+    let Some(backend) = pyloros() else {
+        return;
+    };
+    node_table(&backend).await.finish("node table on Pyloros");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The drive table.
+
+struct DriveFixture {
+    graph: Arc<Recorder>,
+    app: axum::Router,
+    drive: Drive,
+    member: String,
+    /// Who `putDriveMember` adds: a real account on Pyloros, which refuses unknown users.
+    newcomer: String,
+    cursor: String,
+}
+
+impl DriveFixture {
+    async fn new(backend: &Backend, caller: DriveCaller) -> Self {
+        let graph = Recorder::new(backend.port());
+        let world = world_over(backend, &graph);
+        let subject = |c: DriveCaller| {
+            let (index, name) = c.account();
+            backend.user(index, name)
+        };
+        let organizer = subject(DriveCaller::Organizer);
+        let member = subject(DriveCaller::Member);
+        let (drive, root) = world.shared_drive("Team", &organizer).await;
+        world.add_member(drive.id, &member, DriveRole::Member).await;
+        let folder = seed_folder(&world, &root, "reports").await;
+
+        let mut tuples =
+            relationships::membership(&drive, &SubjectId::new(&organizer), DriveRole::Organizer)
+                .unwrap();
+        tuples.extend(
+            relationships::membership(&drive, &SubjectId::new(&member), DriveRole::Member).unwrap(),
+        );
+        tuples.extend(parents(&[&root, &folder]));
+        let viewer = user(&world, &subject(DriveCaller::FolderViewer));
+        tuples.push(
+            Relationship::grant(ObjectRef::node(&folder), ShareRole::Viewer, &viewer).unwrap(),
+        );
+        graph.seed(tuples).await;
+
+        let auth = FakeAuthenticator::default();
+        auth.insert(TOKEN, member_ctx(&world, &subject(caller)));
+        auth.insert(ORGANIZER_TOKEN, member_ctx(&world, &organizer));
+        let app = app_for(&world, auth);
+        let start = send(
+            &app,
+            ORGANIZER_TOKEN,
+            &Call::get("/v1/changes/start-cursor"),
+        )
+        .await;
+        let cursor = start.body["cursor"].as_str().unwrap().to_owned();
+        Self {
+            graph,
+            app,
+            drive,
+            member,
+            newcomer: subject(DriveCaller::Stranger),
+            cursor,
+        }
+    }
+}
+
+struct DriveRow {
+    op: &'static str,
+    needed: Access,
+    build: fn(&DriveFixture) -> Call,
+}
+
+fn drive_rows() -> Vec<DriveRow> {
+    use Access::{Manage, Read};
+    let r = |op, needed, build| DriveRow { op, needed, build };
+    vec![
+        r("getDrive", Read, |f: &DriveFixture| {
+            Call::get(format!("/v1/drives/{}", f.drive.id))
+        }),
+        r("updateDrive", Manage, |f: &DriveFixture| {
+            Call::new(Method::PATCH, format!("/v1/drives/{}", f.drive.id))
+                .json(json!({"name": "Renamed"}))
+        }),
+        r("listDriveMembers", Read, |f: &DriveFixture| {
+            Call::get(format!("/v1/drives/{}/members", f.drive.id))
+        }),
+        r("putDriveMember", Manage, |f: &DriveFixture| {
+            let path = format!("/v1/drives/{}/members/{}", f.drive.id, f.newcomer);
+            Call::new(Method::PUT, path).json(json!({"role": "member"}))
+        }),
+        r("removeDriveMember", Manage, |f: &DriveFixture| {
+            let path = format!("/v1/drives/{}/members/{}", f.drive.id, f.member);
+            Call::new(Method::DELETE, path)
+        }),
+        r("listTrash", Read, |f: &DriveFixture| {
+            Call::get(format!("/v1/trash?driveId={}", f.drive.id))
+        }),
+        r("emptyTrash", Manage, |f: &DriveFixture| {
+            Call::new(Method::DELETE, format!("/v1/trash?driveId={}", f.drive.id))
+        }),
+        r("listChanges", Read, |f: &DriveFixture| {
+            Call::get(format!(
+                "/v1/changes?cursor={}&driveId={}",
+                f.cursor, f.drive.id
+            ))
+        }),
+    ]
+}
+
+async fn drive_table(backend: &Backend) -> Outcome {
+    let mut out = Outcome::default();
+    for row in drive_rows() {
+        for caller in DriveCaller::ALL {
+            let f = DriveFixture::new(backend, caller).await;
+            let call = (row.build)(&f);
+            let reply = send(&f.app, TOKEN, &call).await;
+            f.graph.clean_up().await;
+            if !out.answered(row.op, reply.status) {
+                continue;
+            }
+            let expect = expectation(caller.level(), row.needed);
+            if let Err(why) = judge(expect, Allowed::Success, &reply) {
+                out.failures
+                    .push(format!("{} as {caller:?}: {why}", row.op));
+            }
+        }
+    }
+    out
+}
+
+/// Every drive role × every drive-addressed operation, over the in-memory graph. A grant on a
+/// folder of the drive opens no drive-level operation (404).
+#[tokio::test]
+async fn drive_operations_answer_by_the_callers_drive_role() {
+    drive_table(&Backend::Fake).await.finish("drive table");
+}
+
+#[tokio::test]
+async fn drive_operations_answer_by_the_callers_drive_role_on_pyloros() {
+    let Some(backend) = pyloros() else {
+        return;
+    };
+    drive_table(&backend).await.finish("drive table on Pyloros");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Product permissions, caller-scoped operations and upload sessions (no node level involved).
+
+/// Token roles of the product table (task 3.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenRole {
+    Admin,
+    Member,
+    Guest,
+}
+
+impl TokenRole {
+    const ALL: [TokenRole; 3] = [TokenRole::Admin, TokenRole::Member, TokenRole::Guest];
+
+    fn ctx(self, world: &FakeWorld) -> RequestContext {
+        match self {
+            TokenRole::Admin => world.admin_ctx("root"),
+            TokenRole::Member => world.ctx("bob"),
+            TokenRole::Guest => {
+                let mut ctx = world.ctx("gina");
+                ctx.roles = [Role::Guest].into();
+                ctx.permissions = rustdrive_application::auth::roles::permissions_for(&ctx.roles);
+                ctx
+            }
+        }
+    }
+
+    /// The access-control spec's table, written out rather than derived from the server's
+    /// role mapping: members and admins create shared drives, guests do not (task 3.5); only
+    /// admins hold the `drive.admin.*` permissions.
+    fn holds(self, permission: Permission) -> bool {
+        match permission {
+            Permission::CreateSharedDrive => self != TokenRole::Guest,
+            _ => self == TokenRole::Admin,
+        }
+    }
+}
+
+struct ProductRow {
+    op: &'static str,
+    permission: Permission,
+    allowed: Allowed,
+    call: fn() -> Call,
+}
+
+fn product_rows() -> Vec<ProductRow> {
+    use Permission::{AdminAudit, AdminGroups, AdminJobs, AdminKeys, CreateSharedDrive};
+    let r = |op, permission, allowed, call| ProductRow {
+        op,
+        permission,
+        allowed,
+        call,
+    };
+    let strict = Allowed::Success;
+    // An admin reaches the use case, which finds no such job or group.
+    let unknown = Allowed::Or(&[404]);
+    vec![
+        r("createDrive", CreateSharedDrive, strict, || {
+            Call::new(Method::POST, "/v1/drives").json(json!({"name": "Team"}))
+        }),
+        r("listAudit", AdminAudit, strict, || {
+            Call::get("/v1/admin/audit")
+        }),
+        r("exportAudit", AdminAudit, strict, || {
+            Call::get("/v1/admin/audit/export")
+        }),
+        r("verifyAudit", AdminAudit, strict, || {
+            Call::new(Method::POST, "/v1/admin/audit/verify").json(json!({}))
+        }),
+        r("listJobs", AdminJobs, strict, || {
+            Call::get("/v1/admin/jobs?state=dead")
+        }),
+        r("requeueJob", AdminJobs, unknown, || {
+            Call::new(
+                Method::POST,
+                "/v1/admin/jobs/00000000-0000-0000-0000-00000000beef/requeue",
+            )
+        }),
+        r("keyStatus", AdminKeys, strict, || {
+            Call::get("/v1/admin/keys")
+        }),
+        r("rotateKeys", AdminKeys, strict, || {
+            Call::new(Method::POST, "/v1/admin/keys/rotate")
+        }),
+        // Without its confirmation a tenant shred is refused.
+        r("shredKeys", AdminKeys, Allowed::Or(&[400]), || {
+            Call::new(Method::POST, "/v1/admin/keys/shred").json(json!({"target": "tenant"}))
+        }),
+        r("listGroups", AdminGroups, strict, || {
+            Call::get("/v1/admin/groups")
+        }),
+        r("createGroup", AdminGroups, strict, || {
+            Call::new(Method::POST, "/v1/admin/groups").json(json!({"name": "Finance"}))
+        }),
+        r("deleteGroup", AdminGroups, unknown, || {
+            Call::new(
+                Method::DELETE,
+                "/v1/admin/groups/00000000-0000-0000-0000-00000000beef",
+            )
+        }),
+        r("listGroupMembers", AdminGroups, unknown, || {
+            Call::get("/v1/admin/groups/00000000-0000-0000-0000-00000000beef/members")
+        }),
+        r("putGroupMember", AdminGroups, unknown, || {
+            Call::new(
+                Method::PUT,
+                "/v1/admin/groups/00000000-0000-0000-0000-00000000beef/members/bob",
+            )
+        }),
+        r("removeGroupMember", AdminGroups, unknown, || {
+            Call::new(
+                Method::DELETE,
+                "/v1/admin/groups/00000000-0000-0000-0000-00000000beef/members/bob",
+            )
+        }),
+    ]
+}
+
+/// Task 3.5: product permissions come from the token's roles; a guest creates no shared drive
+/// and only an admin reads the audit log. Missing ones answer 403 and never reach a resource.
+#[tokio::test]
+async fn product_operations_answer_by_the_tokens_permissions() {
+    let mut out = Outcome::default();
+    for row in product_rows() {
+        for role in TokenRole::ALL {
+            let world = FakeWorld::new();
+            provision_keys(&world).await;
+            let auth = FakeAuthenticator::default();
+            auth.insert(TOKEN, role.ctx(&world));
+            let app = app_for(&world, auth);
+            let reply = send(&app, TOKEN, &(row.call)()).await;
+            if !out.answered(row.op, reply.status) {
+                continue;
+            }
+            let expect = if role.holds(row.permission) {
+                Expect::Allowed
+            } else {
+                Expect::Forbidden
+            };
+            if let Err(why) = judge(expect, row.allowed, &reply) {
+                out.failures.push(format!("{} as {role:?}: {why}", row.op));
+            }
+        }
+    }
+    out.finish("product table");
+}
+
+/// Caller-scoped operations answer every role, each with what it may see, and an upload
+/// session belongs to its creator alone: anyone else gets 404, whatever their level on the
+/// target folder.
+#[tokio::test]
+async fn caller_scoped_operations_and_upload_sessions() {
+    let mut out = Outcome::default();
+    for role in NodeRole::ALL {
+        let f = NodeFixture::new(&Backend::Fake, role).await;
+        let start = send(&f.app, TOKEN, &Call::get("/v1/changes/start-cursor")).await;
+        let cursor = start.body["cursor"].as_str().unwrap_or_default().to_owned();
+        let session = f
+            .prepare(Some(Setup::UploadSession))
+            .await
+            .unwrap()
+            .unwrap();
+        let creator = role == NodeRole::DriveOwner;
+        let rows: Vec<(&'static str, Call, Expect)> = vec![
+            (
+                "startCursor",
+                Call::get("/v1/changes/start-cursor"),
+                Expect::Allowed,
+            ),
+            (
+                "listChanges",
+                Call::get(format!("/v1/changes?cursor={cursor}")),
+                Expect::Allowed,
+            ),
+            ("listDrives", Call::get("/v1/drives"), Expect::Allowed),
+            (
+                "listSharedWithMe",
+                Call::get("/v1/shared-with-me"),
+                Expect::Allowed,
+            ),
+            (
+                "uploadOptions",
+                Call::new(Method::OPTIONS, "/v1/uploads"),
+                Expect::Allowed,
+            ),
+            (
+                "uploadOffset",
+                Call::new(Method::HEAD, session.clone()).header("tus-resumable", "1.0.0"),
+                if creator {
+                    Expect::Allowed
+                } else {
+                    Expect::NotFound
+                },
+            ),
+            (
+                "appendChunk",
+                Call::new(Method::PATCH, session.clone())
+                    .header("tus-resumable", "1.0.0")
+                    .header("content-type", "application/offset+octet-stream")
+                    .header("content-length", "3")
+                    .header("upload-offset", "0")
+                    .bytes(b"abc"),
+                if creator {
+                    Expect::Allowed
+                } else {
+                    Expect::NotFound
+                },
+            ),
+            (
+                "terminateUpload",
+                Call::new(Method::DELETE, session.clone()).header("tus-resumable", "1.0.0"),
+                if creator {
+                    Expect::Allowed
+                } else {
+                    Expect::NotFound
+                },
+            ),
+        ];
+        for (op, call, expect) in rows {
+            let reply = send(&f.app, TOKEN, &call).await;
+            if !out.answered(op, reply.status) {
+                continue;
+            }
+            if let Err(why) = judge(expect, Allowed::Success, &reply) {
+                out.failures.push(format!("{op} as {role:?}: {why}"));
+            }
+        }
+        let _ = (&f.world, &f.drive_owner);
+    }
+    out.finish("caller-scoped table");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Coverage.
+
+/// Public token routes: no caller role is involved, the token alone decides (their negative
+/// tests are in the share-link and file-request suites).
+const TOKEN_ADDRESSED: [&str; 4] = [
+    "openLink",
+    "downloadLinkContent",
+    "openFileRequest",
+    "uploadToFileRequest",
+];
+
+/// Every operation of the OpenAPI document is in a table above or token-addressed.
+#[test]
+fn every_operation_has_a_row() {
+    let doc: Value =
+        serde_json::from_str(include_str!("../../../../openapi/rustdrive.json")).unwrap();
+    let mut covered: BTreeSet<&str> = node_rows().iter().map(|r| r.op).collect();
+    covered.extend(drive_rows().iter().map(|r| r.op));
+    covered.extend(product_rows().iter().map(|r| r.op));
+    covered.extend([
+        "startCursor",
+        "listChanges",
+        "listDrives",
+        "listSharedWithMe",
+        "uploadOptions",
+        "uploadOffset",
+        "appendChunk",
+        "terminateUpload",
+    ]);
+    covered.extend(TOKEN_ADDRESSED);
+    let mut missing = Vec::new();
+    for item in doc["paths"].as_object().unwrap().values() {
+        for op in item.as_object().unwrap().values() {
+            if let Some(id) = op["operationId"].as_str()
+                && !covered.contains(id)
+            {
+                missing.push(id.to_owned());
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "operations without a matrix row: {missing:?}"
+    );
+}

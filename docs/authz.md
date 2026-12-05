@@ -26,7 +26,7 @@ Every query of the `AuthzPort` and of every repository is scoped to the caller's
 | `drive.admin.jobs` | List and requeue background jobs | yes | no | no |
 | `drive.admin.groups` | Create and delete groups and change their members (`/v1/admin/groups`, phase 2) | yes | no | no |
 
-A token's `org_permissions` can grant any of them on top of the table.
+A token's `org_permissions` can grant any of them on top of the table. A caller without the permission gets **403** `forbidden` and an `authz.denied` event (below).
 
 ## Phase 1 access rule (interim)
 
@@ -65,7 +65,7 @@ Decision A15 decides which status a denial gets:
 Every denial also writes an `authz.denied` event (decision A5), whether it is a 404, a 403 or a missing product permission:
 
 - The event is recorded in the caller's own resolved tenant, even when the probed ID belongs to another tenant. The target is a payload field (`target_kind`, `target`, `needed`) and never a foreign key, so the event records nothing about the other tenant.
-- Node and drive denials also carry `outcome: denied` and, where the use case names it, the attempted `operation` (a download records `file.download`). They never carry file content or names.
+- Every denial carries `outcome: denied` and, where the use case names it, the attempted `operation` (a download records `file.download`, a job requeue `jobs.requeue`). A missing product permission has `target_kind: permission` and the permission as `target` and `needed`. Denials never carry file content or names.
 - It is flagged `audited`, so the audit writer appends it to the tenant's hash chain.
 - It is hidden from the change feed.
 
@@ -111,6 +111,33 @@ Phase 2 replaces the interim adapter with a Pyloros ReBAC adapter behind the sam
 An undetermined decision or an unreachable Pyloros is 503 `unavailable`, never a denial: no `authz.denied` event is written. Objects of another tenant answer "no access" without a call.
 
 The relationships that express phase-1 access are in `authz/relationships.rs`: a personal drive's owner and a shared drive's organizers are `drive#organizer`; a member is `drive#member` plus an `editor` grant on the root folder; every node has a `parent` relation to its folder, and a root folder to its drive. The outbox and `rebac_backfill` write exactly these.
+
+### What each operation needs
+
+| Operation | Needs |
+| --- | --- |
+| Get, list versions, download (any version) | `read` on the node |
+| Rename, describe, upload a new version, update or restore a version, trash, restore | `write` on the node (a new file: on its folder) |
+| Star | `read` on the node |
+| Set the confidential flag, delete a version | `manage` on the node |
+| Move | `write` on the node, on its current folder and on the destination folder. A destination the caller cannot read is 404; their own current folder, even unreadable, is 403. A node moved by someone else while the request was checked answers 409 `conflict` |
+| Copy | `read` on the source, `write` on the destination folder |
+| Delete for good, empty the trash | `manage` on the node (the trash: on the drive) |
+
+A quarantined node (decision B9) has no access on any read path, under both backends: it is missing from listings, the change feed, get, download and version reads until it is released.
+
+### Listings
+
+`GET /v1/files?parentId=...` asks the graph once for the folder:
+
+- **Folder readable.** Every child is readable through its `parent` relation, so the page is read as is, with no check per child.
+- **Folder not readable** (the caller holds grants on some of its children only). Without read on the folder, a child is readable only through a direct grant on it, so the candidates are the children with a `share_index` row of the caller, of any group or of the organization (`TreeRepo::shared_children`, driven by the share index: the cost follows the grants, not the size of the folder). They are read 100 at a time in the listing's order, each batch checked with one bulk check (one `read` item per child), and the unreadable ones dropped until the page is full, the candidates end, or 1,000 candidates were checked in this request. The next page token is the position of the last child checked, taken from that child's own sort key, so a child is never skipped or listed twice, even when children before it are added or removed or its grant changes between pages. A page can hold fewer than `pageSize` children, even none, while a `nextPageToken` follows. A first page with no readable child answers 404 (decision A15): a caller with no grant in the folder gets it at once, whatever the folder's size. A caller whose readable children all come after the first 1,000 candidates of a folder they cannot read also gets 404 on the first page, and finds them in `GET /v1/shared-with-me`.
+
+`crates/bin/rustdrive/tests/listing_perf.rs` (task 3.7) lists a folder of 1,000 children 100 per page over PostgreSQL and `RebacAuthz`, as its owner and as a caller holding grants on every other child; the spec's budget is 150 ms per page at the 99th percentile. In CI the graph answers instantly, so the test measures Rustdrive's own share and asserts the budget for both callers, and that the filter sends one bulk check per 100 candidates (never one check per child). On a live Pyloros v0.1.0 on the same host the owner's pages stay around 10 ms; a grantee's cold pages take 200-250 ms, because two cold `check/bulk` calls of 100 items take 100-190 ms each there. Warm pages (decision cache) take about 10 ms. The live run reports those numbers and asserts only the owner's budget.
+
+### Authorization matrix
+
+`crates/interfaces/http/tests/authz_matrix.rs` (task 3.1) calls every operation of `openapi/rustdrive.json` as each role and checks the status: node roles (drive owner, owner, editor, commenter, viewer, stranger), drive roles (organizer, member, viewer of one folder, stranger) and product roles (admin, member, guest). A target the role cannot read answers 404, a readable one it may not change 403. A test fails when an operation has no row. It runs over `RebacAuthz` with the in-memory graph in `cargo test`, and against a live Pyloros with `tests/pyloros/authz_matrix.py` ([pyloros.md](pyloros.md#tests)). Only the operations listed in its `PENDING` constant (those of streams not merged yet) may answer 501: a 501 from any other operation fails, and so does a listed operation that no longer answers 501, so the list is pruned as each stream lands. The product table's expectations are written out (members and admins create shared drives, guests do not; only admins hold `drive.admin.*`), not derived from the server's role mapping.
 
 The phase-1 use-case and API suites run over `RebacAuthz` too: with `RUSTDRIVE_TEST_AUTHZ=rebac`, `FakeWorld` wires `RebacAuthz` over `MirroredRebac`, an in-memory graph computed from those relationships for the fake database's drives, members and nodes. CI runs it as the `test-rebac-authz` job ([ci.md](ci.md)).
 

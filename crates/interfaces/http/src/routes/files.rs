@@ -20,6 +20,10 @@ use crate::state::AppState;
 /// List a folder's children.
 ///
 /// Folders first by default, then by `orderBy`; trashed children only with `trashed=true`.
+/// Only children the caller can read are listed. In a folder the caller cannot read (they hold
+/// grants on some children only) a page can be short, even empty, while `nextPageToken` is
+/// present: only a missing `nextPageToken` ends the listing. A folder the caller cannot read and
+/// holds nothing readable in answers 404.
 #[utoipa::path(
     get,
     path = "/v1/files",
@@ -128,8 +132,10 @@ pub(crate) async fn get_file(
 
 /// Rename, move, star, describe, or mark a folder confidential.
 ///
-/// Honors `If-Match`. Moving checks for cycles and the nesting limit; marking confidential
-/// needs manage access.
+/// Honors `If-Match`. Starring needs read access, renaming and describing write access, and
+/// marking confidential manage access. A move needs write access on the file, on its current
+/// folder and on the destination folder, and checks for cycles and the nesting limit; a file
+/// moved by someone else while the move was being checked answers 409 `conflict`.
 #[utoipa::path(
     patch,
     path = "/v1/files/{fileId}",

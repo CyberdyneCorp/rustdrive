@@ -9,7 +9,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use rustdrive_domain::{Access, DriveId, NodeId};
+use rustdrive_domain::{Access, DriveId, Node, NodeId};
 
 use crate::context::RequestContext;
 use crate::error::AppError;
@@ -35,6 +35,21 @@ pub trait AuthzPort: Send + Sync + fmt::Debug {
             out.push(self.node_access(ctx, *node).await?);
         }
         Ok(out)
+    }
+
+    /// Whether the caller can read each of `nodes`, in input order (listing and change-feed
+    /// filters). `nodes` were read from the [`crate::ports::TreeRepo`] in the caller's tenant,
+    /// so quarantined nodes (decision B9) never reach this method; an implementation need not
+    /// read them again. The `ReBAC` adapter asks one `read` item per node, up to 100 per bulk
+    /// check (design D-2.5).
+    async fn readable_nodes(
+        &self,
+        ctx: &RequestContext,
+        nodes: &[Node],
+    ) -> Result<Vec<bool>, AppError> {
+        let ids: Vec<NodeId> = nodes.iter().map(|n| n.id).collect();
+        let levels = self.nodes_access(ctx, &ids).await?;
+        Ok(levels.into_iter().map(|level| level.is_some()).collect())
     }
 
     /// The caller's access to a whole drive.

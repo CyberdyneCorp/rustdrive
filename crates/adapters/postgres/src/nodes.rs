@@ -8,9 +8,9 @@
 //! Listings page by keyset: the cursor is the last row's sort key and ID. Names compare byte
 //! for byte (`COLLATE "C"`), like `NodeName`.
 //!
-//! Quarantined nodes (`nodes.quarantined`, decision B9) are filtered out of `get`,
-//! `get_for_update`, `find_child`, `list_children` and `list_subtree`; only
-//! `get_quarantined_for_update` and `quarantined_before` read them.
+//! Quarantined nodes (`nodes.quarantined`, decision B9) are filtered out of `get`, `get_many`,
+//! `get_for_update`, `find_child`, `list_children`, `shared_children` and `list_subtree`; only
+//! `get_quarantined_for_update`, `quarantined_before` and `quarantined_among` read them.
 
 use std::collections::BTreeMap;
 
@@ -279,6 +279,66 @@ impl ChildKeyset {
     }
 }
 
+/// Pushes `WITH shared AS (...)`: the nodes carrying a `share_index` row of `user`, of any
+/// group or of the organization. Materialized, so a join with it is driven by the grants
+/// (`share_index_listing`) and costs the same whatever the size of the folders they are in.
+fn push_shared(qb: &mut QueryBuilder<Postgres>, tenant: TenantId, user: &SubjectId) {
+    qb.push(
+        "WITH shared AS MATERIALIZED (SELECT DISTINCT node_id FROM share_index WHERE tenant_id = ",
+    );
+    qb.push_bind(tenant.as_uuid());
+    qb.push(" AND (subject_kind IN ('group', 'org') OR (subject_kind = 'user' AND subject_id = ");
+    qb.push_bind(user.as_str().to_owned());
+    qb.push("))) ");
+}
+
+/// A folder listing: every child, or only those `shared_with` may read ([`push_shared`]).
+struct Listing<'a> {
+    tenant: TenantId,
+    parent: NodeId,
+    query: ChildQuery,
+    shared_with: Option<&'a SubjectId>,
+}
+
+impl Listing<'_> {
+    async fn read(
+        &self,
+        conn: &mut PgConnection,
+        page: &PageRequest,
+    ) -> Result<Page<Node>, AppError> {
+        let keyset = ChildKeyset { query: self.query };
+        let mut qb = QueryBuilder::<Postgres>::new("");
+        if let Some(user) = self.shared_with {
+            push_shared(&mut qb, self.tenant, user);
+        }
+        qb.push(format!("SELECT {COLUMNS} FROM nodes WHERE tenant_id = "));
+        qb.push_bind(self.tenant.as_uuid());
+        if self.shared_with.is_some() {
+            qb.push(" AND id IN (SELECT node_id FROM shared)");
+        }
+        qb.push(" AND parent_id = ")
+            .push_bind(self.parent.as_uuid());
+        qb.push(" AND NOT quarantined");
+        qb.push(if self.query.trashed {
+            " AND trashed_at IS NOT NULL"
+        } else {
+            " AND trashed_at IS NULL"
+        });
+        if let Some(cursor) = &page.after {
+            keyset.push_after(&mut qb, cursor)?;
+        }
+        let direction = keyset.direction();
+        qb.push(format!(
+            " ORDER BY {} ASC, {} {direction}, id {direction} LIMIT ",
+            keyset.group_sql(),
+            keyset.key_sql()
+        ));
+        qb.push_bind(i64::from(page.limit) + 1);
+        let rows: Vec<NodeRow> = qb.build_query_as().fetch_all(conn).await.map_err(db_err)?;
+        Ok(page_of(into_nodes(rows)?, page, |n| keyset.cursor(n)))
+    }
+}
+
 #[async_trait]
 impl TreeRepo for PgTx {
     async fn get(&mut self, tenant: TenantId, id: NodeId) -> Result<Option<Node>, AppError> {
@@ -349,34 +409,85 @@ impl TreeRepo for PgTx {
         query: &ChildQuery,
         page: &PageRequest,
     ) -> Result<Page<Node>, AppError> {
-        let keyset = ChildKeyset { query: *query };
+        let listing = Listing {
+            tenant,
+            parent,
+            query: *query,
+            shared_with: None,
+        };
+        listing.read(self.conn(), page).await
+    }
+
+    fn child_cursor(&self, query: &ChildQuery, node: &Node) -> PageCursor {
+        PageCursor(ChildKeyset { query: *query }.cursor(node))
+    }
+
+    async fn shared_children(
+        &mut self,
+        tenant: TenantId,
+        parent: NodeId,
+        user: &SubjectId,
+        query: &ChildQuery,
+        page: &PageRequest,
+    ) -> Result<Page<Node>, AppError> {
+        let listing = Listing {
+            tenant,
+            parent,
+            query: *query,
+            shared_with: Some(user),
+        };
+        listing.read(self.conn(), page).await
+    }
+
+    async fn shared_drives(
+        &mut self,
+        tenant: TenantId,
+        user: &SubjectId,
+    ) -> Result<Vec<DriveId>, AppError> {
+        let mut qb = QueryBuilder::<Postgres>::new("");
+        push_shared(&mut qb, tenant, user);
+        qb.push("SELECT DISTINCT n.drive_id FROM shared s JOIN nodes n ON n.tenant_id = ");
+        qb.push_bind(tenant.as_uuid()).push(" AND n.id = s.node_id");
+        let drives: Vec<Uuid> = qb
+            .build_query_scalar()
+            .fetch_all(self.conn())
+            .await
+            .map_err(db_err)?;
+        Ok(drives.into_iter().map(DriveId::from_uuid).collect())
+    }
+
+    async fn get_many(&mut self, tenant: TenantId, ids: &[NodeId]) -> Result<Vec<Node>, AppError> {
+        let ids: Vec<Uuid> = ids.iter().map(NodeId::as_uuid).collect();
         let mut qb = QueryBuilder::<Postgres>::new(format!(
             "SELECT {COLUMNS} FROM nodes WHERE tenant_id = "
         ));
         qb.push_bind(tenant.as_uuid());
-        qb.push(" AND parent_id = ").push_bind(parent.as_uuid());
-        qb.push(" AND NOT quarantined");
-        qb.push(if query.trashed {
-            " AND trashed_at IS NOT NULL"
-        } else {
-            " AND trashed_at IS NULL"
-        });
-        if let Some(cursor) = &page.after {
-            keyset.push_after(&mut qb, cursor)?;
-        }
-        let direction = keyset.direction();
-        qb.push(format!(
-            " ORDER BY {} ASC, {} {direction}, id {direction} LIMIT ",
-            keyset.group_sql(),
-            keyset.key_sql()
-        ));
-        qb.push_bind(i64::from(page.limit) + 1);
+        qb.push(" AND id = ANY(")
+            .push_bind(ids)
+            .push(") AND NOT quarantined");
         let rows: Vec<NodeRow> = qb
             .build_query_as()
             .fetch_all(self.conn())
             .await
             .map_err(db_err)?;
-        Ok(page_of(into_nodes(rows)?, page, |n| keyset.cursor(n)))
+        into_nodes(rows)
+    }
+
+    async fn quarantined_among(
+        &mut self,
+        tenant: TenantId,
+        ids: &[NodeId],
+    ) -> Result<Vec<NodeId>, AppError> {
+        let ids: Vec<Uuid> = ids.iter().map(NodeId::as_uuid).collect();
+        let found: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM nodes WHERE tenant_id = $1 AND id = ANY($2) AND quarantined",
+        )
+        .bind(tenant.as_uuid())
+        .bind(&ids)
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(found.into_iter().map(NodeId::from_uuid).collect())
     }
 
     async fn ancestors(&mut self, tenant: TenantId, id: NodeId) -> Result<Vec<NodeId>, AppError> {

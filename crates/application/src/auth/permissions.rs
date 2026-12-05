@@ -3,47 +3,27 @@
 //! A caller lacking a permission gets 403 `forbidden`, and the denial is written as an
 //! `authz.denied` event in the caller's tenant (audited, hidden from the change feed).
 
-use rustdrive_domain::{EventKind, NewEvent, Permission};
+use rustdrive_domain::Permission;
 
 use crate::context::RequestContext;
 use crate::error::AppError;
-use crate::usecases::Services;
+use crate::usecases::{Services, access};
 
-/// Fails with 403 unless the caller holds `permission`, recording the denial.
+/// Fails with 403 unless the caller holds `permission`, recording the denial with outcome
+/// `denied` ([`access::require_permission`]).
 pub async fn authorize_permission(
     s: &Services,
     ctx: &RequestContext,
     permission: Permission,
 ) -> Result<(), AppError> {
-    match ctx.require_permission(permission) {
-        Ok(()) => Ok(()),
-        Err(denied) => {
-            record_denial(s, ctx, permission).await?;
-            Err(denied)
-        }
-    }
-}
-
-async fn record_denial(
-    s: &Services,
-    ctx: &RequestContext,
-    permission: Permission,
-) -> Result<(), AppError> {
-    let event = NewEvent::new(
-        ctx.tenant,
-        EventKind::AuthzDenied,
-        Some(ctx.subject.clone()),
-    )
-    .field("target_kind", "permission")
-    .field("needed", permission.as_str());
-    let mut tx = s.uow.begin().await?;
-    tx.events().append(&event).await?;
-    tx.commit().await
+    access::require_permission(s, ctx, permission).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustdrive_domain::EventKind;
+
     use crate::fakes::FakeWorld;
 
     #[tokio::test]
@@ -73,5 +53,6 @@ mod tests {
         assert_eq!(denials[0].tenant, ctx.tenant);
         assert_eq!(denials[0].payload["target_kind"], "permission");
         assert_eq!(denials[0].payload["needed"], "drive.admin.keys");
+        assert_eq!(denials[0].payload["outcome"], "denied");
     }
 }

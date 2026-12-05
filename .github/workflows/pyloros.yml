@@ -17,6 +17,9 @@ on:
       - crates/application/src/ports/rebac.rs
       - crates/domain/src/rebac.rs
       - crates/application/src/fakes/rebac.rs
+      - crates/application/src/authz/**
+      - crates/interfaces/http/tests/authz_matrix.rs
+      - crates/bin/rustdrive/tests/listing_perf.rs
       - web/tests/stack/clone-pyloros.sh
       - .github/actions/setup-rust/**
       - .github/workflows/pyloros.yml
@@ -103,6 +106,13 @@ jobs:
       # evaluator runs the same list in ci.yml's cargo test).
       - name: ReBAC adapter contract suite
         run: python3 tests/pyloros/rebac_contract.py
+      # Tasks 3.1, 3.7: every role against every endpoint, and the listing budget, on live
+      # Pyloros. The script creates the matrix's users and removes them again.
+      - name: Authorization matrix and listing budget on Pyloros
+        env:
+          RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive
+          RUSTDRIVE_REQUIRE_DATABASE: "1"
+        run: python3 tests/pyloros/authz_matrix.py
       - name: The installed model matches the repo copy
         run: deploy/pyloros/setup.sh --check
       # Its own compose project on other ports: idempotency, --check after drift, role catalog.

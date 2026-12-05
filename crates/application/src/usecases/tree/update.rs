@@ -103,12 +103,18 @@ where
     ctx.require_scope(Scope::Write)?;
     let edit = Edit::parse(&cmd)?;
     access::authorize_node(s, ctx, cmd.id, cmd.needed()).await?;
-    if let Some(parent) = edit.parent {
-        access::authorize_node(s, ctx, parent, Access::Write).await?;
-    }
+    let source = match edit.parent {
+        Some(target) => Some(authorize_move(s, ctx, cmd.id, target).await?),
+        None => None,
+    };
 
     let mut tx = s.uow.begin().await?;
     let node = lock_node(tx.as_mut(), ctx.tenant, cmd.id).await?;
+    if source.is_some_and(|checked| node.parent != checked) {
+        return Err(AppError::conflict(
+            "the item moved while this request was checked; retry",
+        ));
+    }
     precondition(&node)?;
     let mut pending = Vec::new();
     if !edit.is_empty() {
@@ -128,6 +134,26 @@ where
     };
     s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(result)
+}
+
+/// A move needs `write` on the node (checked by the caller), on the folder it is in and on
+/// the destination (access-control spec). An unreadable destination is 404; a current folder
+/// without `write` is 403, since the caller reads the node in it. Returns the current folder,
+/// which the transaction must still find.
+async fn authorize_move(
+    s: &Services,
+    ctx: &RequestContext,
+    id: NodeId,
+    target: NodeId,
+) -> Result<Option<NodeId>, AppError> {
+    access::authorize_node(s, ctx, target, Access::Write).await?;
+    let mut tx = s.uow.begin().await?;
+    let from = reload(tx.as_mut(), ctx.tenant, id).await?.parent;
+    tx.rollback().await?;
+    if let Some(from) = from.filter(|f| *f != target) {
+        access::authorize_known_node(s, ctx, from, Access::Write).await?;
+    }
+    Ok(from)
 }
 
 /// Writes the edit and appends its event, if anything changed. Returns the outbox entries of
@@ -316,9 +342,11 @@ mod tests {
     use super::*;
     use rustdrive_domain::{DepthLimit, DriveRole};
 
-    use super::super::testing::{file, folder, stored};
+    use rustdrive_domain::ShareRole;
+
+    use super::super::testing::{file, folder, grant, stored};
     use crate::error::ErrorCode;
-    use crate::fakes::FakeWorld;
+    use crate::fakes::{FakeWorld, TestAuthz};
 
     async fn patch(world: &FakeWorld, who: &str, cmd: UpdateNode) -> Result<NodeView, AppError> {
         update_node(&world.services, &world.ctx(who), cmd, |_| Ok(())).await
@@ -471,6 +499,61 @@ mod tests {
         patch(&world, "alice", move_to(tall.id, d1.id))
             .await
             .unwrap();
+    }
+
+    /// Access-control spec: a move needs `write` on the node, its current folder and the
+    /// destination. An unreadable destination is 404; anything else missing is 403, and the
+    /// node stays where it is.
+    #[tokio::test]
+    async fn a_move_needs_write_on_the_node_its_folder_and_the_destination() {
+        let world = FakeWorld::with_authz(TestAuthz::Rebac);
+        let (_, root) = world.personal_drive("alice").await;
+        let from = folder(&world, "alice", root.id, "from").await;
+        let to = folder(&world, "alice", root.id, "to").await;
+        let read_only = folder(&world, "alice", root.id, "read-only").await;
+        let hidden = folder(&world, "alice", root.id, "hidden").await;
+        let (f, _) = file(&world, &from, "f.pdf", 1).await;
+        grant(&world, &f, ShareRole::Editor, "bob").await;
+        grant(&world, &to, ShareRole::Editor, "bob").await;
+        grant(&world, &read_only, ShareRole::Viewer, "bob").await;
+
+        let refused = |target: NodeId, code: ErrorCode| {
+            let world = world.clone();
+            async move {
+                let err = patch(&world, "bob", move_to(f.id, target))
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.code(), code);
+                assert_eq!(stored(&world, f.id).await.unwrap().parent, Some(from.id));
+            }
+        };
+        refused(hidden.id, ErrorCode::NotFound).await;
+        refused(read_only.id, ErrorCode::Forbidden).await;
+        // Write on the file and the destination, but only an inherited nothing on its folder.
+        refused(to.id, ErrorCode::Forbidden).await;
+        let denials = world.uow.events_of(EventKind::AuthzDenied).await;
+        assert_eq!(
+            denials.last().unwrap().payload["target"],
+            from.id.to_string()
+        );
+        assert_eq!(denials.last().unwrap().payload["needed"], "write");
+
+        grant(&world, &from, ShareRole::Editor, "bob").await;
+        let moved = patch(&world, "bob", move_to(f.id, to.id)).await.unwrap();
+        assert_eq!(moved.node.parent, Some(to.id));
+    }
+
+    /// Phase-1 drive members write every folder of their drive, so their moves are unchanged.
+    #[tokio::test]
+    async fn a_drive_member_moves_between_folders_of_the_drive() {
+        let world = FakeWorld::new();
+        let (drive, root) = world.shared_drive("Team", "olga").await;
+        world.add_member(drive.id, "bob", DriveRole::Member).await;
+        let a = folder(&world, "olga", root.id, "a").await;
+        let b = folder(&world, "olga", root.id, "b").await;
+        let (f, _) = file(&world, &a, "f.pdf", 1).await;
+        let moved = patch(&world, "bob", move_to(f.id, b.id)).await.unwrap();
+        assert_eq!(moved.node.parent, Some(b.id));
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use rustdrive_domain::{NodeId, Subject, TenantId};
+use rustdrive_domain::{NodeId, Subject, SubjectId, TenantId};
 
 use super::{FakeTx, paginate};
 use crate::error::AppError;
@@ -11,6 +11,22 @@ use crate::ports::{ShareEntry, ShareIndex};
 #[derive(Debug, Clone, Default)]
 pub struct ShareIndexTable {
     pub entries: BTreeMap<(TenantId, Subject, NodeId), ShareEntry>,
+}
+
+impl ShareIndexTable {
+    /// The nodes with an entry for user `user`, any group or the organization (the candidates
+    /// of `TreeRepo::shared_children` and `TreeRepo::shared_drives`).
+    pub(crate) fn shared_with(&self, tenant: TenantId, user: &SubjectId) -> BTreeSet<NodeId> {
+        self.entries
+            .values()
+            .filter(|e| e.tenant == tenant)
+            .filter(|e| match &e.subject {
+                Subject::User(id) => id == user,
+                Subject::Group(_) | Subject::Org(_) => true,
+            })
+            .map(|e| e.node)
+            .collect()
+    }
 }
 
 #[async_trait]

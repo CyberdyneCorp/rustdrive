@@ -2,12 +2,14 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use rustdrive_domain::{BlobId, DriveId, Node, NodeId, NodeName, TenantId, Timestamp, Trash};
+use rustdrive_domain::{
+    BlobId, DriveId, Node, NodeId, NodeName, SubjectId, TenantId, Timestamp, Trash,
+};
 
 use super::{FakeTx, paginate};
 use crate::error::{AppError, ErrorCode};
 use crate::ports::TreeRepo;
-use crate::ports::page::{Page, PageRequest};
+use crate::ports::page::{Page, PageCursor, PageRequest};
 use crate::ports::tree_repo::{ChildOrder, ChildOrderKey, ChildQuery, DeletedNode};
 
 #[derive(Debug, Clone, Default)]
@@ -78,15 +80,68 @@ fn conflict() -> AppError {
     AppError::new(ErrorCode::NameConflict, "a sibling already has this name")
 }
 
-fn compare(a: &Node, b: &Node, order: ChildOrder) -> Ordering {
+/// A child's place in a listing: what [`compare`] orders by. Its cursor form is
+/// `folder|size|updated|id|name`, the name last because it may hold `|`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChildKey {
+    folder: bool,
+    size: u64,
+    updated: Timestamp,
+    id: NodeId,
+    name: String,
+}
+
+impl ChildKey {
+    fn of(node: &Node) -> Self {
+        Self {
+            folder: node.is_folder(),
+            size: node.size,
+            updated: node.updated_at,
+            id: node.id,
+            name: node.name.as_str().to_owned(),
+        }
+    }
+
+    fn cursor(&self) -> PageCursor {
+        PageCursor(format!(
+            "{}|{}|{}|{}|{}",
+            u8::from(self.folder),
+            self.size,
+            self.updated.unix_timestamp_nanos(),
+            self.id.as_uuid(),
+            self.name
+        ))
+    }
+
+    fn parse(cursor: &PageCursor) -> Result<Self, AppError> {
+        let bad = || AppError::invalid("the page cursor is malformed");
+        let mut parts = cursor.0.splitn(5, '|');
+        let mut next = || parts.next().ok_or_else(bad);
+        let folder = next()? == "1";
+        let size = next()?.parse().map_err(|_| bad())?;
+        let nanos: i128 = next()?.parse().map_err(|_| bad())?;
+        let updated = Timestamp::from_unix_timestamp_nanos(nanos).map_err(|_| bad())?;
+        let id = NodeId::from_uuid(uuid::Uuid::parse_str(next()?).map_err(|_| bad())?);
+        let name = next()?.to_owned();
+        Ok(Self {
+            folder,
+            size,
+            updated,
+            id,
+            name,
+        })
+    }
+}
+
+fn compare(a: &ChildKey, b: &ChildKey, order: ChildOrder) -> Ordering {
     let folders = if order.folders_first {
-        b.is_folder().cmp(&a.is_folder())
+        b.folder.cmp(&a.folder)
     } else {
         Ordering::Equal
     };
     let by_key = match order.key {
         ChildOrderKey::Name => a.name.cmp(&b.name),
-        ChildOrderKey::Modified => a.updated_at.cmp(&b.updated_at),
+        ChildOrderKey::Modified => a.updated.cmp(&b.updated),
         ChildOrderKey::Size => a.size.cmp(&b.size),
     };
     let by_key = if order.descending {
@@ -95,6 +150,31 @@ fn compare(a: &Node, b: &Node, order: ChildOrder) -> Ordering {
         by_key
     };
     folders.then(by_key).then(a.id.cmp(&b.id))
+}
+
+/// One keyset page of `children`: those after the cursor, in `order`.
+fn keyset_page(
+    mut children: Vec<Node>,
+    order: ChildOrder,
+    page: &PageRequest,
+) -> Result<Page<Node>, AppError> {
+    let after = page.after.as_ref().map(ChildKey::parse).transpose()?;
+    children.sort_by(|a, b| compare(&ChildKey::of(a), &ChildKey::of(b), order));
+    let mut items: Vec<Node> = children
+        .into_iter()
+        .filter(|n| {
+            after
+                .as_ref()
+                .is_none_or(|k| compare(&ChildKey::of(n), k, order) == Ordering::Greater)
+        })
+        .take(page.limit_usize() + 1)
+        .collect();
+    let more = items.len() > page.limit_usize();
+    items.truncate(page.limit_usize());
+    let next = more
+        .then(|| items.last().map(|n| ChildKey::of(n).cursor()))
+        .flatten();
+    Ok(Page { items, next })
 }
 
 #[async_trait]
@@ -132,13 +212,72 @@ impl TreeRepo for FakeTx {
         page: &PageRequest,
     ) -> Result<Page<Node>, AppError> {
         let tree = &self.state().tree;
-        let mut children: Vec<Node> = tree
+        let children: Vec<Node> = tree
             .children(tenant, parent)
             .filter(|n| n.is_trashed() == query.trashed && tree.is_visible(n))
             .cloned()
             .collect();
-        children.sort_by(|a, b| compare(a, b, query.order));
-        Ok(paginate(children, page))
+        keyset_page(children, query.order, page)
+    }
+
+    fn child_cursor(&self, _query: &ChildQuery, node: &Node) -> PageCursor {
+        ChildKey::of(node).cursor()
+    }
+
+    async fn shared_children(
+        &mut self,
+        tenant: TenantId,
+        parent: NodeId,
+        user: &SubjectId,
+        query: &ChildQuery,
+        page: &PageRequest,
+    ) -> Result<Page<Node>, AppError> {
+        let state = self.state();
+        let shared = state.share_index.shared_with(tenant, user);
+        let tree = &state.tree;
+        let children: Vec<Node> = tree
+            .children(tenant, parent)
+            .filter(|n| n.is_trashed() == query.trashed && tree.is_visible(n))
+            .filter(|n| shared.contains(&n.id))
+            .cloned()
+            .collect();
+        keyset_page(children, query.order, page)
+    }
+
+    async fn shared_drives(
+        &mut self,
+        tenant: TenantId,
+        user: &SubjectId,
+    ) -> Result<Vec<DriveId>, AppError> {
+        let state = self.state();
+        let drives: BTreeSet<DriveId> = state
+            .share_index
+            .shared_with(tenant, user)
+            .into_iter()
+            .filter_map(|id| state.tree.find(tenant, id).map(|n| n.drive))
+            .collect();
+        Ok(drives.into_iter().collect())
+    }
+
+    async fn get_many(&mut self, tenant: TenantId, ids: &[NodeId]) -> Result<Vec<Node>, AppError> {
+        let tree = &self.state().tree;
+        Ok(ids
+            .iter()
+            .filter_map(|id| tree.find_visible(tenant, *id).cloned())
+            .collect())
+    }
+
+    async fn quarantined_among(
+        &mut self,
+        tenant: TenantId,
+        ids: &[NodeId],
+    ) -> Result<Vec<NodeId>, AppError> {
+        let tree = &self.state().tree;
+        Ok(ids
+            .iter()
+            .filter(|id| tree.find(tenant, **id).is_some() && tree.quarantined.contains(id))
+            .copied()
+            .collect())
     }
 
     async fn ancestors(&mut self, tenant: TenantId, id: NodeId) -> Result<Vec<NodeId>, AppError> {
