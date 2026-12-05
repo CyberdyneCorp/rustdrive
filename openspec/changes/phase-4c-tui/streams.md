@@ -11,13 +11,14 @@ W1-CORE writes these into `design.md` (D-4c.7). Every other stream treats them a
 | C1 | **Migrations**: none. 0780–0799 are reserved for 4c so a late need never collides with 4a (0700–0749) or 4b (0750–0779). |
 | C2 | **Dependency on 4b.** Wave 1 uses only the existing `rustdrive_client::Client`. Wave 2 starts once 4b's W1-CORE (`GET /v1/me`) and W1-CLIENT (`auth`, `resume`, `follow` in `crates/client`, 4b C10 and C12) have merged. 4c never edits `crates/client` or `crates/cli`. |
 | C3 | **The fake client is a trait in `crates/tui`**, not in `crates/client` (owned by 4b): `remote::Remote`, an async trait with the calls the screens make. `remote/http/<area>.rs` implements it over `rustdrive_client::Client`, one file per area, each owned by the stream of that area; `remote/fake.rs` (W1-CORE, extended by each stream in its own `fake/<area>.rs`) serves replay and `update` tests. |
-| C4 | **Release guard in the binary's `build.rs`.** `crates/bin/rustdrive/build.rs` fails when `CARGO_FEATURE_TUI` is set, `PROFILE` is `release` and `crates/tui/TERMITE_LICENSE.md` does not exist, naming the license gate. The gate is that reviewed file, never an environment variable (decision log 2026-12-03; the design's mention of "the variable" is replaced). `crates/tui` itself compiles in any profile: it reaches users only through the binary. |
-| C5 | **`crates/tui` is a workspace member.** `cargo test --workspace` in `ci.yml` already runs its `update` and replay tests, so no new test job is needed; the Termite git dependency is pinned in `crates/tui/Cargo.toml` and `Cargo.lock`. `.github/workflows/tui.yml` holds only what `ci.yml` cannot: the release-guard job (expects failure), `cargo build --release -p rustdrive` with `rustdrive --help` lacking `tui`, and the compose smoke test. |
+| C4 | **No release guard.** Termite is public and dual-licensed `MIT OR Apache-2.0` (confirmed by the project owner), so the `build.rs` guard, its CI job and the dev-only fallback are dropped (decision log 2026-12-05). W1-CORE checks in `crates/tui/TERMITE_LICENSE.md` with the dependency: SPDX id, https://github.com/vanedaltro/termite, tag `v0.2.0`, commit `e21df833c4b95da08bbe3c06c5b20b4cd5487ff8`. |
+| C5 | **`crates/tui` is a workspace member.** `cargo test --workspace` in `ci.yml` already runs its `update` and replay tests, so no new test job is needed; the Termite git dependency is pinned in `crates/tui/Cargo.toml` (tag) and `Cargo.lock` (commit). `.github/workflows/tui.yml` holds only what `ci.yml` cannot: `cargo build --release -p rustdrive` with `rustdrive --help` lacking `tui`, the same build with `--features tui` listing it, and the compose smoke test. |
 | C6 | **App skeleton.** W1-CORE writes the root `State` (one sub-state per screen), `Msg` (one variant per screen wrapping its own message type), `update` dispatching to `screens::<name>::update`, `view` routing to `screens::<name>::view`, the `Cmd` runner on Termite workers and the key-binding table (`keys.rs`: action, binding, screen, required permission) that the palette and `docs/tui.md` read. Screen streams edit only their screen modules. |
 | C7 | **Snapshots** live in `crates/tui/tests/snapshots/<screen>/`, replay tests in `crates/tui/tests/replay_<screen>.rs`, one directory and one file per screen, so streams never share a snapshot file. |
 | C8 | **Admin gating** reads `permissions` from `GET /v1/me` (4b C9) once after login; the server still enforces `drive.admin.audit`. |
 | C9 | **Preview limits**: text and Markdown up to 256 KiB (the MCP default), rendered with Termite's Markdown widget; anything else shows metadata (`GET /v1/files/{id}?fields=metadata`) and annotations only. |
 | C10 | **Activity feed** uses 4b's `follow` helper with its own cursor file (`cursor-<tenant>-tui`), so the CLI's `changes --follow` and the TUI never move each other's cursor. |
+| C11 | **The `tui` feature stays, off by default**, only so server and CLI-only builds of the shared binary carry no Termite dependencies. It is not a license gate: release builds may enable it, and the release CLI artifacts do. |
 
 ## 1. Conventions and file ownership
 
@@ -27,24 +28,24 @@ The phase 1–3 conventions hold; branches are `p4c/wN-<key>`, merged `--no-ff` 
 
 | Area | Files |
 |---|---|
-| Core (W1-CORE) | `crates/tui/{Cargo.toml,README.md}`, `src/{lib,app,state,msg,update,view,runtime,cmd,keys}.rs`, `src/remote/{mod,fake}.rs`, `crates/bin/rustdrive/build.rs`, `docs/tui.md` (license status and pinned revision), `.github/workflows/tui.yml` |
+| Core (W1-CORE) | `crates/tui/{Cargo.toml,README.md}`, `src/{lib,app,state,msg,update,view,runtime,cmd,keys}.rs`, `src/remote/{mod,fake}.rs`, `crates/tui/TERMITE_LICENSE.md`, `docs/tui.md` (pinned revision and license), `.github/workflows/tui.yml` |
 | Shell (W2-SHELL) | `src/screens/{login,browser,queue}.rs`, `src/remote/http/{auth,files,transfers}.rs`, `src/remote/fake/{auth,files,transfers}.rs` |
 | Content (W2-CONTENT) | `src/screens/{preview,share}.rs`, `src/remote/http/{content,sharing}.rs`, `src/remote/fake/{content,sharing}.rs` |
 | Palette (W2-PALETTE) | `src/screens/{search,palette,activity,audit}.rs`, `src/remote/http/{search,feed,admin}.rs`, `src/remote/fake/{search,feed,admin}.rs`, the key-binding section of `docs/tui.md` |
 
 ### 1.2 4c's part of the phase-4 shared files
 
-Only 4c W1-CORE edits these, with append-only hunks, after 4a and 4b W1-CORE per the merge rules in 4a section 1.2: `Cargo.toml` (member `crates/tui`; Termite is **not** a workspace dependency, D-4c.2), `Cargo.lock`, `crates/bin/rustdrive/Cargo.toml` (optional `rustdrive-tui`, feature `tui`), `main.rs` (`#[cfg(feature = "tui")] Tui` variant, rebased on 4b's flattened `ClientCommand`), `scripts/check_dependency_direction.py` (`rustdrive-tui` → `rustdrive-client` only). 4c touches no `config.rs`, wiring, routes, OpenAPI document or `docs/operations.md`: the TUI is a client. The exit gate edits `ROADMAP.md` (4c row and the Termite follow-up action) only.
+Only 4c W1-CORE edits these, with append-only hunks, after 4a and 4b W1-CORE per the merge rules in 4a section 1.2: `Cargo.toml` (member `crates/tui`; Termite is **not** a workspace dependency, D-4c.2), `Cargo.lock`, `crates/bin/rustdrive/Cargo.toml` (optional `rustdrive-tui`, feature `tui`), `main.rs` (`#[cfg(feature = "tui")] Tui` variant, rebased on 4b's flattened `ClientCommand`), `scripts/check_dependency_direction.py` (`rustdrive-tui` → `rustdrive-client` only). 4c touches no `config.rs`, wiring, routes, OpenAPI document or `docs/operations.md`: the TUI is a client. The exit gate edits `ROADMAP.md` (4c row) only.
 
 ## 2. Waves and streams
 
-### Wave 1: crate, license gate and app core (1 stream)
+### Wave 1: crate, Termite pin and app core (1 stream)
 
 **W1-CORE** (critical path; branch `p4c/w1-core`)
 - Tasks: 1.1, 1.2, 1.3, 1.4, 2.1; the decisions above written into `design.md`.
 - Owns the core files of section 1.1 and the shared-file hunks of section 1.2.
-- Verify: `docs/tui.md` names the license status, the request sent to the maintainer and the pinned revision (1.1); `cargo build --release -p rustdrive` gives a binary whose `--help` has no `tui` (1.2); the `tui.yml` job shows `cargo build --release -p rustdrive --features tui` failing with the license-gate message while `TERMITE_LICENSE.md` is absent (1.3); 4b's `termite-free` job is green with `crates/tui` in the workspace (1.4; W1-CORE merges after 4b W1-CLIENT, which adds the job); `update` unit tests for navigation and error states on the fake remote (2.1); clippy, dependency direction.
-- Risk: Termite's API is unversioned. Keep it inside `runtime.rs` and the `view` functions, and pin the revision in this PR.
+- Verify: `TERMITE_LICENSE.md` and `docs/tui.md` name `MIT OR Apache-2.0`, tag `v0.2.0` and the commit `Cargo.lock` resolves (1.1); `cargo build --release -p rustdrive` gives a binary whose `--help` has no `tui` (1.2); the `tui.yml` job builds `cargo build --release -p rustdrive --features tui` and its `--help` lists `tui` (1.3); 4b's `termite-free` job is green with `crates/tui` in the workspace (1.4; W1-CORE merges after 4b W1-CLIENT, which adds the job); `update` unit tests for navigation and error states on the fake remote (2.1); clippy, dependency direction.
+- Risk: Termite is pre-1.0, so minor releases may break its API. Keep it inside `runtime.rs` and the `view` functions, and pin the tag and commit in this PR.
 
 ### Wave 2: screens (3 streams, parallel; starts after 4b W1-CORE and W1-CLIENT merged)
 
@@ -56,25 +57,24 @@ Only 4c W1-CORE edits these, with append-only hunks, after 4a and 4b W1-CORE per
 
 ### Wave 3: exit gate (1 stream)
 
-- **W3-GATE** (`p4c/w3-gate`): tasks 4.1, 4.2, and the workflow follow-up of `tasks.md`.
-- Owns `crates/tui/TERMITE_LICENSE.md` (only once the license or written permission exists, in its own reviewed pull request), the license section of `docs/tui.md`, `ROADMAP.md` (4c row and the Termite follow-up action), and, if the license is still missing, the decision-log entry in `docs/architecture.md`.
-- Verify: replay snapshots green in CI and the license recorded in `TERMITE_LICENSE.md` and `docs/tui.md` before any release build enables `tui` (4.1); `openspec validate --all --strict`, `cargo clippy -D warnings --features tui`, `cargo test --features tui` (4.2). Without a license the gate stays closed: the change is archived as a dev-only build and the release guard stays in force.
+- **W3-GATE** (`p4c/w3-gate`): tasks 4.1 and 4.2.
+- Owns `ROADMAP.md` (4c row).
+- Verify: replay snapshots green in CI, and `TERMITE_LICENSE.md` and `docs/tui.md` match the tag, commit and license pinned in `Cargo.lock` (4.1); `openspec validate --all --strict`, `cargo clippy -D warnings --features tui`, `cargo test --features tui` (4.2).
 
-Critical path: W1-CORE → (4b W1-CLIENT) → W2-SHELL → W3-GATE; 4.1 itself waits on the Termite maintainer. Peak parallelism is 3 agents in wave 2.
+Critical path: W1-CORE → (4b W1-CLIENT) → W2-SHELL → W3-GATE; nothing waits on the Termite maintainer. Peak parallelism is 3 agents in wave 2.
 
 ## 3. External prerequisites
 
 | Item | Tasks | What is needed |
 |---|---|---|
-| Termite repository and revision | 1.2 | The git URL of `termite-tui` and a revision to pin; neither is recorded in the repository today. CI needs network access to fetch it |
-| Termite license | 1.1, 4.1 | The ROADMAP follow-up: a license added upstream, or written permission. Without it 4.1 cannot be ticked and release builds keep `tui` off |
+| Termite repository and revision | 1.1, 1.2 | Resolved: https://github.com/vanedaltro/termite, tag `v0.2.0`, commit `e21df833c4b95da08bbe3c06c5b20b4cd5487ff8`, `MIT OR Apache-2.0`. CI needs network access to fetch it |
 | 4b W1-CORE and W1-CLIENT merged | wave 2 | `GET /v1/me`; `crates/client` `auth`, `resume`, `follow` |
 | Phase-3 exit gate | 3.3, 3.5 | Search (`GET /v1/files?q=`), metadata and annotations endpoints |
 | Docker Desktop (local) | 3.2 | The compose stack for the end-to-end smoke test |
 
 ## 4. Design deltas found while planning
 
-1. **D-4c.3 put the guard in `crates/tui/build.rs` and spoke of "the variable"**, left over from the environment-variable design the decision log replaced. A build script in `crates/tui` cannot see whether the binary enables `tui`, and `cargo build --release` of the workspace would fail even without the feature. Resolved by C4 (design text updated).
+1. **D-4c.3 gated release builds on a Termite license that did not exist.** Termite is now public and `MIT OR Apache-2.0` with tagged releases, so the release guard and its fallback are dropped and the feature flag only keeps Termite out of server and CLI-only builds. Resolved by C4 and C11 (design text updated).
 2. **D-4c.6 put the fake client in `crates/client`**, which 4b owns in phase 4 and which has no trait. Resolved by C3.
 3. **The admin check had no source** for the caller's permissions. Resolved by C8 (4b's `GET /v1/me`).
 4. **The activity feed and the CLI shared one cursor file** under the same path. Resolved by C10.

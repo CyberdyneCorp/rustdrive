@@ -2,7 +2,7 @@
 
 Roadmap: phase 4 of [ROADMAP.md](../../../ROADMAP.md). Phase 4 runs as three parallel changes: 4a (S3 + WebDAV), 4b (MCP + CLI) and 4c (this one, TUI). 4c reuses the client crate and auth module from 4b, so it starts on those once they merge. Phase 5 does not depend on 4c.
 
-**Gate: the Termite license.** Termite has no license file or license field today. Until its maintainer adds a license, or gives written permission, the TUI crate stays out of release builds. Development and CI run behind a feature flag. This gate is part of the phase-4c exit criteria.
+**Termite license: resolved.** Termite is public at https://github.com/vanedaltro/termite and dual-licensed `MIT OR Apache-2.0` (workspace `license` field, `LICENSE-MIT` and `LICENSE-APACHE` at the root), confirmed by the project owner. It has tagged releases; this change pins `termite-tui` 0.2.0 at tag `v0.2.0` (commit `e21df833c4b95da08bbe3c06c5b20b4cd5487ff8`). Release builds may include the TUI.
 
 ## Why
 
@@ -10,7 +10,7 @@ Terminal users want more than one-shot CLI commands: browsing, queued transfers,
 
 ## What Changes
 
-- Add `rustdrive tui`, built on Termite and pinned to a git revision, with these screens:
+- Add `rustdrive tui`, built on Termite and pinned to tag `v0.2.0` and its commit, with these screens:
   - Two-pane browser (local ↔ remote) with vim keys.
   - Upload/download queue with progress.
   - Preview: text, Markdown, metadata JSON, annotations.
@@ -20,7 +20,8 @@ Terminal users want more than one-shot CLI commands: browsing, queued transfers,
   - Admin: audit verify.
 - Views are pure functions of an app state struct. All I/O goes through `crates/client` on Termite workers.
 - Add UI tests with Termite replay and styled-frame snapshots in CI.
-- Add a release-build guard: the `tui` cargo feature is off in release profiles, and CI fails a release build that enables it while no license record (`crates/tui/TERMITE_LICENSE.md`) is checked in.
+- Put the TUI behind a `tui` cargo feature of `bin/rustdrive`, off by default so server and CLI-only builds carry no Termite dependencies; release builds may enable it.
+- Check in `crates/tui/TERMITE_LICENSE.md` as the reviewed license record (SPDX id, upstream repository, tag, commit).
 
 ## Non-goals
 
@@ -33,7 +34,7 @@ Terminal users want more than one-shot CLI commands: browsing, queued transfers,
 
 ### New Capabilities
 
-- `tui`: the interactive terminal UI: screens, key bindings, transfer queue, previews, sharing forms, search, activity feed, admin audit verify, and its build gating.
+- `tui`: the interactive terminal UI: screens, key bindings, transfer queue, previews, sharing forms, search, activity feed, admin audit verify, and its feature flag and dependency pinning.
 
 ### Modified Capabilities
 
@@ -41,7 +42,7 @@ None. Earlier-phase capabilities are not archived yet; this change only adds new
 
 ## Impact
 
-- New crate `crates/tui`. Depends on `termite-tui` (git dependency at a pinned revision) and `crates/client`.
+- New crate `crates/tui`. Depends on `termite-tui` (git dependency at tag `v0.2.0`, commit `e21df83`) and `crates/client`.
 - `bin/rustdrive` gains the `tui` subcommand behind the `tui` cargo feature.
-- CI: TUI snapshot tests; a release-guard job; a `cargo tree` check that `crates/cli` has no Termite dependency (shared with 4b).
-- Release process: the release checklist records the Termite license status and the pinned revision.
+- CI: TUI snapshot tests; a release build with `--features tui`; a `cargo tree` check that `crates/cli` has no Termite dependency (shared with 4b).
+- Release process: the release checklist records the pinned Termite tag, commit and license.

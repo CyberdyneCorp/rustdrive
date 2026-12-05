@@ -12,7 +12,6 @@ flowchart TD
   P3 --> P4a["4a · S3 + WebDAV"]
   P3 --> P4b["4b · MCP + CLI"]
   P3 --> P4c["4c · TUI"]
-  L{{"Gate: Termite license"}} -.-> P4c
   P4a --> P5["5 · Events & hooks<br/>3 wk"]
   P4b --> P5
   P4c -.-> P5
@@ -21,7 +20,7 @@ flowchart TD
   W["Web app (SvelteKit) — parallel workstream, ships each phase's screens"] -.-> P1 & P2 & P3 & P4a & P5 & P6
 ```
 
-Phase 4 (4–5 weeks) runs as three parallel changes. Only 4c, the TUI, waits on the Termite license, and phase 5 does not depend on it. The web app is not a separate phase: each phase change includes its web screens, and its exit gate covers those flows in Playwright.
+Phase 4 (4–5 weeks) runs as three parallel changes. Phase 5 does not depend on 4c, the TUI. The web app is not a separate phase: each phase change includes its web screens, and its exit gate covers those flows in Playwright.
 
 ## Phases and exit gates
 
@@ -33,7 +32,7 @@ Phase 4 (4–5 weeks) runs as three parallel changes. Only 4c, the TUI, waits on
 | 3 · Metadata & search | `phase-3-metadata-search` | 2 wk | Namespaced metadata + schemas, annotations, comments, labels, search; web preview + metadata editor | Metadata survives new versions; search results respect authz |
 | 4a · S3 + WebDAV | `phase-4a-s3-webdav` | 4–5 wk (parallel) | Access keys, app passwords, S3 API, WebDAV; web settings | ceph/s3-tests subset and litmus pass |
 | 4b · MCP + CLI | `phase-4b-mcp-cli` | (parallel) | MCP server, clap CLI with device flow and sync | MCP tool tests pass; CLI end-to-end suite passes against compose |
-| 4c · TUI | `phase-4c-tui` | (parallel) | Termite TUI screens | Termite license resolved; replay snapshot tests pass |
+| 4c · TUI | `phase-4c-tui` | (parallel) | Termite TUI screens | Termite pinned (tag `v0.2.0`) with its `MIT OR Apache-2.0` license recorded; replay snapshot tests pass |
 | 5 · Events & hooks | `phase-5-events-hooks` | 3 wk | SSE watch, signed webhooks, WASM pre/post-commit hooks; web automation admin | A hook can block a commit; SSRF test suite passes |
 | 6 · Decentralized | `phase-6-decentralized-publishing` | 3 wk | IPFS pins, Arweave uploads, anchored audit checkpoints, publish folder as website; web publishing | CIDs match Kubo; Arweave tested via arlocal in CI |
 | 7 · Scale & ops | `phase-7-scale-ops` | 2 wk | Multi-node, leader election, blob GC, telemetry, load tests, Helm chart | Load targets met on 3 API + 2 worker nodes; chaos test passes |
@@ -62,7 +61,7 @@ Each capability is introduced by exactly one change. Later phases add new capabi
 | 0–1 | RustFS only through its S3 API; conformance in CI against RustFS and MinIO; pinned images |
 | 1 | Encryption on by default; per-tenant convergent dedup with HMAC'd object keys; random DEKs for confidential folders; crypto-shredding; backpressured streaming with segment-aligned Range; single elected audit writer + tamper test; browser token in memory only, strict CSP |
 | 2 | Pyloros contract tests against a pinned image; `check/bulk` per page, short-TTL decision cache with cross-node invalidation within 2 s, local `share_index`, perf budget test; file-request rate limits, caps, virus scan, expiry |
-| 4 | Termite license before the TUI ships; Termite pinned to a git revision; CLI free of Termite; WebDAV over TLS only with scoped, revocable app passwords |
+| 4 | Termite pinned to a git tag and commit with its license recorded; CLI free of Termite; WebDAV over TLS only with scoped, revocable app passwords |
 | 5 | Hook worker isolation (separate process, fuel, epoch deadline, memory limit, no WASI FS, egress allowlist); webhook SSRF protection and authz re-check at delivery |
 | 6 | Plaintext only via confirmed publish with `site.publish`; anchor-only Arweave mode; crypto-shredding documented for permanent copies |
 | 7 | Per-node throughput metrics and horizontal scaling; audit chain leader election verified under multi-node load |
@@ -73,7 +72,7 @@ All design questions raised while writing the changes are closed; see the decisi
 
 ## Follow-up actions
 
-- [ ] Ask the Termite maintainer to add a license (before phase 4c)
+- [x] Ask the Termite maintainer to add a license: done, Termite is `MIT OR Apache-2.0` with tagged releases (2026-12-05)
 - [ ] Choose and register the sites domain name (before phase 6)
 - [ ] Ask the Pyloros maintainers to make the ReBAC check depth limit (`MAX_DEPTH = 16`) configurable, so the 14-level nesting cap can be raised
 
