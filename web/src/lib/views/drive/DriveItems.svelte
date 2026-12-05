@@ -54,8 +54,10 @@
 		/>
 	{:else if file.kind === 'folder'}
 		<a class="item-name" href={resolve('/drives/[driveId]/folders/[folderId]', { driveId: drive.id, folderId: file.id })}>📁 {file.name}</a>
+	{:else if file.kind === 'file'}
+		<a class="item-name" href={resolve('/drives/[driveId]/files/[fileId]', { driveId: drive.id, fileId: file.id })}>📄 {file.name}</a>
 	{:else}
-		<span class="item-name">{file.kind === 'shortcut' ? '↪' : '📄'} {file.name}</span>
+		<span class="item-name">↪ {file.name}</span>
 	{/if}
 {/snippet}
 

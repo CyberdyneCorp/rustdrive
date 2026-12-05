@@ -10,6 +10,8 @@ import { httpChangesApi } from './models/changes/ChangesApi';
 import { httpDriveApi, type DriveApi } from './models/drive/DriveApi';
 import { httpFileRequestsApi, type FileRequestsApi } from './models/sharing/FileRequestsApi';
 import { httpLinksApi, type LinksApi } from './models/sharing/LinksApi';
+import { httpFileContent, type FileContent } from './models/preview/content';
+import { createPdfLoader, type PdfLoader } from './models/preview/pdf';
 import { httpSharingApi, type SharingApi } from './models/sharing/SharingApi';
 import { browserSaveFile, createDownloader, type Downloader } from './models/drive/download';
 import { TusUploadService } from './models/upload/TusUploadService';
@@ -31,6 +33,8 @@ export interface Services {
 	uploads: UploadService;
 	/** One change-feed poller per page load, shared by the open view models. */
 	changes: ChangeFeed;
+	/** File previews: content from the download endpoint, and one pdf.js worker per page load. */
+	preview: { content: FileContent; loadPdf: PdfLoader };
 }
 
 /**
@@ -89,7 +93,8 @@ async function build(): Promise<Services> {
 			tokens: auth,
 			urlStorage: new UploadUrlStorage(window.sessionStorage)
 		}),
-		changes: new ChangeFeed(httpChangesApi(api))
+		changes: new ChangeFeed(httpChangesApi(api)),
+		preview: { content: httpFileContent(api), loadPdf: createPdfLoader() }
 	};
 	return current;
 }

@@ -1,0 +1,208 @@
+import { describe, expect, it } from 'vitest';
+import type { Change } from '$lib/models/changes/ChangesApi';
+import { FakeDriveApi } from '$lib/models/drive/FakeDriveApi';
+import type { DriveFile } from '$lib/models/drive/types';
+import { FakeFileContent, FakeObjectUrls, fakePdfLoader } from '$lib/models/preview/FakePreview';
+import { PREVIEW_LIMITS } from '$lib/models/preview/previewType';
+import { ApiError } from '$lib/models/problem';
+import { FakeTimers } from '$lib/testing/fakeTimers';
+import { PreviewVM } from './PreviewVM.svelte';
+
+function setup() {
+	const files = new FakeDriveApi();
+	const drive = files.addDrive('D');
+	const content = new FakeFileContent();
+	const urls = new FakeObjectUrls();
+	const loadPdf = fakePdfLoader(3);
+	const downloads: string[] = [];
+	const vm = new PreviewVM({
+		files,
+		content,
+		downloader: { download: async (id, name) => void downloads.push(`${id}:${name}`) },
+		objectUrls: urls,
+		loadPdf,
+		timers: new FakeTimers()
+	});
+	/** Adds a file with `body` as its content. */
+	const add = (name: string, body: string, mimeType: string | null = null): DriveFile => {
+		const added = files.addFile(drive.rootId, name, new TextEncoder().encode(body).length);
+		const file = { ...added, mimeType };
+		files.files.set(file.id, file);
+		content.set(file.id, body, 'application/octet-stream');
+		return file;
+	};
+	return { files, content, urls, loadPdf, downloads, vm, add };
+}
+
+describe('PreviewVM type routing', () => {
+	it.each([
+		['photo.png', 'image/png', 'image'],
+		['song.mp3', 'audio/mpeg', 'audio'],
+		['clip.mp4', 'video/mp4', 'video']
+	] as const)('shows %s through an object URL of the allow-listed type', async (name, mime, kind) => {
+		const { vm, add, urls } = setup();
+		await vm.open(add(name, 'bytes', mime).id);
+
+		expect(vm.content).toEqual({ kind, url: 'blob:fake/1' });
+		expect(urls.live.get('blob:fake/1')?.type).toBe(mime);
+	});
+
+	it('shows text as text', async () => {
+		const { vm, add } = setup();
+		await vm.open(add('notes.txt', '<b>not bold</b>', 'text/plain').id);
+
+		expect(vm.content).toEqual({ kind: 'text', text: '<b>not bold</b>' });
+	});
+
+	it('renders Markdown with raw HTML escaped', async () => {
+		const { vm, add } = setup();
+		await vm.open(add('README.md', '# Hi\n\n<script>alert(1)</script>').id);
+
+		expect(vm.content?.kind).toBe('markdown');
+		const html = vm.content?.kind === 'markdown' ? vm.content.html : '';
+		expect(html).toContain('<h1>Hi</h1>');
+		expect(html).not.toContain('<script');
+	});
+
+	it('opens a PDF and pages through it within its bounds', async () => {
+		const { vm, add, loadPdf } = setup();
+		await vm.open(add('report.pdf', '%PDF-1.7 ...', 'application/pdf').id);
+
+		expect(vm.content).toEqual({ kind: 'pdf', document: loadPdf.opened[0] });
+		expect(vm.pageCount).toBe(3);
+		expect([vm.page, vm.canPreviousPage, vm.canNextPage]).toEqual([1, false, true]);
+		vm.previousPage();
+		vm.nextPage();
+		vm.nextPage();
+		vm.nextPage();
+		expect([vm.page, vm.canNextPage]).toEqual([3, false]);
+	});
+
+	it('offers a download for a PDF that does not parse', async () => {
+		const { vm, add } = setup();
+		await vm.open(add('broken.pdf', 'not a pdf', 'application/pdf').id);
+
+		expect(vm.content).toEqual({ kind: 'none', reason: 'unreadable' });
+		expect(vm.errors.error).toBeNull();
+	});
+
+	it.each([
+		['page.html', 'text/html'],
+		['logo.svg', 'image/svg+xml'],
+		['archive.zip', 'application/zip']
+	])('never previews %s and does not even download it', async (name, mime) => {
+		const { vm, add, content } = setup();
+		await vm.open(add(name, '<script>alert(1)</script>', mime).id);
+
+		expect(vm.content).toEqual({ kind: 'none', reason: 'unsupported' });
+		expect(content.reads).toEqual([]);
+	});
+
+	it('does not download a file over the kind limit', async () => {
+		const { vm, add, files, content } = setup();
+		const file = add('huge.txt', 'x', 'text/plain');
+		files.files.set(file.id, { ...file, size: PREVIEW_LIMITS.text + 1 });
+
+		await vm.open(file.id);
+
+		expect(vm.content).toEqual({ kind: 'none', reason: 'tooLarge' });
+		expect(content.reads).toEqual([]);
+	});
+});
+
+describe('PreviewVM lifecycle', () => {
+	it('shows not found for a missing or unreadable file', async () => {
+		const { vm } = setup();
+		await vm.open('nope');
+
+		expect(vm.notFound).toBe(true);
+		expect(vm.file).toBeNull();
+		expect(vm.errors.error).toBeNull();
+	});
+
+	it('presents a failed download and keeps the file details', async () => {
+		const { vm, add, content } = setup();
+		const file = add('notes.txt', 'hello', 'text/plain');
+		content.read = async () => {
+			throw new ApiError({ status: 503, code: 'unavailable', title: 'Try again later.' });
+		};
+
+		await vm.open(file.id);
+
+		expect(vm.file?.name).toBe('notes.txt');
+		expect(vm.content).toBeNull();
+		expect(vm.errors.error).toMatchObject({ title: 'Try again later.', retryable: true });
+	});
+
+	it('releases the object URL and the PDF when another file opens or it closes', async () => {
+		const { vm, add, urls, loadPdf } = setup();
+		const image = add('a.png', 'png', 'image/png');
+		const pdf = add('b.pdf', '%PDF-1.7', 'application/pdf');
+
+		await vm.open(image.id);
+		await vm.open(pdf.id);
+		expect(urls.revoked).toEqual(['blob:fake/1']);
+		expect(vm.content?.kind).toBe('pdf');
+
+		vm.close();
+		expect(loadPdf.opened[0]!.destroyed).toBe(true);
+		expect(vm.content).toBeNull();
+		expect(urls.live.size).toBe(0);
+	});
+
+	it('drops a load that a newer open superseded and releases what it made', async () => {
+		const { vm, add, urls, content } = setup();
+		const slow = add('slow.png', 'png', 'image/png');
+		const fast = add('fast.txt', 'fast', 'text/plain');
+		const read = content.read.bind(content);
+		let release = () => {};
+		let started = false;
+		// Ignores the abort signal, so the slow load still produces an object URL to release.
+		content.read = async (id) => {
+			if (id === slow.id) {
+				started = true;
+				await new Promise<void>((resolve) => (release = resolve));
+			}
+			return read(id);
+		};
+
+		const first = vm.open(slow.id);
+		await waitUntil(() => started);
+		await vm.open(fast.id);
+		release();
+		await first;
+
+		expect(vm.file?.id).toBe(fast.id);
+		expect(vm.content).toEqual({ kind: 'text', text: 'fast' });
+		expect(urls.live.size).toBe(0);
+		expect(vm.errors.error).toBeNull();
+	});
+
+	it('downloads the shown file', async () => {
+		const { vm, add, downloads } = setup();
+		const file = add('notes.txt', 'hello', 'text/plain');
+		await vm.open(file.id);
+
+		await vm.download();
+
+		expect(downloads).toEqual([`${file.id}:notes.txt`]);
+	});
+
+	it('reloads when the change feed names the file', async () => {
+		const { vm, add, content } = setup();
+		const file = add('notes.txt', 'v1', 'text/plain');
+		await vm.open(file.id);
+		content.set(file.id, 'v2');
+
+		vm.onChanges({ resync: false, changes: [{ fileId: 'other' } as Change] });
+		vm.onChanges({ resync: false, changes: [{ fileId: file.id } as Change] });
+
+		await waitUntil(() => vm.content?.kind === 'text' && vm.content.text === 'v2');
+		expect(content.reads).toEqual([file.id, file.id]);
+	});
+});
+
+async function waitUntil(condition: () => boolean): Promise<void> {
+	for (let i = 0; i < 50 && !condition(); i++) await new Promise((resolve) => setTimeout(resolve, 0));
+	expect(condition()).toBe(true);
+}
