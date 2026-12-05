@@ -6,13 +6,13 @@ use rustdrive_domain::{
     Access, DavLock, LockDepth, LockScope, LockToken, Node, NodeId, NodeName, UploadTarget,
 };
 
-use super::check::{Reach, bearing, lock_conflict};
+use super::check::{Reach, bearing, lock_conflict, lock_null_refused};
 use crate::credentials::Principal;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 use crate::uow::Tx;
-use crate::usecases::Services;
 use crate::usecases::object_paths::{Resolved, authorize};
 use crate::usecases::upload::{SimpleUpload, simple_upload};
+use crate::usecases::{Services, tree};
 
 /// The shortest lock: a `Timeout: Second-0` still gets one second.
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -26,6 +26,9 @@ pub struct LockRequest {
     pub depth: LockDepth,
     /// The timeout the client asked for; `None` for the longest allowed.
     pub timeout: Option<Duration>,
+    /// The lock tokens the request submitted (its `If` header): a LOCK on an unmapped URL must
+    /// hold its folder's locks, as any other new member.
+    pub tokens: Vec<String>,
 }
 
 /// A lock found by discovery, with how far above the node it was taken (0 for the node's own
@@ -42,9 +45,12 @@ fn lifetime(asked: Option<Duration>, max: Duration) -> Duration {
 }
 
 /// Locks `target` for `principal`. Needs write access (404 unreadable, 403 read-only). A
-/// conflicting lock (RFC 4918 section 6.1, whoever holds it) is 423 `locked`. An unmapped URL
-/// whose folder exists becomes an empty file first (a lock-null resource, section 7.3); a
-/// missing folder on the way is 404 `not_found`.
+/// conflicting lock (RFC 4918 section 6.1, whoever holds it) is 423 `locked`.
+///
+/// An unmapped URL whose folder exists becomes an empty file first (a lock-null resource,
+/// section 7.3), once the folder's locks are held and no lock covering the file would conflict
+/// (423); a missing folder on the way is 409 `conflict`. If the lock still fails (a conflicting
+/// lock taken meanwhile), the file is removed again.
 pub async fn lock(
     s: &Services,
     principal: &Principal,
@@ -53,12 +59,41 @@ pub async fn lock(
     max: Duration,
 ) -> Result<DavLock, AppError> {
     let node = match target {
-        Resolved::Found(node) => node.clone(),
+        Resolved::Found(node) => return take(s, principal, node, req, max).await,
         Resolved::Missing { parent, missing } => {
-            create_empty(s, principal, parent, missing).await?
+            let [name] = missing.as_slice() else {
+                return Err(AppError::conflict("a folder on the way is missing"));
+            };
+            authorize(s, principal, parent, Access::Write, "dav.lock").await?;
+            if lock_null_refused(s, principal, target, req.scope, &req.tokens).await? {
+                return Err(AppError::locked());
+            }
+            create_empty(s, principal, parent, name).await?
         }
     };
-    authorize(s, principal, &node, Access::Write, "dav.lock").await?;
+    match take(s, principal, &node, req, max).await {
+        Err(err) => {
+            discard(s, principal, node.id).await?;
+            Err(err)
+        }
+        taken => taken,
+    }
+}
+
+/// Takes the lock on the existing `node`.
+///
+/// The lock is inserted before the conflict check, in one transaction: the Postgres insert
+/// first takes a transaction-scoped advisory lock on the node's drive, so two LOCKs in a drive
+/// decide one after the other and the check sees every lock committed before it. No tree row
+/// is locked, so a LOCK never waits on (or deadlocks with) a tree write.
+async fn take(
+    s: &Services,
+    principal: &Principal,
+    node: &Node,
+    req: LockRequest,
+    max: Duration,
+) -> Result<DavLock, AppError> {
+    authorize(s, principal, node, Access::Write, "dav.lock").await?;
     let ctx = &principal.ctx;
     let now = s.clock.now();
     let new = DavLock {
@@ -76,28 +111,15 @@ pub async fn lock(
         parent: false,
     };
     let mut tx = s.uow.begin().await?;
-    lock_chain(tx.as_mut(), &node).await?;
-    let found = bearing(tx.as_mut(), ctx.tenant, &Resolved::Found(node), reach, now).await?;
-    if lock_conflict(&new, &found).is_some() {
+    tx.dav_locks().insert(&new).await?;
+    let target = Resolved::Found(node.clone());
+    let mut found = bearing(tx.as_mut(), ctx.tenant, &target, reach, now).await?;
+    found.covering.retain(|l| l.token != new.token);
+    if lock_conflict(new.scope, &found).is_some() {
         return Err(AppError::locked());
     }
-    tx.dav_locks().insert(&new).await?;
     tx.commit().await?;
     Ok(new)
-}
-
-/// Locks the rows of `node` and its ancestors, drive root first, so two LOCKs on one branch
-/// (the same node, or a node and its folder) decide one after the other on every node.
-async fn lock_chain(tx: &mut dyn Tx, node: &Node) -> Result<(), AppError> {
-    let mut chain = tx.tree().ancestors(node.tenant, node.id).await?;
-    chain.push(node.id);
-    for id in chain {
-        tx.tree()
-            .get_for_update(node.tenant, id)
-            .await?
-            .ok_or_else(AppError::not_found)?;
-    }
-    Ok(())
 }
 
 /// The empty file a LOCK on an unmapped URL creates in `parent`, through the upload use case
@@ -106,12 +128,8 @@ async fn create_empty(
     s: &Services,
     principal: &Principal,
     parent: &Node,
-    missing: &[NodeName],
+    name: &NodeName,
 ) -> Result<Node, AppError> {
-    let [name] = missing else {
-        return Err(AppError::not_found());
-    };
-    authorize(s, principal, parent, Access::Write, "dav.lock").await?;
     let cmd = SimpleUpload {
         target: UploadTarget::NewFile {
             parent: parent.id,
@@ -121,6 +139,20 @@ async fn create_empty(
         body: Box::pin(futures::stream::empty()),
     };
     Ok(simple_upload(s, &principal.ctx, cmd).await?.node)
+}
+
+/// Removes the empty file a LOCK created on an unmapped URL when the LOCK failed after all
+/// (here, or in the interface after the lock was taken and released again). A permanent
+/// delete for a caller who manages the drive; the trash otherwise, as a writer may trash but
+/// not delete.
+pub async fn discard(s: &Services, principal: &Principal, node: NodeId) -> Result<(), AppError> {
+    let ctx = &principal.ctx;
+    match tree::delete_node(s, ctx, node).await {
+        Err(err) if err.code() == ErrorCode::Forbidden => {
+            tree::trash_node(s, ctx, node).await.map(drop)
+        }
+        done => done,
+    }
 }
 
 /// The live lock `token` bearing on `node` (its own, or an ancestor's depth-infinity lock),

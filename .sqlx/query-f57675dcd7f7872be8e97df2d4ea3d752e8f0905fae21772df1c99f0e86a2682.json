@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT pg_advisory_xact_lock(\n                      hashtextextended('dav_locks:' || drive_id::text, 0))::text IS NOT NULL\n                   AS \"locked!\"\n               FROM nodes WHERE tenant_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "locked!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f57675dcd7f7872be8e97df2d4ea3d752e8f0905fae21772df1c99f0e86a2682"
+}

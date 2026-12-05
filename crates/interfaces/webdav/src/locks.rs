@@ -11,6 +11,13 @@
 //! is kept and [`RequestLocks::finish`] answers it instead of dav-server's `423`, `409` or
 //! `412`: 404, 403, or 503. Authorization never fails open.
 //!
+//! A LOCK on an unmapped URL creates an empty file (RFC 4918 section 7.3). dav-server never
+//! asks the lock system to check a LOCK, so the tokens of the request's `If` header (which
+//! dav-server evaluates through [`DavLockSystem::check`] before calling `lock`) are kept and
+//! must hold the folder's locks, as for any new member. dav-server only learns of a lock-null
+//! resource after `lock`, and when its own step after that fails (an `If-None-Match: *`, the
+//! filesystem's open) it unlocks again: then the file this request created is removed too.
+//!
 //! Timeouts: dav-server caps a requested `Timeout` at 600 s for exclusive and 86400 s for
 //! shared locks before asking; the use case then caps at `dav.max_lock_seconds`, and a request
 //! without one gets that maximum.
@@ -20,7 +27,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use dav_server::davpath::DavPath;
 use dav_server::ls::{DavLock as WireLock, DavLockSystem, LsFuture};
 use rustdrive_application::credentials::Principal;
@@ -51,6 +59,15 @@ struct Inner {
     /// The node at each path this request resolved, so the locks of a node that a DELETE or
     /// MOVE took away from its path can still be released.
     seen: Mutex<HashMap<Vec<u8>, NodeId>>,
+    /// The state tokens of the request's `If` header that dav-server asked about.
+    tokens: Mutex<Vec<String>>,
+    /// The lock taken on the empty file this request's LOCK created, and that file.
+    created: Mutex<Option<(String, NodeId)>>,
+}
+
+/// `mutex`'s value, even after a panic elsewhere (every value here stays consistent).
+fn guard<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl fmt::Debug for RequestLocks {
@@ -70,6 +87,8 @@ impl RequestLocks {
                 max: Duration::from_secs(gateway.settings.max_lock_seconds),
                 failure: Mutex::new(None),
                 seen: Mutex::new(HashMap::new()),
+                tokens: Mutex::new(Vec::new()),
+                created: Mutex::new(None),
             }),
         }
     }
@@ -82,22 +101,12 @@ impl RequestLocks {
     /// dav-server's response, unless a lock-system call failed for another reason than a
     /// conflict: then that error's response.
     pub fn finish(&self, res: Response) -> Response {
-        let failure = self
-            .inner
-            .failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        failure.map_or(res, |err| error_response(&err))
+        let failure = guard(&self.inner.failure).take();
+        failure.map_or(res, |err| failure_response(&err))
     }
 
     fn fail(&self, err: AppError) {
-        let mut failure = self
-            .inner
-            .failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        failure.get_or_insert(err);
+        guard(&self.inner.failure).get_or_insert(err);
     }
 
     /// dav-server's "refused" for `err`: a lock conflict stays its `423`, anything else is
@@ -122,12 +131,7 @@ impl RequestLocks {
         let text = std::str::from_utf8(path.as_bytes()).map_err(|_| AppError::not_found())?;
         let target = dav_locks::resolve(self.services(), self.principal(), text).await?;
         if let Some(Resolved::Found(node)) = &target {
-            let mut seen = self
-                .inner
-                .seen
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            seen.insert(path.as_bytes().to_vec(), node.id);
+            guard(&self.inner.seen).insert(path.as_bytes().to_vec(), node.id);
         }
         Ok(target)
     }
@@ -141,21 +145,36 @@ impl RequestLocks {
         }
     }
 
-    async fn lock_at(&self, path: &DavPath, req: LockRequest) -> Result<DavLock, AppError> {
-        match self.target(path).await? {
-            None => Err(AppError::forbidden("the bucket list cannot be locked")),
-            Some(target) => {
-                let (s, p) = (self.services(), self.principal());
-                dav_locks::lock(s, p, &target, req, self.inner.max).await
-            }
+    async fn lock_at(&self, path: &DavPath, mut req: LockRequest) -> Result<DavLock, AppError> {
+        let Some(target) = self.target(path).await? else {
+            return Err(AppError::forbidden("the bucket list cannot be locked"));
+        };
+        let missing = matches!(target, Resolved::Missing { .. });
+        if missing && path.is_collection() {
+            return Err(AppError::conflict(
+                "a lock-null resource is a file, not a collection",
+            ));
         }
+        req.tokens.clone_from(&guard(&self.inner.tokens));
+        let (s, p) = (self.services(), self.principal());
+        let lock = dav_locks::lock(s, p, &target, req, self.inner.max).await?;
+        if missing {
+            *guard(&self.inner.created) = Some((lock.token.to_string(), lock.node));
+        }
+        Ok(lock)
     }
 
     async fn unlock_at(&self, path: &DavPath, token: &str) -> Result<bool, AppError> {
         let Some(target) = self.target(path).await? else {
             return Ok(false);
         };
-        dav_locks::unlock(self.services(), self.principal(), &target, token).await
+        let (s, p) = (self.services(), self.principal());
+        let unlocked = dav_locks::unlock(s, p, &target, token).await?;
+        let created = guard(&self.inner.created).take_if(|(t, _)| t == token);
+        if let Some((_, node)) = created.filter(|_| unlocked) {
+            dav_locks::discard(s, p, node).await?;
+        }
+        Ok(unlocked)
     }
 
     async fn refresh_at(
@@ -187,6 +206,7 @@ impl RequestLocks {
 
     /// Whether one of `tokens` names a live lock on `path` (an `If` header state token).
     async fn token_check(&self, path: &DavPath, tokens: &[String]) -> Result<bool, AppError> {
+        guard(&self.inner.tokens).extend_from_slice(tokens);
         let Some(target) = self.node_target(path).await? else {
             return Ok(false);
         };
@@ -205,13 +225,7 @@ impl RequestLocks {
 
     /// The node that was at `path` in this request, or is there now.
     async fn node_at(&self, path: &DavPath) -> Result<Option<NodeId>, AppError> {
-        let seen = self
-            .inner
-            .seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(path.as_bytes())
-            .copied();
+        let seen = guard(&self.inner.seen).get(path.as_bytes()).copied();
         if seen.is_some() {
             return Ok(seen);
         }
@@ -227,6 +241,15 @@ impl RequestLocks {
         };
         dav_locks::release(self.services(), self.principal(), node).await
     }
+}
+
+/// The response for a failure kept from a lock-system call: a `409` for a conflict (a LOCK on
+/// an unmapped URL under a missing folder, or ending in `/`), the shared mapping otherwise.
+fn failure_response(err: &AppError) -> Response {
+    if err.code() == ErrorCode::Conflict {
+        return (StatusCode::CONFLICT, err.detail().to_owned()).into_response();
+    }
+    error_response(err)
 }
 
 /// The lock dav-server shows: its token, root, owner element and the time left.
@@ -316,6 +339,7 @@ impl DavLockSystem for RequestLocks {
                     LockDepth::Zero
                 },
                 timeout,
+                tokens: Vec::new(),
             };
             match self.lock_at(&path, req).await {
                 Ok(lock) => Ok(wire(&lock, path, owner, now(self.services()))),

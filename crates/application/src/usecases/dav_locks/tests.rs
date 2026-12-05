@@ -70,6 +70,7 @@ impl Fixture {
             scope,
             depth,
             timeout: Some(Duration::from_secs(60)),
+            tokens: Vec::new(),
         };
         let target = Resolved::Found(node.clone());
         lock(&self.world.services, &self.who(subject), &target, req, MAX).await
@@ -172,6 +173,7 @@ async fn locking_needs_write_access() {
         scope: LockScope::Exclusive,
         depth: LockDepth::Zero,
         timeout: None,
+        tokens: Vec::new(),
     };
     let read_only = fx.world.principal(
         "bob",
@@ -197,6 +199,7 @@ async fn timeouts_default_to_and_stop_at_the_maximum() {
         scope: LockScope::Shared,
         depth: LockDepth::Zero,
         timeout: None,
+        tokens: Vec::new(),
     };
     let held = lock(s, &fx.who("alice"), &found(&fx.file), req, MAX).await;
     assert_eq!(held.unwrap().expires_at, fx.world.clock.now() + MAX);
@@ -219,6 +222,7 @@ async fn an_unmapped_url_becomes_an_empty_locked_file() {
         scope: LockScope::Exclusive,
         depth: LockDepth::Zero,
         timeout: None,
+        tokens: Vec::new(),
     };
     let held = lock(s, &alice, &target, req.clone(), MAX).await.unwrap();
     let Some(Resolved::Found(created)) = target::resolve(s, &alice, "/team/docs/new.txt")
@@ -238,7 +242,7 @@ async fn an_unmapped_url_becomes_an_empty_locked_file() {
     let err = lock(s, &alice, &deeper, req, MAX).await.unwrap_err();
     assert_eq!(
         err.code(),
-        ErrorCode::NotFound,
+        ErrorCode::Conflict,
         "a missing folder on the way"
     );
 }
@@ -445,4 +449,99 @@ async fn release_drops_the_callers_locks_at_and_below_a_node() {
     let left = fx.world.uow.state().await.dav_locks.locks;
     let owners: Vec<&str> = left.values().map(|l| l.owner.as_str()).collect();
     assert_eq!(owners, ["bob"]);
+}
+
+impl Fixture {
+    /// A LOCK by `who` on the unmapped URL `path`, presenting `tokens`.
+    async fn lock_null(
+        &self,
+        who: &str,
+        path: &str,
+        tokens: &[&DavLock],
+    ) -> Result<DavLock, AppError> {
+        let s = &self.world.services;
+        let principal = self.who(who);
+        let target = self.at(path).await;
+        assert!(
+            matches!(target, Resolved::Missing { .. }),
+            "{path} is unmapped"
+        );
+        let req = LockRequest {
+            owner_info: None,
+            scope: LockScope::Exclusive,
+            depth: LockDepth::Zero,
+            timeout: None,
+            tokens: tokens.iter().map(|l| l.token.to_string()).collect(),
+        };
+        lock(s, &principal, &target, req, MAX).await
+    }
+
+    async fn at(&self, path: &str) -> Resolved {
+        let s = &self.world.services;
+        let target = target::resolve(s, &self.who("alice"), path).await;
+        target.unwrap().expect("a node path")
+    }
+
+    /// Whether `path` names a live node.
+    async fn exists(&self, path: &str) -> bool {
+        matches!(self.at(path).await, Resolved::Found(_))
+    }
+}
+
+#[tokio::test]
+async fn a_lock_null_resource_needs_the_folders_token_even_from_its_owner() {
+    let fx = fixture().await;
+    provision_keys(&fx.world).await;
+    let folder = fx.exclusive("alice", &fx.docs).await;
+    let path = "/team/docs/new.txt";
+    let err = fx.lock_null("alice", path, &[]).await;
+    assert_eq!(err.unwrap_err().code(), ErrorCode::Locked);
+    assert!(!fx.exists(path).await, "no file is created");
+    let err = fx.lock_null("bob", path, &[&folder]).await;
+    assert_eq!(
+        err.unwrap_err().code(),
+        ErrorCode::Locked,
+        "a foreign token"
+    );
+    assert!(!fx.exists(path).await);
+    let held = fx.lock_null("alice", path, &[&folder]).await;
+    assert!(held.is_ok(), "the owner with the folder's token");
+    assert!(fx.exists(path).await);
+    assert_eq!(fx.locks().await, 2);
+}
+
+#[tokio::test]
+async fn a_lock_null_resource_under_a_conflicting_deep_lock_is_never_created() {
+    let fx = fixture().await;
+    provision_keys(&fx.world).await;
+    let deep = fx
+        .lock("alice", &fx.root, LockScope::Exclusive, LockDepth::Infinity)
+        .await
+        .unwrap();
+    let path = "/team/docs/new.txt";
+    let err = fx.lock_null("alice", path, &[&deep]).await;
+    assert_eq!(err.unwrap_err().code(), ErrorCode::Locked);
+    assert!(!fx.exists(path).await);
+    assert_eq!(fx.locks().await, 1);
+}
+
+#[tokio::test]
+async fn a_discarded_lock_null_file_is_deleted_by_a_manager_and_trashed_by_a_writer() {
+    let fx = fixture().await;
+    provision_keys(&fx.world).await;
+    let s = &fx.world.services;
+    for (who, name) in [("alice", "a-new.txt"), ("bob", "b-new.txt")] {
+        let path = format!("/team/docs/{name}");
+        let held = fx.lock_null(who, &path, &[]).await.unwrap();
+        let principal = fx.who(who);
+        let target = fx.at(&path).await;
+        let token = held.token.as_str();
+        assert!(unlock(s, &principal, &target, token).await.unwrap());
+        discard(s, &principal, held.node).await.unwrap();
+        assert!(!fx.exists(&path).await, "{who}");
+        let state = fx.world.uow.state().await;
+        let trashed = state.tree.nodes.get(&held.node).map(Node::is_trashed);
+        let expected = (who == "bob").then_some(true);
+        assert_eq!(trashed, expected, "{who}: deleted (None) or trashed");
+    }
 }

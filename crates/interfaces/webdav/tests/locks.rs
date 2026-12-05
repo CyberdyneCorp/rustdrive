@@ -18,6 +18,7 @@ use rustdrive_application::credentials::{CredentialScope, Principal};
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
 use rustdrive_application::uow::UnitOfWork;
+use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_domain::{
     CredentialSecret, DriveRole, NewNode, Node, NodeId, NodeKind, NodeName, SubjectId,
 };
@@ -222,12 +223,91 @@ async fn shared_locks_from_two_nodes_coexist() {
     let first = c.lock(0, ALICE, FILE, true).await.unwrap();
     let second = c.lock(1, BOB, FILE, true).await.unwrap();
     assert_ne!(first, second);
-    assert_eq!(
-        c.put(0, BOB, Some(&second)).await,
-        StatusCode::NOT_IMPLEMENTED
-    );
     let system = c.locks(1, CAROL).system();
     assert_eq!(system.discover(&dav_path(FILE)).await.len(), 2);
+    // Decision C14, as in the write use cases: no one writes while someone else holds a lock
+    // on the resource, shared or not.
+    assert_eq!(c.put(0, BOB, Some(&second)).await, StatusCode::LOCKED);
+    assert_eq!(c.put(0, ALICE, Some(&first)).await, StatusCode::LOCKED);
+    assert_eq!(c.unlock(0, ALICE, &first).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        c.put(0, BOB, Some(&second)).await,
+        StatusCode::NOT_IMPLEMENTED,
+        "the last holder with its token reaches the filesystem"
+    );
+}
+
+impl Cluster {
+    /// A LOCK request to `uri` on node 0, with `headers`.
+    async fn lock_request(&self, who: usize, uri: &str, headers: &[(&str, String)]) -> StatusCode {
+        let mut req = Request::builder()
+            .method("LOCK")
+            .uri(uri)
+            .header(AUTHORIZATION, format!("Basic {}", self.passwords[who]));
+        for (name, value) in headers {
+            req = req.header(*name, value);
+        }
+        let req = req.body(Body::from(LOCKINFO)).unwrap();
+        let app = router(self.nodes[0].clone());
+        app.oneshot(req).await.unwrap().status()
+    }
+
+    /// The names of the live nodes in the drive.
+    async fn names(&self) -> Vec<String> {
+        let state = self.world.uow.state().await;
+        let mut names: Vec<String> = state
+            .tree
+            .nodes
+            .values()
+            .filter(|n| !n.is_trashed())
+            .map(|n| n.name.as_str().to_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+#[tokio::test]
+async fn a_lock_on_an_unmapped_url_needs_the_folders_token() {
+    let c = cluster().await;
+    provision_keys(&c.world).await;
+    let before = c.names().await;
+    let folder = c.lock(0, ALICE, "/dav/team/", false).await.unwrap();
+    let new = "/dav/team/new.txt";
+    assert_eq!(
+        c.lock_request(ALICE, new, &[]).await,
+        StatusCode::LOCKED,
+        "the folder's owner without its token"
+    );
+    assert_eq!(c.names().await, before, "no file is created");
+    let held = [("If", format!("(<{folder}>)"))];
+    assert_eq!(
+        c.lock_request(ALICE, new, &held).await,
+        StatusCode::NOT_IMPLEMENTED,
+        "the lock is taken; the stub filesystem then fails to open the file"
+    );
+    assert_eq!(
+        c.names().await,
+        before,
+        "dav-server unlocks after the failed open, and the empty file goes too"
+    );
+    assert_eq!(c.locks_held().await, 1, "only the folder's lock");
+}
+
+#[tokio::test]
+async fn lock_null_urls_ending_in_a_slash_or_under_a_missing_folder_are_409() {
+    let c = cluster().await;
+    provision_keys(&c.world).await;
+    let before = c.names().await;
+    for uri in ["/dav/team/new/", "/dav/team/missing/new.txt"] {
+        assert_eq!(
+            c.lock_request(ALICE, uri, &[]).await,
+            StatusCode::CONFLICT,
+            "{uri}"
+        );
+    }
+    assert_eq!(c.names().await, before);
+    assert_eq!(c.locks_held().await, 0);
 }
 
 #[tokio::test]

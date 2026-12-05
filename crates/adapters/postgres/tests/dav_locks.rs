@@ -350,6 +350,7 @@ async fn a_lock_taken_on_node_1_is_enforced_on_node_2() {
         scope: LockScope::Exclusive,
         depth: LockDepth::Zero,
         timeout: Some(Duration::from_secs(60)),
+        tokens: Vec::new(),
     };
     let target = Resolved::Found(w.file.clone());
     let max = Duration::from_secs(3600);
@@ -385,6 +386,12 @@ async fn rest_writes_honor_locks_from_another_node() {
         w.rename(&w.node2, w.file.id, "x.txt").await,
         Err(ErrorCode::Locked)
     );
+    let mut tx = w.node2.uow.begin().await.unwrap();
+    let kept = tx.tree().get(w.alice.tenant, w.file.id).await.unwrap();
+    let kept = kept.unwrap();
+    assert_eq!(kept.name.as_str(), "report.txt", "the file is unchanged");
+    assert_eq!(kept.parent, Some(w.b.id));
+    drop(tx);
     let err = tree::trash_node(&w.node2, &w.alice, w.a.id)
         .await
         .unwrap_err();
@@ -401,11 +408,55 @@ async fn the_lock_owners_rest_writes_pass() {
 #[tokio::test]
 async fn expired_locks_no_longer_block() {
     let Some(w) = world().await else { return };
-    w.insert(w.file.id, "bob", LockDepth::Zero, 1).await;
+    // Long enough that a slow runner still renames before the lock expires.
+    let ttl = 5;
+    w.insert(w.file.id, "bob", LockDepth::Zero, ttl).await;
     assert_eq!(
         w.rename(&w.node2, w.file.id, "x.txt").await,
         Err(ErrorCode::Locked)
     );
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    tokio::time::sleep(Duration::from_secs(ttl.unsigned_abs() + 1)).await;
     assert_eq!(w.rename(&w.node2, w.file.id, "x.txt").await, Ok(()));
+}
+
+#[tokio::test]
+async fn concurrent_exclusive_locks_from_two_nodes_grant_one() {
+    let Some(w) = world().await else { return };
+    let alice = principal(&w.alice);
+    let req = LockRequest {
+        owner_info: None,
+        scope: LockScope::Exclusive,
+        depth: LockDepth::Infinity,
+        timeout: Some(Duration::from_secs(60)),
+        tokens: Vec::new(),
+    };
+    let max = Duration::from_secs(3600);
+    for _ in 0..5 {
+        // A deep lock on the folder and one on the file below it, taken at once.
+        let (folder, file) = (
+            Resolved::Found(w.b.clone()),
+            Resolved::Found(w.file.clone()),
+        );
+        let (on_folder, on_file) = tokio::join!(
+            dav_locks::lock(&w.node1, &alice, &folder, req.clone(), max),
+            dav_locks::lock(&w.node2, &alice, &file, req.clone(), max),
+        );
+        let granted: Vec<DavLock> = [on_folder, on_file]
+            .into_iter()
+            .filter_map(|taken| match taken {
+                Ok(lock) => Some(lock),
+                Err(err) => {
+                    assert_eq!(err.code(), ErrorCode::Locked);
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(granted.len(), 1, "exactly one of two conflicting locks");
+        let mut tx = w.node1.uow.begin().await.unwrap();
+        tx.dav_locks()
+            .delete(w.alice.tenant, &granted[0].token)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
 }

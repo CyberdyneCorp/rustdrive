@@ -6,6 +6,10 @@
 //! node last), each probed through `dav_locks_by_node`. The locks inside a subtree are found
 //! from the tenant's live locks, joined to their nodes' paths: there are few locks, and a
 //! subtree can be huge.
+//!
+//! Inserts serialize per drive through a transaction-scoped advisory lock (see `insert`
+//! below), not through row locks on the tree: a chain of `FOR UPDATE` row locks could
+//! deadlock with tree writes that lock rows in another order.
 
 use async_trait::async_trait;
 use rustdrive_application::AppError;
@@ -63,7 +67,22 @@ fn insert_err(err: sqlx::Error) -> AppError {
 
 #[async_trait]
 impl DavLockRepo for PgTx {
+    /// Takes the drive's transaction-scoped advisory lock first, so LOCKs in one drive (each
+    /// inserting, then checking for conflicts in the same transaction) decide one after the
+    /// other without locking any tree row. A node that does not exist takes no lock and fails
+    /// the insert as 404.
     async fn insert(&mut self, lock: &DavLock) -> Result<(), AppError> {
+        sqlx::query!(
+            r#"SELECT pg_advisory_xact_lock(
+                      hashtextextended('dav_locks:' || drive_id::text, 0))::text IS NOT NULL
+                   AS "locked!"
+               FROM nodes WHERE tenant_id = $1 AND id = $2"#,
+            lock.tenant.as_uuid(),
+            lock.node.as_uuid(),
+        )
+        .fetch_optional(self.conn())
+        .await
+        .map_err(db_err)?;
         sqlx::query!(
             r#"INSERT INTO dav_locks
                    (tenant_id, token, node_id, owner_id, owner_info, scope, depth, expires_at)
