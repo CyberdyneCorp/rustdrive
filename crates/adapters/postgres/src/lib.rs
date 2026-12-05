@@ -19,6 +19,7 @@ mod groups;
 mod idempotency;
 mod jobs;
 mod members;
+mod metadata_schemas;
 mod nodes;
 mod outbox;
 mod permissions;
