@@ -8,7 +8,7 @@
 //!   payload says `outcome: denied`, the access that was needed and, where the use case names
 //!   it, the attempted operation (`file.download`); never any content (task 3.6).
 
-use rustdrive_domain::{Access, DriveId, EventKind, NewEvent, NodeId, Permission};
+use rustdrive_domain::{Access, DriveId, EventKind, NewEvent, NodeId, Permission, Role};
 
 use crate::context::RequestContext;
 use crate::error::AppError;
@@ -93,6 +93,29 @@ pub async fn require_permission_for(
     }
     append(s, &event).await?;
     ctx.require_permission(permission)
+}
+
+/// Fails with 403 `forbidden` unless the caller holds one of `roles`, for the few rules that
+/// follow the caller's role rather than a product permission (the label catalog, decision
+/// C13). The denial is recorded like any other, naming `operation`.
+pub async fn require_role_for(
+    s: &Services,
+    ctx: &RequestContext,
+    roles: &[Role],
+    operation: &'static str,
+) -> Result<(), AppError> {
+    if roles.iter().any(|r| ctx.roles.contains(r)) {
+        return Ok(());
+    }
+    let needed: Vec<&str> = roles.iter().map(|r| r.name()).collect();
+    let needed = needed.join("|");
+    let event = denial(ctx, "role", needed.clone())
+        .field("needed", needed.as_str())
+        .field("operation", operation);
+    append(s, &event).await?;
+    Err(AppError::forbidden(format!(
+        "this operation needs the {needed} role"
+    )))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -198,7 +221,7 @@ async fn append(s: &Services, event: &NewEvent) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdrive_domain::{DriveRole, Role};
+    use rustdrive_domain::DriveRole;
     use uuid::Uuid;
 
     use crate::error::ErrorCode;
@@ -311,6 +334,29 @@ mod tests {
         assert_eq!(events[0].payload["needed"], "drive.create_shared");
         let member = world.ctx("bob");
         require_permission(&world.services, &member, Permission::CreateSharedDrive)
+            .await
+            .unwrap();
+        assert_eq!(world.uow.events_of(EventKind::AuthzDenied).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_missing_role_is_forbidden_and_recorded() {
+        let world = FakeWorld::new();
+        let mut guest = world.ctx("gina");
+        guest.roles = [Role::Guest].into();
+        let roles = [Role::Admin, Role::Member];
+
+        let err = require_role_for(&world.services, &guest, &roles, "labels.create")
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.code(), ErrorCode::Forbidden);
+        let events = world.uow.events_of(EventKind::AuthzDenied).await;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload["target_kind"], "role");
+        assert_eq!(events[0].payload["needed"], "admin|member");
+        assert_eq!(events[0].payload["operation"], "labels.create");
+        require_role_for(&world.services, &world.ctx("bob"), &roles, "labels.create")
             .await
             .unwrap();
         assert_eq!(world.uow.events_of(EventKind::AuthzDenied).await.len(), 1);

@@ -81,7 +81,7 @@ pub use id_gen::IdGen;
 pub use idempotency_store::IdempotencyStore;
 pub use job_queue::JobQueue;
 pub use kms::Kms;
-pub use label_repo::LabelRepo;
+pub use label_repo::{DetachedNode, LabelRepo};
 pub use member_directory::MemberDirectory;
 pub use metadata_repo::MetadataRepo;
 pub use metadata_schema_repo::MetadataSchemaRepo;

@@ -8,6 +8,7 @@ use rustdrive_client::types::drives::{
 };
 use rustdrive_client::types::file_requests::CreateFileRequestRequest;
 use rustdrive_client::types::files::{CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery};
+use rustdrive_client::types::labels::CreateLabelRequest;
 use rustdrive_client::types::links::{CreateLinkRequest, LinkRole};
 use rustdrive_client::types::metadata::RegisterMetadataSchemaRequest;
 use rustdrive_client::types::sharing::CreateGroupRequest;
@@ -47,6 +48,9 @@ const GROUP: &str = "alpha-secret-group";
 
 /// The title of A's `legal.contract` schema, registered by its admin.
 const SCHEMA_TITLE: &str = "alpha-secret-schema";
+/// A's label, on the file. Not a marker: the catalog is tenant-wide, so a member of A sees it;
+/// the label sweep checks that another tenant does not.
+const LABEL: &str = "alpha-secret-label";
 
 /// What must never appear in an answer to an outsider.
 #[derive(Debug, Default)]
@@ -81,6 +85,8 @@ pub(crate) struct TenantA {
     pub(crate) page_token: String,
     pub(crate) job: Uuid,
     pub(crate) group: Uuid,
+    /// A catalog label, attached to the file.
+    pub(crate) label: Uuid,
     pub(crate) markers: Markers,
 }
 
@@ -103,6 +109,7 @@ impl TenantA {
         let page_token = second_page_token(alice, file).await;
         let (link, request, group) = sharing_objects(alice, admin, file, folder).await;
         register_schema(admin).await;
+        let label = labeled(alice, file).await;
         let rotation = admin.rotate_keys().await.unwrap().id;
         // Last: the audit chain takes in every event above.
         let job = stack.seed_admin_data().await;
@@ -123,6 +130,7 @@ impl TenantA {
             page_token,
             job,
             group,
+            label,
             markers: Markers::default(),
         };
         a.markers = a.markers(rotation, audit_hashes(admin).await);
@@ -179,6 +187,7 @@ impl TenantA {
             self.sharing_snapshot(alice, admin).await,
             self.requests(alice).await,
             format!("{:?}", admin.list_metadata_schemas(&page).await.unwrap()),
+            self.label_snapshot(alice).await,
         ]);
         state
     }
@@ -229,6 +238,18 @@ impl TenantA {
         )
     }
 
+    /// A's label as Alice lists it. Members of A may add labels to the catalog, so only this
+    /// one is compared.
+    async fn label_snapshot(&self, alice: &Client) -> String {
+        let page = PageQuery {
+            page_size: Some(100),
+            page_token: None,
+        };
+        let list = alice.list_labels(&page).await.unwrap();
+        let label = list.labels.iter().find(|l| l.id == self.label);
+        format!("{label:?}")
+    }
+
     /// The folder's file requests, as Alice lists them.
     async fn requests(&self, alice: &Client) -> String {
         let page = PageQuery::default();
@@ -259,6 +280,17 @@ async fn register_schema(admin: &Client) {
         schema: json!({"title": SCHEMA_TITLE, "type": "object"}),
     };
     admin.register_metadata_schema(&schema).await.unwrap();
+}
+
+/// [`LABEL`] in A's catalog, attached to `file`; returns its id.
+async fn labeled(alice: &Client, file: Uuid) -> Uuid {
+    let request = CreateLabelRequest {
+        name: LABEL.into(),
+        color: "#2e7d32".into(),
+    };
+    let label = alice.create_label(&request).await.unwrap().id;
+    alice.attach_label(file, label).await.unwrap();
+    label
 }
 
 /// The file's current content.

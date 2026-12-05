@@ -5,8 +5,8 @@ use rustdrive_domain::{Label, LabelId, LabelName, NodeId, SubjectId, TenantId, T
 
 use super::{FakeTx, paginate};
 use crate::error::{AppError, ErrorCode};
-use crate::ports::LabelRepo;
 use crate::ports::page::{Page, PageRequest};
+use crate::ports::{DetachedNode, LabelRepo};
 
 #[derive(Debug, Clone, Default)]
 pub struct LabelTable {
@@ -65,6 +65,14 @@ impl LabelRepo for FakeTx {
         Ok(self.state().labels.labels.get(&(tenant, id)).cloned())
     }
 
+    async fn get_for_update(
+        &mut self,
+        tenant: TenantId,
+        id: LabelId,
+    ) -> Result<Option<Label>, AppError> {
+        self.get(tenant, id).await
+    }
+
     async fn find_by_name(
         &mut self,
         tenant: TenantId,
@@ -105,16 +113,23 @@ impl LabelRepo for FakeTx {
         &mut self,
         tenant: TenantId,
         id: LabelId,
-    ) -> Result<Option<Vec<NodeId>>, AppError> {
-        let table = &mut self.state().labels;
+    ) -> Result<Option<Vec<DetachedNode>>, AppError> {
+        let state = self.state();
+        let table = &mut state.labels;
         if table.labels.remove(&(tenant, id)).is_none() {
             return Ok(None);
         }
-        let nodes: Vec<NodeId> = table
+        // Like the database's foreign keys, a label is only ever on an existing node; the
+        // tree lookup includes quarantined and trashed nodes.
+        let nodes = table
             .on_nodes
             .iter()
             .filter(|(t, _, label)| *t == tenant && *label == id)
-            .map(|(_, node, _)| *node)
+            .filter_map(|(_, node, _)| state.tree.find(tenant, *node))
+            .map(|node| DetachedNode {
+                node: node.id,
+                drive: node.drive,
+            })
             .collect();
         table
             .on_nodes
@@ -181,7 +196,7 @@ impl LabelRepo for FakeTx {
 
 #[cfg(test)]
 mod tests {
-    use rustdrive_domain::LabelColor;
+    use rustdrive_domain::{LabelColor, Node};
     use uuid::Uuid;
 
     use super::*;
@@ -241,6 +256,16 @@ mod tests {
         let by = SubjectId::new("alice");
         let at = time::OffsetDateTime::UNIX_EPOCH;
         let (finance, legal) = (label(&world, 1, "finance"), label(&world, 2, "legal"));
+        let (drive, root) = world.personal_drive("alice").await;
+        {
+            let state = world.uow.shared_state();
+            let tree = &mut state.lock().await.tree;
+            for n in 1..=3 {
+                let id = node(n);
+                tree.nodes.insert(id, Node { id, ..root.clone() });
+            }
+            tree.quarantined.insert(node(2));
+        }
         let mut tx = world.uow.begin().await.unwrap();
         let repo = tx.labels();
         repo.create(&finance).await.unwrap();
@@ -262,7 +287,13 @@ mod tests {
         assert!(repo.detach(t, node(1), legal.id).await.unwrap());
         assert!(!repo.detach(t, node(1), legal.id).await.unwrap());
         let detached = repo.delete(t, finance.id).await.unwrap().unwrap();
-        assert_eq!(detached, [node(1), node(2), node(3)]);
+        let nodes: Vec<NodeId> = detached.iter().map(|d| d.node).collect();
+        assert_eq!(
+            nodes,
+            [node(1), node(2), node(3)],
+            "the quarantined one too"
+        );
+        assert!(detached.iter().all(|d| d.drive == drive.id));
         assert_eq!(repo.delete(t, finance.id).await.unwrap(), None);
         let of = repo.labels_of(t, &[node(1), node(2)]).await.unwrap();
         assert_eq!(of, BTreeMap::new());

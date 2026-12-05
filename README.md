@@ -23,6 +23,7 @@ Status: phase 0 (foundations). The workspace, the role-based binary with health 
 | [docs/api/files.md](docs/api/files.md) | Uploading (simple and tus) and downloading, with curl examples the CI smoke job runs |
 | [docs/api/file-requests.md](docs/api/file-requests.md) | File requests: upload-only links, uploader subfolders, limits, quarantine, with curl examples the CI smoke job runs |
 | [docs/api/metadata-schemas.md](docs/api/metadata-schemas.md) | JSON Schemas for metadata namespaces: admin registration, versions, validation of writes, with curl examples the CI smoke job runs |
+| [docs/api/labels.md](docs/api/labels.md) | The tenant's label catalog and labels on files and folders, with curl examples the CI smoke job runs |
 | [docs/api/downloads.md](docs/api/downloads.md) | Streamed downloads: ranges, `If-Range`, 410 for shredded content, integrity aborts |
 | [docs/api/metadata.md](docs/api/metadata.md) | Namespaced metadata on files and folders: namespaces, merge patch, ETags, events, with curl examples the CI smoke job runs |
 | [docs/keys.md](docs/keys.md) | KEK rotation and crypto-shredding |

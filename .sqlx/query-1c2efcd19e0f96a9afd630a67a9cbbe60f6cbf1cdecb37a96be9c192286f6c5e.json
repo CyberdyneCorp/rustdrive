@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM node_labels\n               WHERE tenant_id = $1 AND node_id = $2 AND label_id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1c2efcd19e0f96a9afd630a67a9cbbe60f6cbf1cdecb37a96be9c192286f6c5e"
+}

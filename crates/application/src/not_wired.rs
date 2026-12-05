@@ -29,8 +29,9 @@ use serde_json::Value;
 use crate::error::{AppError, SchemaViolation};
 use crate::ports::page::{Page, PageRequest};
 use crate::ports::{
-    AnnotationFilter, AnnotationRepo, CommentRepo, LabelRepo, MetadataRepo, MetadataSchemaRepo,
-    SchemaValidator, SearchCursor, SearchIndex, SearchOrder, SearchScope, Thread,
+    AnnotationFilter, AnnotationRepo, CommentRepo, DetachedNode, LabelRepo, MetadataRepo,
+    MetadataSchemaRepo, SchemaValidator, SearchCursor, SearchIndex, SearchOrder, SearchScope,
+    Thread,
 };
 
 /// A port without an adapter in this build.
@@ -146,7 +147,14 @@ impl LabelRepo for NotWired {
     async fn update(&mut self, _: &Label) -> Result<bool, AppError> {
         fail()
     }
-    async fn delete(&mut self, _: TenantId, _: LabelId) -> Result<Option<Vec<NodeId>>, AppError> {
+    async fn get_for_update(&mut self, _: TenantId, _: LabelId) -> Result<Option<Label>, AppError> {
+        fail()
+    }
+    async fn delete(
+        &mut self,
+        _: TenantId,
+        _: LabelId,
+    ) -> Result<Option<Vec<DetachedNode>>, AppError> {
         fail()
     }
     async fn attach(
