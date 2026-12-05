@@ -417,3 +417,222 @@ async fn probe_fails_without_leaking_the_url() {
         "probe error leaked the password: {err}"
     );
 }
+
+/// The phase-3 tables (decision C1): each has a NOT NULL `tenant_id`, every foreign key leads
+/// with it, the node-scoped ones cascade from `nodes`, and every index leads with it except the
+/// GIN index on metadata documents.
+#[tokio::test]
+async fn every_phase_3_table_is_tenant_scoped() {
+    let Some(db) = fresh_db().await else { return };
+    db.migrate().await.unwrap();
+    let tables = [
+        "metadata_schemas",
+        "metadata",
+        "labels",
+        "node_labels",
+        "annotations",
+        "comments",
+        "comment_mentions",
+    ];
+    for table in tables {
+        let has_tenant: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                            WHERE table_name = $1 AND column_name = 'tenant_id'
+                              AND is_nullable = 'NO')",
+        )
+        .bind(table)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert!(has_tenant, "{table} lacks a NOT NULL tenant_id");
+        let foreign_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+             WHERE conrelid = $1::regclass AND contype = 'f'",
+        )
+        .bind(table)
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+        assert!(!foreign_keys.is_empty(), "{table} has no foreign key");
+        for fk in &foreign_keys {
+            assert!(fk.starts_with("FOREIGN KEY (tenant_id"), "{table}: {fk}");
+        }
+        let node_scoped = !matches!(table, "metadata_schemas" | "labels");
+        let cascades = foreign_keys
+            .iter()
+            .any(|fk| fk.contains("REFERENCES nodes(tenant_id, id) ON DELETE CASCADE"));
+        assert_eq!(cascades, node_scoped, "{table}: {foreign_keys:?}");
+    }
+    let unscoped: Vec<String> = sqlx::query_scalar(
+        "SELECT indexname FROM pg_indexes
+         WHERE tablename = ANY($1) AND indexdef NOT LIKE '%(tenant_id%'",
+    )
+    .bind(&tables[..])
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(unscoped, ["metadata_doc"]);
+}
+
+/// A folder below `root`, inserted raw.
+async fn seed_child(db: &Database, tenant: TenantId, root: Uuid) -> Uuid {
+    let child = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO nodes (tenant_id, id, drive_id, parent_id, kind, name, path, depth,
+                            created_by)
+         SELECT tenant_id, $3, drive_id, id, 'folder', 'child',
+                path || text2ltree(replace($3::text, '-', '')), 1, 'alice'
+         FROM nodes WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant.as_uuid())
+    .bind(root)
+    .bind(child)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    child
+}
+
+async fn count_rows(db: &Database, table: &str) -> i64 {
+    // `table` is one of this file's literals.
+    let sql = format!("SELECT count(*) FROM {table}");
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
+}
+
+/// Purge needs no new code: deleting a node removes its documents, labels, annotations,
+/// comments and mentions; the catalog's label stays.
+#[tokio::test]
+async fn phase_3_rows_go_with_their_node() {
+    let Some(db) = fresh_db().await else { return };
+    db.migrate().await.unwrap();
+    let tenant = seed_tenant(&db).await;
+    let root = seed_drive_root(&db, tenant).await;
+    let node = seed_child(&db, tenant, root).await;
+    let (label, root_comment, reply) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let t = tenant.as_uuid();
+    let statements = [
+        "INSERT INTO metadata (tenant_id, node_id, namespace, doc, updated_by)
+         VALUES ($1, $2, 'legal.contract', '{\"status\": \"signed\"}', 'alice')",
+        "INSERT INTO labels (tenant_id, id, name, color, created_by)
+         VALUES ($1, $3, 'Finance', '#2e7d32', 'alice')",
+        "INSERT INTO node_labels (tenant_id, node_id, label_id, added_by)
+         VALUES ($1, $2, $3, 'alice')",
+        "INSERT INTO annotations (tenant_id, id, node_id, version_id, anchor, body, author)
+         VALUES ($1, $4, $2, $5, '{\"type\": \"text_range\", \"start\": 0, \"end\": 4}',
+                 '{\"text\": \"typo\"}', 'alice')",
+        "INSERT INTO comments (tenant_id, id, node_id, thread_id, author, body)
+         VALUES ($1, $4, $2, $4, 'alice', 'hello @bob')",
+        "INSERT INTO comments (tenant_id, id, node_id, thread_id, parent_id, author, body)
+         VALUES ($1, $5, $2, $4, $4, 'bob', 'hi')",
+        "INSERT INTO comment_mentions (tenant_id, comment_id, node_id, subject_id)
+         VALUES ($1, $4, $2, 'bob')",
+    ];
+    for sql in statements {
+        sqlx::query(sql)
+            .bind(t)
+            .bind(node)
+            .bind(label)
+            .bind(root_comment)
+            .bind(reply)
+            .execute(db.pool())
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    sqlx::query("DELETE FROM nodes WHERE tenant_id = $1 AND id = $2")
+        .bind(t)
+        .bind(node)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    for table in [
+        "metadata",
+        "node_labels",
+        "annotations",
+        "comments",
+        "comment_mentions",
+    ] {
+        assert_eq!(count_rows(&db, table).await, 0, "{table}");
+    }
+    assert_eq!(count_rows(&db, "labels").await, 1);
+}
+
+/// The constraints the adapters rely on: `system.labels` is never stored, documents are
+/// objects, a comment's thread exists, colors are `#rrggbb`, and label names are unique
+/// case-insensitively.
+#[tokio::test]
+async fn phase_3_constraints_reject_invalid_rows() {
+    let Some(db) = fresh_db().await else { return };
+    db.migrate().await.unwrap();
+    let tenant = seed_tenant(&db).await;
+    let node = seed_drive_root(&db, tenant).await;
+    let t = tenant.as_uuid();
+    let run = |sql: &'static str| {
+        sqlx::query(sql)
+            .bind(t)
+            .bind(node)
+            .bind(Uuid::now_v7())
+            .execute(db.pool())
+    };
+    let invalid = [
+        "INSERT INTO metadata (tenant_id, node_id, namespace, doc, updated_by)
+         VALUES ($1, $2, 'system.labels', '{}', 'alice')",
+        "INSERT INTO metadata (tenant_id, node_id, namespace, doc, updated_by)
+         VALUES ($1, $2, 'legal.contract', '[]', 'alice')",
+        "INSERT INTO comments (tenant_id, id, node_id, thread_id, parent_id, author, body)
+         VALUES ($1, $3, $2, gen_random_uuid(), gen_random_uuid(), 'alice', 'x')",
+        "INSERT INTO labels (tenant_id, id, name, color, created_by)
+         VALUES ($1, $3, 'x', 'red', 'alice')",
+    ];
+    for sql in invalid {
+        let err = run(sql).await.unwrap_err().to_string();
+        assert!(err.contains("constraint"), "{sql}: {err}");
+    }
+    run("INSERT INTO labels (tenant_id, id, name, color, created_by)
+         VALUES ($1, $3, 'Finance', '#000000', 'alice')")
+    .await
+    .unwrap();
+    let twin = run("INSERT INTO labels (tenant_id, id, name, color, created_by)
+                    VALUES ($1, $3, 'FINANCE', '#000000', 'alice')");
+    let err = twin.await.unwrap_err().to_string();
+    assert!(err.contains("labels_name"), "{err}");
+}
+
+/// Metadata equality compiles to `doc @> $1` (D-3.2), which the GIN index answers.
+#[tokio::test]
+async fn metadata_containment_uses_the_gin_index() {
+    let Some(db) = fresh_db().await else { return };
+    db.migrate().await.unwrap();
+    let tenant = seed_tenant(&db).await;
+    let root = seed_drive_root(&db, tenant).await;
+    sqlx::query(
+        "INSERT INTO metadata (tenant_id, node_id, namespace, doc, updated_by)
+         VALUES ($1, $2, 'legal.contract', '{\"status\": \"signed\"}', 'alice')",
+    )
+    .bind(tenant.as_uuid())
+    .bind(root)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    let mut conn = db.pool().acquire().await.unwrap();
+    // A one-row table is read sequentially otherwise; the question is whether the index can
+    // answer `@>` at all.
+    sqlx::query("SET enable_seqscan = off")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let plan: Vec<String> = sqlx::query_scalar(
+        "EXPLAIN SELECT node_id FROM metadata WHERE doc @> '{\"status\": \"signed\"}'::jsonb",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query("RESET enable_seqscan")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let plan = plan.join("\n");
+    assert!(plan.contains("metadata_doc"), "{plan}");
+}
