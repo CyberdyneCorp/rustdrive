@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { createFolder, downloaded, openDriveRoot, openFolder, row, uploadText } from './drive.ts';
 import { devUser, WEB_URL } from './env.ts';
 import { signIn, subjectOf } from './session.ts';
@@ -14,11 +14,21 @@ const RUN = Date.now().toString(36);
 // Copying a new link's URL writes to the clipboard, which the test then reads back.
 test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 
+/** The extra contexts a test opened; closed after each test. */
+const opened: BrowserContext[] = [];
+test.afterEach(async () => {
+	await Promise.all(opened.splice(0).map((context) => context.close()));
+});
+
 /** A fresh browser context of its own: another person, signed in or not. */
 async function newPage(browser: Browser): Promise<Page> {
 	const context = await browser.newContext({ baseURL: WEB_URL });
+	opened.push(context);
 	return context.newPage();
 }
+
+/** The EICAR test file, assembled at run time so the source itself never trips a scanner. */
+const EICAR = ['X5O!P%@AP[4\\PZX54(P^)7CC)7}$', 'EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'].join('');
 
 /** Creates folder `name` in the personal drive's root with one text file, and returns to the root. */
 async function folderWithFile(page: Page, name: string, file: string, text: string): Promise<void> {
@@ -79,8 +89,9 @@ test('the owner shares a folder and the grantee opens it from Shared with me', a
 	});
 
 	await test.step('the grantee sees it under Shared with me and opens it', async () => {
-		await guestPage.reload();
 		const item = guestPage.getByTestId('shared-item').filter({ hasText: FOLDER });
+		// The grant reaches the graph on the request path or, failing that, through the relay.
+		await shownAfterReload(guestPage, item);
 		await expect(item).toContainText('Viewer');
 		await item.getByRole('link', { name: FOLDER }).click();
 		await expect(guestPage.getByRole('navigation', { name: 'Breadcrumbs' })).toContainText(FOLDER);
@@ -147,6 +158,7 @@ test('an anonymous visitor answers a file request and the owner sees the file af
 	const UPLOADER = `Ann ${RUN}`;
 	const FILE = `receipt ${RUN}.txt`;
 	const TEXT = `receipt ${RUN}\n`;
+	const INFECTED = `infected ${RUN}.txt`;
 	let url = '';
 
 	await test.step('the owner creates a file request for a folder', async () => {
@@ -175,6 +187,9 @@ test('an anonymous visitor answers a file request and the owner sees the file af
 		await visitor.getByLabel('Choose files').setInputFiles({ name: FILE, mimeType: 'text/plain', buffer: Buffer.from(TEXT) });
 		await expect(visitor.getByTestId('upload').filter({ hasText: FILE })).toHaveAttribute('data-status', 'done');
 		await expect(visitor.getByTestId('upload').filter({ hasText: FILE })).toContainText('Received');
+		// The scanner flags this one: it is accepted, quarantined, and never shown to the owner.
+		await visitor.getByLabel('Choose files').setInputFiles({ name: INFECTED, mimeType: 'text/plain', buffer: Buffer.from(EICAR) });
+		await expect(visitor.getByTestId('upload').filter({ hasText: INFECTED })).toHaveAttribute('data-status', 'done');
 	});
 
 	await test.step('the owner finds it in the uploader’s subfolder once the scan released it', async () => {
@@ -184,5 +199,9 @@ test('an anonymous visitor answers a file request and the owner sees the file af
 		await openFolder(page, subfolder);
 		await shownAfterReload(page, row(page, FILE));
 		expect(await downloaded(page, row(page, FILE).getByRole('button', { name: 'Download' }))).toBe(TEXT);
+		// Uploaded before the clean file was released, yet never shown: quarantine held it.
+		await page.reload();
+		await expect(row(page, FILE)).toBeVisible();
+		await expect(row(page, INFECTED)).toHaveCount(0);
 	});
 });
