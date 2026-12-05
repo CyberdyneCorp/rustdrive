@@ -6,12 +6,14 @@
 #
 #   RUSTDRIVE_ENV_FILE  the env file (default deploy/.env.local)
 #   RUSTDRIVE_BIN       the binary (default target/debug/rustdrive; build it with cargo build -p rustdrive)
-#   STATE_DIR           where the dev master key, the log and the pid file go (default: a new temp dir)
+#   STATE_DIR           where the dev master key, the log and the pid file go (default:
+#                       target/stack-state). The key must outlive the run: the stack's database
+#                       keeps tenant keys wrapped with it, so a new key breaks every later upload.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 bin="${RUSTDRIVE_BIN:-$root/target/debug/rustdrive}"
-state="${STATE_DIR:-$(mktemp -d)}"
+state="${STATE_DIR:-$root/target/stack-state}"
 mkdir -p "$state"
 
 set -a

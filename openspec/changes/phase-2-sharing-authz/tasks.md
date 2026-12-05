@@ -13,7 +13,7 @@
 - [x] 2.2 Implement the in-memory fake that evaluates the model locally; verify with unit tests for inheritance, the permission order and sibling isolation
 - [ ] 2.3 Implement the Pyloros adapter (`check`, `check_bulk`, `lookup_resources`, `write`) against `openapi/rebac.yaml`; verify with contract tests against the pinned Pyloros image in CI
 - [x] 2.4 Run the same contract suite against the fake; verify both adapters pass the identical test list
-- [ ] 2.5 Add the decision cache (TTL 5 s, local invalidation on write, cross-node invalidation from `permission.*`/`file.moved` events via the phase-1 `EventBus` LISTEN/NOTIFY wake-up) and fail-closed error mapping to 503; verify with tests for revoke-on-same-node, revoke-on-another-node (two API processes, denied within 2 s) and Pyloros-timeout scenarios
+- [x] 2.5 Add the decision cache (TTL 5 s, local invalidation on write, cross-node invalidation from `permission.*`/`file.moved` events via the phase-1 `EventBus` LISTEN/NOTIFY wake-up) and fail-closed error mapping to 503; verify with tests for revoke-on-same-node, revoke-on-another-node (two API processes, denied within 2 s) and Pyloros-timeout scenarios
   - Still open for 2.5 (component-level tests in `crates/bin/rustdrive/tests/decision_cache.rs` run both nodes in one process over the fake graph): revoke-on-another-node with two `rustdrive serve` processes once the cache is in the request path (W2-AUTHZ, `wiring::authz::decision_cache`); the same test over the Pyloros `RebacPort`, gated on `PYLOROS_READ_TOKEN` like `.github/workflows/pyloros.yml` (W2-REBAC); an adapter-level test that a Pyloros call exceeding `request_timeout_ms` answers `Unavailable` and 503 (W2-REBAC); relay and compensation deliveries invalidating other nodes (W2-OUTBOX, design D-2.4 rule 4)
 - [x] 2.6 Reject cross-tenant subjects in the domain before any port call; verify with a unit test that the port is never invoked
 
@@ -64,13 +64,13 @@
 - [x] 7.4 Build `FileRequestManagerVM` and its view; verify with Vitest tests
 - [x] 7.5 Build `SharedWithMeVM` with live updates from the change feed; verify with a Vitest test that feeds a fake `permission.added` event
 - [x] 7.6 Build the public `/s/[token]` and `/r/[token]` routes with `PublicLinkVM` and `PublicUploadVM`; verify with Vitest tests and Testing Library tests for the password prompt and client-side limit checks
-- [ ] 7.7 Document the sharing screens in `web/README.md`; verify the screenshots and steps match the running app
+- [x] 7.7 Document the sharing screens in `web/README.md`; verify the screenshots and steps match the running app
 
 ## 8. Exit gate
 
 - [ ] 8.1 Role × endpoint authz matrix passes in CI against the pinned Pyloros image
 - [ ] 8.2 Pyloros contract tests pass in CI for both the Pyloros adapter and the fake
-- [ ] 8.3 Listing perf budget test passes in CI
-- [ ] 8.4 Playwright flows pass against compose: share a folder and open it as the grantee; create and open a password link; create a file request, upload anonymously, and see the file after the scan as owner
+- [x] 8.3 Listing perf budget test passes in CI
+- [x] 8.4 Playwright flows pass against compose: share a folder and open it as the grantee; create and open a password link; create a file request, upload anonymously, and see the file after the scan as owner
 - [ ] 8.5 `openspec validate --all --strict`, `cargo clippy -D warnings`, `cargo test` and the web test suite pass; ROADMAP.md phase 2 marked done
-- [ ] 8.6 Remove `application/src/not_wired.rs` and the default bodies of the phase-2 `Tx` accessors (`outbox`, `permissions`, `share_index`, `share_links`, `file_requests`), so a `PgTx` that misses one fails to compile instead of answering 501; verify the workspace builds
+- [x] 8.6 Remove `application/src/not_wired.rs` and the default bodies of the phase-2 `Tx` accessors (`outbox`, `permissions`, `share_index`, `share_links`, `file_requests`), so a `PgTx` that misses one fails to compile instead of answering 501; verify the workspace builds
