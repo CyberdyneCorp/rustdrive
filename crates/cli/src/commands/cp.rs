@@ -9,7 +9,7 @@
 
 use std::fs;
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use indicatif::{ProgressBar, ProgressStyle};
 use rustdrive_client::resume::{ResumeError, ResumeKey};
@@ -93,12 +93,21 @@ async fn upload_target(
                 },
             })
         }
+        _ if destination.folder => Err(not_a_folder(destination)),
         Lookup::Found(file) => version_of(&file),
         Lookup::Missing { parent, name } => Ok(UploadTarget::NewFile {
             parent_id: parent.id,
             name,
         }),
     }
+}
+
+/// A destination written as a folder (`drive:/dir/`) that is a file or missing.
+fn not_a_folder(destination: &RemotePath) -> Failure {
+    Failure::new(
+        Exit::Failure,
+        format!("{destination}/ is not a folder; create it first or drop the trailing `/`"),
+    )
 }
 
 fn version_of(file: &File) -> Result<UploadTarget, Failure> {
@@ -250,7 +259,7 @@ async fn send_chunks(
     bar: &ProgressBar,
 ) -> Result<Uuid, Failure> {
     let mut file = fs::File::open(local).map_err(|e| local_failure(local, &e))?;
-    let mut offset = upload.offset;
+    let mut offset = checked_offset(upload.offset, upload.size)?;
     loop {
         bar.set_position(offset);
         let bytes = read_chunk(&mut file, offset, chunk.min(upload.size - offset))
@@ -268,8 +277,19 @@ async fn send_chunks(
                 "the server did not accept the chunk; run the command again to resume",
             ));
         }
-        offset = ack.offset;
+        offset = checked_offset(ack.offset, upload.size)?;
     }
+}
+
+/// The server's offset, refused when it is past the end of the file.
+fn checked_offset(offset: u64, size: u64) -> Result<u64, Failure> {
+    if offset > size {
+        return Err(Failure::new(
+            Exit::Failure,
+            format!("the server reported offset {offset} for a {size}-byte upload"),
+        ));
+    }
+    Ok(offset)
 }
 
 fn read_chunk(file: &mut fs::File, offset: u64, len: u64) -> std::io::Result<Vec<u8>> {
@@ -350,7 +370,7 @@ async fn download(
         ));
     }
     let path = if destination.is_dir() {
-        destination.join(&file.name)
+        destination.join(safe_local_name(&file.name)?)
     } else {
         destination.to_owned()
     };
@@ -361,6 +381,28 @@ async fn download(
         .ok_or_else(|| Failure::new(Exit::Failure, "the server sent no content"))?;
     let size = save(stream, &path).await?;
     Ok(Downloaded { path, size })
+}
+
+/// The server's name for a file, if it is one plain path segment on this platform: a name
+/// such as `..\\x` (a Windows parent reference) or `C:x` is refused rather than joined, so a
+/// download never lands outside the folder the user chose.
+pub(crate) fn safe_local_name(name: &str) -> Result<&str, Failure> {
+    let mut components = Path::new(name).components();
+    let single = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(only)), None) if only == name
+    );
+    let reserved = name.contains(['\\', ':', '/']);
+    if single && !reserved {
+        Ok(name)
+    } else {
+        Err(Failure::new(
+            Exit::Failure,
+            format!(
+                "the remote name `{name}` is not a safe local file name; give a file path as DESTINATION"
+            ),
+        ))
+    }
 }
 
 /// Writes the stream to `<path>.rustdrive-part`, then renames it to `path`; a failed
@@ -401,6 +443,7 @@ async fn copy(
             name: None,
             parent_id: Some(folder.id),
         },
+        _ if destination.folder => return Err(not_a_folder(destination)),
         Lookup::Found(_) => {
             return Err(Failure::new(
                 Exit::Failure,
@@ -454,6 +497,31 @@ mod tests {
         assert_eq!(read_chunk(&mut file, 4, 3).unwrap(), b"456");
         assert_eq!(read_chunk(&mut file, 8, 2).unwrap(), b"89");
         assert!(read_chunk(&mut file, 8, 3).is_err());
+    }
+
+    #[test]
+    fn remote_names_must_be_one_plain_segment() {
+        assert_eq!(safe_local_name("report.pdf").unwrap(), "report.pdf");
+        for hostile in [
+            "..\\..\\AppData\\x.bat",
+            "a\\b",
+            "C:x",
+            "..",
+            ".",
+            "a/b",
+            "/etc",
+            "",
+        ] {
+            assert!(safe_local_name(hostile).is_err(), "{hostile:?}");
+        }
+    }
+
+    #[test]
+    fn server_offsets_past_the_end_are_refused() {
+        assert_eq!(checked_offset(0, 10).unwrap(), 0);
+        assert_eq!(checked_offset(10, 10).unwrap(), 10);
+        let err = checked_offset(11, 10).unwrap_err();
+        assert!(err.message.contains("offset 11"), "{err}");
     }
 
     #[test]

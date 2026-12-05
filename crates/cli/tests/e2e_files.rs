@@ -184,6 +184,79 @@ async fn cp_uploads_downloads_and_copies() {
     assert_eq!(local_only.exit, Exit::Usage);
 }
 
+/// A destination ending in `/` names a folder: a missing one is an error, not a new file.
+#[tokio::test(flavor = "multi_thread")]
+async fn cp_to_a_trailing_slash_needs_the_folder() {
+    let stack = Stack::start().await;
+    let cli = stack.member();
+    let folder = scratch(&stack).await;
+    let remote = format!("drive:/{folder}");
+    let local = tempfile::tempdir().unwrap();
+    let path = local.path().join("a.txt");
+    std::fs::write(&path, "a").unwrap();
+
+    let missing = cli
+        .run(&["cp", path.to_str().unwrap(), &format!("{remote}/newdir/")])
+        .await;
+    assert_eq!(missing.exit, Exit::Failure, "{}", missing.err);
+    assert!(missing.err.contains("is not a folder"), "{}", missing.err);
+    assert_eq!(cli.run(&["ls", &remote]).await.out, "");
+
+    cli.run(&["cp", path.to_str().unwrap(), &format!("{remote}/")])
+        .await
+        .assert_ok();
+    let onto_file = cli
+        .run(&["cp", path.to_str().unwrap(), &format!("{remote}/a.txt/")])
+        .await;
+    assert_eq!(onto_file.exit, Exit::Failure, "{}", onto_file.err);
+    let copy = cli
+        .run(&["cp", &format!("{remote}/a.txt"), &format!("{remote}/sub/")])
+        .await;
+    assert_eq!(copy.exit, Exit::Failure, "{}", copy.err);
+    assert_eq!(cli.run(&["ls", &remote]).await.out, "a.txt\n");
+}
+
+/// Regression: a download into a folder joined the server's name unchecked, so a shared file
+/// named `..\\x` could land outside that folder on Windows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_refuses_a_remote_name_that_is_not_one_segment() {
+    let stack = Stack::start().await;
+    let cli = stack.member();
+    let client = stack.member_client();
+    let folder = scratch(&stack).await;
+    let parent = client_child(&client, personal_root(&client).await, &folder).await;
+    let hostile = "..\\..\\evil.bat";
+    let target = UploadTarget::NewFile {
+        parent_id: parent,
+        name: hostile.into(),
+    };
+    client
+        .upload_file(&target, "text/plain", "x")
+        .await
+        .unwrap();
+
+    let outer = tempfile::tempdir().unwrap();
+    let down = outer.path().join("downloads");
+    std::fs::create_dir(&down).unwrap();
+    let source = format!("drive:/{folder}/{hostile}");
+    let got = cli.run(&["cp", &source, down.to_str().unwrap()]).await;
+    assert_eq!(got.exit, Exit::Failure, "{}", got.err);
+    assert!(
+        got.err.contains("not a safe local file name"),
+        "{}",
+        got.err
+    );
+    assert_eq!(std::fs::read_dir(&down).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(outer.path()).unwrap().count(), 1);
+
+    // An explicit file path is the user's choice and still works.
+    let named = down.join("evil.txt");
+    cli.run(&["cp", &source, named.to_str().unwrap()])
+        .await
+        .assert_ok();
+    assert_eq!(std::fs::read_to_string(named).unwrap(), "x");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn mv_renames_and_moves_into_folders() {
     let stack = Stack::start().await;
@@ -266,7 +339,7 @@ async fn rm_trashes_and_permanent_delete_needs_a_confirmation() {
         ])
         .await;
     assert_eq!(deleted.assert_ok().json()[0]["permanent"], true);
-    assert_eq!(cli.run(&["ls", &remote]).await.out, "\n");
+    assert_eq!(cli.run(&["ls", &remote]).await.out, "");
 }
 
 /// A shared-drive member may write but not delete permanently (that takes manage access).
@@ -309,6 +382,9 @@ async fn permanent_delete_without_manage_access_exits_4() {
     assert_eq!(listed.assert_ok().out, "f.txt\n");
 }
 
+/// The problem+json title and detail the server answers a write without write access with.
+const DENIED: &str = "Forbidden: this operation needs write access";
+
 /// `mv` on a file the caller can only read: the server's problem title and detail, exit 4,
 /// and nothing moved. Only the fakes can grant read-only access to a drive (a real server's
 /// phase-1 rule knows organizers and members only), so this runs on them always.
@@ -338,11 +414,7 @@ async fn mv_of_a_read_only_file_exits_4_with_the_problem() {
         .run(&["mv", &format!("{name}:/a.txt"), &format!("{name}:/b.txt")])
         .await;
     assert_eq!(denied.exit, Exit::Forbidden);
-    assert!(
-        denied.err.starts_with("rustdrive: Forbidden"),
-        "{}",
-        denied.err
-    );
+    assert_eq!(denied.err, format!("rustdrive: {DENIED}\n"));
     let json = cli
         .run(&[
             "mv",
@@ -353,6 +425,7 @@ async fn mv_of_a_read_only_file_exits_4_with_the_problem() {
         .await;
     let err: serde_json::Value = serde_json::from_str(&json.err).unwrap();
     assert_eq!(err["error"]["exitCode"], 4);
+    assert_eq!(err["error"]["message"], DENIED);
     assert_eq!(cli.run(&["ls", &format!("{name}:/")]).await.out, "a.txt\n");
 }
 

@@ -62,11 +62,7 @@ async fn a_dry_run_changes_nothing_and_a_second_run_uploads_nothing() {
     ]);
     assert_eq!(actions(&planned), expected);
     let untouched = cli.run(&["ls", &format!("drive:/{folder}")]).await;
-    assert_eq!(
-        untouched.assert_ok().out,
-        "\n",
-        "the dry run created nothing"
-    );
+    assert_eq!(untouched.assert_ok().out, "", "the dry run created nothing");
 
     let first = sync(&cli, local.path(), &remote, &[]).await;
     assert_eq!(actions(&first), expected);
@@ -134,7 +130,7 @@ async fn changes_of_any_size_are_updated_and_delete_trashes() {
         pairs(&[("trash", format!("{remote}/docs/b.md"))])
     );
     let listed = cli.run(&["ls", &format!("{remote}/docs")]).await;
-    assert_eq!(listed.assert_ok().out, "\n");
+    assert_eq!(listed.assert_ok().out, "");
 }
 
 /// A remote file `sync` did not upload has no `cli.sync` record: it counts as changed once,
@@ -162,4 +158,38 @@ async fn a_file_without_a_record_is_uploaded_once() {
     );
     let second = sync(&cli, local.path(), &remote, &[]).await;
     assert_eq!(second["actions"], json!([]));
+}
+
+/// The record names the version it describes: a same-size version uploaded by other means
+/// (here `cp`, which writes no record) counts as changed, and `sync` puts the local content
+/// back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_version_of_the_same_size_is_replaced() {
+    let stack = Stack::start().await;
+    let cli = stack.member();
+    let folder = scratch(&stack).await;
+    let remote = format!("drive:/{folder}");
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("a.txt"), "mine").unwrap();
+    sync(&cli, local.path(), &remote, &[]).await;
+
+    let other = tempfile::tempdir().unwrap();
+    let theirs = other.path().join("a.txt");
+    std::fs::write(&theirs, "them").unwrap();
+    cli.run(&["cp", theirs.to_str().unwrap(), &format!("{remote}/a.txt")])
+        .await
+        .assert_ok();
+
+    let again = sync(&cli, local.path(), &remote, &[]).await;
+    assert_eq!(
+        actions(&again),
+        pairs(&[("update", format!("{remote}/a.txt"))])
+    );
+    let back = other.path().join("back.txt");
+    cli.run(&["cp", &format!("{remote}/a.txt"), back.to_str().unwrap()])
+        .await
+        .assert_ok();
+    assert_eq!(std::fs::read_to_string(back).unwrap(), "mine");
+    let stable = sync(&cli, local.path(), &remote, &[]).await;
+    assert_eq!(stable["actions"], json!([]));
 }

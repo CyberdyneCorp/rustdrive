@@ -19,6 +19,9 @@ pub async fn run(args: LsArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result<(), 
     } else {
         vec![NodeView::from(&node)]
     };
+    if nodes.is_empty() && !ctx.output.json {
+        return Ok(());
+    }
     ctx.output
         .print(io, &nodes, |nodes| render(nodes, args.long))
 }
