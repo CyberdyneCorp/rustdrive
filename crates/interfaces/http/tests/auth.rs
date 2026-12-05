@@ -322,6 +322,13 @@ impl Endpoint {
         self
     }
 
+    /// Only these roles may call it, by a role rule rather than a permission (the label
+    /// catalog, decision C13); the others get 403 `forbidden`.
+    fn roles(mut self, allowed: Matrix) -> Self {
+        self.allowed = allowed;
+        self
+    }
+
     fn request(&self, token: &str) -> Request<Body> {
         let builder = Request::builder()
             .method(self.method.clone())
@@ -494,9 +501,13 @@ fn metadata_endpoints() -> Vec<Endpoint> {
             .needs(P::AdminMetadataSchemas, [true, false, false]),
         ep(M::GET, "/v1/metadata-schemas/legal.contract", SR),
         ep(M::GET, "/v1/labels", SR),
-        ep(M::POST, "/v1/labels", SW).json(r##"{"name":"finance","color":"#2e7d32"}"##),
-        ep(M::PATCH, LABEL, SW).json(r#"{"name":"money"}"#),
-        ep(M::DELETE, LABEL, SW),
+        ep(M::POST, "/v1/labels", SW)
+            .json(r##"{"name":"finance","color":"#2e7d32"}"##)
+            .roles([true, true, false]),
+        ep(M::PATCH, LABEL, SA)
+            .json(r#"{"name":"money"}"#)
+            .roles([true, false, false]),
+        ep(M::DELETE, LABEL, SA).roles([true, false, false]),
         ep(M::PUT, FILE_LABEL, SW),
         ep(M::DELETE, FILE_LABEL, SW),
         ep(M::GET, ANNOTATIONS, SR),
