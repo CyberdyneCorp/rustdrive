@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Migrates and starts `rustdrive serve --role api,worker` in the background against the compose
-# stack, configured from deploy/.env.local (written by deploy/pyloros/seed-dev.sh), and waits
+# stack, configured from deploy/.env.local (written by deploy/pyloros/seed-dev.sh), with
+# authz.backend = "pyloros" and, unless told otherwise, the fake virus scanner; and waits
 # until /readyz answers 200. Used by the stack job in .github/workflows/web.yml; see web/README.md.
 #
 #   RUSTDRIVE_ENV_FILE  the env file (default deploy/.env.local)
@@ -30,6 +31,19 @@ export RUSTDRIVE_API__CORS_ALLOWED_ORIGINS="${RUSTDRIVE_API__CORS_ALLOWED_ORIGIN
 # Pyloros tokens carry aud rustdrive-api and roles prefixed with the service client's id.
 export RUSTDRIVE_IDENTITY__AUDIENCE="$RUSTDRIVE_PYLOROS_AUDIENCE"
 export RUSTDRIVE_IDENTITY__ROLES_CLIENT_ID="$RUSTDRIVE_PYLOROS_SERVICE_CLIENT_ID"
+# The Pyloros ReBAC graph decides access (sharing needs it), through the service client that
+# seed-dev.sh created; the worker role's outbox relay delivers what the request path could not.
+export RUSTDRIVE_AUTHZ__BACKEND=pyloros
+export RUSTDRIVE_AUTHZ__PYLOROS__URL="$RUSTDRIVE_PYLOROS_URL"
+export RUSTDRIVE_AUTHZ__PYLOROS__CLIENT_ID="$RUSTDRIVE_PYLOROS_SERVICE_CLIENT_ID"
+export RUSTDRIVE_AUTHZ__PYLOROS__CLIENT_SECRET="$RUSTDRIVE_PYLOROS_SERVICE_CLIENT_SECRET"
+# File-request uploads leave quarantine through the worker's virus_scan job. The fake scanner
+# flags only the EICAR test string; RUSTDRIVE_VIRUS_SCAN__BACKEND=clamav with
+# RUSTDRIVE_VIRUS_SCAN__CLAMD_ADDR=127.0.0.1:23310 uses the compose clamd instead.
+export RUSTDRIVE_VIRUS_SCAN__BACKEND="${RUSTDRIVE_VIRUS_SCAN__BACKEND:-fake}"
+if [ "$RUSTDRIVE_VIRUS_SCAN__BACKEND" = fake ]; then
+  export RUSTDRIVE_VIRUS_SCAN__ALLOW_FAKE=true
+fi
 # local-file KMS: development and tests only (docs/operations.md).
 key="$state/rustdrive-master.key"
 [ -s "$key" ] || (umask 077 && openssl rand -hex 32 > "$key")
