@@ -38,6 +38,7 @@ base64.workspace = true
 async-trait.workspace = true
 http-body-util.workspace = true
 reqwest.workspace = true
+time.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
 # The authorization matrix (tests/authz_matrix.rs) runs again on a live Pyloros when configured.
 rustdrive-auth-pyloros.workspace = true

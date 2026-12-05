@@ -36,7 +36,7 @@ use rustdrive_domain::{
     Access, BulkCheck, Check, DriveRole, Lookup, Node, NodeId, ObjectRef, OrgId, Relationship,
     RelationshipBatch, RelationshipOp, Role, Scope, SubjectId,
 };
-use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgUnitOfWork};
+use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgRateLimiter, PgUnitOfWork};
 use sqlx::Connection;
 
 /// Short enough that tests wait for the relay's window in real time.
@@ -134,6 +134,7 @@ impl World {
             clock: Arc::new(SystemClock),
             ids: Arc::new(UuidV7Ids),
             relationships: Relationships::new(gated.clone(), uow, TIMING),
+            rate_limiter: Arc::new(PgRateLimiter::new(&db)),
             settings: Settings::default(),
         };
         Some(World {

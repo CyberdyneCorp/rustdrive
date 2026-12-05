@@ -1,6 +1,6 @@
-//! The phase-2 contract stubs: every link and file-request operation is routed and answers 501
+//! The phase-2 contract stubs: every file-request operation is routed and answers 501
 //! problem+json until its stream lands (grants, shared-with-me and groups are tested in
-//! `permissions.rs`); the public token routes need no bearer
+//! `permissions.rs`, links in their own tests); the public token routes need no bearer
 //! token and answer 404 for anything that is not a well-formed token.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
@@ -90,20 +90,8 @@ async fn assert_not_implemented(req: Request<Body>) {
 #[tokio::test]
 async fn authenticated_phase_2_operations_are_501_stubs() {
     use Method as M;
-    let file = "/v1/files/0190a5e0-0000-7000-8000-000000000001";
     let request_id = "/v1/requests/0190a5e0-0000-7000-8000-000000000008";
     let cases: Vec<(Method, String, Option<&str>)> = vec![
-        (M::GET, format!("{file}/links"), None),
-        (
-            M::POST,
-            format!("{file}/links"),
-            Some(r#"{"role":"view","password":"pw","maxDownloads":3}"#),
-        ),
-        (
-            M::DELETE,
-            "/v1/links/0190a5e0-0000-7000-8000-000000000005".into(),
-            None,
-        ),
         (
             M::GET,
             "/v1/folders/0190a5e0-0000-7000-8000-000000000009/requests".into(),
@@ -125,12 +113,11 @@ async fn authenticated_phase_2_operations_are_501_stubs() {
 #[tokio::test]
 async fn public_operations_need_no_bearer_token() {
     let t = token();
-    for path in [
-        format!("/v1/s/{t}"),
-        format!("/v1/s/{t}/content"),
-        format!("/v1/r/{t}"),
-    ] {
-        assert_not_implemented(request(Method::GET, &path, None, false)).await;
+    assert_not_implemented(request(Method::GET, &format!("/v1/r/{t}"), None, false)).await;
+    // Share links are implemented (tests/links.rs): an unknown token is 404, not 401.
+    for path in [format!("/v1/s/{t}"), format!("/v1/s/{t}/content")] {
+        let (status, _, body) = call(request(Method::GET, &path, None, false)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
     }
     let upload = Request::post(format!("/v1/r/{t}/uploads?name=a.pdf&uploaderName=Bob"))
         .header("content-type", "application/octet-stream")

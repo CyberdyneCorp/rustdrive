@@ -128,9 +128,6 @@ pub trait TreeRepo: Send {
         user: &SubjectId,
     ) -> Result<Vec<DriveId>, AppError>;
 
-    /// The nodes among `ids` that [`Self::get`] would return, in no particular order.
-    async fn get_many(&mut self, tenant: TenantId, ids: &[NodeId]) -> Result<Vec<Node>, AppError>;
-
     /// The quarantined nodes among `ids` (decision B9).
     async fn quarantined_among(
         &mut self,

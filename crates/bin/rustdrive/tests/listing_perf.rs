@@ -64,7 +64,7 @@ use rustdrive_domain::{
     SubjectId,
 };
 use rustdrive_http::{ApiState, AppState, router};
-use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgUnitOfWork};
+use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgRateLimiter, PgUnitOfWork};
 use secrecy::SecretString;
 use serde_json::Value;
 use tower::ServiceExt;
@@ -235,6 +235,7 @@ impl Bench {
             clock: Arc::new(FakeClock::default()),
             ids: Arc::new(UuidV7Ids),
             relationships: Relationships::new(cached, uow, DeliveryTiming::default()),
+            rate_limiter: Arc::new(PgRateLimiter::new(db)),
             settings: Settings::default(),
         };
         Self {

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use rustdrive_application::ports::{
     BlobRepo, DriveRepo, EventBus, EventReader, EventWriter, GroupRepo, IdempotencyStore, JobQueue,
-    MemberDirectory, PermissionRepo, RebacBackfillRepo, RelationshipOutbox, ShareIndex, StarRepo,
-    TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
+    MemberDirectory, PermissionRepo, RebacBackfillRepo, RelationshipOutbox, ShareIndex,
+    ShareLinkRepo, StarRepo, TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
 };
 use rustdrive_application::{AppError, Tx, UnitOfWork};
 use rustdrive_domain::EventSeq;
@@ -155,6 +155,10 @@ impl Tx for PgTx {
     }
 
     fn share_index(&mut self) -> &mut dyn ShareIndex {
+        self
+    }
+
+    fn share_links(&mut self) -> &mut dyn ShareLinkRepo {
         self
     }
 

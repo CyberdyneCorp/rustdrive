@@ -7,6 +7,7 @@ use rustdrive_client::types::drives::{
     CreateDriveRequest, DriveKind, DriveRole, PutDriveMemberRequest,
 };
 use rustdrive_client::types::files::{CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery};
+use rustdrive_client::types::links::{CreateLinkRequest, LinkRole};
 use rustdrive_client::types::sharing::CreateGroupRequest;
 use rustdrive_client::types::versions::ListVersionsQuery;
 use rustdrive_client::{Client, DownloadOptions, NewUpload, UploadTarget};
@@ -61,6 +62,8 @@ pub(crate) struct TenantA {
     pub(crate) versions: Vec<Uuid>,
     pub(crate) trashed: Uuid,
     pub(crate) upload: Uuid,
+    /// A view link on the file.
+    pub(crate) link: Uuid,
     pub(crate) cursor: String,
     /// A page token handed to Alice (`listVersions` of the file).
     pub(crate) page_token: String,
@@ -70,7 +73,7 @@ pub(crate) struct TenantA {
 }
 
 impl TenantA {
-    /// Seeds A as Alice (tree, versions, upload, shared drive) and its admin (rotation, job,
+    /// Seeds A as Alice (tree, versions, upload, link, shared drive) and its admin (rotation, job,
     /// audit log).
     pub(crate) async fn seed(stack: &impl Stack, alice: &Client, admin: &Client) -> Self {
         let cursor = alice.start_cursor().await.unwrap().cursor;
@@ -85,6 +88,7 @@ impl TenantA {
         alice.trash_file(trashed).await.unwrap();
         let (shared, shared_root) = shared_drive(alice).await;
         let upload = pending_upload(alice, folder).await;
+        let link = view_link(alice, file).await;
         let page_token = second_page_token(alice, file).await;
         let rotation = admin.rotate_keys().await.unwrap().id;
         let group = CreateGroupRequest { name: GROUP.into() };
@@ -102,6 +106,7 @@ impl TenantA {
             versions,
             trashed,
             upload,
+            link,
             cursor,
             page_token,
             job,
@@ -124,6 +129,7 @@ impl TenantA {
             self.file,
             self.trashed,
             self.upload,
+            self.link,
             self.job,
             self.group,
             rotation,
@@ -176,6 +182,7 @@ impl TenantA {
                     .unwrap()
             ),
             format!("{:?}", alice.upload_offset(self.upload).await.unwrap()),
+            format!("{:?}", alice.list_links(self.file, &page).await.unwrap()),
             format!("{:?}", alice.list_drives(&page).await.unwrap()),
             format!(
                 "{:?}",
@@ -183,22 +190,9 @@ impl TenantA {
             ),
             format!("{:?}", admin.list_jobs(&dead).await.unwrap()),
             format!("{:?}", admin.key_status().await.unwrap()),
-            self.content(alice).await,
+            content(alice, self.file).await,
             self.sharing_snapshot(alice, admin).await,
         ]
-    }
-
-    /// The file's current content.
-    async fn content(&self, alice: &Client) -> String {
-        let content = alice
-            .download(self.file, &DownloadOptions::default())
-            .await
-            .unwrap()
-            .unwrap()
-            .bytes()
-            .await
-            .unwrap();
-        String::from_utf8(content.to_vec()).unwrap()
     }
 
     /// The file's grants and A's group with its members.
@@ -211,6 +205,19 @@ impl TenantA {
             admin.list_group_members(self.group, &page).await.unwrap(),
         )
     }
+}
+
+/// The file's current content.
+async fn content(alice: &Client, file: Uuid) -> String {
+    let bytes = alice
+        .download(file, &DownloadOptions::default())
+        .await
+        .unwrap()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 pub(crate) fn folder(name: &str, parent_id: Uuid) -> CreateFileRequest {
@@ -298,6 +305,16 @@ async fn shared_drive(alice: &Client) -> (Uuid, Uuid) {
 }
 
 /// An open tus session for `alpha-pending.bin`, nothing written yet.
+async fn view_link(alice: &Client, file: Uuid) -> Uuid {
+    let request = CreateLinkRequest {
+        role: LinkRole::View,
+        expires_at: None,
+        password: None,
+        max_downloads: None,
+    };
+    alice.create_link(file, &request).await.unwrap().link.id
+}
+
 async fn pending_upload(alice: &Client, parent_id: Uuid) -> Uuid {
     let upload = NewUpload {
         target: UploadTarget::NewFile {

@@ -209,7 +209,7 @@ jobs:
         run: docker logs clamd
 
   # Tasks 7.7 and 9.4: a real server (api and worker roles) on PostgreSQL and RustFS runs the
-  # examples of docs/api/files.md and docs/api/changes.md. There is no Pyloros here: the
+  # examples of docs/api/files.md, changes.md and share-links.md. There is no Pyloros here: the
   # test_issuer example serves a JWKS and mints the token, which the server verifies normally.
   smoke:
     runs-on: ubuntu-24.04
@@ -239,7 +239,7 @@ jobs:
           docker logs blob
           exit 1
       - run: cargo build --locked -p rustdrive --bin rustdrive --example test_issuer
-      - name: Smoke tests (docs/api/files.md, docs/api/changes.md)
+      - name: Smoke tests (docs/api/files.md, changes.md, share-links.md)
         run: scripts/smoke/run.sh
         env:
           SMOKE_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive

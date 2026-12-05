@@ -267,14 +267,6 @@ impl TreeRepo for FakeTx {
         Ok(drives.into_iter().collect())
     }
 
-    async fn get_many(&mut self, tenant: TenantId, ids: &[NodeId]) -> Result<Vec<Node>, AppError> {
-        let tree = &self.state().tree;
-        Ok(ids
-            .iter()
-            .filter_map(|id| tree.find_visible(tenant, *id).cloned())
-            .collect())
-    }
-
     async fn quarantined_among(
         &mut self,
         tenant: TenantId,

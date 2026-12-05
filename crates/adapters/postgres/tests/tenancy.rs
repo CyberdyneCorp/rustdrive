@@ -22,7 +22,7 @@ use rustdrive_domain::{
     Access, DriveRole, KekState, KekVersion, KeyRotation, OrgId, Role, RotationState, Scope,
     SubjectId, TenantId, TenantKek,
 };
-use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgUnitOfWork};
+use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgRateLimiter, PgUnitOfWork};
 use sqlx::Connection;
 use uuid::Uuid;
 
@@ -47,6 +47,7 @@ async fn world() -> Option<World> {
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
         relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db))),
+        rate_limiter: Arc::new(PgRateLimiter::new(&db)),
         settings: Settings::default(),
     };
     let provisioner = Provisioner::new(&services, KmsKeyId("test-master".into()));

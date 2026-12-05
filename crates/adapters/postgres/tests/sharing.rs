@@ -33,7 +33,7 @@ use rustdrive_domain::{
     Access, BulkCheck, Check, Grant, Lookup, Node, NodeId, OrgId, RelationshipBatch, Role, Scope,
     ShareRole, Subject, SubjectId, SubjectKind,
 };
-use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgUnitOfWork};
+use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgRateLimiter, PgUnitOfWork};
 use sqlx::Connection;
 
 const TIMING: DeliveryTiming = DeliveryTiming {
@@ -108,6 +108,7 @@ impl World {
             clock: Arc::new(SystemClock),
             ids: Arc::new(UuidV7Ids),
             relationships: Relationships::new(flaky.clone(), uow, TIMING),
+            rate_limiter: Arc::new(PgRateLimiter::new(&db)),
             settings: Settings::default(),
         };
         Some(World {

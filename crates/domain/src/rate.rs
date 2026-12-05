@@ -56,6 +56,21 @@ impl TokenBucket {
         Err(self.rate.interval().mul_f64(missing))
     }
 
+    /// Whether a token is available, without taking it; otherwise how long until one is.
+    pub fn peek(&mut self, now: Timestamp) -> Result<(), Duration> {
+        self.refill(now);
+        if self.tokens >= 1.0 {
+            return Ok(());
+        }
+        Err(self.rate.interval().mul_f64(1.0 - self.tokens))
+    }
+
+    /// Returns one token taken by [`Self::take`], never above the burst.
+    pub fn give_back(&mut self, now: Timestamp) {
+        self.refill(now);
+        self.tokens = (self.tokens + 1.0).min(f64::from(self.rate.burst));
+    }
+
     fn refill(&mut self, now: Timestamp) {
         let elapsed = (now - self.updated).as_seconds_f64().max(0.0);
         let per_token = self.rate.interval().as_secs_f64();
@@ -88,6 +103,27 @@ mod tests {
         let later = t0 + time::Duration::seconds(6);
         bucket.take(later).unwrap();
         assert!(bucket.take(later).is_err());
+    }
+
+    #[test]
+    fn peeking_takes_nothing() {
+        let t0 = Timestamp::UNIX_EPOCH;
+        let mut bucket = TokenBucket::new(Rate::per_minute(1), t0);
+        bucket.peek(t0).unwrap();
+        bucket.peek(t0).unwrap();
+        bucket.take(t0).unwrap();
+        assert_eq!(bucket.peek(t0), Err(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_token_given_back_can_be_taken_again_up_to_the_burst() {
+        let t0 = Timestamp::UNIX_EPOCH;
+        let mut bucket = TokenBucket::new(Rate::per_minute(1), t0);
+        bucket.take(t0).unwrap();
+        bucket.give_back(t0);
+        bucket.give_back(t0);
+        bucket.take(t0).unwrap();
+        assert!(bucket.take(t0).is_err(), "never above the burst");
     }
 
     #[test]

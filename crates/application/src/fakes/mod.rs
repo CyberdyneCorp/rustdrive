@@ -411,6 +411,7 @@ impl FakeWorld {
             clock: clock.clone(),
             ids: ids.clone(),
             relationships,
+            rate_limiter: Arc::new(FakeRateLimiter::new(clock.clone())),
             settings: Settings::default(),
         };
         Self {

@@ -20,7 +20,7 @@ use rustdrive_application::usecases::keys::{KeyManager, RotationJob, ShredTarget
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::{ErrorCode, Services, Settings, UnitOfWork};
 use rustdrive_domain::{BlobId, KekVersion, OrgId, RotationState, SubjectId, TenantId};
-use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgUnitOfWork};
+use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgRateLimiter, PgUnitOfWork};
 use sqlx::Connection;
 
 /// A fresh database, dropped again when the test ends (pass or fail).
@@ -107,6 +107,7 @@ async fn world(n: u128) -> Option<(World, Vec<(BlobId, Vec<u8>)>)> {
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
         relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db.db))),
+        rate_limiter: Arc::new(PgRateLimiter::new(&db.db)),
         settings: Settings::default(),
     };
     let tenant = Provisioner::new(&services, KmsKeyId("test-master".into()))

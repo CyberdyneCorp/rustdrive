@@ -106,6 +106,8 @@ event_kinds! {
     GroupMemberRemoved => "group.member_removed", Hidden, true;
     LinkCreated => "link.created", Readers, true;
     LinkRevoked => "link.revoked", Readers, true;
+    // A file served through a share link: the per-download audit entry (link, node, client IP).
+    LinkDownloaded => "link.downloaded", Hidden, true;
     FileRequestCreated => "file_request.created", Readers, true;
     FileRequestClosed => "file_request.closed", Readers, true;
     FileRequestUploadReceived => "file_request.upload_received", Readers, false;
@@ -288,6 +290,14 @@ mod tests {
             EventKind::FileStarred.feed_visibility(),
             FeedVisibility::Actor
         );
+    }
+
+    #[test]
+    fn link_downloads_are_audited_and_never_in_the_feed() {
+        let k = EventKind::LinkDownloaded;
+        assert_eq!(EventKind::parse("link.downloaded"), Some(k));
+        assert!(k.always_audited());
+        assert_eq!(k.feed_visibility(), FeedVisibility::Hidden);
     }
 
     #[test]

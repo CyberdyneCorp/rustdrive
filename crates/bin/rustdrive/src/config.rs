@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use rustdrive_application::Settings;
 use rustdrive_application::audit::{CheckpointPolicy, DEFAULT_BATCH, VerifyPolicy};
-use rustdrive_domain::DepthLimit;
+use rustdrive_application::usecases::links::{LinkSettings, PasswordChecks};
+use rustdrive_domain::{DepthLimit, Rate};
 
 use crate::roles::{Role, RoleSet};
 
@@ -395,16 +396,27 @@ impl Default for PylorosAuthzConfig {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LinksConfig {
-    /// Origin of the web app that serves `/s/{token}`, used to build link URLs; defaults to
-    /// the origin of the request that creates the link.
+    /// Origin of the web app that serves `/s/{token}`, used to build link URLs; without it
+    /// link URLs are relative (`/s/{token}`).
     pub public_base_url: Option<String>,
-    /// Longest lifetime a link may be given; 0 allows links that never expire.
+    /// Longest lifetime a link may be given, and the lifetime of links created without an
+    /// expiry; 0 allows links that never expire. At most [`MAX_LINK_EXPIRY_DAYS`].
     pub max_expiry_days: u64,
-    /// Wrong passwords allowed per link and client address per minute, then 429.
+    /// Wrong passwords allowed per link and client (an IPv4 address or an IPv6 /64) per minute
+    /// (at least 1), then 429.
     pub password_attempts_per_minute: u32,
-    /// Opens of unknown or gone tokens allowed per client address per minute, then 429.
+    /// Wrong passwords allowed per link from every client together per minute (at least 1),
+    /// then 429.
+    pub link_password_attempts_per_minute: u32,
+    /// Opens of unknown or gone tokens allowed per client per minute (at least 1), then 429.
     pub failed_opens_per_minute: u32,
+    /// Argon2id runs (link password checks and hashes, about 19 MiB each) allowed at once in
+    /// the process (at least 1); past it a request answers 503 with `Retry-After`.
+    pub max_concurrent_password_checks: usize,
 }
+
+/// The longest `links.max_expiry_days` accepted (100 years).
+pub const MAX_LINK_EXPIRY_DAYS: u64 = 36_500;
 
 impl Default for LinksConfig {
     fn default() -> Self {
@@ -412,7 +424,9 @@ impl Default for LinksConfig {
             public_base_url: None,
             max_expiry_days: 0,
             password_attempts_per_minute: 10,
+            link_password_attempts_per_minute: 100,
             failed_opens_per_minute: 30,
+            max_concurrent_password_checks: 8,
         }
     }
 }
@@ -629,6 +643,24 @@ impl Config {
             event_retention: Duration::from_secs(self.changes.retention_days * DAY),
             idempotency_ttl: Duration::from_secs(self.api.idempotency_ttl_hours * HOUR),
             audit_verify: self.audit_verify_policy(),
+            links: self.link_settings(),
+        }
+    }
+
+    /// The share-link settings (`links`).
+    pub fn link_settings(&self) -> LinkSettings {
+        const DAY: u64 = 24 * 60 * 60;
+        let links = &self.links;
+        let days = links.max_expiry_days.min(MAX_LINK_EXPIRY_DAYS);
+        LinkSettings {
+            public_base_url: links.public_base_url.clone(),
+            max_expiry: (days > 0).then(|| Duration::from_secs(days * DAY)),
+            password_attempts: Rate::per_minute(links.password_attempts_per_minute.max(1)),
+            link_password_attempts: Rate::per_minute(
+                links.link_password_attempts_per_minute.max(1),
+            ),
+            failed_opens: Rate::per_minute(links.failed_opens_per_minute.max(1)),
+            password_checks: PasswordChecks::new(links.max_concurrent_password_checks),
         }
     }
 
@@ -709,6 +741,11 @@ impl Config {
         }
         if needs_db {
             self.ensure_safe_backends()?;
+        }
+        if self.links.max_expiry_days > MAX_LINK_EXPIRY_DAYS {
+            return Err(ConfigError::Invalid(format!(
+                "links.max_expiry_days must be at most {MAX_LINK_EXPIRY_DAYS}"
+            )));
         }
         Ok(())
     }
@@ -1197,6 +1234,22 @@ mod tests {
             c.validate_for(&"api,worker".parse().unwrap()).unwrap();
             Ok(())
         });
+    }
+
+    #[test]
+    fn link_lifetimes_are_bounded() {
+        let roles: RoleSet = "worker".parse().unwrap();
+        let mut c = Config::default();
+        c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+        c.blob.endpoint = Some("https://s3".into());
+        c.blob.access_key_id = Some("k".into());
+        c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+        c.virus_scan.allow_fake = true;
+        c.links.max_expiry_days = MAX_LINK_EXPIRY_DAYS;
+        c.validate_for(&roles).unwrap();
+        c.links.max_expiry_days = 10_000_000;
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        assert!(err.contains("links.max_expiry_days"), "{err}");
     }
 
     #[test]

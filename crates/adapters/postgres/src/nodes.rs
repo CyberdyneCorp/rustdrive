@@ -473,23 +473,6 @@ impl TreeRepo for PgTx {
         Ok(drives.into_iter().map(DriveId::from_uuid).collect())
     }
 
-    async fn get_many(&mut self, tenant: TenantId, ids: &[NodeId]) -> Result<Vec<Node>, AppError> {
-        let ids: Vec<Uuid> = ids.iter().map(NodeId::as_uuid).collect();
-        let mut qb = QueryBuilder::<Postgres>::new(format!(
-            "SELECT {COLUMNS} FROM nodes WHERE tenant_id = "
-        ));
-        qb.push_bind(tenant.as_uuid());
-        qb.push(" AND id = ANY(")
-            .push_bind(ids)
-            .push(") AND NOT quarantined");
-        let rows: Vec<NodeRow> = qb
-            .build_query_as()
-            .fetch_all(self.conn())
-            .await
-            .map_err(db_err)?;
-        into_nodes(rows)
-    }
-
     async fn quarantined_among(
         &mut self,
         tenant: TenantId,
