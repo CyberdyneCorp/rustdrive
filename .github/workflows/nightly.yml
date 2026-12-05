@@ -2,7 +2,9 @@ name: Nightly
 
 # Checks too slow for every pull request. Task 14.1: a 5 GiB resumable upload through two API
 # nodes on one PostgreSQL and one RustFS, with node 1 killed mid-chunk and node 2 finishing the
-# upload (crates/bin/rustdrive/tests/resumable_5gb.rs).
+# upload (crates/bin/rustdrive/tests/resumable_5gb.rs). Phase-3 task 6.6: the search latency
+# budget on a 1,000,000-node tenant (crates/bin/rustdrive/tests/search_perf.rs; ci.yml runs it
+# with 100,000 nodes).
 
 on:
   schedule:
@@ -78,10 +80,34 @@ jobs:
           df -h / /mnt
           docker logs --tail 200 blob
 
+  search-perf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+      RUSTDRIVE_SEARCH_PERF_NODES: "1000000"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Search latency budget, first page p95 < 500 ms, 1,000,000 nodes (task 6.6)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive search_perf \
+            a_first_search_page_on_a_large_tenant_stays_within_the_budget
+
   # A failed scheduled run would otherwise only email whoever last edited the cron: open an issue
   # for it, or comment on the one still open.
   report-failure:
-    needs: resumable-upload
+    needs: [resumable-upload, search-perf]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -94,10 +120,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title="Nightly: resumable upload test failed"
+          title="Nightly: a check failed"
           number=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "Failed again: $RUN_URL"
           else
-            gh issue create --title "$title" --body "The task 14.1 exit test (crates/bin/rustdrive/tests/resumable_5gb.rs) failed in the nightly workflow: $RUN_URL"
+            gh issue create --title "$title" --body "A nightly check (the task 14.1 resumable upload, crates/bin/rustdrive/tests/resumable_5gb.rs, or the search latency budget, crates/bin/rustdrive/tests/search_perf.rs) failed: $RUN_URL"
           fi

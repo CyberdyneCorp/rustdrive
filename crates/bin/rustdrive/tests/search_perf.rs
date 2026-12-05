@@ -1,0 +1,446 @@
+//! Task 6.6: the search latency budget (search spec, "Search latency"): on a tenant of
+//! 1,000,000 nodes, the first page (50 results) of a metadata-plus-label search answers within
+//! 500 ms at the 95th percentile.
+//!
+//! The API runs in this process over PostgreSQL (`PgSearchIndex`, `PgUnitOfWork`), with
+//! `RebacAuthz` behind the decision cache as `serve` wires it. The tenant is seeded with
+//! set-based SQL (`INSERT ... SELECT generate_series`): 1,000 folders under one personal drive,
+//! the other nodes files spread over them, with a MIME type, a size and one modification second
+//! each, a `legal.contract` document on every tenth file and the `finance` label on every
+//! twentieth. Two callers run every query of [`QUERIES`] several times:
+//!
+//! - the **broad** caller owns the drive: their scope is the whole drive, and the graph
+//!   confirms every candidate;
+//! - the **narrow** caller holds `viewer` grants (`share_index` rows) on 20 folders, about 2%
+//!   of the tenant, and the graph confirms only the nodes in them. Their candidates come from
+//!   those subtrees alone (decision C8), so they do not exhaust the batch cap on nodes they
+//!   cannot read.
+//!
+//! The graph answers instantly from the test's decisions, so the run measures Rustdrive's own
+//! share of a search (the scope, the SQL, the bulk checks it sends, serialization), as the
+//! listing budget does in CI; the decision cache is on, as in production.
+//!
+//! The size is `RUSTDRIVE_SEARCH_PERF_NODES` (default 1,000,000; at least 10,000). Seeding a
+//! million nodes takes about a minute on a laptop, more than the per-pull-request `test` job can
+//! spare, so `ci.yml` runs this test with 100,000 nodes and `nightly.yml` with the full
+//! 1,000,000 (docs/ci.md).
+//!
+//! Needs `RUSTDRIVE_TEST_DATABASE_URL` (and `psql`); skipped when unset, unless
+//! `RUSTDRIVE_REQUIRE_DATABASE` is set. The run drops its database at the end;
+//! `RUSTDRIVE_SEARCH_PERF_KEEP=1` keeps it, to `EXPLAIN` the queries.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
+mod support;
+
+use std::collections::{BTreeSet, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use rustdrive_application::auth::roles::permissions_for;
+use rustdrive_application::auth::{Caller, TenantResolver};
+use rustdrive_application::authz::{CachedRebac, RebacAuthz};
+use rustdrive_application::content::ContentKeys;
+use rustdrive_application::fakes::{
+    FakeAuditLog, FakeAuthenticator, FakeBlobStore, FakeClock, FakeHooks, FakeKms,
+};
+use rustdrive_application::outbox::{DeliveryTiming, Relationships};
+use rustdrive_application::ports::id_gen::UuidV7Ids;
+use rustdrive_application::ports::kms::KmsKeyId;
+use rustdrive_application::ports::{
+    Decision, IdGen, LookupPage, RebacError, RebacPort, ResourcePage,
+};
+use rustdrive_application::usecases::tenancy::Provisioner;
+use rustdrive_application::{RequestContext, Services, Settings, UnitOfWork};
+use rustdrive_domain::{
+    BulkCheck, Check, Lookup, ObjectRef, OrgId, RelationshipBatch, Role, Scope, SubjectId,
+};
+use rustdrive_http::{ApiState, AppState, router};
+use rustdrive_postgres::{
+    Database, DbSettings, PgAuthz, PgRateLimiter, PgSearchIndex, PgUnitOfWork,
+};
+use serde_json::Value;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+use support::node::fresh_database;
+
+/// Folders under the drive root; every other node is a file in one of them.
+const FOLDERS: usize = 1_000;
+/// Folders shared with the narrow caller: every 50th, about 2% of the tenant.
+const SHARED_EVERY: usize = 50;
+/// Runs of each query per caller, after one warm-up run.
+const RUNS: usize = 5;
+/// The spec's budget for a first page at the 95th percentile.
+const BUDGET: Duration = Duration::from_millis(500);
+
+/// The measured queries: the spec's metadata-plus-label search first, then one of each kind
+/// of term (metadata equality and range, label, name substring, MIME and size, a time range).
+const QUERIES: [&str; 6] = [
+    r#"metadata.legal.contract.status = "signed" AND label:finance"#,
+    r#"metadata.legal.contract.value > 50000 AND metadata.legal.contract.party exists"#,
+    "label:finance",
+    r#"name ~ "report-12""#,
+    r#"mime = "application/pdf" AND size < 1048576"#,
+    r#"modified >= "2026-01-01T12:00:00Z" AND name ~ ".png""#,
+];
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+fn nodes_wanted() -> usize {
+    let nodes = env("RUSTDRIVE_SEARCH_PERF_NODES").map_or(1_000_000, |n| n.parse().unwrap());
+    assert!(
+        nodes >= 10_000,
+        "RUSTDRIVE_SEARCH_PERF_NODES is at least 10000"
+    );
+    nodes
+}
+
+/// A graph that answers instantly: the broad caller reads everything, the narrow one the
+/// nodes the test lists. Writes change nothing.
+#[derive(Debug, Default)]
+struct InstantGraph {
+    broad: Mutex<Option<SubjectId>>,
+    narrow: Mutex<HashSet<Uuid>>,
+    calls: AtomicUsize,
+}
+
+impl InstantGraph {
+    fn decide(&self, user: &SubjectId, object: ObjectRef) -> Decision {
+        let broad = self.broad.lock().unwrap().as_ref() == Some(user);
+        let narrow = object.ty().is_node() && self.narrow.lock().unwrap().contains(&object.id());
+        if broad || narrow {
+            Decision::Allowed
+        } else {
+            Decision::Denied
+        }
+    }
+}
+
+#[async_trait]
+impl RebacPort for InstantGraph {
+    async fn check(&self, check: &Check) -> Result<Decision, RebacError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(self.decide(check.user(), check.object()))
+    }
+
+    async fn check_bulk(&self, checks: &BulkCheck) -> Result<Vec<Decision>, RebacError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let items = checks.items().iter();
+        Ok(items.map(|(o, _)| self.decide(checks.user(), *o)).collect())
+    }
+
+    async fn lookup_resources(
+        &self,
+        _lookup: &Lookup,
+        _page: &LookupPage,
+    ) -> Result<ResourcePage, RebacError> {
+        Err(RebacError::Rejected(
+            "search never looks resources up".into(),
+        ))
+    }
+
+    async fn write(&self, _batch: &RelationshipBatch) -> Result<(), RebacError> {
+        Ok(())
+    }
+}
+
+/// Runs `sql` with `psql`; returns its unaligned, tuples-only output.
+fn psql(db_url: &str, sql: &str) -> String {
+    let out = std::process::Command::new("psql")
+        .arg(db_url)
+        .args(["-qAt", "-v", "ON_ERROR_STOP=1", "-c", sql])
+        .output()
+        .expect("psql runs");
+    assert!(
+        out.status.success(),
+        "psql failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn services(db: &Database, graph: Arc<InstantGraph>) -> Services {
+    let uow: Arc<dyn UnitOfWork> = Arc::new(PgUnitOfWork::new(db));
+    let cached: Arc<dyn RebacPort> = Arc::new(CachedRebac::new(graph, Duration::from_secs(5)));
+    let kms = Arc::new(FakeKms);
+    Services {
+        uow: uow.clone(),
+        authz: Arc::new(RebacAuthz::new(
+            cached.clone(),
+            uow.clone(),
+            Arc::new(PgAuthz::new(db)),
+        )),
+        blobs: Arc::new(FakeBlobStore::default()),
+        keys: ContentKeys::new(kms.clone()),
+        kms,
+        audit: Arc::new(FakeAuditLog::default()),
+        hooks: Arc::new(FakeHooks::default()),
+        clock: Arc::new(FakeClock::default()),
+        ids: Arc::new(UuidV7Ids),
+        relationships: Relationships::new(cached, uow, DeliveryTiming::default()),
+        rate_limiter: Arc::new(PgRateLimiter::new(db)),
+        search: Arc::new(PgSearchIndex::new(db)),
+        schemas: Arc::new(rustdrive_application::not_wired::NotWired),
+        settings: Settings::default(),
+    }
+}
+
+async fn sign_in(services: &Services, org: &OrgId, subject: &str) -> RequestContext {
+    let roles = BTreeSet::from([Role::Member]);
+    let caller = Caller {
+        org: org.clone(),
+        subject: SubjectId::new(subject),
+        roles: roles.clone(),
+    };
+    let provisioner = Provisioner::new(services, KmsKeyId("test-master".into()));
+    let tenant = provisioner.resolve(&caller).await.unwrap();
+    RequestContext {
+        tenant,
+        subject: SubjectId::new(subject),
+        permissions: permissions_for(&roles),
+        roles,
+        scopes: BTreeSet::from([Scope::Read]),
+        request_id: None,
+    }
+}
+
+/// Seeds the tenant of `owner` with `nodes` nodes, their documents and labels, and the narrow
+/// caller's share rows; returns the IDs the narrow caller reads.
+async fn seed(
+    services: &Services,
+    db_url: &str,
+    owner: &RequestContext,
+    narrow: &RequestContext,
+    nodes: usize,
+) -> HashSet<String> {
+    let provisioner = Provisioner::new(services, KmsKeyId("test-master".into()));
+    let drive = provisioner
+        .ensure_personal_drive(owner.tenant, &owner.subject)
+        .await
+        .unwrap();
+    let started = Instant::now();
+    let sql = seed_sql(
+        owner.tenant.to_string(),
+        drive.id.to_string(),
+        drive.root.to_string(),
+        nodes,
+    );
+    psql(db_url, &sql);
+    let share = format!(
+        "INSERT INTO share_index (tenant_id, subject_kind, subject_id, node_id, role, shared_by) \
+         SELECT '{t}', 'user', '{who}', md5('folder' || i)::uuid, 'viewer', 'perf' \
+         FROM generate_series(0, {last}, {SHARED_EVERY}) AS i",
+        t = owner.tenant,
+        who = narrow.subject.as_str(),
+        last = FOLDERS - 1,
+    );
+    psql(db_url, &share);
+    psql(db_url, "ANALYZE");
+    eprintln!("seeded {nodes} nodes in {:?}", started.elapsed());
+    let readable = format!(
+        "SELECT n.id FROM nodes n JOIN share_index s ON s.tenant_id = n.tenant_id \
+         AND (n.id = s.node_id OR n.parent_id = s.node_id) WHERE s.subject_id = '{}'",
+        narrow.subject.as_str()
+    );
+    psql(db_url, &readable).lines().map(str::to_owned).collect()
+}
+
+/// The set-based seed: folders, files, documents, the label and its attachments. IDs are
+/// `md5('folder' || i)` and `md5('file' || i)`, paths one hex label per node as the tree
+/// repository writes them.
+fn seed_sql(tenant: String, drive: String, root: String, nodes: usize) -> String {
+    let files = nodes - FOLDERS - 1;
+    format!(
+        "BEGIN;
+         CREATE TEMP TABLE root AS SELECT path FROM nodes WHERE tenant_id = '{tenant}' AND id = '{root}';
+         INSERT INTO nodes (tenant_id, id, drive_id, parent_id, kind, name, path, depth,
+                            created_by, created_at, updated_at)
+         SELECT '{tenant}', md5('folder' || i)::uuid, '{drive}', '{root}', 'folder',
+                'folder-' || i, (SELECT path FROM root) || text2ltree(md5('folder' || i)), 1,
+                'perf', timestamptz '2026-01-01T00:00:00Z', timestamptz '2026-01-01T00:00:00Z'
+         FROM generate_series(0, {last_folder}) AS i;
+         INSERT INTO nodes (tenant_id, id, drive_id, parent_id, kind, name, path, depth,
+                            mime_type, size, created_by, created_at, updated_at)
+         SELECT '{tenant}', md5('file' || i)::uuid, '{drive}', md5('folder' || (i % {FOLDERS}))::uuid,
+                'file', 'report-' || i || (ARRAY['.pdf', '.docx', '.png', '.txt'])[i % 4 + 1],
+                (SELECT path FROM root) || text2ltree(md5('folder' || (i % {FOLDERS})))
+                  || text2ltree(md5('file' || i)), 2,
+                (ARRAY['application/pdf', 'application/msword', 'image/png', 'text/plain'])[i % 4 + 1],
+                (i::bigint * 7919) % 5000000, 'perf',
+                timestamptz '2026-01-01T00:00:00Z' + i * interval '1 second',
+                timestamptz '2026-01-01T00:00:00Z' + i * interval '1 second'
+         FROM generate_series(0, {last_file}) AS i;
+         INSERT INTO metadata (tenant_id, node_id, namespace, doc, revision, updated_by)
+         SELECT '{tenant}', md5('file' || i)::uuid, 'legal.contract',
+                jsonb_build_object('status', (ARRAY['draft', 'signed', 'archived'])[i % 3 + 1],
+                                   'value', i % 100000, 'party', 'acme'), 1, 'perf'
+         FROM generate_series(0, {last_file}, 10) AS i;
+         INSERT INTO labels (tenant_id, id, name, color, created_by)
+         VALUES ('{tenant}', md5('label')::uuid, 'finance', '#2e7d32', 'perf');
+         INSERT INTO node_labels (tenant_id, node_id, label_id, added_by)
+         SELECT '{tenant}', md5('file' || i)::uuid, md5('label')::uuid, 'perf'
+         FROM generate_series(0, {last_file}, 20) AS i;
+         COMMIT;",
+        last_folder = FOLDERS - 1,
+        last_file = files - 1,
+    )
+}
+
+fn app(services: &Services, broad: RequestContext, narrow: RequestContext) -> axum::Router {
+    let auth = FakeAuthenticator::default();
+    auth.insert("broad", broad);
+    auth.insert("narrow", narrow);
+    router(
+        ApiState {
+            probes: Vec::new(),
+            draining: Arc::new(AtomicBool::new(false)),
+            probe_timeout: Duration::from_secs(1),
+        },
+        AppState {
+            auth: Arc::new(auth),
+            services: Arc::new(services.clone()),
+        },
+    )
+}
+
+/// The first page of `q` as `token`: its latency and its result IDs.
+async fn first_page(app: &axum::Router, token: &str, q: &str) -> (Duration, Vec<String>) {
+    let mut uri = String::from("/v1/files?pageSize=50&fields=id&q=");
+    for b in q.bytes() {
+        if b.is_ascii_alphanumeric() {
+            uri.push(char::from(b));
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let req = Request::get(uri)
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let started = Instant::now();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let elapsed = started.elapsed();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let ids = body["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["id"].as_str().unwrap().to_owned())
+        .collect();
+    (elapsed, ids)
+}
+
+/// Runs every query [`RUNS`] times as `token` after a warm-up; returns the latencies.
+/// Every result must be readable by the caller (`readable`, or anything for the broad one).
+async fn measure(
+    app: &axum::Router,
+    token: &str,
+    readable: Option<&HashSet<String>>,
+) -> Vec<Duration> {
+    let mut samples = Vec::new();
+    for q in QUERIES {
+        let (_, ids) = first_page(app, token, q).await;
+        assert!(!ids.is_empty(), "{token}: {q} finds something");
+        if let Some(readable) = readable {
+            assert!(ids.iter().all(|id| readable.contains(id)), "{token}: {q}");
+        }
+        let mut latencies = Vec::new();
+        for _ in 0..RUNS {
+            latencies.push(first_page(app, token, q).await.0);
+        }
+        eprintln!(
+            "{token}: {q}: {} results, max {:?}",
+            ids.len(),
+            latencies.iter().max().unwrap()
+        );
+        samples.extend(latencies);
+    }
+    let p95 = percentile(&samples, 95);
+    eprintln!(
+        "{token}: {} first pages, p50 {:?}, p95 {p95:?}",
+        samples.len(),
+        percentile(&samples, 50)
+    );
+    samples
+}
+
+/// Drops the run's database: a million nodes take about a gigabyte.
+fn drop_database(admin_url: &str, db_url: &str) {
+    let (_, name) = db_url.rsplit_once('/').unwrap();
+    psql(admin_url, &format!("DROP DATABASE {name} WITH (FORCE)"));
+}
+
+/// The `pct`th percentile of `samples` (nearest rank).
+fn percentile(samples: &[Duration], pct: usize) -> Duration {
+    let mut sorted = samples.to_vec();
+    sorted.sort();
+    let rank = (pct * sorted.len()).div_ceil(100);
+    sorted[rank.clamp(1, sorted.len()) - 1]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_search_page_on_a_large_tenant_stays_within_the_budget() {
+    let Some(admin_url) = env("RUSTDRIVE_TEST_DATABASE_URL") else {
+        assert!(
+            env("RUSTDRIVE_REQUIRE_DATABASE").is_none(),
+            "RUSTDRIVE_REQUIRE_DATABASE is set but RUSTDRIVE_TEST_DATABASE_URL is not"
+        );
+        eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let nodes = nodes_wanted();
+    let db_url = fresh_database(&admin_url);
+    let db = Database::connect_lazy(&DbSettings {
+        url: db_url.clone(),
+        max_connections: 8,
+    })
+    .unwrap();
+    db.migrate().await.unwrap();
+    let graph = Arc::new(InstantGraph::default());
+    let services = services(&db, graph.clone());
+    let org = OrgId::new(format!("perf-{}", UuidV7Ids.next()));
+    let broad = sign_in(&services, &org, "broad-user").await;
+    let narrow = sign_in(&services, &org, "narrow-user").await;
+    let readable = seed(&services, &db_url, &broad, &narrow, nodes).await;
+    *graph.broad.lock().unwrap() = Some(broad.subject.clone());
+    graph
+        .narrow
+        .lock()
+        .unwrap()
+        .extend(readable.iter().map(|id| id.parse::<Uuid>().unwrap()));
+    let app = app(&services, broad, narrow);
+
+    let broad_pages = measure(&app, "broad", None).await;
+    let narrow_pages = measure(&app, "narrow", Some(&readable)).await;
+
+    drop(app);
+    drop(services);
+    drop(db);
+    if env("RUSTDRIVE_SEARCH_PERF_KEEP").is_none() {
+        drop_database(&admin_url, &db_url);
+    } else {
+        eprintln!("kept {db_url}");
+    }
+    for (who, samples) in [("broad", broad_pages), ("narrow", narrow_pages)] {
+        let p95 = percentile(&samples, 95);
+        assert!(
+            p95 < BUDGET,
+            "{who}: p95 {p95:?} is over the {BUDGET:?} budget"
+        );
+    }
+}

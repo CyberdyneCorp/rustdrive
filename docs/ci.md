@@ -30,6 +30,7 @@ Tests that need a service return early when its environment variable is unset, a
 | Crypto-shredding (task 14.2) | `rustdrive-postgres` `key_rotation`: a shredded tenant's old content is unreadable and writes keep working; `rustdrive-http` `admin_keys` and `content`: a shredded blob answers 410 `content_destroyed`, and a tenant shred needs its confirmation |
 | Event bus and cross-node decision cache invalidation (task 2.5) | `rustdrive-postgres` `event_bus`: wake-ups reach every node, a commit publishes its highest `seq`, a dropped listener resyncs, the invalidation query names each changed tenant, the watermark wait is bounded; `rustdrive` `decision_cache`: two nodes in one process over the in-memory graph deny a revocation at once on the writing node and within 2 s on the other, also across a reconnect and with a writer left open, and keep other tenants cached |
 | Listing latency budget (task 3.7) | `rustdrive` `listing_perf`: a folder of 1,000 children, listed 100 per page over PostgreSQL and `RebacAuthz` with an instant graph, answers each page in under 150 ms at p99, for its owner and for a caller whose pages are filtered ([authz.md](authz.md#listings)) |
+| Search latency budget (phase-3 task 6.6) | `rustdrive` `search_perf` with `RUSTDRIVE_SEARCH_PERF_NODES=100000`: a tenant seeded with set-based SQL (folders, files, `legal.contract` documents, the `finance` label) is searched over PostgreSQL (`PgSearchIndex`) and `RebacAuthz` with an instant graph, six queries five times each, by the drive owner and by a caller whose scope is 20 shared folders; the first page (50 results) answers under 500 ms at p95 for both. The 1,000,000-node size of the spec runs nightly (seeding it takes one to two minutes) |
 
 Rename one of these tests and the step fails until the workflow names the new test.
 
@@ -89,7 +90,14 @@ It takes about a minute and a half at that size, mostly waiting for the killed n
 
 RustFS stores its data on the runner's temp disk (`/mnt`), since the staged parts and the committed copy take two to three times the upload size.
 
-When a scheduled run fails, the `report-failure` job opens an issue titled "Nightly: resumable upload test failed", or comments on it while it is open, so a regression does not depend on who last edited the cron. GitHub disables scheduled workflows after 60 days without repository activity; re-enable `nightly.yml` from the Actions tab if the repository goes quiet.
+`search-perf` runs `crates/bin/rustdrive/tests/search_perf.rs` (phase-3 task 6.6) at the spec's size, 1,000,000 nodes: the first search page must answer under 500 ms at p95 for a broad and a narrow caller. The per-pull-request `test` job runs it with 100,000 nodes. Locally (it drops its database at the end; `RUSTDRIVE_SEARCH_PERF_KEEP=1` keeps it for `EXPLAIN`):
+
+```sh
+RUSTDRIVE_TEST_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive \
+cargo test -p rustdrive --test search_perf -- --nocapture
+```
+
+When a scheduled run fails, the `report-failure` job opens an issue titled "Nightly: a check failed", or comments on it while it is open, so a regression does not depend on who last edited the cron. GitHub disables scheduled workflows after 60 days without repository activity; re-enable `nightly.yml` from the Actions tab if the repository goes quiet.
 
 ## `fuzz.yml` (pull requests touching the parser, daily, and on demand)
 

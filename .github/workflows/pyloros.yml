@@ -20,6 +20,7 @@ on:
       - crates/application/src/authz/**
       - crates/interfaces/http/tests/authz_matrix.rs
       - crates/bin/rustdrive/tests/listing_perf.rs
+      - crates/application/src/usecases/search/**
       - crates/application/src/outbox/**
       - crates/application/src/usecases/sharing/**
       - crates/bin/rustdrive/tests/sharing_nodes.rs
