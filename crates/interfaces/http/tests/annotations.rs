@@ -261,7 +261,7 @@ async fn annotations_survive_version_2_and_filter_by_version_and_state() {
 
     assert_eq!(
         api.listed(&format!("versionId={v1}")).await,
-        [first.clone()]
+        std::slice::from_ref(&first)
     );
     let (status, _) = api.patch(BOB, &second, json!({"resolved": true})).await;
     assert_eq!(status, StatusCode::OK);

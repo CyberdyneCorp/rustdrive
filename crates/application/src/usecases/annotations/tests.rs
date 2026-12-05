@@ -184,7 +184,7 @@ mod create {
         let huge = json!({"t": "x".repeat(33 * 1024)});
         let too_large = create_annotation(s, &ctx, with_body(huge)).await;
         assert_eq!(code(too_large), ErrorCode::PayloadTooLarge);
-        assert!(f.events(EventKind::AnnotationCreated).await.is_empty());
+        assert_eq!(f.events(EventKind::AnnotationCreated).await.len(), 0);
     }
 
     #[tokio::test]
@@ -367,7 +367,7 @@ mod update {
             resolved: Some(false),
             ..AnnotationFilter::default()
         };
-        assert!(f.list("rita", open).await.is_empty());
+        assert_eq!(f.list("rita", open).await.len(), 0);
 
         // Resolving again changes nothing and writes nothing.
         let again = f.update("bob", &a, None, Some(true)).await.unwrap();
@@ -380,7 +380,7 @@ mod update {
         let events = f.events(EventKind::AnnotationReopened).await;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].actor, Some(SubjectId::new("bob")));
-        assert!(f.events(EventKind::AnnotationUpdated).await.is_empty());
+        assert_eq!(f.events(EventKind::AnnotationUpdated).await.len(), 0);
     }
 
     #[tokio::test]

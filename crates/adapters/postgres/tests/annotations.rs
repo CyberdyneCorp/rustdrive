@@ -250,8 +250,8 @@ async fn edits_resolutions_filters_and_pages_persist() {
         .unwrap();
     assert_eq!(stored, updated);
     assert!(stored.annotation.edited_at.is_some());
-    let resolver = stored.annotation.resolution.as_ref().map(|r| r.by.clone());
-    assert_eq!(resolver, Some(SubjectId::new("alice")));
+    let resolved_by = stored.annotation.resolution.as_ref().map(|r| r.by.clone());
+    assert_eq!(resolved_by, Some(SubjectId::new("alice")));
 
     let resolved = |state| AnnotationFilter {
         resolved: Some(state),
@@ -286,7 +286,7 @@ async fn edits_resolutions_filters_and_pages_persist() {
         .await
         .unwrap();
     assert_eq!(reopened.annotation.resolution, None);
-    assert!(w.list(resolved(true)).await.is_empty());
+    assert_eq!(w.list(resolved(true)).await.len(), 0);
 }
 
 #[tokio::test]
