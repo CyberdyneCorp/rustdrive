@@ -4,9 +4,10 @@
 //! Registered schemas are untrusted tenant input, so the validator:
 //!
 //! - refuses a `$ref`, `$dynamicRef` or `$recursiveRef` that does not start with `#` (a
-//!   reference outside the schema itself) and a `$schema` other than draft 2020-12, with 422
-//!   `schema_violation` pointing into the schema. The workspace builds `jsonschema` without its
-//!   retrieval features besides, so no schema can make the server fetch a URL;
+//!   reference outside the schema itself) and a `$schema` other than draft 2020-12, in any
+//!   subschema, with 422 `schema_violation` pointing into the schema, before compiling it. The
+//!   workspace builds `jsonschema` without its retrieval features besides, so no schema can make
+//!   the server fetch a URL;
 //! - compiles `pattern` and `patternProperties` with the linear-time `regex` engine, so a
 //!   pattern cannot backtrack without bound;
 //! - asserts `format` (a `"format": "date"` member must hold a date), as forms expect;
@@ -40,6 +41,15 @@ const CACHE_IDLE: Duration = Duration::from_hours(1);
 
 /// Keywords whose value is data, not a subschema: a `$ref` inside them is not a reference.
 const DATA_KEYWORDS: [&str; 4] = ["const", "enum", "default", "examples"];
+/// Keywords mapping names to subschemas: their member names are names, never keywords, so a
+/// property called `default` is a subschema like any other.
+const SCHEMA_MAPS: [&str; 5] = [
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+];
 /// Keywords that reference another schema by URI.
 const REFERENCE_KEYWORDS: [&str; 3] = ["$ref", "$dynamicRef", "$recursiveRef"];
 
@@ -100,10 +110,7 @@ impl JsonSchemaValidator {
 impl SchemaValidator for JsonSchemaValidator {
     fn check_schema(&self, schema: &Value) -> Result<(), AppError> {
         let mut out = Vec::new();
-        if let Value::Object(map) = schema {
-            check_dialect(map, &mut out);
-        }
-        find_remote_references(schema, "", &mut out);
+        find_foreign_references(schema, "", &mut out);
         if out.is_empty()
             && let Err(err) = compile(schema)
         {
@@ -146,41 +153,58 @@ fn violation(err: &ValidationError<'_>) -> SchemaViolation {
     }
 }
 
-/// A declared `$schema` must be draft 2020-12: the dialect is not the schema author's choice.
-fn check_dialect(map: &Map<String, Value>, out: &mut Vec<SchemaViolation>) {
+/// A declared `$schema` must be draft 2020-12, in the root and in every embedded resource: the
+/// dialect is not the schema author's choice.
+fn check_dialect(map: &Map<String, Value>, pointer: &str, out: &mut Vec<SchemaViolation>) {
     match map.get("$schema") {
         None => {}
         Some(Value::String(uri)) if uri.trim_end_matches('#') == DRAFT_2020_12 => {}
         Some(_) => out.push(SchemaViolation {
-            pointer: "/$schema".into(),
+            pointer: child(pointer, "$schema"),
             message: format!("only JSON Schema draft 2020-12 ({DRAFT_2020_12}) is supported"),
         }),
     }
 }
 
-/// Every reference keyword below `schema` naming a URI outside the schema itself.
-fn find_remote_references(schema: &Value, pointer: &str, out: &mut Vec<SchemaViolation>) {
+/// Every other dialect and every reference naming a URI outside the schema itself, below
+/// `schema`. Data keywords are skipped only where they are keywords.
+fn find_foreign_references(schema: &Value, pointer: &str, out: &mut Vec<SchemaViolation>) {
     match schema {
-        Value::Object(map) => {
-            for (key, value) in map {
-                let at = child(pointer, key);
-                if is_remote_reference(key, value) {
-                    out.push(SchemaViolation {
-                        pointer: at,
-                        message: "only references inside the schema (starting with #) are allowed"
-                            .into(),
-                    });
-                } else if !DATA_KEYWORDS.contains(&key.as_str()) {
-                    find_remote_references(value, &at, out);
-                }
-            }
-        }
+        Value::Object(map) => check_keywords(map, pointer, out),
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                find_remote_references(item, &child(pointer, &index.to_string()), out);
+                find_foreign_references(item, &child(pointer, &index.to_string()), out);
             }
         }
         _ => {}
+    }
+}
+
+/// [`find_foreign_references`] for an object whose members are keywords.
+fn check_keywords(map: &Map<String, Value>, pointer: &str, out: &mut Vec<SchemaViolation>) {
+    check_dialect(map, pointer, out);
+    for (key, value) in map {
+        let at = child(pointer, key);
+        if is_remote_reference(key, value) {
+            out.push(SchemaViolation {
+                pointer: at,
+                message: "only references inside the schema (starting with #) are allowed".into(),
+            });
+        } else if SCHEMA_MAPS.contains(&key.as_str()) {
+            check_schema_map(value, &at, out);
+        } else if !DATA_KEYWORDS.contains(&key.as_str()) {
+            find_foreign_references(value, &at, out);
+        }
+    }
+}
+
+/// [`find_foreign_references`] for a name-to-subschema map such as `properties`.
+fn check_schema_map(value: &Value, pointer: &str, out: &mut Vec<SchemaViolation>) {
+    let Value::Object(map) = value else {
+        return find_foreign_references(value, pointer, out);
+    };
+    for (name, subschema) in map {
+        find_foreign_references(subschema, &child(pointer, name), out);
     }
 }
 
@@ -389,6 +413,55 @@ mod tests {
                 "/properties/c/$ref"
             ]
         );
+    }
+
+    #[test]
+    fn property_names_are_not_data_keywords() {
+        // A property named like a data keyword is a subschema: its references are checked.
+        let schema = json!({
+            "properties": {
+                "default": {"$ref": "https://169.254.169.254/"},
+                "enum": {"items": {"$ref": "file:///etc/passwd"}}
+            },
+            "$defs": {"const": {"$dynamicRef": "https://example.com/x"}},
+            "patternProperties": {"^examples$": {"$ref": "other.json"}},
+            "dependentSchemas": {"default": {"$ref": "https://example.com/y"}}
+        });
+        let mut found: Vec<String> = schema_violations(&schema)
+            .into_iter()
+            .map(|v| v.pointer)
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "/$defs/const/$dynamicRef",
+                "/dependentSchemas/default/$ref",
+                "/patternProperties/^examples$/$ref",
+                "/properties/default/$ref",
+                "/properties/enum/items/$ref"
+            ]
+        );
+        // The keyword itself is still data, inside a property or not.
+        let data = json!({"properties": {"x": {"default": {"$ref": "https://example.com/z"}}}});
+        assert!(JsonSchemaValidator::new().check_schema(&data).is_ok());
+    }
+
+    #[test]
+    fn embedded_resources_cannot_change_the_dialect() {
+        let schema = json!({
+            "$defs": {
+                "old": {
+                    "$id": "https://example.com/old",
+                    "$schema": "http://json-schema.org/draft-07/schema#",
+                    "type": "string"
+                }
+            },
+            "properties": {"$schema": {"type": "string"}}
+        });
+        let found = schema_violations(&schema);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pointer, "/$defs/old/$schema");
     }
 
     #[test]
