@@ -62,7 +62,7 @@ The app is split so that the logic runs, and is tested, without a browser:
 
 ### Dependency injection
 
-`src/lib/di.ts` builds the services once per page load: it fetches `/config.json` (issuer, client ID, API base URL), then creates `PylorosAuthService`, `createApiFetch` on top of it, the drive, versions, download, upload (tus) and change-feed services. The root layout calls `loadServices()` before anything renders; pages and `DriveBrowserPage` then call `services()` and pass what each view model needs to its constructor. Nothing else creates a service, so a test or a new screen swaps an implementation by passing a different object. The public pages use `loadPublicServices()` / `publicServices()` instead (see [Public pages](#public-pages)), which build no auth service until a sign-in-required file request asks for it. The upload queue and the change feed are created once per page load, so uploads keep running and one poller serves every open screen while the user navigates.
+`src/lib/di.ts` builds the services once per page load: it fetches `/config.json` (issuer, client ID, API base URL), then creates `PylorosAuthService`, `createApiFetch` on top of it, the drive, versions, download, upload (tus) and change-feed services, the preview services (file content and one pdf.js worker loader), and the phase-3 area clients. The root layout calls `loadServices()` before anything renders; pages and `DriveBrowserPage` then call `services()` and pass what each view model needs to its constructor. Nothing else creates a service, so a test or a new screen swaps an implementation by passing a different object. The public pages use `loadPublicServices()` / `publicServices()` instead (see [Public pages](#public-pages)), which build no auth service until a sign-in-required file request asks for it. The upload queue and the change feed are created once per page load, so uploads keep running and one poller serves every open screen while the user navigates.
 
 ## Layout
 
@@ -70,19 +70,25 @@ The app is split so that the logic runs, and is tested, without a browser:
 src/lib/
   models/       plain TypeScript, no Svelte: config, problem+json errors, AuthService, API fetch,
                 drive/ (DriveApi, download), versions/, changes/ (ChangeFeed), upload/ (tus),
-                sharing/ (SharingApi, LinksApi, FileRequestsApi, public file-request uploads and limits)
+                sharing/ (SharingApi, LinksApi, FileRequestsApi, public file-request uploads and limits),
+                preview/ (type routing, content, Markdown, pdf.js), and the phase-3 contracts metadata/,
+                labels/, annotations/, comments/, search/ (types, *Api interface, Fake*, http* stub)
   viewmodels/   one class per screen (*.svelte.ts, runes): ShellVM, AuthCallbackVM, ErrorPresenterVM,
                 drive/ (DriveListVM, DriveBrowserVM, DriveOperationsVM, DriveTrashVM), upload/, versions/,
-                share/ (ShareDialogVM), links/, fileRequests/, sharedWithMe/, public/ (PublicLinkVM, PublicUploadVM)
+                share/ (ShareDialogVM), links/, fileRequests/, sharedWithMe/, public/ (PublicLinkVM, PublicUploadVM),
+                preview/ (PreviewVM)
   views/        .svelte components that only render and bind; drive/DriveBrowserPage wires a screen;
                 share/, links/, fileRequests/, sharedWithMe/ (the sharing screens);
-                public/ (layout, loading/failure frame and pages of the share-link and file-request routes)
+                public/ (layout, loading/failure frame and pages of the share-link and file-request routes),
+                preview/ (PreviewPage wires the file preview)
   api/          generated/ (OpenAPI types), public.ts (PublicApiClient), publicErrors.ts
   testing/      fakes for tests: FakePyloros, MemoryStorage, FakeTimers
   di.ts         wires the services once per page load
 src/routes/     thin pages: /, /drives/[driveId], /drives/[driveId]/folders/[folderId], /drives/[driveId]/trash,
+                /drives/[driveId]/files/[fileId] (preview),
                 /shared-with-me, and the public /s/[token] and /r/[token]
-tests/e2e/      Playwright specs with a fake issuer (FakePyloros) and a fake API (drive listing, tus uploads)
+tests/e2e/      Playwright specs with a fake issuer (FakePyloros) and a fake API (drive listing, tus uploads,
+                preview files)
 tests/stack/    Playwright drive flows against the compose stack and a real Pyloros
 tests/*.test.ts Vitest checks of the repository itself (this README against web.yml)
 ```
@@ -144,6 +150,8 @@ Sharing needs the API to run with `authz.backend = "pyloros"` (`docs/api/sharing
 - **File operations.** New folder, rename, star, download, and move, copy or trash for the selection (move and copy pick the target in a folder tree). Each item of a multi-select runs on its own: one that fails, such as a name conflict, is listed with the reason and keeps its old state while the rest go ahead. `/drives/[driveId]/trash` restores items and, for drive managers, deletes them for good or empties the trash.
 - **Uploads.** Files are uploaded with tus-js-client to `/v1/uploads`, in 10 MiB chunks: the server takes only multiples of 5 MiB except the last chunk. The bearer token is added per request and only sent to the API origin; after a 401 the token is renewed once. One queue per page load runs three uploads at a time, with progress, pause, resume and cancel (cancel deletes the upload on the server). Unfinished uploads are remembered in `sessionStorage` (upload URL, size, name and folder; never a token), so after a reload the queue lists them and choosing the same file for the same folder again resumes from the server's offset. `tests/e2e/upload-resume.spec.ts` checks this in a browser against a fake tus server: it reloads mid-upload, checks that session storage holds no token, and sees the upload continue with a HEAD and a PATCH from the stored offset under the new sign-in's token. Folders can be picked (`webkitdirectory`) or dropped: their folders are created under the open folder first (an existing folder of the same name is reused), then each file is queued for its folder; if a folder cannot be created, nothing is queued and the failure is listed.
 - **Downloads and versions.** Downloads go through the content endpoint with the bearer token and are saved from a Blob, so a file is held in memory once before saving. The version panel lists versions newest first and downloads, labels, keeps forever, restores (a new current version) or deletes them.
+- **Preview.** A file name opens `/drives/[driveId]/files/[fileId]` (`PreviewVM`, `views/preview/`). The content is downloaded from the content endpoint with the bearer token, so it is held in memory; each kind has a size limit (`PREVIEW_LIMITS`), above which only the details and a download are shown. `previewType` decides the view from the stored media type, or the extension when it is missing or generic: images, audio and video play from an object URL of a Blob re-typed to the allow-listed type; text is shown as text; Markdown is rendered by markdown-it with raw HTML off (`models/preview/markdown.ts`, the one `{@html}` in the app); PDFs are parsed by pdf.js in a module worker (WebAssembly and XFA off) and drawn page by page onto a canvas. HTML, SVG, XML and unknown types are never previewed. Leaving the page or opening another file revokes the object URL and destroys the PDF; a change to the file in the change feed reloads it. `tests/e2e/preview.spec.ts` checks the PDF, image, Markdown and HTML cases under the Caddy CSP.
+- **Phase-3 contracts.** `di.ts` wires `metadata`, `labels`, `annotations`, `comments` and `search`. Each area has its app types, interface and in-memory fake with the API's rules (status codes, ETags, mention and anchor checks, query error offsets); its HTTP client rejects every call with `NotWiredError` until the area's wave-3 stream maps it.
 - **Change feed.** One `ChangeFeed` per page load polls `/v1/changes` every 10 s while a screen is open. The trash and the version panel reload when a change touches their drive or file. The open folder reloads its list (as many pages as are loaded, keeping the selection of items still listed) on any change in its drive, and also its breadcrumbs when the change is to the folder itself or one of its ancestors; an expired cursor (410) makes them all reload.
 
 ## Tests against the compose stack
