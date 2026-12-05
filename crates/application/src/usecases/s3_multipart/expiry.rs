@@ -1,0 +1,123 @@
+//! The `s3.multipart_expiry` singleton (decision C9 of D-4a.6).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+
+use super::{delete_staged, forget_upload};
+use crate::error::AppError;
+use crate::jobs::SingletonTask;
+use crate::ports::multipart_repo::OrphanedPart;
+use crate::ports::singleton_lock::SingletonGuard;
+use crate::ports::{BlobStore, Clock, MultipartUpload};
+use crate::uow::UnitOfWork;
+
+/// Uploads, or orphaned parts, handled per batch.
+const BATCH: u32 = 100;
+/// Pause between two passes.
+const INTERVAL: Duration = Duration::from_mins(15);
+
+/// Aborts uploads past their expiry (`s3.multipart_expiry_hours` after creation) in every
+/// tenant, deleting their staged parts, and sweeps orphaned parts: every deleted part is
+/// recorded, so a staged object nobody deleted (an upload dropped with a bucket root deleted
+/// for good, a part recorded during an abort) is deleted here.
+#[derive(Debug)]
+pub struct MultipartExpiry {
+    uow: Arc<dyn UnitOfWork>,
+    blobs: Arc<dyn BlobStore>,
+    clock: Arc<dyn Clock>,
+}
+
+impl MultipartExpiry {
+    pub const NAME: &'static str = "s3.multipart_expiry";
+
+    pub fn new(uow: Arc<dyn UnitOfWork>, blobs: Arc<dyn BlobStore>, clock: Arc<dyn Clock>) -> Self {
+        Self { uow, blobs, clock }
+    }
+
+    /// Deletes one upload and its staged parts; a staged object left behind is the orphan
+    /// sweep's.
+    async fn expire(&self, upload: &MultipartUpload) -> Result<(), AppError> {
+        forget_upload(&*self.uow, &*self.blobs, upload).await?;
+        Ok(())
+    }
+
+    /// Expires `batch`, going on past failures; fails with the first one and the count.
+    async fn expire_all(&self, batch: &[MultipartUpload]) -> Result<(), AppError> {
+        let mut first = None;
+        let mut failed = 0usize;
+        for upload in batch {
+            if let Err(err) = self.expire(upload).await {
+                failed += 1;
+                first.get_or_insert((upload.tenant, upload.id, err));
+            }
+        }
+        match first {
+            None => Ok(()),
+            Some((tenant, id, err)) => Err(AppError::new(
+                err.code(),
+                format!(
+                    "{failed} expired S3 multipart uploads not removed, first upload {id} of \
+                     tenant {tenant}"
+                ),
+            )
+            .with_source(err)),
+        }
+    }
+
+    /// Deletes a batch of orphaned parts' objects and forgets them; returns how many there
+    /// were. A failed deletion keeps its record for the next pass.
+    async fn sweep_orphans(&self) -> Result<usize, AppError> {
+        let mut tx = self.uow.begin().await?;
+        let orphans = tx.s3_multipart().orphans(BATCH).await?;
+        drop(tx);
+        let mut deleted: Vec<OrphanedPart> = Vec::with_capacity(orphans.len());
+        let mut failure = None;
+        for orphan in &orphans {
+            match delete_staged(&*self.blobs, &orphan.staging_key).await {
+                Ok(()) => deleted.push(orphan.clone()),
+                Err(err) => {
+                    failure.get_or_insert(err);
+                }
+            }
+        }
+        let mut tx = self.uow.begin().await?;
+        tx.s3_multipart().forget_orphans(&deleted).await?;
+        tx.commit().await?;
+        match failure {
+            None => Ok(orphans.len()),
+            Some(err) => Err(err),
+        }
+    }
+}
+
+#[async_trait]
+impl SingletonTask for MultipartExpiry {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn interval(&self) -> Duration {
+        INTERVAL
+    }
+
+    /// Expired uploads first, then orphans, a batch at a time while the lock is held. A batch
+    /// with a failure ends the tick with it (the runner reports it); the next tick retries.
+    async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
+        let full = usize::try_from(BATCH).unwrap_or(usize::MAX);
+        loop {
+            let now = self.clock.now();
+            let batch = {
+                let mut tx = self.uow.begin().await?;
+                tx.s3_multipart().expired(now, BATCH).await?
+            };
+            self.expire_all(&batch).await?;
+            if batch.len() < full || !guard.still_held().await {
+                break;
+            }
+        }
+        while self.sweep_orphans().await? == full && guard.still_held().await {}
+        Ok(())
+    }
+}
