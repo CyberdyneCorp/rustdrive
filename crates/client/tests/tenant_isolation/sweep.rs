@@ -25,6 +25,7 @@ use crate::tenant_a::{FOLDER, IDEMPOTENCY_KEY, Markers, TenantA, children, folde
 mod links;
 mod metadata;
 mod pending;
+mod protocols;
 mod requests;
 
 /// What an outsider's call must answer.
@@ -50,12 +51,17 @@ pub(crate) struct Case {
     expect: Expect,
     /// Needs the admin scope: a caller without it must get 403 `insufficient_scope` first.
     admin: bool,
+    /// The route may still be a contract-first stub: 501 `not_implemented` is accepted too.
+    stub: bool,
     outcome: Result<String>,
 }
 
 impl Case {
     /// Why the answer breaks isolation, if it does.
     pub(crate) fn violation(&self, admin_scope: bool, markers: &Markers) -> Option<String> {
+        if self.stub && self.is_stubbed() {
+            return None;
+        }
         let problem = if self.admin && !admin_scope {
             self.expect_scope_denial()
         } else {
@@ -64,6 +70,10 @@ impl Case {
         problem
             .or_else(|| self.leak(markers))
             .map(|why| format!("{} [{}]: {why}", self.operation, self.label))
+    }
+
+    fn is_stubbed(&self) -> bool {
+        matches!(&self.outcome, Err(e) if e.code() == Some(ErrorCode::NotImplemented))
     }
 
     fn expect_scope_denial(&self) -> Option<String> {
@@ -139,6 +149,7 @@ fn case<T: Debug>(
         label,
         expect,
         admin: false,
+        stub: false,
         outcome: result.map(|v| format!("{v:?}")),
     }
 }
@@ -306,6 +317,7 @@ impl Attacker {
         cases.extend(self.links(a).await);
         cases.extend(self.pending(a).await);
         cases.extend(self.phase_three(a).await);
+        cases.extend(self.protocols(a).await);
         cases
     }
 

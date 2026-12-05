@@ -10,6 +10,153 @@
     "version": "1"
   },
   "paths": {
+    "/v1/access-keys": {
+      "get": {
+        "tags": [
+          "access-keys"
+        ],
+        "summary": "The caller's own credentials, newest first, without secrets.",
+        "operationId": "listAccessKeys",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of credentials",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessKeyList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "access-keys"
+        ],
+        "summary": "Create an S3 access key or a WebDAV app password; the secret is in this response only.",
+        "operationId": "createAccessKey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAccessKeyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new credential and its secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedAccessKey"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/access-keys/{id}": {
+      "delete": {
+        "tags": [
+          "access-keys"
+        ],
+        "summary": "Revoke a credential: its next request is refused on every node.",
+        "operationId": "revokeAccessKey",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The key ID (`RDK...`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/admin/audit": {
       "get": {
         "tags": [
@@ -173,6 +320,153 @@
                 }
               }
             }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/bucket-aliases": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The tenant's bucket aliases, by name.",
+        "operationId": "listBucketAliases",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of aliases",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BucketAliasList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Map a bucket name to a folder.",
+        "operationId": "createBucketAlias",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBucketAliasRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The new alias",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BucketAlias"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/admin/bucket-aliases/{name}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove an alias; the folder is unchanged.",
+        "operationId": "deleteBucketAlias",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The alias's bucket name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
           },
           "default": {
             "description": "Error",
@@ -4859,6 +5153,88 @@
           "manage"
         ]
       },
+      "AccessKey": {
+        "type": "object",
+        "description": "A credential as its owner sees it. The secret is never part of it.",
+        "required": [
+          "id",
+          "kind",
+          "label",
+          "readOnly",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "description": "`RDK` and 17 base32 characters: the S3 access key ID or the WebDAV username. Also the\n`{id}` of `DELETE /v1/access-keys/{id}`.",
+            "example": "RDKABCDEFGHIJKLMNOPQ"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AccessKeyKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "lastUsedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The last successful use, updated at most once a minute."
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "rootId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "AccessKeyKind": {
+        "type": "string",
+        "description": "What a credential is for.",
+        "enum": [
+          "s3",
+          "webdav"
+        ]
+      },
+      "AccessKeyList": {
+        "type": "object",
+        "description": "`GET /v1/access-keys`: the caller's own credentials, newest first.",
+        "required": [
+          "keys"
+        ],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessKey"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "Anchor": {
         "oneOf": [
           {
@@ -5115,6 +5491,52 @@
         "type": "string",
         "format": "binary"
       },
+      "BucketAlias": {
+        "type": "object",
+        "required": [
+          "name",
+          "folderId",
+          "createdBy",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "folderId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "BucketAliasList": {
+        "type": "object",
+        "description": "`GET /v1/admin/bucket-aliases`, by name.",
+        "required": [
+          "aliases"
+        ],
+        "properties": {
+          "aliases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BucketAlias"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "Change": {
         "type": "object",
         "description": "One state change. Carries IDs and changed fields, never file content.",
@@ -5336,6 +5758,42 @@
           }
         }
       },
+      "CreateAccessKeyRequest": {
+        "type": "object",
+        "description": "`POST /v1/access-keys` (`rustdrive:write`; guests get 403).",
+        "required": [
+          "kind",
+          "label"
+        ],
+        "properties": {
+          "expiresAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AccessKeyKind"
+          },
+          "label": {
+            "type": "string",
+            "description": "1 to 100 characters, no control characters."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "Refuse every write made with this credential."
+          },
+          "rootId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Reach only this folder's subtree. The caller must be able to read it (else 403)."
+          }
+        }
+      },
       "CreateAnnotationRequest": {
         "type": "object",
         "description": "`POST /v1/files/{fileId}/annotations` (needs `comment`).",
@@ -5350,6 +5808,26 @@
           "body": {
             "type": "object",
             "description": "A JSON object of at most 32 KiB serialized (400 otherwise, 413 when larger)."
+          }
+        }
+      },
+      "CreateBucketAliasRequest": {
+        "type": "object",
+        "description": "`POST /v1/admin/bucket-aliases` (`rustdrive:admin` and the admin role).",
+        "required": [
+          "name",
+          "folderId"
+        ],
+        "properties": {
+          "folderId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The folder the bucket maps to; the caller must be able to read it."
+          },
+          "name": {
+            "type": "string",
+            "description": "A bucket name: 3 to 63 characters of `a-z`, `0-9` and `-`, starting and ending with a\nletter or digit, not `personal`. A drive slug or another alias with the same name is\n409 `name_conflict`.",
+            "example": "invoices"
           }
         }
       },
@@ -5575,6 +6053,23 @@
           }
         }
       },
+      "CreatedAccessKey": {
+        "type": "object",
+        "description": "The answer to creating a credential: the only time its secret is returned.",
+        "required": [
+          "key",
+          "secret"
+        ],
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/AccessKey"
+          },
+          "secret": {
+            "type": "string",
+            "description": "The S3 secret access key (40 characters) or the app password (32 characters)."
+          }
+        }
+      },
       "CreatedFileRequest": {
         "type": "object",
         "description": "The answer to creating a request: the only time its URL and token are returned.",
@@ -5777,7 +6272,8 @@
           "invalid_query",
           "schema_violation",
           "invalid_anchor",
-          "invalid_mention"
+          "invalid_mention",
+          "locked"
         ]
       },
       "File": {
@@ -7520,6 +8016,10 @@
     {
       "name": "comments",
       "description": "Threaded comments with mentions"
+    },
+    {
+      "name": "access-keys",
+      "description": "S3 access keys and WebDAV app passwords"
     }
   ],
   "x-filter-fields": {

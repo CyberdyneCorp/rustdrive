@@ -35,6 +35,8 @@ mod search;
 mod sharing;
 mod uploads;
 mod versions;
+// Phase 4a.
+mod access_keys;
 
 pub use client::Client;
 pub use content::{ByteRange, ByteStream, DownloadOptions, UploadTarget};

@@ -16,6 +16,8 @@ Some codes add one member to the problem:
 
 `invalid_anchor` (422) has no extra member; `detail` says what is wrong with the anchor.
 
+`locked` (423) has no extra member: another user holds a WebDAV lock on the node, and REST writes honor it until it is released or expires.
+
 ## Pagination
 
 List endpoints take `pageSize` (1 to 1000, default 100) and `pageToken`, and return `nextPageToken` until the last page. A listing filtered by access can return fewer than `pageSize` items, or none, with a `nextPageToken` ([authz.md](../authz.md#listings)): only a missing `nextPageToken` ends it.
