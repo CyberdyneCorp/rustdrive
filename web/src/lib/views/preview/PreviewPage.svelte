@@ -6,6 +6,7 @@
 	import { toolFor } from '$lib/viewmodels/annotations/anchors';
 	import { AnnotationLayerVM } from '$lib/viewmodels/annotations/AnnotationLayerVM.svelte';
 	import { CommentsVM } from '$lib/viewmodels/comments/CommentsVM.svelte';
+	import { FileLabelsVM } from '$lib/viewmodels/labels/FileLabelsVM.svelte';
 	import { PreviewVM } from '$lib/viewmodels/preview/PreviewVM.svelte';
 	import FileMetadata from '../metadata/FileMetadata.svelte';
 	import AnnotationList from '../annotations/AnnotationList.svelte';
@@ -30,6 +31,7 @@
 		readers: httpMentionReaders(app.sharing, app.api),
 		me
 	});
+	const labels = new FileLabelsVM({ labels: app.labels });
 
 	// Open the file named by the URL, again on every navigation; release it on leaving.
 	$effect(() => {
@@ -38,6 +40,7 @@
 			void vm.open(id);
 			void layer.open(id);
 			void comments.open(id);
+			void labels.open(id);
 		});
 	});
 	// Mentions are offered from the drive the loaded file is in, never the one the URL names.
@@ -57,7 +60,7 @@
 </script>
 
 <div class="preview-page">
-	<PreviewView {vm} {driveId} {layer} />
+	<PreviewView {vm} {driveId} {layer} {labels} />
 	{#if vm.file && !vm.notFound}
 		<aside class="notes">
 			<AnnotationList {layer} tool={toolFor(vm.content?.kind)} />

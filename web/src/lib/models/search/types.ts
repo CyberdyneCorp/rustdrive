@@ -1,5 +1,4 @@
 import type { DriveFile } from '../drive/types';
-import type { Label } from '../labels/types';
 import { ApiError, type Problem } from '../problem';
 
 export const MAX_QUERY_CHARS = 2_000;
@@ -22,22 +21,29 @@ export interface SearchRequest {
 }
 
 /**
- * A result: a file the caller can read, the same shape the drive browser lists, with the
- * catalog labels (id, name, color) when the `labels` expansion was asked for.
+ * A result: a file the caller can read, the same shape the drive browser lists, with its
+ * catalog labels when the `labels` expansion was asked for.
  */
-export type SearchItem = Omit<DriveFile, 'labels'> & { labels?: Label[] };
+export type SearchItem = DriveFile;
 
-/** The value type a filter field compares against. */
-export type FilterValueType = 'string' | 'number' | 'date' | 'boolean' | 'id' | 'label' | 'json';
+/** The value a filter field compares against; a `flag` field is a term on its own (`starred`). */
+export type FilterValueType = 'string' | 'number' | 'datetime' | 'id' | 'flag' | 'json';
+
+/** The filter language's keywords (also in `x-filter-fields`). */
+export const QUERY_KEYWORDS = ['AND', 'OR', 'NOT'] as const;
 
 /**
- * A field of the filter language as the API exports it (OpenAPI `x-filter-fields`), for
- * suggestions. `metadata` stands for `metadata.<namespace>.<key path>`.
+ * A field of the filter language as the API exports it (the `fields` of the OpenAPI document's
+ * `x-filter-fields`), for suggestions. `syntax` is how a term starts, such as `name`,
+ * `label:<name>` or `metadata.<namespace>.<key path>`.
  */
 export interface FilterField {
 	name: string;
-	valueType: FilterValueType;
+	syntax: string;
+	value: FilterValueType;
 	operators: string[];
+	description: string;
+	example: string;
 }
 
 /** 400 `invalid_query`: the query does not parse or check; `offset` is the character it failed at. */

@@ -45,7 +45,7 @@ export interface Services {
 	changes: ChangeFeed;
 	/** File previews: content from the download endpoint, and one pdf.js worker per page load. */
 	preview: { content: FileContent; loadPdf: PdfLoader };
-	/** Phase-3 areas. Their HTTP clients reject with NotWiredError until wave 3 maps them. */
+	/** Phase-3 areas: metadata and schemas, labels, annotations, comments and search, each an HTTP client of the API. */
 	metadata: MetadataApi;
 	labels: LabelsApi;
 	annotations: AnnotationsApi;

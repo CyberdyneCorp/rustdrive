@@ -2,6 +2,7 @@ import type { Schema } from '$lib/api/generated';
 import type { ApiFetch } from '../http/apiFetch';
 import { jsonBody, requestEmpty, requestJson, segment, withQuery } from './request';
 import {
+	labelsField,
 	pageOf,
 	type CopyTarget,
 	type Drive,
@@ -46,7 +47,8 @@ export function httpDriveApi(api: ApiFetch): DriveApi {
 		},
 		getDrive: (driveId) => requestJson(api, `/v1/drives/${segment(driveId)}`),
 		getFile: (fileId) => requestJson(api, file(fileId)),
-		listChildren: (parentId, options = {}) => files(withQuery('/v1/files', { parentId, ...options })),
+		listChildren: (parentId, { withLabels, ...options } = {}) =>
+			files(withQuery('/v1/files', { parentId, ...options, fields: labelsField(withLabels) })),
 		listTrash: (driveId, pageToken) => files(withQuery('/v1/trash', { driveId, pageToken })),
 		createFolder: (parentId, name) =>
 			requestJson(api, '/v1/files', jsonBody('POST', { kind: 'folder', parentId, name })),

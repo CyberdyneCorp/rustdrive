@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import type { AnnotationLayerVM } from '$lib/viewmodels/annotations/AnnotationLayerVM.svelte';
+	import type { FileLabelsVM } from '$lib/viewmodels/labels/FileLabelsVM.svelte';
 	import type { NoPreviewReason, PreviewVM } from '$lib/viewmodels/preview/PreviewVM.svelte';
 	import AnnotationSurface from '../annotations/AnnotationSurface.svelte';
 	import ErrorPanel from '../ErrorPanel.svelte';
+	import FileLabels from '../labels/FileLabels.svelte';
 	import { formatDate, formatSize } from '../drive/driveFormat';
 	import MarkdownView from './MarkdownView.svelte';
 	import PdfView from './PdfView.svelte';
@@ -13,9 +15,11 @@
 		driveId: string;
 		/** Draws the file's annotations over the preview and lets the user add some. */
 		layer?: AnnotationLayerVM;
+		/** The file's label chips, with attach and detach. */
+		labels?: FileLabelsVM;
 	}
 
-	let { vm, driveId, layer }: Props = $props();
+	let { vm, driveId, layer, labels }: Props = $props();
 
 	/** "Back" goes to the file's folder, or to the drive until the file is known. */
 	const backHref = $derived(
@@ -40,6 +44,7 @@
 			<button type="button" onclick={() => void vm.download()}>Download</button>
 		{/if}
 	</header>
+	{#if labels && vm.file}<FileLabels vm={labels} />{/if}
 	<ErrorPanel presenter={vm.errors} />
 	{#if vm.notFound}
 		<p>This file does not exist, or you do not have access to it.</p>

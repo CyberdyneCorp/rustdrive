@@ -26,13 +26,16 @@ describe('loadServices', () => {
 			() => app.labels.listLabels(),
 			() => app.labels.attachLabel('f', 'finance'),
 			() => app.search.search({ q: 'name ~ "q4"' }),
-			() => app.search.filterFields()
+			() => app.search.filterFields(),
+			() => app.metadata.listDocuments('f'),
+			() => app.metadata.listSchemas(),
+			() => app.annotations.listAnnotations('f'),
+			() => app.comments.listThreads('f')
 		];
-		for (const call of calls) await expect(call()).rejects.toBeInstanceOf(NotWiredError);
-		// Mapped to the API: without a session they fail on the token, before any request.
-		await expect(app.annotations.listAnnotations('f')).rejects.not.toBeInstanceOf(NotWiredError);
-		await expect(app.comments.listThreads('f')).rejects.not.toBeInstanceOf(NotWiredError);
-		// Not wired means no request either: the only fetch was the runtime config.
+		// Every phase-3 area is mapped to the API: without a session each call fails on the
+		// token, before any request.
+		for (const call of calls) await expect(call()).rejects.not.toBeInstanceOf(NotWiredError);
+		// The only fetch was the runtime config.
 		expect(fetch).toHaveBeenCalledOnce();
 	});
 });

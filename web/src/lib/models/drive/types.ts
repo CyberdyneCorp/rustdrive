@@ -22,6 +22,41 @@ export interface ListOptions extends Partial<SortOrder> {
 	foldersFirst?: boolean;
 	pageToken?: string;
 	pageSize?: number;
+	/** Return each item's labels too (the `labels` expansion). */
+	withLabels?: boolean;
+}
+
+/** Every property of a File except the expansions, which are returned only when named. */
+export const FILE_PROPERTIES = [
+	'id',
+	'name',
+	'kind',
+	'driveId',
+	'parentId',
+	'size',
+	'mimeType',
+	'etag',
+	'starred',
+	'trashed',
+	'trashedAt',
+	'confidential',
+	'description',
+	'currentVersionId',
+	'shortcutTargetId',
+	'createdBy',
+	'createdAt',
+	'modifiedAt'
+] as const;
+
+/**
+ * The `fields` value that asks for whole files plus their labels: `fields` selects properties,
+ * and `labels` is an expansion returned only when named (D-3.7 C10).
+ */
+export const FIELDS_WITH_LABELS = [...FILE_PROPERTIES, 'labels'].join(',');
+
+/** The `fields` query parameter for `withLabels`, or undefined for whole files. */
+export function labelsField(withLabels: boolean | undefined): string | undefined {
+	return withLabels ? FIELDS_WITH_LABELS : undefined;
 }
 
 export function isFolder(file: DriveFile): boolean {

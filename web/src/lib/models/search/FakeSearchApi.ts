@@ -8,19 +8,27 @@ import {
 	MAX_QUERY_CHARS,
 	MAX_SEARCH_PAGE_SIZE,
 	type FilterField,
+	type FilterValueType,
 	type SearchItem,
 	type SearchRequest
 } from './types';
 
-/** A subset of the filter language's fields, enough for suggestion tests. */
+function field(name: string, value: FilterValueType, operators: string[], syntax = name): FilterField {
+	return { name, syntax, value, operators, description: `The ${name} field`, example: `${syntax}` };
+}
+
+const COMPARE = ['=', '!=', '<', '<=', '>', '>='];
+
+/** A subset of the filter language's fields, as `x-filter-fields` exports them. */
 export const FAKE_FILTER_FIELDS: FilterField[] = [
-	{ name: 'name', valueType: 'string', operators: ['=', '~'] },
-	{ name: 'mime', valueType: 'string', operators: ['=', '~'] },
-	{ name: 'modified', valueType: 'date', operators: ['=', '<', '<=', '>', '>='] },
-	{ name: 'size', valueType: 'number', operators: ['=', '<', '<=', '>', '>='] },
-	{ name: 'label', valueType: 'label', operators: [':'] },
-	{ name: 'trashed', valueType: 'boolean', operators: ['='] },
-	{ name: 'metadata', valueType: 'json', operators: ['=', '<', '<=', '>', '>=', 'in', 'exists'] }
+	field('name', 'string', ['=', '!=', '~', 'in']),
+	field('mime', 'string', ['=', '!=', '~', 'in']),
+	field('modified', 'datetime', COMPARE),
+	field('size', 'number', COMPARE),
+	field('label', 'flag', [], 'label:<name>'),
+	field('starred', 'flag', []),
+	field('trashed', 'flag', []),
+	field('metadata', 'json', [...COMPARE, 'in', 'exists'], 'metadata.<namespace>.<key path>')
 ];
 
 /** The first quoted literal of `q`, lowercased, or null. */

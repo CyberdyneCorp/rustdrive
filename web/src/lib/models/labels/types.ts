@@ -1,10 +1,10 @@
-/** A label of the tenant catalog (labels spec). Names are unique case-insensitively. */
-export interface Label {
-	id: string;
-	name: string;
-	/** `#rrggbb`. */
-	color: string;
-}
+import type { Schema } from '$lib/api/generated';
+
+/**
+ * A label of the tenant catalog (labels spec): `id`, `name` (unique case-insensitively), `color`
+ * (`#rrggbb`), `createdBy`, `createdAt`. Nodes carry the same shape (`fields=labels`).
+ */
+export type Label = Schema<'Label'>;
 
 export interface LabelInput {
 	name: string;

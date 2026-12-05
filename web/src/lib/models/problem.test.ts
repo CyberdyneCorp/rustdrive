@@ -48,6 +48,16 @@ describe('apiErrorFromResponse', () => {
 		expect(error.retryAfterSeconds).toBeUndefined();
 	});
 
+	it('keeps the offset of an invalid query, when it is a non-negative integer', async () => {
+		const body = { title: 'The query is not valid.', status: 400, code: 'invalid_query', detail: 'unclosed parenthesis' };
+		const read = async (offset: unknown) => (await apiErrorFromResponse(problemResponse(400, { ...body, offset }), NOW)).problem;
+
+		expect(await read(18)).toMatchObject({ code: 'invalid_query', detail: 'unclosed parenthesis', offset: 18 });
+		expect((await read(-1)).offset).toBeUndefined();
+		expect((await read('3')).offset).toBeUndefined();
+		expect((await read(1.5)).offset).toBeUndefined();
+	});
+
 	it('reads Retry-After on a 503', async () => {
 		const error = await apiErrorFromResponse(
 			problemResponse(503, { title: 'Role claims missing', status: 503, code: 'role_claims_missing' }, { 'retry-after': '7' }),

@@ -10,7 +10,12 @@
 	import type { LinkManagerVM } from '$lib/viewmodels/links/LinkManagerVM.svelte';
 	import type { ShareDialogVM } from '$lib/viewmodels/share/ShareDialogVM.svelte';
 	import type { VersionHistoryVM } from '$lib/viewmodels/versions/VersionHistoryVM.svelte';
+	import type { FileLabelsVM } from '$lib/viewmodels/labels/FileLabelsVM.svelte';
+	import type { SearchVM } from '$lib/viewmodels/search/SearchVM.svelte';
 	import ErrorPanel from '../ErrorPanel.svelte';
+	import LabelsPanel from '../labels/LabelsPanel.svelte';
+	import SearchBox from '../search/SearchBox.svelte';
+	import SearchResults from '../search/SearchResults.svelte';
 	import FileRequestManager from '../fileRequests/FileRequestManager.svelte';
 	import ShareDialog from '../share/ShareDialog.svelte';
 	import { droppedFiles } from '../upload/uploadDrop';
@@ -19,7 +24,7 @@
 	import DriveBreadcrumbs from './DriveBreadcrumbs.svelte';
 	import DriveFolderPicker from './DriveFolderPicker.svelte';
 	import DriveFolderTree from './DriveFolderTree.svelte';
-	import DriveItems from './DriveItems.svelte';
+	import DriveItems, { type ItemActions } from './DriveItems.svelte';
 	import DriveNameForm from './DriveNameForm.svelte';
 	import DriveNotFound from './DriveNotFound.svelte';
 	import DriveOperationFailures from './DriveOperationFailures.svelte';
@@ -41,6 +46,12 @@
 		requests?: FileRequestManagerVM | null;
 		onOpenRequests?: () => void;
 		onCloseRequests?: () => void;
+		/** The search box; while it shows results they replace the folder's items. */
+		search?: SearchVM | null;
+		/** The open labels panel, if any. */
+		labels?: { vm: FileLabelsVM; fileName: string } | null;
+		onOpenLabels?: (file: DriveFile) => void;
+		onCloseLabels?: () => void;
 	}
 
 	const noop = () => undefined;
@@ -57,8 +68,32 @@
 		onCloseShare = noop,
 		requests = null,
 		onOpenRequests = noop,
-		onCloseRequests = noop
+		onCloseRequests = noop,
+		search = null,
+		labels = null,
+		onOpenLabels,
+		onCloseLabels = noop
 	}: Props = $props();
+
+	const actions: ItemActions = $derived({
+		onRename: (file, name) => ops.rename(file, name),
+		onStar: (file) => void ops.toggleStar(file),
+		onDownload: (file) => void ops.download(file),
+		onVersions: (file) => onOpenVersions(file),
+		onShare: (file) => onOpenShare(file),
+		onLabels: onOpenLabels
+	});
+
+	/** On results, a rename or star goes through the search, which reruns once it succeeded. */
+	const searchActions: ItemActions = $derived(
+		search
+			? {
+					...actions,
+					onRename: (file, name) => search.afterChange(ops.rename(file, name)),
+					onStar: (file) => void search.afterChange(ops.toggleStar(file))
+				}
+			: actions
+	);
 
 	type Dialog = { kind: 'none' } | { kind: 'new-folder' } | { kind: 'move' | 'copy'; tree: DriveFolderTreeVM };
 	let dialog = $state<Dialog>({ kind: 'none' });
@@ -122,6 +157,7 @@
 			ondragleave={() => (dragging = false)}
 			ondrop={drop}
 		>
+			{#if search}<SearchBox vm={search} />{/if}
 			<DriveBreadcrumbs {drive} path={browser.breadcrumbs} />
 
 			<div class="toolbar">
@@ -138,7 +174,7 @@
 					Upload folder
 					<input type="file" webkitdirectory onchange={(event) => choose(event.currentTarget)} />
 				</label>
-				{#if browser.selection.size > 0}
+				{#if browser.selection.size > 0 && !search?.active}
 					<span>{browser.selection.size} selected</span>
 					<button type="button" disabled={ops.busy} onclick={() => openPicker('move')}>Move</button>
 					<button type="button" disabled={ops.busy} onclick={() => openPicker('copy')}>Copy</button>
@@ -170,23 +206,20 @@
 
 			<DriveOperationFailures failures={ops.failures} onDismiss={() => ops.dismissFailures()} />
 
-			<DriveItems
-				{drive}
-				items={browser.items}
-				layout={browser.layout}
-				sort={browser.sort}
-				selection={browser.selection}
-				onSort={(orderBy) => void browser.sortBy(orderBy)}
-				actions={{
-					onRename: (file, name) => ops.rename(file, name),
-					onStar: (file) => void ops.toggleStar(file),
-					onDownload: (file) => void ops.download(file),
-					onVersions: onOpenVersions,
-					onShare: onOpenShare
-				}}
-			/>
-			{#if browser.nextPageToken}
-				<button type="button" onclick={() => void browser.loadMore()}>Load more</button>
+			{#if search?.active}
+				<SearchResults vm={search} layout={browser.layout} actions={searchActions} />
+			{:else}
+				<DriveItems
+					items={browser.items}
+					layout={browser.layout}
+					sort={browser.sort}
+					selection={browser.selection}
+					onSort={(orderBy) => void browser.sortBy(orderBy)}
+					{actions}
+				/>
+				{#if browser.nextPageToken}
+					<button type="button" onclick={() => void browser.loadMore()}>Load more</button>
+				{/if}
 			{/if}
 
 			<UploadQueue {queue} />
@@ -194,6 +227,9 @@
 
 		{#if versions}
 			<VersionHistory vm={versions} onClose={onCloseVersions} />
+		{/if}
+		{#if labels}
+			<LabelsPanel vm={labels.vm} fileName={labels.fileName} onClose={onCloseLabels} />
 		{/if}
 	</div>
 	{#if sharing}

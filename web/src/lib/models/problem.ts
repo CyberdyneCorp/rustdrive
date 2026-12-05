@@ -8,6 +8,8 @@ export interface Problem {
 	detail?: string;
 	/** `invalid_mention`: the mentioned users who cannot read the file. */
 	users?: string[];
+	/** `invalid_query`: the character (Unicode code point) offset in `q` the error starts at. */
+	offset?: number;
 }
 
 /** A non-2xx API response, parsed. */
@@ -80,6 +82,10 @@ function stringList(value: unknown): string[] | undefined {
 	return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : undefined;
 }
 
+function offsetOf(value: unknown): number | undefined {
+	return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : undefined;
+}
+
 function nonEmpty(value: unknown): string | undefined {
 	return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
@@ -92,7 +98,8 @@ export async function apiErrorFromResponse(response: Response, now = Date.now())
 		title: nonEmpty(body.title) ?? fallbackTitle(response.status),
 		status: response.status,
 		code: nonEmpty(body.code),
-		detail: nonEmpty(body.detail)
+		detail: nonEmpty(body.detail),
+		offset: offsetOf(body.offset)
 	};
 	const users = stringList(body.users);
 	if (users) problem.users = users;
