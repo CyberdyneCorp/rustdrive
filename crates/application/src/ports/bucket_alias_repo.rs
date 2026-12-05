@@ -9,8 +9,12 @@ use crate::ports::page::{Page, PageRequest};
 
 #[async_trait]
 pub trait BucketAliasRepo: Send {
-    /// Inserts the alias; returns `false` and inserts nothing when the name is taken. A clash
-    /// with a drive slug is the use case's check.
+    /// Inserts the alias; returns `false` and inserts nothing when the name is taken by another
+    /// alias. Drive slugs and aliases share the bucket namespace, and each side checks the
+    /// other in its use case: alias creation refuses a drive slug, and a new shared drive's
+    /// slug skips alias names. The two checks are check-then-insert across two tables, so
+    /// concurrent creations can still race to one name; bucket resolution then prefers the
+    /// drive.
     async fn insert(&mut self, alias: &BucketAlias) -> Result<bool, AppError>;
 
     async fn get(
