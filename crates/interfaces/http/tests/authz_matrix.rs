@@ -457,6 +457,10 @@ impl NodeFixture {
             let (index, name) = r.account();
             backend.user(index, name)
         };
+        // Every account signs in once, so grants and transfers can name it (D-2.1).
+        for r in NodeRole::ALL {
+            world.join(&subject(r)).await;
+        }
         let drive_owner = subject(NodeRole::DriveOwner);
         let (drive, root) = world.personal_drive(&drive_owner).await;
         let shared = seed_folder(&world, &root, "shared").await;
@@ -557,7 +561,8 @@ impl Setup {
 
     fn id_of(self, reply: &Reply) -> String {
         match self {
-            Setup::Permission | Setup::Link => reply.body["id"].as_str().unwrap().to_owned(),
+            Setup::Permission => reply.body["id"].as_str().unwrap().to_owned(),
+            Setup::Link => reply.body["link"]["id"].as_str().unwrap().to_owned(),
             Setup::FileRequest => reply.body["request"]["id"].as_str().unwrap().to_owned(),
             Setup::UploadSession => reply.headers["location"].to_str().unwrap().to_owned(),
         }
@@ -738,7 +743,9 @@ fn sharing_rows() -> Vec<NodeRow> {
             }),
             Setup::Link,
         ),
-        row("listFileRequests", Manage, |f, _| {
+        // Anyone who may create one lists the folder's requests: `manage` sees all of them, a
+        // creator only their own (file-requests spec, "Manage file requests").
+        row("listFileRequests", Write, |f, _| {
             Call::get(format!("/v1/folders/{}/requests", f.shared.id))
         }),
         row("createFileRequest", Write, |f, _| {
@@ -799,30 +806,7 @@ fn judge(expect: Expect, allowed: Allowed, reply: &Reply) -> Result<(), String> 
 
 /// The operations whose route may still answer 501 because their stream has not landed: remove
 /// each one when its stream merges (a table fails while a listed operation answers otherwise).
-const PENDING: [&str; 19] = [
-    // W3-SHARING.
-    "listPermissions",
-    "createPermission",
-    "updatePermission",
-    "deletePermission",
-    "transferOwnership",
-    "listSharedWithMe",
-    "listGroups",
-    "createGroup",
-    "deleteGroup",
-    "listGroupMembers",
-    "putGroupMember",
-    "removeGroupMember",
-    // W3-LINKS.
-    "listLinks",
-    "createLink",
-    "revokeLink",
-    // W3-REQUESTS.
-    "listFileRequests",
-    "createFileRequest",
-    "updateFileRequest",
-    "deleteFileRequest",
-];
+const PENDING: [&str; 0] = [];
 
 /// Results of one table: failures, the operations run and those that answered 501.
 #[derive(Default)]

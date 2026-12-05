@@ -43,6 +43,7 @@ The named tests also run again in the full `cargo test --workspace`, and the pac
 
 - `scripts/smoke/files.sh`: the examples of [api/files.md](api/files.md) (simple upload, new version, tus upload, download, ranges, a resumed download), then 401 and 416 answers, `If-Range` with a stale validator sending the whole file (200), and 409 for a duplicate name.
 - `scripts/smoke/changes.sh`: the resume example of [api/changes.md](api/changes.md), then 400 for a tampered cursor.
+- `scripts/smoke/requests.sh`: the example of [api/file-requests.md](api/file-requests.md) (create, open, anonymous upload, a disguised executable refused with 415, the scanned file appearing, the token refused as a bearer token, 410 after closing), then an EICAR upload that never appears while a clean one sent after it does, 404 for an unknown token, and 400 without an uploader name. The server runs the fake scanner (`virus_scan.backend = "fake"`), which flags only the EICAR test string.
 
 The scripts do not copy the documented commands: `scripts/smoke/lib.sh` extracts the fenced blocks between `<!-- smoke:NAME:begin -->` and `<!-- smoke:NAME:end -->`, runs them with `bash -euo pipefail` in a scratch directory, and compares what they print with the `NAME-output` block of the same document. Editing an example without updating its output fails the job.
 

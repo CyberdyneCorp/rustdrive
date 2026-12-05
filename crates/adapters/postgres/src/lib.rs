@@ -15,6 +15,7 @@ mod drives;
 mod event_bus;
 mod events_read;
 mod events_write;
+mod file_requests;
 mod groups;
 mod idempotency;
 mod jobs;

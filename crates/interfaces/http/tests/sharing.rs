@@ -1,7 +1,6 @@
-//! The phase-2 contract stubs: every file-request operation is routed and answers 501
-//! problem+json until its stream lands (grants, shared-with-me and groups are tested in
-//! `permissions.rs`, links in their own tests); the public token routes need no bearer
-//! token and answer 404 for anything that is not a well-formed token.
+//! The phase-2 public token routes: they need no bearer token, and answer 404 to an unknown
+//! token and to anything that is not a well-formed token (every phase-2 route is implemented;
+//! each stream's own tests cover its behavior).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::sync::Arc;
@@ -79,51 +78,17 @@ fn token() -> String {
     URL_SAFE_NO_PAD.encode([42u8; 32])
 }
 
-async fn assert_not_implemented(req: Request<Body>) {
-    let label = format!("{} {}", req.method(), req.uri());
-    let (status, content_type, body) = call(req).await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{label}: {body}");
-    assert_eq!(content_type, "application/problem+json", "{label}");
-    assert_eq!(body["code"], "not_implemented", "{label}");
-}
-
-#[tokio::test]
-async fn authenticated_phase_2_operations_are_501_stubs() {
-    use Method as M;
-    let request_id = "/v1/requests/0190a5e0-0000-7000-8000-000000000008";
-    let cases: Vec<(Method, String, Option<&str>)> = vec![
-        (
-            M::GET,
-            "/v1/folders/0190a5e0-0000-7000-8000-000000000009/requests".into(),
-            None,
-        ),
-        (
-            M::POST,
-            "/v1/folders/0190a5e0-0000-7000-8000-000000000009/requests".into(),
-            Some(r#"{"title":"Receipts","allowedMimeTypes":["image/*"]}"#),
-        ),
-        (M::PATCH, request_id.into(), Some(r#"{"closed":true}"#)),
-        (M::DELETE, request_id.into(), None),
-    ];
-    for (method, path, body) in cases {
-        assert_not_implemented(request(method, &path, body, true)).await;
-    }
-}
-
 #[tokio::test]
 async fn public_operations_need_no_bearer_token() {
     let t = token();
-    assert_not_implemented(request(Method::GET, &format!("/v1/r/{t}"), None, false)).await;
-    // Share links are implemented (tests/links.rs): an unknown token is 404, not 401.
-    for path in [format!("/v1/s/{t}"), format!("/v1/s/{t}/content")] {
+    for path in [
+        format!("/v1/s/{t}"),
+        format!("/v1/s/{t}/content"),
+        format!("/v1/r/{t}"),
+    ] {
         let (status, _, body) = call(request(Method::GET, &path, None, false)).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
     }
-    let upload = Request::post(format!("/v1/r/{t}/uploads?name=a.pdf&uploaderName=Bob"))
-        .header("content-type", "application/octet-stream")
-        .body(Body::from("%PDF-1.7"))
-        .unwrap();
-    assert_not_implemented(upload).await;
 }
 
 #[tokio::test]

@@ -6,6 +6,7 @@ use rustdrive_client::types::admin::{AuditQuery, JobState, ListJobsQuery};
 use rustdrive_client::types::drives::{
     CreateDriveRequest, DriveKind, DriveRole, PutDriveMemberRequest,
 };
+use rustdrive_client::types::file_requests::CreateFileRequestRequest;
 use rustdrive_client::types::files::{CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery};
 use rustdrive_client::types::links::{CreateLinkRequest, LinkRole};
 use rustdrive_client::types::sharing::CreateGroupRequest;
@@ -23,10 +24,13 @@ const SECRET: &str = "alpha secret content v3";
 pub(crate) const IDEMPOTENCY_KEY: &str = "alpha-folder-key";
 /// The name of Alice's folder.
 pub(crate) const FOLDER: &str = "alpha-secret-folder";
+/// The title of the file request on Alice's folder.
+const REQUEST: &str = "alpha-secret-request";
 
 /// A's names and content (every body starts with its file's name or with this phrase).
-const NAMES: [&str; 7] = [
+const NAMES: [&str; 8] = [
     FOLDER,
+    REQUEST,
     "alpha-secret.txt",
     "alpha-trashed.txt",
     "alpha-secret-team",
@@ -64,6 +68,8 @@ pub(crate) struct TenantA {
     pub(crate) upload: Uuid,
     /// A view link on the file.
     pub(crate) link: Uuid,
+    /// A file request on the folder.
+    pub(crate) request: Uuid,
     pub(crate) cursor: String,
     /// A page token handed to Alice (`listVersions` of the file).
     pub(crate) page_token: String,
@@ -73,7 +79,7 @@ pub(crate) struct TenantA {
 }
 
 impl TenantA {
-    /// Seeds A as Alice (tree, versions, upload, link, shared drive) and its admin (rotation, job,
+    /// Seeds A as Alice (tree, versions, upload, link, shared drive, file request) and its admin (rotation, job,
     /// audit log).
     pub(crate) async fn seed(stack: &impl Stack, alice: &Client, admin: &Client) -> Self {
         let cursor = alice.start_cursor().await.unwrap().cursor;
@@ -90,6 +96,7 @@ impl TenantA {
         let upload = pending_upload(alice, folder).await;
         let link = view_link(alice, file).await;
         let page_token = second_page_token(alice, file).await;
+        let request = file_request(alice, folder).await;
         let rotation = admin.rotate_keys().await.unwrap().id;
         let group = CreateGroupRequest { name: GROUP.into() };
         let group = admin.create_group(&group).await.unwrap().id;
@@ -107,6 +114,7 @@ impl TenantA {
             trashed,
             upload,
             link,
+            request,
             cursor,
             page_token,
             job,
@@ -130,6 +138,7 @@ impl TenantA {
             self.trashed,
             self.upload,
             self.link,
+            self.request,
             self.job,
             self.group,
             rotation,
@@ -192,6 +201,7 @@ impl TenantA {
             format!("{:?}", admin.key_status().await.unwrap()),
             content(alice, self.file).await,
             self.sharing_snapshot(alice, admin).await,
+            self.requests(alice).await,
         ]
     }
 
@@ -204,6 +214,13 @@ impl TenantA {
             admin.list_groups(&page).await.unwrap(),
             admin.list_group_members(self.group, &page).await.unwrap(),
         )
+    }
+
+    /// The folder's file requests, as Alice lists them.
+    async fn requests(&self, alice: &Client) -> String {
+        let page = PageQuery::default();
+        let list = alice.list_file_requests(self.folder, &page).await.unwrap();
+        format!("{list:?}")
     }
 }
 
@@ -325,6 +342,20 @@ async fn pending_upload(alice: &Client, parent_id: Uuid) -> Uuid {
         mime_type: None,
     };
     alice.create_upload(&upload).await.unwrap()
+}
+
+/// [`REQUEST`] on the folder; returns its id.
+async fn file_request(alice: &Client, folder: Uuid) -> Uuid {
+    let request = CreateFileRequestRequest {
+        title: REQUEST.into(),
+        ..CreateFileRequestRequest::default()
+    };
+    alice
+        .create_file_request(folder, &request)
+        .await
+        .unwrap()
+        .request
+        .id
 }
 
 /// The token of the second page of `file`'s versions.

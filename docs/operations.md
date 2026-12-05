@@ -124,9 +124,10 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `links.link_password_attempts_per_minute` | `100` | | Wrong passwords allowed per link from every client together per minute (at least 1), against guessing from many addresses; then 429 for everyone until the minute passes |
 | `links.failed_opens_per_minute` | `30` | | Opens of unknown or gone tokens allowed per client (an IPv4 address or an IPv6 /64) per minute (at least 1); then every open from that client answers 429 until the minute passes. See [Rate limits](#rate-limits) |
 | `links.max_concurrent_password_checks` | `8` | | Argon2id runs (share-link password checks and hashes, about 19 MiB and one blocking thread each) allowed at once in the process (at least 1); past it a request answers 503 `unavailable` with `Retry-After: 1` rather than queueing |
-| `file_requests.public_base_url` | | | Origin of the web app serving `/r/{token}`, used to build file-request URLs. Defaults like `links.public_base_url` |
+| `file_requests.public_base_url` | | | Origin of the web app serving `/r/{token}`, used to build file-request URLs. Without it the URL a new request returns is relative (`/r/{token}`) |
 | `file_requests.max_file_bytes` | `1073741824` | | Largest file one file-request upload may carry (1 GiB), whatever the request allows |
-| `file_requests.uploads_per_minute` | `10` | | Uploads allowed per file request and client address per minute; then 429 |
+| `file_requests.uploads_per_minute` | `10` | | Uploads allowed per client address per minute, across file requests; then 429 `rate_limited` with `Retry-After` |
+| `file_requests.request_uploads_per_minute` | `60` | | Uploads allowed into one file request per minute, from every client together; then 429 `rate_limited` with `Retry-After` |
 | `virus_scan.backend` | `clamav` | | What scans file-request uploads before they leave quarantine: `clamav` (clamd) or `fake` (flags the EICAR test string only and releases everything else; refused at startup unless `virus_scan.allow_fake` is set) |
 | `virus_scan.clamd_addr` | `127.0.0.1:3310` | | `clamav`: `host:port` of clamd |
 | `virus_scan.timeout_seconds` | `360` | | Deadline for each step of a scan: connecting, sending each chunk, and clamd's verdict after the last byte; a timeout retries the `virus_scan` job. Must exceed clamd's `MaxScanTime` (compose: 300 s). See [Virus scanning](#virus-scanning) |
