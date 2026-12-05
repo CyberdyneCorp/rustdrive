@@ -7,6 +7,18 @@
 
 	/** Settings → Access keys: the caller's credentials, create (secret shown once) and revoke. */
 	let { vm }: { vm: AccessKeysVM } = $props();
+	let cancelButton = $state<HTMLButtonElement | null>(null);
+
+	// Moves focus into the revoke confirmation when it appears, so keyboard users notice it.
+	$effect(() => {
+		if (vm.confirming) cancelButton?.focus();
+	});
+
+	function onConfirmKeydown(event: KeyboardEvent) {
+		if (event.key !== 'Escape') return;
+		event.preventDefault();
+		vm.cancelRevoke();
+	}
 </script>
 
 <h1>Access keys</h1>
@@ -20,10 +32,10 @@
 {/if}
 
 {#if vm.confirming}
-	<div class="confirm" role="alertdialog" aria-label="Revoke credential">
+	<div class="confirm" role="alertdialog" aria-label="Revoke credential" tabindex="-1" onkeydown={onConfirmKeydown}>
 		<p>Revoke “{vm.confirming.label}”? Apps using it stop working at once.</p>
 		<button type="button" disabled={vm.errors.busy} onclick={() => void vm.confirmRevoke()}>Revoke</button>
-		<button type="button" onclick={() => vm.cancelRevoke()}>Cancel</button>
+		<button type="button" bind:this={cancelButton} onclick={() => vm.cancelRevoke()}>Cancel</button>
 	</div>
 {/if}
 

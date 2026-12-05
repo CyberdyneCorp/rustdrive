@@ -1,6 +1,7 @@
 import type { AccessKeysService } from '$lib/models/accessKeys/AccessKeysService';
 import { connectionUrl, type AccessEndpoints } from '$lib/models/accessKeys/endpoints';
 import { isAccessKeyLabel, isGuestOnly, MAX_LABEL_LENGTH, type AccessKey, type AccessKeyKind, type NewAccessKey } from '$lib/models/accessKeys/types';
+import { ApiError } from '$lib/models/problem';
 import { expiresAfterDays } from '$lib/models/sharing/expiry';
 import { ErrorPresenterVM, type Timers } from '../ErrorPresenterVM.svelte';
 import type { Clipboard } from '../share/shareSupport';
@@ -38,6 +39,10 @@ export function accessKeyDraftProblem(draft: AccessKeyDraft): string | null {
 	return null;
 }
 
+function ignoreNotFound(error: unknown): void {
+	if (!(error instanceof ApiError && error.status === 404)) throw error;
+}
+
 export interface AccessKeysDeps {
 	service: AccessKeysService;
 	/** Names the root folders of listed keys, and feeds the root-folder picker. */
@@ -52,6 +57,7 @@ export interface AccessKeysDeps {
  * Settings → Access keys (D-4a.5): the caller's S3 keys and WebDAV app passwords, the create
  * dialog with its one-time secret, and revocation after a confirmation. The secret lives only in
  * `created`, which closing the dialog clears; nothing else keeps it, and no later call returns it.
+ * A create that resolves after its dialog was closed (or reopened) drops the secret unseen.
  * Create actions are hidden from guests; the API still answers a direct attempt with 403.
  */
 export class AccessKeysVM {
@@ -72,21 +78,31 @@ export class AccessKeysVM {
 	rootNames = $state<Record<string, string | null>>({});
 	readonly errors: ErrorPresenterVM;
 	readonly #deps: AccessKeysDeps;
+	/** Bumped whenever the dialog opens or closes, so a late create knows its dialog is gone. */
+	#dialogGeneration = 0;
 
 	constructor(deps: AccessKeysDeps) {
 		this.#deps = deps;
 		this.errors = new ErrorPresenterVM(deps.timers);
 	}
 
+	/**
+	 * Loads the list and the caller independently: a failing caller lookup keeps create hidden but
+	 * still shows (and lets the user revoke) the credentials; either failure is reported.
+	 */
 	async open(): Promise<void> {
-		const done = await this.errors.run(async () => {
-			const [caller, keys] = await Promise.all([this.#deps.service.caller(), this.#deps.service.list()]);
-			this.canCreate = !isGuestOnly(caller);
-			this.keys = keys;
-			this.loaded = true;
-			return true;
+		let listed = false;
+		await this.errors.run(async () => {
+			const [caller, keys] = await Promise.allSettled([this.#deps.service.caller(), this.#deps.service.list()]);
+			this.canCreate = caller.status === 'fulfilled' && !isGuestOnly(caller.value);
+			if (keys.status === 'fulfilled') {
+				this.keys = keys.value;
+				this.loaded = listed = true;
+			}
+			const failed = [keys, caller].find((result) => result.status === 'rejected');
+			if (failed) throw failed.reason;
 		});
-		if (done) await this.#nameRoots();
+		if (listed) await this.#nameRoots();
 	}
 
 	openCreate(): void {
@@ -106,10 +122,12 @@ export class AccessKeysVM {
 		this.formError = accessKeyDraftProblem(draft);
 		if (this.formError) return false;
 		const request = this.#request(draft);
+		const generation = this.#dialogGeneration;
 		const done = await this.errors.run(async () => {
 			const { key, secret } = await this.#deps.service.create(request);
 			this.keys = [key, ...this.keys];
 			if (draft.root) this.rootNames[draft.root.id] = draft.root.name;
+			if (generation !== this.#dialogGeneration) return false;
 			this.created = { key, secret, connectionUrl: connectionUrl(key.kind, this.#deps.endpoints) };
 			this.copied = false;
 			return true;
@@ -156,18 +174,22 @@ export class AccessKeysVM {
 		this.confirming = null;
 	}
 
-	/** Revokes the credential awaiting confirmation; it leaves the list once the API confirms. */
+	/**
+	 * Revokes the credential awaiting confirmation; it leaves the list once the API confirms, or
+	 * answers 404 because it was already revoked elsewhere.
+	 */
 	async confirmRevoke(): Promise<void> {
 		const key = this.confirming;
 		if (!key) return;
 		await this.errors.run(async () => {
-			await this.#deps.service.revoke(key.id);
+			await this.#deps.service.revoke(key.id).catch(ignoreNotFound);
 			this.keys = this.keys.filter((k) => k.id !== key.id);
 			this.confirming = null;
 		});
 	}
 
 	#resetDialog(): void {
+		this.#dialogGeneration += 1;
 		this.created = null;
 		this.copied = false;
 		this.formError = null;

@@ -163,4 +163,19 @@ describe('AccessKeysView', () => {
 		expect(rows[0]).toHaveTextContent('keep');
 		expect(service.keys.map((k) => k.label)).toEqual(['keep']);
 	});
+
+	it('moves focus into the revoke confirmation, and Escape cancels it', async () => {
+		const { service, vm, user } = await setup();
+		await service.create({ kind: 's3', label: 'old laptop' });
+		await renderOpened(vm);
+
+		await user.click(screen.getByRole('button', { name: 'Revoke old laptop' }));
+		const confirm = screen.getByRole('alertdialog', { name: 'Revoke credential' });
+		expect(within(confirm).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+
+		await user.keyboard('{Escape}');
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+		expect(service.calls).not.toContain('revoke');
+		expect(screen.getAllByTestId('access-key')).toHaveLength(1);
+	});
 });

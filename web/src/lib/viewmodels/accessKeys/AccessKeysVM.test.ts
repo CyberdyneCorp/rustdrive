@@ -76,12 +76,51 @@ describe('AccessKeysVM', () => {
 		expect(vm.created).toBeNull();
 	});
 
-	it('keeps create hidden when the caller cannot be determined', async () => {
+	it('keeps create hidden when the caller cannot be determined, but still lists the keys', async () => {
 		const { vm, service } = setup();
+		await service.create({ kind: 's3', label: 'rclone' });
 		service.failNext.set('caller', new ApiError({ status: 503, code: 'service_unavailable', title: 'Unavailable.' }));
 		await vm.open();
 		expect(vm.canCreate).toBe(false);
 		expect(vm.errors.error?.status).toBe(503);
+		expect(vm.loaded).toBe(true);
+		expect(vm.keys.map((k) => k.label)).toEqual(['rclone']);
+	});
+
+	it('offers create but reports the error when only the list fails', async () => {
+		const { vm, service } = setup();
+		service.failNext.set('list', new ApiError({ status: 503, code: 'service_unavailable', title: 'Unavailable.' }));
+		await vm.open();
+		expect(vm.canCreate).toBe(true);
+		expect(vm.loaded).toBe(false);
+		expect(vm.errors.error?.status).toBe(503);
+	});
+
+	it('drops the secret of a create that resolves after the dialog closed', async () => {
+		const { vm, service } = setup();
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		const create = service.create.bind(service);
+		service.create = async (request) => {
+			await gate;
+			return create(request);
+		};
+		await vm.open();
+		vm.openCreate();
+		vm.draft.label = 'late';
+
+		const pending = vm.create();
+		vm.closeCreate();
+		release();
+
+		expect(await pending).toBe(false);
+		expect(vm.created).toBeNull();
+		expect(vm.dialogOpen).toBe(false);
+		expect(vm.keys.map((k) => k.label)).toEqual(['late']);
+		expect(JSON.stringify({ keys: vm.keys, draft: vm.draft, created: vm.created })).not.toContain(service.secrets[0]!);
+
+		vm.openCreate();
+		expect(vm.created).toBeNull();
 	});
 
 	it('creates an S3 key with scope and expiry and shows the secret once with the endpoint', async () => {
@@ -174,5 +213,19 @@ describe('AccessKeysVM', () => {
 		expect(vm.keys.map((k) => k.label)).toEqual(['keep']);
 		expect(service.keys.map((k) => k.label)).toEqual(['keep']);
 		expect(vm.confirming).toBeNull();
+	});
+
+	it('drops a credential already revoked elsewhere when revoke answers 404', async () => {
+		const { vm, service } = setup();
+		await service.create({ kind: 's3', label: 'gone' });
+		await vm.open();
+		await service.revoke(vm.keys[0]!.id);
+
+		vm.askRevoke(vm.keys[0]!);
+		await vm.confirmRevoke();
+
+		expect(vm.keys).toEqual([]);
+		expect(vm.confirming).toBeNull();
+		expect(vm.errors.error).toBeNull();
 	});
 });
