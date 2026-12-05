@@ -9,8 +9,9 @@
 //! The reads that working paths make answer "nothing", which is true while no adapter can
 //! have stored anything:
 //!
-//! - `DavLockRepo::covering` finds no lock. Every write use case asks it (decision C14), so
-//!   uploads, renames, trash and restores keep working before the lock adapter lands.
+//! - `DavLockRepo::covering` and `inside` find no lock. Every write use case asks them
+//!   (decision C14), so uploads, renames, trash and restores keep working before the lock
+//!   adapter lands.
 //! - `BucketAliasRepo::get` and `list` find no alias, so bucket resolution falls through to
 //!   "no such bucket".
 //! - The sweeps' work lists (`DavLockRepo::delete_expired`, `MultipartRepo::expired`) are
@@ -102,6 +103,14 @@ impl DavLockRepo for NotWired {
         fail()
     }
     async fn covering(
+        &mut self,
+        _: TenantId,
+        _: NodeId,
+        _: Timestamp,
+    ) -> Result<Vec<DavLock>, AppError> {
+        Ok(Vec::new())
+    }
+    async fn inside(
         &mut self,
         _: TenantId,
         _: NodeId,

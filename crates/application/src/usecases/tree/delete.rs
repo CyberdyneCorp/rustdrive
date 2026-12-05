@@ -19,7 +19,7 @@ pub async fn delete_node(s: &Services, ctx: &RequestContext, id: NodeId) -> Resu
     if node.is_root() {
         return Err(DomainError::DriveRoot.into());
     }
-    locks::ensure_writable(tx.as_mut(), ctx, id, s.clock.now()).await?;
+    locks::ensure_detachable(tx.as_mut(), ctx, &node, s.clock.now()).await?;
     let removed = remove_subtree(tx.as_mut(), ctx.tenant, id).await?;
     let event = NewEvent::new(
         ctx.tenant,

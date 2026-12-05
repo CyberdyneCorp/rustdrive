@@ -63,6 +63,26 @@ impl DavLockRepo for FakeTx {
         Ok(table.values().filter(|l| covers(l)).cloned().collect())
     }
 
+    async fn inside(
+        &mut self,
+        tenant: TenantId,
+        node: NodeId,
+        at: Timestamp,
+    ) -> Result<Vec<DavLock>, AppError> {
+        let candidates: Vec<DavLock> = self
+            .state()
+            .dav_locks
+            .locks
+            .values()
+            .filter(|l| l.tenant == tenant && l.node != node && !l.is_expired(at))
+            .cloned()
+            .collect();
+        Ok(candidates
+            .into_iter()
+            .filter(|l| self.self_and_ancestors(tenant, l.node).contains(&node))
+            .collect())
+    }
+
     async fn refresh(
         &mut self,
         tenant: TenantId,

@@ -83,6 +83,14 @@ The endpoint SHALL support LOCK and UNLOCK with exclusive and shared write locks
 - **THEN** the system SHALL respond `423` with code `locked` and the file SHALL be unchanged
 - **AND** the same request by the lock owner SHALL succeed
 
+#### Scenario: A locked folder's members are locked too
+- **WHEN** a folder is locked by another user and a request adds a file or folder to it, copies or moves a node into it, or moves, renames, trashes or deletes a node in it
+- **THEN** the system SHALL respond `423` with code `locked` and nothing SHALL change
+
+#### Scenario: A lock inside a subtree protects it
+- **WHEN** a file is locked by another user and a request renames, moves, trashes or permanently deletes a folder that contains it
+- **THEN** the system SHALL respond `423` with code `locked`, and the folder, the file and the lock SHALL be unchanged
+
 ### Requirement: Client compatibility
 The endpoint SHALL pass the litmus basic, copymove, props and locks suites in CI. It SHALL also mount and support browse, copy-in, rename and delete in macOS Finder, Windows Explorer, davfs2 and rclone. Desktop clients are checked by hand per release.
 

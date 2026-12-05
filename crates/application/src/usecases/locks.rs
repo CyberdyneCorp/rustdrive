@@ -1,12 +1,23 @@
 //! WebDAV locks as a precondition of every write (decision C14 of D-4a.6).
 //!
-//! Upload commit, rename and move, trash, permanent delete, version restore and `dav.props`
-//! writes call [`ensure_writable`] inside their transaction, after locking the node: an
-//! unexpired lock on the node, or a depth-infinity lock on an ancestor, held by another subject
-//! is 423 `locked`. The lock owner passes here, on every interface; WebDAV clients must still
-//! present the lock token, which the WebDAV lock system checks at the interface.
+//! The write use cases call these checks inside their transaction, after locking the node. A
+//! lock held by someone other than the caller blocks:
+//!
+//! - writing a node's content, properties or versions ([`ensure_writable`]: upload of a new
+//!   version, version restore, `dav.props`, description edits): an unexpired lock on the node,
+//!   or a depth-infinity lock on an ancestor;
+//! - adding a member to a folder or removing one ([`ensure_writable`] on the folder: new file
+//!   or folder, copy into it, the destination of a move, a restore from the trash): RFC 4918
+//!   section 7 makes a folder's membership part of its locked state;
+//! - renaming, moving, trashing or deleting a node ([`ensure_detachable`]): the node, the
+//!   folder it leaves, and any lock inside its subtree, whatever its depth (RFC 4918 sections
+//!   9.6 and 9.9). Without the subtree check a permanent delete would drop a lock someone
+//!   holds through the `dav_locks` cascade.
+//!
+//! Each is 423 `locked`. The lock owner passes here, on every interface; WebDAV clients must
+//! still present the lock token, which the WebDAV lock system checks at the interface.
 
-use rustdrive_domain::{NodeId, Timestamp};
+use rustdrive_domain::{Node, NodeId, Timestamp};
 
 use crate::context::RequestContext;
 use crate::error::AppError;
@@ -24,6 +35,29 @@ pub async fn ensure_writable(
     if locks
         .iter()
         .any(|lock| lock.blocks(&ctx.subject, lock.node == node, at))
+    {
+        return Err(AppError::locked());
+    }
+    Ok(())
+}
+
+/// Fails with `locked` unless the caller may take `node` out of where it is (rename, move,
+/// trash, delete): the node and its folder are writable and no one else holds a lock inside
+/// its subtree.
+pub async fn ensure_detachable(
+    tx: &mut dyn Tx,
+    ctx: &RequestContext,
+    node: &Node,
+    at: Timestamp,
+) -> Result<(), AppError> {
+    ensure_writable(tx, ctx, node.id, at).await?;
+    if let Some(parent) = node.parent {
+        ensure_writable(tx, ctx, parent, at).await?;
+    }
+    let inside = tx.dav_locks().inside(ctx.tenant, node.id, at).await?;
+    if inside
+        .iter()
+        .any(|lock| lock.blocks(&ctx.subject, true, at))
     {
         return Err(AppError::locked());
     }
@@ -105,21 +139,7 @@ mod tests {
         let err = check(&world, "bob", file).await.unwrap_err();
         assert_eq!(err.code(), ErrorCode::Locked);
     }
-    #[tokio::test]
-    async fn write_use_cases_honor_another_users_lock() {
-        let world = FakeWorld::new();
-        let (_, root) = world.personal_drive("alice").await;
-        let file = create(&world, &root, "a.txt", NodeKind::File).await.id;
-        lock(&world, file, "bob", LockDepth::Zero, 60).await;
-        let s = &world.services;
-        let ctx = world.ctx("alice");
-        let err = crate::usecases::tree::trash_node(s, &ctx, file)
-            .await
-            .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::Locked);
-        let err = crate::usecases::tree::delete_node(s, &ctx, file)
-            .await
-            .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::Locked);
-    }
 }
+
+#[cfg(test)]
+mod use_case_tests;

@@ -29,6 +29,16 @@ pub trait DavLockRepo: Send {
         at: Timestamp,
     ) -> Result<Vec<DavLock>, AppError>;
 
+    /// The locks unexpired at `at` on `node`'s descendants (not on `node` itself), whatever
+    /// their depth: renaming, moving, trashing or deleting `node` changes or removes them, so
+    /// one held by someone else makes those writes 423.
+    async fn inside(
+        &mut self,
+        tenant: TenantId,
+        node: NodeId,
+        at: Timestamp,
+    ) -> Result<Vec<DavLock>, AppError>;
+
     /// Moves the lock's expiry to `expires_at`; returns whether the lock exists.
     async fn refresh(
         &mut self,

@@ -7,6 +7,7 @@ use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::outbox::tuples::{enqueue, reparent};
 use crate::outbox::undo::Retrash;
+use crate::ports::OutboxId;
 use crate::uow::Tx;
 use crate::usecases::{Services, access, locks};
 
@@ -28,7 +29,7 @@ pub async fn trash_node(
         return Err(DomainError::TrashState.into());
     }
     let at = s.clock.now();
-    locks::ensure_writable(tx.as_mut(), ctx, id, at).await?;
+    locks::ensure_detachable(tx.as_mut(), ctx, &node, at).await?;
     let trash = Trash {
         at,
         by: ctx.subject.clone(),
@@ -63,16 +64,9 @@ pub async fn restore_node(
     access::authorize_node(s, ctx, id, Access::Write).await?;
     let mut tx = s.uow.begin().await?;
     let node = lock_node(tx.as_mut(), ctx.tenant, id).await?;
-    let trash = match &node.trash {
-        Some(trash) if trash.root == id => trash.clone(),
-        Some(_) => {
-            return Err(AppError::conflict(
-                "this item was trashed with its folder; restore that folder",
-            ));
-        }
-        None => return Err(DomainError::TrashState.into()),
-    };
+    let trash = own_trash(&node)?;
     let parent = restore_parent(tx.as_mut(), &node).await?;
+    locks::ensure_writable(tx.as_mut(), ctx, parent.id, s.clock.now()).await?;
     let name = free_name(tx.as_mut(), ctx.tenant, parent.id, &node.name, node.kind).await?;
     tx.tree()
         .restore_subtree(ctx.tenant, id, parent.id, &name)
@@ -90,10 +84,7 @@ pub async fn restore_node(
     .field("name", restored.name.as_str())
     .field("to_root", Some(parent.id) != node.parent);
     tx.events().append(&event).await?;
-    let pending = match node.parent {
-        Some(old) if old != parent.id => enqueue(tx.as_mut(), reparent(&restored, old)?).await?,
-        _ => Vec::new(),
-    };
+    let pending = enqueue_return(tx.as_mut(), node.parent, &restored).await?;
     let result = finish(tx, ctx, id).await?;
     let undo = Retrash {
         tenant: ctx.tenant,
@@ -104,6 +95,30 @@ pub async fn restore_node(
     };
     s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
     Ok(result)
+}
+
+/// Enqueues the `parent` relationship change of a node restored somewhere other than `old`.
+async fn enqueue_return(
+    tx: &mut dyn Tx,
+    old: Option<NodeId>,
+    restored: &Node,
+) -> Result<Vec<OutboxId>, AppError> {
+    match old {
+        Some(old) if restored.parent != Some(old) => enqueue(tx, reparent(restored, old)?).await,
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// The trash record of a node the user trashed itself: one trashed with its folder is restored
+/// with that folder (`conflict`), and a live node cannot be restored.
+fn own_trash(node: &Node) -> Result<Trash, AppError> {
+    match &node.trash {
+        Some(trash) if trash.root == node.id => Ok(trash.clone()),
+        Some(_) => Err(AppError::conflict(
+            "this item was trashed with its folder; restore that folder",
+        )),
+        None => Err(DomainError::TrashState.into()),
+    }
 }
 
 /// The original parent if it is still a live folder, else the drive root.

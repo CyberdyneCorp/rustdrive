@@ -24,7 +24,7 @@ use crate::outbox::tuples::enqueue_parents;
 use crate::outbox::undo::RemoveCreated;
 use crate::ports::OutboxId;
 use crate::uow::Tx;
-use crate::usecases::{Services, access};
+use crate::usecases::{Services, access, locks};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyNode {
@@ -97,6 +97,7 @@ impl Copier<'_> {
             return Err(DomainError::TrashState.into());
         }
         let target = lock_node(tx, tenant, target).await?;
+        locks::ensure_writable(tx, self.ctx, target.id, self.s.clock.now()).await?;
         self.check_placement(tx, &source, &target).await?;
         let name = match name {
             Some(name) => {

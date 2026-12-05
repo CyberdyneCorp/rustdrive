@@ -1,7 +1,7 @@
 //! Rename, move, describe, mark confidential and star: `PATCH /v1/files/{id}`.
 
 use rustdrive_domain::{
-    Access, DomainError, EventKind, NewEvent, Node, NodeId, NodeName, Placement, Scope,
+    Access, DomainError, EventKind, NewEvent, Node, NodeId, NodeName, Placement, Scope, Timestamp,
 };
 
 use super::{NodeView, description, ensure_name_free, lock_node, reload, view};
@@ -183,7 +183,7 @@ async fn apply(
     if node == before && target.is_none() {
         return Ok(Vec::new());
     }
-    locks::ensure_writable(tx, ctx, before.id, s.clock.now()).await?;
+    check_locks(tx, ctx, &before, target, renamed, s.clock.now()).await?;
     if before.is_root() && (renamed || target.is_some()) {
         return Err(DomainError::DriveRoot.into());
     }
@@ -196,6 +196,26 @@ async fn apply(
     let pending = event.outbox.clone();
     tx.events().append(&event.finish(ctx, &node)).await?;
     Ok(pending)
+}
+
+/// The WebDAV locks an edit must pass (decision C14): a rename or move detaches the node from
+/// its folder and a move adds it to `target`; other edits write the node only.
+async fn check_locks(
+    tx: &mut dyn Tx,
+    ctx: &RequestContext,
+    before: &Node,
+    target: Option<NodeId>,
+    renamed: bool,
+    at: Timestamp,
+) -> Result<(), AppError> {
+    if !renamed && target.is_none() {
+        return locks::ensure_writable(tx, ctx, before.id, at).await;
+    }
+    locks::ensure_detachable(tx, ctx, before, at).await?;
+    match target {
+        Some(target) => locks::ensure_writable(tx, ctx, target, at).await,
+        None => Ok(()),
+    }
 }
 
 fn set_confidential(node: &mut Node, flag: bool) -> Result<(), AppError> {
