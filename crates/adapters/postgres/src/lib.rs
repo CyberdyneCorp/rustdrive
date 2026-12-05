@@ -10,6 +10,7 @@ mod tx;
 
 mod audit;
 mod blobs;
+mod comments;
 mod drives;
 mod event_bus;
 mod events_read;

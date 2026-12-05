@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM comment_mentions WHERE tenant_id = $1 AND comment_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "31b449b06f19e095d9239cfcf879dd98f3f253dff05c3c3d5a6ecc8d212867f3"
+}

@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rustdrive_application::ports::{
-    BlobRepo, DriveRepo, EventBus, EventReader, EventWriter, FileRequestRepo, GroupRepo,
-    IdempotencyStore, JobQueue, MemberDirectory, PermissionRepo, RebacBackfillRepo,
+    BlobRepo, CommentRepo, DriveRepo, EventBus, EventReader, EventWriter, FileRequestRepo,
+    GroupRepo, IdempotencyStore, JobQueue, MemberDirectory, PermissionRepo, RebacBackfillRepo,
     RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo, TenantRepo, TreeRepo, UploadRepo,
     VersionHistory, VersionWriter,
 };
@@ -164,6 +164,10 @@ impl Tx for PgTx {
     }
 
     fn share_links(&mut self) -> &mut dyn ShareLinkRepo {
+        self
+    }
+
+    fn comments(&mut self) -> &mut dyn CommentRepo {
         self
     }
 
