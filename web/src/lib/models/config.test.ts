@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ConfigError, loadConfig, parseConfig } from './config';
 
 const VALID = {
@@ -19,13 +19,22 @@ describe('parseConfig', () => {
 	});
 
 	it.each([
+		['not a URL', { s3Url: 's3.example.com' }],
+		['not a string', { davUrl: 42 }],
+		['not http(s)', { s3Url: 'javascript:alert(1)', davUrl: 'data:text/plain,x' }]
+	])('drops an optional protocol URL that is %s instead of failing', (_name, urls) => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		expect(parseConfig({ ...VALID, ...urls })).toStrictEqual(VALID);
+		expect(warn).toHaveBeenCalled();
+		warn.mockRestore();
+	});
+
+	it.each([
 		['not an object', 'x'],
 		['missing client id', { ...VALID, clientId: '' }],
 		['missing issuer', { clientId: 'c', apiBaseUrl: VALID.apiBaseUrl }],
 		['issuer not a URL', { ...VALID, issuer: 'pyloros' }],
-		['api not a URL', { ...VALID, apiBaseUrl: 'api' }],
-		['S3 URL not a URL', { ...VALID, s3Url: 's3' }],
-		['WebDAV URL not a string', { ...VALID, davUrl: 42 }]
+		['api not a URL', { ...VALID, apiBaseUrl: 'api' }]
 	])('rejects %s', (_name, raw) => {
 		expect(() => parseConfig(raw)).toThrow(ConfigError);
 	});

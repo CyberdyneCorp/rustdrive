@@ -20,16 +20,22 @@ export class ConfigError extends Error {
 }
 
 const URL_FIELDS = ['issuer', 'apiBaseUrl'] as const;
-/** URLs a deployment may leave out; an empty string counts as absent. */
+/**
+ * URLs a deployment may leave out. They only feed a hint, so an empty, malformed or non-http(s)
+ * value counts as absent (with a console warning) instead of breaking start-up.
+ */
 const OPTIONAL_URL_FIELDS = ['s3Url', 'davUrl'] as const;
+
+function isHttpUrl(value: string): boolean {
+	return URL.canParse(value) && ['http:', 'https:'].includes(new URL(value).protocol);
+}
 
 function optionalUrl(record: Record<string, unknown>, field: (typeof OPTIONAL_URL_FIELDS)[number]): string | undefined {
 	const value = record[field];
 	if (value === undefined || value === '') return undefined;
-	if (typeof value !== 'string' || !URL.canParse(value)) {
-		throw new ConfigError(`config.json: "${field}" is not a URL`);
-	}
-	return value;
+	if (typeof value === 'string' && isHttpUrl(value)) return value;
+	console.warn(`config.json: ignoring "${field}", which is not an http(s) URL`);
+	return undefined;
 }
 
 export function parseConfig(raw: unknown): AppConfig {
