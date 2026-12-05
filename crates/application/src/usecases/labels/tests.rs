@@ -15,6 +15,7 @@ use crate::ports::page::PageRequest;
 use crate::uow::UnitOfWork;
 use crate::usecases::tree::{self, CopyNode, CreateFolder, UpdateNode};
 use crate::usecases::upload::testing::{provision_keys, upload_bytes, upload_to};
+use crate::usecases::versions::{VersionRef, restore_version};
 
 /// Alice's personal drive with `root/A/report.txt`; Vic reads it, Eve edits it.
 struct Env {
@@ -338,6 +339,40 @@ async fn deleting_a_label_detaches_it_with_one_event_per_node() {
     }
 }
 
+/// A quarantined node loses the label like any other and gets its `detached` event: the
+/// change feed hides it until the quarantine is released, after which readers learn of it.
+#[tokio::test]
+async fn deleting_a_label_writes_the_event_of_a_quarantined_node_too() {
+    let env = env().await;
+    let finance = env.finance().await;
+    for node in [env.file.id, env.folder.id] {
+        env.attach("alice", node, finance.id).await.unwrap();
+    }
+    let mut tx = env.world.uow.begin().await.unwrap();
+    tx.tree()
+        .quarantine(env.world.tenant(), env.file.id)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let before = env.label_events().await.len();
+
+    delete_label(&env.world.services, &env.admin(), finance.id)
+        .await
+        .unwrap();
+
+    assert_eq!(env.labels_on(env.file.id).await.len(), 0);
+    let events = env.label_events().await;
+    let detached = &events[before..];
+    let mut nodes: Vec<_> = detached.iter().map(|e| e.node.unwrap()).collect();
+    nodes.sort_unstable();
+    let mut expected = vec![env.file.id, env.folder.id];
+    expected.sort_unstable();
+    assert_eq!(nodes, expected);
+    assert!(detached.iter().all(|e| e.drive == Some(env.root.drive)));
+    let deleted = env.world.uow.events_of(EventKind::LabelDeleted).await;
+    assert_eq!(deleted[0].payload["nodes"], detached.len());
+}
+
 // --- labels on nodes --------------------------------------------------------------------------
 
 #[tokio::test]
@@ -470,4 +505,35 @@ async fn labels_survive_new_versions_renames_and_moves() {
         .await
         .unwrap();
     assert_eq!(env.labels_on(env.file.id).await, ["finance"]);
+}
+
+#[tokio::test]
+async fn labels_survive_version_restores_and_the_trash() {
+    let env = env().await;
+    let label = env.finance().await;
+    let alice = env.ctx("alice");
+    let first = upload_bytes(&env.world, &alice, env.folder.id, "plan.txt", b"v1").await;
+    let file = first.node.id;
+    env.attach("alice", file, label.id).await.unwrap();
+    env.attach("alice", env.folder.id, label.id).await.unwrap();
+    upload_to(&env.world, &alice, UploadTarget::NewVersion { file }, b"v2").await;
+    let target = VersionRef {
+        file,
+        version: first.version.id,
+    };
+    restore_version(&env.world.services, &alice, target)
+        .await
+        .unwrap();
+    assert_eq!(
+        env.labels_on(file).await,
+        ["finance"],
+        "after a version restore"
+    );
+
+    let s = &env.world.services;
+    tree::trash_node(s, &alice, env.folder.id).await.unwrap();
+    assert_eq!(env.labels_on(file).await, ["finance"], "in the trash");
+    tree::restore_node(s, &alice, env.folder.id).await.unwrap();
+    assert_eq!(env.labels_on(file).await, ["finance"], "restored");
+    assert_eq!(env.labels_on(env.folder.id).await, ["finance"]);
 }

@@ -62,7 +62,7 @@ async fn set_label(
         Change::Detached => tx.labels().detach(ctx.tenant, node.id, label).await?,
     };
     if changed {
-        let event = labels_changed(ctx, &node, label, change);
+        let event = labels_changed(ctx, (node.drive, node.id), label, change);
         tx.events().append(&event).await?;
     }
     tx.commit().await

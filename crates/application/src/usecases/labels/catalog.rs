@@ -15,9 +15,6 @@ const CREATORS: [Role; 2] = [Role::Admin, Role::Member];
 /// Who renames, recolors and deletes them.
 const EDITORS: [Role; 1] = [Role::Admin];
 
-/// Node lookups per query while a deletion writes its events.
-const NODE_BATCH: usize = 1000;
-
 /// A label to add to the catalog, as the caller sent it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewLabel {
@@ -86,7 +83,7 @@ pub async fn update_label(
     let mut tx = s.uow.begin().await?;
     let before = tx
         .labels()
-        .get(ctx.tenant, id)
+        .get_for_update(ctx.tenant, id)
         .await?
         .ok_or_else(AppError::not_found)?;
     let after = Label {
@@ -108,7 +105,8 @@ pub async fn update_label(
 }
 
 /// Deletes label `id` and detaches it from every node, writing one `metadata.updated` per
-/// node, all in one transaction (decision C6).
+/// node, all in one transaction (decision C6). Quarantined nodes get theirs too: the change
+/// feed hides it until the quarantine is released, and then readers learn of the detach.
 pub async fn delete_label(s: &Services, ctx: &RequestContext, id: LabelId) -> Result<(), AppError> {
     authorize_edit(s, ctx, "labels.delete").await?;
     let mut tx = s.uow.begin().await?;
@@ -126,12 +124,10 @@ pub async fn delete_label(s: &Services, ctx: &RequestContext, id: LabelId) -> Re
         .field("name", label.name.as_str())
         .field("nodes", nodes.len());
     tx.events().append(&event).await?;
-    for chunk in nodes.chunks(NODE_BATCH) {
-        for node in tx.tree().get_many(ctx.tenant, chunk).await? {
-            let event =
-                labels_changed(ctx, &node, id, Change::Detached).field("reason", "label_deleted");
-            tx.events().append(&event).await?;
-        }
+    for detached in nodes {
+        let event = labels_changed(ctx, (detached.drive, detached.node), id, Change::Detached)
+            .field("reason", "label_deleted");
+        tx.events().append(&event).await?;
     }
     tx.commit().await
 }

@@ -5,11 +5,11 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use rustdrive_application::ports::LabelRepo;
 use rustdrive_application::ports::page::{Page, PageCursor, PageRequest};
+use rustdrive_application::ports::{DetachedNode, LabelRepo};
 use rustdrive_application::{AppError, ErrorCode};
 use rustdrive_domain::{
-    Label, LabelColor, LabelId, LabelName, NodeId, SubjectId, TenantId, Timestamp,
+    DriveId, Label, LabelColor, LabelId, LabelName, NodeId, SubjectId, TenantId, Timestamp,
 };
 use uuid::Uuid;
 
@@ -113,6 +113,25 @@ impl LabelRepo for PgTx {
         row.map(LabelRow::into_label).transpose()
     }
 
+    async fn get_for_update(
+        &mut self,
+        tenant: TenantId,
+        id: LabelId,
+    ) -> Result<Option<Label>, AppError> {
+        let row = sqlx::query_as!(
+            LabelRow,
+            r#"SELECT tenant_id, id, name, color, created_by, created_at
+               FROM labels WHERE tenant_id = $1 AND id = $2
+               FOR UPDATE"#,
+            tenant.as_uuid(),
+            id.as_uuid(),
+        )
+        .fetch_optional(self.conn())
+        .await
+        .map_err(db_err)?;
+        row.map(LabelRow::into_label).transpose()
+    }
+
     async fn find_by_name(
         &mut self,
         tenant: TenantId,
@@ -180,7 +199,7 @@ impl LabelRepo for PgTx {
         &mut self,
         tenant: TenantId,
         id: LabelId,
-    ) -> Result<Option<Vec<NodeId>>, AppError> {
+    ) -> Result<Option<Vec<DetachedNode>>, AppError> {
         // Locking the label first makes a concurrent attach wait on its foreign-key check
         // and then fail, so no node gains the label after its nodes were read.
         let found = sqlx::query_scalar!(
@@ -194,9 +213,12 @@ impl LabelRepo for PgTx {
         if found.is_none() {
             return Ok(None);
         }
-        let nodes = sqlx::query_scalar!(
-            r#"DELETE FROM node_labels WHERE tenant_id = $1 AND label_id = $2
-               RETURNING node_id"#,
+        // Every node, quarantined and trashed ones included: each gets its event.
+        let nodes = sqlx::query!(
+            r#"DELETE FROM node_labels nl USING nodes n
+               WHERE nl.tenant_id = $1 AND nl.label_id = $2
+                 AND n.tenant_id = nl.tenant_id AND n.id = nl.node_id
+               RETURNING nl.node_id, n.drive_id"#,
             tenant.as_uuid(),
             id.as_uuid(),
         )
@@ -211,7 +233,11 @@ impl LabelRepo for PgTx {
         .execute(self.conn())
         .await
         .map_err(db_err)?;
-        Ok(Some(nodes.into_iter().map(NodeId::from_uuid).collect()))
+        let detached = nodes.into_iter().map(|row| DetachedNode {
+            node: NodeId::from_uuid(row.node_id),
+            drive: DriveId::from_uuid(row.drive_id),
+        });
+        Ok(Some(detached.collect()))
     }
 
     async fn attach(
@@ -301,10 +327,19 @@ impl LabelRepo for PgTx {
         by: &SubjectId,
         at: Timestamp,
     ) -> Result<(), AppError> {
+        // Key-share locking each label waits for a concurrent deletion (which holds the label
+        // `FOR UPDATE`) and then skips the label it removed, instead of failing the foreign-key
+        // check and with it the whole copy.
         sqlx::query!(
-            r#"INSERT INTO node_labels (tenant_id, node_id, label_id, added_by, added_at)
-               SELECT tenant_id, $3, label_id, $4, $5
-               FROM node_labels WHERE tenant_id = $1 AND node_id = $2
+            r#"WITH source AS (
+                   SELECT nl.label_id
+                   FROM node_labels nl
+                   JOIN labels l ON l.tenant_id = nl.tenant_id AND l.id = nl.label_id
+                   WHERE nl.tenant_id = $1 AND nl.node_id = $2
+                   FOR KEY SHARE OF l
+               )
+               INSERT INTO node_labels (tenant_id, node_id, label_id, added_by, added_at)
+               SELECT $1, $3, label_id, $4, $5 FROM source
                ON CONFLICT DO NOTHING"#,
             tenant.as_uuid(),
             source.as_uuid(),

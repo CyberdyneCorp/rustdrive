@@ -9,10 +9,20 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use rustdrive_domain::{Label, LabelId, LabelName, NodeId, SubjectId, TenantId, Timestamp};
+use rustdrive_domain::{
+    DriveId, Label, LabelId, LabelName, NodeId, SubjectId, TenantId, Timestamp,
+};
 
 use crate::error::AppError;
 use crate::ports::page::{Page, PageRequest};
+
+/// A node a deleted label was detached from, with its drive: enough for the node's
+/// `metadata.updated` event, whatever the node's state (quarantined and trashed included).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DetachedNode {
+    pub node: NodeId,
+    pub drive: DriveId,
+}
 
 #[async_trait]
 pub trait LabelRepo: Send {
@@ -20,6 +30,14 @@ pub trait LabelRepo: Send {
     async fn create(&mut self, label: &Label) -> Result<(), AppError>;
 
     async fn get(&mut self, tenant: TenantId, id: LabelId) -> Result<Option<Label>, AppError>;
+
+    /// Like [`Self::get`], and locks the label until the transaction ends (`SELECT ... FOR
+    /// UPDATE`), so a rename records the `old` value it replaced.
+    async fn get_for_update(
+        &mut self,
+        tenant: TenantId,
+        id: LabelId,
+    ) -> Result<Option<Label>, AppError>;
 
     /// The label named `name`, compared case-insensitively.
     async fn find_by_name(
@@ -36,14 +54,14 @@ pub trait LabelRepo: Send {
     /// new name taken by another label is 409 `name_conflict`.
     async fn update(&mut self, label: &Label) -> Result<bool, AppError>;
 
-    /// Deletes the label and detaches it from every node; returns the nodes it was on, so the
-    /// use case writes one `metadata.updated` per node in the same transaction. `None` when
-    /// the label does not exist.
+    /// Deletes the label and detaches it from every node; returns every node it was on,
+    /// quarantined ones included, so the use case writes one `metadata.updated` per node in
+    /// the same transaction. `None` when the label does not exist.
     async fn delete(
         &mut self,
         tenant: TenantId,
         id: LabelId,
-    ) -> Result<Option<Vec<NodeId>>, AppError>;
+    ) -> Result<Option<Vec<DetachedNode>>, AppError>;
 
     /// Attaches the label to the node; returns `false` when it was already attached.
     async fn attach(
@@ -71,7 +89,8 @@ pub trait LabelRepo: Send {
         nodes: &[NodeId],
     ) -> Result<BTreeMap<NodeId, Vec<Label>>, AppError>;
 
-    /// Attaches every label of `source` to its fresh copy `copy` (decision C5).
+    /// Attaches every label of `source` to its fresh copy `copy` (decision C5). A label
+    /// deleted concurrently is left out rather than failing the copy.
     async fn copy_node(
         &mut self,
         tenant: TenantId,

@@ -1,7 +1,7 @@
 //! Labels against PostgreSQL (tasks 3.1 to 3.3): the catalog's case-insensitive names and
 //! keyset pages, attach and detach with their `system.labels` events, labels following a copy
-//! and a new version, tenant scoping, and deleting a label used by 10,000 nodes in one
-//! transaction. Authorization is the Postgres fallback (`PgAuthz`); the KMS and blob store are
+//! and a new version, tenant scoping, attaches and copies racing a deletion, and deleting a
+//! label used by 10,000 nodes (and by a quarantined one) in one transaction. Authorization is the Postgres fallback (`PgAuthz`); the KMS and blob store are
 //! the in-memory fakes.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role allowed to create databases); skipped otherwise.
@@ -402,6 +402,120 @@ async fn another_tenants_labels_are_not_found() {
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);
     assert_eq!(w.all_names(10).await, ["finance"]);
+}
+
+/// A quarantined node loses the label like any other and gets its own `detached` event; the
+/// deletion's `nodes` count matches the events written.
+#[tokio::test]
+async fn deleting_a_label_writes_the_event_of_a_quarantined_node_too() {
+    let Some(w) = world().await else { return };
+    let finance = w.create("finance").await.unwrap();
+    for node in [w.file.id, w.folder.id] {
+        attach_label(&w.services, &w.alice, node, finance.id)
+            .await
+            .unwrap();
+    }
+    let mut tx = w.services.uow.begin().await.unwrap();
+    tx.tree()
+        .quarantine(w.alice.tenant, w.file.id)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    delete_label(&w.services, &w.admin, finance.id)
+        .await
+        .unwrap();
+
+    let attached = "SELECT count(*) FROM node_labels WHERE label_id::text = $1";
+    assert_eq!(w.count(attached, finance.id).await, 0);
+    let events = "SELECT count(*) FROM events
+                  WHERE kind = 'metadata.updated' AND payload->>'label' = $1
+                    AND payload->>'reason' = 'label_deleted' AND drive_id IS NOT NULL";
+    assert_eq!(w.count(events, finance.id).await, 2);
+    let counted = "SELECT (payload->>'nodes')::bigint FROM events
+                   WHERE kind = 'label.deleted' AND payload->>'label' = $1";
+    assert_eq!(w.count(counted, finance.id).await, 2);
+}
+
+/// An attach and a copy racing a deletion: the deletion locks the label, so the attach waits
+/// and then answers 404, and the copy waits and then copies without the deleted label. No
+/// `node_labels` row is left pointing at it.
+#[tokio::test]
+async fn attach_and_copy_racing_a_deletion_leave_no_trace_of_the_label() {
+    let Some(w) = world().await else { return };
+    let finance = w.create("finance").await.unwrap();
+    let legal = w.create("legal").await.unwrap();
+    let s = &w.services;
+    for label in [finance.id, legal.id] {
+        attach_label(s, &w.alice, w.file.id, label).await.unwrap();
+    }
+    let mut deleting = s.uow.begin().await.unwrap();
+    deleting
+        .labels()
+        .delete(w.alice.tenant, finance.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let copy = tree::CopyNode {
+        source: w.file.id,
+        parent: Some(w.root),
+        name: Some("copy.txt".into()),
+    };
+    let commit_later = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        deleting.commit().await.unwrap();
+    };
+    let (attached, copied, ()) = tokio::join!(
+        attach_label(s, &w.alice, w.folder.id, finance.id),
+        tree::copy_node(s, &w.alice, copy),
+        commit_later,
+    );
+
+    assert_eq!(attached.unwrap_err().code(), ErrorCode::NotFound);
+    let copy = copied.unwrap().node;
+    assert_eq!(w.labels_on(&[copy.id]).await, [vec!["legal"]]);
+    let attached = "SELECT count(*) FROM node_labels WHERE label_id::text = $1";
+    assert_eq!(w.count(attached, finance.id).await, 0);
+}
+
+/// Two renames at once: the second waits for the first and records the name the first one
+/// wrote as its `old`, not the name it saw before waiting.
+#[tokio::test]
+async fn concurrent_renames_record_the_name_they_replaced() {
+    let Some(w) = world().await else { return };
+    let finance = w.create("finance").await.unwrap();
+    let mut first = w.services.uow.begin().await.unwrap();
+    let mut locked = first
+        .labels()
+        .get_for_update(w.alice.tenant, finance.id)
+        .await
+        .unwrap()
+        .unwrap();
+    locked.name = LabelName::parse("budget").unwrap();
+    first.labels().update(&locked).await.unwrap();
+    let commit_later = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        first.commit().await.unwrap();
+    };
+    let rename = LabelChanges {
+        name: Some("costs".into()),
+        color: None,
+    };
+    let (renamed, ()) = tokio::join!(
+        update_label(&w.services, &w.admin, finance.id, rename),
+        commit_later,
+    );
+
+    assert_eq!(renamed.unwrap().name.as_str(), "costs");
+    let old: String = sqlx::query_scalar(
+        "SELECT payload->'name'->>'old' FROM events
+         WHERE kind = 'label.updated' AND payload->>'label' = $1",
+    )
+    .bind(finance.id.to_string())
+    .fetch_one(w.db.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(old, "budget");
 }
 
 /// Folders inserted set-based under `parent`, each carrying `label`.

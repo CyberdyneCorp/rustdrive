@@ -15,7 +15,7 @@ mod tests;
 pub use catalog::{LabelChanges, NewLabel, create_label, delete_label, list_labels, update_label};
 pub use on_nodes::{attach_label, detach_label};
 
-use rustdrive_domain::{EventKind, LabelId, Namespace, NewEvent, Node};
+use rustdrive_domain::{DriveId, EventKind, LabelId, Namespace, NewEvent, NodeId};
 
 use crate::context::RequestContext;
 
@@ -35,14 +35,21 @@ impl Change {
     }
 }
 
-/// `metadata.updated` of `system.labels` on `node`: `label` was attached or detached.
-fn labels_changed(ctx: &RequestContext, node: &Node, label: LabelId, change: Change) -> NewEvent {
+/// `metadata.updated` of `system.labels` on `node` of `drive`: `label` was attached or
+/// detached.
+fn labels_changed(
+    ctx: &RequestContext,
+    (drive, node): (DriveId, NodeId),
+    label: LabelId,
+    change: Change,
+) -> NewEvent {
     NewEvent::new(
         ctx.tenant,
         EventKind::MetadataUpdated,
         Some(ctx.subject.clone()),
     )
-    .node(node)
+    .drive(drive)
+    .node_id(node)
     .field("namespace", Namespace::SYSTEM_LABELS)
     .field("label", label.to_string())
     .field("change", change.as_str())
