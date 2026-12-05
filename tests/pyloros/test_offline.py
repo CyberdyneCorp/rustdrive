@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import io
+import json
 import socket
 import sys
 import threading
@@ -229,6 +230,35 @@ class ServiceToken(unittest.TestCase):
             port = sock.getsockname()[1]  # released again before the request: nothing listens
         with self.assertRaisesRegex(SetupError, f"127.0.0.1:{port}"):
             rebac.service_token(f"http://127.0.0.1:{port}", "svc", "secret", "rebac:read")
+
+
+class ConsentBundle(unittest.TestCase):
+    """deploy/pyloros/consent-ui.json, the page MCP clients' users approve (docs/pyloros.md)."""
+
+    DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
+
+    def setUp(self) -> None:
+        self.bundle = json.loads((self.DEPLOY / "pyloros" / "consent-ui.json").read_text())
+
+    def test_has_exactly_a_template_and_descriptions(self) -> None:
+        self.assertEqual(sorted(self.bundle), ["descriptions", "template"])
+
+    def test_describes_every_product_scope(self) -> None:
+        self.assertLessEqual(set(setup.PRODUCT_SCOPES), set(self.bundle["descriptions"]))
+
+    def test_the_form_posts_the_ticket_and_a_decision(self) -> None:
+        template = self.bundle["template"]
+        for fragment in ('action="{{ action }}"', 'name="ticket" value="{{ ticket }}"', 'value="approve"', 'value="deny"'):
+            self.assertIn(fragment, template)
+
+    def test_compose_enables_registration_and_mounts_the_bundle(self) -> None:
+        compose = (self.DEPLOY / "compose.yaml").read_text()
+        for line in (
+            'OAUTH_DCR_ENABLED: "true"',
+            "PYLOROS_CONSENT_UI_PATH: /etc/pyloros/consent-ui.json",
+            "- ./pyloros/consent-ui.json:/etc/pyloros/consent-ui.json:ro",
+        ):
+            self.assertIn(line, compose)
 
 
 class LiveTestArguments(unittest.TestCase):
