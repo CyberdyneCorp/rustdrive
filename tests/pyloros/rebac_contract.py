@@ -7,7 +7,7 @@ client (whose graph holds the installed model), and removes the accounts again. 
 writes to fresh object ids and deletes its relationships, so the dev graph is left as it was.
 
 Usage: python3 tests/pyloros/rebac_contract.py [--env-file PATH] [--pyloros-url URL] [--keep]
-       [--package NAME --test NAME] [-- extra cargo test arguments]
+       [--package NAME --test NAME] [-- test binary arguments, e.g. --nocapture or a test name]
 `--package rustdrive --test sharing_nodes` runs the two-node sharing test (task 2.5) on the same
 accounts instead; it also needs RUSTDRIVE_TEST_DATABASE_URL and RUSTDRIVE_CONFORMANCE_ENDPOINT, and
 fails without them. That test deletes its folder, but the `organizer` and root `parent` tuples of
@@ -55,8 +55,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--keep", action="store_true", help="keep the test organization and users")
     parser.add_argument("--package", default="rustdrive-auth-pyloros", help="cargo package of the test")
     parser.add_argument("--test", default="rebac_contract", help="integration test target to run")
-    parser.add_argument("cargo_args", nargs="*", help="passed to cargo test after the defaults")
+    parser.add_argument("test_args", nargs="*", help="passed to the test binary (after cargo test's --)")
     return parser.parse_args(argv)
+
+
+def cargo_command(package: str, target: str, test_args: list[str]) -> list[str]:
+    """`cargo test` for one target; `test_args` go to the test binary, as after `cargo test --`."""
+    command = ["cargo", "test", "--locked", "-p", package, "--test", target]
+    return [*command, "--", *test_args] if test_args else command
 
 
 def service_client(env: dict[str, str]) -> tuple[str, str]:
@@ -67,7 +73,7 @@ def service_client(env: dict[str, str]) -> tuple[str, str]:
 
 
 def cargo_test(
-    url: str, client: tuple[str, str], users: list[str], org: str, target: tuple[str, str], extra: list[str]
+    url: str, client: tuple[str, str], users: list[str], org: str, target: tuple[str, str], test_args: list[str]
 ) -> int:
     env = {
         **os.environ,
@@ -78,7 +84,7 @@ def cargo_test(
         "RUSTDRIVE_TEST_PYLOROS_ORG": org,
         "RUSTDRIVE_REQUIRE_PYLOROS": "1",
     }
-    command = ["cargo", "test", "--locked", "-p", target[0], "--test", target[1], *extra]
+    command = cargo_command(*target, test_args)
     print("+ " + " ".join(command), flush=True)
     return subprocess.run(command, cwd=ROOT, env=env, check=False).returncode
 
@@ -97,7 +103,7 @@ def run(args: argparse.Namespace) -> int:
         fixtures.join(users[0], org)
         if args.keep:
             print(f"kept: organization {org}, users {' '.join(users)}")
-        return cargo_test(url, client, users, org, (args.package, args.test), args.cargo_args)
+        return cargo_test(url, client, users, org, (args.package, args.test), args.test_args)
 
 
 def main(argv: list[str] | None = None) -> int:

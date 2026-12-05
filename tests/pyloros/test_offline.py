@@ -224,5 +224,21 @@ class ServiceToken(unittest.TestCase):
             rebac.service_token(f"http://127.0.0.1:{port}", "svc", "secret", "rebac:read")
 
 
+class LiveTestArguments(unittest.TestCase):
+    """`rebac_contract.py -- --nocapture` (docs/pyloros.md) reaches the test binary, not cargo."""
+
+    def test_arguments_after_the_separator_go_to_the_test_binary(self) -> None:
+        import rebac_contract
+
+        args = rebac_contract.parse_args(["--", "--nocapture"])
+        command = rebac_contract.cargo_command(args.package, args.test, args.test_args)
+        self.assertEqual(command[-2:], ["--", "--nocapture"])
+
+    def test_no_arguments_add_no_separator(self) -> None:
+        import rebac_contract
+
+        self.assertNotIn("--", rebac_contract.cargo_command("p", "t", []))
+
+
 if __name__ == "__main__":
     unittest.main()

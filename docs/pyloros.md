@@ -94,10 +94,14 @@ Never edit the installed model by hand: `--check` fails until `setup.sh` reinsta
 ```sh
 python3 -m unittest discover -s tests/pyloros -p 'test_offline.py'
 python3 tests/pyloros/test_rebac_model.py
+RUSTDRIVE_TEST_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive \
+  python3 tests/pyloros/authz_matrix.py
 python3 deploy/pyloros/test_setup.py
 ```
 
-- `test_offline.py` (no Pyloros): the model's four types; `drive`, `folder` and `file` declare all four permissions; drive members, groups and organizations get only `read`; every destination is declared; every inherited path satisfies Pyloros' rule, and removing `drive.write` breaks it; the digest ignores key and destination order but not proof order; the role catalog table; setup adds missing catalog keys, deletes unknown ones and recreates one whose description changed; a token request that fails (unreachable Pyloros, no `access_token`) is a one-line setup error.
+The live scripts read `deploy/.env.local` and need `cyberauth`, like `seed-dev.sh`. Arguments after `--` go to the test binary (`--nocapture`, a test name).
+
+- `test_offline.py` (no Pyloros): the model's four types; `drive`, `folder` and `file` declare all four permissions; drive members, groups and organizations get only `read`; every destination is declared; every inherited path satisfies Pyloros' rule, and removing `drive.write` breaks it; the digest ignores key and destination order but not proof order; the role catalog table; setup adds missing catalog keys, deletes unknown ones and recreates one whose description changed; a token request that fails (unreachable Pyloros, no `access_token`) is a one-line setup error; arguments after `--` of the live scripts reach the test binary.
 - `test_rebac_model.py` (task 1.1) runs against the Pyloros in the env file (`--env-file`, `--pyloros-url`) with the operator's credentials. It registers its own confidential client, organization and two users with a random suffix, so it never touches the dev tenant or `rustdrive-service`, and deletes them at the end (Pyloros keeps a deleted client as inactive; `--keep` leaves them active). It checks that the variant without `drive.write` is refused with 422 and installs nothing; the model installs, reads back with the repo digest and reinstalls; organizer → drive → folder → file yields `manage`; a drive group's member reads but cannot write; a file 14 folders deep is readable through organization membership and through a drive group (16 hops), and an outsider gets an explicit denial there; through an organization 15 folders are allowed and 16 answer 503; through a group 15 folders answer 503.
 - `rebac_contract.py` (tasks 2.3, 2.4) runs the ReBAC adapter contract suite against the Pyloros in the env file; see [The ReBAC adapter](#the-rebac-adapter).
 - `authz_matrix.py` (tasks 3.1, 3.7) creates six users (the matrix's node roles), runs the authorization matrix (`cargo test -p rustdrive-http --test authz_matrix`) and the listing budget (`cargo test -p rustdrive --test listing_perf`, which also needs `RUSTDRIVE_TEST_DATABASE_URL`) against the `rustdrive-service` client with `RUSTDRIVE_TEST_PYLOROS_{URL,CLIENT_ID,CLIENT_SECRET}`, `RUSTDRIVE_TEST_MATRIX_USERS` and `RUSTDRIVE_REQUIRE_PYLOROS=1`, and deletes the users (`--keep` leaves them). Both tests delete the relationships they wrote. See [authz.md](authz.md#authorization-matrix).
@@ -122,10 +126,11 @@ The contract suite (`crates/application/src/rebac_contract.rs`) is one list of c
 python3 tests/pyloros/rebac_contract.py            # against the dev stack in deploy/.env.local
 python3 tests/pyloros/rebac_contract.py -- --nocapture
 # Task 2.5 on the same accounts: two `rustdrive serve` nodes on one database, a revocation on
-# the first refused by the second within 2 s (needs RUSTDRIVE_TEST_DATABASE_URL and
-# RUSTDRIVE_CONFORMANCE_ENDPOINT too, and fails without them; the test users' personal-drive
-# tuples stay in the graph)
-python3 tests/pyloros/rebac_contract.py --package rustdrive --test sharing_nodes -- --nocapture
+# the first refused by the second within 2 s (fails without the database and S3 endpoint; the
+# test users' personal-drive tuples stay in the graph)
+RUSTDRIVE_TEST_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive \
+RUSTDRIVE_CONFORMANCE_ENDPOINT=http://127.0.0.1:29000 \
+  python3 tests/pyloros/rebac_contract.py --package rustdrive --test sharing_nodes -- --nocapture
 ```
 
 The script creates four users and an organization holding the first of them (Pyloros refuses grants to unknown accounts), runs `cargo test -p rustdrive-auth-pyloros --test rebac_contract` with `RUSTDRIVE_TEST_PYLOROS_{URL,CLIENT_ID,CLIENT_SECRET,USERS,ORG}` and `RUSTDRIVE_REQUIRE_PYLOROS=1`, and deletes the accounts (`--keep` leaves them). The suite uses the `rustdrive-service` client, whose graph holds the installed model; every case writes to fresh object ids and deletes its relationships afterwards, also when it fails, so the dev graph is left as it was. Without `RUSTDRIVE_TEST_PYLOROS_URL` the adapter's cases skip.
