@@ -1,0 +1,154 @@
+name: CLI and MCP
+
+# Phase 4b (openspec/changes/phase-4b-mcp-cli, decisions C14 and C15):
+# - `termite-free`: the CLI and the client crate it is built on never depend on Termite (D10).
+# - `cli-e2e`: the CLI's end-to-end suite (crates/cli/tests/e2e_*.rs) against a served
+#   `api,worker` node, started the way scripts/smoke/run.sh starts it (the `test_issuer` example
+#   instead of Pyloros). The tests skip without RUSTDRIVE_TEST_SERVER; here it is always set.
+# - `mcp`: the MCP tool tests (crates/interfaces/mcp/tests/**), rmcp's client on the in-process
+#   router over fakes. Until 4b W1-CORE adds the `rustdrive-mcp` crate the job says so and
+#   passes; from then on it runs the suite.
+# New test files need no edit here. Phase 4b's exit gate adds the named steps that turn a skip
+# into a failure and makes this workflow a required check.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  # `cargo tree -i termite-tui` would error while Termite is absent from the lock file, so the
+  # check reads the whole normal and build dependency tree of both crates, for every target.
+  termite-free:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: rustdrive-cli and rustdrive-client have no Termite dependency
+        run: |
+          # Lines are `<package> v<version> [(<source>)]`; any package named termite* fails.
+          termite_lines() { grep -iE '^termite' || true; }
+          # The matcher itself: a tree line of the pinned Termite release must be caught.
+          sample='termite-tui v0.2.0 (https://github.com/vanedaltro/termite?tag=v0.2.0#e21df833)'
+          if [ -z "$(termite_lines <<<"$sample")" ]; then
+            echo "::error::the Termite matcher missed a Termite package line"
+            exit 1
+          fi
+          tree=$(cargo tree --locked -p rustdrive-cli -p rustdrive-client -e normal,build --target all --prefix none)
+          found=$(termite_lines <<<"$tree")
+          if [ -n "$found" ]; then
+            echo "::error::rustdrive-cli or rustdrive-client depends on Termite (decision D10):"
+            echo "$found"
+            exit 1
+          fi
+          echo "checked $(sort -u <<<"$tree" | wc -l) packages: no Termite"
+
+  cli-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      E2E_WORK: ${{ github.workspace }}/target/cli-e2e
+      E2E_API_PORT: "18080"
+      E2E_ISSUER_PORT: "18090"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Start RustFS
+        run: |
+          docker run -d --name blob -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      - run: cargo build --locked -p rustdrive --bin rustdrive --example test_issuer
+      - name: Build the CLI suite
+        run: cargo test --locked -p rustdrive-cli --tests --no-run
+      # The server and the test issuer keep running for the following steps. The tests read:
+      # RUSTDRIVE_TEST_SERVER (API base URL), RUSTDRIVE_TEST_ISSUER, and RUSTDRIVE_TEST_TOKEN /
+      # RUSTDRIVE_TEST_ADMIN_TOKEN (a member and an admin of one fresh organization).
+      - name: Serve an api,worker node
+        run: |
+          mkdir -p "$E2E_WORK"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" \
+            -u rustdrive:rustdrive-dev-secret http://127.0.0.1:9000/rustdrive-cli-e2e)
+          case $status in 200 | 409) ;; *) echo "creating the bucket answered $status"; exit 1 ;; esac
+          nohup target/debug/examples/test_issuer "127.0.0.1:$E2E_ISSUER_PORT" "$E2E_WORK/token" \
+            "cli-e2e-${{ github.run_id }}" "$E2E_WORK/admin-token" > "$E2E_WORK/issuer.log" 2>&1 &
+          for _ in $(seq 60); do test -s "$E2E_WORK/admin-token" && break; sleep 0.5; done
+          test -s "$E2E_WORK/admin-token"
+          openssl rand -hex 32 > "$E2E_WORK/master.key"
+          chmod 600 "$E2E_WORK/master.key"
+          export RUSTDRIVE_DATABASE__URL=postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+          export RUSTDRIVE_BLOB__ENDPOINT=http://127.0.0.1:9000 RUSTDRIVE_BLOB__ALLOW_HTTP=true
+          export RUSTDRIVE_BLOB__BUCKET=rustdrive-cli-e2e RUSTDRIVE_BLOB__ACCESS_KEY_ID=rustdrive
+          export RUSTDRIVE_BLOB__SECRET_ACCESS_KEY=rustdrive-dev-secret
+          export RUSTDRIVE_IDENTITY__ISSUER="http://127.0.0.1:$E2E_ISSUER_PORT"
+          # Must match crates/bin/rustdrive/tests/support/issuer.rs (AUDIENCE, ROLES_CLIENT).
+          export RUSTDRIVE_IDENTITY__AUDIENCE=rustdrive-api RUSTDRIVE_IDENTITY__ROLES_CLIENT_ID=rustdrive-test
+          export RUSTDRIVE_KMS__LOCAL_KEY_FILE=$E2E_WORK/master.key
+          RUSTDRIVE_API__SIGNING_KEY=$(openssl rand -hex 32)
+          export RUSTDRIVE_API__SIGNING_KEY RUSTDRIVE_API__LISTEN="127.0.0.1:$E2E_API_PORT"
+          export RUSTDRIVE_VIRUS_SCAN__BACKEND=fake RUSTDRIVE_VIRUS_SCAN__ALLOW_FAKE=true
+          target/debug/rustdrive migrate
+          nohup target/debug/rustdrive serve --role api,worker > "$E2E_WORK/server.log" 2>&1 &
+          for _ in $(seq 120); do
+            curl -fs -m 2 -o /dev/null "http://127.0.0.1:$E2E_API_PORT/readyz" && break
+            sleep 0.5
+          done
+          curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$E2E_API_PORT/readyz"
+          {
+            echo "RUSTDRIVE_TEST_SERVER=http://127.0.0.1:$E2E_API_PORT"
+            echo "RUSTDRIVE_TEST_ISSUER=http://127.0.0.1:$E2E_ISSUER_PORT"
+            echo "RUSTDRIVE_TEST_TOKEN=$(cat "$E2E_WORK/token")"
+            echo "RUSTDRIVE_TEST_ADMIN_TOKEN=$(cat "$E2E_WORK/admin-token")"
+          } >> "$GITHUB_ENV"
+      - name: CLI end-to-end suite
+        run: cargo test --locked -p rustdrive-cli --tests --no-fail-fast
+      - name: Server, issuer and RustFS logs
+        if: failure()
+        run: |
+          tail -n 200 "$E2E_WORK/server.log" "$E2E_WORK/issuer.log" || true
+          docker logs blob
+
+  mcp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: MCP tool tests (in-process router on fakes)
+        run: |
+          if ! cargo metadata --locked --no-deps --format-version 1 \
+            | jq -e '.packages | any(.name == "rustdrive-mcp")' > /dev/null; then
+            echo "::notice::rustdrive-mcp does not exist yet (phase 4b W1-CORE); no MCP tests to run"
+            exit 0
+          fi
+          cargo test --locked -p rustdrive-mcp --tests --no-fail-fast
