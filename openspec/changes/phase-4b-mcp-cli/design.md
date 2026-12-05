@@ -69,6 +69,14 @@ Settled while building W1-CORE (they refine C2, C3, C8, C10 and C11):
 - `mcp.resource_url` must have the path `/mcp`: the role serves `/mcp` and `/.well-known/oauth-protected-resource/mcp` only, and every 401 names the document derived from that URL. The mcp role refuses an empty `mcp.audience` or one equal to `identity.audience` (either would accept REST tokens at `/mcp`). The api's document lists only the REST scopes (`read`, `write`, `admin`).
 - `changes --cursor <C>` starts after an explicit cursor instead of the saved one; `--json` output carries the next cursor. A remote argument whose path starts with `//` (`https://host/file`) is refused as a URL. `share add` names its subject with `--user`, `--group` or `--everyone`; `link create` reads a password with `--password-stdin`, never from the command line.
 
+Settled while building W2-CLI-FILES (they refine C10, C12 and C13):
+
+- `login` remembers its server in `$XDG_CONFIG_HOME/rustdrive/cli.json` (else `~/.config/rustdrive/cli.json`); every client command uses it when `--server` is absent. Commands reach the token store, that file, the resume cache and the HTTP client through `rustdrive_cli::Environment`, so the end-to-end tests run them against a temporary directory (`execute_in`).
+- `drive:/` is the personal drive whose `owner` is the caller (`GET /v1/me`); another name is the shared drive of that name, and two shared drives of one name are an error. Paths resolve with one listing per segment, exact names, live nodes only.
+- `cp` sends files up to one chunk (four times `Rustdrive-Chunk-Multiple`) as one simple upload and larger ones through tus with the resume cache; a destination that is a folder keeps the local name, an existing file gets a new version. Downloads write `<name>.rustdrive-part` and rename it when complete. `rm` resolves every path before removing anything.
+- `sync` plans before acting (`--dry-run` stops there), refuses a file on one side against a folder on the other, trashes only the outermost missing node with `--delete`, and skips symbolic links and `*.rustdrive-part` files.
+- The CLI end-to-end tests fall back to the real `/v1` router over the in-memory fakes when `RUSTDRIVE_TEST_SERVER` is unset, instead of skipping (C14); `cli.yml` still runs them against a served node. The 2 GB resume test runs a sparse file against a local tus server that counts bytes.
+
 ## Risks / Trade-offs
 
 | Risk | Mitigation in this change |
