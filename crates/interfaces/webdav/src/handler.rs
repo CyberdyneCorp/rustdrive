@@ -1,0 +1,188 @@
+//! The `/dav` router and the per-request pipeline: TLS check, Basic authentication, then a
+//! dav-server handler for the authenticated principal (decision C17 of D-4a.6). Also the
+//! mappings from use-case errors to HTTP responses and to dav-server's `FsError`.
+//!
+//! Streams fill the modules; this file only changes if the pipeline does.
+
+use std::fmt;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::header::{RETRY_AFTER, WWW_AUTHENTICATE};
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use dav_server::DavHandler;
+use dav_server::fs::FsError;
+use rustdrive_application::ports::CredentialAuthenticator;
+use rustdrive_application::{AppError, ErrorCode, Services};
+
+use crate::{auth, fs, locks, tls};
+
+/// Where the endpoint is mounted.
+pub const PREFIX: &str = "/dav";
+/// The Basic challenge sent with every `401`.
+pub const CHALLENGE: &str = "Basic realm=\"rustdrive\", charset=\"UTF-8\"";
+
+/// The `dav.*` settings the endpoint needs (config C18).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DavSettings {
+    /// Accept plain HTTP (development only; the node warns at startup, decision C13).
+    pub allow_insecure_http: bool,
+    /// The longest lock a client may take or refresh to (`dav.max_lock_seconds`).
+    pub max_lock_seconds: u64,
+}
+
+/// The WebDAV endpoint over the application core.
+#[derive(Clone)]
+pub struct DavGateway {
+    pub(crate) services: Arc<Services>,
+    pub(crate) credentials: Arc<dyn CredentialAuthenticator>,
+    pub(crate) settings: DavSettings,
+}
+
+impl fmt::Debug for DavGateway {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DavGateway")
+            .field("credentials", &self.credentials)
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DavGateway {
+    pub fn new(
+        services: Arc<Services>,
+        credentials: Arc<dyn CredentialAuthenticator>,
+        settings: DavSettings,
+    ) -> Self {
+        Self {
+            services,
+            credentials,
+            settings,
+        }
+    }
+
+    pub fn settings(&self) -> &DavSettings {
+        &self.settings
+    }
+}
+
+/// `/dav` and everything below it.
+pub fn router(gateway: DavGateway) -> Router {
+    Router::new()
+        .route(PREFIX, any(handle))
+        .route(&format!("{PREFIX}/"), any(handle))
+        .route(&format!("{PREFIX}/{{*path}}"), any(handle))
+        .with_state(gateway)
+}
+
+async fn handle(State(gateway): State<DavGateway>, req: Request) -> Response {
+    if let Err(refused) = tls::require_tls(&gateway.settings, &req) {
+        return refused;
+    }
+    let principal = match auth::authenticate(&gateway, req.headers()).await {
+        Ok(principal) => principal,
+        Err(err) => return error_response(&err),
+    };
+    let mut config = DavHandler::builder()
+        .filesystem(Box::new(fs::NodeFs::new(gateway.services.clone())))
+        .strip_prefix(PREFIX)
+        .allow_infinity_depth(false);
+    if let Some(locks) = locks::lock_system(&gateway, &principal) {
+        config = config.locksystem(locks);
+    }
+    let subject = principal.ctx.subject.to_string();
+    let res = config
+        .build_handler()
+        .handle_guarded(req, subject, principal)
+        .await;
+    res.map(Body::new)
+}
+
+/// The HTTP response for a use-case error outside dav-server (authentication, TLS).
+/// Authorization never fails open: an unavailable dependency is `503`.
+pub fn error_response(err: &AppError) -> Response {
+    let status = match err.code() {
+        ErrorCode::Unauthenticated | ErrorCode::PasswordRequired => {
+            let mut res = (StatusCode::UNAUTHORIZED, "authentication required").into_response();
+            res.headers_mut()
+                .insert(WWW_AUTHENTICATE, HeaderValue::from_static(CHALLENGE));
+            return res;
+        }
+        ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+        ErrorCode::Forbidden | ErrorCode::InsufficientScope | ErrorCode::MissingOrg => {
+            StatusCode::FORBIDDEN
+        }
+        ErrorCode::NotFound | ErrorCode::Quarantined => StatusCode::NOT_FOUND,
+        ErrorCode::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+        ErrorCode::Locked => StatusCode::LOCKED,
+        ErrorCode::Unavailable | ErrorCode::RoleClaimsMissing => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    let detail = if status == StatusCode::INTERNAL_SERVER_ERROR {
+        tracing::error!(error = %err, "webdav request failed");
+        "internal error".to_owned()
+    } else {
+        err.detail().to_owned()
+    };
+    let mut res = (status, detail).into_response();
+    if let Some(after) = err.retry_after() {
+        res.headers_mut()
+            .insert(RETRY_AFTER, HeaderValue::from(after.as_secs()));
+    }
+    res
+}
+
+/// dav-server's error for a use-case error inside the filesystem. `FsError` has no `503` or
+/// `423`: an unavailable dependency becomes a `500`, never a denial or a success; lock
+/// conflicts are found by the lock system before the filesystem runs.
+pub fn fs_error(err: &AppError) -> FsError {
+    match err.code() {
+        ErrorCode::NotFound | ErrorCode::Quarantined | ErrorCode::ContentDestroyed => {
+            FsError::NotFound
+        }
+        ErrorCode::Forbidden | ErrorCode::InsufficientScope | ErrorCode::Locked => {
+            FsError::Forbidden
+        }
+        ErrorCode::NameConflict => FsError::Exists,
+        ErrorCode::PayloadTooLarge => FsError::TooLarge,
+        ErrorCode::NotImplemented => FsError::NotImplemented,
+        _ => FsError::GeneralFailure,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_failed_login_is_401_with_a_basic_challenge() {
+        let res = error_response(&AppError::new(ErrorCode::Unauthenticated, "bad password"));
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(res.headers()[WWW_AUTHENTICATE], CHALLENGE);
+    }
+
+    #[test]
+    fn unavailable_is_503_and_limits_carry_retry_after() {
+        let res = error_response(&AppError::unavailable("roles"));
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let res = error_response(&AppError::rate_limited(Duration::from_secs(7)));
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(res.headers()[RETRY_AFTER], "7");
+    }
+
+    #[test]
+    fn filesystem_errors_never_turn_into_success() {
+        assert_eq!(fs_error(&AppError::not_found()), FsError::NotFound);
+        assert_eq!(fs_error(&AppError::forbidden("no")), FsError::Forbidden);
+        assert_eq!(
+            fs_error(&AppError::unavailable("authz")),
+            FsError::GeneralFailure
+        );
+    }
+}

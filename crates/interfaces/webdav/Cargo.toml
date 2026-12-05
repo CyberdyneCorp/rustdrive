@@ -1,0 +1,26 @@
+[package]
+name = "rustdrive-webdav"
+description = "WebDAV interface (dav-server) over the application core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+dav-server.workspace = true
+futures.workspace = true
+rustdrive-application.workspace = true
+rustdrive-domain.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tower.workspace = true

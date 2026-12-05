@@ -36,5 +36,21 @@ class TuiUsesOnlyTheClient(unittest.TestCase):
         self.assertEqual(found, ["rustdrive-tui must not depend on ['rustdrive-application']"])
 
 
+class ProtocolsUseOnlyTheCore(unittest.TestCase):
+    def test_the_protocol_crates_may_not_reach_the_rest_api(self) -> None:
+        graph = {
+            "rustdrive-s3": ({"rustdrive-application", "rustdrive-http"}, set()),
+            "rustdrive-webdav": ({"rustdrive-domain", "rustdrive-application"}, set()),
+        }
+        found = violations(graph, {"rustdrive-http": "interface"})
+        self.assertEqual(
+            found,
+            [
+                "rustdrive-s3 must not depend on ['rustdrive-http']",
+                "rustdrive-s3 must not depend on interfaces ['rustdrive-http']",
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
