@@ -8,7 +8,8 @@ CREATE TABLE annotations (
     version_id  uuid NOT NULL,
     -- `{"type": "text_range" | "bbox" | "time_range", ...}`, validated by the domain.
     anchor      jsonb NOT NULL CHECK (jsonb_typeof(anchor) = 'object' AND anchor ? 'type'),
-    body        jsonb NOT NULL,
+    -- A JSON object of at most 32 KiB serialized (`AnnotationBody`); the cap is the domain's.
+    body        jsonb NOT NULL CHECK (jsonb_typeof(body) = 'object'),
     author      text NOT NULL,
     created_at  timestamptz NOT NULL DEFAULT now(),
     edited_at   timestamptz,

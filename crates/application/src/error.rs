@@ -318,7 +318,9 @@ impl From<DomainError> for AppError {
             DomainError::InvalidRoleForSubject { .. } => ErrorCode::InvalidRoleForSubject,
             DomainError::LastOwner => ErrorCode::LastOwner,
             DomainError::NamespaceNotWritable => ErrorCode::Forbidden,
-            DomainError::DocumentTooLarge { .. } => ErrorCode::PayloadTooLarge,
+            DomainError::DocumentTooLarge { .. } | DomainError::AnnotationBodyTooLarge { .. } => {
+                ErrorCode::PayloadTooLarge
+            }
             DomainError::InvalidAnchor(_) => ErrorCode::InvalidAnchor,
             DomainError::InvalidName(_)
             | DomainError::NotAFolder(_)
@@ -327,6 +329,7 @@ impl From<DomainError> for AppError {
             | DomainError::RebacRequest(_)
             | DomainError::InvalidNamespace(_)
             | DomainError::InvalidDocument(_)
+            | DomainError::InvalidAnnotationBody
             | DomainError::InvalidLabel(_)
             | DomainError::InvalidComment(_)
             | DomainError::TooManyMentions { .. }
@@ -497,6 +500,14 @@ mod tests {
                 ErrorCode::InvalidRequest,
             ),
             (DomainError::NotAFile, ErrorCode::InvalidRequest),
+            (
+                DomainError::InvalidAnnotationBody,
+                ErrorCode::InvalidRequest,
+            ),
+            (
+                DomainError::AnnotationBodyTooLarge { max: 32_768 },
+                ErrorCode::PayloadTooLarge,
+            ),
             (
                 DomainError::TooManyMentions { max: 20 },
                 ErrorCode::InvalidRequest,

@@ -85,7 +85,7 @@ impl AnnotationRepo for FakeTx {
 
 #[cfg(test)]
 mod tests {
-    use rustdrive_domain::{Anchor, Resolution, SubjectId, VersionId};
+    use rustdrive_domain::{Anchor, AnnotationBody, Resolution, SubjectId, VersionId};
     use serde_json::json;
     use uuid::Uuid;
 
@@ -100,7 +100,7 @@ mod tests {
             node: NodeId::from_uuid(Uuid::from_u128(1)),
             version: VersionId::from_uuid(Uuid::from_u128(version)),
             anchor: Anchor::TextRange { start: 0, end: 4 },
-            body: json!({"text": "typo"}),
+            body: AnnotationBody::parse(json!({"text": "typo"})).unwrap(),
             author: SubjectId::new("alice"),
             created_at: time::OffsetDateTime::UNIX_EPOCH
                 + time::Duration::seconds(i64::try_from(id).unwrap()),
@@ -127,7 +127,7 @@ mod tests {
                 by: SubjectId::new("bob"),
                 at: a.created_at,
             }),
-            body: json!({"text": "fixed"}),
+            body: AnnotationBody::parse(json!({"text": "fixed"})).unwrap(),
             ..a.clone()
         };
         assert!(repo.update(&resolved).await.unwrap());
@@ -152,7 +152,7 @@ mod tests {
         };
         assert_eq!(ids(repo.list(t, a.node, open, &all).await.unwrap()), [1, 2]);
         let stored = repo.get(t, a.node, a.id).await.unwrap().unwrap();
-        assert_eq!(stored.body, json!({"text": "fixed"}));
+        assert_eq!(stored.body.as_map()["text"], "fixed");
         assert!(repo.delete(t, a.node, a.id).await.unwrap());
         assert_eq!(repo.get(t, a.node, a.id).await.unwrap(), None);
         assert_eq!(

@@ -173,6 +173,38 @@ pub struct Resolution {
     pub at: Timestamp,
 }
 
+/// Largest annotation body, in serialized (compact JSON) bytes.
+pub const MAX_ANNOTATION_BODY_BYTES: usize = 32 * 1024;
+
+/// The client's annotation body (text, color, shape...): a JSON object of at most
+/// [`MAX_ANNOTATION_BODY_BYTES`]. Anything else is 400, a larger one 413. Stored as given and
+/// never in events.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnnotationBody(Map<String, Value>);
+
+impl AnnotationBody {
+    pub fn parse(value: Value) -> Result<Self, DomainError> {
+        let Value::Object(map) = value else {
+            return Err(DomainError::InvalidAnnotationBody);
+        };
+        let size = serde_json::to_vec(&map).map_or(usize::MAX, |bytes| bytes.len());
+        if size > MAX_ANNOTATION_BODY_BYTES {
+            return Err(DomainError::AnnotationBodyTooLarge {
+                max: MAX_ANNOTATION_BODY_BYTES,
+            });
+        }
+        Ok(Self(map))
+    }
+
+    pub fn as_map(&self) -> &Map<String, Value> {
+        &self.0
+    }
+
+    pub fn into_value(self) -> Value {
+        Value::Object(self.0)
+    }
+}
+
 /// An annotation on one version of a file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Annotation {
@@ -183,8 +215,7 @@ pub struct Annotation {
     /// outlives a deleted version (decision C1).
     pub version: VersionId,
     pub anchor: Anchor,
-    /// The client's JSON body (text, color, shape...). Never in events.
-    pub body: Value,
+    pub body: AnnotationBody,
     pub author: SubjectId,
     pub created_at: Timestamp,
     /// Set when the author edits the body.
@@ -372,7 +403,7 @@ mod tests {
             node: file.id,
             version: v1,
             anchor: Anchor::TextRange { start: 0, end: 1 },
-            body: json!({"text": "typo"}),
+            body: AnnotationBody::parse(json!({"text": "typo"})).unwrap(),
             author: SubjectId::new("alice"),
             created_at: file.created_at,
             edited_at: None,
@@ -381,5 +412,28 @@ mod tests {
         assert!(annotation.on_current_version(&file));
         file.current_version = Some(v2);
         assert!(!annotation.on_current_version(&file));
+    }
+
+    #[test]
+    fn a_body_is_an_object_of_at_most_32_kib() {
+        let body = AnnotationBody::parse(json!({"text": "typo", "color": "#ff0"})).unwrap();
+        assert_eq!(body.as_map()["text"], "typo");
+        assert_eq!(body.into_value(), json!({"text": "typo", "color": "#ff0"}));
+        for not_an_object in [json!("typo"), json!(["typo"]), json!(null), json!(1)] {
+            assert_eq!(
+                AnnotationBody::parse(not_an_object),
+                Err(DomainError::InvalidAnnotationBody)
+            );
+        }
+        // `{"t":"…"}` is 8 bytes of framing around the text.
+        let fits = "x".repeat(MAX_ANNOTATION_BODY_BYTES - 8);
+        assert!(AnnotationBody::parse(json!({ "t": fits })).is_ok());
+        let over = "x".repeat(MAX_ANNOTATION_BODY_BYTES - 7);
+        assert_eq!(
+            AnnotationBody::parse(json!({ "t": over })),
+            Err(DomainError::AnnotationBodyTooLarge {
+                max: MAX_ANNOTATION_BODY_BYTES
+            })
+        );
     }
 }

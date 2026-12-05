@@ -46,7 +46,7 @@ pub struct Annotation {
     /// Whether `versionId` is still the file's current version.
     pub on_current_version: bool,
     pub anchor: Anchor,
-    /// Any JSON value, as given.
+    /// The client's JSON object (text, color, shape...), as given.
     #[schema(value_type = Object)]
     pub body: Value,
     pub author: String,
@@ -73,6 +73,7 @@ pub struct AnnotationList {
 pub struct CreateAnnotationRequest {
     #[schema(value_type = Anchor)]
     pub anchor: Value,
+    /// A JSON object of at most 32 KiB serialized (400 otherwise, 413 when larger).
     #[schema(value_type = Object)]
     pub body: Value,
 }
@@ -82,6 +83,7 @@ pub struct CreateAnnotationRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateAnnotationRequest {
+    /// The new body: a JSON object of at most 32 KiB serialized.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
     pub body: Option<Value>,

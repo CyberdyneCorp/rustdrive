@@ -61,6 +61,12 @@ pub enum DomainError {
     /// A label name or color breaks the catalog rules (400).
     #[error("invalid label: {0}")]
     InvalidLabel(&'static str),
+    /// An annotation body that is not a JSON object (400).
+    #[error("an annotation body is a JSON object")]
+    InvalidAnnotationBody,
+    /// An annotation body over the size limit (413).
+    #[error("an annotation body is at most {max} bytes")]
+    AnnotationBodyTooLarge { max: usize },
     /// An invalid annotation or comment anchor (422 `invalid_anchor`).
     #[error("invalid anchor: {0}")]
     InvalidAnchor(#[from] AnchorError),
