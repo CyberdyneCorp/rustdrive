@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
 use rustdrive_domain::{MultipartId, NodeId, TenantId, Timestamp};
+use uuid::Uuid;
 
 use super::{FakeTx, paginate};
 use crate::error::AppError;
@@ -13,9 +14,11 @@ use crate::ports::{MultipartPart, MultipartRepo, MultipartUpload};
 pub struct MultipartTable {
     pub uploads: BTreeMap<(TenantId, MultipartId), MultipartUpload>,
     pub parts: BTreeMap<(TenantId, MultipartId, u16), MultipartPart>,
-    /// Deleted parts, as the Postgres trigger records them (a deleted root's cascade is not
-    /// modelled; tests seed those).
+    /// Deleted parts and replaced staging keys, as the Postgres trigger records them (a
+    /// deleted root's cascade is not modelled; tests seed those).
     pub orphans: BTreeSet<OrphanedPart>,
+    /// Completion claims: token and end.
+    pub claims: BTreeMap<(TenantId, MultipartId), (Uuid, Timestamp)>,
 }
 
 #[async_trait]
@@ -66,7 +69,18 @@ impl MultipartRepo for FakeTx {
             return Err(AppError::not_found());
         }
         let key = (part.tenant, part.upload, part.number);
-        Ok(table.parts.insert(key, part.clone()))
+        let replaced = table.parts.insert(key, part.clone());
+        if let Some(old) = replaced
+            .as_ref()
+            .filter(|o| o.staging_key != part.staging_key)
+        {
+            // As the Postgres trigger does.
+            table.orphans.insert(OrphanedPart {
+                tenant: old.tenant,
+                staging_key: old.staging_key.clone(),
+            });
+        }
+        Ok(replaced)
     }
 
     async fn parts(
@@ -96,7 +110,46 @@ impl MultipartRepo for FakeTx {
         });
         // As the Postgres trigger does.
         table.orphans.extend(orphans);
+        table.claims.remove(&(tenant, id));
         Ok(table.uploads.remove(&(tenant, id)).is_some())
+    }
+
+    async fn claim_completion(
+        &mut self,
+        tenant: TenantId,
+        id: MultipartId,
+        token: Uuid,
+        now: Timestamp,
+        until: Timestamp,
+    ) -> Result<bool, AppError> {
+        let table = &mut self.state().s3_multipart;
+        if !table.uploads.contains_key(&(tenant, id)) {
+            return Ok(false);
+        }
+        let free = table
+            .claims
+            .get(&(tenant, id))
+            .is_none_or(|(holder, end)| *holder == token || *end < now);
+        if free {
+            table.claims.insert((tenant, id), (token, until));
+        }
+        Ok(free)
+    }
+
+    async fn release_completion(
+        &mut self,
+        tenant: TenantId,
+        id: MultipartId,
+        token: Uuid,
+    ) -> Result<(), AppError> {
+        let claims = &mut self.state().s3_multipart.claims;
+        if claims
+            .get(&(tenant, id))
+            .is_some_and(|(holder, _)| *holder == token)
+        {
+            claims.remove(&(tenant, id));
+        }
+        Ok(())
     }
 
     async fn expired(

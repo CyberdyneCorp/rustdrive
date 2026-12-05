@@ -16,7 +16,8 @@
 //!
 //! `x-amz-meta-*` headers are the `s3.meta` document and tags the `s3.tags` document, both
 //! written as `MetadataWriter::Protocol(S3)` (C11). An S3 write replaces the object, so a new
-//! version without them deletes the old documents.
+//! version without them deletes the old documents. They are written after the content
+//! commits ([`apply_metadata_after_commit`]); a failure there does not fail the write.
 //!
 //! # Multipart uploads
 //!
@@ -26,12 +27,14 @@
 //!   records the upload (`MultipartRepo`), with the metadata to apply at completion and an
 //!   expiry of `s3.multipart_expiry_hours`.
 //! - [`upload_part`] encrypts the part on arrival under that DEK into its own staging object
-//!   and records it; a resent part replaces the record and its object is deleted.
+//!   and records it; a resent part replaces the record and its object is deleted (and recorded
+//!   as orphaned, so the sweep deletes it if that fails).
 //! - [`complete_multipart`] checks the client's part list, then streams the parts' plaintext in
 //!   order through [`stream_upload`](crate::usecases::upload::stream_upload): an internal
 //!   resumable session for anything above the simple-upload limit, so commit, versions,
 //!   events and audit are an upload's and nothing is buffered whole. It then deletes the
-//!   staged objects and the upload.
+//!   staged objects and the upload. A completion claims the upload first (renewed as each part
+//!   starts), so a retried or concurrent one cannot commit it twice.
 //! - [`abort_multipart`] deletes the staged objects, then the upload.
 //! - [`MultipartExpiry`] (the `s3.multipart_expiry` singleton) aborts expired uploads. It also
 //!   sweeps orphaned parts: the database records the staging key of every deleted part row
@@ -39,7 +42,8 @@
 //!   (`ON DELETE CASCADE`), or of a part recorded during an abort, are deleted too.
 //!
 //! An upload belongs to whoever created it: anyone else gets `not_found`, as does a request
-//! naming another bucket or key than the upload's.
+//! naming another bucket or key than the upload's, or a credential whose folder root does not
+//! reach the upload's key (`ListMultipartUploads` leaves those out too).
 //!
 //! The `ETag` of an object version is [`object_etag`] (C10).
 
@@ -58,15 +62,16 @@ mod tests;
 
 pub use abort::{PartList, UploadList, UploadListing, abort_multipart, list_parts, list_uploads};
 pub use complete::{
-    CompleteError, CompleteMultipart, Completion, PartsError, RequestedPart, complete_multipart,
-    finish_completion, prepare_completion,
+    CompleteError, CompleteMultipart, Completed, Completion, PartsError, RequestedPart,
+    complete_multipart, finish_completion, prepare_completion,
 };
 pub use create::{NewMultipart, create_multipart};
 pub use delete::{Deleted, delete_key};
 pub use etag::{folder_etag, object_etag, part_etag};
 pub use expiry::MultipartExpiry;
 pub use metadata::{
-    META_NAMESPACE, ObjectMetadata, TAGS_NAMESPACE, apply_metadata, object_metadata, put_tags,
+    META_NAMESPACE, ObjectMetadata, TAGS_NAMESPACE, apply_metadata, apply_metadata_after_commit,
+    object_metadata, put_tags,
 };
 pub use part::{MAX_PART_BYTES, MAX_PART_NUMBER, NewPart, upload_part};
 pub use target::{ensure_folder, write_target};
@@ -74,11 +79,12 @@ pub use target::{ensure_folder, write_target};
 use rustdrive_domain::{MultipartId, Node, NodeId, Scope};
 
 use crate::credentials::Principal;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 use crate::ports::blob_store::BlobError;
 use crate::ports::{BlobStore, MultipartUpload};
 use crate::uow::UnitOfWork;
 use crate::usecases::Services;
+use crate::usecases::object_paths::{self, Resolved};
 
 /// Names an upload in a request: its ID, and the bucket root and key the client sent with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +95,8 @@ pub struct UploadRef {
 }
 
 /// The caller's upload `upload.upload` at `upload.root` and `upload.key`; any other is
-/// `not_found` (S3 `NoSuchUpload`). Needs `scope`.
+/// `not_found` (S3 `NoSuchUpload`), as is one whose key the credential's folder root does not
+/// reach. Needs `scope`.
 async fn owned(
     s: &Services,
     principal: &Principal,
@@ -101,9 +108,38 @@ async fn owned(
     let mut tx = s.uow.begin().await?;
     let found = tx.s3_multipart().get(ctx.tenant, upload.upload).await?;
     drop(tx);
-    found
+    let found = found
         .filter(|u| u.created_by == ctx.subject && u.root == upload.root && u.key == upload.key)
-        .ok_or_else(AppError::not_found)
+        .ok_or_else(AppError::not_found)?;
+    if principal.scope.root.is_some() {
+        let root = live_root(s, &found).await?;
+        if !key_reached(s, principal, &root, &found.key).await? {
+            return Err(AppError::not_found());
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the credential's folder root reaches `key` below `root`: the node the key names,
+/// else the deepest existing folder on its path (where a completion would create it). A key
+/// that cannot be resolved (through a file, malformed) is not reached.
+async fn key_reached(
+    s: &Services,
+    principal: &Principal,
+    root: &Node,
+    key: &str,
+) -> Result<bool, AppError> {
+    if principal.scope.root.is_none() {
+        return Ok(true);
+    }
+    let node = match object_paths::resolve_path(s, root, key).await {
+        Ok(Resolved::Found(node) | Resolved::Missing { parent: node, .. }) => node,
+        Err(err) if matches!(err.code(), ErrorCode::NotFound | ErrorCode::InvalidRequest) => {
+            return Ok(false);
+        }
+        Err(err) => return Err(err),
+    };
+    object_paths::reaches(s, principal, node.id).await
 }
 
 /// The upload's bucket root, while it is a live folder.

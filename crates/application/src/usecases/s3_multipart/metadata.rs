@@ -10,7 +10,12 @@ use crate::error::{AppError, ErrorCode};
 use crate::usecases::metadata::{
     Change, DeleteMetadata, WriteMetadata, delete_metadata, write_metadata,
 };
-use crate::usecases::{Services, access};
+use crate::usecases::upload::Uploaded;
+use crate::usecases::{Services, object_paths};
+
+/// Attempts at the metadata of an object whose content committed, while they fail with a
+/// retryable error.
+const AFTER_COMMIT_ATTEMPTS: usize = 3;
 
 /// The namespace of `x-amz-meta-*`: `{"<name>": "<value>"}`, names lowercase without the
 /// prefix, as S3 returns them.
@@ -90,6 +95,32 @@ pub async fn apply_metadata(
     Ok(())
 }
 
+/// [`apply_metadata`] once an S3 write's new content committed (`PutObject`, `CopyObject`,
+/// `CompleteMultipartUpload`). The write stands whatever happens here, so this does not fail:
+/// it retries a retryable failure, then returns the error for the protocol layer to log.
+///
+/// The metadata is written in its own transactions after the commit, so a process dying
+/// between the two leaves the new version with the documents the previous one had (or none):
+/// a known gap until the upload commit takes extra writes in its transaction.
+pub async fn apply_metadata_after_commit(
+    s: &Services,
+    principal: &Principal,
+    uploaded: &Uploaded,
+    metadata: &ObjectMetadata,
+) -> Option<AppError> {
+    let replaced = uploaded.version.number > 1;
+    let mut attempt = 1;
+    loop {
+        match apply_metadata(s, principal, uploaded.node.id, replaced, metadata).await {
+            Ok(()) => return None,
+            Err(err) if err.code() == ErrorCode::Unavailable && attempt < AFTER_COMMIT_ATTEMPTS => {
+                attempt += 1;
+            }
+            Err(err) => return Some(err),
+        }
+    }
+}
+
 /// Replaces the namespace's document with `values`, or deletes it (if any) when there are
 /// none.
 async fn write_or_delete(
@@ -118,8 +149,9 @@ async fn write_or_delete(
     Ok(())
 }
 
-/// The object's `s3.meta` and `s3.tags` (empty when it has none). Needs read access to `node`
-/// (404 otherwise); the caller checks the credential scope.
+/// The object's `s3.meta` and `s3.tags` (empty when it has none). Checked like any S3 read
+/// (`object_paths::authorize`): 404 when the caller cannot read `node` or the credential's
+/// folder root does not reach it.
 pub async fn object_metadata(
     s: &Services,
     principal: &Principal,
@@ -127,7 +159,12 @@ pub async fn object_metadata(
 ) -> Result<ObjectMetadata, AppError> {
     let ctx = &principal.ctx;
     ctx.require_scope(Scope::Read)?;
-    access::authorize_node(s, ctx, node, Access::Read).await?;
+    let mut tx = s.uow.begin().await?;
+    let found = tx.tree().get(ctx.tenant, node).await?;
+    drop(tx);
+    let found = found.ok_or_else(AppError::not_found)?;
+    let operation = "s3.read_object_metadata";
+    object_paths::authorize(s, principal, &found, Access::Read, operation).await?;
     let mut tx = s.uow.begin().await?;
     let mut read = async |namespace: &str| {
         let namespace = Namespace::parse(namespace)?;

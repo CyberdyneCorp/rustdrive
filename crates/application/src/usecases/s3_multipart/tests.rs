@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::TryStreamExt;
-use rustdrive_domain::{EventKind, MetadataWriter, Node, NodeKind, UploadTarget};
+use rustdrive_domain::{Access, DriveId, EventKind, MetadataWriter, Node, NodeKind, UploadTarget};
 
 use super::*;
+use crate::content::naming::is_staging_key;
 use crate::content::{ContentKeys, MIN_PART_SIZE};
 use crate::credentials::{CredentialScope, Principal};
 use crate::error::{AppError, ErrorCode};
@@ -26,6 +27,7 @@ const WEEK: Duration = Duration::from_hours(168);
 
 struct Env {
     world: FakeWorld,
+    drive: DriveId,
     root: Node,
     alice: Principal,
 }
@@ -33,9 +35,23 @@ struct Env {
 async fn env() -> Env {
     let world = FakeWorld::new();
     provision_keys(&world).await;
-    let (_, root) = world.personal_drive("alice").await;
+    let (drive, root) = world.personal_drive("alice").await;
     let alice = world.principal("alice", CredentialScope::UNRESTRICTED);
-    Env { world, root, alice }
+    Env {
+        world,
+        drive: drive.id,
+        root,
+        alice,
+    }
+}
+
+/// Alice's credential rooted at `folder`.
+fn scoped_to(env: &Env, folder: &Node) -> Principal {
+    let scope = CredentialScope {
+        read_only: false,
+        root: Some(folder.id),
+    };
+    env.world.principal("alice", scope)
 }
 
 /// The same fakes behind a second process: its own key cache, so nothing in memory is shared.
@@ -107,7 +123,10 @@ async fn complete(
         upload: upload.clone(),
         parts,
     };
-    complete_multipart(s, &env.alice, cmd).await
+    complete_multipart(s, &env.alice, cmd).await.map(|done| {
+        assert!(done.metadata_error.is_none(), "{:?}", done.metadata_error);
+        done.uploaded
+    })
 }
 
 async fn content(env: &Env, node: &Node) -> Vec<u8> {
@@ -124,6 +143,18 @@ async fn tick_expiry(world: &FakeWorld) {
     let lock = FakeSingletonLock::default();
     let mut guard = lock.try_acquire(task.name()).await.unwrap().unwrap();
     task.tick(guard.as_mut()).await.unwrap();
+}
+
+/// Every object under the staging prefix: staged parts, and anything an upload left behind.
+fn staged_objects(world: &FakeWorld) -> Vec<String> {
+    let mut keys: Vec<String> = world
+        .blobs
+        .keys()
+        .into_iter()
+        .filter(|k| is_staging_key(k))
+        .collect();
+    keys.sort();
+    keys
 }
 
 /// Staged part objects still in the blob store.
@@ -177,11 +208,23 @@ async fn parts_sent_out_of_order_through_two_nodes_and_resent_assemble_in_order(
     let p2 = part(&other, &env, &upload, 2, &two).await;
     let p1 = part(&env.world.services, &env, &upload, 1, &one).await;
     assert_ne!(earlier.etag, p1.etag, "a resent part has a new ETag");
-    assert_eq!(
-        staged_parts(&env.world).await.len(),
-        3,
+    let replaced = earlier_key(&env, &earlier).await;
+    assert!(
+        env.world.blobs.object(&replaced).is_none(),
         "the replaced object is gone"
     );
+    assert!(
+        env.world
+            .uow
+            .state()
+            .await
+            .s3_multipart
+            .orphans
+            .iter()
+            .any(|o| o.staging_key == replaced),
+        "and recorded, should its deletion fail"
+    );
+    assert_eq!(staged_objects(&env.world).len(), 3);
 
     let err = complete(&other, &env, &upload, vec![earlier, p2.clone(), p3.clone()])
         .await
@@ -206,10 +249,24 @@ async fn parts_sent_out_of_order_through_two_nodes_and_resent_assemble_in_order(
     assert!(state.s3_multipart.uploads.is_empty());
     assert!(state.s3_multipart.parts.is_empty());
     drop(state);
-    assert_eq!(staged_parts(&env.world).await, Vec::<String>::new());
+    assert_eq!(staged_objects(&env.world), Vec::<String>::new());
 
     tick_expiry(&env.world).await;
     assert!(env.world.uow.state().await.s3_multipart.orphans.is_empty());
+}
+
+/// The staging key of the part `earlier` named, from the orphan records (its row now names
+/// the resent part).
+async fn earlier_key(env: &Env, earlier: &RequestedPart) -> String {
+    let state = env.world.uow.state().await;
+    let etag = earlier.etag.trim_matches('"');
+    state
+        .s3_multipart
+        .orphans
+        .iter()
+        .map(|o| o.staging_key.clone())
+        .find(|k| part_etag(k) == etag)
+        .expect("the replaced part is recorded")
 }
 
 #[tokio::test]
@@ -294,7 +351,7 @@ async fn abort_leaves_no_node_version_or_staged_object() {
         "no file, and no folder was created for the key"
     );
     drop(state);
-    assert_eq!(staged_parts(&env.world).await, Vec::<String>::new());
+    assert_eq!(staged_objects(&env.world), Vec::<String>::new());
 
     let err = abort_multipart(s, &env.alice, &upload).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);
@@ -649,6 +706,7 @@ async fn a_copy_reuses_the_source_blob_as_a_new_version() {
     let cmd = ReuseContent {
         source: source.node.id,
         target,
+        mime_type: None,
     };
     let copied = reuse_content(s, &env.alice.ctx, cmd).await.unwrap();
     assert_eq!(copied.node.id, existing.node.id);
@@ -678,7 +736,324 @@ async fn a_copy_reuses_the_source_blob_as_a_new_version() {
         target: UploadTarget::NewVersion {
             file: existing.node.id,
         },
+        mime_type: None,
     };
     let err = reuse_content(s, &bob, cmd).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound, "an unreadable source");
+}
+
+#[tokio::test]
+async fn a_folder_scoped_credential_reaches_only_uploads_below_its_folder() {
+    let env = env().await;
+    let s = &env.world.services;
+    let inside = ensure_folder(s, &env.alice, &env.root, "f/", "s3.put_object")
+        .await
+        .unwrap();
+    ensure_folder(s, &env.alice, &env.root, "other/", "s3.put_object")
+        .await
+        .unwrap();
+    let outside = create(&env, "other/x.txt", ObjectMetadata::default()).await;
+    let at_root = create(&env, "y.txt", ObjectMetadata::default()).await;
+    let below = create(&env, "f/z.txt", ObjectMetadata::default()).await;
+    part(s, &env, &outside, 1, b"x").await;
+    let scoped = scoped_to(&env, &inside);
+
+    for upload in [&outside, &at_root] {
+        let err = list_parts(s, &scoped, upload, 0, 10).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NotFound, "{}", upload.key);
+        let err = abort_multipart(s, &scoped, upload).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NotFound, "{}", upload.key);
+    }
+    let listing = UploadListing {
+        max: 10,
+        ..UploadListing::default()
+    };
+    let listed = list_uploads(s, &scoped, &env.root, &listing).await.unwrap();
+    let keys: Vec<_> = listed.uploads.iter().map(|u| u.key.as_str()).collect();
+    assert_eq!(keys, ["f/z.txt"]);
+    assert_eq!(
+        staged_parts(&env.world).await.len(),
+        1,
+        "nothing was aborted"
+    );
+
+    list_parts(s, &scoped, &below, 0, 10).await.unwrap();
+    abort_multipart(s, &scoped, &below).await.unwrap();
+    let all = list_uploads(s, &env.alice, &env.root, &listing)
+        .await
+        .unwrap();
+    assert_eq!(all.uploads.len(), 2, "an unscoped credential sees the rest");
+}
+
+#[tokio::test]
+async fn a_second_completion_is_refused_while_the_first_runs() {
+    let env = env().await;
+    let s = &env.world.services;
+    let other = second_node(&env.world);
+    let upload = create(&env, "a.txt", ObjectMetadata::default()).await;
+    let p1 = part(s, &env, &upload, 1, b"once").await;
+    let cmd = CompleteMultipart {
+        upload: upload.clone(),
+        parts: vec![p1],
+    };
+
+    let first = prepare_completion(s, &env.alice, cmd.clone())
+        .await
+        .unwrap();
+    let err = prepare_completion(&other, &env.alice, cmd.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(code(&err), Some(ErrorCode::Conflict), "{err:?}");
+    let done = finish_completion(s, &env.alice, first).await.unwrap();
+    assert_eq!(done.uploaded.version.number, 1);
+    let err = prepare_completion(&other, &env.alice, cmd)
+        .await
+        .unwrap_err();
+    assert_eq!(code(&err), Some(ErrorCode::NotFound), "the upload is gone");
+    assert_eq!(env.world.uow.state().await.versions.versions.len(), 1);
+    assert_eq!(
+        env.world.uow.events_of(EventKind::FileCreated).await.len(),
+        1,
+        "committed once"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_completions_commit_once() {
+    let env = env().await;
+    let s = &env.world.services;
+    let other = second_node(&env.world);
+    let upload = create(&env, "a.txt", ObjectMetadata::default()).await;
+    let p1 = part(s, &env, &upload, 1, b"once").await;
+    let cmd = CompleteMultipart {
+        upload: upload.clone(),
+        parts: vec![p1],
+    };
+    let (a, b) = tokio::join!(
+        complete_multipart(s, &env.alice, cmd.clone()),
+        complete_multipart(&other, &env.alice, cmd)
+    );
+    assert_eq!(
+        usize::from(a.is_ok()) + usize::from(b.is_ok()),
+        1,
+        "{a:?} {b:?}"
+    );
+    assert_eq!(env.world.uow.state().await.versions.versions.len(), 1);
+}
+
+#[tokio::test]
+async fn an_abandoned_completion_claim_lapses() {
+    let env = env().await;
+    let s = &env.world.services;
+    let upload = create(&env, "a.txt", ObjectMetadata::default()).await;
+    let p1 = part(s, &env, &upload, 1, b"x").await;
+    let cmd = CompleteMultipart {
+        upload: upload.clone(),
+        parts: vec![p1],
+    };
+    let abandoned = prepare_completion(s, &env.alice, cmd.clone())
+        .await
+        .unwrap();
+    drop(abandoned);
+    let err = prepare_completion(s, &env.alice, cmd.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(code(&err), Some(ErrorCode::Conflict));
+    env.world
+        .clock
+        .advance(Duration::from_hours(1) + Duration::from_secs(1));
+    let again = prepare_completion(s, &env.alice, cmd).await.unwrap();
+    finish_completion(s, &env.alice, again).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_completion_releases_its_claim() {
+    let env = env().await;
+    let s = &env.world.services;
+    let upload = create(&env, "a.txt", ObjectMetadata::default()).await;
+    let p1 = part(s, &env, &upload, 1, b"x").await;
+    let cmd = CompleteMultipart {
+        upload: upload.clone(),
+        parts: vec![p1.clone()],
+    };
+    let completion = prepare_completion(s, &env.alice, cmd.clone())
+        .await
+        .unwrap();
+    // The staged part vanishes: the stream fails, nothing commits.
+    let key = env
+        .world
+        .uow
+        .state()
+        .await
+        .s3_multipart
+        .parts
+        .values()
+        .next()
+        .unwrap()
+        .staging_key
+        .clone();
+    let object = env.world.blobs.object(&key).unwrap();
+    env.world.blobs.delete(&key).await.unwrap();
+    finish_completion(s, &env.alice, completion)
+        .await
+        .unwrap_err();
+    assert!(env.world.uow.state().await.versions.versions.is_empty());
+
+    env.world
+        .blobs
+        .put(&key, body(&object), object.len() as u64)
+        .await
+        .unwrap();
+    let done = complete(s, &env, &upload, vec![p1]).await.unwrap();
+    assert_eq!(content(&env, &done.node).await, b"x", "a retry completes");
+}
+
+#[tokio::test]
+async fn metadata_that_cannot_be_written_does_not_fail_a_completion() {
+    let mut env = env().await;
+    // No document fits: every metadata write fails after the commit.
+    env.world.services.settings.metadata.max_doc_bytes = 1;
+    let metadata = ObjectMetadata {
+        meta: BTreeMap::from([("colour".into(), "blue".into())]),
+        tags: BTreeMap::new(),
+    };
+    let upload = create(&env, "a.txt", metadata).await;
+    let s = &env.world.services;
+    let p1 = part(s, &env, &upload, 1, b"stored").await;
+    let cmd = CompleteMultipart {
+        upload: upload.clone(),
+        parts: vec![p1],
+    };
+    let done = complete_multipart(s, &env.alice, cmd).await.unwrap();
+    let err = done.metadata_error.expect("the metadata failed");
+    assert_eq!(err.code(), ErrorCode::PayloadTooLarge);
+    assert_eq!(content(&env, &done.uploaded.node).await, b"stored");
+    assert!(
+        env.world.uow.state().await.s3_multipart.uploads.is_empty(),
+        "the upload is gone, so a retry cannot commit it again"
+    );
+    assert_eq!(staged_objects(&env.world), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_failed_expiry_still_sweeps_orphans() {
+    let env = env().await;
+    let s = &env.world.services;
+    let old = create(&env, "old.txt", ObjectMetadata::default()).await;
+    part(s, &env, &old, 1, b"old").await;
+    env.world.clock.advance(WEEK + Duration::from_secs(1));
+    let orphan = "staging/orphaned".to_owned();
+    env.world.blobs.put(&orphan, body(b"x"), 1).await.unwrap();
+    env.world
+        .uow
+        .shared_state()
+        .lock()
+        .await
+        .s3_multipart
+        .orphans
+        .insert(OrphanedPart {
+            tenant: env.world.tenant(),
+            staging_key: orphan.clone(),
+        });
+
+    // The expiry's commit fails; the sweep's goes through.
+    env.world.uow.fail_next_commit();
+    let task = MultipartExpiry::new(
+        env.world.uow.clone(),
+        env.world.blobs.clone(),
+        env.world.clock.clone(),
+    );
+    let lock = FakeSingletonLock::default();
+    let mut guard = lock.try_acquire(task.name()).await.unwrap().unwrap();
+    task.tick(guard.as_mut()).await.unwrap_err();
+    assert!(env.world.blobs.object(&orphan).is_none());
+    let state = env.world.uow.state().await;
+    assert_eq!(state.s3_multipart.uploads.len(), 1, "retried next tick");
+    assert!(
+        !state
+            .s3_multipart
+            .orphans
+            .iter()
+            .any(|o| o.staging_key == orphan)
+    );
+}
+
+#[tokio::test]
+async fn deleting_an_unreadable_or_unreachable_key_looks_like_a_missing_one() {
+    let env = env().await;
+    let s = &env.world.services;
+    let file = put(&env, "a.txt", b"a").await.node;
+    put(&env, "f/b.txt", b"b").await;
+    let inside = ensure_folder(s, &env.alice, &env.root, "f/", "s3.put_object")
+        .await
+        .unwrap();
+    let op = "s3.delete_object";
+
+    let bob = env.world.principal("bob", CredentialScope::UNRESTRICTED);
+    let scoped = scoped_to(&env, &inside);
+    for who in [&bob, &scoped] {
+        let got = delete_key(s, who, &env.root, "a.txt", op).await.unwrap();
+        assert_eq!(got, Deleted::Nothing);
+    }
+    let got = delete_key(s, &bob, &env.root, "f/", op).await.unwrap();
+    assert_eq!(got, Deleted::Nothing);
+
+    env.world.authz.grant_drive("rita", env.drive, Access::Read);
+    let rita = env.world.principal("rita", CredentialScope::UNRESTRICTED);
+    let err = delete_key(s, &rita, &env.root, "a.txt", op)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code(),
+        ErrorCode::Forbidden,
+        "readable but not writable"
+    );
+
+    let state = env.world.uow.state().await;
+    assert!(!state.tree.nodes[&file.id].is_trashed());
+    drop(state);
+    assert_eq!(
+        env.world.uow.events_of(EventKind::FileTrashed).await.len(),
+        0
+    );
+    assert!(
+        !env.world
+            .uow
+            .events_of(EventKind::AuthzDenied)
+            .await
+            .is_empty(),
+        "the denials are recorded"
+    );
+}
+
+#[tokio::test]
+async fn object_metadata_honours_the_credential_folder() {
+    let env = env().await;
+    let s = &env.world.services;
+    let file = put(&env, "a.txt", b"a").await.node;
+    let inside = ensure_folder(s, &env.alice, &env.root, "f/", "s3.put_object")
+        .await
+        .unwrap();
+    let err = object_metadata(s, &scoped_to(&env, &inside), file.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn a_copy_can_take_a_new_mime_type() {
+    let env = env().await;
+    let s = &env.world.services;
+    let source = put(&env, "a.txt", b"bytes").await;
+    let target = write_target(s, &env.alice, &env.root, "b.txt", "s3.copy_object")
+        .await
+        .unwrap();
+    let cmd = ReuseContent {
+        source: source.node.id,
+        target,
+        mime_type: Some("text/csv".into()),
+    };
+    let copied = reuse_content(s, &env.alice.ctx, cmd).await.unwrap();
+    assert_eq!(copied.version.mime_type, "text/csv");
+    assert_eq!(copied.version.blob, source.version.blob);
 }

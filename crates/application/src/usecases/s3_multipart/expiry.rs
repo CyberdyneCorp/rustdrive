@@ -15,6 +15,11 @@ use crate::uow::UnitOfWork;
 
 /// Uploads, or orphaned parts, handled per batch.
 const BATCH: u32 = 100;
+/// [`BATCH`] as a length.
+fn full_batch() -> usize {
+    usize::try_from(BATCH).unwrap_or(usize::MAX)
+}
+
 /// Pause between two passes.
 const INTERVAL: Duration = Duration::from_mins(15);
 
@@ -66,6 +71,27 @@ impl MultipartExpiry {
         }
     }
 
+    /// Expires uploads a batch at a time while the lock is held; stops at a failed batch.
+    async fn expire_batches(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
+        loop {
+            let now = self.clock.now();
+            let batch = {
+                let mut tx = self.uow.begin().await?;
+                tx.s3_multipart().expired(now, BATCH).await?
+            };
+            self.expire_all(&batch).await?;
+            if batch.len() < full_batch() || !guard.still_held().await {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Sweeps orphans a batch at a time while the lock is held; stops at a failed batch.
+    async fn sweep_batches(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
+        while self.sweep_orphans().await? == full_batch() && guard.still_held().await {}
+        Ok(())
+    }
+
     /// Deletes a batch of orphaned parts' objects and forgets them; returns how many there
     /// were. A failed deletion keeps its record for the next pass.
     async fn sweep_orphans(&self) -> Result<usize, AppError> {
@@ -102,22 +128,13 @@ impl SingletonTask for MultipartExpiry {
         INTERVAL
     }
 
-    /// Expired uploads first, then orphans, a batch at a time while the lock is held. A batch
-    /// with a failure ends the tick with it (the runner reports it); the next tick retries.
+    /// Expired uploads first, then orphans, a batch at a time while the lock is held. A failed
+    /// expiry still lets the orphans be swept (one upload failing for good must not keep every
+    /// orphan forever); the tick then fails with the first error (the runner reports it) and
+    /// the next tick retries.
     async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
-        let full = usize::try_from(BATCH).unwrap_or(usize::MAX);
-        loop {
-            let now = self.clock.now();
-            let batch = {
-                let mut tx = self.uow.begin().await?;
-                tx.s3_multipart().expired(now, BATCH).await?
-            };
-            self.expire_all(&batch).await?;
-            if batch.len() < full || !guard.still_held().await {
-                break;
-            }
-        }
-        while self.sweep_orphans().await? == full && guard.still_held().await {}
-        Ok(())
+        let expired = self.expire_batches(guard).await;
+        let swept = self.sweep_batches(guard).await;
+        expired.and(swept)
     }
 }

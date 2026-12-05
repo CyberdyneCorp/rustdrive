@@ -15,6 +15,7 @@ use bytes::Bytes;
 use futures::TryStreamExt;
 use rustdrive_application::auth::roles::permissions_for;
 use rustdrive_application::auth::{Caller, TenantResolver};
+use rustdrive_application::content::naming::is_staging_key;
 use rustdrive_application::content::{ContentKeys, MIN_PART_SIZE};
 use rustdrive_application::credentials::{CredentialScope, Principal};
 use rustdrive_application::fakes::{
@@ -29,8 +30,9 @@ use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::{MultipartPart, SingletonLock};
 use rustdrive_application::usecases::download::{locate, open};
 use rustdrive_application::usecases::s3_multipart::{
-    CompleteMultipart, MultipartExpiry, NewMultipart, NewPart, ObjectMetadata, RequestedPart,
-    UploadRef, abort_multipart, complete_multipart, create_multipart, list_parts, upload_part,
+    CompleteError, CompleteMultipart, MultipartExpiry, NewMultipart, NewPart, ObjectMetadata,
+    RequestedPart, UploadRef, abort_multipart, complete_multipart, create_multipart,
+    finish_completion, list_parts, prepare_completion, upload_part,
 };
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::usecases::{drives, tree};
@@ -249,6 +251,15 @@ impl World {
             .unwrap()
     }
 
+    /// Every object under the staging prefix.
+    fn staged(&self) -> Vec<String> {
+        self.blobs
+            .keys()
+            .into_iter()
+            .filter(|k| is_staging_key(k))
+            .collect()
+    }
+
     fn present(&self, parts: &[MultipartPart]) -> usize {
         parts
             .iter()
@@ -296,7 +307,10 @@ async fn parts_out_of_order_through_two_nodes_complete_in_order() {
         .unwrap();
 
     let s = &w.nodes[1];
-    let file = locate(s, &w.alice.ctx, done.node.id, None).await.unwrap();
+    assert!(done.metadata_error.is_none());
+    let file = locate(s, &w.alice.ctx, done.uploaded.node.id, None)
+        .await
+        .unwrap();
     let opened = open(s, &file, None).await.unwrap();
     let chunks: Vec<Bytes> = opened.body.try_collect().await.unwrap();
     assert_eq!(chunks.concat(), [one, two].concat());
@@ -307,6 +321,7 @@ async fn parts_out_of_order_through_two_nodes_complete_in_order() {
     assert_eq!(w.present(&[p1, p2]), 0, "the staged parts are deleted");
 
     w.tick_expiry().await;
+    assert_eq!(w.staged(), Vec::<String>::new(), "nothing is left staged");
     assert_eq!(
         w.count("SELECT count(*) FROM s3_multipart_orphans").await,
         0
@@ -332,6 +347,7 @@ async fn abort_leaves_no_rows_and_no_staged_object() {
     assert_eq!(w.count("SELECT count(*) FROM s3_multipart_parts").await, 0);
     assert_eq!(w.count("SELECT count(*) FROM versions").await, 0);
     assert_eq!(w.present(&parts), 0);
+    assert_eq!(w.staged(), Vec::<String>::new());
 
     let err = abort_multipart(&w.nodes[0], &w.alice, &upload)
         .await
@@ -421,4 +437,125 @@ async fn parts_dropped_with_their_root_are_swept() {
         w.count("SELECT count(*) FROM s3_multipart_orphans").await,
         0
     );
+}
+
+/// A resent part replaces its row's staging key; the trigger records the replaced key, so the
+/// sweep deletes its object even when the caller's own deletion never happened.
+#[tokio::test]
+async fn a_replaced_staging_key_is_recorded_as_orphaned() {
+    let Some(w) = world().await else { return };
+    let upload = w.create("a.bin").await;
+    let first = w.part(0, &upload, 1, b"first").await;
+    let mut resent = first.clone();
+    resent.staging_key = "staging/resent".into();
+    // Straight through the repository: the replaced object is not deleted.
+    let mut tx = w.nodes[0].uow.begin().await.unwrap();
+    let replaced = tx.s3_multipart().put_part(&resent).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        replaced.map(|p| p.staging_key),
+        Some(first.staging_key.clone())
+    );
+    let orphans: Vec<String> = sqlx::query_scalar("SELECT staging_key FROM s3_multipart_orphans")
+        .fetch_all(w.db.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(orphans, std::slice::from_ref(&first.staging_key));
+
+    // The same key again is no replacement.
+    let mut tx = w.nodes[0].uow.begin().await.unwrap();
+    tx.s3_multipart().put_part(&resent).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        w.count("SELECT count(*) FROM s3_multipart_orphans").await,
+        1
+    );
+
+    assert_eq!(w.present(std::slice::from_ref(&first)), 1);
+    w.tick_expiry().await;
+    assert_eq!(w.present(&[first]), 0);
+}
+
+#[tokio::test]
+async fn a_completion_claim_is_exclusive_until_released_or_lapsed() {
+    let Some(w) = world().await else { return };
+    let upload = w.create("a.bin").await;
+    let (tenant, id) = (w.alice.ctx.tenant, upload.upload);
+    let (a, b) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+    let now = time::OffsetDateTime::now_utc();
+    let hour = Duration::from_hours(1);
+    let mut tx = w.nodes[0].uow.begin().await.unwrap();
+    let repo = tx.s3_multipart();
+    assert!(
+        repo.claim_completion(tenant, id, a, now, now + hour)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repo
+            .claim_completion(tenant, id, b, now, now + hour)
+            .await
+            .unwrap()
+    );
+    assert!(
+        repo.claim_completion(tenant, id, a, now, now + hour)
+            .await
+            .unwrap(),
+        "the holder renews"
+    );
+    let later = now + hour + Duration::from_secs(1);
+    assert!(
+        repo.claim_completion(tenant, id, b, later, later + hour)
+            .await
+            .unwrap(),
+        "a lapsed claim is taken over"
+    );
+    repo.release_completion(tenant, id, a).await.unwrap();
+    assert!(
+        !repo
+            .claim_completion(tenant, id, a, later, later + hour)
+            .await
+            .unwrap(),
+        "only the holder releases"
+    );
+    repo.release_completion(tenant, id, b).await.unwrap();
+    assert!(
+        repo.claim_completion(tenant, id, a, later, later + hour)
+            .await
+            .unwrap()
+    );
+    let missing = rustdrive_domain::MultipartId::from_uuid(uuid::Uuid::now_v7());
+    assert!(
+        !repo
+            .claim_completion(tenant, missing, a, now, now + hour)
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_second_node_cannot_complete_an_upload_being_completed() {
+    let Some(w) = world().await else { return };
+    let upload = w.create("a.bin").await;
+    let p1 = w.part(0, &upload, 1, b"once").await;
+    let cmd = CompleteMultipart {
+        upload: upload.clone(),
+        parts: vec![RequestedPart {
+            number: 1,
+            etag: p1.etag.clone(),
+        }],
+    };
+    let first = prepare_completion(&w.nodes[0], &w.alice, cmd.clone())
+        .await
+        .unwrap();
+    let second = prepare_completion(&w.nodes[1], &w.alice, cmd).await;
+    assert!(
+        matches!(&second, Err(CompleteError::App(e)) if e.code() == ErrorCode::Conflict),
+        "{second:?}"
+    );
+    finish_completion(&w.nodes[0], &w.alice, first)
+        .await
+        .unwrap();
+    assert_eq!(w.count("SELECT count(*) FROM versions").await, 1);
 }

@@ -16,14 +16,14 @@ use rustdrive_application::credentials::Principal;
 use rustdrive_application::ports::blob_store::{BlobError, ByteStream};
 use rustdrive_application::usecases::object_paths::{self, Bucket};
 use rustdrive_application::usecases::s3_multipart::{
-    self as writes, Deleted, ObjectMetadata, apply_metadata, delete_key, ensure_folder,
-    object_metadata, write_target,
+    self as writes, Deleted, ObjectMetadata, apply_metadata_after_commit, delete_key,
+    ensure_folder, object_metadata, write_target,
 };
 use rustdrive_application::usecases::upload::{
     ReuseContent, StreamUpload, Uploaded, reuse_content, stream_upload,
 };
 use rustdrive_application::{AppError, ErrorCode};
-use rustdrive_domain::{Access, Node, NodeKind, Protocol, Version};
+use rustdrive_domain::{Access, Node, NodeKind, Protocol, UploadTarget, Version};
 use s3s::dto::{
     CopyObjectInput, CopyObjectOutput, CopyObjectResult, CopySource, DeleteObjectInput,
     DeleteObjectOutput, DeleteObjectsInput, DeleteObjectsOutput, DeletedObject, ETag, Error,
@@ -74,7 +74,7 @@ pub async fn put_object(
     let uploaded = stream_upload(s, &principal.ctx, cmd)
         .await
         .map_err(|e| s3_error(&e))?;
-    finish_write(gateway, &principal, &uploaded, &metadata).await?;
+    finish_write(gateway, &principal, &uploaded, &metadata).await;
     Ok(S3Response::new(PutObjectOutput {
         e_tag: Some(object_etag(&uploaded.version)),
         size: i64::try_from(uploaded.version.size).ok(),
@@ -107,34 +107,42 @@ async fn put_folder(
 }
 
 /// Applies the object's metadata after a write: replaced for a new version, set for a new
-/// file.
+/// file. The content is stored by then, so a failure is logged, not answered.
 async fn finish_write(
     gateway: &S3Gateway,
     principal: &Principal,
     uploaded: &Uploaded,
     metadata: &ObjectMetadata,
-) -> S3Result<()> {
-    let replaced = uploaded.version.number > 1;
-    apply_metadata(
-        gateway.services(),
-        principal,
-        uploaded.node.id,
-        replaced,
-        metadata,
-    )
-    .await
-    .map_err(|e| s3_error(&e))
+) {
+    let failed =
+        apply_metadata_after_commit(gateway.services(), principal, uploaded, metadata).await;
+    if let Some(err) = &failed {
+        log_metadata_failure(uploaded, err);
+    }
+}
+
+/// An object stored without the metadata its request carried.
+pub(crate) fn log_metadata_failure(uploaded: &Uploaded, err: &AppError) {
+    tracing::error!(
+        node = %uploaded.node.id,
+        version = %uploaded.version.id,
+        error = %err,
+        "s3 object stored without its metadata"
+    );
 }
 
 /// `CopyObject`: the source's current content as a new file or version at the key, sharing
 /// its blob (nothing is uploaded again), within or across buckets. Metadata and tags are the
-/// source's unless the directives say `REPLACE`.
+/// source's unless the directives say `REPLACE`; `REPLACE` takes the request's `Content-Type`
+/// too. A copy onto itself must replace the metadata (400 `InvalidRequest` otherwise, as in
+/// S3). A source version and the `x-amz-copy-source-if-*` conditions are `501`.
 pub async fn copy_object(
     gateway: &S3Gateway,
     req: S3Request<CopyObjectInput>,
 ) -> S3Result<S3Response<CopyObjectOutput>> {
     let principal = auth::principal(gateway, &req).await?;
     let input = req.input;
+    refuse_unsupported_copy(&input)?;
     let source = copy_source(gateway, &principal, &input.copy_source, "s3.copy_object").await?;
     let bucket = bucket(gateway, &principal, &input.bucket).await?;
     let metadata = copied_metadata(gateway, &principal, &source, &input).await?;
@@ -142,14 +150,27 @@ pub async fn copy_object(
     let target = write_target(s, &principal, &bucket.root, &input.key, "s3.copy_object")
         .await
         .map_err(|e| s3_error(&e))?;
+    let replace = is_replace(
+        input
+            .metadata_directive
+            .as_ref()
+            .map(MetadataDirective::as_str),
+    );
+    if !replace && target == (UploadTarget::NewVersion { file: source.id }) {
+        return Err(s3_error!(
+            InvalidRequest,
+            "copying an object onto itself needs the REPLACE metadata directive"
+        ));
+    }
     let cmd = ReuseContent {
         source: source.id,
         target,
+        mime_type: input.content_type.clone().filter(|_| replace),
     };
     let uploaded = reuse_content(s, &principal.ctx, cmd)
         .await
         .map_err(|e| s3_error(&e))?;
-    finish_write(gateway, &principal, &uploaded, &metadata).await?;
+    finish_write(gateway, &principal, &uploaded, &metadata).await;
     Ok(S3Response::new(CopyObjectOutput {
         copy_object_result: Some(CopyObjectResult {
             e_tag: Some(object_etag(&uploaded.version)),
@@ -202,6 +223,29 @@ async fn copied_metadata(
 
 fn is_replace(directive: Option<&str>) -> bool {
     directive == Some(MetadataDirective::REPLACE)
+}
+
+/// What `CopyObject` does not do is refused, never ignored: a source version (versions are
+/// read through the REST API) and the copy-source conditions.
+fn refuse_unsupported_copy(input: &CopyObjectInput) -> S3Result<()> {
+    if let CopySource::Bucket {
+        version_id: Some(_),
+        ..
+    } = &input.copy_source
+    {
+        return Err(s3_error!(NotImplemented, "copying a source version"));
+    }
+    let conditional = input.copy_source_if_match.is_some()
+        || input.copy_source_if_none_match.is_some()
+        || input.copy_source_if_modified_since.is_some()
+        || input.copy_source_if_unmodified_since.is_some();
+    if conditional {
+        return Err(s3_error!(
+            NotImplemented,
+            "x-amz-copy-source-if-* conditions"
+        ));
+    }
+    Ok(())
 }
 
 /// The file `x-amz-copy-source` names, once the caller may read it (404 `NoSuchKey`

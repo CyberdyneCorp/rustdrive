@@ -18,6 +18,8 @@ use crate::usecases::{Services, access};
 pub struct ReuseContent {
     pub source: NodeId,
     pub target: UploadTarget,
+    /// The new version's MIME type; the source version's when `None`.
+    pub mime_type: Option<String>,
 }
 
 /// Adds a version sharing `source`'s current blob to the target, in one transaction.
@@ -75,7 +77,7 @@ pub async fn reuse_content(
     let content = NewContent {
         placement,
         blob: &blob,
-        mime_type: &version.mime_type,
+        mime_type: cmd.mime_type.as_deref().unwrap_or(&version.mime_type),
     };
     let (node, version, pending) = record_version(s, ctx, tx.as_mut(), content).await?;
     tx.commit().await?;

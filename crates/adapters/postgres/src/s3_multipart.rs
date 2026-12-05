@@ -204,8 +204,8 @@ impl MultipartRepo for PgTx {
         Ok(Page { items, next })
     }
 
-    /// A resent part updates its row in place (no orphan record: the caller deletes the
-    /// replaced object).
+    /// A resent part updates its row in place; the trigger records the replaced staging key
+    /// as orphaned (the caller deletes its object too, best effort).
     async fn put_part(&mut self, part: &MultipartPart) -> Result<Option<MultipartPart>, AppError> {
         let size = i64::try_from(part.size).map_err(|_| AppError::invalid("part too large"))?;
         let earlier = sqlx::query_as!(
@@ -273,6 +273,51 @@ impl MultipartRepo for PgTx {
         .await
         .map_err(db_err)?;
         Ok(done.rows_affected() > 0)
+    }
+
+    async fn claim_completion(
+        &mut self,
+        tenant: TenantId,
+        id: MultipartId,
+        token: Uuid,
+        now: Timestamp,
+        until: Timestamp,
+    ) -> Result<bool, AppError> {
+        let done = sqlx::query!(
+            "UPDATE s3_multipart_uploads
+             SET completion_token = $3, completion_until = $5
+             WHERE tenant_id = $1 AND id = $2
+               AND (completion_token IS NULL OR completion_token = $3 OR completion_until < $4)",
+            tenant.as_uuid(),
+            id.as_uuid(),
+            token,
+            now,
+            until,
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn release_completion(
+        &mut self,
+        tenant: TenantId,
+        id: MultipartId,
+        token: Uuid,
+    ) -> Result<(), AppError> {
+        sqlx::query!(
+            "UPDATE s3_multipart_uploads
+             SET completion_token = NULL, completion_until = NULL
+             WHERE tenant_id = $1 AND id = $2 AND completion_token = $3",
+            tenant.as_uuid(),
+            id.as_uuid(),
+            token,
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(())
     }
 
     async fn expired(

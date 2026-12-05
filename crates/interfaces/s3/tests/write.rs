@@ -13,6 +13,7 @@ use futures::TryStreamExt;
 use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
 use rustdrive_application::content::ContentKeys;
+use rustdrive_application::content::naming::is_staging_key;
 use rustdrive_application::credentials::{CredentialScope, Principal};
 use rustdrive_application::error::ErrorCode;
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
@@ -43,6 +44,7 @@ struct Harness {
     alice: Key,
     reader: Key,
     principal: Principal,
+    authenticator: Arc<FakeCredentialAuthenticator>,
 }
 
 impl Harness {
@@ -98,7 +100,31 @@ async fn harness() -> Harness {
         alice,
         reader,
         principal,
+        authenticator,
     }
+}
+
+impl Harness {
+    /// Another key of alice's, rooted at `folder`.
+    fn scoped_key(&self, folder: &Node) -> Key {
+        let scope = CredentialScope {
+            read_only: false,
+            root: Some(folder.id),
+        };
+        let mut principal = self.world.principal("alice", scope);
+        principal.key_id = self.world.principal("alice-scoped", scope).key_id;
+        issue(&self.authenticator, principal, 9)
+    }
+}
+
+/// Every object under the staging prefix: staged parts, and anything an upload left behind.
+fn staged(world: &FakeWorld) -> Vec<String> {
+    world
+        .blobs
+        .keys()
+        .into_iter()
+        .filter(|k| is_staging_key(k))
+        .collect()
 }
 
 fn hex_sha256(data: &[u8]) -> String {
@@ -506,15 +532,12 @@ async fn multipart_parts_arrive_out_of_order_on_two_nodes() {
 
     let file = node_named(&h.world, "video.bin").await.unwrap();
     assert_eq!(content(&h, &file).await, [one, two].concat());
-    let state = h.world.uow.state().await;
-    assert!(state.s3_multipart.uploads.is_empty());
-    let staged: Vec<_> = state
-        .s3_multipart
-        .orphans
-        .iter()
-        .filter(|o| h.world.blobs.object(&o.staging_key).is_some())
-        .collect();
-    assert!(staged.is_empty(), "the parts' objects are deleted");
+    assert!(h.world.uow.state().await.s3_multipart.uploads.is_empty());
+    assert_eq!(
+        staged(&h.world),
+        Vec::<String>::new(),
+        "the parts' objects, the resent one's included, are deleted"
+    );
 
     let req = signed(("POST", path, &query), &[], xml.as_bytes(), &h.alice);
     let answer = send(h.app(), req).await;
@@ -573,15 +596,8 @@ async fn abort_leaves_nothing_behind() {
     let state = h.world.uow.state().await;
     assert!(state.versions.versions.is_empty());
     assert!(state.s3_multipart.parts.is_empty());
-    assert!(
-        state
-            .s3_multipart
-            .orphans
-            .iter()
-            .all(|o| h.world.blobs.object(&o.staging_key).is_none()),
-        "no staged object"
-    );
     drop(state);
+    assert_eq!(staged(&h.world), Vec::<String>::new(), "no staged object");
 
     let req = signed(("DELETE", path, &query), &[], b"", &h.alice);
     let answer = send(h.app(), req).await;
@@ -675,4 +691,137 @@ async fn bucket_policy_and_object_lock_are_not_implemented() {
             answer.body
         );
     }
+}
+
+#[tokio::test]
+async fn copy_object_refuses_what_it_does_not_do() {
+    let h = harness().await;
+    put(
+        &h,
+        "/personal/a.txt",
+        &[("content-type", "text/plain")],
+        b"a",
+    )
+    .await;
+    let cases: [&[(&str, &str)]; 3] = [
+        &[("x-amz-copy-source", "/personal/a.txt?versionId=v1")],
+        &[
+            ("x-amz-copy-source", "/personal/a.txt"),
+            ("x-amz-copy-source-if-match", "\"etag\""),
+        ],
+        &[
+            ("x-amz-copy-source", "/personal/a.txt"),
+            (
+                "x-amz-copy-source-if-modified-since",
+                "Wed, 21 Oct 2015 07:28:00 GMT",
+            ),
+        ],
+    ];
+    for headers in cases {
+        let answer = put(&h, "/personal/b.txt", headers, b"").await;
+        assert_eq!(
+            answer.status,
+            StatusCode::NOT_IMPLEMENTED,
+            "{headers:?}: {}",
+            answer.body
+        );
+    }
+    assert!(node_named(&h.world, "b.txt").await.is_none());
+
+    let onto_itself = [("x-amz-copy-source", "/personal/a.txt")];
+    let answer = put(&h, "/personal/a.txt", &onto_itself, b"").await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
+    assert!(answer.body.contains("InvalidRequest"), "{}", answer.body);
+
+    let replace = [
+        ("x-amz-copy-source", "/personal/a.txt"),
+        ("x-amz-metadata-directive", "REPLACE"),
+        ("content-type", "text/csv"),
+        ("x-amz-meta-kind", "table"),
+    ];
+    let answer = put(&h, "/personal/a.txt", &replace, b"").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let file = node_named(&h.world, "a.txt").await.unwrap();
+    assert_eq!(file.mime_type.as_deref(), Some("text/csv"));
+    let meta = get_metadata(&h.world.services, &h.principal.ctx, file.id, "s3.meta")
+        .await
+        .unwrap();
+    assert_eq!(meta.doc.as_map()["kind"], "table");
+
+    let copy = [
+        ("x-amz-copy-source", "/personal/a.txt"),
+        ("content-type", "image/png"),
+    ];
+    let answer = put(&h, "/personal/c.txt", &copy, b"").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let copied = node_named(&h.world, "c.txt").await.unwrap();
+    assert_eq!(
+        copied.mime_type.as_deref(),
+        Some("text/csv"),
+        "COPY keeps the source's type"
+    );
+}
+
+#[tokio::test]
+async fn a_folder_key_neither_deletes_nor_reveals_objects_outside_its_folder() {
+    let h = harness().await;
+    put(&h, "/personal/a.txt", &[], b"a").await;
+    put(&h, "/personal/f/b.txt", &[], b"b").await;
+    let folder = node_named(&h.world, "f").await.unwrap();
+    let scoped = h.scoped_key(&folder);
+
+    for path in ["/personal/a.txt", "/personal/missing.txt"] {
+        let req = signed(("DELETE", path, ""), &[], b"", &scoped);
+        let answer = send(h.app(), req).await;
+        assert_eq!(
+            answer.status,
+            StatusCode::NO_CONTENT,
+            "{path}: {}",
+            answer.body
+        );
+    }
+    let xml = "<Delete><Object><Key>a.txt</Key></Object></Delete>";
+    let req = signed(
+        ("POST", "/personal", "delete="),
+        &[],
+        xml.as_bytes(),
+        &scoped,
+    );
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert!(answer.body.contains("<Deleted>"), "{}", answer.body);
+    assert!(!answer.body.contains("<Error>"), "{}", answer.body);
+    assert!(
+        node_named(&h.world, "a.txt").await.is_some(),
+        "nothing was trashed"
+    );
+
+    // An upload alice started with another key, outside the folder.
+    let path = "/personal/a.txt";
+    let id = create_upload(&h, path).await;
+    let req = signed(("GET", "/personal", "uploads="), &[], b"", &scoped);
+    let listed = send(h.app(), req).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert!(!listed.body.contains(&id), "{}", listed.body);
+    let query = format!("uploadId={id}");
+    for method in ["GET", "DELETE"] {
+        let req = signed((method, path, &query), &[], b"", &scoped);
+        let answer = send(h.app(), req).await;
+        assert_eq!(
+            answer.status,
+            StatusCode::NOT_FOUND,
+            "{method}: {}",
+            answer.body
+        );
+        assert!(answer.body.contains("NoSuchUpload"), "{}", answer.body);
+    }
+    assert_eq!(h.world.uow.state().await.s3_multipart.uploads.len(), 1);
+
+    let req = signed(("DELETE", "/personal/f/b.txt", ""), &[], b"", &scoped);
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+    assert!(
+        node_named(&h.world, "b.txt").await.is_none(),
+        "inside, it deletes"
+    );
 }

@@ -8,6 +8,7 @@
 use async_trait::async_trait;
 use rustdrive_domain::{Cipher, MultipartId, NodeId, SubjectId, TenantId, Timestamp};
 use serde_json::{Map, Value};
+use uuid::Uuid;
 
 use crate::error::AppError;
 use crate::ports::page::{Page, PageRequest};
@@ -91,7 +92,9 @@ pub trait MultipartRepo: Send {
     ) -> Result<Page<MultipartUpload>, AppError>;
 
     /// Records a part; a resent part replaces the earlier one, which is returned so its staged
-    /// object can be deleted.
+    /// object can be deleted. The replaced staging key is also recorded as an [`OrphanedPart`],
+    /// so the expiry sweep deletes the object if the caller does not (two sends of one new
+    /// part racing, or a crash before the deletion).
     async fn put_part(&mut self, part: &MultipartPart) -> Result<Option<MultipartPart>, AppError>;
 
     /// The upload's parts by part number.
@@ -101,11 +104,31 @@ pub trait MultipartRepo: Send {
         upload: MultipartId,
     ) -> Result<Vec<MultipartPart>, AppError>;
 
-    /// Deletes the upload and its part rows; returns whether it existed. The caller deletes
-    /// the staged objects first, so a failure leaves the rows to retry with. Every deleted
-    /// part is also recorded as an [`OrphanedPart`], so the expiry sweep deletes an object the
-    /// caller missed (a part recorded meanwhile).
+    /// Deletes the upload and its part rows; returns whether it existed. Every deleted part is
+    /// recorded as an [`OrphanedPart`] in the same transaction, so the caller deletes the
+    /// staged objects afterwards, best effort: the expiry sweep deletes any it misses (a
+    /// failed deletion, a part recorded meanwhile).
     async fn delete(&mut self, tenant: TenantId, id: MultipartId) -> Result<bool, AppError>;
+
+    /// Claims the completion of the upload for `token` until `until`: succeeds when nobody
+    /// holds it, when `token` already does (a renewal), or when the holder's claim ended
+    /// before `now`. Returns whether the claim is `token`'s; a missing upload is not claimed.
+    async fn claim_completion(
+        &mut self,
+        tenant: TenantId,
+        id: MultipartId,
+        token: Uuid,
+        now: Timestamp,
+        until: Timestamp,
+    ) -> Result<bool, AppError>;
+
+    /// Ends `token`'s claim on the upload, if it holds one.
+    async fn release_completion(
+        &mut self,
+        tenant: TenantId,
+        id: MultipartId,
+        token: Uuid,
+    ) -> Result<(), AppError>;
 
     /// Up to `limit` uploads that expired before `before`, in every tenant (the expiry
     /// sweep's work list).

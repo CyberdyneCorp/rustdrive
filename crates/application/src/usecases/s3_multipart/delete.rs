@@ -21,8 +21,10 @@ pub enum Deleted {
 }
 
 /// Puts the file `key` names below `root` in the trash, or the folder a folder marker (`a/b/`)
-/// names when it is empty. A missing key is no error (S3 deletes are idempotent). Needs write
-/// access to what is trashed: 404 or 403 otherwise, recorded as `operation`.
+/// names when it is empty. A missing key is no error (S3 deletes are idempotent), and a key the
+/// caller cannot read, or that the credential's folder root does not reach, looks the same:
+/// `Nothing` (the denial is still recorded as `operation`). A node the caller reads but may
+/// not change is 403.
 pub async fn delete_key(
     s: &Services,
     principal: &Principal,
@@ -34,7 +36,12 @@ pub async fn delete_key(
         Some(node) if node.id != root.id && wanted(s, &node, key).await? => node,
         _ => return Ok(Deleted::Nothing),
     };
-    object_paths::authorize(s, principal, &node, Access::Write, operation).await?;
+    match object_paths::authorize(s, principal, &node, Access::Write, operation).await {
+        Ok(_) => {}
+        // Unreadable or out of reach: indistinguishable from a missing key.
+        Err(err) if err.code() == ErrorCode::NotFound => return Ok(Deleted::Nothing),
+        Err(err) => return Err(err),
+    }
     tree::trash_node(s, &principal.ctx, node.id).await?;
     Ok(Deleted::Trashed)
 }

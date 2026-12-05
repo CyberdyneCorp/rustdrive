@@ -2,7 +2,7 @@
 
 use rustdrive_domain::{MultipartId, Node, Scope};
 
-use super::{UploadRef, forget_upload, owned};
+use super::{UploadRef, forget_upload, key_reached, owned};
 use crate::credentials::Principal;
 use crate::error::AppError;
 use crate::ports::page::PageRequest;
@@ -87,7 +87,8 @@ pub struct UploadList {
 }
 
 /// The caller's uploads in progress in the bucket rooted at `root`, by key then ID. Other
-/// users' uploads are never listed.
+/// users' uploads are never listed, nor those of keys the credential's folder root does not
+/// reach.
 pub async fn list_uploads(
     s: &Services,
     principal: &Principal,
@@ -98,17 +99,18 @@ pub async fn list_uploads(
     ctx.require_scope(Scope::Read)?;
     let mut mine = Vec::new();
     let mut request = PageRequest::first(PageRequest::MAX_LIMIT);
-    let mut tx = s.uow.begin().await?;
     loop {
+        let mut tx = s.uow.begin().await?;
         let page = tx
             .s3_multipart()
             .list(ctx.tenant, root.id, &request)
             .await?;
-        mine.extend(page.items.into_iter().filter(|u| {
-            u.created_by == ctx.subject
-                && u.key.starts_with(&listing.prefix)
-                && listing.is_after_markers(u)
-        }));
+        drop(tx);
+        for upload in page.items {
+            if listed(s, principal, root, listing, &upload).await? {
+                mine.push(upload);
+            }
+        }
         if mine.len() > listing.max {
             break;
         }
@@ -117,9 +119,22 @@ pub async fn list_uploads(
             None => break,
         }
     }
-    drop(tx);
     let (uploads, truncated) = page(mine.into_iter(), listing.max);
     Ok(UploadList { uploads, truncated })
+}
+
+/// Whether `upload` belongs in the caller's listing.
+async fn listed(
+    s: &Services,
+    principal: &Principal,
+    root: &Node,
+    listing: &UploadListing,
+    upload: &MultipartUpload,
+) -> Result<bool, AppError> {
+    let matches = upload.created_by == principal.ctx.subject
+        && upload.key.starts_with(&listing.prefix)
+        && listing.is_after_markers(upload);
+    Ok(matches && key_reached(s, principal, root, &upload.key).await?)
 }
 
 /// The first `max` items and whether more follow.

@@ -33,8 +33,8 @@ use s3s::{S3Error, S3ErrorCode, S3Request, S3Response, S3Result, s3_error};
 use crate::auth;
 use crate::service::{S3Gateway, s3_error};
 use crate::write::{
-    bucket, content_length, copy_source, object_etag, parse_tagging, plaintext_body, request_body,
-    user_metadata,
+    bucket, content_length, copy_source, log_metadata_failure, object_etag, parse_tagging,
+    plaintext_body, request_body, user_metadata,
 };
 
 /// Most parts or uploads one listing returns.
@@ -176,9 +176,13 @@ pub async fn complete_multipart_upload(
     let (bucket_name, key) = (input.bucket, input.key);
     let gateway = gateway.clone();
     let future = async move {
-        let uploaded = finish_completion(gateway.services(), &principal, completion)
+        let completed = finish_completion(gateway.services(), &principal, completion)
             .await
             .map_err(|e| upload_error(&e))?;
+        if let Some(err) = &completed.metadata_error {
+            log_metadata_failure(&completed.uploaded, err);
+        }
+        let uploaded = completed.uploaded;
         Ok(CompleteMultipartUploadOutput {
             bucket: Some(bucket_name),
             key: Some(key),
