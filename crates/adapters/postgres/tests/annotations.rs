@@ -117,8 +117,8 @@ async fn world() -> Option<World> {
         ids: Arc::new(UuidV7Ids),
         relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db.db))),
         rate_limiter: Arc::new(PgRateLimiter::new(&db.db)),
-        search: Arc::new(rustdrive_application::not_wired::NotWired),
-        schemas: Arc::new(rustdrive_application::not_wired::NotWired),
+        search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db.db)),
+        schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
         settings: Settings::default(),
     };
     let alice = sign_in(&services, "alice").await;

@@ -16,7 +16,7 @@ describe('loadServices', () => {
 
 	it('wires the preview services and a client for every phase-3 area', async () => {
 		const di = await import('./di');
-		const { NotWiredError } = await import('./models/notWired');
+		const { SessionExpiredError } = await import('./models/auth/AuthService');
 
 		const app = await di.loadServices();
 
@@ -34,7 +34,7 @@ describe('loadServices', () => {
 		];
 		// Every phase-3 area is mapped to the API: without a session each call fails on the
 		// token, before any request.
-		for (const call of calls) await expect(call()).rejects.not.toBeInstanceOf(NotWiredError);
+		for (const call of calls) await expect(call()).rejects.toBeInstanceOf(SessionExpiredError);
 		// The only fetch was the runtime config.
 		expect(fetch).toHaveBeenCalledOnce();
 	});

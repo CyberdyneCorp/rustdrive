@@ -9,7 +9,7 @@ W1-CORE writes these into `design.md` (D-3.7) and the spec deltas. Every other s
 | # | Decision |
 |---|---|
 | C1 | **Migrations**: W1-CORE owns 0500–0549 and creates every phase-3 table (`metadata`, `metadata_schemas`, `labels`, `node_labels`, `annotations`, `comments`, `comment_mentions`) and `CREATE EXTENSION pg_trgm`. Every table carries `tenant_id` and references `nodes (tenant_id, id)` `ON DELETE CASCADE`, so the phase-1 purge and the quarantine sweep need no change. `annotations.version_id` has no foreign key (an annotation outlives a deleted version). Reserved ranges: W2-METADATA 0550–0559, W2-SCHEMAS 0560–0569, W2-LABELS 0570–0579, W2-ANNOTATIONS 0580–0589, W2-COMMENTS 0590–0599, W2-QUERY 0600–0619, W3-SEARCH 0620–0639, W4-E2E 0640–0649. |
-| C2 | **Ports.** New transactional repositories are `Tx` accessors with `NotWired` defaults (`metadata`, `metadata_schemas`, `labels`, `annotations`, `comments`), exactly like phase 2. `SearchIndex` and `SchemaValidator` are `Services` ports. Phase-2 task 8.6 removes only the phase-2 defaults; phase-3 task 8.6 removes the rest. |
+| C2 | **Ports.** New transactional repositories are `Tx` accessors with 501 placeholder defaults (`metadata`, `metadata_schemas`, `labels`, `annotations`, `comments`), exactly like phase 2. `SearchIndex` and `SchemaValidator` are `Services` ports. Phase-2 task 8.6 removes only the phase-2 defaults; phase-3 task 8.6 removes the rest, with the placeholder module, so the five accessors are required `Tx` methods. |
 | C3 | **Caller kind** is `domain::MetadataWriter { User, Hook(HookName), System }`, a use-case argument, not a `RequestContext` field. The namespace write rule is a pure domain function. HTTP always passes `User`; phases 4a, 4b and 5 pass theirs. |
 | C4 | **Namespaces are exactly two segments** (`legal.contract`), so `metadata.<a>.<b>.<key path>` is unambiguous in the filter language. `system.labels` is virtual (events only): never stored, `GET` 404, writes 403. |
 | C5 | **ETag** = hash of `(node_id, namespace, revision)`, `revision` bumped per write (not `updated_at`: the microsecond-precision bugs of phase-2 wave 3). **Copy**: W1-CORE adds `tx.metadata().copy_node(..)` and `tx.labels().copy_node(..)` to `usecases/tree/copy.rs::copy_one` and the fakes; W2-METADATA and W2-LABELS implement the Postgres side. No other stream edits phase-1/2 use cases. |
@@ -49,7 +49,7 @@ Additions:
 - Tasks: 1.1, 4.1, 7.1; the schema parts of 3.1 and 5.1; the export part of 6.7 (`x-filter-fields` from the field catalog); the decisions above written into `design.md`.
 - Owns:
   - `crates/domain/**` additions: `Namespace` (C4), `MetadataWriter` and the write rule (C3), `MetadataDoc` (64 KiB limit), `LabelName`/`LabelColor`, `Anchor { TextRange, BBox, TimeRange }` with validation (4.1), `Annotation`, `Comment`, `Mention` parsing rules (C7), `search/{ast,fields}.rs`, the new `EventKind`s (C6), `Permission::AdminMetadataSchemas` (C13).
-  - `crates/application/src/{ports,fakes}/**` for every port in section 1; the `Tx` accessors with `NotWired` defaults; `AuthzPort::readers_among` on the fake, `RebacAuthz` and the Postgres fallback; `usecases/subjects.rs` (C8); the two copy calls in `usecases/tree/copy.rs` (C5); empty `usecases/<area>/mod.rs` per area; the new `ErrorCode`s (C12).
+  - `crates/application/src/{ports,fakes}/**` for every port in section 1; the `Tx` accessors with placeholder defaults; `AuthzPort::readers_among` on the fake, `RebacAuthz` and the Postgres fallback; `usecases/subjects.rs` (C8); the two copy calls in `usecases/tree/copy.rs` (C5); empty `usecases/<area>/mod.rs` per area; the new `ErrorCode`s (C12).
   - `migrations/0500–0549`.
   - `crates/api-types/**` DTOs; route stubs (501) for every phase-3 endpoint including the `q`, `createdTime` and optional-`parentId` changes to `ListFilesQuery` (and the 400 for a missing `parentId` in `routes/files.rs`, which W3-SEARCH owns from wave 3); `interfaces/http/src/{error.rs mapping, openapi.rs x-filter-fields}`; the regenerated OpenAPI document.
   - `crates/client/src/{metadata,labels,annotations,comments,search}.rs` and `web/src/lib/api/generated` (7.1).
@@ -86,8 +86,8 @@ Additions:
 ### Wave 4: integration and exit gate (1 stream)
 
 - **W4-E2E**: tasks 7.7, 8.1–8.6.
-- Owns `web/tests/e2e/metadata*`, `web/README.md` (metadata section), `ROADMAP.md` (phase 3 marked done), `application/src/not_wired.rs` and the `Tx` accessor defaults (8.6), migrations 0640–0649.
-- Verify: three versions and a restore keep metadata, labels and annotations (8.1); the search rows of the authz matrix against the pinned Pyloros image (8.2); the search perf step (8.3); the Playwright flows (schema-backed edit, PDF annotation, comment with a mention, label then find, unreadable file absent for a second user) (8.4); the full gate (8.5); the workspace builds without `NotWired` (8.6).
+- Owns `web/tests/e2e/metadata*`, `web/README.md` (metadata section), `ROADMAP.md` (phase 3 marked done), the placeholder module and the `Tx` accessor defaults (8.6), migrations 0640–0649.
+- Verify: three versions and a restore keep metadata, labels and annotations (8.1); the search rows of the authz matrix against the pinned Pyloros image (8.2); the search perf step (8.3); the Playwright flows (schema-backed edit, PDF annotation, comment with a mention, label then find, unreadable file absent for a second user) (8.4); the full gate (8.5); the workspace builds without the placeholder defaults (8.6).
 
 Critical path: W1-CORE → W2-QUERY → W3-SEARCH → W4-E2E. W2-METADATA → W2-SCHEMAS (merge order inside wave 2) is the second-longest chain. Peak parallelism is 6 agents in wave 2 and 4 in wave 3.
 
@@ -96,7 +96,7 @@ Critical path: W1-CORE → W2-QUERY → W3-SEARCH → W4-E2E. W2-METADATA → W2
 | Item | Tasks | What is needed |
 |---|---|---|
 | `PYLOROS_READ_TOKEN` repository secret | 8.2, 8.4; the live-Pyloros variant of 6.6 | As in phase 2 (B6). Without it the search rows of the authz matrix and the Playwright flows skip, and 8.2 and 8.4 cannot be ticked |
-| Phase-2 exit gate | 8.6 | Phase-2 task 8.6 removes the phase-2 `NotWired` defaults first; phase-3 8.6 then deletes the file. If phase 2 also removes the Postgres authz fallback (B1), W1-CORE's `readers_among` on it goes with it |
+| Phase-2 exit gate | 8.6 | Phase-2 task 8.6 removes the phase-2 placeholder defaults first; phase-3 8.6 then deletes the placeholder module. If phase 2 also removes the Postgres authz fallback (B1), W1-CORE's `readers_among` on it goes with it |
 | CI time | 6.2, 6.6 | 10 fuzz minutes per parser PR, and a 1,000,000-node seed in the `test` job (set-based `INSERT … SELECT generate_series`, target under 60 s); move the perf step to `nightly.yml` if the job exceeds its budget |
 | Docker Desktop (local) | 1.7, 3.4, 4.5, 5.5, 7.7, 8.4 | The compose-based doc examples and Playwright flows need the local stack |
 
@@ -110,4 +110,4 @@ Critical path: W1-CORE → W2-QUERY → W3-SEARCH → W4-E2E. W2-METADATA → W2
 6. **`GET /v1/files` requires `parentId`, and its `orderBy` values are `name|modifiedTime|size` with `descending`**, not the spec's `modified desc`. Resolved by C9 (spec delta updated).
 7. **`fields` is a projection, not an expansion.** Resolved by C10.
 8. **The architecture's tables have no `tenant_id`**, while every phase-1/2 table keys on it. Resolved by C1.
-9. **Phase-2 task 8.6 removes `not_wired.rs`.** Phase 3 reuses the pattern; C2 and the new task 8.6 sequence the removal.
+9. **Phase-2 task 8.6 removes the placeholder module.** Phase 3 reuses the pattern; C2 and the new task 8.6 sequence the removal.
