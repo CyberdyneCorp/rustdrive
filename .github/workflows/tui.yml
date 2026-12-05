@@ -64,9 +64,10 @@ jobs:
   smoke:
     # Task 3.2: the TUI's end-to-end smoke test (crates/tui/tests/e2e_smoke.rs) against a served
     # `api,worker` node, started as `cli.yml`'s cli-e2e job starts it (the `test_issuer` example
-    # instead of Pyloros): a stored session, an upload stopped after its first chunk, a restart,
-    # and the resume from the server's offset. The test skips without RUSTDRIVE_TEST_SERVER;
-    # here it is always set.
+    # instead of Pyloros): a stored session (D-4c.7 C12: the device grant needs a person, so the
+    # in-UI sign-in is tested against a mock issuer in the unit tests), an upload stopped after
+    # its first chunk, a restart, and the resume from the server's offset. The test skips
+    # without RUSTDRIVE_TEST_SERVER; here it is always set.
     name: end-to-end smoke test
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -12,7 +12,7 @@
 - **THEN** the UI SHALL show a login screen with the verification URL and user code
 
 ### Requirement: Two-pane browser
-The browser SHALL show a local directory and a remote folder side by side. It SHALL support vim keys (`h j k l`, `gg`, `G`), Tab to switch panes, and Enter to open folders. Remote listings SHALL show only nodes the user can read, with name, size, modified time and a shared marker.
+The browser SHALL show a local directory and a remote folder side by side. It SHALL support vim keys (`h j k l`, `gg`, `G`), Tab to switch panes, and Enter to open folders. Remote listings SHALL show only nodes the user can read, with name, size and modified time, and a shared marker once the server's listing reports sharing (design D-4c.7 C13). A selection key SHALL mark rows so that one copy key copies every marked file.
 
 #### Scenario: Navigate with vim keys
 - **WHEN** the user presses `j` twice and `l` on a folder in the remote pane
@@ -23,7 +23,7 @@ The browser SHALL show a local directory and a remote folder side by side. It SH
 - **THEN** that file SHALL NOT be listed
 
 ### Requirement: Transfer queue
-Copying between panes SHALL add uploads or downloads to a queue screen. The queue SHALL show per-item and total progress and SHALL support pause, resume and cancel. Uploads SHALL be resumable: an interrupted upload SHALL resume from the server offset when the TUI is restarted.
+Copying between panes SHALL add uploads or downloads to a queue screen. The queue SHALL show per-item and total progress and SHALL support pause, resume and cancel. Uploads SHALL be resumable: an interrupted upload SHALL resume from the server offset when the TUI is restarted. A download SHALL read the file version it was queued for and SHALL NOT replace an existing local file.
 
 #### Scenario: Queue an upload
 - **WHEN** the user selects three local files and presses the copy key
@@ -32,6 +32,14 @@ Copying between panes SHALL add uploads or downloads to a queue screen. The queu
 #### Scenario: Resume after restart
 - **WHEN** the TUI is closed during an upload and started again
 - **THEN** the queue SHALL show the upload as paused, and resuming SHALL continue from the server offset
+
+#### Scenario: Cancel a paused upload after a restart
+- **WHEN** the TUI is restarted with an unfinished upload and the user cancels it
+- **THEN** the server's upload and its resume-cache entry SHALL be discarded
+
+#### Scenario: Download onto an existing local file
+- **WHEN** the user copies a remote file into a local folder that already has a file of that name
+- **THEN** no download SHALL be queued and the local file SHALL be unchanged
 
 #### Scenario: Write denied
 - **WHEN** the user copies into a remote folder they can only read

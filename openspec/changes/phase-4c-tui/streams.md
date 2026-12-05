@@ -4,7 +4,7 @@ Written while phase 3 is being implemented (main `e07efb5`). Phase 4c starts onc
 
 ## 0. Decisions taken before wave 1
 
-W1-CORE writes these into `design.md` (D-4c.7). Every other stream treats them as fixed.
+W1-CORE writes these into `design.md` (D-4c.7). Every other stream treats them as fixed. C12 and C13 are amendments recorded after the W2-SHELL review.
 
 | # | Decision |
 |---|---|
@@ -19,6 +19,8 @@ W1-CORE writes these into `design.md` (D-4c.7). Every other stream treats them a
 | C9 | **Preview limits**: text and Markdown up to 256 KiB (the MCP default), rendered with Termite's Markdown widget; anything else shows metadata (`GET /v1/files/{id}?fields=metadata`) and annotations only. |
 | C10 | **Activity feed** uses 4b's `follow` helper with its own cursor file (`cursor-<tenant>-tui`), so the CLI's `changes --follow` and the TUI never move each other's cursor. |
 | C11 | **The `tui` feature stays, off by default**, only so server and CLI-only builds of the shared binary carry no Termite dependencies. It is not a license gate: release builds may enable it, and the release CLI artifacts do. |
+| C12 | *Wave-2 amendment.* **The compose smoke test starts from a stored session**: the device grant needs a person to approve the code, so `e2e_smoke.rs` seeds the session `rustdrive login` would store and covers upload, restart and resume. The in-UI sign-in (`HttpRemote` device flow, session saved to the store, signed in afterwards) is tested against a mock issuer in `remote/http/auth.rs`. |
+| C13 | *Wave-2 amendment.* **The shared marker waits for the listing**: `GET /v1/files` does not report sharing and a lookup per row is too costly, so the HTTP remote leaves the marker off; the browser and the fake already carry it. |
 
 ## 1. Conventions and file ownership
 

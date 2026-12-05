@@ -37,9 +37,9 @@ A worker polls `GET /v1/changes` through 4b's follower in `crates/client`, with 
 ### D-4c.6 Tests
 - `update` unit tests for each screen's state transitions.
 - Termite replay tests: scripted key input → styled-frame snapshots, checked into `crates/tui/tests/snapshots/`. They run on a fake client (the `remote::Remote` trait in `crates/tui`, D-4c.7 C3) so CI needs no server.
-- One end-to-end smoke test against compose: log in, upload a file and see it in the remote pane.
+- One end-to-end smoke test against a served node: upload a file, restart mid-upload, resume and see it in the remote pane (it starts from a stored session; the in-UI sign-in is tested against a mock issuer, D-4c.7 C12).
 
-### D-4c.7 Decisions taken before wave 1 (C1–C11)
+### D-4c.7 Decisions taken before wave 1 (C1–C11) and wave-2 amendments (C12–C13)
 
 4c runs in parallel with 4a and 4b and builds on 4b's client work. These decisions, recorded in [streams.md](streams.md) section 0, settle the open points; where this table refines D-4c.1 to D-4c.6, this table wins.
 
@@ -56,6 +56,8 @@ A worker polls `GET /v1/changes` through 4b's follower in `crates/client`, with 
 | C9 | Text and Markdown previews are limited to 256 KiB; other files show metadata and annotations only |
 | C10 | The activity feed keeps its own cursor file (`cursor-<tenant>-tui`), separate from `rustdrive changes --follow` |
 | C11 | The `tui` feature stays off by default only to keep server and CLI-only builds free of Termite's dependencies; release builds may enable it (D-4c.3) |
+| C12 | Amended in wave 2 (W2-SHELL review). The smoke test of `tui.yml` runs against a served `api,worker` node with the `test_issuer` example and starts from a stored session, because the device grant needs a person to approve the code in a browser. The in-UI sign-in is covered without compose: the HTTP remote's device flow runs against a mock issuer (discovery, device authorization, token endpoint) and is checked to save the session where `rustdrive login` does and to sign in; the login screen runs on the fake |
+| C13 | Amended in wave 2 (W2-SHELL review). The REST listing does not say whether a node is shared, and asking per row would cost one permission lookup each, so the HTTP remote leaves the shared marker off until the listing reports it (a server change outside 4c); the fake sets it, so the browser's marker and its snapshots are ready |
 
 ## Risks / Trade-offs
 
