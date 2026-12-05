@@ -468,7 +468,25 @@ fn endpoints() -> Vec<Endpoint> {
     .into_iter()
     .chain(sharing_endpoints())
     .chain(metadata_endpoints())
+    .chain(protocol_endpoints())
     .collect()
+}
+
+/// The authenticated phase-4a endpoints: access keys and bucket aliases. Their 501 stubs check
+/// only the scope; W2-CREDS and W2-S3-READ narrow the roles (no guests creating keys, admins
+/// only for aliases) and update these rows.
+fn protocol_endpoints() -> Vec<Endpoint> {
+    use Method as M;
+    use Scope::{Admin as SA, Read as SR, Write as SW};
+    vec![
+        ep(M::POST, "/v1/access-keys", SW).json(r#"{"kind":"s3","label":"backup"}"#),
+        ep(M::GET, "/v1/access-keys", SR),
+        ep(M::DELETE, "/v1/access-keys/RDKABCDEFGHIJKLMNOPQ", SW),
+        ep(M::GET, "/v1/admin/bucket-aliases", SA),
+        ep(M::POST, "/v1/admin/bucket-aliases", SA)
+            .json(r#"{"name":"invoices","folderId":"0190a5e0-0000-7000-8000-000000000009"}"#),
+        ep(M::DELETE, "/v1/admin/bucket-aliases/invoices", SA),
+    ]
 }
 
 const METADATA: &str = "/v1/files/0190a5e0-0000-7000-8000-000000000001/metadata/legal.contract";

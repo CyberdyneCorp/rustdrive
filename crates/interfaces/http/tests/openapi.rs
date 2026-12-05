@@ -41,10 +41,10 @@ fn document_is_openapi_3_1_with_bearer_security() {
         .count();
     // 38 phase-1 operations; phase 2 adds 6 sharing, 3 link, 4 request, 4 public and 6 group
     // operations; phase 3 adds 4 metadata, 3 schema, 6 label, 5 annotation and 5 comment
-    // operations.
+    // operations; phase 4a adds 3 access-key and 3 bucket-alias operations.
     assert_eq!(
-        operations, 84,
-        "every phase-1, phase-2 and phase-3 operation"
+        operations, 90,
+        "every phase-1, phase-2, phase-3 and phase-4a operation"
     );
     assert!(doc["components"]["schemas"]["Problem"].is_object());
 }
