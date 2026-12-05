@@ -25,6 +25,7 @@ Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/arti
 | 2026-12-03 | Spec defaults accepted: search p95 < 500 ms first page on 1M nodes; metadata doc ≤ 64 KiB; comments ≤ 10,000 chars; MCP read_file 256 KiB; blob GC grace 7 days; 10 SSE streams per user; 30 s leader failover; 10 min publish confirmation tokens |
 | 2026-12-03 | Schema additions accepted: `drive_members`, `bucket_aliases`, `dav_locks`; S3 secrets sealed under the tenant KEK (SigV4 needs the secret), WebDAV app passwords hashed |
 | 2026-12-03 | TUI release gate keyed on a checked-in license record (`crates/tui/TERMITE_LICENSE.md`), not an environment variable |
+| 2026-12-05 | Termite is public and `MIT OR Apache-2.0` with tagged releases: the TUI release gate is dropped; `termite-tui` is pinned to tag `v0.2.0` (commit `e21df83`) and `crates/tui/TERMITE_LICENSE.md` is the license record; release builds may enable the `tui` feature |
 
 ## Guiding decisions
 
@@ -576,12 +577,11 @@ Each tenant's audit log is a hash chain with signed checkpoints, so editing or d
 
 ## Risk register
 
-Every mitigation is a commitment tied to a phase. The one blocker today is Termite's missing license, which must be fixed before the TUI ships in phase 4.
+Every mitigation is a commitment tied to a phase.
 
 | Risk | Committed mitigation | Phase |
 | --- | --- | --- |
-| Termite has no license file or license field | Blocker for distribution: get a license added (or written permission) before the TUI ships; until then the TUI crate stays out of release builds | 4 |
-| Termite: no tagged releases, not on crates.io, young project | Git dependency pinned to a revision; deliberate upgrades; views as pure functions of state; CLI independent of Termite | 4 |
+| Termite: young project, not on crates.io | Git dependency pinned to a tag and commit; license (`MIT OR Apache-2.0`) recorded and re-checked on upgrades; views as pure functions of state; CLI independent of Termite | 4 |
 | RustFS maturity | Only its S3 API, behind BlobStore; conformance suite in CI against RustFS and MinIO; pinned image versions | 0–1 |
 | Pyloros still under development | Only documented OAuth and ReBAC endpoints (`openapi/rebac.yaml`); contract tests against a pinned Pyloros image in CI | 2 |
 | ReBAC call volume and latency on listings | `check/bulk` per page, short-TTL decision cache, local `share_index`, co-located with Pyloros; perf budget test in CI | 2 |
@@ -605,4 +605,4 @@ Every mitigation is a commitment tied to a phase. The one blocker today is Termi
 | S3 bucket mapping | One bucket per drive, plus optional bucket aliases for folders |
 | Production KMS | Both behind `KmsPort`: Vault Transit by default for self-hosted, AWS KMS when deployed on AWS |
 | Sites domain | A separate registrable domain from the app, so published sites never see app cookies |
-| Termite license | Ask the maintainer to add one before phase 4; until then the TUI stays out of release builds |
+| Termite license | Resolved: Termite is `MIT OR Apache-2.0`; the TUI may ship in release builds |

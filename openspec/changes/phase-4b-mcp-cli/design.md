@@ -18,12 +18,12 @@ Phases 1–3 deliver the REST API, OpenAPI generation, Pyloros token verificatio
 ## Decisions
 
 ### D-4b.1 MCP runs in-process on the application core (D1, D4)
-- `crates/interfaces/mcp` uses rmcp's streamable-HTTP server, mounted at `/mcp` under the `mcp` role. Tools call application use cases directly, not the REST API, so there is no extra hop and no second authz path.
+- `crates/interfaces/mcp` uses rmcp's streamable-HTTP server in stateless mode, mounted at `/mcp` under the `mcp` role, so any node answers any request (D-4b.5 C2). Tools call application use cases directly, not the REST API, so there is no extra hop and no second authz path.
 - Each tool is a small adapter: parse the input → build the use-case command with the session's `Principal` → map the result to MCP content. Input schemas are derived from the Rust types, so the tool list is generated, not hand-written.
 - Scope gating happens in two places: the tool list is filtered by token scopes, and every call re-checks scope before running (a client may call an unlisted tool). ReBAC runs inside the use case as usual through `AuthzPort` (D5).
 
 ### D-4b.2 MCP authorization follows the MCP auth spec with Pyloros (D5)
-- `/.well-known/oauth-protected-resource` for `/mcp` names Pyloros as the authorization server (RFC 9728). Pyloros does dynamic client registration and PKCE. Rustdrive checks the `aud` claim against the `/mcp` resource indicator (RFC 8707) using the same JWKS verifier as phase 1 (`AuthPort`).
+- `/.well-known/oauth-protected-resource` for `/mcp` names Pyloros as the authorization server (RFC 9728). Pyloros does dynamic client registration and PKCE. Rustdrive checks the `aud` claim against the `/mcp` resource indicator (RFC 8707) with a second instance of the phase-1 JWKS verifier (`AuthPort`), configured with the `/mcp` audience (D-4b.5 C3).
 - Denied tool calls go to the audit log as `mcp.tool_denied` with tool name, scope and reason.
 
 ### D-4b.3 Bounded reads
@@ -31,17 +31,39 @@ Phases 1–3 deliver the REST API, OpenAPI generation, Pyloros token verificatio
 
 ### D-4b.4 CLI on `crates/client` (D10)
 - `crates/cli` depends on clap, indicatif and `crates/client` only. CI runs `cargo tree -p rustdrive-cli` and fails if `termite` appears.
-- `crates/client` adds an `auth` module: the device flow (openidconnect), refresh-token rotation and a `TokenStore` trait with keychain (`keyring`) and 0600-file implementations. The TUI reuses it.
-- Uploads use tus resume via `crates/client`. The CLI stores the upload URL beside the local file's hash in `~/.cache/rustdrive/uploads.json`, so a rerun resumes.
+- `crates/client` adds an `auth` module: the device flow (RFC 8628, over the workspace `reqwest`), refresh-token rotation and a `TokenStore` trait with keychain (`keyring`) and 0600-file implementations. The TUI reuses it (D-4b.5 C10).
+- Uploads use tus resume via `crates/client`. The client's resume cache stores the upload URL beside the local file's hash in `~/.cache/rustdrive/uploads.json`, so a rerun of the CLI or the TUI resumes (D-4b.5 C12).
 - `changes --follow` polls `GET /v1/changes` with backoff (1 s → 10 s) and persists the cursor to `~/.local/state/rustdrive/cursor-<drive>`. In phase 5 it switches to SSE through the same command, with the same output.
-- `sync` walks the local tree, hashes files and compares them against the remote listing (with SHA-256 from file metadata). It then runs a plan of uploads and trashes. The plan is computed first, so `--dry-run` is the same code without the execute step.
+- `sync` walks the local tree, hashes files and compares them against the remote listing (sizes first, then the SHA-256 that `sync` records in the `cli.sync` metadata namespace, D-4b.5 C13). It then runs a plan of uploads and trashes. The plan is computed first, so `--dry-run` is the same code without the execute step.
 - Error mapping: problem+json `status` → exit code (401 → 3, 403 → 4, 410 → 5); verification failure → 6. The table lives in one module and is documented in `docs/cli.md`.
+
+### D-4b.5 Decisions taken before wave 1 (C1–C15)
+
+Phases 1–3 shipped code that D-4b.1 to D-4b.4 did not assume: one token audience per verifier, `domain::Scope` without `rustdrive:share`, a hand-written `crates/client` on `api-types`, no endpoint describing the caller, and no plaintext hash on files. 4b also runs in parallel with 4a and 4c, which reuse or constrain parts of it. These decisions, recorded in [streams.md](streams.md) section 0, settle the differences; where this table refines D-4b.1 to D-4b.4, this table wins.
+
+| # | Decision |
+| --- | --- |
+| C1 | 4b adds no table; migrations 0750–0779 are reserved for it (4a 0700–0749, 4c 0780–0799) |
+| C2 | rmcp runs stateless (`stateful_mode: false`, JSON responses, no server-initiated messages), so no session state and no sticky routing across `mcp` nodes |
+| C3 | The `mcp` role verifies tokens with a second authenticator whose audience is `mcp.audience` (default `rustdrive-mcp`); it serves `/.well-known/oauth-protected-resource/mcp` naming `identity.issuer`, and its 401 carries `WWW-Authenticate: Bearer resource_metadata="…"`. API-audience tokens are 401 |
+| C4 | `Scope::Share` (`rustdrive:share`) joins the domain. Read tools need `rustdrive:read`, write tools `rustdrive:write`, sharing tools `rustdrive:share`; REST scopes do not change. The tool catalog (scope, hints, input type) is one table; input schemas derive from the Rust input types |
+| C5 | An out-of-scope call writes the hidden, audited event `mcp.tool_denied` (tool, scope, reason) and runs nothing |
+| C6 | MCP writes metadata as `MetadataWriter::User`; `hook.*` and `system.*` are refused by phase 3's rule, `s3.*` and `dav.*` by 4a's `MetadataWriter::Protocol` |
+| C7 | `read_file` returns at most `mcp.read_chunk_bytes` (default 256 KiB) per call, cut at a UTF-8 boundary, with `nextOffset`; files above `mcp.read_max_file_bytes` (default 10 MiB) need an explicit range. Text means a text-like MIME type and a first segment that decodes as UTF-8 |
+| C8 | `search_files`, `list_folder` and `get_changes` call the phase-3 search, listing and change-feed use cases; cursors are the phase-1 signed page tokens |
+| C9 | New `GET /v1/me` (subject, tenant, roles, permissions, scopes), for `whoami` and the TUI's admin actions |
+| C10 | The api router serves `/.well-known/oauth-protected-resource` with the issuer and `rustdrive_cli_client_id` (new `identity.cli_client_id`); `login` discovers both from `--server`. Device grant, refresh rotation and revocation are hand-written over the workspace `reqwest`, not `openidconnect`. Tokens go to the keychain, else a 0600 file |
+| C11 | `crates/cli` exports a clap `ClientCommand` enum flattened into the `rustdrive` binary's commands; client commands never load the server configuration. Usage errors exit 2; the exit-code table is one module |
+| C12 | The tus resume cache (`resume.rs`) and the change-feed follower (`follow.rs`, 1 s → 10 s backoff, persisted cursor) are library code in `crates/client`, shared with the TUI |
+| C13 | `sync` records `{"sha256", "size"}` in the `cli.sync` metadata namespace after each upload and compares sizes first, then that hash; a remote file without it counts as changed once |
+| C14 | CLI end-to-end tests call the CLI library in process against a test server and skip without `RUSTDRIVE_TEST_SERVER`; MCP tool tests use rmcp's client on the in-process router. Both run in `.github/workflows/cli.yml` |
+| C15 | `cli.yml` fails when `cargo tree -p rustdrive-cli -p rustdrive-client` lists any `termite` package |
 
 ## Risks / Trade-offs
 
 | Risk | Mitigation in this change |
 | --- | --- |
-| Termite is young, with no license (phase 4 register) | CLI has no Termite dependency; enforced by a `cargo tree` check in CI |
+| Termite is young (phase 4 register; `MIT OR Apache-2.0`, pinned at `v0.2.0`) | CLI has no Termite dependency, so the CLI-only build stays lean; enforced by a `cargo tree` check in CI |
 | An agent leaks or over-shares data | Scope-gated tool list plus per-call check; destructive hints on share tools; every denial audited; `read_file` bounded and text-only |
 | Prompt-injected agents calling write tools | Tokens without `rustdrive:write`/`share` cannot call them, so the default suggested scope is read-only; documented in `docs/mcp.md` |
 | Pyloros still under development (phase 2 register) | Only documented OAuth endpoints; the phase-2 contract tests are extended to the `/mcp` resource and DCR |

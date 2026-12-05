@@ -36,11 +36,12 @@ Not planned:
 
 ### Modified Capabilities
 
-None. Earlier-phase capabilities are not archived yet; this change only adds new ones.
+- `authentication`: adds `GET /v1/me`, which describes the caller (subject, tenant, roles, permissions, scopes) for `rustdrive whoami` and the TUI (design D-4b.5 C9).
 
 ## Impact
 
-- New crates: `crates/interfaces/mcp`, `crates/cli`. `crates/client` gains auth helpers (device flow, refresh) shared by CLI and TUI.
+- New crate `crates/interfaces/mcp`; `crates/cli` (an empty skeleton today) is filled. `crates/client` gains auth helpers (device flow, refresh), the tus resume cache and the change-feed follower, shared by CLI and TUI.
+- New REST endpoint `GET /v1/me`.
 - `rustdrive serve` gains the `mcp` role. The CLI is built as a separate `rustdrive` subcommand set in `bin/rustdrive`. It shares the binary, but its dependency tree excludes Termite.
 - Pyloros setup script: confirm `/mcp` is a registered protected resource and that dynamic client registration is enabled for it (already scripted in phase 0; verified here).
 - CI: MCP tool tests with an MCP client against compose; CLI end-to-end suite against compose; a `cargo tree` check that `crates/cli` has no Termite dependency.

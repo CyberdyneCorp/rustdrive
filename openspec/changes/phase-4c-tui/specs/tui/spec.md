@@ -76,12 +76,12 @@ For users with `drive.admin.audit`, the UI SHALL offer an audit-verify action th
 - **WHEN** a member without `drive.admin.audit` opens the command palette
 - **THEN** the audit-verify action SHALL NOT be listed
 
-### Requirement: Release gating on the Termite license
-The TUI SHALL be excluded from release builds until Termite has a license or written permission is recorded. A release build that includes the TUI without that record SHALL fail. The plain CLI SHALL never depend on Termite.
+### Requirement: Feature flag and Termite pinning
+The TUI SHALL be built only when the `tui` cargo feature is enabled; the feature SHALL be off by default and release builds MAY enable it. Termite SHALL be a git dependency pinned to a tag and commit, and the repository SHALL record its license (`MIT OR Apache-2.0`), upstream repository, tag and commit. The plain CLI SHALL never depend on Termite.
 
-#### Scenario: Release build without a license record
-- **WHEN** CI runs a release build with the TUI enabled and no Termite license recorded
-- **THEN** the build SHALL fail with a message naming the license gate
+#### Scenario: Release build with the TUI
+- **WHEN** CI runs a release build with `--features tui`
+- **THEN** the build SHALL succeed and the produced binary SHALL offer the `tui` subcommand
 
 #### Scenario: Default release build
 - **WHEN** a release build runs with default features
