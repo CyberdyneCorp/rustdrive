@@ -15,7 +15,7 @@ How to run the `rustdrive` binary: commands, roles, configuration, health checks
 | `rustdrive admin audit verify --tenant <org> [--from <seq>]` | Re-computes a tenant's audit hash chain and checks its signed checkpoints; exits non-zero at the first failing entry. |
 | `rustdrive openapi` | Prints the OpenAPI 3.1 document of the REST API (the committed `openapi/rustdrive.json`). |
 | `rustdrive version` | Prints the version. |
-| `rustdrive login`, `logout`, `whoami`, `ls`, `cp`, `mv`, `rm`, `share`, `link`, `request`, `meta`, `changes`, `sync`, `audit verify` | The client commands (phase 4b): clients of the REST API that read no server configuration and take `--server`, `--org` and `--json`. Usage errors exit 2; the other exit codes are listed in `crates/cli/src/exit.rs`. This build answers "not implemented" (exit 1) until their phase-4b tasks land. |
+| `rustdrive login`, `logout`, `whoami`, `ls`, `cp`, `mv`, `rm`, `share`, `link`, `request`, `meta`, `changes`, `sync`, `audit verify` | The client commands (phase 4b): clients of the REST API that read no server configuration and take `--server`, `--org` and `--json`. Usage errors exit 2; the other exit codes are listed in `crates/cli/src/exit.rs`. This build answers "not implemented" (exit 1) until their phase-4b tasks land. Server commands ignore the client options, and client commands ignore `--config` (`RUSTDRIVE_CONFIG`). |
 
 The `admin` commands are part of the command line already; this build answers "not implemented" until their phase-1 tasks land.
 
@@ -89,7 +89,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `identity.introspection_client_secret` | | | Its secret (secret) |
 | `identity.introspection_client_secret_file` | | | File holding `identity.introspection_client_secret` |
 | `identity.cli_client_id` | | | Public Pyloros client the `rustdrive` CLI and TUI sign in as (device flow), published as `rustdrive_cli_client_id` in the api role's protected-resource document |
-| `identity.resource_url` | | | Public URL of the api role, such as `https://drive.example.com`: the `resource` of its protected-resource document at `/.well-known/oauth-protected-resource`, which `rustdrive login --server` reads. Without it (or `identity.issuer`) the document is not served and `login` needs `--issuer` and `--client-id` |
+| `identity.resource_url` | | | Public URL of the api role, such as `https://drive.example.com`: the `resource` of its protected-resource document at `/.well-known/oauth-protected-resource`, which `rustdrive login --server` reads. Without it (or `identity.issuer`) the document is not served and `login` needs `--issuer` and `--client-id`. A value that is not an http(s) URL stops startup |
 | `kms.backend` | `local-file` | | `local-file` (development and tests only) or `vault-transit` |
 | `kms.key_id` | `rustdrive-master` | | Master key that wraps tenant KEKs and secrets |
 | `kms.signing_key_id` | `rustdrive-audit` | | Ed25519 key that signs audit checkpoints |
@@ -147,8 +147,8 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `log.format` | `json` | | `json` (one object per line) or `pretty` |
 | `log.level` | `info` | | `tracing` filter, e.g. `info` or `rustdrive=debug,info`. `RUST_LOG` overrides it |
 | `mcp.listen` | `0.0.0.0:8083` | | Address the mcp role listens on |
-| `mcp.audience` | `rustdrive-mcp` | | Required `aud` of `/mcp` access tokens: the audience of the `/mcp` resource in Pyloros. Tokens for `identity.audience` are refused with 401 |
-| `mcp.resource_url` | | mcp | Public URL of `/mcp`, such as `https://drive.example.com/mcp`: the `resource` of the role's protected-resource document, whose URL every 401 names |
+| `mcp.audience` | `rustdrive-mcp` | | Required `aud` of `/mcp` access tokens: the audience of the `/mcp` resource in Pyloros. Tokens for `identity.audience` are refused with 401. The mcp role refuses to start when it is empty or equal to `identity.audience` |
+| `mcp.resource_url` | | mcp | Public URL of `/mcp`, such as `https://drive.example.com/mcp`: the `resource` of the role's protected-resource document, whose URL every 401 names. Its path must be `/mcp`, the path the role serves; another path stops startup |
 | `mcp.read_chunk_bytes` | `262144` | | Most bytes `read_file` returns per call (cut back to a UTF-8 boundary). From `1` to `4194304`; a value outside stops startup |
 | `mcp.read_max_file_bytes` | `10485760` | | Largest file `read_file` reads without an explicit range; at least `mcp.read_chunk_bytes` |
 
@@ -279,5 +279,6 @@ The mcp role serves MCP over streamable HTTP at `POST /mcp` on `mcp.listen`, for
 - **Discovery.** `GET /.well-known/oauth-protected-resource/mcp` (no token) is the role's protected-resource document (RFC 9728): `resource` is `mcp.resource_url`, `authorization_servers` is `[identity.issuer]`, and `scopes_supported` lists `rustdrive:read`, `rustdrive:write` and `rustdrive:share`. A 401 names it: `WWW-Authenticate: Bearer resource_metadata="<document URL>"`, plus `error="invalid_token"` when a token was refused. MCP clients register with Pyloros dynamically, so Pyloros needs `OAUTH_DCR_ENABLED=true` (see [pyloros.md](pyloros.md)).
 - **Tools.** The catalog (`crates/interfaces/mcp/src/catalog.rs`) names each tool's scope: read tools need `rustdrive:read`, write tools `rustdrive:write`, sharing tools `rustdrive:share`. In this build every tool answers a "not implemented" tool error.
 - **Health.** `/healthz` and `/readyz` on `mcp.listen` check the same dependencies as the api role.
+- **Proxy.** On a host shared with the api role, route `/mcp` and `/.well-known/oauth-protected-resource/mcp` to the mcp role, and `/.well-known/oauth-protected-resource` (and the rest) to the api role: each document must come from its own role, or an MCP client following the 401 finds the other resource's document and refuses it.
 
 The api role serves its own protected-resource document at `GET /.well-known/oauth-protected-resource` when `identity.resource_url` is set, naming `identity.issuer` and the CLI's client (`identity.cli_client_id`); `rustdrive login --server <url>` reads it. `GET /v1/me` describes the caller (subject, tenant, roles, permissions, scopes).

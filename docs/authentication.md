@@ -68,6 +68,12 @@ Each route declares its scope and, where needed, its permission in the handler s
 | `/v1/admin/keys/*` | `rustdrive:admin` | `drive.admin.keys` |
 | `/v1/admin/jobs/*` | `rustdrive:admin` | `drive.admin.jobs` |
 
+## Who am I and sign-in discovery
+
+- `GET /v1/me` (scope `rustdrive:read`) describes the caller: subject, tenant, roles, effective permissions and the token's scopes. `rustdrive whoami` and the TUI show it (phase 4b, decision D-4b.5 C9).
+- `GET /.well-known/oauth-protected-resource` (no token) is the api role's protected-resource document (RFC 9728), served when `identity.resource_url` and `identity.issuer` are set: `resource` is `identity.resource_url`, `authorization_servers` is `[identity.issuer]`, `scopes_supported` lists the REST scopes (`rustdrive:read`, `rustdrive:write`, `rustdrive:admin`; `rustdrive:share` is MCP-only) and `rustdrive_cli_client_id` is `identity.cli_client_id`. `rustdrive login --server` reads it.
+- The mcp role publishes its own document at `/.well-known/oauth-protected-resource/mcp` for the `/mcp` resource, whose tokens carry `aud = mcp.audience`. Each audience is accepted only by its own role: an api token is 401 at `/mcp`, an mcp token is 401 on the api. See [operations.md](operations.md#mcp).
+
 ## Signing in from a terminal (CLI and TUI)
 
 The CLI and the TUI sign in through `rustdrive_client::auth` (phase 4b, decision D-4b.5 C10), hand-written over the client's `reqwest`:
