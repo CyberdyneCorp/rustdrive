@@ -1,8 +1,8 @@
 //! Phase-3 task 8.1: metadata survives new versions. Through a real `rustdrive serve` node on
 //! PostgreSQL and an S3 store, a file gets a schema-backed metadata document, a free-form one, a
 //! label and an annotation on its first version; then two new versions are uploaded and the
-//! first is restored. After every step the metadata documents (with their ETags), the labels and
-//! the annotations read back exactly as they were, the annotation still pointing at the first
+//! first is restored. After every step the metadata documents (with their `ETag`s and schema
+//! versions), the labels and the annotations read back exactly as they were, the annotation still pointing at the first
 //! version. Only `onCurrentVersion` moves: a restore copies the old version into a new current
 //! one, so the annotation stays on a version that is no longer current.
 //!
@@ -17,10 +17,12 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use rustdrive_client::types::PageQuery;
-use rustdrive_client::types::annotations::{Annotation, CreateAnnotationRequest};
+use rustdrive_client::types::annotations::{
+    Annotation, CreateAnnotationRequest, ListAnnotationsQuery,
+};
 use rustdrive_client::types::drives::DriveKind;
 use rustdrive_client::types::labels::CreateLabelRequest;
-use rustdrive_client::types::metadata::RegisterMetadataSchemaRequest;
+use rustdrive_client::types::metadata::{MetadataDocument, RegisterMetadataSchemaRequest};
 use rustdrive_client::{Client, DownloadOptions, PartialFile, UploadTarget};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -52,11 +54,13 @@ fn backing_services() -> Option<(String, String)> {
     Some((db, s3))
 }
 
-/// What must not change: the `labels` and `metadata` expansions and the annotations, with
-/// `onCurrentVersion` left out (it is asserted on its own).
+/// What must not change: the `labels` and `metadata` expansions, each metadata document as
+/// its own endpoint returns it (`ETag`, schema version, author and time included), and the
+/// annotations, with `onCurrentVersion` left out (it is asserted on its own).
 #[derive(Debug, PartialEq)]
 struct Snapshot {
     expansions: PartialFile,
+    documents: Vec<MetadataDocument>,
     annotations: Vec<Annotation>,
 }
 
@@ -65,8 +69,12 @@ async fn snapshot(client: &Client, file: Uuid) -> Snapshot {
         .get_file_fields(file, "labels,metadata")
         .await
         .unwrap();
+    let mut documents = Vec::new();
+    for namespace in [CONTRACT, NOTES] {
+        documents.push(client.get_metadata(file, namespace).await.unwrap());
+    }
     let annotations = client
-        .list_annotations(file, &Default::default())
+        .list_annotations(file, &ListAnnotationsQuery::default())
         .await
         .unwrap()
         .annotations
@@ -78,13 +86,14 @@ async fn snapshot(client: &Client, file: Uuid) -> Snapshot {
         .collect();
     Snapshot {
         expansions,
+        documents,
         annotations,
     }
 }
 
 async fn on_current_version(client: &Client, file: Uuid) -> bool {
     let list = client
-        .list_annotations(file, &Default::default())
+        .list_annotations(file, &ListAnnotationsQuery::default())
         .await
         .unwrap();
     assert_eq!(list.annotations.len(), 1);
