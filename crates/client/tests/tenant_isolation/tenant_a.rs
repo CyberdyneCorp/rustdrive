@@ -108,8 +108,7 @@ impl TenantA {
         let upload = pending_upload(alice, folder).await;
         let page_token = second_page_token(alice, file).await;
         let (link, request, group) = sharing_objects(alice, admin, file, folder).await;
-        register_schema(admin).await;
-        let label = labeled(alice, file).await;
+        let label = metadata_objects(alice, admin, file).await;
         let rotation = admin.rotate_keys().await.unwrap().id;
         // Last: the audit chain takes in every event above.
         let job = stack.seed_admin_data().await;
@@ -271,6 +270,12 @@ async fn sharing_objects(
     let group = CreateGroupRequest { name: GROUP.into() };
     let group = admin.create_group(&group).await.unwrap().id;
     (link, request, group)
+}
+
+/// A's phase-3 objects: the `legal.contract` schema and [`LABEL`] on `file`; returns the label.
+async fn metadata_objects(alice: &Client, admin: &Client, file: Uuid) -> Uuid {
+    register_schema(admin).await;
+    labeled(alice, file).await
 }
 
 /// A's `legal.contract` schema, the namespace the sweep asks for.
