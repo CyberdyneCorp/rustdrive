@@ -12,6 +12,11 @@
 //! - a caller who reads it but lacks the needed level gets 403;
 //! - a caller with the level gets a 2xx.
 //!
+//! The search table runs `GET /v1/files?q=` as each role over the same world: a reader of
+//! `shared` finds what each query matches in it, anyone else finds nothing (200, never 403 or
+//! 404, and no count). Each grantee also holds the `share_index` row granting writes, and the
+//! stranger a row without any relationship, so their candidates are confirmed by the graph.
+//!
 //! The graph is the in-memory evaluator (`FakeRebac`). With `RUSTDRIVE_TEST_PYLOROS_URL`,
 //! `RUSTDRIVE_TEST_PYLOROS_CLIENT_ID`, `RUSTDRIVE_TEST_PYLOROS_CLIENT_SECRET` and
 //! `RUSTDRIVE_TEST_MATRIX_USERS` (six account UUIDs) set, the graph tables run again on the
@@ -39,7 +44,9 @@ use http_body_util::BodyExt;
 use rustdrive_application::authz::{RebacAuthz, relationships};
 use rustdrive_application::fakes::{FakeAuthenticator, FakeRebac, FakeWorld, TestAuthz};
 use rustdrive_application::outbox::{DeliveryTiming, Relationships};
-use rustdrive_application::ports::{Decision, LookupPage, RebacError, RebacPort, ResourcePage};
+use rustdrive_application::ports::{
+    Decision, LookupPage, RebacError, RebacPort, ResourcePage, ShareEntry,
+};
 use rustdrive_application::usecases::download::testing::{SeededFile, seed_file};
 use rustdrive_application::usecases::keys::testing::provision_keys;
 use rustdrive_application::{RequestContext, UnitOfWork};
@@ -47,7 +54,7 @@ use rustdrive_auth_pyloros::{PylorosRebac, PylorosRebacConfig};
 use rustdrive_domain::{
     Access, BulkCheck, Check, Drive, DriveRole, Lookup, NewNode, Node, NodeId, NodeKind, NodeName,
     ObjectRef, Permission, Relationship, RelationshipBatch, RelationshipOp, Role, ScopedSubject,
-    ShareRole, SubjectId,
+    ShareRole, Subject, SubjectId,
 };
 use rustdrive_http::{ApiState, AppState, router};
 use secrecy::SecretString;
@@ -1039,6 +1046,130 @@ async fn node_operations_answer_by_the_callers_level_on_pyloros() {
         return;
     };
     node_table(&backend).await.finish("node table on Pyloros");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The search table (search spec, "Search results respect authorization"; decision C8).
+
+/// A search the caller runs, and the node a reader of `shared` finds with it.
+struct SearchRow {
+    what: &'static str,
+    query: fn(&NodeFixture) -> String,
+    found: fn(&NodeFixture) -> &Node,
+}
+
+fn search_rows() -> [SearchRow; 3] {
+    [
+        SearchRow {
+            what: "by name",
+            query: |_| r#"name ~ "plan""#.to_owned(),
+            found: |f| &f.file.node,
+        },
+        SearchRow {
+            what: "in the trash",
+            query: |_| r#"trashed AND name ~ "old""#.to_owned(),
+            found: |f| &f.trashed,
+        },
+        SearchRow {
+            what: "in a subtree",
+            query: |f| format!(r#"under = "{}" AND name ~ "dest""#, f.shared.id),
+            found: |f| &f.dest,
+        },
+    ]
+}
+
+/// `/v1/files?q=` with the query percent-encoded.
+fn search_path(q: &str) -> String {
+    let mut path = String::from("/v1/files?q=");
+    for b in q.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._".contains(&b) {
+            path.push(char::from(b));
+        } else {
+            path.push_str(&format!("%{b:02X}"));
+        }
+    }
+    path
+}
+
+/// The caller's `share_index` row on `shared`, as granting writes it. The stranger gets one
+/// too, without any relationship: a grant revoked in the graph before the index caught up,
+/// so their search must confirm the candidates and drop them.
+async fn index_share(f: &NodeFixture, role: NodeRole) {
+    if role == NodeRole::DriveOwner {
+        return;
+    }
+    let entry = ShareEntry {
+        tenant: f.world.tenant(),
+        subject: Subject::User(SubjectId::new(&f.caller)),
+        node: f.shared.id,
+        role: role.grant().unwrap_or(ShareRole::Viewer),
+        shared_by: SubjectId::new(&f.drive_owner),
+        shared_at: rustdrive_application::ports::Clock::now(&*f.world.clock),
+    };
+    let mut tx = f.world.uow.begin().await.unwrap();
+    tx.share_index().upsert(&entry).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// Every role finds what it reads and nothing else; a search answers 200 for everyone (no
+/// 403 or 404: it names no target) and never counts what it hides.
+async fn search_table(backend: &Backend) -> Outcome {
+    let mut out = Outcome::default();
+    for role in NodeRole::ALL {
+        let f = NodeFixture::new(backend, role).await;
+        index_share(&f, role).await;
+        for row in search_rows() {
+            let reply = send(&f.app, TOKEN, &Call::get(search_path(&(row.query)(&f)))).await;
+            if !out.answered("listFiles", reply.status) {
+                continue;
+            }
+            let expected: Vec<&str> = match role.level() {
+                Some(_) => vec![(row.found)(&f).name.as_str()],
+                None => Vec::new(),
+            };
+            if let Err(why) = judge_search(&reply, &expected) {
+                out.failures
+                    .push(format!("search {} as {role:?}: {why}", row.what));
+            }
+        }
+        f.graph.clean_up().await;
+    }
+    out
+}
+
+fn judge_search(reply: &Reply, expected: &[&str]) -> Result<(), String> {
+    if reply.status != StatusCode::OK {
+        return Err(format!("expected 200, got {} {}", reply.status, reply.body));
+    }
+    let names: Vec<&str> = reply.body["files"]
+        .as_array()
+        .map(|files| files.iter().filter_map(|f| f["name"].as_str()).collect())
+        .unwrap_or_default();
+    let keys: Vec<&String> = reply
+        .body
+        .as_object()
+        .map_or(Vec::new(), |o| o.keys().collect());
+    if names != expected || keys != ["files"] {
+        return Err(format!("expected exactly {expected:?}, got {}", reply.body));
+    }
+    Ok(())
+}
+
+/// Every role × the search rows, over the in-memory graph.
+#[tokio::test]
+async fn search_returns_what_the_caller_reads() {
+    search_table(&Backend::Fake).await.finish("search table");
+}
+
+/// The same table over a live Pyloros (skipped without its settings).
+#[tokio::test]
+async fn search_returns_what_the_caller_reads_on_pyloros() {
+    let Some(backend) = pyloros() else {
+        return;
+    };
+    search_table(&backend)
+        .await
+        .finish("search table on Pyloros");
 }
 
 // ---------------------------------------------------------------------------------------------
