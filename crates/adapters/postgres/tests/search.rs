@@ -3,7 +3,8 @@
 //! the two must return the same nodes in the same order. A few cases also pin the expected
 //! names, so the two cannot agree on a wrong answer.
 //!
-//! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role allowed to create databases); skipped otherwise.
+//! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role allowed to create databases); skipped otherwise,
+//! or failed when `RUSTDRIVE_REQUIRE_DATABASE` is set.
 //! Each test runs in its own fresh database, dropped again afterwards.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
@@ -54,9 +55,23 @@ impl Drop for TestDb {
     }
 }
 
+/// The admin URL of the test server; `None` (with a `skipping` line) when it is unset. Panics
+/// instead when `RUSTDRIVE_REQUIRE_DATABASE` is set, so CI cannot pass these tests by skipping.
+fn database_url() -> Option<String> {
+    let url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok();
+    if url.is_none() {
+        assert!(
+            std::env::var_os("RUSTDRIVE_REQUIRE_DATABASE").is_none(),
+            "RUSTDRIVE_REQUIRE_DATABASE is set but RUSTDRIVE_TEST_DATABASE_URL is not"
+        );
+        eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL is not set");
+    }
+    url
+}
+
 async fn fresh_db() -> Option<TestDb> {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
+    let admin_url = database_url()?;
     let name = format!(
         "rd_test_search_{}_{}_{}",
         std::time::SystemTime::now()

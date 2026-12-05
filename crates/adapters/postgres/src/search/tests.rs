@@ -1,6 +1,6 @@
 //! The statement's shape and its plans (tasks 6.3, 6.5). The `EXPLAIN` tests need
-//! `RUSTDRIVE_TEST_DATABASE_URL` and skip without it; the behavior against the fake is in
-//! `tests/search.rs`.
+//! `RUSTDRIVE_TEST_DATABASE_URL` and skip without it (or fail, when `RUSTDRIVE_REQUIRE_DATABASE`
+//! is set); the behavior against the fake is in `tests/search.rs`.
 
 use rustdrive_application::ports::{SearchOrder, SearchScope};
 use rustdrive_domain::{DriveId, FilterAst, NodeId, SubjectId, TenantId};
@@ -82,8 +82,22 @@ impl Drop for PlanDb {
     }
 }
 
+/// The admin URL of the test server; `None` (with a `skipping` line) when it is unset. Panics
+/// instead when `RUSTDRIVE_REQUIRE_DATABASE` is set, so CI cannot pass these tests by skipping.
+fn database_url() -> Option<String> {
+    let url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok();
+    if url.is_none() {
+        assert!(
+            std::env::var_os("RUSTDRIVE_REQUIRE_DATABASE").is_none(),
+            "RUSTDRIVE_REQUIRE_DATABASE is set but RUSTDRIVE_TEST_DATABASE_URL is not"
+        );
+        eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL is not set");
+    }
+    url
+}
+
 async fn fresh_db() -> Option<PlanDb> {
-    let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
+    let admin_url = database_url()?;
     let name = format!(
         "rd_test_search_plan_{}_{}",
         std::time::SystemTime::now()
