@@ -9,7 +9,7 @@ object IDs at a random point and deletes the relationships it wrote, so the dev 
 as it was.
 
 Usage: python3 tests/pyloros/authz_matrix.py [--env-file PATH] [--pyloros-url URL] [--keep]
-       [-- extra cargo test arguments]
+       [-- test binary arguments, e.g. --nocapture or a test name]
 Needs the operator's and the service client's credentials in the env file
 (deploy/pyloros/seed-dev.sh writes them) and the cyberauth CLI (on PATH or $CYBERAUTH).
 """
@@ -38,7 +38,7 @@ from pyloros_cli import (  # noqa: E402
     admin_session,
     read_env,
 )
-from rebac_contract import service_client  # noqa: E402
+from rebac_contract import cargo_command, service_client  # noqa: E402
 from test_rebac_model import Fixtures  # noqa: E402
 
 # The test targets: the matrix, and the listing perf budget (which skips without
@@ -54,11 +54,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--env-file", type=Path, default=Path(os.environ.get("RUSTDRIVE_ENV_FILE", DEFAULT_ENV_FILE)))
     parser.add_argument("--pyloros-url", help=f"default: $PYLOROS_URL, the env file, then {DEFAULT_PYLOROS_URL}")
     parser.add_argument("--keep", action="store_true", help="keep the test users")
-    parser.add_argument("cargo_args", nargs="*", help="passed to cargo test after the defaults")
+    parser.add_argument("test_args", nargs="*", help="passed to the test binary (after cargo test's --)")
     return parser.parse_args(argv)
 
 
-def cargo_test(url: str, client: tuple[str, str], users: list[str], extra: list[str]) -> int:
+def cargo_test(url: str, client: tuple[str, str], users: list[str], test_args: list[str]) -> int:
     env = {
         **os.environ,
         "RUSTDRIVE_TEST_PYLOROS_URL": url,
@@ -69,7 +69,7 @@ def cargo_test(url: str, client: tuple[str, str], users: list[str], extra: list[
     }
     status = 0
     for package, target in TARGETS:
-        command = ["cargo", "test", "--locked", "-p", package, "--test", target, *extra]
+        command = cargo_command(package, target, test_args)
         print("+ " + " ".join(command), flush=True)
         status = subprocess.run(command, cwd=ROOT, env=env, check=False).returncode or status
     return status
@@ -87,7 +87,7 @@ def run(args: argparse.Namespace) -> int:
         users = [fixtures.user(f"matrix-{name}") for name in USERS]
         if args.keep:
             print(f"kept: users {' '.join(users)}")
-        return cargo_test(url, client, users, args.cargo_args)
+        return cargo_test(url, client, users, args.test_args)
 
 
 def main(argv: list[str] | None = None) -> int:
