@@ -71,17 +71,24 @@ pub fn health_router(health: ApiState) -> Router {
     health::routes(health)
 }
 
+/// The scopes REST routes ask for: `rustdrive:share` is an MCP-only scope (phase 4b C4).
+pub const REST_SCOPES: [rustdrive_domain::Scope; 3] = [
+    rustdrive_domain::Scope::Read,
+    rustdrive_domain::Scope::Write,
+    rustdrive_domain::Scope::Admin,
+];
+
 /// The api role's protected-resource document (RFC 9728) at
 /// `/.well-known/oauth-protected-resource`, from which `rustdrive login --server` learns the
-/// issuer and the CLI's client ID (phase 4b C10). `resource` is the api's public URL; every
-/// REST scope is listed. Merged into the api router by the binary.
+/// issuer and the CLI's client ID (phase 4b C10). `resource` is the api's public URL; the
+/// [`REST_SCOPES`] are listed. Merged into the api router by the binary.
 pub fn protected_resource_router(
     resource: &str,
     issuer: &str,
     cli_client_id: Option<String>,
 ) -> Router {
     use rustdrive_api_types::oauth::ProtectedResourceMetadata;
-    let scopes = rustdrive_domain::Scope::ALL.map(rustdrive_domain::Scope::as_str);
+    let scopes = REST_SCOPES.map(rustdrive_domain::Scope::as_str);
     let mut document = ProtectedResourceMetadata::new(resource, issuer, &scopes);
     document.resource_name = Some("Rustdrive API".to_owned());
     document.rustdrive_cli_client_id = cli_client_id;

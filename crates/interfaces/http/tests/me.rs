@@ -126,10 +126,10 @@ async fn the_protected_resource_document_names_issuer_and_cli_client() {
         document.rustdrive_cli_client_id.as_deref(),
         Some("rustdrive-cli")
     );
-    assert!(
-        document
-            .scopes_supported
-            .contains(&"rustdrive:read".to_owned())
+    // Only the scopes REST routes ask for: never the MCP-only `rustdrive:share`.
+    assert_eq!(
+        document.scopes_supported,
+        ["rustdrive:read", "rustdrive:write", "rustdrive:admin"]
     );
     let router = protected_resource_router("https://d", "https://id", None);
     let (_, body, _) = get(router, "/.well-known/oauth-protected-resource", None).await;
