@@ -128,6 +128,10 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `file_requests.max_file_bytes` | `1073741824` | | Largest file one file-request upload may carry (1 GiB), whatever the request allows |
 | `file_requests.uploads_per_minute` | `10` | | Uploads allowed per client address per minute, across file requests; then 429 `rate_limited` with `Retry-After` |
 | `file_requests.request_uploads_per_minute` | `60` | | Uploads allowed into one file request per minute, from every client together; then 429 `rate_limited` with `Retry-After` |
+| `metadata.max_doc_bytes` | `65536` | | Largest metadata document per namespace, in serialized JSON bytes; a larger write is 413 `payload_too_large`. Values above 64 KiB are capped at 64 KiB |
+| `search.batch_size` | `200` | | Search candidates read per batch; each batch is confirmed by one authorization round before results are returned |
+| `search.max_batches` | `5` | | Batches one search request examines before it returns a partial page with a `nextPageToken` |
+| `search.max_share_roots` | `10000` | | Most nodes shared with the caller (directly, through groups or the organization) that a search scope includes, as for Shared with me |
 | `virus_scan.backend` | `clamav` | | What scans file-request uploads before they leave quarantine: `clamav` (clamd) or `fake` (flags the EICAR test string only and releases everything else; refused at startup unless `virus_scan.allow_fake` is set) |
 | `virus_scan.clamd_addr` | `127.0.0.1:3310` | | `clamav`: `host:port` of clamd |
 | `virus_scan.timeout_seconds` | `360` | | Deadline for each step of a scan: connecting, sending each chunk, and clamd's verdict after the last byte; a timeout retries the `virus_scan` job. Must exceed clamd's `MaxScanTime` (compose: 300 s). See [Virus scanning](#virus-scanning) |

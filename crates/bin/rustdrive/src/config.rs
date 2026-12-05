@@ -18,6 +18,9 @@ use rustdrive_application::Settings;
 use rustdrive_application::audit::{CheckpointPolicy, DEFAULT_BATCH, VerifyPolicy};
 use rustdrive_application::usecases::file_requests::FileRequestSettings;
 use rustdrive_application::usecases::links::{LinkSettings, PasswordChecks};
+use rustdrive_application::usecases::metadata::MetadataSettings;
+use rustdrive_application::usecases::search::SearchSettings;
+use rustdrive_domain::metadata::MAX_DOC_BYTES;
 use rustdrive_domain::{DepthLimit, Rate};
 
 use crate::roles::{Role, RoleSet};
@@ -49,6 +52,8 @@ pub struct Config {
     pub authz: AuthzConfig,
     pub links: LinksConfig,
     pub file_requests: FileRequestsConfig,
+    pub metadata: MetadataConfig,
+    pub search: SearchConfig,
     pub virus_scan: VirusScanConfig,
     pub observability: ObservabilityConfig,
     pub shutdown: ShutdownConfig,
@@ -456,6 +461,43 @@ impl Default for FileRequestsConfig {
     }
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetadataConfig {
+    /// Largest metadata document in serialized bytes; at most 64 KiB (65536).
+    pub max_doc_bytes: u64,
+}
+
+impl Default for MetadataConfig {
+    fn default() -> Self {
+        Self {
+            max_doc_bytes: MAX_DOC_BYTES as u64,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SearchConfig {
+    /// Candidates read per batch before their authorization check.
+    pub batch_size: u32,
+    /// Batches per search request before a partial page is returned.
+    pub max_batches: u32,
+    /// Most share roots in a caller's search scope.
+    pub max_share_roots: u32,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        let d = SearchSettings::default();
+        Self {
+            batch_size: d.batch_size,
+            max_batches: d.max_batches,
+            max_share_roots: d.max_share_roots,
+        }
+    }
+}
+
 /// What scans file-request uploads before they leave quarantine (decision B10).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -649,6 +691,26 @@ impl Config {
             audit_verify: self.audit_verify_policy(),
             links: self.link_settings(),
             file_requests: self.file_request_settings(),
+            metadata: self.metadata_settings(),
+            search: self.search_settings(),
+        }
+    }
+
+    /// The metadata document cap: between 1 byte and the 64 KiB the API promises.
+    pub fn metadata_settings(&self) -> MetadataSettings {
+        let max = usize::try_from(self.metadata.max_doc_bytes).unwrap_or(MAX_DOC_BYTES);
+        MetadataSettings {
+            max_doc_bytes: max.clamp(1, MAX_DOC_BYTES),
+        }
+    }
+
+    /// The search batch sizes and caps; each at least 1.
+    pub fn search_settings(&self) -> SearchSettings {
+        let c = &self.search;
+        SearchSettings {
+            batch_size: c.batch_size.max(1),
+            max_batches: c.max_batches.max(1),
+            max_share_roots: c.max_share_roots.max(1),
         }
     }
 
@@ -903,6 +965,19 @@ mod tests {
             .push("https://app.example.com/".into());
         let err = config.cors_origins().unwrap_err().to_string();
         assert!(err.contains("https://app.example.com/"), "{err}");
+    }
+
+    #[test]
+    fn metadata_and_search_settings_are_bounded() {
+        let mut config = Config::default();
+        assert_eq!(config.metadata_settings().max_doc_bytes, MAX_DOC_BYTES);
+        assert_eq!(config.search_settings(), SearchSettings::default());
+        config.metadata.max_doc_bytes = 1 << 20;
+        config.search.batch_size = 0;
+        assert_eq!(config.metadata_settings().max_doc_bytes, MAX_DOC_BYTES);
+        assert_eq!(config.search_settings().batch_size, 1);
+        config.metadata.max_doc_bytes = 1024;
+        assert_eq!(config.app_settings().metadata.max_doc_bytes, 1024);
     }
 
     #[test]
