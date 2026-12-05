@@ -46,7 +46,10 @@ fn every_refused_filter_fails_inside_the_query() {
 fn the_field_table_names_every_field() {
     for spec in &FIELDS {
         let row = format!("| `{}` |", spec.syntax);
-        assert!(DOC.contains(&row), "docs/api/search.md has no row for {row}");
+        assert!(
+            DOC.contains(&row),
+            "docs/api/search.md has no row for {row}"
+        );
         assert!(parse(spec.example).is_ok(), "{}", spec.example);
     }
 }
