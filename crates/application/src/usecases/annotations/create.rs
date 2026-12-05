@@ -38,7 +38,7 @@ pub async fn create_annotation(
     access::authorize_node(s, ctx, cmd.file, Access::Comment).await?;
 
     let mut tx = s.uow.begin().await?;
-    let file = load_file(tx.as_mut(), ctx.tenant, cmd.file, false).await?;
+    let file = load_file(tx.as_mut(), ctx.tenant, cmd.file, true).await?;
     ensure_live(&file)?;
     let version = file
         .current_version
