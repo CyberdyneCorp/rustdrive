@@ -75,7 +75,7 @@ Cross-change dependencies: 4b wave 2 starts after 4a W1-CORE merged (C6). 4c wav
 - Owns `docs/mcp.md`, `docs/cli.md` (every command, `--json` shapes, the exit-code table) and `cli/tests/e2e_docs.rs` that runs its examples, the named steps in `cli.yml` and making it a required check, migrations 0775–0779 if any, `ROADMAP.md` (4b row).
 - Verify: an MCP inspector connected to a served `mcp` role by following the doc (2.8); every `docs/cli.md` example runs in the e2e suite (3.8); MCP tool tests and the CLI suite green against the compose stack (4.1); `openspec validate --all --strict`, clippy, `cargo test` (4.2).
 
-Critical path: W1-CORE → W2-MCP-READ → W3-GATE. W1-PYLOROS gates wave 2's MCP streams only if role claims are missing. Peak parallelism is 3 agents in wave 1 and 4 in wave 2.
+Critical path: W1-CORE → W2-MCP-READ → W3-GATE. W1-PYLOROS gated wave 2's MCP streams only if role claims were missing; they are present (section 4 item 1). Peak parallelism is 3 agents in wave 1 and 4 in wave 2.
 
 ## 3. External prerequisites
 
@@ -85,12 +85,13 @@ Critical path: W1-CORE → W2-MCP-READ → W3-GATE. W1-PYLOROS gates wave 2's MC
 | 4a W1-CORE merged | 2.5 | `MetadataWriter::Protocol` (4a C11) before wave 2 starts |
 | `PYLOROS_READ_TOKEN` secret | 2.7, 4.1 | As in phases 2–3; without it the `/mcp` contract test and the live device-flow run skip, and 2.7 cannot be ticked |
 | Pyloros features | 2.1, 2.7, 3.1 | Dynamic client registration and resource indicators (RFC 8707) for `/mcp`; the device grant for `rustdrive-cli` (registered by `setup.py`); token revocation (RFC 7009) for `logout` |
+| Pyloros service settings | 2.1, 2.7 | Every Pyloros that serves MCP clients, production included, needs `OAUTH_DCR_ENABLED=true` and `PYLOROS_CONSENT_UI_PATH` pointing at `deploy/pyloros/consent-ui.json` (set in `deploy/compose.yaml`); without them registration is off and authorize answers 503 |
 | MCP inspector | 2.8 | `@modelcontextprotocol/inspector` (pinned) for the manual doc check; an MCP-capable agent for the doc's walkthrough |
 | Docker Desktop (local) | 3.x, 4.1 | The compose stack for end-to-end runs |
 
 ## 4. Design deltas found while planning
 
-1. **Role claims in `/mcp` tokens are unconfirmed.** `setup.py` notes that the service client's role catalog reaches user tokens because they share the API audience; `/mcp` tokens have audience `rustdrive-mcp`, so Pyloros may omit role claims and every call would be 503 `role_claims_missing`. W1-PYLOROS settles it; if they are missing, the options are a Pyloros change or 4a's `RoleDirectory` (4a C2) for `/mcp` tokens. Open question for the user.
+1. **Role claims in `/mcp` tokens: settled by W1-PYLOROS, no fallback needed.** `setup.py` notes that the service client's role catalog reaches user tokens because they share the API audience; `/mcp` tokens have audience `rustdrive-mcp`, so Pyloros might have omitted role claims and every call would be 503 `role_claims_missing`. `tests/pyloros/test_mcp_resource.py` shows, for the seeded member, admin and guest, that a `rustdrive-mcp` token and its refresh carry the organization in `org` and `orgs` and `<rustdrive-service id>:<role>` in `org_roles`, which is all the authenticator reads. `org_permissions` is `{}` (no admin client has that audience); product permissions come from the static role table (decision A4), so permissions granted in Pyloros outside that table apply to `/api` tokens only. Neither a Pyloros change nor 4a's `RoleDirectory` is needed. The same test found that dynamic client registration was not enabled (see section 3, Pyloros service settings).
 2. **D-4b.1 kept MCP sessions implicit.** rmcp's default stateful mode pins a session to one node. Resolved by C2.
 3. **D-4b.2 used "the same JWKS verifier as phase 1 (`AuthPort`)"** with one audience; the verifier is configured for `identity.audience`. Resolved by C3 (a second verifier).
 4. **`rustdrive:share` is registered in Pyloros but not in `domain::Scope`**, so the claims mapper drops it today. Resolved by C4.
