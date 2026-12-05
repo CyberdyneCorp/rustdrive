@@ -2,16 +2,24 @@
 //! scope `rustdrive:admin` and the `drive.admin.metadata_schemas` permission; any member reads
 //! them (the web app builds its forms from them).
 
+use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::metadata::{
     GetMetadataSchemaQuery, MetadataSchema, MetadataSchemaList, RegisterMetadataSchemaRequest,
 };
+use rustdrive_application::usecases::metadata_schemas as uc;
+use rustdrive_domain as domain;
 
+use super::permissions::page_request;
 use super::prelude::*;
 use crate::auth::AdminMetadataSchemas;
+use crate::conventions::{PageTokens, QueryBinding};
+use crate::state::AppState;
 
 /// Register the namespace's next schema version; later writes to the namespace are validated
-/// against it. A schema that is itself invalid is 422 `schema_violation`.
+/// against it; documents already stored keep the version they were validated against. A schema
+/// that is not valid draft 2020-12, or whose `$ref` points outside the schema itself, is 422
+/// `schema_violation` (nothing is ever fetched); one over 64 KiB is 413.
 #[utoipa::path(
     post,
     path = "/v1/metadata-schemas",
@@ -25,10 +33,12 @@ use crate::auth::AdminMetadataSchemas;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn register_metadata_schema(
-    _caller: RequireScope<Admin, AdminMetadataSchemas>,
-    ApiJson(_body): ApiJson<RegisterMetadataSchemaRequest>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Admin, AdminMetadataSchemas>,
+    ApiJson(body): ApiJson<RegisterMetadataSchemaRequest>,
 ) -> ApiResult<(StatusCode, Json<MetadataSchema>)> {
-    Err(ApiError::not_implemented("metadata_schemas.register"))
+    let schema = uc::register_schema(&app.services, &ctx, &body.namespace, body.schema).await?;
+    Ok((StatusCode::CREATED, Json(schema_dto(schema))))
 }
 
 /// The latest schema of each namespace.
@@ -45,10 +55,22 @@ pub(crate) async fn register_metadata_schema(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_metadata_schemas(
-    _caller: RequireScope<Read>,
-    ApiQuery(_query): ApiQuery<PageQuery>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Read>,
+    tokens: PageTokens,
+    ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<MetadataSchemaList>> {
-    Err(ApiError::not_implemented("metadata_schemas.list"))
+    let binding = QueryBinding::new("metadata_schemas.list");
+    let now = app.services.clock.now();
+    let page = page_request(&tokens, &ctx, &binding, query, now)?;
+    let schemas = uc::list_schemas(&app.services, &ctx, &page).await?;
+    Ok(Json(MetadataSchemaList {
+        next_page_token: schemas
+            .next
+            .map(|c| tokens.sign(ctx.tenant, &binding, &c, now))
+            .transpose()?,
+        schemas: schemas.items.into_iter().map(schema_dto).collect(),
+    }))
 }
 
 /// One namespace's schema: the latest version, or `version`.
@@ -65,9 +87,21 @@ pub(crate) async fn list_metadata_schemas(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_metadata_schema(
-    _caller: RequireScope<Read>,
-    ApiPath(_namespace): ApiPath<String>,
-    ApiQuery(_query): ApiQuery<GetMetadataSchemaQuery>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Read>,
+    ApiPath(namespace): ApiPath<String>,
+    ApiQuery(query): ApiQuery<GetMetadataSchemaQuery>,
 ) -> ApiResult<Json<MetadataSchema>> {
-    Err(ApiError::not_implemented("metadata_schemas.get"))
+    let schema = uc::get_schema(&app.services, &ctx, &namespace, query.version).await?;
+    Ok(Json(schema_dto(schema)))
+}
+
+fn schema_dto(schema: domain::MetadataSchema) -> MetadataSchema {
+    MetadataSchema {
+        namespace: schema.namespace.as_str().to_owned(),
+        version: schema.version,
+        schema: schema.schema,
+        created_by: schema.created_by.as_str().to_owned(),
+        created_at: schema.created_at,
+    }
 }
