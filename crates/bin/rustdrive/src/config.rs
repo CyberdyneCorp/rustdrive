@@ -464,7 +464,7 @@ impl Default for FileRequestsConfig {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MetadataConfig {
-    /// Largest metadata document in serialized bytes; at most 64 KiB (65536).
+    /// Largest metadata document in serialized bytes; 1 to 64 KiB (65536).
     pub max_doc_bytes: u64,
 }
 
@@ -476,14 +476,21 @@ impl Default for MetadataConfig {
     }
 }
 
+/// The largest `search.batch_size` accepted: ten `check_bulk` calls of 100.
+pub const MAX_SEARCH_BATCH_SIZE: u32 = 1_000;
+/// The largest `search.max_batches` accepted.
+pub const MAX_SEARCH_BATCHES: u32 = 20;
+/// The largest `search.max_share_roots` accepted: the bound decision C8 promises.
+pub const MAX_SEARCH_SHARE_ROOTS: u32 = 10_000;
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SearchConfig {
-    /// Candidates read per batch before their authorization check.
+    /// Candidates read per batch before their authorization check; 1 to 1000.
     pub batch_size: u32,
-    /// Batches per search request before a partial page is returned.
+    /// Batches per search request before a partial page is returned; 1 to 20.
     pub max_batches: u32,
-    /// Most share roots in a caller's search scope.
+    /// Most share roots in a caller's search scope; 1 to 10000.
     pub max_share_roots: u32,
 }
 
@@ -820,10 +827,55 @@ impl Config {
         if needs_db {
             self.ensure_safe_backends()?;
         }
-        if self.links.max_expiry_days > MAX_LINK_EXPIRY_DAYS {
-            return Err(ConfigError::Invalid(format!(
-                "links.max_expiry_days must be at most {MAX_LINK_EXPIRY_DAYS}"
-            )));
+        self.ensure_limits_in_range()
+    }
+
+    /// The numeric limits whose out-of-range value would silently change what the API
+    /// promises, as `(key, value, min, max)`.
+    fn bounded_limits(&self) -> [(&'static str, u64, u64, u64); 5] {
+        let search = &self.search;
+        [
+            (
+                "links.max_expiry_days",
+                self.links.max_expiry_days,
+                0,
+                MAX_LINK_EXPIRY_DAYS,
+            ),
+            (
+                "metadata.max_doc_bytes",
+                self.metadata.max_doc_bytes,
+                1,
+                MAX_DOC_BYTES as u64,
+            ),
+            (
+                "search.batch_size",
+                search.batch_size.into(),
+                1,
+                MAX_SEARCH_BATCH_SIZE.into(),
+            ),
+            (
+                "search.max_batches",
+                search.max_batches.into(),
+                1,
+                MAX_SEARCH_BATCHES.into(),
+            ),
+            (
+                "search.max_share_roots",
+                search.max_share_roots.into(),
+                1,
+                MAX_SEARCH_SHARE_ROOTS.into(),
+            ),
+        ]
+    }
+
+    /// Refuses a limit outside its range instead of clamping it silently.
+    fn ensure_limits_in_range(&self) -> Result<(), ConfigError> {
+        for (key, value, min, max) in self.bounded_limits() {
+            if !(min..=max).contains(&value) {
+                return Err(ConfigError::Invalid(format!(
+                    "{key} must be between {min} and {max}, not {value}"
+                )));
+            }
         }
         Ok(())
     }
@@ -1341,6 +1393,66 @@ mod tests {
         c.links.max_expiry_days = 10_000_000;
         let err = c.validate_for(&roles).unwrap_err().to_string();
         assert!(err.contains("links.max_expiry_days"), "{err}");
+    }
+
+    /// Metadata and search limits outside their range stop startup instead of being clamped:
+    /// a document cap above the 64 KiB the API promises, more share roots than decision C8
+    /// allows, or unbounded batches.
+    #[test]
+    fn metadata_and_search_limits_out_of_range_stop_startup() {
+        type Change = fn(&mut Config);
+        let roles: RoleSet = "api".parse().unwrap();
+        let config = |change: Change| {
+            let mut c = Config::default();
+            c.identity.issuer = Some("https://id.example.com".into());
+            c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+            c.blob.endpoint = Some("https://s3".into());
+            c.blob.access_key_id = Some("k".into());
+            c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+            c.virus_scan.allow_fake = true;
+            change(&mut c);
+            c.validate_for(&roles).err().map(|e| e.to_string())
+        };
+        assert_eq!(config(|_| {}), None);
+        assert_eq!(
+            config(|c| {
+                c.metadata.max_doc_bytes = 65_536;
+                c.search.batch_size = MAX_SEARCH_BATCH_SIZE;
+                c.search.max_batches = MAX_SEARCH_BATCHES;
+                c.search.max_share_roots = MAX_SEARCH_SHARE_ROOTS;
+            }),
+            None
+        );
+        let invalid: [(Change, &str); 6] = [
+            (
+                |c| c.metadata.max_doc_bytes = 65_537,
+                "metadata.max_doc_bytes must be between 1 and 65536, not 65537",
+            ),
+            (
+                |c| c.metadata.max_doc_bytes = 0,
+                "metadata.max_doc_bytes must be between 1 and 65536, not 0",
+            ),
+            (
+                |c| c.search.max_share_roots = 10_001,
+                "search.max_share_roots must be between 1 and 10000, not 10001",
+            ),
+            (
+                |c| c.search.batch_size = 1_001,
+                "search.batch_size must be between 1 and 1000, not 1001",
+            ),
+            (
+                |c| c.search.batch_size = 0,
+                "search.batch_size must be between 1 and 1000, not 0",
+            ),
+            (
+                |c| c.search.max_batches = 21,
+                "search.max_batches must be between 1 and 20, not 21",
+            ),
+        ];
+        for (change, message) in invalid {
+            let err = config(change).unwrap_or_default();
+            assert!(err.contains(message), "{err}");
+        }
     }
 
     #[test]
