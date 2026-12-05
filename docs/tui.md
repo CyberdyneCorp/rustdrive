@@ -8,12 +8,27 @@ The TUI is behind the `tui` cargo feature of the `rustdrive` binary, off by defa
 
 ```sh
 cargo build --release -p rustdrive --features tui
+target/release/rustdrive --server https://drive.example.com tui
 target/release/rustdrive tui --demo
 ```
 
 Without the feature, `rustdrive --help` lists no `tui` subcommand and `rustdrive tui` is an unknown subcommand.
 
-The TUI cannot connect to a server yet: sign-in (stored tokens from `rustdrive login` and an in-UI device-flow login) comes with the login screen. Until then `rustdrive tui` exits with an explanation, and `rustdrive tui --demo` opens it on a built-in sample drive served by the in-memory fake remote. The TUI reads no server configuration (`--config`, `RUSTDRIVE_*`).
+Like every client command, the TUI takes the server from `--server` (or `RUSTDRIVE_SERVER`) and the organization from `--org` (or `RUSTDRIVE_ORG`, sent as `X-Rustdrive-Tenant` when the token names several); without a server it exits with an explanation before touching the terminal. `rustdrive tui --demo` opens it on a built-in sample drive served by the in-memory fake remote. It reads no server configuration (`--config`, `RUSTDRIVE_DATABASE__*` and the like).
+
+## Signing in
+
+The TUI uses the session `rustdrive login` stores (the OS keychain, or `~/.config/rustdrive/tokens.json`), refreshing and rotating its tokens there, so the CLI and the TUI share one sign-in. With a stored session it opens the browser on the personal drive and asks `GET /v1/me` for the caller's permissions, which decide the actions offered (C8). Without one it opens the sign-in page and starts the OAuth device flow at once: the page shows the verification URL and user code (and the URL with the code filled in, when the issuer offers it) until the code is approved in a browser, then saves the session where `rustdrive login` would and opens the browser. `Enter` asks for a fresh code, or tries again after a failure. A session that ends while the TUI runs (a 401) returns to the sign-in page. No screen ever shows a token or the device code.
+
+## Browser and transfers
+
+The browser has two panes: a local directory (the current directory at start) on the left and a folder of the personal drive on the right, each with name, size and modification date; `*` marks a shared node (the listing does not report sharing yet, so the marker stays off for server listings). The remote pane shows what the server lists, which is only what the caller can read. `j`/`k`, `g g`/`G`, `l`/`Enter` and `h`/`Backspace` act on the focused pane, whose cursor is `>` (the other pane's is `-`); `Tab` switches panes.
+
+`c` copies the selected file to the other pane's open folder: an upload from the local pane, a download from the remote pane. Transfers go to the queue page (`2`), which runs them one at a time, one chunk per request, and shows each item's direction, progress bar, percentage, size and state (queued, running, paused, failed with the server's error, done, cancelled) above the total progress. `Space` pauses or resumes the selected item and `x` cancels it (discarding the server's upload or the partial download). A finished transfer refreshes the pane showing its destination.
+
+- **Uploads** are tus uploads in the server's chunk multiple. They resume through the resume cache `rustdrive cp` uses (`~/.cache/rustdrive/uploads.json`, keyed by the file's path, size, modification time, SHA-256 and destination): starting or resuming an upload asks the server's offset and continues from there. When the CLI and the TUI race on one upload, the loser's chunk fails with 409 `offset_mismatch`, and resuming the failed item asks the offset again.
+- **Downloads** write `<name>.part` beside the destination with ranged requests and rename it once complete; resuming continues from the partial file's length.
+- **Restarts**: the unfinished transfers are saved in `~/.cache/rustdrive/tui-queue.json` (per server) whenever the set changes. A restarted TUI lists them as paused; resuming an upload continues from the server's offset.
 
 ## Architecture
 
@@ -28,7 +43,7 @@ Elm-style (decision D-4c.1), so screens are plain Rust that tests can drive with
 | Commands | `src/cmd.rs` | The remote work `update` asks for, one variant per screen |
 | Runtime | `src/runtime.rs` | The Termite adapter: terminal input to messages, commands on Termite workers, re-rendering |
 | Keys | `src/keys.rs` | The key-binding table: action, keys, screens, required permission |
-| Remote | `src/remote/` | The `Remote` trait the commands call, its view-model types and error classification, and the in-memory fake |
+| Remote | `src/remote/` | The `Remote` trait the commands call, its view-model types and error classification, the in-memory fake (`fake.rs`, `fake/<area>.rs`) and the REST implementation (`http/<area>.rs`) |
 | Screens | `src/screens/<name>.rs` | Each screen's `State`, `Msg`, `Cmd`, `update`, `run` and `view` |
 
 Termite types appear only in `runtime.rs` and the `view` functions, so a Termite upgrade stays in those files.
@@ -52,6 +67,7 @@ Remote calls fail with a `RemoteError`, classified by how the UI reacts:
 | `RateLimited` | 429 (`rate_limited`) | A warning to retry, with `Retry-After` when sent |
 | `Rejected` | Any other error answer | Shows the server's message (forms show it inline) |
 | `Unreachable`, `Protocol` | No answer, or an unusable one | A warning or an error |
+| `Local` | None: the local disk failed | Shows an error |
 
 The server decides authorization; the TUI never filters or grants anything itself. Listings show what the server returns, which is only what the caller can read. Actions gated by a permission (audit verify needs `drive.admin.audit`) are offered only when `GET /v1/me` lists it, and the server still enforces it.
 
@@ -68,6 +84,7 @@ The full table, generated from `src/keys.rs` and equal to the command palette's 
 - `update` unit tests in each module (`cargo test -p rustdrive-tui`), on plain state and messages.
 - `tests/runtime.rs` drives the runtime on a headless Termite session and the fake remote: keys reach `update`, commands run on workers and the frame shows the result.
 - Replay tests per screen (`tests/replay_<screen>.rs`) compare styled-frame snapshots in `tests/snapshots/<screen>/`. Accept reviewed changes with `TERMITE_UPDATE_SNAPSHOTS=1`; with `CI` set a missing snapshot fails instead of being recorded.
+- `tests/e2e_smoke.rs` runs the TUI against a served node: a stored session, an upload stopped after its first chunk, a restart, the resume from the server's offset and the uploaded bytes. It needs `RUSTDRIVE_TEST_SERVER` and `RUSTDRIVE_TEST_TOKEN` and skips without them; `tui.yml`'s smoke job serves an `api,worker` node with the test issuer and runs it.
 - `tests/termite_pin.rs` checks that `Cargo.lock`, `crates/tui/TERMITE_LICENSE.md` and this document name the same Termite tag, commit and license.
 
 `crates/tui` is a workspace member, so `ci.yml` runs all of these. `.github/workflows/tui.yml` adds release builds of `rustdrive` without the feature (its `--help` must not list `tui`) and with `--features tui` (it must), plus the binary's `tui_feature` test in both configurations. Its `termite-free` job runs `cargo tree` to check that the default `rustdrive` build and, once it exists, `rustdrive-cli` resolve no Termite crate, directly or transitively (task 1.4); `scripts/check_dependency_direction.py` also refuses a direct dependency of `rustdrive-cli` on Termite or `rustdrive-tui`.
