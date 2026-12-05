@@ -2,7 +2,7 @@
 
 ### Requirement: Annotations with typed anchors
 A user with `comment` on a file SHALL be able to create an annotation through `POST /v1/files/{id}/annotations` with an anchor and a JSON object body. The anchor type SHALL be one of:
-- `text_range` with `start` and `end` character offsets
+- `text_range` with `start` and `end` character offsets, counted in Unicode code points
 - `bbox` with `page` and normalized `x`, `y`, `w`, `h` between 0 and 1
 - `time_range` with `start_ms` and `end_ms`
 

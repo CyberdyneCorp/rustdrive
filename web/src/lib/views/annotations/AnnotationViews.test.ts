@@ -112,6 +112,23 @@ describe('textOffsets', () => {
 		expect(rangeOf(container, 15, 99)!.toString()).toBe('again');
 	});
 
+	it('counts code points, so an emoji before the selection is one character', () => {
+		const container = document.createElement('div');
+		container.innerHTML = '<p>🎉 party <em>🐙 time</em></p>';
+
+		// Code points: 🎉=0, ' '=1, p=2 ... ' '=7, 🐙=8, ' '=9, t=10.
+		const range = rangeOf(container, 2, 9)!;
+		expect(range.toString()).toBe('party 🐙');
+		expect(selectionOffsets(container, range)).toEqual({ start: 2, end: 9 });
+
+		const dom = document.createRange();
+		dom.setStart(container.querySelector('em')!.firstChild!, 3);
+		dom.setEnd(container.querySelector('em')!.firstChild!, 7);
+		expect(dom.toString()).toBe('time');
+		expect(selectionOffsets(container, dom)).toEqual({ start: 10, end: 14 });
+		expect(rangeOf(container, 10, 14)!.toString()).toBe('time');
+	});
+
 	it('ignores empty selections and selections that leave the container', () => {
 		const container = document.createElement('div');
 		container.textContent = 'inside';

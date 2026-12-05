@@ -1,14 +1,35 @@
 /**
  * Character offsets in the text shown by `container` (its text content, as for a text file's
- * `<pre>` or the rendered Markdown), to and from DOM ranges.
+ * `<pre>` or the rendered Markdown), to and from DOM ranges. A character is a Unicode code point
+ * (D-3.7 C17), as Rust's `chars()` and Python's `len` count, not a UTF-16 unit as the DOM counts:
+ * an emoji is one character, not two.
  */
+
+/** The number of code points in `text`. */
+function codePoints(text: string): number {
+	let count = 0;
+	for (const _ of text) count++;
+	return count;
+}
+
+/** The UTF-16 index of code point `points` of `text`; past the end it is the end. */
+function utf16Index(text: string, points: number): number {
+	let index = 0;
+	let passed = 0;
+	for (const char of text) {
+		if (passed === points) return index;
+		index += char.length;
+		passed++;
+	}
+	return index;
+}
 
 /** The offset of the DOM position (`node`, `offset`) from the start of `container`'s text. */
 function offsetOf(container: Node, node: Node, offset: number): number {
 	const range = container.ownerDocument!.createRange();
 	range.setStart(container, 0);
 	range.setEnd(node, offset);
-	return range.toString().length;
+	return codePoints(range.toString());
 }
 
 /** `start..end` of a selection inside `container`, or null when it is empty or reaches outside. */
@@ -28,8 +49,9 @@ function positionAt(container: Node, at: number): { node: Text; offset: number }
 	let passed = 0;
 	let last: Text | null = null;
 	for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-		if (at <= passed + node.length) return { node, offset: at - passed };
-		passed += node.length;
+		const length = codePoints(node.data);
+		if (at <= passed + length) return { node, offset: utf16Index(node.data, at - passed) };
+		passed += length;
 		last = node;
 	}
 	return last ? { node: last, offset: last.length } : null;

@@ -4862,7 +4862,7 @@
         "oneOf": [
           {
             "type": "object",
-            "description": "Characters `start..end` of the text, `start <= end`.",
+            "description": "Characters `start..end` of the text, counted in Unicode code points (an emoji is one),\n`start <= end`.",
             "required": [
               "start",
               "end",
