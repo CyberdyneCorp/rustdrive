@@ -1646,7 +1646,19 @@ const TOKEN_ADDRESSED: [&str; 4] = [
     "uploadToFileRequest",
 ];
 
-/// Every operation of the OpenAPI document is in a table above or token-addressed.
+/// Phase-4a contract stubs answering 501 to every authenticated caller (tested in
+/// `protocol_credentials.rs`). W2-CREDS and W2-S3-READ replace each with a row when they
+/// implement it.
+const PHASE_4A_STUBS: [&str; 6] = [
+    "createAccessKey",
+    "listAccessKeys",
+    "revokeAccessKey",
+    "listBucketAliases",
+    "createBucketAlias",
+    "deleteBucketAlias",
+];
+
+/// Every operation of the OpenAPI document is in a table above, token-addressed or a stub.
 #[test]
 fn every_operation_has_a_row() {
     let doc: Value =
@@ -1666,6 +1678,7 @@ fn every_operation_has_a_row() {
         "terminateUpload",
     ]);
     covered.extend(TOKEN_ADDRESSED);
+    covered.extend(PHASE_4A_STUBS);
     let mut missing = Vec::new();
     for item in doc["paths"].as_object().unwrap().values() {
         for op in item.as_object().unwrap().values() {

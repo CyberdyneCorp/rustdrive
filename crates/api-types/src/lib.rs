@@ -18,6 +18,9 @@ pub mod metadata;
 pub mod problem;
 pub mod sharing;
 pub mod versions;
+// Phase 4a.
+pub mod access_keys;
+pub mod bucket_aliases;
 
 pub use problem::{ErrorCode, Problem, SchemaViolation};
 

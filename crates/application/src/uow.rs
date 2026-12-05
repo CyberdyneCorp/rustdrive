@@ -22,12 +22,14 @@ use std::fmt;
 use async_trait::async_trait;
 
 use crate::error::AppError;
+use crate::not_wired::NotWired;
 use crate::ports::{
     AnnotationRepo, BlobRepo, CommentRepo, DriveRepo, EventReader, EventWriter, FileRequestRepo,
     GroupRepo, IdempotencyStore, JobQueue, LabelRepo, MemberDirectory, MetadataRepo,
     MetadataSchemaRepo, PermissionRepo, RebacBackfillRepo, RelationshipOutbox, ShareIndex,
     ShareLinkRepo, StarRepo, TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
 };
+use crate::ports::{BucketAliasRepo, CredentialStore, DavLockRepo, MultipartRepo, ObjectKeyIndex};
 
 #[async_trait]
 pub trait UnitOfWork: Send + Sync + fmt::Debug {
@@ -75,6 +77,30 @@ pub trait Tx: Send {
     fn annotations(&mut self) -> &mut dyn AnnotationRepo;
     /// Comments and their mentions.
     fn comments(&mut self) -> &mut dyn CommentRepo;
+
+    // Phase 4a. The defaults answer 501 until the stream owning each adapter overrides them
+    // (decision C3 of D-4a.6, see `crate::not_wired`); phase-4a task 5.2 removes them.
+
+    /// Access keys and app passwords.
+    fn credentials(&mut self) -> &mut dyn CredentialStore {
+        NotWired::get()
+    }
+    /// S3 bucket aliases.
+    fn bucket_aliases(&mut self) -> &mut dyn BucketAliasRepo {
+        NotWired::get()
+    }
+    /// WebDAV locks.
+    fn dav_locks(&mut self) -> &mut dyn DavLockRepo {
+        NotWired::get()
+    }
+    /// S3 multipart uploads and their staged parts.
+    fn s3_multipart(&mut self) -> &mut dyn MultipartRepo {
+        NotWired::get()
+    }
+    /// Key-order listing for S3.
+    fn object_keys(&mut self) -> &mut dyn ObjectKeyIndex {
+        NotWired::get()
+    }
 
     /// Commits. On error nothing was written.
     async fn commit(self: Box<Self>) -> Result<(), AppError>;

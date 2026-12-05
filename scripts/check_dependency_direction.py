@@ -14,6 +14,8 @@ Rules, read from `cargo metadata`:
   Only direct dependencies are visible here; the TUI workflow's `cargo tree` job covers the rest.
 - rustdrive-tui depends on no workspace crate but rustdrive-client: the TUI is a client of the
   REST API like the CLI (phase 4c, D-4c.1).
+- rustdrive-s3 and rustdrive-webdav depend only on rustdrive-domain and rustdrive-application:
+  the protocols reach storage through the use cases, never an adapter (phase 4a).
 
 Usage: scripts/check_dependency_direction.py [--manifest-path Cargo.toml]
 """
@@ -29,6 +31,8 @@ ALLOWED_CORE = {
     "rustdrive-application": {"rustdrive-domain", "rustdrive-crypto"},
     "rustdrive-api-types": set(),
     "rustdrive-tui": {"rustdrive-client"},
+    "rustdrive-s3": {"rustdrive-domain", "rustdrive-application"},
+    "rustdrive-webdav": {"rustdrive-domain", "rustdrive-application"},
 }
 
 

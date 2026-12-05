@@ -13,7 +13,7 @@ use crate::ports::BlobStore;
 use crate::ports::OutboxId;
 use crate::ports::hook_runner::{PreCommit, Verdict};
 use crate::uow::Tx;
-use crate::usecases::Services;
+use crate::usecases::{Services, locks};
 
 /// What a commit adds.
 pub(super) struct NewContent<'a> {
@@ -23,7 +23,8 @@ pub(super) struct NewContent<'a> {
 }
 
 /// Adds a version referencing `content.blob` (one more reference), makes it the current
-/// version of a new or existing file, appends the event and asks the pre-commit hook. A new
+/// version of a new or existing file, appends the event and asks the pre-commit hook. A WebDAV
+/// lock of someone else on the file (or, for a new file, its folder) is 423 `locked`. A new
 /// file's `parent` relationship is enqueued; the caller commits and delivers it.
 pub(super) async fn record_version(
     s: &Services,
@@ -36,8 +37,13 @@ pub(super) async fn record_version(
         blob,
         mime_type,
     } = content;
-    tx.blobs().add_refs(ctx.tenant, blob.id, 1).await?;
     let at = s.clock.now();
+    let target = match &placement {
+        Placement::NewFile { parent, .. } => parent.id,
+        Placement::NewVersion { file } => file.id,
+    };
+    locks::ensure_writable(tx, ctx, target, at).await?;
+    tx.blobs().add_refs(ctx.tenant, blob.id, 1).await?;
     let (node, version, pending) = match placement {
         Placement::NewFile { parent, name } => {
             let new = NewNode {

@@ -95,6 +95,7 @@ async fn seed_tenant_b(world: &FakeWorld) {
                     owner: alice.clone(),
                 },
                 name: "My Drive".into(),
+                slug: rustdrive_domain::DriveSlug::personal(drive),
                 root: root.id,
                 created_by: alice,
                 created_at: at,

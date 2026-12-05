@@ -83,6 +83,10 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
     shut_down(&config, &lifecycle, &stop_tx, tasks).await
 }
 
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 3"
+)]
 async fn start_roles(
     config: &Config,
     roles: &RoleSet,
@@ -99,6 +103,16 @@ async fn start_roles(
             }
             Role::Worker => {
                 let fut = run_worker(config, db, lifecycle.clone())?;
+                tasks.spawn(fut.instrument(span));
+            }
+            Role::S3 => {
+                let stopped = lifecycle.clone().stopped();
+                let fut = crate::protocols::run_s3(config, db, stopped).await?;
+                tasks.spawn(fut.instrument(span));
+            }
+            Role::Dav => {
+                let stopped = lifecycle.clone().stopped();
+                let fut = crate::protocols::run_dav(config, db, stopped).await?;
                 tasks.spawn(fut.instrument(span));
             }
             other => bail!("role `{other}` has no runner"),

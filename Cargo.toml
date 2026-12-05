@@ -16,12 +16,14 @@ members = [
     "crates/cli",
     "crates/blob-conformance",
     "crates/tui",
+    "crates/interfaces/s3",
+    "crates/interfaces/webdav",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.96"
 license = "LicenseRef-Proprietary"
 publish = false
 
@@ -103,6 +105,15 @@ ipnet = "2.12.3"
 # (`rustdrive_domain::metadata::merge_patch`); `libfuzzer-sys` is declared in `fuzz/`, outside
 # the workspace.
 jsonschema = { version = "0.64.1", default-features = false }
+# Phase 4a (S3 and WebDAV). `s3s` parses, verifies (SigV4) and serializes S3 over hyper 1;
+# `dav-server` handles the WebDAV methods, properties and `If` headers. dav-server's default
+# features bring its local filesystem and in-memory lock system, which rustdrive never uses
+# (D-4a.3), so only `proppatch` (dead properties, stored in `dav.props`) is kept. s3s 0.17
+# declares rust-version 1.96, which sets the workspace `rust-version`.
+rustdrive-s3 = { version = "0.1.0", path = "crates/interfaces/s3" }
+rustdrive-webdav = { version = "0.1.0", path = "crates/interfaces/webdav" }
+s3s = "0.17.0"
+dav-server = { version = "0.12.0", default-features = false, features = ["proppatch"] }
 
 [workspace.lints.cargo]
 # Phase-1 dependencies are declared up front so parallel streams never edit this file; crates

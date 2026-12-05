@@ -18,6 +18,11 @@ The system SHALL let an authenticated user create credentials for non-OAuth prot
 - **THEN** the system SHALL respond `403` with a problem+json body
 - **AND** no credential SHALL be created
 
+#### Scenario: Credential formats
+- **WHEN** a credential is created
+- **THEN** its key ID SHALL be `RDK` followed by 17 base32 characters (`A-Z`, `2-7`), unique across the deployment
+- **AND** an S3 secret access key SHALL be 40 characters and an app password 32 base32 characters
+
 ### Requirement: Credential scopes
 A credential SHALL support an optional read-only scope and an optional root folder. A credential scoped to a root folder SHALL only reach that folder's subtree. A read-only credential SHALL be refused every write. Scopes SHALL narrow access and never widen it: every request SHALL still pass the ReBAC check for the owning user.
 
@@ -37,8 +42,13 @@ A credential SHALL support an optional read-only scope and an optional root fold
 - **THEN** the write SHALL be denied by the ReBAC check
 
 #### Scenario: Scope root outside the user's access is refused
-- **WHEN** a user requests a key scoped to a folder they cannot read
-- **THEN** the system SHALL respond `403`
+- **WHEN** a user requests a key scoped to a folder they cannot read, or to a node of another tenant
+- **THEN** the system SHALL respond `404`, as for any node the caller cannot read
+- **AND** no credential SHALL be created
+
+#### Scenario: Scope root that is not a folder is refused
+- **WHEN** a user requests a key scoped to a file, or to a folder in the trash
+- **THEN** the system SHALL respond `400`
 - **AND** no credential SHALL be created
 
 ### Requirement: Revocation, expiry and last-used tracking
@@ -75,3 +85,7 @@ The system SHALL rate-limit failed authentication attempts per credential ID and
 #### Scenario: Repeated failures are throttled
 - **WHEN** a client sends more than the configured number of failed authentications within the window
 - **THEN** further attempts from that IP or for that key ID SHALL be refused with `429` (S3: `SlowDown`) until the window passes
+
+#### Scenario: Wrong S3 signatures count as failures
+- **WHEN** a client sends S3 requests for an existing key ID signed with a wrong secret
+- **THEN** each `SignatureDoesNotMatch` answer SHALL count as a failed authentication for that key ID and client IP

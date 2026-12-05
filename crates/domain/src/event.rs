@@ -139,6 +139,12 @@ event_kinds! {
     LabelCreated => "label.created", Hidden, true;
     LabelUpdated => "label.updated", Hidden, true;
     LabelDeleted => "label.deleted", Hidden, true;
+    // Phase 4a (decision C15 of D-4a.6): credential and bucket-alias changes are audited and
+    // never in the change feed.
+    AccessKeyCreated => "access_key.created", Hidden, true;
+    AccessKeyRevoked => "access_key.revoked", Hidden, true;
+    BucketAliasCreated => "bucket_alias.created", Hidden, true;
+    BucketAliasDeleted => "bucket_alias.deleted", Hidden, true;
 }
 
 impl fmt::Display for EventKind {
@@ -361,6 +367,20 @@ mod tests {
             "label.created",
             "label.updated",
             "label.deleted",
+        ] {
+            let kind = EventKind::parse(name).unwrap();
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden, "{name}");
+            assert!(kind.always_audited(), "{name}");
+        }
+    }
+
+    #[test]
+    fn phase_four_a_kinds_are_audited_and_hidden() {
+        for name in [
+            "access_key.created",
+            "access_key.revoked",
+            "bucket_alias.created",
+            "bucket_alias.deleted",
         ] {
             let kind = EventKind::parse(name).unwrap();
             assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden, "{name}");

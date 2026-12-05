@@ -4,6 +4,41 @@
  */
 
 export interface paths {
+    "/v1/access-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own credentials, newest first, without secrets. */
+        get: operations["listAccessKeys"];
+        put?: never;
+        /** Create an S3 access key or a WebDAV app password; the secret is in this response only. */
+        post: operations["createAccessKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/access-keys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a credential: its next request is refused on every node. */
+        delete: operations["revokeAccessKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/audit": {
         parameters: {
             query?: never;
@@ -50,6 +85,41 @@ export interface paths {
         /** Re-compute the hash chain and check checkpoint signatures. */
         post: operations["verifyAudit"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/bucket-aliases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The tenant's bucket aliases, by name. */
+        get: operations["listBucketAliases"];
+        put?: never;
+        /** Map a bucket name to a folder. */
+        post: operations["createBucketAlias"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/bucket-aliases/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove an alias; the folder is unchanged. */
+        delete: operations["deleteBucketAlias"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1025,6 +1095,39 @@ export interface components {
          * @enum {string}
          */
         Access: "read" | "comment" | "write" | "manage";
+        /** @description A credential as its owner sees it. The secret is never part of it. */
+        AccessKey: {
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            expiresAt?: string | null;
+            /**
+             * @description `RDK` and 17 base32 characters: the S3 access key ID or the WebDAV username. Also the
+             *     `{id}` of `DELETE /v1/access-keys/{id}`.
+             * @example RDKABCDEFGHIJKLMNOPQ
+             */
+            id: string;
+            kind: components["schemas"]["AccessKeyKind"];
+            label: string;
+            /**
+             * Format: date-time
+             * @description The last successful use, updated at most once a minute.
+             */
+            lastUsedAt?: string | null;
+            readOnly: boolean;
+            /** Format: uuid */
+            rootId?: string | null;
+        };
+        /**
+         * @description What a credential is for.
+         * @enum {string}
+         */
+        AccessKeyKind: "s3" | "webdav";
+        /** @description `GET /v1/access-keys`: the caller's own credentials, newest first. */
+        AccessKeyList: {
+            keys: components["schemas"]["AccessKey"][];
+            nextPageToken?: string | null;
+        };
         /**
          * @description Where an annotation or comment points. Requests send it as JSON and the server validates
          *     it, so an unknown type, a missing field, an end before its start or a box outside the unit
@@ -1106,6 +1209,19 @@ export interface components {
         };
         /** Format: binary */
         Binary: string;
+        BucketAlias: {
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            /** Format: uuid */
+            folderId: string;
+            name: string;
+        };
+        /** @description `GET /v1/admin/bucket-aliases`, by name. */
+        BucketAliasList: {
+            aliases: components["schemas"]["BucketAlias"][];
+            nextPageToken?: string | null;
+        };
         /** @description One state change. Carries IDs and changed fields, never file content. */
         Change: {
             /** @description Subject of the user who made the change; absent for system changes. */
@@ -1185,11 +1301,41 @@ export interface components {
              */
             parentId?: string | null;
         };
+        /** @description `POST /v1/access-keys` (`rustdrive:write`; guests get 403). */
+        CreateAccessKeyRequest: {
+            /** Format: date-time */
+            expiresAt?: string | null;
+            kind: components["schemas"]["AccessKeyKind"];
+            /** @description 1 to 100 characters, no control characters. */
+            label: string;
+            /** @description Refuse every write made with this credential. */
+            readOnly?: boolean;
+            /**
+             * Format: uuid
+             * @description Reach only this folder's subtree. The caller must be able to read it (else 403).
+             */
+            rootId?: string | null;
+        };
         /** @description `POST /v1/files/{fileId}/annotations` (needs `comment`). */
         CreateAnnotationRequest: {
             anchor: components["schemas"]["Anchor"];
             /** @description A JSON object of at most 32 KiB serialized (400 otherwise, 413 when larger). */
             body: Record<string, never>;
+        };
+        /** @description `POST /v1/admin/bucket-aliases` (`rustdrive:admin` and the admin role). */
+        CreateBucketAliasRequest: {
+            /**
+             * Format: uuid
+             * @description The folder the bucket maps to; the caller must be able to read it.
+             */
+            folderId: string;
+            /**
+             * @description A bucket name: 3 to 63 characters of `a-z`, `0-9` and `-`, starting and ending with a
+             *     letter or digit, not `personal`. A drive slug or another alias with the same name is
+             *     409 `name_conflict`.
+             * @example invoices
+             */
+            name: string;
         };
         /**
          * @description `POST /v1/files/{fileId}/comments` (needs `comment`). With `parentId` it replies to that
@@ -1277,6 +1423,12 @@ export interface components {
             role: components["schemas"]["ShareRole"];
             subject: components["schemas"]["Subject"];
         };
+        /** @description The answer to creating a credential: the only time its secret is returned. */
+        CreatedAccessKey: {
+            key: components["schemas"]["AccessKey"];
+            /** @description The S3 secret access key (40 characters) or the app password (32 characters). */
+            secret: string;
+        };
         /** @description The answer to creating a request: the only time its URL and token are returned. */
         CreatedFileRequest: {
             request: components["schemas"]["FileRequest"];
@@ -1334,7 +1486,7 @@ export interface components {
          * @description Stable error codes. Clients branch on these, never on `title` or `detail`.
          * @enum {string}
          */
-        ErrorCode: "invalid_request" | "unauthenticated" | "insufficient_scope" | "forbidden" | "missing_org" | "not_found" | "name_conflict" | "cycle" | "offset_mismatch" | "conflict" | "content_destroyed" | "cursor_expired" | "precondition_failed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "depth_limit" | "idempotency_mismatch" | "internal" | "integrity" | "not_implemented" | "role_claims_missing" | "unavailable" | "last_owner" | "invalid_role_for_subject" | "invalid_subject" | "link_gone" | "rate_limited" | "password_required" | "invalid_query" | "schema_violation" | "invalid_anchor" | "invalid_mention";
+        ErrorCode: "invalid_request" | "unauthenticated" | "insufficient_scope" | "forbidden" | "missing_org" | "not_found" | "name_conflict" | "cycle" | "offset_mismatch" | "conflict" | "content_destroyed" | "cursor_expired" | "precondition_failed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "depth_limit" | "idempotency_mismatch" | "internal" | "integrity" | "not_implemented" | "role_claims_missing" | "unavailable" | "last_owner" | "invalid_role_for_subject" | "invalid_subject" | "link_gone" | "rate_limited" | "password_required" | "invalid_query" | "schema_violation" | "invalid_anchor" | "invalid_mention" | "locked";
         /** @description A file, folder or shortcut. With `fields=`, only the requested properties are present. */
         File: {
             /** @description Folders only: uploads below it use random keys and never dedup. */
@@ -1929,6 +2081,102 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listAccessKeys: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessKeyList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createAccessKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAccessKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description The new credential and its secret */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedAccessKey"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revokeAccessKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The key ID (`RDK...`) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listAudit: {
         parameters: {
             query?: {
@@ -2018,6 +2266,102 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["VerifyAuditReport"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listBucketAliases: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of aliases */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketAliasList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createBucketAlias: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateBucketAliasRequest"];
+            };
+        };
+        responses: {
+            /** @description The new alias */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketAlias"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteBucketAlias: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The alias's bucket name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

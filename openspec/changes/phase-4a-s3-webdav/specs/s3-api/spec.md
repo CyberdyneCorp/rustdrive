@@ -11,6 +11,10 @@ The S3 endpoint SHALL authenticate every request with AWS Signature Version 4, u
 - **WHEN** the signature does not match
 - **THEN** the system SHALL respond `403 SignatureDoesNotMatch`
 
+#### Scenario: Signature for another region
+- **WHEN** a request is signed for a region other than `s3.region`
+- **THEN** the system SHALL refuse it with `400 AuthorizationHeaderMalformed`
+
 #### Scenario: Anonymous request
 - **WHEN** a request carries no signature
 - **THEN** the system SHALL respond `403 AccessDenied`
