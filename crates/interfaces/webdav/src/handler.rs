@@ -112,13 +112,22 @@ async fn handle(State(gateway): State<DavGateway>, mut req: Request) -> Response
         return refused;
     }
     fs::prepare(&mut req);
+    let lock_system = locks::lock_system(&gateway, &principal);
+    match fs::CopyMove::of(&req) {
+        Some(Ok(copymove)) => {
+            let ls = lock_system.as_deref();
+            return fs::copy_or_move(&gateway.services, &principal, ls, copymove).await;
+        }
+        Some(Err(status)) => return status.into_response(),
+        None => {}
+    }
     let exchange = fs::Exchange::of(&req);
     let filesystem = fs::NodeFs::new(gateway.services.clone(), exchange.clone());
     let mut config = DavHandler::builder()
         .filesystem(Box::new(filesystem))
         .strip_prefix(PREFIX)
         .allow_infinity_depth(false);
-    if let Some(locks) = locks::lock_system(&gateway, &principal) {
+    if let Some(locks) = lock_system {
         config = config.locksystem(locks);
     }
     let method = req.method().clone();

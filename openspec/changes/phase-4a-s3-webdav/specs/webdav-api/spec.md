@@ -42,6 +42,14 @@ The endpoint SHALL support OPTIONS, PROPFIND (depth 0 and 1; depth infinity refu
 - **WHEN** a client MOVEs a folder to a new parent
 - **THEN** the folder ID, its children and their versions SHALL be unchanged and a `file.moved` event SHALL be written
 
+#### Scenario: Refused MOVE or COPY keeps the destination
+- **WHEN** a client MOVEs or COPYs a node onto an existing destination and the request is refused (across drives, into the source's own subtree, the credential's own folder, a lock, an unavailable dependency)
+- **THEN** the system SHALL answer the refusal (`403`, `423`, `503`) and the destination SHALL NOT be trashed
+
+#### Scenario: COPY of a confidential folder
+- **WHEN** a client COPYs a confidential folder with `Depth: infinity`
+- **THEN** the copy SHALL be made in one step with its subtree and SHALL keep the confidential flag; a `Depth: 0` COPY of a confidential folder SHALL be refused with `403`
+
 #### Scenario: Depth infinity refused
 - **WHEN** a client sends PROPFIND with `Depth: infinity`
 - **THEN** the system SHALL respond `403` with the `propfind-finite-depth` precondition

@@ -9,14 +9,17 @@
 //! - GET and HEAD stream the current version, with `Range` ([`read`]).
 //! - PUT goes through the upload use cases ([`write`], decision C8): a new version over an
 //!   existing file, keeping its ID.
-//! - DELETE trashes, MKCOL creates a folder, MOVE renames or reparents (keeping the node ID),
-//!   COPY copies a file sharing its blob ([`tree`]).
+//! - DELETE trashes, MKCOL creates a folder ([`tree`]).
+//! - MOVE renames or reparents (keeping the node ID) and COPY copies a file or a folder with
+//!   its subtree, sharing blobs; both are answered before dav-server runs ([`copymove`]), so a
+//!   refused request never trashes the destination it would have replaced.
 //!
 //! Each operation authorizes the node it acts on through `object_paths::authorize` (404 for
 //! what the caller cannot read or the credential cannot reach, 403 for a write it may not make,
 //! `authz.denied` recorded), then runs the use case as the credential's user. Failures that
 //! dav-server cannot express (`503`, `423`) go through the request's [`Exchange`].
 
+mod copymove;
 mod exchange;
 mod locate;
 mod meta;
@@ -37,6 +40,7 @@ use dav_server::fs::{
 use rustdrive_application::credentials::Principal;
 use rustdrive_application::{AppError, Services};
 
+pub use copymove::{CopyMove, copy_or_move};
 pub use exchange::Exchange;
 pub(crate) use locate::node_at;
 
@@ -77,9 +81,14 @@ impl NodeFs {
 /// unless `Depth: 0`; trashing them one by one would make each its own trash entry, which a
 /// restore of the folder would not bring back. Rustdrive trashes a folder with its subtree in
 /// one step, so DELETE always runs as `Depth: 0`, which RFC 4918 section 9.6.1 makes mean the
-/// same.
+/// same. Only a missing or `infinity` Depth is rewritten; any other value reaches dav-server,
+/// which answers `400`.
 pub fn prepare(req: &mut Request) {
-    if req.method() == Method::DELETE {
+    if req.method() != Method::DELETE {
+        return;
+    }
+    let depth = req.headers().get(DEPTH).map(HeaderValue::as_bytes);
+    if depth.is_none_or(|d| d.trim_ascii().eq_ignore_ascii_case(b"infinity")) {
         req.headers_mut()
             .insert(DEPTH, HeaderValue::from_static("0"));
     }
@@ -139,24 +148,6 @@ impl GuardedFileSystem<Principal> for NodeFs {
 
     fn remove_file<'a>(&'a self, path: &'a DavPath, principal: &'a Principal) -> FsFuture<'a, ()> {
         self.run(tree::remove(&self.services, principal, path))
-    }
-
-    fn rename<'a>(
-        &'a self,
-        from: &'a DavPath,
-        to: &'a DavPath,
-        principal: &'a Principal,
-    ) -> FsFuture<'a, ()> {
-        self.run(tree::rename(&self.services, principal, from, to))
-    }
-
-    fn copy<'a>(
-        &'a self,
-        from: &'a DavPath,
-        to: &'a DavPath,
-        principal: &'a Principal,
-    ) -> FsFuture<'a, ()> {
-        self.run(tree::copy(&self.services, principal, from, to))
     }
 
     fn have_props<'a>(

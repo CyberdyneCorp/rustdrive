@@ -1,4 +1,5 @@
-//! Listings and the tree writes: PROPFIND's children, MKCOL, DELETE, MOVE and COPY.
+//! Listings and the tree writes: PROPFIND's children, MKCOL and DELETE (MOVE and COPY are
+//! [`super::copymove`]).
 
 use dav_server::davpath::DavPath;
 use dav_server::fs::{DavDirEntry, FsStream};
@@ -7,9 +8,7 @@ use rustdrive_application::credentials::Principal;
 use rustdrive_application::ports::PageRequest;
 use rustdrive_application::ports::tree_repo::ChildQuery;
 use rustdrive_application::usecases::object_paths;
-use rustdrive_application::usecases::tree::{
-    self, CopyNode, CreateFolder, ListChildren, UpdateNode,
-};
+use rustdrive_application::usecases::tree::{self, CreateFolder, ListChildren};
 use rustdrive_application::{AppError, Services};
 use rustdrive_domain::{Access, Node, NodeKind, Protocol};
 
@@ -112,52 +111,11 @@ pub(crate) async fn remove(
 }
 
 /// A folder-scoped credential's folder is its `/dav/`: it cannot trash or move it away.
-fn keep_scope_root(principal: &Principal, node: &Node) -> Result<(), AppError> {
+pub(crate) fn keep_scope_root(principal: &Principal, node: &Node) -> Result<(), AppError> {
     if principal.scope.root == Some(node.id) {
         return Err(AppError::forbidden(
             "this credential's folder is its root; it cannot be moved or deleted through it",
         ));
     }
-    Ok(())
-}
-
-/// MOVE: renames and reparents in one update, so the node keeps its ID, subtree and versions.
-/// dav-server has already trashed an overwritten destination.
-pub(crate) async fn rename(
-    s: &Services,
-    principal: &Principal,
-    from: &DavPath,
-    to: &DavPath,
-) -> Result<(), AppError> {
-    let node = node_at(s, principal, from, Access::Write, "dav.move").await?;
-    keep_scope_root(principal, &node)?;
-    let (parent, name) = new_child(s, principal, to, "dav.move").await?;
-    let mut cmd = UpdateNode::new(node.id);
-    if name != node.name {
-        cmd.name = Some(name.as_str().to_owned());
-    }
-    if Some(parent.id) != node.parent {
-        cmd.parent = Some(parent.id);
-    }
-    tree::update_node(s, &principal.ctx, cmd, |_| Ok(())).await?;
-    Ok(())
-}
-
-/// COPY of a file (dav-server copies a folder member by member): the copy shares the source's
-/// blob, so no content is read or written.
-pub(crate) async fn copy(
-    s: &Services,
-    principal: &Principal,
-    from: &DavPath,
-    to: &DavPath,
-) -> Result<(), AppError> {
-    let source = node_at(s, principal, from, Access::Read, "dav.copy").await?;
-    let (parent, name) = new_child(s, principal, to, "dav.copy").await?;
-    let cmd = CopyNode {
-        source: source.id,
-        parent: Some(parent.id),
-        name: Some(name.as_str().to_owned()),
-    };
-    tree::copy_node(s, &principal.ctx, cmd).await?;
     Ok(())
 }
