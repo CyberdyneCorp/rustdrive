@@ -67,7 +67,8 @@ impl Default for CredentialSettings {
     }
 }
 
-/// Verifies access keys and app passwords. One per process; the s3 and dav roles share it.
+/// Verifies access keys and app passwords. One per s3 or dav role, each with its own caches and
+/// revocation follower (a node running both roles has two, both evicted on revocation).
 pub struct CredentialVerifier {
     uow: Arc<dyn UnitOfWork>,
     keys: ContentKeys,

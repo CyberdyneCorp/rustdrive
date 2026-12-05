@@ -5,6 +5,8 @@
 //! the owner, or a tenant admin with `rustdrive:admin`; anyone else gets 404.
 
 use axum::extract::State;
+use axum::http::HeaderName;
+use axum::http::header::CACHE_CONTROL;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::access_keys::{
     AccessKey, AccessKeyKind, AccessKeyList, CreateAccessKeyRequest, CreatedAccessKey,
@@ -34,7 +36,11 @@ pub(crate) async fn create_access_key(
     State(app): State<AppState>,
     RequireScope { ctx, .. }: RequireScope<Write>,
     ApiJson(body): ApiJson<CreateAccessKeyRequest>,
-) -> ApiResult<(StatusCode, Json<CreatedAccessKey>)> {
+) -> ApiResult<(
+    StatusCode,
+    [(HeaderName, &'static str); 1],
+    Json<CreatedAccessKey>,
+)> {
     let cmd = NewAccessKey {
         kind: kind(body.kind),
         label: body.label,
@@ -47,7 +53,9 @@ pub(crate) async fn create_access_key(
         key: access_key_dto(created.credential),
         secret: created.secret.expose().to_owned(),
     };
-    Ok((StatusCode::CREATED, Json(response)))
+    // The only copy of the secret: no cache may keep it.
+    let no_store = [(CACHE_CONTROL, "no-store")];
+    Ok((StatusCode::CREATED, no_store, Json(response)))
 }
 
 /// The caller's own credentials, newest first, without secrets.

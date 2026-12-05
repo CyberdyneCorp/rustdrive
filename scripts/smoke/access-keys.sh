@@ -20,10 +20,13 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 : "${RUSTDRIVE_ADMIN_TOKEN:?set RUSTDRIVE_ADMIN_TOKEN to an admin access token}"
 export RUSTDRIVE_URL="${RUSTDRIVE_URL:-http://127.0.0.1:8080}" RUSTDRIVE_TOKEN RUSTDRIVE_ADMIN_TOKEN
 
-smoke_run_example "$here/../../docs/access-keys.md" access-keys
-
 api="$RUSTDRIVE_URL/v1/access-keys"
 auth="Authorization: Bearer $RUSTDRIVE_TOKEN"
+# Keys left by an earlier, interrupted run stay out of the final count.
+before=$(curl -fsS -H "$auth" "$api" | jq '.keys | length')
+
+smoke_run_example "$here/../../docs/access-keys.md" access-keys
+
 admin="Authorization: Bearer $RUSTDRIVE_ADMIN_TOKEN"
 json="Content-Type: application/json"
 smoke_status 401 "$api"
@@ -37,10 +40,10 @@ admins=$(curl -fsS -H "$admin" -H "$json" "$api" -d '{"kind":"s3","label":"ops"}
 smoke_status 404 -X DELETE -H "$auth" "$api/$admins"
 smoke_status 204 -X DELETE -H "$admin" "$api/$admins"
 
-# The example left the member's app password; a tenant admin revokes it.
-laptop=$(curl -fsS -H "$auth" "$api" | jq -r '.keys[] | select(.label == "laptop") | .id')
+# The example left the member's app password (the newest "laptop"); a tenant admin revokes it.
+laptop=$(curl -fsS -H "$auth" "$api" | jq -r 'first(.keys[] | select(.label == "laptop")) | .id')
 smoke_status 204 -X DELETE -H "$admin" "$api/$laptop"
 left=$(curl -fsS -H "$auth" "$api" | jq '.keys | length')
-[ "$left" = 0 ] || { echo "the member still lists $left credentials" >&2; exit 1; }
+[ "$left" = "$before" ] || { echo "the member lists $left credentials, $before before" >&2; exit 1; }
 
 echo "access keys smoke test passed"

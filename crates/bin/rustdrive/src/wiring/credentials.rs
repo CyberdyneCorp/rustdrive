@@ -23,8 +23,8 @@ use rustdrive_postgres::Database;
 
 use crate::config::{AccessKeysConfig, Config, PylorosAuthzConfig};
 
-/// The authenticator shared by a node's s3 and dav listeners. Needs a Tokio runtime (the
-/// revocation follower).
+/// The authenticator of one s3 or dav listener. Needs a Tokio runtime (the revocation
+/// follower).
 pub fn authenticator(
     config: &Config,
     db: &Database,

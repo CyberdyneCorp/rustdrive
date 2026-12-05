@@ -67,6 +67,7 @@ async fn api() -> Api {
 
 struct Reply {
     status: StatusCode,
+    headers: axum::http::HeaderMap,
     body: Value,
 }
 
@@ -90,9 +91,11 @@ impl Api {
         };
         let res = self.app.clone().oneshot(req.unwrap()).await.unwrap();
         let status = res.status();
+        let headers = res.headers().clone();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         Reply {
             status,
+            headers,
             body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         }
     }
@@ -149,6 +152,10 @@ async fn create_returns_the_secret_once_and_listing_never_does() {
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     let secret = created.body["secret"].as_str().unwrap();
     assert_eq!(secret.len(), 40, "an S3 secret access key");
+    assert_eq!(
+        created.headers["cache-control"], "no-store",
+        "no cache keeps it"
+    );
     let key = &created.body["key"];
     let id = key["id"].as_str().unwrap();
     assert!(id.starts_with("RDK"), "{id}");
