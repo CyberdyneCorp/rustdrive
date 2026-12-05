@@ -101,11 +101,3 @@ async fn the_filesystem_answers_not_implemented_until_its_stream_lands() {
         assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED, "{method} {uri}");
     }
 }
-
-#[tokio::test]
-async fn locks_are_not_offered_until_their_stream_lands() {
-    let h = harness(true);
-    let auth = h.basic.clone();
-    let res = send(&h, "LOCK", "/dav/personal/a.txt", Some(&auth)).await;
-    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
-}

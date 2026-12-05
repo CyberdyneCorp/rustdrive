@@ -87,19 +87,18 @@ async fn handle(State(gateway): State<DavGateway>, req: Request) -> Response {
         Ok(principal) => principal,
         Err(err) => return error_response(&err),
     };
-    let mut config = DavHandler::builder()
+    let locks = locks::RequestLocks::new(&gateway, &principal);
+    let config = DavHandler::builder()
         .filesystem(Box::new(fs::NodeFs::new(gateway.services.clone())))
+        .locksystem(locks.system())
         .strip_prefix(PREFIX)
         .allow_infinity_depth(false);
-    if let Some(locks) = locks::lock_system(&gateway, &principal) {
-        config = config.locksystem(locks);
-    }
     let subject = principal.ctx.subject.to_string();
     let res = config
         .build_handler()
         .handle_guarded(req, subject, principal)
         .await;
-    res.map(Body::new)
+    locks.finish(res.map(Body::new))
 }
 
 /// The HTTP response for a use-case error outside dav-server (authentication, TLS).

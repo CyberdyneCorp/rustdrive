@@ -11,8 +11,7 @@
 //! - [`auth`], [`tls`], [`fs`], [`props`] (W2-DAV).
 //! - [`locks`] (W2-DAV-LOCKS).
 //!
-//! Until their streams land, the filesystem answers `501 Not Implemented` and LOCK is not
-//! offered.
+//! Until W2-DAV lands, the filesystem answers `501 Not Implemented`.
 
 pub mod auth;
 pub mod fs;
