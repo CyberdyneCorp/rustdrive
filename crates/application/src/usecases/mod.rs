@@ -111,7 +111,7 @@ pub struct Services {
     pub relationships: Relationships,
     /// Limits on anonymous actions: link passwords, file-request uploads (design D-2.6).
     pub rate_limiter: Arc<dyn RateLimiter>,
-    /// Search candidates (design D-3.4); `NotWired` until the Postgres index lands.
+    /// Search candidates (design D-3.4): `PgSearchIndex` in production.
     pub search: Arc<dyn SearchIndex>,
     /// JSON Schema validation of metadata documents; `NotWired` until its adapter lands.
     pub schemas: Arc<dyn SchemaValidator>,

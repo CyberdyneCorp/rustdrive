@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import type { Drive, DriveFile, OrderBy, SortOrder } from '$lib/models/drive/types';
+	import type { DriveFile, OrderBy, SortOrder } from '$lib/models/drive/types';
 	import type { Layout } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
 	import type { DriveSelection } from '$lib/viewmodels/drive/DriveSelection.svelte';
+	import LabelChips from '../labels/LabelChips.svelte';
 	import { formatDate, formatSize } from './driveFormat';
 	import DriveNameForm from './DriveNameForm.svelte';
 
@@ -12,19 +13,22 @@
 		onDownload: (file: DriveFile) => void;
 		onVersions: (file: DriveFile) => void;
 		onShare: (file: DriveFile) => void;
+		/** Opens the item's labels for attaching and detaching. */
+		onLabels?: (file: DriveFile) => void;
 	}
 
 	interface Props {
-		drive: Drive;
+		/** Items of any drive: links use each item's own drive (search results span drives). */
 		items: DriveFile[];
 		layout: Layout;
 		sort: SortOrder;
 		selection: DriveSelection;
 		onSort: (orderBy: OrderBy) => void;
 		actions: ItemActions;
+		emptyText?: string;
 	}
 
-	let { drive, items, layout, sort, selection, onSort, actions }: Props = $props();
+	let { items, layout, sort, selection, onSort, actions, emptyText = 'This folder is empty.' }: Props = $props();
 
 	/** The item whose name is being edited. */
 	let renamingId = $state<string | null>(null);
@@ -53,12 +57,13 @@
 			onCancel={() => (renamingId = null)}
 		/>
 	{:else if file.kind === 'folder'}
-		<a class="item-name" href={resolve('/drives/[driveId]/folders/[folderId]', { driveId: drive.id, folderId: file.id })}>📁 {file.name}</a>
+		<a class="item-name" href={resolve('/drives/[driveId]/folders/[folderId]', { driveId: file.driveId, folderId: file.id })}>📁 {file.name}</a>
 	{:else if file.kind === 'file'}
-		<a class="item-name" href={resolve('/drives/[driveId]/files/[fileId]', { driveId: drive.id, fileId: file.id })}>📄 {file.name}</a>
+		<a class="item-name" href={resolve('/drives/[driveId]/files/[fileId]', { driveId: file.driveId, fileId: file.id })}>📄 {file.name}</a>
 	{:else}
 		<span class="item-name">↪ {file.name}</span>
 	{/if}
+	{#if file.labels?.length}<LabelChips labels={file.labels} />{/if}
 {/snippet}
 
 {#snippet itemActions(file: DriveFile)}
@@ -67,6 +72,9 @@
 	>
 	<button type="button" onclick={() => (renamingId = file.id)}>Rename</button>
 	<button type="button" aria-label={`Share ${file.name}`} onclick={() => actions.onShare(file)}>Share</button>
+	{#if actions.onLabels}
+		<button type="button" aria-label={`Labels of ${file.name}`} onclick={() => actions.onLabels?.(file)}>Labels</button>
+	{/if}
 	{#if file.kind === 'file'}
 		<button type="button" onclick={() => actions.onDownload(file)}>Download</button>
 		<button type="button" onclick={() => actions.onVersions(file)}>Versions</button>
@@ -78,7 +86,7 @@
 {/snippet}
 
 {#if items.length === 0}
-	<p class="empty">This folder is empty.</p>
+	<p class="empty">{emptyText}</p>
 {:else if layout === 'list'}
 	<table class="items">
 		<thead>

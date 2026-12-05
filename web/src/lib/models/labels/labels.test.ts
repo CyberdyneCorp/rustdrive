@@ -37,16 +37,16 @@ describe('FakeLabelsApi', () => {
 		await expect(api.createLabel({ name: 'legal', color: '#000000' })).rejects.toMatchObject({ status: 403 });
 	});
 
-	it('attaches and detaches by name with write access; deleting a label detaches it', async () => {
+	it('attaches and detaches by ID with write access; deleting a label detaches it', async () => {
 		const api = new FakeLabelsApi();
 		const label = await api.createLabel({ name: 'finance', color: '#2e7d32' });
 		api.addFile('f');
 
-		await api.attachLabel('f', 'FINANCE');
+		await api.attachLabel('f', label.id);
 		expect(await api.labelsOf('f')).toEqual([label]);
 		await expect(api.attachLabel('f', 'unknown')).rejects.toMatchObject({ status: 404 });
 		api.readOnly.add('f');
-		await expect(api.detachLabel('f', 'finance')).rejects.toMatchObject({ status: 403 });
+		await expect(api.detachLabel('f', label.id)).rejects.toMatchObject({ status: 403 });
 		api.readOnly.delete('f');
 		await api.deleteLabel(label.id);
 		expect(await api.labelsOf('f')).toEqual([]);

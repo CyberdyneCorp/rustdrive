@@ -1263,7 +1263,7 @@
           "files"
         ],
         "summary": "List a folder's children, or search.",
-        "description": "Exactly one of `parentId` and `q`. With `parentId`: folders first by default, then by\n`orderBy`; trashed children only with `trashed=true`.\nOnly children the caller can read are listed. In a folder the caller cannot read (they hold\ngrants on some children only) a page can be short, even empty, while `nextPageToken` is\npresent: only a missing `nextPageToken` ends the listing. A folder the caller cannot read and\nholds nothing readable in answers 404.",
+        "description": "Exactly one of `parentId` and `q`.\n\nWith `parentId`: folders first by default, then by `orderBy`; trashed children only with\n`trashed=true`. Only children the caller can read are listed. In a folder the caller cannot\nread (they hold grants on some children only) a page can be short, even empty, while\n`nextPageToken` is present: only a missing `nextPageToken` ends the listing. A folder the\ncaller cannot read and holds nothing readable in answers 404.\n\nWith `q`: the nodes matching the filter expression in every drive the caller reads and\nevery subtree shared with them, their groups or their organization, newest change first\nunless `orderBy` says otherwise (`descending` defaults to `true` without `orderBy`, `false`\nwith it). `pageSize` is 1 to 100, default 50. A page may be short, even empty, while\n`nextPageToken` is present (one request examines a bounded number of candidates); only a\nmissing `nextPageToken` ends the search. No total is returned. A query that does not parse\nanswers 400 `invalid_query` with the character `offset` of the error.\n\n`fields=labels` adds each item's labels (one read per page).",
         "operationId": "listFiles",
         "parameters": [
           {
@@ -1479,6 +1479,7 @@
           "files"
         ],
         "summary": "Get a file's or folder's metadata.",
+        "description": "`fields` may name two expansions, returned only when named: `labels` (the node's labels)\nand `metadata` (every stored metadata document, by namespace). A response with an\nexpansion carries an `ETag` that also changes with the expanded labels and documents (a\nmetadata write does not change the node's own `etag`); send the `etag` property, not that\nheader, in `If-Match` when updating the file.",
         "operationId": "getFile",
         "parameters": [
           {
@@ -4862,7 +4863,7 @@
         "oneOf": [
           {
             "type": "object",
-            "description": "Characters `start..end` of the text, `start <= end`.",
+            "description": "Characters `start..end` of the text, counted in Unicode code points (an emoji is one),\n`start <= end`.",
             "required": [
               "start",
               "end",

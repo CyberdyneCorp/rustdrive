@@ -1,5 +1,8 @@
-//! Get, list, update, copy and permanently delete files and folders (owned by W3-TREE). The
-//! rules live in `rustdrive_application::usecases::tree`; this file maps HTTP to them.
+//! Get, list, search, update, copy and permanently delete files and folders (owned by W3-TREE;
+//! search and the `fields` expansions by W3-SEARCH). The rules live in
+//! `rustdrive_application::usecases::{tree, search}`; this file maps HTTP to them.
+
+use std::collections::BTreeMap;
 
 use axum::extract::State;
 use axum::response::IntoResponse;
@@ -9,22 +12,39 @@ use rustdrive_api_types::files::{
 };
 use rustdrive_application::ports::page::{Page, PageCursor, PageRequest};
 use rustdrive_application::ports::tree_repo::{ChildOrder, ChildOrderKey, ChildQuery};
+use rustdrive_application::ports::{SearchOrder, SearchOrderKey};
+use rustdrive_application::usecases::metadata::list_metadata;
+use rustdrive_application::usecases::search::{self, SearchFiles};
 use rustdrive_application::usecases::tree::{self as uc, NodeView};
-use rustdrive_application::{AppError, ErrorCode};
-use rustdrive_domain::{Node, NodeId, NodeKind};
+use rustdrive_application::{AppError, ErrorCode, RequestContext};
+use rustdrive_domain::{Label, MetadataEntry, Node, NodeId, NodeKind};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
+use super::labels::label_dto;
 use super::prelude::*;
 use crate::conventions::{EntityTag, Fields, IfMatch, PageTokens, QueryBinding, Tagged};
 use crate::state::AppState;
 
 /// List a folder's children, or search.
 ///
-/// Exactly one of `parentId` and `q`. With `parentId`: folders first by default, then by
-/// `orderBy`; trashed children only with `trashed=true`.
-/// Only children the caller can read are listed. In a folder the caller cannot read (they hold
-/// grants on some children only) a page can be short, even empty, while `nextPageToken` is
-/// present: only a missing `nextPageToken` ends the listing. A folder the caller cannot read and
-/// holds nothing readable in answers 404.
+/// Exactly one of `parentId` and `q`.
+///
+/// With `parentId`: folders first by default, then by `orderBy`; trashed children only with
+/// `trashed=true`. Only children the caller can read are listed. In a folder the caller cannot
+/// read (they hold grants on some children only) a page can be short, even empty, while
+/// `nextPageToken` is present: only a missing `nextPageToken` ends the listing. A folder the
+/// caller cannot read and holds nothing readable in answers 404.
+///
+/// With `q`: the nodes matching the filter expression in every drive the caller reads and
+/// every subtree shared with them, their groups or their organization, newest change first
+/// unless `orderBy` says otherwise (`descending` defaults to `true` without `orderBy`, `false`
+/// with it). `pageSize` is 1 to 100, default 50. A page may be short, even empty, while
+/// `nextPageToken` is present (one request examines a bounded number of candidates); only a
+/// missing `nextPageToken` ends the search. No total is returned. A query that does not parse
+/// answers 400 `invalid_query` with the character `offset` of the error.
+///
+/// `fields=labels` adds each item's labels (one read per page).
 #[utoipa::path(
     get,
     path = "/v1/files",
@@ -44,46 +64,114 @@ pub(crate) async fn list_files(
     ApiQuery(query): ApiQuery<ListFilesQuery>,
 ) -> ApiResult<impl IntoResponse> {
     let fields = Fields::parse(query.fields.as_deref())?;
-    let parent = listed_folder(&query)?;
-    let child_query = child_query(&query)?;
-    let binding = list_binding(parent, child_query);
-    let now = app.services.clock.now();
-    let after = tokens.verify_opt(ctx.tenant, &binding, query.page_token.as_deref(), now)?;
-    let cmd = uc::ListChildren {
-        parent,
-        query: child_query,
-        page: page_request(after, query.page_size),
+    let call = Listing {
+        app: &app,
+        ctx: &ctx,
+        tokens: &tokens,
+        query: &query,
     };
-    let page = uc::list_children(&app.services, &ctx, cmd).await?;
-    let list = file_list(page, |cursor| {
-        tokens.sign(ctx.tenant, &binding, cursor, now)
-    })?;
+    let mut list = match (query.parent_id, query.q.as_deref()) {
+        (Some(parent), None) => call.folder(NodeId::from_uuid(parent)).await?,
+        (None, Some(q)) => call.search(q).await?,
+        _ => {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "send exactly one of `parentId` (list a folder) and `q` (search)",
+            ));
+        }
+    };
+    if fields.names("labels") {
+        with_labels(&app, &ctx, &mut list.files).await?;
+    }
     fields.respond_items(&list, "files")
 }
 
-/// The folder a listing reads (decision C9): exactly one of `parentId` and `q`, and search is
-/// not implemented yet (W3-SEARCH, 501 until then).
-fn listed_folder(query: &ListFilesQuery) -> ApiResult<NodeId> {
-    match (query.parent_id, query.q.as_deref()) {
-        (Some(parent), None) => Ok(NodeId::from_uuid(parent)),
-        (None, Some(_)) => Err(search_query_error(query)),
-        _ => Err(ApiError::new(
-            ErrorCode::InvalidRequest,
-            "send exactly one of `parentId` (list a folder) and `q` (search)",
-        )),
+/// One `GET /v1/files` request.
+struct Listing<'a> {
+    app: &'a AppState,
+    ctx: &'a RequestContext,
+    tokens: &'a PageTokens,
+    query: &'a ListFilesQuery,
+}
+
+impl Listing<'_> {
+    /// A page of `parent`'s children.
+    async fn folder(&self, parent: NodeId) -> ApiResult<FileList> {
+        let child_query = child_query(self.query)?;
+        let binding = list_binding(parent, child_query);
+        let tenant = self.ctx.tenant;
+        let now = self.app.services.clock.now();
+        let token = self.query.page_token.as_deref();
+        let after = self.tokens.verify_opt(tenant, &binding, token, now)?;
+        let cmd = uc::ListChildren {
+            parent,
+            query: child_query,
+            page: page_request(after, self.query.page_size),
+        };
+        let page = uc::list_children(&self.app.services, self.ctx, cmd).await?;
+        file_list(page, |cursor| {
+            self.tokens.sign(tenant, &binding, cursor, now)
+        })
+    }
+
+    /// A page of the search `q` (decision C9).
+    async fn search(&self, q: &str) -> ApiResult<FileList> {
+        if self.query.trashed.is_some() || self.query.folders_first.is_some() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "`trashed` and `foldersFirst` do not apply to a search; use the `trashed` term",
+            ));
+        }
+        let order = search_order(self.query);
+        let binding = search_binding(q, order);
+        let tenant = self.ctx.tenant;
+        let now = self.app.services.clock.now();
+        let token = self.query.page_token.as_deref();
+        let cmd = SearchFiles {
+            query: q.to_owned(),
+            order,
+            after: self.tokens.verify_opt(tenant, &binding, token, now)?,
+            page_size: self.query.page_size.unwrap_or(search::DEFAULT_PAGE_SIZE),
+        };
+        let page = search::search_files(&self.app.services, self.ctx, cmd).await?;
+        file_list(page, |cursor| {
+            self.tokens.sign(tenant, &binding, cursor, now)
+        })
     }
 }
 
-/// A search request's error until search lands: 400 for the folder-listing parameters it does
-/// not take, 501 otherwise.
-fn search_query_error(query: &ListFilesQuery) -> ApiError {
-    if query.trashed.is_some() || query.folders_first.is_some() {
-        return ApiError::new(
-            ErrorCode::InvalidRequest,
-            "`trashed` and `foldersFirst` do not apply to a search; use the `trashed` term",
-        );
+/// The order of a search: `modifiedTime` descending without `orderBy`; with it, ascending
+/// unless `descending=true`.
+fn search_order(query: &ListFilesQuery) -> SearchOrder {
+    let key = match query.order_by {
+        None | Some(OrderBy::ModifiedTime) => SearchOrderKey::Modified,
+        Some(OrderBy::Name) => SearchOrderKey::Name,
+        Some(OrderBy::Size) => SearchOrderKey::Size,
+        Some(OrderBy::CreatedTime) => SearchOrderKey::Created,
+    };
+    SearchOrder {
+        key,
+        descending: query.descending.unwrap_or(query.order_by.is_none()),
     }
-    ApiError::not_implemented("search (`q`)")
+}
+
+/// A search's page token only continues the same query in the same order. The order is bound
+/// by its `orderBy` wire name, so renaming a Rust variant does not invalidate issued tokens.
+fn search_binding(q: &str, order: SearchOrder) -> QueryBinding {
+    QueryBinding::new("files.search")
+        .param("q", q)
+        .param("orderBy", order_by_name(order.key))
+        .param("descending", &order.descending.to_string())
+}
+
+/// The `orderBy` value that selects `key`.
+const fn order_by_name(key: SearchOrderKey) -> &'static str {
+    match key {
+        SearchOrderKey::Name => "name",
+        SearchOrderKey::Modified => "modifiedTime",
+        SearchOrderKey::Created => "createdTime",
+        SearchOrderKey::Size => "size",
+    }
 }
 
 fn child_query(query: &ListFilesQuery) -> ApiResult<ChildQuery> {
@@ -139,7 +227,26 @@ pub(crate) fn file_list(
     })
 }
 
+/// Sets the `labels` expansion of every file of a page, with one read (decision C10).
+async fn with_labels(app: &AppState, ctx: &RequestContext, files: &mut [File]) -> ApiResult<()> {
+    let ids: Vec<NodeId> = files.iter().map(|f| NodeId::from_uuid(f.id)).collect();
+    let mut labels = search::labels_of(&app.services, ctx, &ids).await?;
+    for file in files {
+        let of_file = labels
+            .remove(&NodeId::from_uuid(file.id))
+            .unwrap_or_default();
+        file.labels = Some(of_file.into_iter().map(label_dto).collect());
+    }
+    Ok(())
+}
+
 /// Get a file's or folder's metadata.
+///
+/// `fields` may name two expansions, returned only when named: `labels` (the node's labels)
+/// and `metadata` (every stored metadata document, by namespace). A response with an
+/// expansion carries an `ETag` that also changes with the expanded labels and documents (a
+/// metadata write does not change the node's own `etag`); send the `etag` property, not that
+/// header, in `If-Match` when updating the file.
 #[utoipa::path(
     get,
     path = "/v1/files/{fileId}",
@@ -159,8 +266,91 @@ pub(crate) async fn get_file(
     ApiQuery(query): ApiQuery<GetFileQuery>,
 ) -> ApiResult<impl IntoResponse> {
     let fields = Fields::parse(query.fields.as_deref())?;
-    let view = uc::get_node(&app.services, &ctx, NodeId::from_uuid(id)).await?;
-    Ok(Tagged(etag(&view.node), fields.respond(&file_dto(&view))?))
+    let id = NodeId::from_uuid(id);
+    let view = uc::get_node(&app.services, &ctx, id).await?;
+    let mut file = file_dto(&view);
+    let mut tag = ExpandedTag::new(&view.node);
+    if fields.names("metadata") {
+        let docs = list_metadata(&app.services, &ctx, id).await?;
+        tag.metadata(&docs);
+        file.metadata = Some(metadata_map(docs));
+    }
+    if fields.names("labels") {
+        let labels = search::labels_of(&app.services, &ctx, &[id]).await?;
+        let labels = labels.into_values().next().unwrap_or_default();
+        tag.labels(&labels);
+        file.labels = Some(labels.into_iter().map(label_dto).collect());
+    }
+    Ok(Tagged(tag.finish(), fields.respond(&file)?))
+}
+
+/// The documents of `fields=metadata`, by namespace.
+fn metadata_map(docs: Vec<MetadataEntry>) -> BTreeMap<String, Value> {
+    docs.into_iter()
+        .map(|e| {
+            (
+                e.namespace.to_string(),
+                Value::Object(e.doc.as_map().clone()),
+            )
+        })
+        .collect()
+}
+
+/// The `ETag` of a get response: the node's own tag, folded with every expansion it embeds,
+/// so it changes when an embedded document or label changes even though the node did not.
+struct ExpandedTag {
+    node: EntityTag,
+    hash: Option<Sha256>,
+}
+
+impl ExpandedTag {
+    fn new(node: &Node) -> Self {
+        Self {
+            node: etag(node),
+            hash: None,
+        }
+    }
+
+    fn hash(&mut self) -> &mut Sha256 {
+        let node = &self.node;
+        self.hash.get_or_insert_with(|| {
+            let mut hash = Sha256::new();
+            hash.update(node.to_string().as_bytes());
+            hash
+        })
+    }
+
+    /// Folds in each document's own tag (its node, namespace and revision).
+    fn metadata(&mut self, docs: &[MetadataEntry]) {
+        let hash = self.hash();
+        hash.update(b"metadata");
+        for doc in docs {
+            hash.update(super::metadata::etag(doc).to_string().as_bytes());
+        }
+    }
+
+    /// Folds in each label's ID, name and color.
+    fn labels(&mut self, labels: &[Label]) {
+        let hash = self.hash();
+        hash.update(b"labels");
+        for label in labels {
+            hash.update(label.id.as_uuid().as_bytes());
+            hash.update(label.name.as_str().as_bytes());
+            hash.update([0]);
+            hash.update(label.color.as_str().as_bytes());
+        }
+    }
+
+    fn finish(self) -> EntityTag {
+        match self.hash {
+            None => self.node,
+            Some(hash) => {
+                let digest = hex::encode(hash.finalize());
+                EntityTag::strong(format!("x{}", &digest[..32]))
+                    .expect("hex digits are valid tag characters")
+            }
+        }
+    }
 }
 
 /// Rename, move, star, describe, or mark a folder confidential.
@@ -295,5 +485,32 @@ pub(crate) fn file_dto(view: &NodeView) -> File {
         modified_at: node.updated_at,
         labels: None,
         metadata: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The binding is part of every issued search token: it must not follow Rust names.
+    #[test]
+    fn a_search_binding_names_the_order_by_its_wire_value() {
+        let order = SearchOrder {
+            key: SearchOrderKey::Modified,
+            descending: true,
+        };
+        let expected = QueryBinding::new("files.search")
+            .param("q", "label:finance")
+            .param("orderBy", "modifiedTime")
+            .param("descending", "true");
+        assert_eq!(search_binding("label:finance", order), expected);
+        let names = [
+            (SearchOrderKey::Name, "name"),
+            (SearchOrderKey::Created, "createdTime"),
+            (SearchOrderKey::Size, "size"),
+        ];
+        for (key, name) in names {
+            assert_eq!(order_by_name(key), name);
+        }
     }
 }

@@ -6,6 +6,10 @@ export interface Problem {
 	/** Stable machine-readable code, such as `not_found` or `name_conflict`. */
 	code?: string;
 	detail?: string;
+	/** `invalid_mention`: the mentioned users who cannot read the file. */
+	users?: string[];
+	/** `invalid_query`: the character (Unicode code point) offset in `q` the error starts at. */
+	offset?: number;
 }
 
 /** A non-2xx API response, parsed. */
@@ -15,11 +19,17 @@ export class ApiError extends Error {
 	readonly problem: Problem;
 	/** Seconds to wait before retrying, from the `Retry-After` header. */
 	readonly retryAfterSeconds: number | undefined;
+	/**
+	 * The problem body as sent, with its extension members (`violations`, `offset`, `users`);
+	 * empty when the response had no JSON body.
+	 */
+	readonly body: Readonly<Record<string, unknown>>;
 
-	constructor(problem: Problem, retryAfterSeconds?: number) {
+	constructor(problem: Problem, retryAfterSeconds?: number, body: Record<string, unknown> = {}) {
 		super(`${problem.status} ${problem.title}`);
 		this.problem = problem;
 		this.retryAfterSeconds = retryAfterSeconds;
+		this.body = body;
 	}
 
 	get status(): number {
@@ -57,15 +67,23 @@ export function parseRetryAfter(header: string | null, now: number): number | un
 	return Math.max(0, Math.ceil((date - now) / 1000));
 }
 
-async function readProblemBody(response: Response): Promise<Partial<Problem>> {
+async function readProblemBody(response: Response): Promise<Record<string, unknown>> {
 	const type = response.headers.get('content-type') ?? '';
 	if (!type.includes('json')) return {};
 	try {
 		const body: unknown = await response.json();
-		return typeof body === 'object' && body !== null ? (body as Partial<Problem>) : {};
+		return typeof body === 'object' && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
 	} catch {
 		return {};
 	}
+}
+
+function stringList(value: unknown): string[] | undefined {
+	return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : undefined;
+}
+
+function offsetOf(value: unknown): number | undefined {
+	return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : undefined;
 }
 
 function nonEmpty(value: unknown): string | undefined {
@@ -80,7 +98,10 @@ export async function apiErrorFromResponse(response: Response, now = Date.now())
 		title: nonEmpty(body.title) ?? fallbackTitle(response.status),
 		status: response.status,
 		code: nonEmpty(body.code),
-		detail: nonEmpty(body.detail)
+		detail: nonEmpty(body.detail),
+		offset: offsetOf(body.offset)
 	};
-	return new ApiError(problem, parseRetryAfter(response.headers.get('retry-after'), now));
+	const users = stringList(body.users);
+	if (users) problem.users = users;
+	return new ApiError(problem, parseRetryAfter(response.headers.get('retry-after'), now), body);
 }

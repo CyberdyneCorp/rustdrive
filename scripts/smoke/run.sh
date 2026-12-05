@@ -104,4 +104,5 @@ export RUSTDRIVE_TOKEN RUSTDRIVE_ADMIN_TOKEN
 "$here/labels.sh"
 "$here/annotations.sh"
 "$here/comments.sh"
+"$here/search.sh"
 echo "all smoke tests passed"

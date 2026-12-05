@@ -48,12 +48,43 @@ describe('apiErrorFromResponse', () => {
 		expect(error.retryAfterSeconds).toBeUndefined();
 	});
 
+	it('keeps the offset of an invalid query, when it is a non-negative integer', async () => {
+		const body = { title: 'The query is not valid.', status: 400, code: 'invalid_query', detail: 'unclosed parenthesis' };
+		const read = async (offset: unknown) => (await apiErrorFromResponse(problemResponse(400, { ...body, offset }), NOW)).problem;
+
+		expect(await read(18)).toMatchObject({ code: 'invalid_query', detail: 'unclosed parenthesis', offset: 18 });
+		expect((await read(-1)).offset).toBeUndefined();
+		expect((await read('3')).offset).toBeUndefined();
+		expect((await read(1.5)).offset).toBeUndefined();
+	});
+
 	it('reads Retry-After on a 503', async () => {
 		const error = await apiErrorFromResponse(
 			problemResponse(503, { title: 'Role claims missing', status: 503, code: 'role_claims_missing' }, { 'retry-after': '7' }),
 			NOW
 		);
 		expect(error.retryAfterSeconds).toBe(7);
+	});
+
+	it('keeps the body with its extension members', async () => {
+		const violations = [{ pointer: '/status', message: 'not one of draft, signed' }];
+		const error = await apiErrorFromResponse(
+			problemResponse(422, { title: 'Invalid', status: 422, code: 'schema_violation', violations }),
+			NOW
+		);
+		expect(error.body).toMatchObject({ code: 'schema_violation', violations });
+
+		const list = new Response('[1]', { status: 400, headers: { 'content-type': 'application/json' } });
+		expect((await apiErrorFromResponse(list, NOW)).body).toEqual({});
+	});
+
+	it('keeps the users of an invalid_mention problem, and only a list of strings', async () => {
+		const body = { title: 'Some mentioned users cannot read this file.', status: 422, code: 'invalid_mention' };
+		const error = await apiErrorFromResponse(problemResponse(422, { ...body, users: ['grace'] }), NOW);
+		expect(error.problem.users).toEqual(['grace']);
+
+		const odd = await apiErrorFromResponse(problemResponse(422, { ...body, users: [1] }), NOW);
+		expect(odd.problem).not.toHaveProperty('users');
 	});
 
 	it('takes the status from the response, not the body', async () => {

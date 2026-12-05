@@ -23,17 +23,19 @@ describe('loadServices', () => {
 		expect(typeof app.preview.content.read).toBe('function');
 		expect(typeof app.preview.loadPdf).toBe('function');
 		const calls = [
-			() => app.metadata.listDocuments('f'),
-			() => app.metadata.listSchemas(),
 			() => app.labels.listLabels(),
 			() => app.labels.attachLabel('f', 'finance'),
-			() => app.annotations.listAnnotations('f'),
-			() => app.comments.listThreads('f'),
 			() => app.search.search({ q: 'name ~ "q4"' }),
-			() => app.search.filterFields()
+			() => app.search.filterFields(),
+			() => app.metadata.listDocuments('f'),
+			() => app.metadata.listSchemas(),
+			() => app.annotations.listAnnotations('f'),
+			() => app.comments.listThreads('f')
 		];
-		for (const call of calls) await expect(call()).rejects.toBeInstanceOf(NotWiredError);
-		// Not wired means no request either: the only fetch was the runtime config.
+		// Every phase-3 area is mapped to the API: without a session each call fails on the
+		// token, before any request.
+		for (const call of calls) await expect(call()).rejects.not.toBeInstanceOf(NotWiredError);
+		// The only fetch was the runtime config.
 		expect(fetch).toHaveBeenCalledOnce();
 	});
 });

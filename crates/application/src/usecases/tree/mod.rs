@@ -235,7 +235,7 @@ async fn rescue_trash_roots(
 }
 
 /// Pairs each node with the caller's star.
-async fn with_stars(
+pub(crate) async fn with_stars(
     tx: &mut dyn Tx,
     ctx: &RequestContext,
     nodes: Vec<Node>,

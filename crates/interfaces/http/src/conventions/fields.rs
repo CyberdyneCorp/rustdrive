@@ -57,6 +57,12 @@ impl Fields {
         self.0.is_none()
     }
 
+    /// Whether `fields` names `name` explicitly: an expansion (decision C10) is returned only
+    /// then, never for an absent `fields` or `*`.
+    pub fn names(&self, name: &str) -> bool {
+        self.0.as_ref().is_some_and(|names| names.contains(name))
+    }
+
     /// Keeps the selected properties of a JSON object; other values pass through unchanged.
     pub fn select(&self, value: Value) -> Value {
         match (&self.0, value) {
@@ -140,6 +146,15 @@ mod tests {
     fn null_properties_are_kept_when_requested_and_unknown_names_ignored() {
         let fields = Fields::parse(Some("parentId,nope")).unwrap();
         assert_eq!(fields.select(file()), json!({"parentId": null}));
+    }
+
+    #[test]
+    fn expansions_are_named_only_explicitly() {
+        assert!(!Fields::all().names("labels"));
+        assert!(!Fields::parse(Some("*")).unwrap().names("labels"));
+        let fields = Fields::parse(Some("id,labels")).unwrap();
+        assert!(fields.names("labels"));
+        assert!(!fields.names("metadata"));
     }
 
     #[test]

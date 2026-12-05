@@ -176,6 +176,8 @@ function read(url: URL): Reply {
 			return json({ cursor: 'c0' });
 		case 'changes/':
 			return json({ changes: [], nextCursor: 'c0' });
+		case 'metadata-schemas/':
+			return json({ schemas: [] });
 		default: {
 			const file = files.find((f) => `files/${f.id}` === `${resource}/${id}`);
 			return file ? json(file) : notFound();

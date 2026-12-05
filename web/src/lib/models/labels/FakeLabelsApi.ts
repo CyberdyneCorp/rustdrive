@@ -5,7 +5,7 @@ import { isLabelColor, isLabelName, type CatalogRole, type Label, type LabelInpu
 /**
  * In-memory label catalog and node labels with the server's rules: name and color syntax (400),
  * catalog changes by `role` and node changes without `write` (403), unknown labels and files
- * (404), and case-insensitive duplicate names (409).
+ * (404, labels by ID), and case-insensitive duplicate names (409).
  */
 export class FakeLabelsApi implements LabelsApi {
 	readonly labels = new Map<string, Label>();
@@ -27,7 +27,7 @@ export class FakeLabelsApi implements LabelsApi {
 	async createLabel(input: LabelInput): Promise<Label> {
 		if (this.role === 'guest') forbidden();
 		this.#checkInput(input.name, input.color);
-		const label: Label = { id: `label-${this.#next++}`, ...input };
+		const label: Label = { id: `label-${this.#next++}`, ...input, createdBy: 'me', createdAt: new Date(0).toISOString() };
 		this.labels.set(label.id, label);
 		return label;
 	}
@@ -51,14 +51,14 @@ export class FakeLabelsApi implements LabelsApi {
 		return [...this.#ids(fileId)].map((id) => this.labels.get(id)!);
 	}
 
-	async attachLabel(fileId: string, labelName: string): Promise<void> {
+	async attachLabel(fileId: string, labelId: string): Promise<void> {
 		const ids = this.#writable(fileId);
-		ids.add(this.#byName(labelName).id);
+		ids.add(this.#known(labelId));
 	}
 
-	async detachLabel(fileId: string, labelName: string): Promise<void> {
+	async detachLabel(fileId: string, labelId: string): Promise<void> {
 		const ids = this.#writable(fileId);
-		ids.delete(this.#byName(labelName).id);
+		ids.delete(this.#known(labelId));
 	}
 
 	#checkInput(name: string, color: string, selfId?: string): void {
@@ -77,8 +77,7 @@ export class FakeLabelsApi implements LabelsApi {
 		return ids;
 	}
 
-	#byName(name: string): Label {
-		const wanted = name.toLowerCase();
-		return [...this.labels.values()].find((l) => l.name.toLowerCase() === wanted) ?? notFound();
+	#known(labelId: string): string {
+		return this.labels.has(labelId) ? labelId : notFound();
 	}
 }

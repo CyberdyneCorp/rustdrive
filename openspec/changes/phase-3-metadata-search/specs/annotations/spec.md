@@ -12,6 +12,10 @@ The system SHALL reject an anchor with an unknown type, missing fields, `end` be
 - **WHEN** a commenter posts an annotation with anchor `{"type":"bbox","page":3,"x":0.12,"y":0.40,"w":0.2,"h":0.05}`
 - **THEN** the system SHALL store it with the current version id, the author and the creation time
 
+#### Scenario: Text offsets count code points
+- **WHEN** a client selects `party` in a text file whose content is `🎉 party`
+- **THEN** the anchor SHALL be `{"type":"text_range","start":2,"end":7}`: offsets count Unicode code points, so the emoji is one character
+
 #### Scenario: Invalid range
 - **WHEN** a client posts a `time_range` with `start_ms` 5000 and `end_ms` 1000
 - **THEN** the system SHALL respond with HTTP 422

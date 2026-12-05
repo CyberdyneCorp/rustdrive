@@ -54,7 +54,7 @@ pub fn app_state(
         ids: Arc::new(UuidV7Ids),
         relationships: outbox::relationships(config, db, graph),
         rate_limiter: rate_limiter::rate_limiter(db),
-        search: Arc::new(rustdrive_application::not_wired::NotWired),
+        search: postgres::search_index(db),
         schemas: Arc::new(JsonSchemaValidator::new()),
         settings: config.app_settings(),
     };
