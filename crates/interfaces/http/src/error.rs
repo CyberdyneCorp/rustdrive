@@ -24,11 +24,6 @@ impl ApiError {
         Self(AppError::new(code, detail))
     }
 
-    /// A contract endpoint whose handler body has not landed yet.
-    pub fn not_implemented(what: &'static str) -> Self {
-        Self(AppError::not_implemented(what))
-    }
-
     pub fn code(&self) -> ErrorCode {
         self.0.code()
     }

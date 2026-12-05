@@ -17,12 +17,17 @@ export async function signIn(page: Page, user: DevUser): Promise<void> {
 	await expect(page.getByTestId('user-name')).toBeVisible();
 }
 
-/** An access token for `user` from deploy/pyloros/login.sh, for setup the UI cannot do. */
-export function accessToken(user: DevUser): string {
-	return execFileSync(LOGIN_SCRIPT, [user.role], { encoding: 'utf8' }).trim();
+/**
+ * An access token for `user` from deploy/pyloros/login.sh, for setup the UI cannot do;
+ * `adminScope` also asks for `rustdrive:admin`, which admin endpoints need.
+ */
+export function accessToken(user: DevUser, { adminScope = false } = {}): string {
+	const args = adminScope ? [user.role, '--admin-scope'] : [user.role];
+	return execFileSync(LOGIN_SCRIPT, args, { encoding: 'utf8' }).trim();
 }
 
-async function api(token: string, path: string, init: RequestInit = {}): Promise<Response> {
+/** Calls the API with `token`; a non-2xx answer throws with its status and body. */
+export async function api(token: string, path: string, init: RequestInit = {}): Promise<Response> {
 	const response = await fetch(`${API_URL}${path}`, {
 		...init,
 		headers: { ...init.headers, authorization: `Bearer ${token}` }
@@ -31,15 +36,21 @@ async function api(token: string, path: string, init: RequestInit = {}): Promise
 	return response;
 }
 
+/** The bearer token in the authorization header of `request`, or an error naming its URL. */
+export async function bearerToken(request: Request): Promise<string> {
+	const token = /^Bearer (.+)$/.exec((await request.allHeaders()).authorization ?? '')?.[1];
+	if (!token) throw new Error(`${request.url()} carries no bearer token`);
+	return token;
+}
+
 /**
  * The identity-provider subject (the ID the share dialog takes for a user) of whoever sent
  * `request`, an API call of the signed-in app: read from its bearer token, so finding it costs no
  * extra sign-in against Pyloros' login rate limit.
  */
 export async function subjectOf(request: Request): Promise<string> {
-	const token = /^Bearer (.+)$/.exec((await request.allHeaders()).authorization ?? '')?.[1];
-	const payload = token?.split('.')[1];
-	if (!payload) throw new Error(`${request.url()} carries no bearer token`);
+	const payload = (await bearerToken(request)).split('.')[1];
+	if (!payload) throw new Error(`the access token sent to ${request.url()} is not a JWT`);
 	const { sub } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { sub?: string };
 	if (!sub) throw new Error(`the access token sent to ${request.url()} has no sub`);
 	return sub;

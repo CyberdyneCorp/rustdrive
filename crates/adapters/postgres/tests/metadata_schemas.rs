@@ -120,7 +120,7 @@ async fn world() -> Option<World> {
         ids: Arc::new(UuidV7Ids),
         relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db.db))),
         rate_limiter: Arc::new(PgRateLimiter::new(&db.db)),
-        search: Arc::new(rustdrive_application::not_wired::NotWired),
+        search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db.db)),
         schemas: Arc::new(JsonSchemaValidator::new()),
         settings: Settings::default(),
     };

@@ -236,8 +236,8 @@ impl Bench {
             ids: Arc::new(UuidV7Ids),
             relationships: Relationships::new(cached, uow, DeliveryTiming::default()),
             rate_limiter: Arc::new(PgRateLimiter::new(db)),
-            search: Arc::new(rustdrive_application::not_wired::NotWired),
-            schemas: Arc::new(rustdrive_application::not_wired::NotWired),
+            search: Arc::new(rustdrive_postgres::PgSearchIndex::new(db)),
+            schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
             settings: Settings::default(),
         };
         Self {

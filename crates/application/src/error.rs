@@ -199,14 +199,6 @@ impl AppError {
         Self::new(ErrorCode::Conflict, detail)
     }
 
-    /// A contract endpoint or port method that this build does not implement yet.
-    pub fn not_implemented(what: &'static str) -> Self {
-        Self::new(
-            ErrorCode::NotImplemented,
-            format!("{what} is not implemented in this build"),
-        )
-    }
-
     /// A dependency failed transiently; clients may retry.
     pub fn unavailable(detail: impl Into<Cow<'static, str>>) -> Self {
         Self::new(ErrorCode::Unavailable, detail)

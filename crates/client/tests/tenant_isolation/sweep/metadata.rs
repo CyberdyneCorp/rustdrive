@@ -1,10 +1,5 @@
 //! The phase-3 operations (metadata, schemas, labels, annotations, comments and search) called
 //! with tenant A's IDs: A's file is not found and the catalogs leak nothing of A.
-//!
-//! Routes still contract-first stubs until their wave-2 and wave-3 streams land are wrapped in
-//! [`stub`], which also accepts 501 `not_implemented`. A stream that implements an operation
-//! removes its `stub` wrapper here, so the sweep then holds it to the expectation (the labels
-//! have landed).
 
 use rustdrive_client::types::PageQuery;
 use rustdrive_client::types::annotations::{
@@ -39,12 +34,6 @@ fn listing_of(listed: &Result<LabelList>, label: Uuid) -> Result<String> {
             body: String::new(),
         }),
     }
-}
-
-/// A case whose route may still be a 501 stub.
-fn stub(mut case: Case) -> Case {
-    case.stub = true;
-    case
 }
 
 impl Attacker {
@@ -85,7 +74,7 @@ impl Attacker {
                 "A's file",
                 c.delete_metadata(a.file, NAMESPACE, None).await,
             ),
-            stub(no_leak("listFiles", c.search_files(&search).await)),
+            no_leak("listFiles", c.search_files(&search).await),
         ]
     }
 

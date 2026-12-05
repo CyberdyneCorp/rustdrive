@@ -109,8 +109,8 @@ impl World {
             ids: Arc::new(UuidV7Ids),
             relationships: Relationships::new(flaky.clone(), uow, TIMING),
             rate_limiter: Arc::new(PgRateLimiter::new(&db)),
-            search: Arc::new(rustdrive_application::not_wired::NotWired),
-            schemas: Arc::new(rustdrive_application::not_wired::NotWired),
+            search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db)),
+            schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
             settings: Settings::default(),
         };
         Some(World {

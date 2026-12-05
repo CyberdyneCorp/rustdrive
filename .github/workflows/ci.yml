@@ -182,6 +182,12 @@ jobs:
           done
           docker logs blob
           exit 1
+      - name: Metadata, labels and annotations survive new versions and a restore (phase-3 task 8.1)
+        env:
+          RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL --require RUSTDRIVE_CONFORMANCE_ENDPOINT \
+            rustdrive metadata_versions three_versions_and_a_restore_keep_metadata_labels_and_annotations
       - run: cargo test --locked --workspace --no-fail-fast
         env:
           RUSTDRIVE_REQUIRE_DATABASE: "1"
