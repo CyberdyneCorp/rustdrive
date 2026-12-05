@@ -31,6 +31,15 @@ impl State {
     pub fn selected(&self) -> Option<&SearchHit> {
         self.results.hits.get(self.cursor)
     }
+
+    /// Clears the screen for a new session. The request counter moves on, so a reply to the
+    /// old session's search never matches a search of the next one.
+    pub fn forget(&mut self) {
+        *self = Self {
+            request: self.request + 1,
+            ..Self::default()
+        };
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

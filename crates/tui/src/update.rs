@@ -163,15 +163,18 @@ fn on_failure(state: &mut State, screen: ScreenId, error: RemoteError) -> Vec<Cm
 }
 
 /// Drops everything of the ended session (permissions, listings, open forms) so the next
-/// sign-in, perhaps as someone else, starts clean, and no reply still in flight lands in it.
+/// sign-in, perhaps as someone else, starts clean, and no reply still in flight lands in it:
+/// every screen that matches replies to requests keeps its counter moving.
 fn sign_out(state: &mut State) {
-    let mut browser = std::mem::take(&mut state.browser);
-    browser.forget();
-    let mut activity = std::mem::take(&mut state.activity);
-    activity.forget();
-    *state = State::new(ScreenId::Login);
-    state.browser = browser;
-    state.activity = activity;
+    let mut old = std::mem::replace(state, State::new(ScreenId::Login));
+    old.browser.forget();
+    old.activity.forget();
+    old.search.forget();
+    old.audit.forget();
+    state.browser = old.browser;
+    state.activity = old.activity;
+    state.search = old.search;
+    state.audit = old.audit;
 }
 
 enum Delivery {
@@ -436,6 +439,8 @@ mod tests {
         let notice = state.notice.take();
         let mut fresh = State::new(ScreenId::Login);
         fresh.browser.request = request + 1;
+        fresh.search.request = 1;
+        fresh.audit.request = 1;
         assert_eq!(state, fresh, "nothing of the old session is kept");
         assert!(notice.is_some());
         // The listing asked for before the session ended is stale for the next one.
@@ -461,6 +466,101 @@ mod tests {
             }),
         );
         assert_eq!(state.browser.folder, None);
+    }
+
+    /// Signs in again after `state`'s session ended: the browser on a fresh listing.
+    fn signed_in_again(state: &mut State) {
+        state.page = ScreenId::Browser;
+        let request = state.browser.request;
+        let listed = with_listing().browser;
+        state.browser = browser::State { request, ..listed };
+    }
+
+    /// Opens search, types `query`, presses Enter and returns the request sent.
+    fn search_for(state: &mut State, query: &str) -> u64 {
+        press(state, "/");
+        press(state, query);
+        let cmds = update(state, Msg::Key(Key::Enter));
+        let [Cmd::Search(search::Cmd::Search { request, .. })] = cmds.as_slice() else {
+            panic!("expected a search, got {cmds:?}");
+        };
+        *request
+    }
+
+    fn search_reply(request: u64, name: &str) -> Msg {
+        Msg::Search(search::Msg::Reply {
+            request,
+            query: "q".into(),
+            result: Ok(crate::remote::SearchPage {
+                hits: vec![crate::remote::SearchHit {
+                    id: Uuid::from_u128(9),
+                    name: name.into(),
+                    kind: EntryKind::File,
+                    size: 1,
+                    modified: OffsetDateTime::UNIX_EPOCH,
+                }],
+                more: false,
+            }),
+        })
+    }
+
+    #[test]
+    fn a_search_of_the_ended_session_never_lands_in_the_next_one() {
+        let mut state = with_listing();
+        let old = search_for(&mut state, "x");
+        let ended = Msg::Failed {
+            screen: ScreenId::Browser,
+            error: RemoteError::Unauthenticated,
+        };
+        update(&mut state, ended);
+        signed_in_again(&mut state);
+        let new = search_for(&mut state, "y");
+        assert_ne!(old, new);
+        // The old user's reply, as results or as an ended session, changes nothing.
+        update(&mut state, search_reply(old, "old-user.pdf"));
+        assert!(state.search.results.hits.is_empty() && state.search.loading);
+        let stale = update(
+            &mut state,
+            Msg::Search(search::Msg::Reply {
+                request: old,
+                query: "x".into(),
+                result: Err(RemoteError::Unauthenticated),
+            }),
+        );
+        assert!(stale.is_empty());
+        assert_eq!(state.page, ScreenId::Browser, "still signed in");
+        update(&mut state, search_reply(new, "mine.pdf"));
+        assert_eq!(state.search.results.hits[0].name, "mine.pdf");
+    }
+
+    #[test]
+    fn an_audit_run_of_the_ended_session_never_lands_in_the_next_one() {
+        let mut state = with_listing();
+        state.permissions.insert(keys::AUDIT_PERMISSION.into());
+        update(&mut state, Msg::Action(Action::AuditVerify));
+        let old = state.audit.request;
+        let ended = Msg::Failed {
+            screen: ScreenId::Audit,
+            error: RemoteError::Unauthenticated,
+        };
+        update(&mut state, ended);
+        signed_in_again(&mut state);
+        state.permissions.insert(keys::AUDIT_PERMISSION.into());
+        update(&mut state, Msg::Action(Action::AuditVerify));
+        assert_ne!(state.audit.request, old);
+        let report = crate::remote::AuditReport {
+            ok: false,
+            first_failed_seq: Some(1),
+            ..crate::remote::AuditReport::default()
+        };
+        update(
+            &mut state,
+            Msg::Audit(audit::Msg::Reply {
+                request: old,
+                result: Ok(report),
+            }),
+        );
+        assert!(state.audit.running && state.audit.report.is_none());
     }
 
     #[test]
