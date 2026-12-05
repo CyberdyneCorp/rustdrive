@@ -163,7 +163,21 @@ describe('SchemaFormVM', () => {
 		expect(form.toDocument()).toEqual({ status: 'archived', value: 'n/a' });
 	});
 
-	it('maps 422 pointers to fields until the field is edited', () => {
+	it.each([
+		['a blank string', { party: '' }],
+		['a whitespace-only string', { party: '  ' }],
+		['an empty list', { tags: [] }],
+		['list items one line per item cannot show', { tags: [' a', 'b\nc', ''] }],
+		['a blank required nested string', { counterparty: { name: '' } }]
+	])('keeps %s as stored when another field is edited', (_, stored) => {
+		const form = new SchemaFormVM(fields(), { status: 'draft', ...stored });
+
+		form.set('/status', '"signed"');
+
+		expect(form.toDocument()).toEqual({ status: 'signed', ...stored });
+	});
+
+		it('maps 422 pointers to fields until the field is edited', () => {
 		const form = new SchemaFormVM(fields(), { status: 'draft', counterparty: { name: 'x' } });
 
 		form.applyViolations([

@@ -164,14 +164,22 @@ export function schemaFields(schema: JsonObject): FieldDescriptor[] | null {
 	return describeProperties(schema, document, '', 0);
 }
 
+/** An input that is blank reads as absent, so a blank string cannot be shown in a text input. */
+const isShownText = (value: JsonValue) => typeof value === 'string' && value.trim() !== '';
+
+/** A list input is one trimmed, non-empty item per line. */
+const isShownLine = (item: JsonValue) => typeof item !== 'string' || (item !== '' && item === item.trim() && !item.includes('\n'));
+
+/** An empty list reads back as absent, and only items one line shows exactly survive the round trip. */
 function fitsList(field: FieldDescriptor, value: JsonValue): boolean {
-	return Array.isArray(value) && value.every((item) => fitsKind(field.itemKind ?? 'string', item));
+	if (!Array.isArray(value) || value.length === 0) return false;
+	return value.every((item) => fitsKind(field.itemKind ?? 'string', item) && isShownLine(item));
 }
 
 function fitsKind(kind: FieldKind | ListItemKind, value: JsonValue): boolean {
 	switch (kind) {
 		case 'string':
-			return typeof value === 'string';
+			return isShownText(value);
 		case 'date':
 			return typeof value === 'string' && DATE.test(value);
 		case 'number':
@@ -194,8 +202,9 @@ function fits(field: FieldDescriptor, value: JsonValue): boolean {
 }
 
 /**
- * The fields adjusted to a stored document: a value its field cannot show (written before the
- * schema changed, say) turns that field into a JSON field, so editing never loses it.
+ * The fields adjusted to a stored document: a value its field cannot show exactly (written before
+ * the schema changed, a blank string, an empty list, a list item with surrounding spaces or a line
+ * break) turns that field into a JSON field, so editing another field never changes it.
  */
 export function fitFields(fields: FieldDescriptor[], doc: JsonObject | undefined): FieldDescriptor[] {
 	return fields.map((field) => {
