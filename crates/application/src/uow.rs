@@ -22,7 +22,6 @@ use std::fmt;
 use async_trait::async_trait;
 
 use crate::error::AppError;
-use crate::not_wired::NotWired;
 use crate::ports::{
     BlobRepo, DriveRepo, EventReader, EventWriter, FileRequestRepo, GroupRepo, IdempotencyStore,
     JobQueue, MemberDirectory, PermissionRepo, RebacBackfillRepo, RelationshipOutbox, ShareIndex,
@@ -57,27 +56,14 @@ pub trait Tx: Send {
     /// The users who signed in to each tenant.
     fn members(&mut self) -> &mut dyn MemberDirectory;
 
-    // Phase 2. The defaults answer 501 until the stream owning each adapter overrides them
-    // (see `crate::not_wired`).
-
     /// Relationship writes waiting for delivery to the `ReBAC` graph.
-    fn outbox(&mut self) -> &mut dyn RelationshipOutbox {
-        NotWired::get()
-    }
+    fn outbox(&mut self) -> &mut dyn RelationshipOutbox;
     /// Direct grants on nodes.
-    fn permissions(&mut self) -> &mut dyn PermissionRepo {
-        NotWired::get()
-    }
+    fn permissions(&mut self) -> &mut dyn PermissionRepo;
     /// The shared-with-me projection.
-    fn share_index(&mut self) -> &mut dyn ShareIndex {
-        NotWired::get()
-    }
-    fn share_links(&mut self) -> &mut dyn ShareLinkRepo {
-        NotWired::get()
-    }
-    fn file_requests(&mut self) -> &mut dyn FileRequestRepo {
-        NotWired::get()
-    }
+    fn share_index(&mut self) -> &mut dyn ShareIndex;
+    fn share_links(&mut self) -> &mut dyn ShareLinkRepo;
+    fn file_requests(&mut self) -> &mut dyn FileRequestRepo;
 
     /// Commits. On error nothing was written.
     async fn commit(self: Box<Self>) -> Result<(), AppError>;
