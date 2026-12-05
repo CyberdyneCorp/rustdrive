@@ -89,6 +89,16 @@ describe('PreviewView', () => {
 
 		expect(screen.getByTestId('pdf-page')).toHaveTextContent('Page 2 of 2');
 		expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
+		expect(screen.getByRole('img', { name: 'Page 2 of 2 of report.pdf' })).toBeInTheDocument();
 		expect(loadPdf.opened[0]!.renders).toEqual([1, 2]);
+	});
+
+	it('says when a PDF page cannot be shown', async () => {
+		const { loadPdf } = await openPreview('report.pdf', '%PDF-1.7', 'application/pdf');
+		loadPdf.opened[0]!.brokenPages.add(2);
+
+		await userEvent.click(screen.getByRole('button', { name: 'Next page' }));
+
+		expect(await screen.findByRole('alert')).toHaveTextContent('This page could not be shown.');
 	});
 });

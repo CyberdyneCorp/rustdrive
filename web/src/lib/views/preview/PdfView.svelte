@@ -1,21 +1,13 @@
 <script lang="ts">
-	import type { PdfDocument } from '$lib/models/preview/pdf';
 	import type { PreviewVM } from '$lib/viewmodels/preview/PreviewVM.svelte';
 
-	let { vm, pdf }: { vm: PreviewVM; pdf: PdfDocument } = $props();
-
-	/** Renders at the device's pixel density, so the page stays sharp when CSS scales it down. */
-	const SCALE = 1.5 * (globalThis.devicePixelRatio || 1);
+	let { vm }: { vm: PreviewVM } = $props();
 
 	let canvas = $state<HTMLCanvasElement | null>(null);
-	let failed = $state(false);
 
+	// Redraws when the canvas, the page or the document changes (renderPage reads them).
 	$effect(() => {
-		const target = canvas;
-		const page = vm.page;
-		if (!target) return;
-		failed = false;
-		pdf.render(page, target, SCALE).catch(() => (failed = true));
+		if (canvas) void vm.renderPage(canvas);
 	});
 </script>
 
@@ -25,8 +17,10 @@
 		<span data-testid="pdf-page">Page {vm.page} of {vm.pageCount}</span>
 		<button type="button" disabled={!vm.canNextPage} onclick={() => vm.nextPage()}>Next page</button>
 	</nav>
-	{#if failed}<p role="alert">This page could not be shown.</p>{/if}
-	<canvas bind:this={canvas} data-testid="pdf-canvas"></canvas>
+	{#if vm.pageFailed}<p role="alert">This page could not be shown.</p>{/if}
+	<div role="img" aria-label="Page {vm.page} of {vm.pageCount} of {vm.file?.name ?? 'the PDF'}">
+		<canvas bind:this={canvas} aria-hidden="true" data-testid="pdf-canvas"></canvas>
+	</div>
 </section>
 
 <style>

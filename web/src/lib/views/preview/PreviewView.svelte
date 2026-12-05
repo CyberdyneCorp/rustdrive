@@ -40,7 +40,7 @@
 	{#if vm.notFound}
 		<p>This file does not exist, or you do not have access to it.</p>
 	{:else if vm.content === null}
-		{#if vm.errors.busy}<p aria-live="polite">Loading preview…</p>{/if}
+		{#if vm.loading}<p aria-live="polite">Loading preview…</p>{/if}
 	{:else if vm.content.kind === 'image'}
 		<img class="media" src={vm.content.url} alt={vm.file?.name ?? ''} data-testid="preview-image" />
 	{:else if vm.content.kind === 'audio'}
@@ -54,7 +54,7 @@
 	{:else if vm.content.kind === 'markdown'}
 		<MarkdownView html={vm.content.html} />
 	{:else if vm.content.kind === 'pdf'}
-		<PdfView {vm} pdf={vm.content.document} />
+		<PdfView {vm} />
 	{:else}
 		<p data-testid="preview-none">{NO_PREVIEW[vm.content.reason]}</p>
 	{/if}

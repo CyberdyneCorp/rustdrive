@@ -108,6 +108,17 @@ describe('PreviewVM type routing', () => {
 		expect(vm.content).toEqual({ kind: 'none', reason: 'tooLarge' });
 		expect(content.reads).toEqual([]);
 	});
+
+	it('offers a download when the content outgrew the size the file had when it was read', async () => {
+		const { vm, add, content } = setup();
+		const file = add('notes.txt', 'small', 'text/plain');
+		content.set(file.id, 'x'.repeat(PREVIEW_LIMITS.text + 1));
+
+		await vm.open(file.id);
+
+		expect(vm.content).toEqual({ kind: 'none', reason: 'tooLarge' });
+		expect(vm.errors.error).toBeNull();
+	});
 });
 
 describe('PreviewVM lifecycle', () => {
@@ -155,22 +166,25 @@ describe('PreviewVM lifecycle', () => {
 		const slow = add('slow.png', 'png', 'image/png');
 		const fast = add('fast.txt', 'fast', 'text/plain');
 		const read = content.read.bind(content);
-		let release = () => {};
-		let started = false;
-		// Ignores the abort signal, so the slow load still produces an object URL to release.
-		content.read = async (id) => {
-			if (id === slow.id) {
-				started = true;
-				await new Promise<void>((resolve) => (release = resolve));
-			}
-			return read(id);
+		const gates = new Map<string, () => void>();
+		// Each read waits for its gate; it ignores the abort signal, so the slow load still
+		// produces an object URL to release.
+		content.read = async (id, options) => {
+			await new Promise<void>((resolve) => gates.set(id, resolve));
+			return read(id, options);
 		};
 
 		const first = vm.open(slow.id);
-		await waitUntil(() => started);
-		await vm.open(fast.id);
-		release();
+		await waitUntil(() => gates.has(slow.id));
+		const second = vm.open(fast.id);
+		await waitUntil(() => gates.has(fast.id));
+		gates.get(slow.id)!();
 		await first;
+		// The superseded load ending does not end the newer one's loading state.
+		expect([vm.loading, vm.content]).toEqual([true, null]);
+		gates.get(fast.id)!();
+		await second;
+		expect(vm.loading).toBe(false);
 
 		expect(vm.file?.id).toBe(fast.id);
 		expect(vm.content).toEqual({ kind: 'text', text: 'fast' });
@@ -188,18 +202,93 @@ describe('PreviewVM lifecycle', () => {
 		expect(downloads).toEqual([`${file.id}:notes.txt`]);
 	});
 
-	it('reloads when the change feed names the file', async () => {
+	it('shows a PDF page that fails to render as failed, until a page renders', async () => {
+		const { vm, add, loadPdf } = setup();
+		await vm.open(add('report.pdf', '%PDF-1.7', 'application/pdf').id);
+		const canvas = {} as HTMLCanvasElement;
+		loadPdf.opened[0]!.brokenPages.add(2);
+
+		await vm.renderPage(canvas);
+		expect(vm.pageFailed).toBe(false);
+		vm.nextPage();
+		await vm.renderPage(canvas);
+		expect(vm.pageFailed).toBe(true);
+		vm.nextPage();
+		await vm.renderPage(canvas);
+
+		expect(vm.pageFailed).toBe(false);
+		expect(loadPdf.opened[0]!.renders).toEqual([1, 2, 3]);
+	});
+});
+
+describe('PreviewVM change feed', () => {
+	const change = (kind: string, fileId: string | null): Change => ({ kind, fileId, at: '2026-12-05T10:00:00Z', fields: {} });
+
+	it('reloads the content on a new version of the file, and on a resync', async () => {
 		const { vm, add, content } = setup();
 		const file = add('notes.txt', 'v1', 'text/plain');
 		await vm.open(file.id);
 		content.set(file.id, 'v2');
 
-		vm.onChanges({ resync: false, changes: [{ fileId: 'other' } as Change] });
-		vm.onChanges({ resync: false, changes: [{ fileId: file.id } as Change] });
-
+		vm.onChanges({ resync: false, changes: [change('version.created', 'other')] });
+		vm.onChanges({ resync: false, changes: [change('version.created', file.id)] });
 		await waitUntil(() => vm.content?.kind === 'text' && vm.content.text === 'v2');
-		expect(content.reads).toEqual([file.id, file.id]);
+		vm.onChanges({ resync: true, changes: [] });
+		await waitUntil(() => content.reads.length === 3);
+
+		expect(content.reads).toEqual([file.id, file.id, file.id]);
 	});
+
+	it('refreshes only the details on a rename, keeping the content and the page', async () => {
+		const { vm, add, files, content, loadPdf } = setup();
+		const file = add('report.pdf', '%PDF-1.7', 'application/pdf');
+		await vm.open(file.id);
+		vm.nextPage();
+		files.files.set(file.id, { ...file, name: 'final.pdf' });
+
+		vm.onChanges({ resync: false, changes: [change('file.renamed', file.id)] });
+
+		await waitUntil(() => vm.file?.name === 'final.pdf');
+		expect(content.reads).toEqual([file.id]);
+		expect(vm.content).toEqual({ kind: 'pdf', document: loadPdf.opened[0] });
+		expect(vm.page).toBe(2);
+		expect(loadPdf.opened[0]!.destroyed).toBe(false);
+	});
+
+	it('shows not found once the file is deleted', async () => {
+		const { vm, add, files, urls } = setup();
+		const file = add('a.png', 'png', 'image/png');
+		await vm.open(file.id);
+		files.files.delete(file.id);
+
+		vm.onChanges({ resync: false, changes: [change('file.deleted', file.id)] });
+
+		await waitUntil(() => vm.notFound);
+		expect(vm.content).toBeNull();
+		expect(urls.live.size).toBe(0);
+	});
+
+	it.each(['metadata.updated', 'comment.created', 'annotation.created', 'file.starred', 'permission.added', 'version.updated'])(
+		'leaves the preview alone on %s',
+		async (kind) => {
+			const { vm, add, files, content } = setup();
+			const file = add('notes.txt', 'v1', 'text/plain');
+			await vm.open(file.id);
+			const shown = vm.content;
+			const getFile = files.getFile.bind(files);
+			let gets = 0;
+			files.getFile = (id) => {
+				gets++;
+				return getFile(id);
+			};
+
+			vm.onChanges({ resync: false, changes: [change(kind, file.id)] });
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			expect([content.reads, gets]).toEqual([[file.id], 0]);
+			expect(vm.content).toBe(shown);
+		}
+	);
 });
 
 async function waitUntil(condition: () => boolean): Promise<void> {
