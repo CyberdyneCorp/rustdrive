@@ -131,6 +131,8 @@ async fn world() -> Option<World> {
         ids: Arc::new(UuidV7Ids),
         relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db.db))),
         rate_limiter: Arc::new(FakeRateLimiter::new(Arc::new(SystemClock))),
+        search: Arc::new(rustdrive_application::not_wired::NotWired),
+        schemas: Arc::new(rustdrive_application::not_wired::NotWired),
         settings: Settings::default(),
     };
     let ctx = sign_in(&services, "alice").await;

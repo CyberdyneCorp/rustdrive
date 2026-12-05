@@ -13,16 +13,21 @@
 //! sign-in). Transport errors of these calls drop the request URL, which holds the token.
 
 mod admin;
+mod annotations;
 mod changes;
 mod client;
+mod comments;
 mod content;
 mod drives;
 mod error;
 mod file_requests;
 mod files;
 mod groups;
+mod labels;
 mod links;
+mod metadata;
 mod pagination;
+mod search;
 mod sharing;
 mod uploads;
 mod versions;

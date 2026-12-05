@@ -6,13 +6,20 @@
 //! begins a transaction.
 
 pub mod access;
+pub mod annotations;
 pub mod changes;
+pub mod comments;
 pub mod download;
 pub mod drives;
 pub mod file_requests;
 pub mod keys;
+pub mod labels;
 pub mod links;
+pub mod metadata;
+pub mod metadata_schemas;
+pub mod search;
 pub mod sharing;
+pub mod subjects;
 pub mod tenancy;
 pub mod tree;
 pub mod upload;
@@ -27,12 +34,17 @@ use rustdrive_domain::DepthLimit;
 use crate::audit::VerifyPolicy;
 use crate::content::ContentKeys;
 use crate::outbox::Relationships;
-use crate::ports::{AuditLog, AuthzPort, BlobStore, Clock, HookRunner, IdGen, Kms, RateLimiter};
+use crate::ports::{
+    AuditLog, AuthzPort, BlobStore, Clock, HookRunner, IdGen, Kms, RateLimiter, SchemaValidator,
+    SearchIndex,
+};
 use crate::uow::UnitOfWork;
 use file_requests::FileRequestSettings;
+use metadata::MetadataSettings;
+use search::SearchSettings;
 
 /// Behavior settings the use cases need (from the `drive`, `upload`, `changes`, `api`, `audit`,
-/// `kms` and `file_requests` config sections).
+/// `kms`, `file_requests`, `metadata` and `search` config sections).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// Folder levels allowed below a drive root.
@@ -55,6 +67,10 @@ pub struct Settings {
     pub links: links::LinkSettings,
     /// Deployment-wide caps and rate limits of file requests.
     pub file_requests: FileRequestSettings,
+    /// The metadata document size limit.
+    pub metadata: MetadataSettings,
+    /// Search batches, batch cap and scope size.
+    pub search: SearchSettings,
 }
 
 impl Default for Settings {
@@ -71,6 +87,8 @@ impl Default for Settings {
             audit_verify: VerifyPolicy::default(),
             links: links::LinkSettings::default(),
             file_requests: FileRequestSettings::default(),
+            metadata: MetadataSettings::default(),
+            search: SearchSettings::default(),
         }
     }
 }
@@ -93,5 +111,9 @@ pub struct Services {
     pub relationships: Relationships,
     /// Limits on anonymous actions: link passwords, file-request uploads (design D-2.6).
     pub rate_limiter: Arc<dyn RateLimiter>,
+    /// Search candidates (design D-3.4); `NotWired` until the Postgres index lands.
+    pub search: Arc<dyn SearchIndex>,
+    /// JSON Schema validation of metadata documents; `NotWired` until its adapter lands.
+    pub schemas: Arc<dyn SchemaValidator>,
     pub settings: Settings,
 }

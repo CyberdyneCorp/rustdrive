@@ -269,14 +269,8 @@ pub(crate) fn folder(name: &str, parent_id: Uuid) -> CreateFileRequest {
 
 pub(crate) fn children(parent_id: Uuid) -> ListFilesQuery {
     ListFilesQuery {
-        parent_id,
-        order_by: None,
-        descending: None,
-        folders_first: None,
-        trashed: None,
-        page_size: None,
-        page_token: None,
-        fields: None,
+        parent_id: Some(parent_id),
+        ..ListFilesQuery::default()
     }
 }
 

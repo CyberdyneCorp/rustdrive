@@ -2,6 +2,9 @@
 //! version points at the source's blob and adds one to its reference count, so no bytes are
 //! read or written in blob storage.
 //!
+//! Metadata documents and labels belong to the node, so each copied node gets its source's
+//! (decision C5); stars, grants, links, annotations and comments stay with the source.
+//!
 //! Confidential folders are no exception: their flag governs new uploads only, so a copy into
 //! or out of one shares the source's blob and is not re-encrypted. A copied folder keeps the
 //! source's flag; the flag only tightens how later uploads are stored and grants no access, so
@@ -161,7 +164,8 @@ impl Copier<'_> {
         Ok(created)
     }
 
-    /// One node copied under `parent` as `name`, sharing the current version's blob.
+    /// One node copied under `parent` as `name`, sharing the current version's blob, with the
+    /// source's metadata documents and labels.
     async fn copy_one(
         &self,
         tx: &mut dyn Tx,
@@ -192,6 +196,13 @@ impl Copier<'_> {
             tx.versions().insert(&version).await?;
             tx.blobs().add_refs(node.tenant, version.blob, 1).await?;
         }
+        let by = &self.ctx.subject;
+        tx.metadata()
+            .copy_node(node.tenant, source.id, node.id, by, now)
+            .await?;
+        tx.labels()
+            .copy_node(node.tenant, source.id, node.id, by, now)
+            .await?;
         Ok(node)
     }
 
@@ -361,6 +372,78 @@ mod tests {
             "one event for the copy"
         );
         assert_eq!(world.blobs.calls(), BlobCalls::default());
+    }
+
+    /// Decision C5: documents and labels follow every copied node; stars stay behind.
+    #[tokio::test]
+    async fn a_copy_carries_its_sources_metadata_and_labels_but_not_stars() {
+        use rustdrive_domain::{
+            Label, LabelColor, LabelId, LabelName, MetadataDoc, MetadataEntry, Namespace, SubjectId,
+        };
+        use serde_json::json;
+
+        let world = FakeWorld::new();
+        let t = world.tenant();
+        let (_, root) = world.personal_drive("alice").await;
+        let src = folder(&world, "alice", root.id, "src").await;
+        let (inner, _) = file(&world, &src, "a.pdf", 5).await;
+        let label = LabelId::from_uuid(uuid::Uuid::from_u128(7));
+        let namespace = Namespace::parse("legal.contract").unwrap();
+        {
+            let state = world.uow.shared_state();
+            let mut state = state.lock().await;
+            state.labels.labels.insert(
+                (t, label),
+                Label {
+                    id: label,
+                    tenant: t,
+                    name: LabelName::parse("finance").unwrap(),
+                    color: LabelColor::parse("#2e7d32").unwrap(),
+                    created_by: SubjectId::new("alice"),
+                    created_at: root.created_at,
+                },
+            );
+            state.labels.on_nodes.insert((t, src.id, label));
+            state.labels.on_nodes.insert((t, inner.id, label));
+            let entry = MetadataEntry {
+                tenant: t,
+                node: inner.id,
+                namespace: namespace.clone(),
+                doc: MetadataDoc::parse(json!({"status": "signed"}), 65_536).unwrap(),
+                schema_version: Some(1),
+                revision: 4,
+                updated_by: SubjectId::new("bob"),
+                updated_at: root.created_at,
+            };
+            state
+                .metadata
+                .docs
+                .insert((t, inner.id, namespace.clone()), entry);
+            let star = (t, SubjectId::new("alice"), inner.id);
+            state.stars.stars.insert(star, 1);
+        }
+
+        let copied = copy(&world, into(src.id, root.id)).await.unwrap().node;
+
+        let state = world.uow.state().await;
+        let copied_inner = state
+            .tree
+            .nodes
+            .values()
+            .find(|n| n.parent == Some(copied.id))
+            .unwrap();
+        assert!(state.labels.on_nodes.contains(&(t, copied.id, label)));
+        assert!(state.labels.on_nodes.contains(&(t, copied_inner.id, label)));
+        let doc = &state.metadata.docs[&(t, copied_inner.id, namespace)];
+        assert_eq!(doc.doc.as_map()["status"], "signed");
+        assert_eq!((doc.revision, doc.schema_version), (1, Some(1)));
+        assert_eq!(
+            doc.updated_by.as_str(),
+            "alice",
+            "the copier wrote the copy"
+        );
+        let star = (t, SubjectId::new("alice"), copied_inner.id);
+        assert!(!state.stars.stars.contains_key(&star));
     }
 
     #[tokio::test]

@@ -53,6 +53,8 @@ pub fn app_state(
         ids: Arc::new(UuidV7Ids),
         relationships: outbox::relationships(config, db, graph),
         rate_limiter: rate_limiter::rate_limiter(db),
+        search: Arc::new(rustdrive_application::not_wired::NotWired),
+        schemas: Arc::new(rustdrive_application::not_wired::NotWired),
         settings: config.app_settings(),
     };
     let tenants = Provisioner::new(&services, KmsKeyId(config.kms.key_id.clone()));

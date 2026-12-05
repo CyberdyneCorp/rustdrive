@@ -680,3 +680,44 @@ async fn permanent_delete_and_empty_trash_need_an_organizer() {
         .await;
     assert_eq!(reply.status, StatusCode::NO_CONTENT);
 }
+
+/// Decision C9: `GET /v1/files` lists a folder (`parentId`) or searches (`q`), never both or
+/// neither; search takes no folder-listing parameters, and `createdTime` orders search only.
+/// Search answers 501 until W3-SEARCH lands.
+#[tokio::test]
+async fn listing_takes_exactly_one_of_parent_id_and_q() {
+    let api = api();
+    let (_, root) = api.home().await;
+    let q = "q=mime%20%3D%20%22application%2Fpdf%22";
+    let cases = [
+        ("/v1/files".to_owned(), StatusCode::BAD_REQUEST),
+        (
+            format!("/v1/files?parentId={root}&{q}"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/v1/files?{q}&trashed=true"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/v1/files?{q}&foldersFirst=false"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/v1/files?parentId={root}&orderBy=createdTime"),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("/v1/files?{q}&orderBy=createdTime"),
+            StatusCode::NOT_IMPLEMENTED,
+        ),
+        (format!("/v1/files?parentId={root}"), StatusCode::OK),
+    ];
+    for (path, status) in cases {
+        let reply = api.get(ALICE, &path).await;
+        assert_eq!(reply.status, status, "{path}: {}", reply.body);
+        if status == StatusCode::BAD_REQUEST {
+            assert_eq!(reply.code(), "invalid_request", "{path}");
+        }
+    }
+}

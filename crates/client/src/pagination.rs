@@ -4,10 +4,14 @@ use std::collections::HashSet;
 use std::future::Future;
 
 use rustdrive_api_types::admin::{AuditEntry, AuditPage, Job, JobList};
+use rustdrive_api_types::annotations::{Annotation, AnnotationList};
+use rustdrive_api_types::comments::{CommentThread, CommentThreadList};
 use rustdrive_api_types::drives::{Drive, DriveList, DriveMember, DriveMemberList};
 use rustdrive_api_types::file_requests::{FileRequest, FileRequestList};
 use rustdrive_api_types::files::{File, FileList};
+use rustdrive_api_types::labels::{Label, LabelList};
 use rustdrive_api_types::links::{PublicNode, PublicShare, ShareLink, ShareLinkList};
+use rustdrive_api_types::metadata::{MetadataSchema, MetadataSchemaList};
 use rustdrive_api_types::sharing::{
     Group, GroupList, GroupMember, GroupMemberList, Permission, PermissionList, SharedItem,
     SharedWithMeList,
@@ -45,6 +49,10 @@ page!(GroupList, Group, groups);
 page!(GroupMemberList, GroupMember, members);
 page!(ShareLinkList, ShareLink, links);
 page!(FileRequestList, FileRequest, requests);
+page!(MetadataSchemaList, MetadataSchema, schemas);
+page!(LabelList, Label, labels);
+page!(AnnotationList, Annotation, annotations);
+page!(CommentThreadList, CommentThread, threads);
 // The children of a folder opened through a share link.
 page!(PublicShare, PublicNode, children);
 
@@ -56,14 +64,9 @@ page!(PublicShare, PublicNode, children);
 /// # async fn run(client: &rustdrive_client::Client, folder: uuid::Uuid) -> rustdrive_client::Result<()> {
 /// use rustdrive_client::{collect_all, types::files::ListFilesQuery};
 /// let query = ListFilesQuery {
-///     parent_id: folder,
-///     order_by: None,
-///     descending: None,
-///     folders_first: None,
-///     trashed: None,
+///     parent_id: Some(folder),
 ///     page_size: Some(1000),
-///     page_token: None,
-///     fields: None,
+///     ..ListFilesQuery::default()
 /// };
 /// let files = collect_all(|page_token| {
 ///     let query = ListFilesQuery { page_token, ..query.clone() };

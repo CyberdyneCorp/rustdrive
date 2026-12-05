@@ -12,15 +12,21 @@ pub(crate) mod admin_audit;
 pub(crate) mod admin_groups;
 pub(crate) mod admin_jobs;
 pub(crate) mod admin_keys;
+pub(crate) mod annotations;
 pub(crate) mod changes;
+pub(crate) mod comments;
 pub(crate) mod content;
 pub(crate) mod drives;
+pub(crate) mod file_labels;
 pub(crate) mod file_requests;
 pub(crate) mod files;
 pub(crate) mod files_create;
 pub(crate) mod files_post;
 pub(crate) mod files_upload;
+pub(crate) mod labels;
 pub(crate) mod links;
+pub(crate) mod metadata;
+pub(crate) mod metadata_schemas;
 pub(crate) mod permissions;
 pub(crate) mod request_public;
 pub(crate) mod share_public;
@@ -54,7 +60,48 @@ pub(crate) fn api() -> Api {
     use utoipa::OpenApi as _;
     let api = OpenApiRouter::with_openapi(ApiDoc::openapi());
     let api = admin(drives_and_changes(uploads_and_versions(files(api))));
-    groups(public_links_and_requests(sharing(api)))
+    let api = groups(public_links_and_requests(sharing(api)));
+    annotations_and_comments(metadata_and_labels(api))
+}
+
+/// Phase-3 metadata, schemas and labels (W2-METADATA, W2-SCHEMAS, W2-LABELS).
+fn metadata_and_labels(api: Api) -> Api {
+    api.routes(routes!(
+        metadata::get_metadata,
+        metadata::put_metadata,
+        metadata::patch_metadata,
+        metadata::delete_metadata
+    ))
+    .routes(routes!(
+        metadata_schemas::list_metadata_schemas,
+        metadata_schemas::register_metadata_schema
+    ))
+    .routes(routes!(metadata_schemas::get_metadata_schema))
+    .routes(routes!(labels::list_labels, labels::create_label))
+    .routes(routes!(labels::update_label, labels::delete_label))
+    .routes(routes!(
+        file_labels::attach_label,
+        file_labels::detach_label
+    ))
+}
+
+/// Phase-3 annotations and comments (W2-ANNOTATIONS, W2-COMMENTS).
+fn annotations_and_comments(api: Api) -> Api {
+    api.routes(routes!(
+        annotations::list_annotations,
+        annotations::create_annotation
+    ))
+    .routes(routes!(
+        annotations::get_annotation,
+        annotations::update_annotation,
+        annotations::delete_annotation
+    ))
+    .routes(routes!(comments::list_comments, comments::create_comment))
+    .routes(routes!(
+        comments::get_comment,
+        comments::update_comment,
+        comments::delete_comment
+    ))
 }
 
 /// Phase-2 grants, share links and file requests (W3-SHARING, W3-LINKS, W3-REQUESTS).

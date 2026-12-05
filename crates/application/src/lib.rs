@@ -18,6 +18,7 @@ pub mod content;
 pub mod context;
 pub mod error;
 pub mod jobs;
+pub mod not_wired;
 pub mod outbox;
 pub mod ports;
 #[cfg(any(test, feature = "fakes"))]
@@ -29,7 +30,7 @@ pub mod usecases;
 pub mod fakes;
 
 pub use context::RequestContext;
-pub use error::{AppError, ErrorCode};
+pub use error::{AppError, ErrorCode, ProblemExtra, SchemaViolation};
 pub use ports::blob_store::{
     BlobError, BlobStore, ByteRange, ByteStream, CompletedPart, ListPage, ObjectInfo, UploadId,
 };

@@ -8,11 +8,11 @@ use std::borrow::Cow;
 use std::fmt;
 use std::time::Duration;
 
-use rustdrive_domain::{DomainError, LinkGone, RequestGone};
+use rustdrive_domain::{DomainError, LinkGone, QueryError, RequestGone, SubjectId};
 
 use crate::ports::blob_store::BlobError;
 
-/// Every error code of phases 1 and 2. The wire names are stable. [`ErrorCode::Quarantined`]
+/// Every error code of phases 1 to 3. The wire names are stable. [`ErrorCode::Quarantined`]
 /// is internal: it never reaches a client, which sees `not_found` instead (decision B9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
@@ -46,10 +46,14 @@ pub enum ErrorCode {
     RateLimited,
     PasswordRequired,
     Quarantined,
+    InvalidQuery,
+    SchemaViolation,
+    InvalidAnchor,
+    InvalidMention,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 30] = [
+    pub const ALL: [ErrorCode; 34] = [
         ErrorCode::InvalidRequest,
         ErrorCode::Unauthenticated,
         ErrorCode::InsufficientScope,
@@ -80,6 +84,10 @@ impl ErrorCode {
         ErrorCode::RateLimited,
         ErrorCode::PasswordRequired,
         ErrorCode::Quarantined,
+        ErrorCode::InvalidQuery,
+        ErrorCode::SchemaViolation,
+        ErrorCode::InvalidAnchor,
+        ErrorCode::InvalidMention,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -114,6 +122,10 @@ impl ErrorCode {
             ErrorCode::RateLimited => "rate_limited",
             ErrorCode::PasswordRequired => "password_required",
             ErrorCode::Quarantined => "quarantined",
+            ErrorCode::InvalidQuery => "invalid_query",
+            ErrorCode::SchemaViolation => "schema_violation",
+            ErrorCode::InvalidAnchor => "invalid_anchor",
+            ErrorCode::InvalidMention => "invalid_mention",
         }
     }
 }
@@ -126,6 +138,26 @@ impl fmt::Display for ErrorCode {
 
 type Source = Box<dyn std::error::Error + Send + Sync>;
 
+/// One way a metadata document breaks its namespace's JSON Schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaViolation {
+    /// RFC 6901 JSON Pointer into the document (`/status`); empty for the document itself.
+    pub pointer: String,
+    pub message: String,
+}
+
+/// Problem members beyond `code` and `detail` that some codes carry (decision C12). The HTTP
+/// layer writes them into the problem+json body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProblemExtra {
+    /// `invalid_query`: the character offset the error points at.
+    Offset(usize),
+    /// `schema_violation`: every violation found.
+    Violations(Vec<SchemaViolation>),
+    /// `invalid_mention`: the mentioned users who are not members or cannot read the file.
+    Users(Vec<SubjectId>),
+}
+
 /// A failed use case or port call.
 #[derive(Debug, thiserror::Error)]
 #[error("{code}: {detail}")]
@@ -133,6 +165,7 @@ pub struct AppError {
     code: ErrorCode,
     detail: Cow<'static, str>,
     retry_after: Option<Duration>,
+    extra: Option<ProblemExtra>,
     #[source]
     source: Option<Source>,
 }
@@ -144,6 +177,7 @@ impl AppError {
             code,
             detail: detail.into(),
             retry_after: None,
+            extra: None,
             source: None,
         }
     }
@@ -205,6 +239,34 @@ impl AppError {
             .with_retry_after(retry_after)
     }
 
+    /// 400 `invalid_query` with the offset the query error points at.
+    pub fn invalid_query(err: QueryError) -> Self {
+        let mut e = Self::new(ErrorCode::InvalidQuery, err.message);
+        e.extra = Some(ProblemExtra::Offset(err.offset));
+        e
+    }
+
+    /// 422 `schema_violation` listing every violation.
+    pub fn schema_violation(violations: Vec<SchemaViolation>) -> Self {
+        let mut e = Self::new(
+            ErrorCode::SchemaViolation,
+            "the document does not match the namespace's schema",
+        );
+        e.extra = Some(ProblemExtra::Violations(violations));
+        e
+    }
+
+    /// 422 `invalid_mention` naming the users who cannot be mentioned: not members of the
+    /// tenant, or without `read` on the file. A mention never implies sharing.
+    pub fn invalid_mention(users: Vec<SubjectId>) -> Self {
+        let mut e = Self::new(
+            ErrorCode::InvalidMention,
+            "mentioned users must be members of the tenant who can read the file",
+        );
+        e.extra = Some(ProblemExtra::Users(users));
+        e
+    }
+
     /// An unexpected failure. The client sees a generic message; `source` goes to the logs.
     pub fn internal(source: impl Into<Source>) -> Self {
         Self::new(ErrorCode::Internal, "internal error").with_source(source)
@@ -235,6 +297,11 @@ impl AppError {
         self.retry_after
     }
 
+    /// The code-specific problem members, if any.
+    pub fn extra(&self) -> Option<&ProblemExtra> {
+        self.extra.as_ref()
+    }
+
     pub fn is(&self, code: ErrorCode) -> bool {
         self.code == code
     }
@@ -250,11 +317,25 @@ impl From<DomainError> for AppError {
             DomainError::CrossTenant => ErrorCode::InvalidSubject,
             DomainError::InvalidRoleForSubject { .. } => ErrorCode::InvalidRoleForSubject,
             DomainError::LastOwner => ErrorCode::LastOwner,
+            DomainError::NamespaceNotWritable => ErrorCode::Forbidden,
+            DomainError::DocumentTooLarge { .. } | DomainError::AnnotationBodyTooLarge { .. } => {
+                ErrorCode::PayloadTooLarge
+            }
+            DomainError::InvalidAnchor(_) => ErrorCode::InvalidAnchor,
             DomainError::InvalidName(_)
             | DomainError::NotAFolder(_)
             | DomainError::CrossDrive
             | DomainError::DriveRoot
-            | DomainError::RebacRequest(_) => ErrorCode::InvalidRequest,
+            | DomainError::RebacRequest(_)
+            | DomainError::InvalidNamespace(_)
+            | DomainError::InvalidDocument(_)
+            | DomainError::InvalidAnnotationBody
+            | DomainError::InvalidLabel(_)
+            | DomainError::InvalidComment(_)
+            | DomainError::TooManyMentions { .. }
+            | DomainError::NotAFile
+            | DomainError::InvalidKeyPath
+            | DomainError::UnknownField => ErrorCode::InvalidRequest,
         };
         let detail = match &err {
             // The node ID is the caller's own; still, keep details generic.
@@ -262,6 +343,12 @@ impl From<DomainError> for AppError {
             other => other.to_string(),
         };
         AppError::new(code, detail)
+    }
+}
+
+impl From<QueryError> for AppError {
+    fn from(err: QueryError) -> Self {
+        AppError::invalid_query(err)
     }
 }
 
@@ -365,6 +452,71 @@ mod tests {
             (e.code(), e.retry_after()),
             (ErrorCode::RateLimited, Some(Duration::from_secs(7)))
         );
+    }
+
+    #[test]
+    fn phase_three_codes_carry_their_problem_members() {
+        for name in [
+            "invalid_query",
+            "schema_violation",
+            "invalid_anchor",
+            "invalid_mention",
+        ] {
+            assert!(ErrorCode::ALL.iter().any(|c| c.as_str() == name), "{name}");
+        }
+        let e: AppError = QueryError::new(17, "unclosed parenthesis").into();
+        assert_eq!(e.code(), ErrorCode::InvalidQuery);
+        assert_eq!(e.detail(), "unclosed parenthesis");
+        assert_eq!(e.extra(), Some(&ProblemExtra::Offset(17)));
+        let violation = SchemaViolation {
+            pointer: "/status".into(),
+            message: "not one of draft, signed".into(),
+        };
+        let e = AppError::schema_violation(vec![violation.clone()]);
+        assert_eq!(e.extra(), Some(&ProblemExtra::Violations(vec![violation])));
+        let e = AppError::invalid_mention(vec![SubjectId::new("mallory")]);
+        assert_eq!(e.code(), ErrorCode::InvalidMention);
+        assert_eq!(
+            e.extra(),
+            Some(&ProblemExtra::Users(vec![SubjectId::new("mallory")]))
+        );
+        assert_eq!(AppError::not_found().extra(), None);
+    }
+
+    #[test]
+    fn metadata_and_annotation_rules_map_to_their_codes() {
+        let cases = [
+            (DomainError::NamespaceNotWritable, ErrorCode::Forbidden),
+            (
+                DomainError::DocumentTooLarge { max: 65_536 },
+                ErrorCode::PayloadTooLarge,
+            ),
+            (
+                DomainError::InvalidAnchor(rustdrive_domain::AnchorError::Reversed),
+                ErrorCode::InvalidAnchor,
+            ),
+            (
+                DomainError::InvalidNamespace("x"),
+                ErrorCode::InvalidRequest,
+            ),
+            (DomainError::NotAFile, ErrorCode::InvalidRequest),
+            (
+                DomainError::InvalidAnnotationBody,
+                ErrorCode::InvalidRequest,
+            ),
+            (
+                DomainError::AnnotationBodyTooLarge { max: 32_768 },
+                ErrorCode::PayloadTooLarge,
+            ),
+            (
+                DomainError::TooManyMentions { max: 20 },
+                ErrorCode::InvalidRequest,
+            ),
+        ];
+        for (err, code) in cases {
+            let e: AppError = err.into();
+            assert_eq!(e.code(), code, "{e}");
+        }
     }
 
     #[test]

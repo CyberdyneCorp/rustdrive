@@ -31,14 +31,11 @@ fn file_json(id: Uuid, name: &str) -> serde_json::Value {
 
 fn files_query(parent_id: Uuid) -> ListFilesQuery {
     ListFilesQuery {
-        parent_id,
+        parent_id: Some(parent_id),
         order_by: Some(OrderBy::ModifiedTime),
         descending: Some(true),
-        folders_first: None,
-        trashed: None,
         page_size: Some(2),
-        page_token: None,
-        fields: None,
+        ..ListFilesQuery::default()
     }
 }
 

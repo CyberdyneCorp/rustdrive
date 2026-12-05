@@ -3,12 +3,14 @@
 //! Two kinds:
 //! - **Transactional repositories** (`*_repo`, `version_*`, `event_*`, `job_queue`,
 //!   `idempotency_store`, `relationship_outbox`, `rebac_backfill`, `share_index`,
-//!   `group_repo`, `member_directory`): methods take `&mut self` and
+//!   `group_repo`, `member_directory`, `metadata_*`, `label_repo`, `annotation_repo`,
+//!   `comment_repo`): methods take `&mut self` and
 //!   run inside one database transaction, reached through [`crate::uow::Tx`]. Every method
 //!   takes the [`TenantId`] it acts on, except the few cross-tenant work lists of singletons
 //!   and the token lookups of public links, which say so.
 //! - **Services** (`blob_store`, `kms`, `auth`, `authz`, `rebac`, `event_bus`, `rate_limiter`,
-//!   `virus_scan`, `audit_log`, `singleton_lock`, `hook_runner`, `clock`, `id_gen`, `health`):
+//!   `virus_scan`, `audit_log`, `singleton_lock`, `hook_runner`, `clock`, `id_gen`, `health`,
+//!   `search_index`, `schema_validator`):
 //!   shared `Arc<dyn ..>` objects outside any transaction.
 //!
 //! Each trait has one Postgres (or other) adapter in its own file, and an in-memory fake in
@@ -16,12 +18,14 @@
 //!
 //! [`TenantId`]: rustdrive_domain::TenantId
 
+pub mod annotation_repo;
 pub mod audit_log;
 pub mod auth;
 pub mod authz;
 pub mod blob_repo;
 pub mod blob_store;
 pub mod clock;
+pub mod comment_repo;
 pub mod drive_repo;
 pub mod event_bus;
 pub mod event_reader;
@@ -34,13 +38,18 @@ pub mod id_gen;
 pub mod idempotency_store;
 pub mod job_queue;
 pub mod kms;
+pub mod label_repo;
 pub mod member_directory;
+pub mod metadata_repo;
+pub mod metadata_schema_repo;
 pub mod page;
 pub mod permission_repo;
 pub mod rate_limiter;
 pub mod rebac;
 pub mod rebac_backfill;
 pub mod relationship_outbox;
+pub mod schema_validator;
+pub mod search_index;
 pub mod share_index;
 pub mod share_link_repo;
 pub mod singleton_lock;
@@ -52,12 +61,14 @@ pub mod version_history;
 pub mod version_writer;
 pub mod virus_scan;
 
+pub use annotation_repo::{AnnotationFilter, AnnotationRepo};
 pub use audit_log::AuditLog;
 pub use auth::AuthPort;
 pub use authz::AuthzPort;
 pub use blob_repo::BlobRepo;
 pub use blob_store::BlobStore;
 pub use clock::Clock;
+pub use comment_repo::{CommentRepo, Thread};
 pub use drive_repo::DriveRepo;
 pub use event_bus::{EventBus, Wake, Wakeups};
 pub use event_reader::EventReader;
@@ -70,7 +81,10 @@ pub use id_gen::IdGen;
 pub use idempotency_store::IdempotencyStore;
 pub use job_queue::JobQueue;
 pub use kms::Kms;
+pub use label_repo::LabelRepo;
 pub use member_directory::MemberDirectory;
+pub use metadata_repo::MetadataRepo;
+pub use metadata_schema_repo::MetadataSchemaRepo;
 pub use page::{Page, PageCursor, PageRequest};
 pub use permission_repo::PermissionRepo;
 pub use rate_limiter::{RateKey, RateLimiter};
@@ -78,6 +92,10 @@ pub use rebac::{Decision, LookupPage, RebacError, RebacPort, ResourcePage};
 pub use rebac_backfill::{BackfillProgress, BackfillStep, NodeLink, RebacBackfillRepo};
 pub use relationship_outbox::{
     Lease, LeaseToken, OutboxClaim, OutboxEntry, OutboxId, OutboxState, RelationshipOutbox,
+};
+pub use schema_validator::SchemaValidator;
+pub use search_index::{
+    SearchCursor, SearchIndex, SearchOrder, SearchOrderKey, SearchScope, SortValue,
 };
 pub use share_index::{ShareEntry, ShareIndex};
 pub use share_link_repo::ShareLinkRepo;

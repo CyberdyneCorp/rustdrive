@@ -9,12 +9,14 @@
 //! [`FakeWorld`] wires every fake into [`Services`] with one tenant and helpers to seed drives
 //! and build request contexts.
 
+mod annotation_repo;
 mod audit_log;
 mod auth;
 mod authz;
 mod blob_repo;
 mod blob_store;
 mod clock;
+mod comment_repo;
 mod drive_repo;
 mod event_bus;
 mod event_reader;
@@ -26,13 +28,18 @@ mod id_gen;
 mod idempotency_store;
 mod job_queue;
 mod kms;
+mod label_repo;
 mod member_directory;
+mod metadata_repo;
+mod metadata_schema_repo;
 mod permission_repo;
 mod rate_limiter;
 mod rebac;
 mod rebac_backfill;
 mod rebac_mirror;
 mod relationship_outbox;
+mod schema_validator;
+mod search_index;
 mod share_index;
 mod share_link_repo;
 mod singleton_lock;
@@ -57,12 +64,14 @@ use rustdrive_domain::{
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
+pub use annotation_repo::AnnotationTable;
 pub use audit_log::FakeAuditLog;
 pub use auth::{FakeAuthPort, FakeAuthenticator, FakeTenantResolver};
 pub use authz::FakeAuthz;
 pub use blob_repo::BlobTable;
 pub use blob_store::{BlobCalls, FakeBlobStore};
 pub use clock::FakeClock;
+pub use comment_repo::CommentTable;
 pub use drive_repo::DriveTable;
 pub use event_bus::FakeEventBus;
 pub use event_writer::EventTable;
@@ -73,13 +82,18 @@ pub use id_gen::FakeIds;
 pub use idempotency_store::IdempotencyTable;
 pub use job_queue::JobTable;
 pub use kms::FakeKms;
+pub use label_repo::LabelTable;
 pub use member_directory::MemberTable;
+pub use metadata_repo::MetadataTable;
+pub use metadata_schema_repo::SchemaTable;
 pub use permission_repo::PermissionTable;
 pub use rate_limiter::FakeRateLimiter;
 pub use rebac::FakeRebac;
 pub use rebac_backfill::BackfillTable;
 pub use rebac_mirror::MirroredRebac;
 pub use relationship_outbox::OutboxTable;
+pub use schema_validator::FakeSchemaValidator;
+pub use search_index::FakeSearchIndex;
 pub use share_index::ShareIndexTable;
 pub use share_link_repo::ShareLinkTable;
 pub use singleton_lock::FakeSingletonLock;
@@ -95,10 +109,11 @@ use crate::error::AppError;
 use crate::outbox::{DeliveryTiming, Relationships};
 use crate::ports::page::{Page, PageCursor, PageRequest};
 use crate::ports::{
-    BlobRepo, Clock, DriveRepo, EventReader, EventWriter, FileRequestRepo, GroupRepo,
-    IdempotencyStore, JobQueue, MemberDirectory, PermissionRepo, RebacBackfillRepo,
-    RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo, TenantRepo, TreeRepo, UploadRepo,
-    VersionHistory, VersionWriter,
+    AnnotationRepo, BlobRepo, Clock, CommentRepo, DriveRepo, EventReader, EventWriter,
+    FileRequestRepo, GroupRepo, IdempotencyStore, JobQueue, LabelRepo, MemberDirectory,
+    MetadataRepo, MetadataSchemaRepo, PermissionRepo, RebacBackfillRepo, RelationshipOutbox,
+    ShareIndex, ShareLinkRepo, StarRepo, TenantRepo, TreeRepo, UploadRepo, VersionHistory,
+    VersionWriter,
 };
 use crate::uow::{Tx, UnitOfWork};
 use crate::usecases::{Services, Settings};
@@ -124,6 +139,11 @@ pub struct FakeState {
     pub file_requests: FileRequestTable,
     pub groups: GroupTable,
     pub members: MemberTable,
+    pub metadata: MetadataTable,
+    pub metadata_schemas: SchemaTable,
+    pub labels: LabelTable,
+    pub annotations: AnnotationTable,
+    pub comments: CommentTable,
 }
 
 /// The fake database.
@@ -286,6 +306,21 @@ impl Tx for FakeTx {
     fn file_requests(&mut self) -> &mut dyn FileRequestRepo {
         self
     }
+    fn metadata(&mut self) -> &mut dyn MetadataRepo {
+        self
+    }
+    fn metadata_schemas(&mut self) -> &mut dyn MetadataSchemaRepo {
+        self
+    }
+    fn labels(&mut self) -> &mut dyn LabelRepo {
+        self
+    }
+    fn annotations(&mut self) -> &mut dyn AnnotationRepo {
+        self
+    }
+    fn comments(&mut self) -> &mut dyn CommentRepo {
+        self
+    }
 
     async fn commit(mut self: Box<Self>) -> Result<(), AppError> {
         if self.fail_commit.swap(false, Ordering::SeqCst) {
@@ -412,6 +447,8 @@ impl FakeWorld {
             ids: ids.clone(),
             relationships,
             rate_limiter: Arc::new(FakeRateLimiter::new(clock.clone())),
+            search: Arc::new(FakeSearchIndex::new(uow.shared_state())),
+            schemas: Arc::new(FakeSchemaValidator),
             settings: Settings::default(),
         };
         Self {

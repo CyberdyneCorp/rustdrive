@@ -64,6 +64,7 @@ PRODUCT_PERMISSIONS = {
     "drive.admin.keys": "Rotate and shred keys",
     "drive.admin.jobs": "List and requeue background jobs",
     "drive.admin.groups": "Create groups and manage their members",
+    "drive.admin.metadata_schemas": "Register metadata schemas",
 }
 ROLE_PERMISSIONS = {
     "admin": sorted(PRODUCT_PERMISSIONS),

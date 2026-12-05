@@ -2,7 +2,8 @@
 
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use rustdrive_api_types::{ErrorCode, Problem};
+use rustdrive_api_types::{ErrorCode, Problem, SchemaViolation};
+use rustdrive_application::ProblemExtra;
 
 pub(crate) const CONTENT_TYPE: &str = "application/problem+json";
 
@@ -12,14 +13,41 @@ pub(crate) fn problem_response(
     code: ErrorCode,
     detail: Option<String>,
 ) -> Response {
-    let problem = Problem {
+    problem_with(status, code, detail, None)
+}
+
+/// [`problem_response`] with the code's extra member (`offset`, `violations` or `users`).
+pub(crate) fn problem_with(
+    status: StatusCode,
+    code: ErrorCode,
+    detail: Option<String>,
+    extra: Option<&ProblemExtra>,
+) -> Response {
+    let mut problem = Problem {
         kind: "about:blank".into(),
         title: status.canonical_reason().unwrap_or("Error").into(),
         status: status.as_u16(),
         code,
         detail,
         instance: None,
+        offset: None,
+        violations: None,
+        users: None,
     };
+    match extra {
+        Some(ProblemExtra::Offset(at)) => problem.offset = u64::try_from(*at).ok(),
+        Some(ProblemExtra::Violations(found)) => {
+            let wire = found.iter().map(|v| SchemaViolation {
+                pointer: v.pointer.clone(),
+                message: v.message.clone(),
+            });
+            problem.violations = Some(wire.collect());
+        }
+        Some(ProblemExtra::Users(users)) => {
+            problem.users = Some(users.iter().map(|u| u.as_str().to_owned()).collect());
+        }
+        None => {}
+    }
     let body = serde_json::to_vec(&problem).unwrap_or_default();
     (status, [(header::CONTENT_TYPE, CONTENT_TYPE)], body).into_response()
 }

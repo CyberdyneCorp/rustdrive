@@ -5,17 +5,21 @@
 //! `openapi/rustdrive.json` is generated from them. JSON field names are camelCase.
 
 pub mod admin;
+pub mod annotations;
 pub mod changes;
+pub mod comments;
 pub mod drives;
 pub mod file_requests;
 pub mod files;
 pub mod headers;
+pub mod labels;
 pub mod links;
+pub mod metadata;
 pub mod problem;
 pub mod sharing;
 pub mod versions;
 
-pub use problem::{ErrorCode, Problem};
+pub use problem::{ErrorCode, Problem, SchemaViolation};
 
 use serde::{Deserialize, Serialize};
 use utoipa::IntoParams;
