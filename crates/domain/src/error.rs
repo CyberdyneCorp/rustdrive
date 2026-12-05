@@ -70,6 +70,15 @@ pub enum DomainError {
     /// An invalid annotation or comment anchor (422 `invalid_anchor`).
     #[error("invalid anchor: {0}")]
     InvalidAnchor(#[from] AnchorError),
+    /// A malformed access key ID, label or credential request (400, phase 4a).
+    #[error("invalid credential: {0}")]
+    InvalidCredential(&'static str),
+    /// A bucket or drive slug that breaks the slug rules (400, decision C6 of D-4a.6).
+    #[error("invalid slug: a slug is 3 to 63 characters of a-z, 0-9 and -")]
+    InvalidSlug,
+    /// A WebDAV lock token that is not a `urn:uuid:` URN (400).
+    #[error("invalid lock token")]
+    InvalidLockToken,
     /// An empty or oversized comment body (400).
     #[error("invalid comment: {0}")]
     InvalidComment(&'static str),

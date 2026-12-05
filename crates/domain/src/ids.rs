@@ -115,6 +115,10 @@ uuid_id!(
     /// A comment on a file; a thread is named by its root comment's ID.
     CommentId
 );
+uuid_id!(
+    /// An S3 multipart upload (its `UploadId`, phase 4a).
+    MultipartId
+);
 
 macro_rules! text_id {
     ($(#[$doc:meta])* $name:ident) => {
