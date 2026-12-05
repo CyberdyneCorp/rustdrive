@@ -16,6 +16,9 @@ export interface CommentsApi {
 	updateComment(fileId: string, commentId: string, body: string): Promise<Comment>;
 	/** The author or a manager. A root with replies stays as a deleted placeholder. */
 	deleteComment(fileId: string, commentId: string): Promise<void>;
-	/** Resolve (`true`) or reopen (`false`) a thread; anyone with `comment`. */
+	/**
+	 * Resolve (`true`) or reopen (`false`) a thread; anyone with `comment`. Resolves to the root
+	 * and the resolution; the API answers with the root only, so `replies` may be empty.
+	 */
 	setResolved(fileId: string, threadId: string, resolved: boolean): Promise<CommentThread>;
 }

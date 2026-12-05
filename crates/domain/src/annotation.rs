@@ -28,7 +28,7 @@ const UNIT_EPSILON: f64 = 1e-9;
 /// writes the same form, which is also what `annotations.anchor` stores.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Anchor {
-    /// Character offsets into the text, `start <= end`.
+    /// Character offsets into the text, counted in Unicode code points (D-3.7 C17), `start <= end`.
     TextRange { start: u64, end: u64 },
     /// A box on a page (1 for single-page content such as images), in coordinates normalized
     /// to the page: `x`, `y` at least 0, `w`, `h` above 0, and the box inside the unit square.

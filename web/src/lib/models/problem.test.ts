@@ -68,6 +68,15 @@ describe('apiErrorFromResponse', () => {
 		expect((await apiErrorFromResponse(list, NOW)).body).toEqual({});
 	});
 
+	it('keeps the users of an invalid_mention problem, and only a list of strings', async () => {
+		const body = { title: 'Some mentioned users cannot read this file.', status: 422, code: 'invalid_mention' };
+		const error = await apiErrorFromResponse(problemResponse(422, { ...body, users: ['grace'] }), NOW);
+		expect(error.problem.users).toEqual(['grace']);
+
+		const odd = await apiErrorFromResponse(problemResponse(422, { ...body, users: [1] }), NOW);
+		expect(odd.problem).not.toHaveProperty('users');
+	});
+
 	it('takes the status from the response, not the body', async () => {
 		const error = await apiErrorFromResponse(problemResponse(404, { title: 'Not found', status: 200 }), NOW);
 		expect(error.status).toBe(404);

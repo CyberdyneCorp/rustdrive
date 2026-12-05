@@ -12,7 +12,8 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Anchor {
-    /// Characters `start..end` of the text, `start <= end`.
+    /// Characters `start..end` of the text, counted in Unicode code points (an emoji is one),
+    /// `start <= end`.
     TextRange { start: u64, end: u64 },
     /// A box on a page (from 1), in coordinates normalized to the page: `x`, `y`, `w`, `h`
     /// within 0 and 1, `w` and `h` positive, the box inside the page.
