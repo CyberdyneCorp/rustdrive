@@ -3,6 +3,7 @@
 	import { services } from '$lib/di';
 	import { browserObjectUrls } from '$lib/models/preview/content';
 	import { PreviewVM } from '$lib/viewmodels/preview/PreviewVM.svelte';
+	import FileMetadata from '../metadata/FileMetadata.svelte';
 	import PreviewView from './PreviewView.svelte';
 
 	/** Wires the preview screen; the route only passes the URL parameters. */
@@ -27,3 +28,6 @@
 </script>
 
 <PreviewView {vm} {driveId} />
+{#if !vm.notFound}
+	<FileMetadata {fileId} {driveId} />
+{/if}

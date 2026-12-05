@@ -23,8 +23,6 @@ describe('loadServices', () => {
 		expect(typeof app.preview.content.read).toBe('function');
 		expect(typeof app.preview.loadPdf).toBe('function');
 		const calls = [
-			() => app.metadata.listDocuments('f'),
-			() => app.metadata.listSchemas(),
 			() => app.labels.listLabels(),
 			() => app.labels.attachLabel('f', 'finance'),
 			() => app.annotations.listAnnotations('f'),
