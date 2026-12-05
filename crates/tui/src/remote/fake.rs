@@ -5,14 +5,25 @@
 //! [`RemoteError`] (for example `Unavailable`, the answer when the authorization service is
 //! down). Each area extends it in `remote/fake/<area>.rs`.
 
+mod auth;
+mod files;
+mod transfers;
+
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use super::{EntryKind, Remote, RemoteEntry, RemoteError, RemoteFolder, RemoteResult};
+pub use self::auth::{FAKE_TOKEN, FAKE_USER_CODE};
+pub use self::files::LOCAL_HOME;
+pub use self::transfers::CHUNK;
+use super::{
+    Caller, DeviceCode, EntryKind, LocalFolder, Remote, RemoteEntry, RemoteError, RemoteFolder,
+    RemoteResult, Step, Transfer, Upload,
+};
 
 /// 2026-01-01T00:00:00Z: entries are dated from here, one day apart, so frames are stable.
 const EPOCH: i64 = 1_767_225_600;
@@ -22,6 +33,21 @@ const EPOCH: i64 = 1_767_225_600;
 pub enum Call {
     PersonalRoot,
     ListFolder(Uuid),
+    // Files: the local pane (`fake/files.rs`).
+    ListLocal(PathBuf),
+    // Auth (`fake/auth.rs`).
+    StartLogin,
+    FinishLogin,
+    Me,
+    // Transfers (`fake/transfers.rs`).
+    StartUpload { source: PathBuf, folder: Uuid },
+    UploadChunk { source: PathBuf, offset: u64 },
+    CancelUpload(Uuid),
+    StartDownload { file: Uuid, dest: PathBuf },
+    DownloadChunk { file: Uuid, offset: u64 },
+    CancelDownload(PathBuf),
+    LoadQueue,
+    SaveQueue,
 }
 
 #[derive(Debug, Default)]
@@ -37,6 +63,9 @@ struct Inner {
     folders: HashMap<Uuid, Vec<(RemoteEntry, bool)>>,
     failures: HashMap<Call, RemoteError>,
     calls: Vec<Call>,
+    local: files::Local,
+    auth: auth::Auth,
+    transfers: transfers::Transfers,
 }
 
 impl FakeRemote {
@@ -67,6 +96,7 @@ impl FakeRemote {
         fake.add_file(root, "budget.xlsx", 48_213);
         fake.add_file(projects, "plan.md", 5_120);
         fake.add_file(projects, "notes.txt", 312);
+        fake.add_demo_local_files();
         fake
     }
 
@@ -189,6 +219,60 @@ impl Remote for FakeRemote {
             .filter(|(_, readable)| *readable)
             .map(|(entry, _)| entry.clone())
             .collect())
+    }
+
+    async fn list_local(&self, dir: Option<PathBuf>) -> RemoteResult<LocalFolder> {
+        self.local_folder(dir)
+    }
+
+    async fn start_login(&self) -> RemoteResult<DeviceCode> {
+        self.device_code()
+    }
+
+    async fn finish_login(&self) -> RemoteResult<()> {
+        self.approve().await
+    }
+
+    async fn me(&self) -> RemoteResult<Caller> {
+        self.caller()
+    }
+
+    async fn start_upload(&self, source: &Path, folder: Uuid, name: &str) -> RemoteResult<Upload> {
+        self.begin_upload(source, folder, name)
+    }
+
+    async fn upload_chunk(&self, source: &Path, upload: Uuid, offset: u64) -> RemoteResult<Step> {
+        self.send_chunk(source, upload, offset)
+    }
+
+    async fn cancel_upload(&self, upload: Uuid) -> RemoteResult<()> {
+        self.drop_upload(upload)
+    }
+
+    async fn start_download(&self, file: Uuid, dest: &Path) -> RemoteResult<u64> {
+        self.begin_download(file, dest)
+    }
+
+    async fn download_chunk(
+        &self,
+        file: Uuid,
+        dest: &Path,
+        offset: u64,
+        size: u64,
+    ) -> RemoteResult<Step> {
+        self.fetch_chunk(file, dest, offset, size)
+    }
+
+    async fn cancel_download(&self, dest: &Path) -> RemoteResult<()> {
+        self.drop_download(dest)
+    }
+
+    async fn load_queue(&self) -> RemoteResult<Vec<Transfer>> {
+        self.saved_queue()
+    }
+
+    async fn save_queue(&self, transfers: Vec<Transfer>) -> RemoteResult<()> {
+        self.keep_queue(transfers)
     }
 }
 
