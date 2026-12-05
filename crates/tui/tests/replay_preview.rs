@@ -194,3 +194,26 @@ fn an_unavailable_server_is_a_warning_shown_in_the_modal() {
     press(&mut runtime, &[Key::Esc, Key::Char('p')]);
     assert!(runtime.screen_text().unwrap().contains("Field guide"));
 }
+
+#[test]
+fn annotations_that_cannot_be_listed_leave_the_rest_of_the_preview() {
+    let tokio = tokio();
+    let drive = drive();
+    drive.fake.fail(
+        Call::Annotations(drive.photo),
+        RemoteError::Forbidden {
+            message: "no annotation access".into(),
+        },
+    );
+    let mut runtime = start(&drive.fake, &tokio);
+    press(&mut runtime, &[Key::Char('j'), Key::Char('p')]);
+    let text = runtime.screen_text().unwrap();
+    assert!(!text.contains("Could not load the preview"), "{text}");
+    assert!(runtime.state().notice.is_none(), "{text}");
+    assert!(text.contains("\"camera\": \"X100V\""), "{text}");
+    assert!(
+        text.contains("annotations unavailable: permission denied: no annotation access"),
+        "{text}"
+    );
+    assert!(!text.contains("crop the left edge"), "{text}");
+}

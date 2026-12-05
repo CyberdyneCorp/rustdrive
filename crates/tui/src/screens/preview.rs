@@ -54,7 +54,9 @@ pub type Request = u64;
 pub struct Preview {
     pub details: FileDetails,
     pub body: Body,
-    pub annotations: Vec<AnnotationRow>,
+    /// The annotations, or why they could not be listed: that failure is shown in their place
+    /// and the rest of the preview still shows.
+    pub annotations: Result<Vec<AnnotationRow>, RemoteError>,
 }
 
 /// What stands where the content would be.
@@ -197,15 +199,26 @@ async fn load(remote: &dyn Remote, file: Uuid) -> RemoteResult<Preview> {
         Kind::NoContent => Body::NoContent,
     };
     let annotations = if details.kind == EntryKind::File {
-        remote.annotations(file).await?
+        annotations(remote, file).await?
     } else {
-        Vec::new()
+        Ok(Vec::new())
     };
     Ok(Preview {
         details,
         body,
         annotations,
     })
+}
+
+/// The file's annotations; a failure other than a lost session is kept for display.
+async fn annotations(
+    remote: &dyn Remote,
+    file: Uuid,
+) -> RemoteResult<Result<Vec<AnnotationRow>, RemoteError>> {
+    match remote.annotations(file).await {
+        Err(RemoteError::Unauthenticated) => Err(RemoteError::Unauthenticated),
+        listed => Ok(listed),
+    }
 }
 
 /// The text of a file classified as text. An empty file needs no download; bytes that turn
@@ -253,11 +266,14 @@ fn preview_rows(lines: &mut Lines, preview: &Preview) {
         }
     }
     lines.label("Annotations");
-    if preview.annotations.is_empty() {
-        lines.label("  (none)");
-    }
-    for annotation in &preview.annotations {
-        lines.label(annotation_row(annotation));
+    match &preview.annotations {
+        Err(error) => lines.label(format!("  annotations unavailable: {error}")),
+        Ok(annotations) if annotations.is_empty() => lines.label("  (none)"),
+        Ok(annotations) => {
+            for annotation in annotations {
+                lines.label(annotation_row(annotation));
+            }
+        }
     }
 }
 
@@ -356,7 +372,7 @@ mod tests {
         Reply::Loaded(Box::new(Preview {
             details: details("a.md", Some("text/markdown"), 4),
             body,
-            annotations: Vec::new(),
+            annotations: Ok(Vec::new()),
         }))
     }
 
@@ -450,6 +466,18 @@ mod tests {
             ..details("docs", None, 0)
         };
         assert_eq!(classify(&folder), Kind::NoContent);
+    }
+
+    #[tokio::test]
+    async fn only_a_lost_session_on_annotations_fails_the_whole_preview() {
+        use crate::remote::fake::{Call, FakeRemote};
+        let fake = FakeRemote::with_root("root");
+        let file = fake.add_file(fake.root_id(), "blob", 1);
+        fake.fail(Call::Annotations(file), RemoteError::NotFound);
+        let preview = load(&fake, file).await.unwrap();
+        assert_eq!(preview.annotations, Err(RemoteError::NotFound));
+        fake.fail(Call::Annotations(file), RemoteError::Unauthenticated);
+        assert_eq!(load(&fake, file).await, Err(RemoteError::Unauthenticated));
     }
 
     #[test]

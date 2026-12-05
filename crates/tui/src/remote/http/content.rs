@@ -20,7 +20,8 @@ pub async fn file_details(client: &Client, file: Uuid) -> RemoteResult<FileDetai
     details(file, &partial)
 }
 
-/// The first `limit` bytes of the current version, as text when they are UTF-8.
+/// The first `limit` bytes of the current version, as text when they are UTF-8. At most
+/// `limit` bytes are read even when the answer ignores the range (a proxy that drops `Range`).
 pub async fn read_text(client: &Client, file: Uuid, limit: u64) -> RemoteResult<Option<String>> {
     if limit == 0 {
         return Ok(Some(String::new()));
@@ -32,12 +33,36 @@ pub async fn read_text(client: &Client, file: Uuid, limit: u64) -> RemoteResult<
         }),
         ..DownloadOptions::default()
     };
-    let stream = client
+    let mut stream = client
         .download(file, &options)
         .await?
         .ok_or_else(|| protocol("a download answered 304 without a condition"))?;
-    let bytes = stream.bytes().await?;
-    Ok(String::from_utf8(bytes.to_vec()).ok())
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let mut body = Vec::new();
+    while body.len() < limit {
+        let Some(chunk) = stream.chunk().await? else {
+            break;
+        };
+        let room = limit - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+    Ok(text(body, limit))
+}
+
+/// `body` as text when it is UTF-8. A body cut at `limit` may end inside a character; that
+/// incomplete tail is dropped rather than making a text file look binary.
+fn text(body: Vec<u8>, limit: usize) -> Option<String> {
+    let cut = body.len() >= limit;
+    match String::from_utf8(body) {
+        Ok(text) => Some(text),
+        Err(error) if cut && error.utf8_error().error_len().is_none() => {
+            let valid = error.utf8_error().valid_up_to();
+            let mut bytes = error.into_bytes();
+            bytes.truncate(valid);
+            String::from_utf8(bytes).ok()
+        }
+        Err(_) => None,
+    }
 }
 
 pub async fn annotations(client: &Client, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {
@@ -162,6 +187,43 @@ mod tests {
                 json: "{\n  \"status\": \"signed\"\n}".into(),
             }]
         );
+    }
+
+    /// Answers one request with `200 OK` and `body`, whatever range it asked for.
+    async fn ignoring_range(body: Vec<u8>) -> Client {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 4096];
+            let _ = socket.read(&mut request).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            // The client hangs up after its limit, so the rest may fail to send.
+            let _ = socket.write_all(&body).await;
+        });
+        Client::new(&format!("http://{address}")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn read_text_stops_at_the_limit_when_the_range_is_ignored() {
+        let client = ignoring_range(vec![b'a'; 4 * 1024 * 1024]).await;
+        let text = read_text(&client, Uuid::nil(), 1024).await.unwrap();
+        assert_eq!(text.map(|t| t.len()), Some(1024));
+    }
+
+    #[test]
+    fn a_body_cut_inside_a_character_is_still_text() {
+        let word = "café".as_bytes();
+        let cut = word[..word.len() - 1].to_vec();
+        assert_eq!(text(cut.clone(), cut.len()), Some("caf".into()));
+        assert_eq!(text(word.to_vec(), 64), Some("café".into()));
+        assert_eq!(text(cut, 64), None, "an incomplete end that was not cut");
+        assert_eq!(text(vec![b'a', 0xff, b'b'], 3), None, "invalid inside");
     }
 
     #[test]

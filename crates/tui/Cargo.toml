@@ -25,4 +25,5 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 uuid.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+# `net` and `io-util` serve canned HTTP answers to the REST implementation's tests.
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }
