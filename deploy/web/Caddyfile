@@ -6,6 +6,8 @@
 #   RUSTDRIVE_PYLOROS_WEB_CLIENT_ID  client ID of the rustdrive-web public client (deploy/pyloros/setup.sh)
 #   RUSTDRIVE_API_URL                Rustdrive API base URL, e.g. http://127.0.0.1:8080 (an origin, no path)
 #   RUSTDRIVE_WEB_PORT               port to listen on inside the container (default 8080)
+#   RUSTDRIVE_S3_PUBLIC_URL          optional S3 endpoint URL shown with a new access key
+#   RUSTDRIVE_DAV_PUBLIC_URL         optional WebDAV mount URL shown with a new app password
 {
 	admin off
 	auto_https off
@@ -35,7 +37,7 @@
 	handle /config.json {
 		header Content-Type application/json
 		header Cache-Control no-store
-		respond `\{"issuer":"{$RUSTDRIVE_IDENTITY__ISSUER}","clientId":"{$RUSTDRIVE_PYLOROS_WEB_CLIENT_ID}","apiBaseUrl":"{$RUSTDRIVE_API_URL}"\}` 200
+		respond `\{"issuer":"{$RUSTDRIVE_IDENTITY__ISSUER}","clientId":"{$RUSTDRIVE_PYLOROS_WEB_CLIENT_ID}","apiBaseUrl":"{$RUSTDRIVE_API_URL}","s3Url":"{$RUSTDRIVE_S3_PUBLIC_URL}","davUrl":"{$RUSTDRIVE_DAV_PUBLIC_URL}"\}` 200
 	}
 
 	# Hashed build output: cache forever; a missing file is a 404, never the app shell.

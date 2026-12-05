@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { resolve } from '$app/paths';
 	import type { ShellVM } from '$lib/viewmodels/ShellVM.svelte';
 	import ErrorPanel from './ErrorPanel.svelte';
 	import SessionBar from './SessionBar.svelte';
@@ -15,6 +16,9 @@
 <header class="app-header">
 	<span class="brand">Rustdrive</span>
 	{#if shell.user}
+		<nav aria-label="App">
+			<a href={resolve('/settings/access-keys')}>Settings</a>
+		</nav>
 		<SessionBar user={shell.user} onSignOut={() => void shell.signOut()} />
 	{/if}
 </header>
@@ -40,6 +44,10 @@
 	}
 	.brand {
 		font-weight: 700;
+	}
+	nav {
+		margin-left: auto;
+		margin-right: 1rem;
 	}
 	main {
 		padding: 1rem;

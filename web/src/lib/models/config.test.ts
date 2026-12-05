@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ConfigError, loadConfig, parseConfig } from './config';
 
 const VALID = {
@@ -10,6 +10,23 @@ const VALID = {
 describe('parseConfig', () => {
 	it('accepts a complete config', () => {
 		expect(parseConfig({ ...VALID, extra: true })).toEqual(VALID);
+	});
+
+	it('reads the optional protocol URLs, treating an empty one as absent', () => {
+		const urls = { s3Url: 'https://s3.drive.example', davUrl: 'https://dav.drive.example/dav/' };
+		expect(parseConfig({ ...VALID, ...urls })).toStrictEqual({ ...VALID, ...urls });
+		expect(parseConfig({ ...VALID, s3Url: '', davUrl: '' })).toStrictEqual(VALID);
+	});
+
+	it.each([
+		['not a URL', { s3Url: 's3.example.com' }],
+		['not a string', { davUrl: 42 }],
+		['not http(s)', { s3Url: 'javascript:alert(1)', davUrl: 'data:text/plain,x' }]
+	])('drops an optional protocol URL that is %s instead of failing', (_name, urls) => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+		expect(parseConfig({ ...VALID, ...urls })).toStrictEqual(VALID);
+		expect(warn).toHaveBeenCalled();
+		warn.mockRestore();
 	});
 
 	it.each([
