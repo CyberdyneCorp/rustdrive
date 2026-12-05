@@ -95,4 +95,5 @@ export RUSTDRIVE_TOKEN
 "$here/changes.sh"
 "$here/links.sh"
 "$here/requests.sh"
+"$here/metadata.sh"
 echo "all smoke tests passed"
