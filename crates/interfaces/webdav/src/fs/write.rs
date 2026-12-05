@@ -78,13 +78,13 @@ async fn target(
     options: &dav_server::fs::OpenOptions,
 ) -> Result<UploadTarget, AppError> {
     if let Location::Node(node) = locate(s, principal, path).await? {
+        object_paths::authorize(s, principal, &node, Access::Write, "dav.put").await?;
         if options.create_new {
             return Err(rustdrive_domain::DomainError::NameConflict.into());
         }
         if node.kind != NodeKind::File {
             return Err(AppError::forbidden("only a file takes content"));
         }
-        object_paths::authorize(s, principal, &node, Access::Write, "dav.put").await?;
         return Ok(UploadTarget::NewVersion { file: node.id });
     }
     if !options.create {

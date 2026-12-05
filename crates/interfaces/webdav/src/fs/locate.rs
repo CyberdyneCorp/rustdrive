@@ -73,7 +73,8 @@ pub(crate) async fn node_at(
 
 /// Where a new node at `path` goes: its parent folder (write access checked) and its name.
 /// The bucket level is 403 (WebDAV creates no drives); a path whose parent is missing is 404,
-/// which dav-server answers `409 Conflict`; an existing node is `name_conflict`.
+/// which dav-server answers `409 Conflict`; an existing node is `name_conflict` once it is
+/// readable (404 otherwise, as everywhere).
 pub(crate) async fn new_child(
     s: &Services,
     principal: &Principal,
@@ -84,7 +85,10 @@ pub(crate) async fn new_child(
         Location::Buckets | Location::NoBucket => Err(AppError::forbidden(
             "WebDAV creates nothing beside the drives; create inside one",
         )),
-        Location::Node(_) => Err(DomainError::NameConflict.into()),
+        Location::Node(node) => {
+            object_paths::authorize(s, principal, &node, Access::Read, operation).await?;
+            Err(DomainError::NameConflict.into())
+        }
         Location::Missing {
             parent,
             mut missing,

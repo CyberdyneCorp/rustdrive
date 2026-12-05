@@ -3,24 +3,27 @@
 //! failure limits are the credential authenticator's.
 //!
 //! The client address (for the per-IP failure limit) follows the API's trusted-proxy rules
-//! ([`crate::tls::client_ip`]); a proxy's `X-Request-Id` becomes the principal's request ID.
+//! ([`crate::tls::client_ip`]). The request ID follows the API's rule: a client's
+//! `X-Request-Id` of at most 64 alphanumerics, `-`, `_` and `.`, else a generated UUID, so
+//! every audit row of a WebDAV request carries one.
 
 use axum::extract::Request;
-use axum::http::HeaderMap;
 use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderMap, HeaderValue};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use rustdrive_application::credentials::Principal;
 use rustdrive_application::ports::Presented;
 use rustdrive_application::{AppError, ErrorCode};
 use rustdrive_domain::CredentialSecret;
+use uuid::Uuid;
 
 use crate::handler::DavGateway;
 use crate::tls;
 
 const REQUEST_ID: &str = "x-request-id";
-/// Longest request ID taken from a client or proxy; longer ones are ignored.
-const MAX_REQUEST_ID: usize = 128;
+/// Longest request ID taken from a client; longer ones are replaced (the API's limit).
+const MAX_REQUEST_ID: usize = 64;
 
 /// The principal of the request's Basic credentials; a missing or malformed header is
 /// `unauthenticated`.
@@ -43,15 +46,27 @@ pub fn authenticate(
         let principal = credentials
             .basic(&presented, &CredentialSecret::presented(password))
             .await?;
-        Ok(principal.for_request(request_id))
+        Ok(principal.for_request(Some(request_id)))
     }
 }
 
-/// A printable `X-Request-Id` of reasonable length, for correlating logs and audit rows.
-fn request_id(headers: &HeaderMap) -> Option<String> {
-    let id = headers.get(REQUEST_ID)?.to_str().ok()?;
-    let printable = id.bytes().all(|b| b.is_ascii_graphic());
-    (printable && !id.is_empty() && id.len() <= MAX_REQUEST_ID).then(|| id.to_owned())
+/// The request's ID, for correlating logs and audit rows: the client's `X-Request-Id` when it
+/// is short and plain (so it cannot inject text into logs), else a new UUID.
+fn request_id(headers: &HeaderMap) -> String {
+    headers
+        .get(REQUEST_ID)
+        .map(HeaderValue::as_bytes)
+        .filter(|id| is_acceptable(id))
+        .and_then(|id| std::str::from_utf8(id).ok())
+        .map_or_else(|| Uuid::new_v4().to_string(), str::to_owned)
+}
+
+fn is_acceptable(id: &[u8]) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_REQUEST_ID
+        && id
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// The username and password of an `Authorization: Basic` header.
@@ -68,8 +83,6 @@ fn basic(headers: &HeaderMap) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use axum::http::HeaderValue;
-
     use super::*;
 
     fn headers(value: &str) -> HeaderMap {
@@ -88,16 +101,18 @@ mod tests {
     }
 
     #[test]
-    fn request_ids_are_short_and_printable() {
+    fn plain_client_request_ids_are_kept_and_others_replaced() {
         let mut map = HeaderMap::new();
-        assert_eq!(request_id(&map), None);
-        map.insert(REQUEST_ID, HeaderValue::from_static("req-1"));
-        assert_eq!(request_id(&map).as_deref(), Some("req-1"));
-        map.insert(REQUEST_ID, HeaderValue::from_static("a b"));
-        assert_eq!(request_id(&map), None);
+        let generated = request_id(&map);
+        assert!(Uuid::parse_str(&generated).is_ok(), "{generated}");
+        map.insert(REQUEST_ID, HeaderValue::from_static("req-1.a_B"));
+        assert_eq!(request_id(&map), "req-1.a_B");
         let long = "x".repeat(MAX_REQUEST_ID + 1);
-        map.insert(REQUEST_ID, HeaderValue::from_str(&long).unwrap());
-        assert_eq!(request_id(&map), None);
+        for rejected in ["a b", "a\"=1", "<x>", long.as_str()] {
+            map.insert(REQUEST_ID, HeaderValue::from_str(rejected).unwrap());
+            let id = request_id(&map);
+            assert!(Uuid::parse_str(&id).is_ok(), "{rejected:?} gave {id}");
+        }
     }
 
     #[test]
