@@ -154,6 +154,25 @@ pub async fn deny_node(
     deny(s, ctx, (Target::Node(node), None), readable, needed).await
 }
 
+/// Like [`deny_node`], naming `operation` (such as `s3.get_object`) in the audit entry.
+pub async fn deny_node_for(
+    s: &Services,
+    ctx: &RequestContext,
+    node: NodeId,
+    readable: bool,
+    needed: Access,
+    operation: &'static str,
+) -> AppError {
+    deny(
+        s,
+        ctx,
+        (Target::Node(node), Some(operation)),
+        readable,
+        needed,
+    )
+    .await
+}
+
 /// Records the denial of `operation` on `node` for a reason other than a missing access level,
 /// such as someone other than an annotation's author editing its body, and returns
 /// `forbidden` with `detail`. `needed` is the access level the operation needs besides that

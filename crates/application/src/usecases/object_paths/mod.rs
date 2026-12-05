@@ -8,6 +8,7 @@
 //!   folder; the buckets a principal sees; a folder-scoped WebDAV credential's root.
 //! - [`paths`]: a `/`-separated path below a root to the node, or to the deepest existing
 //!   folder and the names still missing (`find_child` per segment).
+//! - [`list`]: S3 `ListObjectsV2` pages below a bucket, readable keys only (W2-S3-READ).
 //! - [`authorize`]: the credential scope (read-only, folder root) first, then the user's own
 //!   access through `access::authorize_node_for`. Every denial writes `authz.denied`.
 //!
@@ -20,6 +21,7 @@
 
 pub mod authorize;
 pub mod buckets;
+pub mod list;
 pub mod paths;
 
 #[cfg(test)]
@@ -27,4 +29,5 @@ mod tests;
 
 pub use authorize::{authorize, reaches};
 pub use buckets::{Bucket, BucketKind, list_buckets, resolve_bucket, scope_root};
+pub use list::{ListObjects, ListedObject, ObjectListing, list_objects};
 pub use paths::{Resolved, resolve_path, split_path};
