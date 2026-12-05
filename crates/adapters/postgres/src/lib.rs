@@ -2,8 +2,7 @@
 //! transactional repositories behind [`rustdrive_application::uow::Tx`].
 //!
 //! Layout (streams.md section 1): one file per port, each holding the single
-//! `impl <Port> for PgTx` block. Files still marked "stub" answer `not_implemented` until
-//! their owning stream lands the queries.
+//! `impl <Port> for PgTx` block. `PgTx` implements every `Tx` accessor; none has a default.
 
 mod db;
 mod error;

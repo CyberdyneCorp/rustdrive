@@ -23,7 +23,7 @@ use rustdrive_domain::TenantId;
 use rustdrive_postgres::{Database, DbSettings, PgAuditLog};
 use tokio::sync::watch;
 
-use super::not_wired;
+use super::unavailable_in_build;
 use crate::config::Config;
 
 /// Connections of the read pool behind the admin endpoints.
@@ -94,15 +94,15 @@ struct PendingAuditLog;
 #[async_trait]
 impl AuditLog for PendingAuditLog {
     async fn pending_events(&self, _limit: u16) -> Result<Vec<PendingEvent>, AppError> {
-        Err(not_wired("the audit log"))
+        Err(unavailable_in_build("the audit log"))
     }
 
     async fn head(&self, _tenant: TenantId) -> Result<Option<ChainHead>, AppError> {
-        Err(not_wired("the audit log"))
+        Err(unavailable_in_build("the audit log"))
     }
 
     async fn append(&self, _entries: &[AuditEntry]) -> Result<(), AppError> {
-        Err(not_wired("the audit log"))
+        Err(unavailable_in_build("the audit log"))
     }
 
     async fn entries(
@@ -111,15 +111,15 @@ impl AuditLog for PendingAuditLog {
         _from: i64,
         _page: &PageRequest,
     ) -> Result<Page<AuditEntry>, AppError> {
-        Err(not_wired("the audit log"))
+        Err(unavailable_in_build("the audit log"))
     }
 
     async fn add_checkpoint(&self, _checkpoint: &Checkpoint) -> Result<(), AppError> {
-        Err(not_wired("the audit log"))
+        Err(unavailable_in_build("the audit log"))
     }
 
     async fn unsigned_heads(&self) -> Result<Vec<UnsignedHead>, AppError> {
-        Err(not_wired("the audit log"))
+        Err(unavailable_in_build("the audit log"))
     }
 
     async fn checkpoints(
@@ -127,6 +127,6 @@ impl AuditLog for PendingAuditLog {
         _tenant: TenantId,
         _from: i64,
     ) -> Result<Vec<Checkpoint>, AppError> {
-        Err(not_wired("the audit log"))
+        Err(unavailable_in_build("the audit log"))
     }
 }

@@ -157,7 +157,7 @@ Every role serves Prometheus metrics at `GET /metrics` on `observability.metrics
 
 ## API contract
 
-The api role serves the REST API under `/v1` and its OpenAPI 3.1 document at `GET /openapi.json` (also printed by `rustdrive openapi`). Every error is `application/problem+json` with a stable `code` (for example `not_found`, `name_conflict`, `insufficient_scope`). Endpoints whose phase-1 task has not landed answer `501` with code `not_implemented`.
+The api role serves the REST API under `/v1` and its OpenAPI 3.1 document at `GET /openapi.json` (also printed by `rustdrive openapi`). Every error is `application/problem+json` with a stable `code` (for example `not_found`, `name_conflict`, `insufficient_scope`). An endpoint published in the contract before its implementation lands answers `501` with code `not_implemented`; every phase-1 and phase-2 endpoint is implemented.
 
 ## Startup and the database schema
 
