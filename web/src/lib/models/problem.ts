@@ -6,6 +6,8 @@ export interface Problem {
 	/** Stable machine-readable code, such as `not_found` or `name_conflict`. */
 	code?: string;
 	detail?: string;
+	/** `invalid_mention`: the mentioned users who cannot read the file. */
+	users?: string[];
 }
 
 /** A non-2xx API response, parsed. */
@@ -68,6 +70,10 @@ async function readProblemBody(response: Response): Promise<Partial<Problem>> {
 	}
 }
 
+function stringList(value: unknown): string[] | undefined {
+	return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : undefined;
+}
+
 function nonEmpty(value: unknown): string | undefined {
 	return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
@@ -82,5 +88,7 @@ export async function apiErrorFromResponse(response: Response, now = Date.now())
 		code: nonEmpty(body.code),
 		detail: nonEmpty(body.detail)
 	};
+	const users = stringList(body.users);
+	if (users) problem.users = users;
 	return new ApiError(problem, parseRetryAfter(response.headers.get('retry-after'), now));
 }

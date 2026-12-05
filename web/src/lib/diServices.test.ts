@@ -27,12 +27,13 @@ describe('loadServices', () => {
 			() => app.metadata.listSchemas(),
 			() => app.labels.listLabels(),
 			() => app.labels.attachLabel('f', 'finance'),
-			() => app.annotations.listAnnotations('f'),
-			() => app.comments.listThreads('f'),
 			() => app.search.search({ q: 'name ~ "q4"' }),
 			() => app.search.filterFields()
 		];
 		for (const call of calls) await expect(call()).rejects.toBeInstanceOf(NotWiredError);
+		// Mapped to the API: without a session they fail on the token, before any request.
+		await expect(app.annotations.listAnnotations('f')).rejects.not.toBeInstanceOf(NotWiredError);
+		await expect(app.comments.listThreads('f')).rejects.not.toBeInstanceOf(NotWiredError);
 		// Not wired means no request either: the only fetch was the runtime config.
 		expect(fetch).toHaveBeenCalledOnce();
 	});
