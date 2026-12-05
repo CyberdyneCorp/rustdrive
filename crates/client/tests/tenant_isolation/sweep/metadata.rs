@@ -181,31 +181,27 @@ impl Attacker {
             ..UpdateCommentRequest::default()
         };
         vec![
-            stub(not_found(
+            not_found(
                 "listComments",
                 "A's file",
                 c.list_comments(a.file, &ListCommentsQuery::default()).await,
-            )),
-            stub(not_found(
+            ),
+            not_found(
                 "createComment",
                 "A's file",
                 c.create_comment(a.file, &create).await,
-            )),
-            stub(not_found(
-                "getComment",
-                "A's file",
-                c.get_comment(a.file, id).await,
-            )),
-            stub(not_found(
+            ),
+            not_found("getComment", "A's file", c.get_comment(a.file, id).await),
+            not_found(
                 "updateComment",
                 "A's file",
                 c.update_comment(a.file, id, &resolve).await,
-            )),
-            stub(not_found(
+            ),
+            not_found(
                 "deleteComment",
                 "A's file",
                 c.delete_comment(a.file, id).await,
-            )),
+            ),
         ]
     }
 }
