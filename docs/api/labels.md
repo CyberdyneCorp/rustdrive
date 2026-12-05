@@ -25,7 +25,7 @@ Labels are addressed by ID. An ID that is not a label of the caller's tenant ans
 
 Labels belong to the node, not to a version: they stay through new versions, version restores, renames, moves and the trash, and a copy carries the labels of every node it copies. A copy racing a deletion of one of the labels waits for it and leaves that label out; an attach racing it answers **404**.
 
-Pending in later phase-3 work (search, task 1.6): returning a node's labels with it when `fields` names `labels`, and the search term `label:<name>` finding the nodes carrying a label. Until then a response carries no `labels`.
+A node's labels are returned with it only when `fields` names `labels` (`GET /v1/files/{fileId}?fields=id,name,labels`), on a get, a folder listing and a search, read once for the whole page; otherwise a response carries no `labels`. The search term `label:<name>` finds the nodes carrying a label, comparing the name ignoring case ([search](search.md)).
 
 ## Events
 
