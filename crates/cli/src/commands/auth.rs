@@ -1,7 +1,9 @@
 //! `login`, `logout` and `whoami` (task 3.1) on the client's device flow and token store
 //! (decision C10).
 
-use rustdrive_client::auth::{AuthError, LoginOptions, logout as revoke_session, start_login};
+use rustdrive_client::auth::{
+    AuthError, LoginOptions, TokenStore, logout as revoke_session, start_login,
+};
 use rustdrive_client::types::me::Me;
 use serde::Serialize;
 
@@ -29,7 +31,8 @@ struct LoggedOut {
 
 /// Signs in with the device flow: prints the verification URL and code on stderr, waits for
 /// the decision, then stores the session and remembers the server. A denied or expired
-/// request stores nothing.
+/// request stores nothing; an approved one replaces an earlier session for the server after
+/// revoking its refresh token.
 pub async fn login(args: LoginArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result<(), Failure> {
     let server = match ctx.server() {
         Err(failure) if failure.exit == Exit::Unauthenticated => {
@@ -60,6 +63,7 @@ pub async fn login(args: LoginArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result
     )
     .map_err(|e| Failure::new(Exit::Failure, e.to_string()))?;
     let session = pending.finish().await?;
+    replace_session(ctx, store.as_ref(), &server, io).await?;
     store.save(&session)?;
     ctx.env.remember_server(&server)?;
     let done = LoggedIn {
@@ -68,6 +72,25 @@ pub async fn login(args: LoginArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Result
     };
     ctx.output
         .print(io, &done, |d| format!("Signed in to {}.", d.server))
+}
+
+/// Forgets an earlier session for `server` and revokes its refresh token. A revocation that
+/// fails only warns: the new session is already granted, and the old one is forgotten anyway.
+async fn replace_session(
+    ctx: Context<'_>,
+    store: &dyn TokenStore,
+    server: &str,
+    io: &mut Io<'_>,
+) -> Result<(), Failure> {
+    match revoke_session(&ctx.env.http, store, server).await {
+        Ok(_) => Ok(()),
+        Err(e @ AuthError::Store(_)) => Err(Failure::from(e)),
+        Err(other) => writeln!(
+            io.err,
+            "warning: the previous session's refresh token was not revoked: {other}"
+        )
+        .map_err(|e| Failure::new(Exit::Failure, e.to_string())),
+    }
 }
 
 /// Forgets the session and revokes its refresh token.

@@ -224,6 +224,35 @@ async fn login_needs_a_server() {
     assert!(login.err.contains("--server"), "{}", login.err);
 }
 
+/// Regression: a corrupt `cli.json` used to read as "which server?", hiding the real error.
+#[tokio::test]
+async fn login_without_a_server_reports_a_corrupt_settings_file() {
+    let cli = Cli::new();
+    let settings = cli.dir.path().join("cli.json");
+    std::fs::write(&settings, b"{not json").unwrap();
+    let login = cli.run(&["login"]).await;
+    assert_eq!(login.exit, Exit::Failure, "{}", login.err);
+    assert!(login.err.contains("cli.json"), "{}", login.err);
+    assert!(!login.err.contains("which server"), "{}", login.err);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_login_revokes_the_session_it_replaces() {
+    let stack = Stack::start().await;
+    let (issuer, issuer_url) =
+        Issuer::serve(stack.member_token(), &[Poll::Approve, Poll::Approve]).await;
+    let cli = Cli::new();
+    cli.run(&login_args(stack.base(), &issuer_url))
+        .await
+        .assert_ok();
+    assert_eq!(issuer.revoked(), Vec::<String>::new());
+    cli.run(&login_args(stack.base(), &issuer_url))
+        .await
+        .assert_ok();
+    assert_eq!(issuer.revoked(), [REFRESH_TOKEN]);
+    cli.run(&["whoami"]).await.assert_ok();
+}
+
 #[tokio::test]
 async fn logout_without_a_session_says_so() {
     let cli = Cli::new();
