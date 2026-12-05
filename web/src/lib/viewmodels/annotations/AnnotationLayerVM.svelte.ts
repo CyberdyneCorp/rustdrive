@@ -46,7 +46,8 @@ function noteText(annotation: Annotation): string {
  * The annotations drawn over a file's preview (annotations spec): text ranges on text and
  * Markdown, boxes on images and PDF pages, time ranges on audio and video. Boxes are stored
  * normalized to the page, so they land on the same place at any size. Annotations made on an
- * older version are kept and marked `older`.
+ * older version are kept and marked `older`. A text range counts characters of the text shown: a
+ * text file's content, or a Markdown file's rendered text.
  *
  * Drawing makes a `draft` anchor; `save` stores it with the `note` as `{ "text": note }` on the
  * file's current version. The server decides who may annotate, edit, resolve and delete (403s
