@@ -1,6 +1,6 @@
 # Continuous integration
 
-Three GitHub Actions workflows gate the code. Every action is pinned by commit SHA, every image by tag and digest, and every job has a `timeout-minutes`.
+These GitHub Actions workflows gate the code. Every action is pinned by commit SHA, every image by tag and digest, and every job has a `timeout-minutes`.
 
 ## `ci.yml` (every pull request and push to `main`)
 
@@ -17,7 +17,7 @@ Three GitHub Actions workflows gate the code. Every action is pinned by commit S
 | `clamav` | The clamd adapter against a real clamd (`scripts/start_test_clamd.sh`, an EICAR-only signature database, no `freshclam`): EICAR is flagged whole and split over frames, a clean multi-MiB stream passes, a stream over clamd's `StreamMaxLength` is refused, a file over its `MaxFileSize` is unscannable (`AlertExceedsMax`) rather than clean |
 | `image-pins`, `dependency-direction`, `openspec` | Image digests in `deploy/compose.yaml`, the hexagonal dependency rules, `openspec validate --all --strict` |
 
-`openapi.yml` checks the committed OpenAPI document, and `web.yml` runs the web app's type check, lint (with its complexity limit), unit tests, build and Playwright tests. `pyloros.yml` checks the ReBAC model offline and, when the `PYLOROS_READ_TOKEN` secret exists, runs the model contract test and the setup script test against the pinned Pyloros image ([pyloros.md](pyloros.md#ci)).
+`openapi.yml` checks the committed OpenAPI document, `fuzz.yml` fuzzes the search filter parser (below), and `web.yml` runs the web app's type check, lint (with its complexity limit), unit tests, build and Playwright tests. `pyloros.yml` checks the ReBAC model offline and, when the `PYLOROS_READ_TOKEN` secret exists, runs the model contract test and the setup script test against the pinned Pyloros image ([pyloros.md](pyloros.md#ci)).
 
 ### Named test steps
 
@@ -84,3 +84,16 @@ It takes about a minute and a half at that size, mostly waiting for the killed n
 RustFS stores its data on the runner's temp disk (`/mnt`), since the staged parts and the committed copy take two to three times the upload size.
 
 When a scheduled run fails, the `report-failure` job opens an issue titled "Nightly: resumable upload test failed", or comments on it while it is open, so a regression does not depend on who last edited the cron. GitHub disables scheduled workflows after 60 days without repository activity; re-enable `nightly.yml` from the Actions tab if the repository goes quiet.
+
+## `fuzz.yml` (pull requests touching the parser, daily, and on demand)
+
+`parse-filter` runs the `cargo fuzz` target `fuzz/fuzz_targets/parse_filter.rs` for ten minutes (task 6.2, decision C11): on pull requests that change `crates/domain/src/search/**`, `fuzz/**` or the workflow, and every night. On arbitrary UTF-8 input the filter-language parser must not panic, every error offset must lie within the query (or just past its end), and every accepted query must print to a form that parses back to the same AST. libFuzzer starts from the seeds in `fuzz/seeds/parse_filter`; a crashing input is uploaded as the `fuzz-artifacts` artifact, and a failed scheduled run opens or updates the issue "Fuzz: filter parser crashed".
+
+`fuzz/` is its own Cargo workspace, outside the main one, because `cargo fuzz` needs a nightly toolchain (pinned in the workflow) and libFuzzer. Run it locally with:
+
+```sh
+cargo install cargo-fuzz --version 0.13.2 --locked
+cargo +nightly fuzz run parse_filter fuzz/corpus/parse_filter fuzz/seeds/parse_filter -- -max_total_time=600
+```
+
+The domain crate's tests run a property test of the same round trip on random ASTs (`cargo test -p rustdrive-domain search::parser`).
