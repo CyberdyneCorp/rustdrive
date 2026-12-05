@@ -519,7 +519,7 @@ mod tests {
         // The old user's reply, as results or as an ended session, changes nothing.
         update(&mut state, search_reply(old, "old-user.pdf"));
         assert!(state.search.results.hits.is_empty() && state.search.loading);
-        let stale = update(
+        let signed_out = update(
             &mut state,
             Msg::Search(search::Msg::Reply {
                 request: old,
@@ -527,7 +527,7 @@ mod tests {
                 result: Err(RemoteError::Unauthenticated),
             }),
         );
-        assert!(stale.is_empty());
+        assert_eq!(signed_out, [] as [Cmd; 0]);
         assert_eq!(state.page, ScreenId::Browser, "still signed in");
         update(&mut state, search_reply(new, "mine.pdf"));
         assert_eq!(state.search.results.hits[0].name, "mine.pdf");
