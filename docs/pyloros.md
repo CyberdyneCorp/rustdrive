@@ -27,7 +27,7 @@ On top of the phase-1 objects, it ensures:
 | Object | Value |
 | --- | --- |
 | Permission catalog of `rustdrive-service` | exactly `drive.create_shared`, `drive.admin.audit`, `drive.admin.keys`, `drive.admin.jobs`, `drive.admin.groups`, `drive.admin.metadata_schemas` (`PRODUCT_PERMISSIONS` in `setup.py`) |
-| Role `admin` | all five permissions |
+| Role `admin` | every product permission (all six) |
 | Role `member` | `drive.create_shared` |
 | Role `guest` | none |
 | ReBAC model of `rustdrive-service` | `deploy/pyloros/rebac-model.json` |
