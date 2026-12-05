@@ -1041,7 +1041,7 @@ export interface components {
         Annotation: {
             anchor: components["schemas"]["Anchor"];
             author: string;
-            /** @description Any JSON value, as given. */
+            /** @description The client's JSON object (text, color, shape...), as given. */
             body: Record<string, never>;
             /** Format: date-time */
             createdAt: string;
@@ -1168,6 +1168,7 @@ export interface components {
         /** @description `POST /v1/files/{fileId}/annotations` (needs `comment`). */
         CreateAnnotationRequest: {
             anchor: components["schemas"]["Anchor"];
+            /** @description A JSON object of at most 32 KiB serialized (400 otherwise, 413 when larger). */
             body: Record<string, never>;
         };
         /**
@@ -1769,6 +1770,7 @@ export interface components {
          *     commenter resolves (`resolved: true`) or reopens (`false`). Absent properties stay unchanged.
          */
         UpdateAnnotationRequest: {
+            /** @description The new body: a JSON object of at most 32 KiB serialized. */
             body?: Record<string, never> | null;
             resolved?: boolean | null;
         };

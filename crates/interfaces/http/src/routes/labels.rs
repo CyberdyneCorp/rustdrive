@@ -1,6 +1,8 @@
 //! The tenant's label catalog (owned by W2-LABELS; labels spec, decision C13). Every member
 //! lists labels; admins and members create them (guests 403); only admins rename, recolor and
-//! delete them. Deleting a label detaches it from every node.
+//! delete them. Renaming and deleting change the whole tenant (a deletion detaches the label
+//! from every node), so they need the `rustdrive:admin` scope like every other tenant-admin
+//! operation: a token delegated without it cannot change the catalog.
 
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::labels::{CreateLabelRequest, Label, LabelList, UpdateLabelRequest};
@@ -59,10 +61,10 @@ pub(crate) async fn create_label(
         (status = 200, description = "The updated label", body = Label),
         (status = "default", description = "Error", body = Problem, content_type = "application/problem+json"),
     ),
-    security(("bearer" = ["rustdrive:write"])),
+    security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn update_label(
-    _caller: RequireScope<Write>,
+    _caller: RequireScope<Admin>,
     ApiPath(_id): ApiPath<Uuid>,
     ApiJson(_body): ApiJson<UpdateLabelRequest>,
 ) -> ApiResult<Json<Label>> {
@@ -80,10 +82,10 @@ pub(crate) async fn update_label(
         (status = 204, description = "Deleted"),
         (status = "default", description = "Error", body = Problem, content_type = "application/problem+json"),
     ),
-    security(("bearer" = ["rustdrive:write"])),
+    security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn delete_label(
-    _caller: RequireScope<Write>,
+    _caller: RequireScope<Admin>,
     ApiPath(_id): ApiPath<Uuid>,
 ) -> ApiResult<StatusCode> {
     Err(ApiError::not_implemented("labels.delete"))

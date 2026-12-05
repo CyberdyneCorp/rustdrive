@@ -3812,7 +3812,7 @@
         "security": [
           {
             "bearer": [
-              "rustdrive:write"
+              "rustdrive:admin"
             ]
           }
         ]
@@ -3869,7 +3869,7 @@
         "security": [
           {
             "bearer": [
-              "rustdrive:write"
+              "rustdrive:admin"
             ]
           }
         ]
@@ -4979,7 +4979,7 @@
           },
           "body": {
             "type": "object",
-            "description": "Any JSON value, as given."
+            "description": "The client's JSON object (text, color, shape...), as given."
           },
           "createdAt": {
             "type": "string",
@@ -5347,7 +5347,8 @@
             "$ref": "#/components/schemas/Anchor"
           },
           "body": {
-            "type": "object"
+            "type": "object",
+            "description": "A JSON object of at most 32 KiB serialized (400 otherwise, 413 when larger)."
           }
         }
       },
@@ -7085,7 +7086,8 @@
             "type": [
               "object",
               "null"
-            ]
+            ],
+            "description": "The new body: a JSON object of at most 32 KiB serialized."
           },
           "resolved": {
             "type": [

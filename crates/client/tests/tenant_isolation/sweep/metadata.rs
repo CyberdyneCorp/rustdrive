@@ -104,16 +104,16 @@ impl Attacker {
                 c.list_labels(&PageQuery::default()).await,
             )),
             stub(no_leak("createLabel", c.create_label(&label).await)),
-            stub(not_found(
+            stub(admin(not_found(
                 "updateLabel",
                 "a label",
                 c.update_label(unknown, &recolor).await,
-            )),
-            stub(not_found(
+            ))),
+            stub(admin(not_found(
                 "deleteLabel",
                 "a label",
                 c.delete_label(unknown).await,
-            )),
+            ))),
             stub(not_found(
                 "attachLabel",
                 "A's file",
