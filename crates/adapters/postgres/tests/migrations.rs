@@ -636,3 +636,88 @@ async fn metadata_containment_uses_the_gin_index() {
     let plan = plan.join("\n");
     assert!(plan.contains("metadata_doc"), "{plan}");
 }
+
+/// Comment threads stay whole (migration 0504): a root that has a reply cannot be deleted,
+/// even by a transaction that counted no replies before the reply committed, so the reply is
+/// never lost; a reply and a mention stay on their comment's file, and a reply names the root
+/// as its parent. Deleting the file still removes the whole thread.
+#[tokio::test]
+async fn comment_threads_keep_their_replies_and_their_file() {
+    let Some(db) = fresh_db().await else { return };
+    db.migrate().await.unwrap();
+    let tenant = seed_tenant(&db).await;
+    let root = seed_drive_root(&db, tenant).await;
+    let file = seed_child(&db, tenant, root).await;
+    let other = seed_child(&db, tenant, file).await;
+    let (thread, reply) = (Uuid::now_v7(), Uuid::now_v7());
+    let run = |sql: &'static str, node: Uuid, id: Uuid| {
+        sqlx::query(sql)
+            .bind(tenant.as_uuid())
+            .bind(node)
+            .bind(thread)
+            .bind(id)
+            .execute(db.pool())
+    };
+    run(
+        "INSERT INTO comments (tenant_id, id, node_id, thread_id, author, body)
+         VALUES ($1, $4, $2, $3, 'alice', 'root')",
+        file,
+        thread,
+    )
+    .await
+    .unwrap();
+    let invalid = [
+        // A reply on another file than its thread.
+        (
+            "INSERT INTO comments (tenant_id, id, node_id, thread_id, parent_id, author, body)
+             VALUES ($1, $4, $2, $3, $3, 'bob', 'x')",
+            other,
+        ),
+        // A reply whose parent is not its thread's root.
+        (
+            "INSERT INTO comments (tenant_id, id, node_id, thread_id, parent_id, author, body)
+             VALUES ($1, $4, $2, $3, $4, 'bob', 'x')",
+            file,
+        ),
+        // A mention on another file than its comment.
+        (
+            "INSERT INTO comment_mentions (tenant_id, comment_id, node_id, subject_id)
+             VALUES ($1, $3, $2, $4::text)",
+            other,
+        ),
+    ];
+    for (sql, node) in invalid {
+        let err = run(sql, node, Uuid::now_v7())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("constraint"), "{sql}: {err}");
+    }
+    run(
+        "INSERT INTO comments (tenant_id, id, node_id, thread_id, parent_id, author, body)
+         VALUES ($1, $4, $2, $3, $3, 'bob', 'reply')",
+        file,
+        reply,
+    )
+    .await
+    .unwrap();
+
+    // What a deleting transaction that read a reply count of 0 runs after the reply committed.
+    let delete_root = sqlx::query("DELETE FROM comments WHERE tenant_id = $1 AND id = $2")
+        .bind(tenant.as_uuid())
+        .bind(thread)
+        .execute(db.pool());
+    let err = delete_root.await.unwrap_err().to_string();
+    assert!(err.contains("constraint"), "{err}");
+    assert_eq!(count_rows(&db, "comments").await, 2);
+
+    // `other` sits below `file`; one statement removes both.
+    sqlx::query("DELETE FROM nodes WHERE tenant_id = $1 AND id IN ($2, $3)")
+        .bind(tenant.as_uuid())
+        .bind(file)
+        .bind(other)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(count_rows(&db, "comments").await, 0);
+}

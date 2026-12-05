@@ -2,8 +2,14 @@
 //! [`crate::uow::Tx::comments`].
 //!
 //! Threads are one level deep: the use case normalizes a reply to a reply to the thread's root
-//! before [`CommentRepo::insert`]. A deleted root that has replies stays as a row without a
-//! body ([`CommentRepo::update`]); other deletions remove the row.
+//! before [`CommentRepo::insert`], and a reply names the root as both thread and parent. A
+//! reply always sits on its root's file.
+//!
+//! A deleted root that has replies stays as a row without a body ([`CommentRepo::update`]);
+//! other deletions remove the row ([`CommentRepo::delete`]). The two are told apart with
+//! [`CommentRepo::reply_count`], which a concurrent reply can make stale: then `delete` fails
+//! with 409 `conflict` (the replies' foreign keys forbid it) and never takes a reply with it.
+//! Deleting the file removes every thread at once.
 
 use async_trait::async_trait;
 use rustdrive_domain::{Comment, CommentId, NodeId, TenantId};
@@ -44,7 +50,8 @@ pub trait CommentRepo: Send {
     /// whether it existed.
     async fn update(&mut self, comment: &Comment) -> Result<bool, AppError>;
 
-    /// Removes the comment and its mentions; returns whether it existed.
+    /// Removes the comment and its mentions; returns whether it existed. A root that still has
+    /// replies is never removed: 409 `conflict`, the stored rows unchanged.
     async fn delete(
         &mut self,
         tenant: TenantId,

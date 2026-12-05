@@ -96,7 +96,15 @@ impl CommentRepo for FakeTx {
         id: CommentId,
     ) -> Result<bool, AppError> {
         let key = (tenant, node, id);
-        Ok(self.state().comments.comments.remove(&key).is_some())
+        let table = &mut self.state().comments;
+        // The replies' foreign keys in Postgres (migration 0504) refuse this delete the same way.
+        if table
+            .of_node(tenant, node)
+            .any(|c| c.thread == id && c.id != id)
+        {
+            return Err(AppError::conflict("the thread still has replies"));
+        }
+        Ok(table.comments.remove(&key).is_some())
     }
 
     async fn reply_count(
@@ -198,5 +206,27 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(repo.reply_count(t, node, deleted_root.id).await.unwrap(), 1);
+    }
+
+    /// A root whose reply count went stale (a reply arrived after it was read) is not deleted:
+    /// the delete fails and the reply stays, as the foreign keys of migration 0504 enforce.
+    #[tokio::test]
+    async fn a_root_with_replies_is_never_deleted() {
+        let world = FakeWorld::new();
+        let t = world.tenant();
+        let mut tx = world.uow.begin().await.unwrap();
+        let repo = tx.comments();
+        let (root, reply) = (comment(&world, 1, 1), comment(&world, 2, 1));
+        repo.insert(&root).await.unwrap();
+        repo.insert(&reply).await.unwrap();
+
+        let err = repo.delete(t, root.node, root.id).await.unwrap_err();
+        assert_eq!(err.code(), crate::error::ErrorCode::Conflict);
+        assert!(repo.get(t, root.node, root.id).await.unwrap().is_some());
+        assert!(repo.get(t, root.node, reply.id).await.unwrap().is_some());
+
+        assert!(repo.delete(t, root.node, reply.id).await.unwrap());
+        assert!(repo.delete(t, root.node, root.id).await.unwrap());
+        assert_eq!(repo.reply_count(t, root.node, root.id).await.unwrap(), 0);
     }
 }

@@ -16,10 +16,18 @@ CREATE TABLE comments (
     resolved_by text,
     resolved_at timestamptz,
     PRIMARY KEY (tenant_id, id),
+    -- The target of the thread, parent and mention keys below, so a reply or a mention cannot
+    -- sit on another file than its comment.
+    UNIQUE (tenant_id, node_id, id),
     FOREIGN KEY (tenant_id, node_id) REFERENCES nodes (tenant_id, id) ON DELETE CASCADE,
-    FOREIGN KEY (tenant_id, thread_id) REFERENCES comments (tenant_id, id) ON DELETE CASCADE,
-    FOREIGN KEY (tenant_id, parent_id) REFERENCES comments (tenant_id, id) ON DELETE CASCADE,
+    -- NO ACTION, not CASCADE: a root that gains a reply while it is being deleted makes the
+    -- delete fail instead of silently taking the reply with it. Deleting the node still removes
+    -- the whole thread in one statement through the cascade above.
+    FOREIGN KEY (tenant_id, node_id, thread_id) REFERENCES comments (tenant_id, node_id, id),
+    FOREIGN KEY (tenant_id, node_id, parent_id) REFERENCES comments (tenant_id, node_id, id),
     CHECK ((parent_id IS NULL) = (thread_id = id)),
+    -- Threads are one level deep: a reply names the root as both thread and parent.
+    CHECK (parent_id IS NULL OR parent_id = thread_id),
     CHECK ((body IS NULL) = (deleted_at IS NOT NULL)),
     CHECK ((resolved_by IS NULL) = (resolved_at IS NULL)),
     -- Only a thread is resolved, through its root.
@@ -39,7 +47,8 @@ CREATE TABLE comment_mentions (
     node_id    uuid NOT NULL,
     subject_id text NOT NULL,
     PRIMARY KEY (tenant_id, comment_id, subject_id),
-    FOREIGN KEY (tenant_id, comment_id) REFERENCES comments (tenant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, node_id, comment_id)
+        REFERENCES comments (tenant_id, node_id, id) ON DELETE CASCADE,
     FOREIGN KEY (tenant_id, node_id) REFERENCES nodes (tenant_id, id) ON DELETE CASCADE
 );
 
