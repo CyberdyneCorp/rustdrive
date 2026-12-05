@@ -1,12 +1,14 @@
 //! Serves the test issuer (`tests/support/issuer.rs`) for the CI smoke job, where no Pyloros
-//! runs, and writes one member token for it. For tests only; it is not part of the product.
+//! runs, and writes one member token for it, and optionally one admin token of the same
+//! organization. For tests only; it is not part of the product.
 //!
 //! ```text
-//! cargo run -p rustdrive --example test_issuer -- <listen addr> <token file> <org id>
+//! cargo run -p rustdrive --example test_issuer -- <listen addr> <token file> <org id> \
+//!     [<admin token file>]
 //! ```
 //!
-//! The token file appears once the issuer answers (written to a temporary name, then renamed),
-//! so a script can wait for it. The process serves until it is killed.
+//! The member token file appears last, once the issuer answers (written to a temporary name,
+//! then renamed), so a script can wait for it. The process serves until it is killed.
 
 #[path = "../tests/support/issuer.rs"]
 mod issuer;
@@ -21,16 +23,33 @@ const TOKEN_LIFETIME: Duration = Duration::from_hours(12);
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [listen, token_file, org] = args.as_slice() else {
-        anyhow::bail!("usage: test_issuer <listen addr> <token file> <org id>");
+    let (listen, token_file, org, admin_file) = match args.as_slice() {
+        [listen, token, org] => (listen, token, org, None),
+        [listen, token, org, admin] => (listen, token, org, Some(admin)),
+        _ => anyhow::bail!(
+            "usage: test_issuer <listen addr> <token file> <org id> [<admin token file>]"
+        ),
     };
     let listener = TcpListener::bind(listen).with_context(|| format!("bind {listen}"))?;
     let issuer = issuer::TestIssuer::start(listener);
-    let token = issuer.member_token("smoke-user", org, TOKEN_LIFETIME);
-    let partial = format!("{token_file}.partial");
-    std::fs::write(&partial, token).with_context(|| format!("write {partial}"))?;
-    std::fs::rename(&partial, token_file).with_context(|| format!("rename to {token_file}"))?;
+    if let Some(admin_file) = admin_file {
+        write_token(
+            admin_file,
+            &issuer.admin_token("smoke-admin", org, TOKEN_LIFETIME),
+        )?;
+    }
+    write_token(
+        token_file,
+        &issuer.member_token("smoke-user", org, TOKEN_LIFETIME),
+    )?;
     loop {
         std::thread::park();
     }
+}
+
+/// Writes `token` to `file` through a temporary name, so the file appears complete.
+fn write_token(file: &str, token: &str) -> anyhow::Result<()> {
+    let partial = format!("{file}.partial");
+    std::fs::write(&partial, token).with_context(|| format!("write {partial}"))?;
+    std::fs::rename(&partial, file).with_context(|| format!("rename to {file}"))
 }

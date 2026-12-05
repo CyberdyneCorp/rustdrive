@@ -18,7 +18,7 @@ use rustdrive_client::types::metadata::RegisterMetadataSchemaRequest;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::{Attacker, Case, admin, no_leak, not_found};
+use super::{Attacker, Case, Expect, admin, case, no_leak, not_found};
 use crate::tenant_a::TenantA;
 
 const NAMESPACE: &str = "legal.contract";
@@ -32,6 +32,7 @@ fn stub(mut case: Case) -> Case {
 impl Attacker {
     pub(super) async fn phase_three(&self, a: &TenantA) -> Vec<Case> {
         let mut cases = self.metadata(a).await;
+        cases.extend(self.schemas().await);
         cases.extend(self.labels(a).await);
         cases.extend(self.annotations(a).await);
         cases.extend(self.comments(a).await);
@@ -41,10 +42,6 @@ impl Attacker {
     async fn metadata(&self, a: &TenantA) -> Vec<Case> {
         let c = &self.c;
         let doc = json!({"status": "signed"});
-        let schema = RegisterMetadataSchemaRequest {
-            namespace: "probe.schema".into(),
-            schema: json!({"type": "object"}),
-        };
         let search = ListFilesQuery {
             q: Some("name ~ \"a\"".into()),
             ..ListFilesQuery::default()
@@ -70,21 +67,48 @@ impl Attacker {
                 "A's file",
                 c.delete_metadata(a.file, NAMESPACE, None).await,
             ),
-            stub(admin(no_leak(
-                "registerMetadataSchema",
-                c.register_metadata_schema(&schema).await,
-            ))),
-            stub(no_leak(
-                "listMetadataSchemas",
-                c.list_metadata_schemas(&PageQuery::default()).await,
-            )),
-            stub(not_found(
-                "getMetadataSchema",
-                "A's namespace",
-                c.get_metadata_schema(NAMESPACE, None).await,
-            )),
             stub(no_leak("listFiles", c.search_files(&search).await)),
         ]
+    }
+
+    /// The schema catalog is tenant-wide (decision C13): a caller from another tenant sees
+    /// nothing of A's, and its own registration lands in its own tenant. A member of A reads
+    /// A's schemas by design, so for that caller only the success is asserted.
+    async fn schemas(&self) -> Vec<Case> {
+        let c = &self.c;
+        let schema = RegisterMetadataSchemaRequest {
+            namespace: "probe.schema".into(),
+            schema: json!({"type": "object"}),
+        };
+        let list = c.list_metadata_schemas(&PageQuery::default()).await;
+        let get = c.get_metadata_schema(NAMESPACE, None).await;
+        let reads = if self.cross_tenant {
+            vec![
+                no_leak("listMetadataSchemas", list),
+                not_found("getMetadataSchema", "A's namespace", get),
+            ]
+        } else {
+            vec![
+                case(
+                    "listMetadataSchemas",
+                    "A's catalog",
+                    Expect::NoLeak,
+                    list.map(drop),
+                ),
+                case(
+                    "getMetadataSchema",
+                    "A's catalog",
+                    Expect::NoLeak,
+                    get.map(drop),
+                ),
+            ]
+        };
+        let mut cases = vec![admin(no_leak(
+            "registerMetadataSchema",
+            c.register_metadata_schema(&schema).await,
+        ))];
+        cases.extend(reads);
+        cases
     }
 
     async fn labels(&self, a: &TenantA) -> Vec<Case> {

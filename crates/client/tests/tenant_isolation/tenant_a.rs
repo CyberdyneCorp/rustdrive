@@ -9,9 +9,11 @@ use rustdrive_client::types::drives::{
 use rustdrive_client::types::file_requests::CreateFileRequestRequest;
 use rustdrive_client::types::files::{CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery};
 use rustdrive_client::types::links::{CreateLinkRequest, LinkRole};
+use rustdrive_client::types::metadata::RegisterMetadataSchemaRequest;
 use rustdrive_client::types::sharing::CreateGroupRequest;
 use rustdrive_client::types::versions::ListVersionsQuery;
 use rustdrive_client::{Client, DownloadOptions, NewUpload, UploadTarget};
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::Stack;
@@ -28,7 +30,7 @@ pub(crate) const FOLDER: &str = "alpha-secret-folder";
 const REQUEST: &str = "alpha-secret-request";
 
 /// A's names and content (every body starts with its file's name or with this phrase).
-const NAMES: [&str; 8] = [
+const NAMES: [&str; 9] = [
     FOLDER,
     REQUEST,
     "alpha-secret.txt",
@@ -37,10 +39,14 @@ const NAMES: [&str; 8] = [
     "alpha-pending.bin",
     "alpha secret content",
     GROUP,
+    SCHEMA_TITLE,
 ];
 
 /// A's group, administered by its admin.
 const GROUP: &str = "alpha-secret-group";
+
+/// The title of A's `legal.contract` schema, registered by its admin.
+const SCHEMA_TITLE: &str = "alpha-secret-schema";
 
 /// What must never appear in an answer to an outsider.
 #[derive(Debug, Default)]
@@ -96,6 +102,7 @@ impl TenantA {
         let upload = pending_upload(alice, folder).await;
         let page_token = second_page_token(alice, file).await;
         let (link, request, group) = sharing_objects(alice, admin, file, folder).await;
+        register_schema(admin).await;
         let rotation = admin.rotate_keys().await.unwrap().id;
         // Last: the audit chain takes in every event above.
         let job = stack.seed_admin_data().await;
@@ -171,6 +178,7 @@ impl TenantA {
             content(alice, self.file).await,
             self.sharing_snapshot(alice, admin).await,
             self.requests(alice).await,
+            format!("{:?}", admin.list_metadata_schemas(&page).await.unwrap()),
         ]);
         state
     }
@@ -242,6 +250,15 @@ async fn sharing_objects(
     let group = CreateGroupRequest { name: GROUP.into() };
     let group = admin.create_group(&group).await.unwrap().id;
     (link, request, group)
+}
+
+/// A's `legal.contract` schema, the namespace the sweep asks for.
+async fn register_schema(admin: &Client) {
+    let schema = RegisterMetadataSchemaRequest {
+        namespace: "legal.contract".into(),
+        schema: json!({"title": SCHEMA_TITLE, "type": "object"}),
+    };
+    admin.register_metadata_schema(&schema).await.unwrap();
 }
 
 /// The file's current content.
