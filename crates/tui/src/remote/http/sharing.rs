@@ -12,12 +12,12 @@ use rustdrive_client::types::sharing::{
 };
 use rustdrive_client::types::{MAX_PAGE_SIZE, PageQuery};
 use rustdrive_client::{Client, collect_all};
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::remote::{
     CreatedFileRequest, CreatedLink, FileRequestRow, Grant, GrantRole, LinkRole, NewFileRequest,
-    NewGrant, NewLink, RemoteResult, ShareLink, SubjectKind,
+    NewGrant, NewLink, RemoteResult, ShareLink, SubjectKind, expiry_after,
 };
 
 pub async fn list_grants(client: &Client, node: Uuid) -> RemoteResult<Vec<Grant>> {
@@ -54,7 +54,7 @@ pub async fn list_links(client: &Client, node: Uuid) -> RemoteResult<Vec<ShareLi
 }
 
 pub async fn create_link(client: &Client, node: Uuid, new: NewLink) -> RemoteResult<CreatedLink> {
-    let request = link_request(new, OffsetDateTime::now_utc());
+    let request = link_request(new, OffsetDateTime::now_utc())?;
     let created = client.create_link(node, &request).await?;
     Ok(CreatedLink {
         link: share_link(&created.link),
@@ -85,9 +85,7 @@ pub async fn create_file_request(
 ) -> RemoteResult<CreatedFileRequest> {
     let request = CreateFileRequestRequest {
         title: new.title,
-        expires_at: new
-            .expires_in_days
-            .map(|days| after_days(OffsetDateTime::now_utc(), days)),
+        expires_at: expires_at(new.expires_in_days, OffsetDateTime::now_utc())?,
         ..CreateFileRequestRequest::default()
     };
     let created = client.create_file_request(folder, &request).await?;
@@ -115,21 +113,21 @@ fn page(page_token: Option<String>) -> PageQuery {
 }
 
 /// The wire form of the link form, its relative expiry counted from `now`.
-fn link_request(new: NewLink, now: OffsetDateTime) -> CreateLinkRequest {
-    CreateLinkRequest {
+fn link_request(new: NewLink, now: OffsetDateTime) -> RemoteResult<CreateLinkRequest> {
+    Ok(CreateLinkRequest {
         role: match new.role {
             LinkRole::View => links::LinkRole::View,
             LinkRole::Comment => links::LinkRole::Comment,
             LinkRole::Edit => links::LinkRole::Edit,
         },
-        expires_at: new.expires_in_days.map(|days| after_days(now, days)),
+        expires_at: expires_at(new.expires_in_days, now)?,
         password: new.password.map(|p| p.expose().to_owned()),
         max_downloads: new.max_downloads,
-    }
+    })
 }
 
-fn after_days(now: OffsetDateTime, days: u32) -> OffsetDateTime {
-    now + Duration::days(i64::from(days))
+fn expires_at(days: Option<u32>, now: OffsetDateTime) -> RemoteResult<Option<OffsetDateTime>> {
+    days.map(|days| expiry_after(now, days)).transpose()
 }
 
 fn grant(permission: &Permission) -> Grant {
@@ -196,8 +194,10 @@ fn request_row(request: &FileRequest) -> FileRequestRow {
 
 #[cfg(test)]
 mod tests {
+    use time::Duration;
+
     use super::*;
-    use crate::remote::Secret;
+    use crate::remote::{RemoteError, Secret};
 
     #[test]
     fn the_link_form_becomes_a_request_with_an_absolute_expiry() {
@@ -210,7 +210,8 @@ mod tests {
                 max_downloads: Some(3),
             },
             now,
-        );
+        )
+        .unwrap();
         assert_eq!(request.role, links::LinkRole::View);
         assert_eq!(request.expires_at, Some(now + Duration::days(7)));
         assert_eq!(request.password.as_deref(), Some("pw"));
@@ -223,8 +224,29 @@ mod tests {
                 max_downloads: None,
             },
             now,
-        );
+        )
+        .unwrap();
         assert_eq!((bare.expires_at, bare.password), (None, None));
+    }
+
+    #[test]
+    fn an_expiry_past_the_last_representable_date_is_rejected_not_a_panic() {
+        let form = NewLink {
+            role: LinkRole::View,
+            expires_in_days: Some(u32::MAX),
+            password: None,
+            max_downloads: None,
+        };
+        let refused = link_request(form, OffsetDateTime::now_utc());
+        assert!(
+            matches!(refused, Err(RemoteError::Rejected { status: 422, .. })),
+            "{refused:?}"
+        );
+        let refused = expires_at(Some(u32::MAX), OffsetDateTime::now_utc());
+        assert!(matches!(
+            refused,
+            Err(RemoteError::Rejected { status: 422, .. })
+        ));
     }
 
     #[test]

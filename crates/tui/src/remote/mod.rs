@@ -30,92 +30,50 @@ pub trait Remote: Send + Sync + fmt::Debug {
     /// The children of a folder the caller can read.
     async fn list_folder(&self, folder: Uuid) -> RemoteResult<Vec<RemoteEntry>>;
 
-    // The calls below have default answers ([`unsupported`]), so a test double that covers one
-    // area (such as a remote that panics on listings) implements only that area.
+    // Content and sharing have no default answers: an implementation that leaves one out
+    // (such as `HttpRemote` missing a forward to `http::content` or `http::sharing`) does not
+    // compile, instead of answering "not supported" at run time.
 
     // Content (preview).
 
     /// A node's name, type, size and the metadata namespaces the caller may read.
-    async fn file_details(&self, file: Uuid) -> RemoteResult<FileDetails> {
-        let _ = file;
-        unsupported("file_details")
-    }
+    async fn file_details(&self, file: Uuid) -> RemoteResult<FileDetails>;
 
     /// The first `limit` bytes of a file's current version as text; `None` when they are not
     /// UTF-8.
-    async fn read_text(&self, file: Uuid, limit: u64) -> RemoteResult<Option<String>> {
-        let _ = (file, limit);
-        unsupported("read_text")
-    }
+    async fn read_text(&self, file: Uuid, limit: u64) -> RemoteResult<Option<String>>;
 
     /// A file's annotations, oldest first.
-    async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {
-        let _ = file;
-        unsupported("annotations")
-    }
+    async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>>;
 
     // Sharing (share modal): grants, share links and file requests of a node.
 
     /// The node's grants: direct ones and those inherited from its folders.
-    async fn list_grants(&self, node: Uuid) -> RemoteResult<Vec<Grant>> {
-        let _ = node;
-        unsupported("list_grants")
-    }
+    async fn list_grants(&self, node: Uuid) -> RemoteResult<Vec<Grant>>;
 
-    async fn add_grant(&self, node: Uuid, grant: NewGrant) -> RemoteResult<Grant> {
-        let _ = (node, grant);
-        unsupported("add_grant")
-    }
+    async fn add_grant(&self, node: Uuid, grant: NewGrant) -> RemoteResult<Grant>;
 
     /// Revokes a direct grant.
-    async fn remove_grant(&self, node: Uuid, grant: Uuid) -> RemoteResult<()> {
-        let _ = (node, grant);
-        unsupported("remove_grant")
-    }
+    async fn remove_grant(&self, node: Uuid, grant: Uuid) -> RemoteResult<()>;
 
-    async fn list_links(&self, node: Uuid) -> RemoteResult<Vec<ShareLink>> {
-        let _ = node;
-        unsupported("list_links")
-    }
+    async fn list_links(&self, node: Uuid) -> RemoteResult<Vec<ShareLink>>;
 
     /// Creates a share link; the answer is the only time its URL is known.
-    async fn create_link(&self, node: Uuid, link: NewLink) -> RemoteResult<CreatedLink> {
-        let _ = (node, link);
-        unsupported("create_link")
-    }
+    async fn create_link(&self, node: Uuid, link: NewLink) -> RemoteResult<CreatedLink>;
 
-    async fn revoke_link(&self, link: Uuid) -> RemoteResult<()> {
-        let _ = link;
-        unsupported("revoke_link")
-    }
+    async fn revoke_link(&self, link: Uuid) -> RemoteResult<()>;
 
-    async fn list_file_requests(&self, folder: Uuid) -> RemoteResult<Vec<FileRequestRow>> {
-        let _ = folder;
-        unsupported("list_file_requests")
-    }
+    async fn list_file_requests(&self, folder: Uuid) -> RemoteResult<Vec<FileRequestRow>>;
 
     /// Creates an upload-only file request; the answer is the only time its URL is known.
     async fn create_file_request(
         &self,
         folder: Uuid,
         request: NewFileRequest,
-    ) -> RemoteResult<CreatedFileRequest> {
-        let _ = (folder, request);
-        unsupported("create_file_request")
-    }
+    ) -> RemoteResult<CreatedFileRequest>;
 
     /// Closes a file request: its link stops accepting uploads; uploaded files stay.
-    async fn close_file_request(&self, request: Uuid) -> RemoteResult<()> {
-        let _ = request;
-        unsupported("close_file_request")
-    }
-}
-
-/// The default answer of a call an implementation does not offer.
-fn unsupported<T>(call: &str) -> RemoteResult<T> {
-    Err(RemoteError::Protocol {
-        message: format!("{call} is not supported here"),
-    })
+    async fn close_file_request(&self, request: Uuid) -> RemoteResult<()>;
 }
 
 /// A folder the browser can open.
@@ -381,6 +339,16 @@ pub struct NewFileRequest {
 pub struct CreatedFileRequest {
     pub request: FileRequestRow,
     pub url: String,
+}
+
+/// `days` after `now`, the absolute expiry a relative one becomes. A date past what `time`
+/// represents (year 9999) is refused as the server would refuse it (422), never a panic.
+pub(crate) fn expiry_after(now: OffsetDateTime, days: u32) -> RemoteResult<OffsetDateTime> {
+    now.checked_add(time::Duration::days(i64::from(days)))
+        .ok_or_else(|| RemoteError::Rejected {
+            status: 422,
+            message: "the expiry is too far in the future".to_owned(),
+        })
 }
 
 /// A value kept out of `Debug` output, such as a link password.

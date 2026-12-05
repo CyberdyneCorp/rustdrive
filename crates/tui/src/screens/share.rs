@@ -363,6 +363,9 @@ fn submit(state: &mut State) -> Vec<RootCmd> {
     }
 }
 
+/// The longest expiry the forms accept, 100 years: far below the dates `time` can represent.
+pub const MAX_EXPIRY_DAYS: u32 = 36_500;
+
 const SUBJECT_KINDS: [SubjectKind; 3] = [SubjectKind::User, SubjectKind::Group, SubjectKind::Org];
 const GRANT_ROLES: [GrantRole; 4] = [
     GrantRole::Viewer,
@@ -471,7 +474,7 @@ fn new_link(form: &Form) -> Result<NewLink, String> {
     let password = form.text(2);
     Ok(NewLink {
         role: LINK_ROLES[form.selected(0)],
-        expires_in_days: whole_number(form.text(1), "Expires in days")?,
+        expires_in_days: expiry_days(form.text(1))?,
         password: (!password.is_empty()).then(|| Secret::new(password)),
         max_downloads: whole_number(form.text(3), "Download cap")?,
     })
@@ -484,8 +487,19 @@ fn new_request(form: &Form) -> Result<NewFileRequest, String> {
     }
     Ok(NewFileRequest {
         title: title.to_owned(),
-        expires_in_days: whole_number(form.text(1), "Expires in days")?,
+        expires_in_days: expiry_days(form.text(1))?,
     })
+}
+
+/// An optional expiry in days, at most [`MAX_EXPIRY_DAYS`]. The server may allow less
+/// (`links.max_expiry_days`) and says so inline.
+fn expiry_days(text: &str) -> Result<Option<u32>, String> {
+    match whole_number(text, "Expires in days")? {
+        Some(days) if days > MAX_EXPIRY_DAYS => Err(format!(
+            "Expires in days must be at most {MAX_EXPIRY_DAYS}."
+        )),
+        days => Ok(days),
+    }
 }
 
 /// An optional count: empty is `None`, anything else a whole number above 0.
@@ -888,6 +902,22 @@ mod tests {
                 Err("Cap must be a whole number above 0.".to_owned())
             );
         }
+    }
+
+    #[test]
+    fn expiries_are_bounded_so_the_date_stays_representable() {
+        assert_eq!(expiry_days(""), Ok(None));
+        assert_eq!(expiry_days("36500"), Ok(Some(MAX_EXPIRY_DAYS)));
+        for too_far in ["36501", "4000000"] {
+            assert_eq!(
+                expiry_days(too_far),
+                Err("Expires in days must be at most 36500.".to_owned())
+            );
+        }
+        assert_eq!(
+            expiry_days("0"),
+            Err("Expires in days must be a whole number above 0.".to_owned())
+        );
     }
 
     #[test]

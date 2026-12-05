@@ -6,13 +6,13 @@
 
 use std::collections::HashMap;
 
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{Call, EPOCH, FakeRemote, Inner};
 use crate::remote::{
     CreatedFileRequest, CreatedLink, EntryKind, FileRequestRow, Grant, GrantRole, NewFileRequest,
-    NewGrant, NewLink, RemoteError, RemoteResult, ShareLink, SubjectKind,
+    NewGrant, NewLink, RemoteError, RemoteResult, ShareLink, SubjectKind, expiry_after,
 };
 
 /// Created links and file requests get URLs under this origin.
@@ -103,11 +103,12 @@ impl FakeRemote {
     pub(super) fn new_link(&self, node: Uuid, form: NewLink) -> RemoteResult<CreatedLink> {
         let mut inner = self.begin(Call::CreateLink(node))?;
         inner.readable(node)?;
+        let expires_at = expires_at(form.expires_in_days)?;
         let id = inner.id();
         let link = ShareLink {
             id,
             role: form.role,
-            expires_at: form.expires_in_days.map(after_days),
+            expires_at,
             has_password: form.password.as_ref().is_some_and(|p| !p.is_empty()),
             max_downloads: form.max_downloads,
             downloads: 0,
@@ -123,13 +124,9 @@ impl FakeRemote {
 
     pub(super) fn revoke(&self, link: Uuid) -> RemoteResult<()> {
         let mut inner = self.begin(Call::RevokeLink(link))?;
-        let (_, found) = inner
-            .sharing
-            .links
-            .iter_mut()
-            .find(|(_, l)| l.id == link)
-            .ok_or(RemoteError::NotFound)?;
-        found.revoked = true;
+        let at = position(&inner.sharing.links, |l| l.id == link)?;
+        inner.readable(inner.sharing.links[at].0)?;
+        inner.sharing.links[at].1.revoked = true;
         Ok(())
     }
 
@@ -148,11 +145,12 @@ impl FakeRemote {
         if inner.readable(folder)?.kind != EntryKind::Folder {
             return Err(rejected("file requests need a folder"));
         }
+        let expires_at = expires_at(form.expires_in_days)?;
         let id = inner.id();
         let request = FileRequestRow {
             id,
             title: form.title,
-            expires_at: form.expires_in_days.map(after_days),
+            expires_at,
             closed: false,
             uploads: 0,
         };
@@ -165,13 +163,9 @@ impl FakeRemote {
 
     pub(super) fn close(&self, request: Uuid) -> RemoteResult<()> {
         let mut inner = self.begin(Call::CloseFileRequest(request))?;
-        let (_, found) = inner
-            .sharing
-            .requests
-            .iter_mut()
-            .find(|(_, r)| r.id == request)
-            .ok_or(RemoteError::NotFound)?;
-        found.closed = true;
+        let at = position(&inner.sharing.requests, |r| r.id == request)?;
+        inner.readable(inner.sharing.requests[at].0)?;
+        inner.sharing.requests[at].1.closed = true;
         Ok(())
     }
 }
@@ -198,10 +192,18 @@ fn nodes_items<T: Clone>(items: &[(Uuid, T)], node: Uuid) -> Vec<T> {
         .collect()
 }
 
+/// Where the item `is` picks sits in `items`; 404 when there is none.
+fn position<T>(items: &[(Uuid, T)], is: impl Fn(&T) -> bool) -> RemoteResult<usize> {
+    items
+        .iter()
+        .position(|(_, item)| is(item))
+        .ok_or(RemoteError::NotFound)
+}
+
 /// The fake's clock stands still at [`EPOCH`], so frames stay stable.
-fn after_days(days: u32) -> OffsetDateTime {
-    OffsetDateTime::from_unix_timestamp(EPOCH).unwrap_or(OffsetDateTime::UNIX_EPOCH)
-        + Duration::days(i64::from(days))
+fn expires_at(days: Option<u32>) -> RemoteResult<Option<OffsetDateTime>> {
+    let now = OffsetDateTime::from_unix_timestamp(EPOCH).unwrap_or(OffsetDateTime::UNIX_EPOCH);
+    days.map(|days| expiry_after(now, days)).transpose()
 }
 
 /// The server's rule: groups hold viewer or editor, the organization viewer only.
@@ -287,7 +289,7 @@ mod tests {
         let created = fake.create_link(file, form.clone()).await.unwrap();
         assert!(created.url.starts_with(FAKE_ORIGIN), "{}", created.url);
         assert!(created.link.has_password);
-        assert_eq!(created.link.expires_at, Some(after_days(7)));
+        assert_eq!(created.link.expires_at, expires_at(Some(7)).unwrap());
         assert_eq!(fake.last_link(), Some(form));
         fake.revoke_link(created.link.id).await.unwrap();
         assert!(fake.links_of(file)[0].revoked);
@@ -310,6 +312,64 @@ mod tests {
             .unwrap();
         fake.close_file_request(created.request.id).await.unwrap();
         assert!(fake.list_file_requests(folder).await.unwrap()[0].closed);
+    }
+
+    #[tokio::test]
+    async fn an_unrepresentable_expiry_is_rejected_and_nothing_is_created() {
+        let fake = FakeRemote::with_root("root");
+        let folder = fake.add_folder(fake.root_id(), "inbox");
+        let link = NewLink {
+            role: crate::remote::LinkRole::View,
+            expires_in_days: Some(u32::MAX),
+            password: None,
+            max_downloads: None,
+        };
+        let refused = fake.create_link(folder, link).await;
+        assert!(matches!(
+            refused,
+            Err(RemoteError::Rejected { status: 422, .. })
+        ));
+        let request = NewFileRequest {
+            title: "x".into(),
+            expires_in_days: Some(u32::MAX),
+        };
+        let refused = fake.create_file_request(folder, request).await;
+        assert!(matches!(
+            refused,
+            Err(RemoteError::Rejected { status: 422, .. })
+        ));
+        assert_eq!(fake.links_of(folder), []);
+        assert_eq!(fake.requests_of(folder), []);
+    }
+
+    #[tokio::test]
+    async fn revoking_or_closing_on_a_node_no_longer_readable_is_not_found() {
+        let fake = FakeRemote::with_root("root");
+        let folder = fake.add_folder(fake.root_id(), "inbox");
+        let link = NewLink {
+            role: crate::remote::LinkRole::View,
+            expires_in_days: None,
+            password: None,
+            max_downloads: None,
+        };
+        let link = fake.create_link(folder, link).await.unwrap().link.id;
+        let request = NewFileRequest {
+            title: "x".into(),
+            expires_in_days: None,
+        };
+        let request = fake.create_file_request(folder, request).await.unwrap();
+        for (entry, readable) in fake.lock().folders.values_mut().flatten() {
+            if entry.id == folder {
+                *readable = false;
+            }
+        }
+        assert_eq!(fake.revoke_link(link).await, Err(RemoteError::NotFound));
+        assert_eq!(
+            fake.close_file_request(request.request.id).await,
+            Err(RemoteError::NotFound)
+        );
+        assert!(!fake.links_of(folder)[0].revoked);
+        assert!(!fake.requests_of(folder)[0].closed);
     }
 
     #[tokio::test]

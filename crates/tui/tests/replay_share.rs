@@ -170,6 +170,70 @@ fn a_denied_share_is_shown_inline_and_adds_nothing() {
 }
 
 #[test]
+fn a_rejected_grant_shows_the_servers_message_inline_and_adds_nothing() {
+    let tokio = tokio();
+    let drive = drive();
+    let mut runtime = start(&drive.fake, &tokio);
+    // Subject type: Space twice to "org"; role: Space twice to "editor", which an org cannot
+    // hold, so the fake answers 422 as the server does.
+    press(
+        &mut runtime,
+        &[
+            Key::Char('s'),
+            Key::Tab,
+            Key::Char(' '),
+            Key::Char(' '),
+            Key::Tab,
+        ],
+    );
+    type_text(&mut runtime, "acme");
+    press(
+        &mut runtime,
+        &[Key::Tab, Key::Char(' '), Key::Char(' '), Key::Enter],
+    );
+    let text = runtime.screen_text().unwrap();
+    assert!(
+        text.contains("Error: this role cannot be granted to that subject (HTTP 422)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  Subject          acme"),
+        "the form keeps it: {text}"
+    );
+    assert!(!text.contains("org acme"), "{text}");
+    assert_eq!(drive.fake.grants_of(drive.report).len(), 1);
+}
+
+#[test]
+fn an_expiry_too_far_ahead_is_refused_by_the_form() {
+    let tokio = tokio();
+    let drive = drive();
+    let mut runtime = start(&drive.fake, &tokio);
+    press(
+        &mut runtime,
+        &[
+            Key::Char('s'),
+            Key::Char(' '),
+            Key::Char(' '),
+            Key::Tab,
+            Key::Tab,
+        ],
+    );
+    type_text(&mut runtime, "3000000");
+    press(&mut runtime, &[Key::Enter]);
+    let text = runtime.screen_text().unwrap();
+    assert!(
+        text.contains("Expires in days must be at most 36500."),
+        "{text}"
+    );
+    assert_eq!(drive.fake.links_of(drive.report), []);
+    assert!(
+        !drive.fake.calls().contains(&Call::CreateLink(drive.report)),
+        "nothing is sent"
+    );
+}
+
+#[test]
 fn an_allowed_share_lists_the_new_grant_and_it_can_be_removed() {
     let tokio = tokio();
     let drive = drive();
