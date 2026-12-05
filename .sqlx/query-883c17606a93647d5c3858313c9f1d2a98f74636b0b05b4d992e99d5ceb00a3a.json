@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT DISTINCT ON (namespace) namespace, version, schema, created_by, created_at\n               FROM metadata_schemas\n               WHERE tenant_id = $1 AND ($2::text IS NULL OR namespace > $2)\n               ORDER BY namespace, version DESC\n               LIMIT $3",
+  "query": "SELECT DISTINCT ON (namespace COLLATE \"C\")\n                      namespace, version, schema, created_by, created_at\n               FROM metadata_schemas\n               WHERE tenant_id = $1 AND ($2::text IS NULL OR namespace COLLATE \"C\" > $2)\n               ORDER BY namespace COLLATE \"C\", version DESC\n               LIMIT $3",
   "describe": {
     "columns": [
       {
@@ -74,5 +74,5 @@
       false
     ]
   },
-  "hash": "c3daecab1c23737cf8d2ddc8c63f12610dbc2244c348cdeb0c80bb6d999ede71"
+  "hash": "883c17606a93647d5c3858313c9f1d2a98f74636b0b05b4d992e99d5ceb00a3a"
 }

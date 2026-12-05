@@ -134,13 +134,16 @@ impl MetadataSchemaRepo for PgTx {
         tenant: TenantId,
         page: &PageRequest,
     ) -> Result<Page<MetadataSchema>, AppError> {
+        // Keyset on the namespace in byte order (`COLLATE "C"`), as the fake orders it: a
+        // locale collation would ignore the `.` and `_` that namespaces contain.
         let after = page.after.as_ref().map(|c| c.0.as_str());
         let mut rows = sqlx::query_as!(
             Row,
-            r#"SELECT DISTINCT ON (namespace) namespace, version, schema, created_by, created_at
+            r#"SELECT DISTINCT ON (namespace COLLATE "C")
+                      namespace, version, schema, created_by, created_at
                FROM metadata_schemas
-               WHERE tenant_id = $1 AND ($2::text IS NULL OR namespace > $2)
-               ORDER BY namespace, version DESC
+               WHERE tenant_id = $1 AND ($2::text IS NULL OR namespace COLLATE "C" > $2)
+               ORDER BY namespace COLLATE "C", version DESC
                LIMIT $3"#,
             tenant.as_uuid(),
             after,

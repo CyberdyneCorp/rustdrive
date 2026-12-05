@@ -73,8 +73,14 @@ async fn fresh_db() -> Option<TestDb> {
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     );
     let mut admin = sqlx::PgConnection::connect(&admin_url).await.unwrap();
-    // `name` is letters, digits and underscores only, so interpolating it is safe.
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+    // `name` is letters, digits and underscores only, so interpolating it is safe. The collation
+    // ignores punctuation at the first level, as glibc's `en_US.UTF-8` does, so a query that
+    // orders namespaces without `COLLATE "C"` shows here whatever the server's default.
+    let create = format!(
+        "CREATE DATABASE {name} TEMPLATE template0 LOCALE_PROVIDER icu \
+         ICU_LOCALE 'en-US-u-ka-shifted'"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(create))
         .execute(&mut admin)
         .await
         .unwrap();
@@ -236,10 +242,64 @@ async fn racing_registrations_never_share_a_version() {
             .register(tenant, &ns, &json!({}), &by, at)
             .await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    wait_until_an_insert_waits_on_a_lock(&w.db).await;
     first.commit().await.unwrap();
     let err = racing.await.unwrap().unwrap_err();
     assert_eq!(err.code(), ErrorCode::Conflict);
+}
+
+/// Polls until another backend's `INSERT INTO metadata_schemas` waits on a lock: the racing
+/// registration has reached the first one's key.
+async fn wait_until_an_insert_waits_on_a_lock(db: &TestDb) {
+    let mut conn = sqlx::PgConnection::connect(&db_url(db)).await.unwrap();
+    for _ in 0..500 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'
+               AND query LIKE 'INSERT INTO metadata_schemas%'",
+        )
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the racing registration never waited on the first one");
+}
+
+/// Pages walk namespaces in byte order (`.` < `_` < letters), as the fake does, whatever the
+/// database's collation: a locale collation would put `ab.c` before `a.z`.
+#[tokio::test]
+async fn schemas_are_listed_in_namespace_byte_order() {
+    let Some(w) = world().await else { return };
+    let s = &w.services;
+    for namespace in ["ab.c", "a_b.c", "a.z"] {
+        register_schema(s, &w.admin, namespace, json!({}))
+            .await
+            .unwrap();
+        register_schema(s, &w.admin, namespace, json!({"type": "object"}))
+            .await
+            .unwrap();
+    }
+    let mut listed = Vec::new();
+    let mut page = PageRequest::first(1);
+    loop {
+        let found = list_schemas(s, &w.admin, &page).await.unwrap();
+        listed.extend(
+            found
+                .items
+                .into_iter()
+                .map(|s| (s.namespace.to_string(), s.version)),
+        );
+        match found.next {
+            Some(next) => page = PageRequest::after(next, 1),
+            None => break,
+        }
+    }
+    let expected = [("a.z", 2), ("a_b.c", 2), ("ab.c", 2)].map(|(n, v)| (n.to_owned(), v));
+    assert_eq!(listed, expected);
 }
 
 /// Task 2.3 on PostgreSQL: a stored document keeps the schema version it was validated
