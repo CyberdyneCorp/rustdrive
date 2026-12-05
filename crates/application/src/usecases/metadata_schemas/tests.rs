@@ -143,20 +143,64 @@ async fn namespaces_are_checked() {
         "legal.contract.v2",
         "Legal.contract",
         "system.labels",
+        // Rustdrive's own writes are not the tenant's to constrain.
+        "system.audit",
     ] {
         let err = register_schema(s, &admin, bad, contract_v1())
             .await
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::InvalidRequest, "{bad}");
     }
+    assert_eq!(stored_versions(&world).await, 0);
     let err = get_schema(s, &admin, "legal", None).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::InvalidRequest);
-    // Hook and system namespaces take schemas: their writers are validated too.
-    for owned in ["hook.exif", "system.audit"] {
-        register_schema(s, &admin, owned, json!({"type": "object"}))
+    // Hook namespaces take schemas: upload hooks are validated like users.
+    register_schema(s, &admin, "hook.exif", json!({"type": "object"}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn reading_schemas_needs_the_read_scope() {
+    let world = FakeWorld::new();
+    let s = &world.services;
+    let admin = world.admin_ctx("root");
+    register_schema(s, &admin, CONTRACT, contract_v1())
+        .await
+        .unwrap();
+    let mut unscoped = world.ctx("alice");
+    unscoped.scopes = BTreeSet::from([Scope::Write]);
+    let err = list_schemas(s, &unscoped, &PageRequest::first(10))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InsufficientScope);
+    let err = get_schema(s, &unscoped, CONTRACT, None).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InsufficientScope);
+}
+
+/// The fake pages namespaces in byte order, as PostgreSQL does with `COLLATE "C"`: `.` < `_` <
+/// letters, where a locale collation would ignore the punctuation.
+#[tokio::test]
+async fn schemas_are_listed_in_namespace_byte_order() {
+    let world = FakeWorld::new();
+    let s = &world.services;
+    let admin = world.admin_ctx("root");
+    for namespace in ["ab.c", "a_b.c", "a.z"] {
+        register_schema(s, &admin, namespace, json!({}))
             .await
             .unwrap();
     }
+    let mut listed = Vec::new();
+    let mut page = PageRequest::first(1);
+    loop {
+        let found = list_schemas(s, &admin, &page).await.unwrap();
+        listed.extend(found.items.into_iter().map(|s| s.namespace.to_string()));
+        match found.next {
+            Some(next) => page = PageRequest::after(next, 1),
+            None => break,
+        }
+    }
+    assert_eq!(listed, ["a.z", "a_b.c", "ab.c"]);
 }
 
 #[tokio::test]

@@ -18,7 +18,7 @@ A schema is refused when:
 
 | Answer | When |
 | --- | --- |
-| **400** `invalid_request` | The namespace is not two lowercase segments, or it is `system.labels`, which holds no documents |
+| **400** `invalid_request` | The namespace is not two lowercase segments, or it is a `system.*` namespace (see below) |
 | **413** `payload_too_large` | The schema is over 64 KiB, serialized as compact JSON |
 | **422** `schema_violation` | The schema is not a valid draft 2020-12 schema, declares another `$schema` dialect, or has a `$ref`, `$dynamicRef` or `$recursiveRef` that does not start with `#` |
 
@@ -28,7 +28,9 @@ A 422 lists each problem in `violations`, as `{pointer, message}` with the JSON 
 
 **Validation semantics.** `format` is asserted, not just annotated: `"format": "date"` requires an RFC 3339 full date. `pattern` and `patternProperties` use a linear-time regular expression engine, so look-around and backreferences are refused (422) and no pattern can make validation slow.
 
-Hook and `system.*` namespaces take schemas too: their writers (upload hooks, Rustdrive itself) are validated like users.
+**Reserved namespaces.** `system.*` namespaces take no schema: `system.labels` holds no documents, and the others are written by Rustdrive alone, so a tenant admin cannot make Rustdrive's own writes fail. `hook.*` namespaces do take schemas, and an upload hook's write is validated like a user's: one that breaks the schema fails with 422 like any other write.
+
+The reference and dialect checks apply to every subschema, wherever it sits (`properties`, `$defs`, `items`, ...). A `$ref` inside `const`, `enum`, `default` or `examples` is data, not a reference, but a property *named* `default` is a subschema like any other.
 
 ## How writes are validated
 
@@ -137,7 +139,7 @@ It prints:
 
 | Answer | When |
 | --- | --- |
-| **400** `invalid_request` | A malformed namespace; `system.labels` at registration |
+| **400** `invalid_request` | A malformed namespace; a `system.*` namespace at registration |
 | **403** `insufficient_scope` / `forbidden` | Registering without the admin scope / without `drive.admin.metadata_schemas` |
 | **404** `not_found` | `GET` of a namespace without a schema, or of a version it does not have |
 | **409** `conflict` | Two registrations of the same namespace raced for one version; retry |

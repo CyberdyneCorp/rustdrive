@@ -3,7 +3,10 @@
 //! - Registering needs scope `rustdrive:admin` and the `drive.admin.metadata_schemas`
 //!   permission (decision C13; 403 otherwise, recorded as `authz.denied`). Each registration is
 //!   the namespace's next version; versions are never changed or deleted.
-//! - Any member of the tenant reads schemas: the web app builds its forms from them.
+//! - Any member of the tenant with scope `rustdrive:read` reads schemas: the web app builds its
+//!   forms from them.
+//! - `system.*` namespaces take no schema: Rustdrive's own writes there are not the tenant's to
+//!   constrain. `hook.*` namespaces do, and their upload hooks are validated like users.
 //! - [`validate_document`] is what a metadata write calls: the latest version decides, and the
 //!   document records that version. Registering a new version never touches stored documents.
 
@@ -22,11 +25,15 @@ use crate::ports::page::{Page, PageRequest};
 use crate::uow::Tx;
 use crate::usecases::{Services, access};
 
+/// The prefix of the namespaces Rustdrive writes itself (`system.labels`, `system.*`).
+const SYSTEM_PREFIX: &str = "system";
+
 /// Registers `schema` as `namespace`'s next version (1 for the first).
 ///
 /// The schema is at most [`MAX_SCHEMA_BYTES`] serialized (413 `payload_too_large`) and must be
 /// a valid draft 2020-12 schema whose references stay inside it (422 `schema_violation`, its
-/// pointers into the schema). `system.labels` holds no documents, so it takes no schema (400).
+/// pointers into the schema). `system.*` namespaces take no schema (400): `system.labels` holds
+/// no documents, and the others are written by Rustdrive alone.
 pub async fn register_schema(
     s: &Services,
     ctx: &RequestContext,
@@ -36,9 +43,9 @@ pub async fn register_schema(
     ctx.require_scope(Scope::Admin)?;
     access::require_permission(s, ctx, Permission::AdminMetadataSchemas).await?;
     let namespace = Namespace::parse(namespace)?;
-    if namespace.is_virtual() {
+    if namespace.prefix() == SYSTEM_PREFIX {
         return Err(AppError::invalid(
-            "system.labels holds no documents, so it takes no schema",
+            "system namespaces are written by Rustdrive alone, so they take no schema",
         ));
     }
     if serialized_size(&schema) > MAX_SCHEMA_BYTES {
@@ -71,6 +78,7 @@ pub async fn list_schemas(
     ctx: &RequestContext,
     page: &PageRequest,
 ) -> Result<Page<MetadataSchema>, AppError> {
+    ctx.require_scope(Scope::Read)?;
     let mut tx = s.uow.begin().await?;
     tx.metadata_schemas().list_latest(ctx.tenant, page).await
 }
@@ -82,6 +90,7 @@ pub async fn get_schema(
     namespace: &str,
     version: Option<u32>,
 ) -> Result<MetadataSchema, AppError> {
+    ctx.require_scope(Scope::Read)?;
     let namespace = Namespace::parse(namespace)?;
     let mut tx = s.uow.begin().await?;
     let repo = tx.metadata_schemas();

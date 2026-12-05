@@ -21,12 +21,15 @@ doc="$here/../../docs/api/metadata-schemas.md"
 auth="Authorization: Bearer $RUSTDRIVE_TOKEN"
 
 # The writes example continues the registration example's shell, so both run as one script.
-# Until the metadata routes exist (a PUT answers 501), only the registration example runs.
+# Until the metadata routes exist (a PUT answers 501), only the registration example runs, and
+# the result says so. TODO(integrator): drop this probe once W2-METADATA is merged.
 probe="$RUSTDRIVE_URL/v1/files/00000000-0000-0000-0000-000000000000/metadata/legal.contract"
 writes=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H "$auth" \
   -H 'Content-Type: application/json' -d '{}' "$probe")
+skipped=""
 if [ "$writes" = 501 ]; then
-  echo "metadata writes are not implemented yet: running the registration example only"
+  echo "SKIPPED: metadata writes answer 501, so the writes example does not run" >&2
+  skipped=" (writes example SKIPPED)"
   smoke_run_example "$doc" schemas
 else
   scratch=$(mktemp -d)
@@ -43,4 +46,4 @@ fi
 smoke_status 404 -H "$auth" "$RUSTDRIVE_URL/v1/metadata-schemas/smoke.unknown_$$"
 smoke_status 400 -H "$auth" "$RUSTDRIVE_URL/v1/metadata-schemas/not-a-namespace"
 
-echo "metadata-schemas smoke test passed"
+echo "metadata-schemas smoke test passed$skipped"

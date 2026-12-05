@@ -256,7 +256,12 @@ async fn an_invalid_schema_is_422_with_pointers_into_it() {
 #[tokio::test]
 async fn bad_namespaces_and_oversize_schemas_are_refused() {
     let world = world();
-    for namespace in ["legal", "legal.contract.v2", "system.labels"] {
+    for namespace in [
+        "legal",
+        "legal.contract.v2",
+        "system.labels",
+        "system.audit",
+    ] {
         let (status, body) = register(&world, ADMIN, namespace, contract_v1()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{namespace}: {body}");
     }
