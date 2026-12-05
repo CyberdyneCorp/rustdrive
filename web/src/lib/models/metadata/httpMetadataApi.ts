@@ -46,6 +46,12 @@ function writeInit(method: string, contentType: string, body: JsonValue, ifMatch
 	return { method, headers, body: JSON.stringify(body) };
 }
 
+/** A 404 for one document is a document deleted meanwhile (null); anything else is rethrown. */
+function unlessGone(error: unknown): null {
+	if (error instanceof ApiError && error.status === 404) return null;
+	throw error;
+}
+
 /** The namespaces present in `GET /v1/files/{id}?fields=metadata`; none while the server sends no expansion. */
 function namespacesOf(file: Schema<'File'>): string[] {
 	const metadata = file.metadata as unknown as JsonValue | undefined;
@@ -71,8 +77,10 @@ export function httpMetadataApi(api: ApiFetch): MetadataApi {
 	return {
 		async listDocuments(fileId) {
 			const file = await requestJson<Schema<'File'>>(api, withQuery(`/v1/files/${segment(fileId)}`, { fields: 'metadata' }));
-			// The expansion carries the documents without their ETags, which every write needs.
-			return Promise.all(namespacesOf(file).map((namespace) => getDocument(fileId, namespace)));
+			// The expansion carries the documents without their ETags, which every write needs. A
+			// document deleted since the expansion is left out: only the file's own 404 means it is gone.
+			const documents = await Promise.all(namespacesOf(file).map((namespace) => getDocument(fileId, namespace).catch(unlessGone)));
+			return documents.filter((doc): doc is MetadataDocument => doc !== null);
 		},
 		getDocument,
 		putDocument: write('PUT', 'application/json'),

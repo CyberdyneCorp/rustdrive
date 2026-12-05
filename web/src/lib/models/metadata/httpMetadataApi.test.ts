@@ -65,6 +65,23 @@ describe('httpMetadataApi', () => {
 		]);
 	});
 
+	it('leaves out a document deleted between the expansion and its read', async () => {
+		const { api } = recordingApi((path) => {
+			if (path.endsWith('/ai.summary')) return json({ title: 'Not found', status: 404, code: 'not_found' }, 404);
+			if (path.includes('/metadata/')) return json(DOC);
+			return json({ id: 'f1', metadata: { 'legal.contract': {}, 'ai.summary': {} } });
+		});
+
+		const docs = await httpMetadataApi(api).listDocuments('f1');
+
+		expect(docs.map((d) => d.namespace)).toEqual(['legal.contract']);
+	});
+
+	it('rejects with the file\'s own 404', async () => {
+		const { api } = recordingApi(() => json({ title: 'Not found', status: 404, code: 'not_found' }, 404));
+		await expect(httpMetadataApi(api).listDocuments('f1')).rejects.toMatchObject({ status: 404 });
+	});
+
 	it('lists nothing while the server sends no expansion', async () => {
 		const { api } = recordingApi(() => json({ id: 'f1', metadata: null }));
 		expect(await httpMetadataApi(api).listDocuments('f1')).toEqual([]);
