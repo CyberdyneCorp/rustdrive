@@ -78,7 +78,9 @@ fn org_claim(token: &str) -> Option<String> {
     let payload = token.split('.').nth(1)?;
     let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
     let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    claims.get("org")?.as_str().map(str::to_owned)
+    // Pyloros sends `"org": {"id": …, "name": …}`.
+    let org = claims.get("org")?;
+    org.get("id").unwrap_or(org).as_str().map(str::to_owned)
 }
 
 impl Remote {
@@ -180,11 +182,13 @@ mod tests {
 
     #[test]
     fn the_org_claim_is_read_from_a_jwt_payload() {
-        let payload = URL_SAFE_NO_PAD.encode(br#"{"sub":"alice","org":"acme"}"#);
-        assert_eq!(
-            org_claim(&format!("h.{payload}.s")).as_deref(),
-            Some("acme")
-        );
+        let jwt = |claims: &str| format!("h.{}.s", URL_SAFE_NO_PAD.encode(claims));
+        // Pyloros's shape, and a plain string.
+        let pyloros = jwt(r#"{"sub":"alice","org":{"id":"acme","name":"Acme"}}"#);
+        assert_eq!(org_claim(&pyloros).as_deref(), Some("acme"));
+        let plain = jwt(r#"{"sub":"alice","org":"acme"}"#);
+        assert_eq!(org_claim(&plain).as_deref(), Some("acme"));
+        assert_eq!(org_claim(&jwt(r#"{"org":{"name":"Acme"}}"#)), None);
         for opaque in ["opaque-token", "a.!!!.c", "a.e30.c"] {
             assert_eq!(org_claim(opaque), None, "{opaque}");
         }
