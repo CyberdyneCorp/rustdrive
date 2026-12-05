@@ -79,8 +79,8 @@ pub(crate) struct TenantA {
 }
 
 impl TenantA {
-    /// Seeds A as Alice (tree, versions, upload, link, shared drive, file request) and its admin (rotation, job,
-    /// audit log).
+    /// Seeds A as Alice (tree, versions, upload, link, shared drive, file request) and its admin
+    /// (group, rotation, job, audit log).
     pub(crate) async fn seed(stack: &impl Stack, alice: &Client, admin: &Client) -> Self {
         let cursor = alice.start_cursor().await.unwrap().cursor;
         let (drive, root) = personal_drive(alice).await;
@@ -94,12 +94,9 @@ impl TenantA {
         alice.trash_file(trashed).await.unwrap();
         let (shared, shared_root) = shared_drive(alice).await;
         let upload = pending_upload(alice, folder).await;
-        let link = view_link(alice, file).await;
         let page_token = second_page_token(alice, file).await;
-        let request = file_request(alice, folder).await;
+        let (link, request, group) = sharing_objects(alice, admin, file, folder).await;
         let rotation = admin.rotate_keys().await.unwrap().id;
-        let group = CreateGroupRequest { name: GROUP.into() };
-        let group = admin.create_group(&group).await.unwrap().id;
         // Last: the audit chain takes in every event above.
         let job = stack.seed_admin_data().await;
         let mut a = Self {
@@ -158,14 +155,32 @@ impl TenantA {
     /// Everything the sweep could have changed, as Alice and A's admin see it.
     pub(crate) async fn snapshot(&self, alice: &Client, admin: &Client) -> Vec<String> {
         let page = PageQuery::default();
+        let dead = ListJobsQuery {
+            state: Some(JobState::Dead),
+            ..Default::default()
+        };
+        let mut state = self.tree_snapshot(alice).await;
+        state.extend([
+            format!("{:?}", alice.list_drives(&page).await.unwrap()),
+            format!(
+                "{:?}",
+                alice.list_drive_members(self.shared, &page).await.unwrap()
+            ),
+            format!("{:?}", admin.list_jobs(&dead).await.unwrap()),
+            format!("{:?}", admin.key_status().await.unwrap()),
+            content(alice, self.file).await,
+            self.sharing_snapshot(alice, admin).await,
+            self.requests(alice).await,
+        ]);
+        state
+    }
+
+    /// A's files, folders, trash, versions and pending upload.
+    async fn tree_snapshot(&self, alice: &Client) -> Vec<String> {
         let trash = TrashQuery {
             drive_id: self.drive,
             page_size: None,
             page_token: None,
-        };
-        let dead = ListJobsQuery {
-            state: Some(JobState::Dead),
-            ..Default::default()
         };
         vec![
             format!("{:?}", alice.get_file(self.file).await.unwrap()),
@@ -191,26 +206,16 @@ impl TenantA {
                     .unwrap()
             ),
             format!("{:?}", alice.upload_offset(self.upload).await.unwrap()),
-            format!("{:?}", alice.list_links(self.file, &page).await.unwrap()),
-            format!("{:?}", alice.list_drives(&page).await.unwrap()),
-            format!(
-                "{:?}",
-                alice.list_drive_members(self.shared, &page).await.unwrap()
-            ),
-            format!("{:?}", admin.list_jobs(&dead).await.unwrap()),
-            format!("{:?}", admin.key_status().await.unwrap()),
-            content(alice, self.file).await,
-            self.sharing_snapshot(alice, admin).await,
-            self.requests(alice).await,
         ]
     }
 
-    /// The file's grants and A's group with its members.
+    /// The file's grants and links, and A's group with its members.
     async fn sharing_snapshot(&self, alice: &Client, admin: &Client) -> String {
         let page = PageQuery::default();
         format!(
-            "{:?} {:?} {:?}",
+            "{:?} {:?} {:?} {:?}",
             alice.list_permissions(self.file, &page).await.unwrap(),
+            alice.list_links(self.file, &page).await.unwrap(),
             admin.list_groups(&page).await.unwrap(),
             admin.list_group_members(self.group, &page).await.unwrap(),
         )
@@ -222,6 +227,21 @@ impl TenantA {
         let list = alice.list_file_requests(self.folder, &page).await.unwrap();
         format!("{list:?}")
     }
+}
+
+/// A view link on `file`, a file request on `folder` and a group: Alice's and the admin's
+/// phase-2 objects.
+async fn sharing_objects(
+    alice: &Client,
+    admin: &Client,
+    file: Uuid,
+    folder: Uuid,
+) -> (Uuid, Uuid, Uuid) {
+    let link = view_link(alice, file).await;
+    let request = file_request(alice, folder).await;
+    let group = CreateGroupRequest { name: GROUP.into() };
+    let group = admin.create_group(&group).await.unwrap().id;
+    (link, request, group)
 }
 
 /// The file's current content.
