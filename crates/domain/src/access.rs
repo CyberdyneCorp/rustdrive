@@ -65,15 +65,18 @@ pub enum Permission {
     AdminJobs,
     /// Create and delete groups and change their members (decision B5).
     AdminGroups,
+    /// Register metadata JSON Schemas (decision C13).
+    AdminMetadataSchemas,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 5] = [
+    pub const ALL: [Permission; 6] = [
         Permission::CreateSharedDrive,
         Permission::AdminAudit,
         Permission::AdminKeys,
         Permission::AdminJobs,
         Permission::AdminGroups,
+        Permission::AdminMetadataSchemas,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -83,6 +86,7 @@ impl Permission {
             Permission::AdminKeys => "drive.admin.keys",
             Permission::AdminJobs => "drive.admin.jobs",
             Permission::AdminGroups => "drive.admin.groups",
+            Permission::AdminMetadataSchemas => "drive.admin.metadata_schemas",
         }
     }
 }

@@ -34,7 +34,7 @@ pub enum FeedVisibility {
 
 macro_rules! event_kinds {
     ($($variant:ident => $name:literal, $visibility:ident, $audited:literal;)*) => {
-        /// Every event kind phases 1 and 2 write. The wire name is stable.
+        /// Every event kind phases 1 to 3 write. The wire name is stable.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum EventKind {
             $($variant,)*
@@ -121,6 +121,23 @@ event_kinds! {
     // A quarantined upload never scanned in time (scanner down, unscannable content), deleted
     // by the quarantine sweep before anyone could see it.
     FileQuarantineExpired => "file.quarantine_expired", Hidden, true;
+    // Phase 3 (decision C6). Events name nodes, namespaces, keys and users, never bodies or
+    // metadata values. Label attach, detach and deletion are `metadata.updated` of the virtual
+    // namespace `system.labels`.
+    MetadataUpdated => "metadata.updated", Readers, false;
+    AnnotationCreated => "annotation.created", Readers, false;
+    AnnotationUpdated => "annotation.updated", Readers, false;
+    AnnotationResolved => "annotation.resolved", Readers, false;
+    AnnotationDeleted => "annotation.deleted", Readers, true;
+    CommentCreated => "comment.created", Readers, false;
+    CommentUpdated => "comment.updated", Readers, false;
+    CommentDeleted => "comment.deleted", Readers, true;
+    CommentResolved => "comment.resolved", Readers, false;
+    CommentReopened => "comment.reopened", Readers, false;
+    MetadataSchemaRegistered => "metadata_schema.registered", Hidden, true;
+    LabelCreated => "label.created", Hidden, true;
+    LabelUpdated => "label.updated", Hidden, true;
+    LabelDeleted => "label.deleted", Hidden, true;
 }
 
 impl fmt::Display for EventKind {
@@ -315,6 +332,37 @@ mod tests {
             assert_eq!(EventKind::parse(name), Some(k));
             assert!(k.always_audited());
             assert_eq!(k.feed_visibility(), FeedVisibility::Hidden);
+        }
+    }
+
+    #[test]
+    fn phase_three_kinds_follow_decision_c6() {
+        let feed = [
+            ("metadata.updated", false),
+            ("annotation.created", false),
+            ("annotation.updated", false),
+            ("annotation.resolved", false),
+            ("annotation.deleted", true),
+            ("comment.created", false),
+            ("comment.updated", false),
+            ("comment.deleted", true),
+            ("comment.resolved", false),
+            ("comment.reopened", false),
+        ];
+        for (name, audited) in feed {
+            let kind = EventKind::parse(name).unwrap();
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Readers, "{name}");
+            assert_eq!(kind.always_audited(), audited, "{name}");
+        }
+        for name in [
+            "metadata_schema.registered",
+            "label.created",
+            "label.updated",
+            "label.deleted",
+        ] {
+            let kind = EventKind::parse(name).unwrap();
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden, "{name}");
+            assert!(kind.always_audited(), "{name}");
         }
     }
 
