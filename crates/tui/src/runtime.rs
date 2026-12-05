@@ -1,9 +1,9 @@
 //! The thin adapter between the app and Termite (decision D-4c.1): it turns terminal input into
 //! [`Msg::Key`], runs [`update`], submits [`view`], and runs each [`Cmd`] on a Termite worker.
 //!
-//! A worker blocks on the command's future on the tokio runtime (the HTTP client needs one) and
-//! posts the resulting message to an in-process queue; the loop drains the queue between input
-//! polls. Termite types appear only here and in the `view` functions.
+//! A worker spawns the command as a task of the tokio runtime (the HTTP client needs one), waits
+//! for it and posts the resulting message to an in-process queue; the loop drains the queue
+//! between input polls. Termite types appear only here and in the `view` functions.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -94,7 +94,14 @@ impl Runtime {
         let reply = Reply::new(self.outbox.clone(), cmd.screen());
         self.session
             .spawn_worker(ROOT, None, move |_cancellation| {
-                reply.post(tokio.block_on(cmd::run(cmd, remote.as_ref())));
+                // The command runs as a task of the runtime, not on this thread: when the app
+                // quits, shutting the runtime down drops the task with its timers and sockets
+                // instead of waking it into a panic. A task that dies or is dropped posts the
+                // failure of `Reply`'s drop.
+                let task = tokio.spawn(async move { cmd::run(cmd, remote.as_ref()).await });
+                if let Ok(outcome) = tokio.block_on(task) {
+                    reply.post(outcome);
+                }
                 Ok(0)
             })?;
         self.in_flight += 1;
