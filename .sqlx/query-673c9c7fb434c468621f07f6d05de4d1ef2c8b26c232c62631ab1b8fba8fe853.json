@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO metadata (tenant_id, node_id, namespace, doc, schema_version, revision,\n                                     updated_by, updated_at)\n               SELECT tenant_id, $3, namespace, doc, schema_version, 1, $4, $5\n               FROM metadata\n               WHERE tenant_id = $1 AND node_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "673c9c7fb434c468621f07f6d05de4d1ef2c8b26c232c62631ab1b8fba8fe853"
+}

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO metadata (tenant_id, node_id, namespace, doc, schema_version, revision,\n                                     updated_by, updated_at)\n               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)\n               ON CONFLICT (tenant_id, node_id, namespace) DO UPDATE\n               SET doc = EXCLUDED.doc, schema_version = EXCLUDED.schema_version,\n                   revision = EXCLUDED.revision, updated_by = EXCLUDED.updated_by,\n                   updated_at = EXCLUDED.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Int4",
+        "Int8",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "baec13ba41c2fdb6e886dcea6dde3f8f0ea02cc4dc49366be71042db4ffa3cdb"
+}

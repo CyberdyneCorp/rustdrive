@@ -50,26 +50,26 @@ impl Attacker {
             ..ListFilesQuery::default()
         };
         vec![
-            stub(not_found(
+            not_found(
                 "getMetadata",
                 "A's file",
                 c.get_metadata(a.file, NAMESPACE).await,
-            )),
-            stub(not_found(
+            ),
+            not_found(
                 "putMetadata",
                 "A's file",
                 c.put_metadata(a.file, NAMESPACE, &doc, None).await,
-            )),
-            stub(not_found(
+            ),
+            not_found(
                 "patchMetadata",
                 "A's file",
                 c.patch_metadata(a.file, NAMESPACE, &doc, None).await,
-            )),
-            stub(not_found(
+            ),
+            not_found(
                 "deleteMetadata",
                 "A's file",
                 c.delete_metadata(a.file, NAMESPACE, None).await,
-            )),
+            ),
             stub(admin(no_leak(
                 "registerMetadataSchema",
                 c.register_metadata_schema(&schema).await,
