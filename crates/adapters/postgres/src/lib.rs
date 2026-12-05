@@ -18,6 +18,7 @@ mod file_requests;
 mod groups;
 mod idempotency;
 mod jobs;
+mod labels;
 mod members;
 mod nodes;
 mod outbox;
