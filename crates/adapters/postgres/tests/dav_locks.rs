@@ -295,7 +295,7 @@ async fn inside_is_every_live_lock_below_the_node() {
         "not A's own lock, not the expired one"
     );
     assert_eq!(w.inside(w.b.id).await, vec![on_file.token]);
-    assert!(w.inside(w.file.id).await.is_empty());
+    assert_eq!(w.inside(w.file.id).await, Vec::<LockToken>::new());
 }
 
 #[tokio::test]
@@ -374,7 +374,7 @@ async fn a_lock_taken_on_node_1_is_enforced_on_node_2() {
             .await
             .unwrap()
     );
-    assert!(w.covering(w.file.id).await.is_empty());
+    assert_eq!(w.covering(w.file.id).await, Vec::<LockToken>::new());
 }
 
 #[tokio::test]

@@ -123,17 +123,17 @@ async fn create_empty(
     Ok(simple_upload(s, &principal.ctx, cmd).await?.node)
 }
 
-/// The caller's own live lock `token` bearing on `node`, if any.
-async fn own_lock(
-    tx: &mut dyn Tx,
-    principal: &Principal,
-    node: NodeId,
-    token: &LockToken,
+/// The live lock `token` bearing on `node` (its own, or an ancestor's depth-infinity lock),
+/// whoever holds it.
+async fn bearing_lock(
     s: &Services,
+    tx: &mut dyn Tx,
+    node: &Node,
+    token: &LockToken,
 ) -> Result<Option<DavLock>, AppError> {
     let locks = tx
         .dav_locks()
-        .covering(principal.ctx.tenant, node, s.clock.now())
+        .covering(node.tenant, node.id, s.clock.now())
         .await?;
     Ok(locks.into_iter().find(|l| &l.token == token))
 }
@@ -153,7 +153,7 @@ pub async fn refresh(
         return Ok(None);
     };
     let mut tx = s.uow.begin().await?;
-    let found = own_lock(tx.as_mut(), principal, node.id, &token, s).await?;
+    let found = bearing_lock(s, tx.as_mut(), node, &token).await?;
     let Some(mut lock) = found.filter(|l| l.owner == principal.ctx.subject) else {
         return Ok(None);
     };
@@ -196,7 +196,7 @@ pub async fn unlock(
     };
     authorize(s, principal, node, Access::Read, "dav.unlock").await?;
     let mut tx = s.uow.begin().await?;
-    let Some(lock) = own_lock(tx.as_mut(), principal, node.id, &token, s).await? else {
+    let Some(lock) = bearing_lock(s, tx.as_mut(), node, &token).await? else {
         return Ok(false);
     };
     if lock.owner != principal.ctx.subject {
@@ -264,7 +264,7 @@ mod tests {
         let max = Duration::from_secs(3600);
         assert_eq!(lifetime(None, max), max);
         assert_eq!(lifetime(Some(Duration::from_secs(60)), max).as_secs(), 60);
-        assert_eq!(lifetime(Some(Duration::from_secs(86_400)), max), max);
+        assert_eq!(lifetime(Some(Duration::from_hours(24)), max), max);
         assert_eq!(lifetime(Some(Duration::ZERO), max), MIN_TIMEOUT);
     }
 }

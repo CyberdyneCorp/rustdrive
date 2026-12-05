@@ -27,4 +27,4 @@ mod tests;
 pub use check::{conflicting, token_names_lock};
 pub use manage::{Discovered, LockRequest, discover, lock, refresh, release, unlock};
 pub use sweep::LockSweep;
-pub use target::{DavTarget, resolve};
+pub use target::resolve;

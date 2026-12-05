@@ -211,7 +211,7 @@ async fn an_unmapped_url_becomes_an_empty_locked_file() {
     let target = target::resolve(s, &alice, "/team/docs/new.txt")
         .await
         .unwrap();
-    let DavTarget::Node(target) = target else {
+    let Some(target) = target else {
         panic!("a node path");
     };
     let req = LockRequest {
@@ -221,10 +221,9 @@ async fn an_unmapped_url_becomes_an_empty_locked_file() {
         timeout: None,
     };
     let held = lock(s, &alice, &target, req.clone(), MAX).await.unwrap();
-    let DavTarget::Node(Resolved::Found(created)) =
-        target::resolve(s, &alice, "/team/docs/new.txt")
-            .await
-            .unwrap()
+    let Some(Resolved::Found(created)) = target::resolve(s, &alice, "/team/docs/new.txt")
+        .await
+        .unwrap()
     else {
         panic!("the file exists now");
     };
@@ -233,7 +232,7 @@ async fn an_unmapped_url_becomes_an_empty_locked_file() {
     let deeper = target::resolve(s, &alice, "/team/nope/new.txt")
         .await
         .unwrap();
-    let DavTarget::Node(deeper) = deeper else {
+    let Some(deeper) = deeper else {
         panic!("a node path");
     };
     let err = lock(s, &alice, &deeper, req, MAX).await.unwrap_err();
@@ -249,10 +248,7 @@ async fn the_bucket_list_and_unknown_buckets_resolve_to_no_node() {
     let fx = fixture().await;
     let s = &fx.world.services;
     let alice = fx.who("alice");
-    assert_eq!(
-        target::resolve(s, &alice, "/").await.unwrap(),
-        DavTarget::Buckets
-    );
+    assert_eq!(target::resolve(s, &alice, "/").await.unwrap(), None);
     let err = target::resolve(s, &alice, "/nothing/a").await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);
     let scoped = fx.world.principal(
@@ -264,7 +260,7 @@ async fn the_bucket_list_and_unknown_buckets_resolve_to_no_node() {
     );
     assert_eq!(
         target::resolve(s, &scoped, "/a.txt").await.unwrap(),
-        DavTarget::Node(found(&fx.file))
+        Some(found(&fx.file))
     );
 }
 
@@ -316,7 +312,7 @@ async fn a_folders_depth_0_lock_guards_its_membership_only() {
     fx.exclusive("alice", &fx.docs).await;
     let s = &fx.world.services;
     let bob = fx.who("bob");
-    let DavTarget::Node(new) = target::resolve(s, &bob, "/team/docs/b.txt").await.unwrap() else {
+    let Some(new) = target::resolve(s, &bob, "/team/docs/b.txt").await.unwrap() else {
         panic!("a node path");
     };
     assert!(

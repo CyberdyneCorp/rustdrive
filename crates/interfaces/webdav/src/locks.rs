@@ -24,7 +24,7 @@ use axum::response::Response;
 use dav_server::davpath::DavPath;
 use dav_server::ls::{DavLock as WireLock, DavLockSystem, LsFuture};
 use rustdrive_application::credentials::Principal;
-use rustdrive_application::usecases::dav_locks::{self, DavTarget, Discovered, LockRequest};
+use rustdrive_application::usecases::dav_locks::{self, Discovered, LockRequest};
 use rustdrive_application::usecases::object_paths::Resolved;
 use rustdrive_application::{AppError, ErrorCode, Services};
 use rustdrive_domain::{DavLock, LockDepth, LockScope, NodeId, Timestamp};
@@ -118,10 +118,10 @@ impl RequestLocks {
     }
 
     /// What `path` names; records a node found there.
-    async fn target(&self, path: &DavPath) -> Result<DavTarget, AppError> {
+    async fn target(&self, path: &DavPath) -> Result<Option<Resolved>, AppError> {
         let text = std::str::from_utf8(path.as_bytes()).map_err(|_| AppError::not_found())?;
         let target = dav_locks::resolve(self.services(), self.principal(), text).await?;
-        if let DavTarget::Node(Resolved::Found(node)) = &target {
+        if let Some(Resolved::Found(node)) = &target {
             let mut seen = self
                 .inner
                 .seen
@@ -136,17 +136,15 @@ impl RequestLocks {
     /// readable (nothing there is locked; the filesystem answers the request).
     async fn node_target(&self, path: &DavPath) -> Result<Option<Resolved>, AppError> {
         match self.target(path).await {
-            Ok(DavTarget::Node(target)) => Ok(Some(target)),
-            Ok(DavTarget::Buckets) => Ok(None),
             Err(err) if err.code() == ErrorCode::NotFound => Ok(None),
-            Err(err) => Err(err),
+            other => other,
         }
     }
 
     async fn lock_at(&self, path: &DavPath, req: LockRequest) -> Result<DavLock, AppError> {
         match self.target(path).await? {
-            DavTarget::Buckets => Err(AppError::forbidden("the bucket list cannot be locked")),
-            DavTarget::Node(target) => {
+            None => Err(AppError::forbidden("the bucket list cannot be locked")),
+            Some(target) => {
                 let (s, p) = (self.services(), self.principal());
                 dav_locks::lock(s, p, &target, req, self.inner.max).await
             }
@@ -154,7 +152,7 @@ impl RequestLocks {
     }
 
     async fn unlock_at(&self, path: &DavPath, token: &str) -> Result<bool, AppError> {
-        let DavTarget::Node(target) = self.target(path).await? else {
+        let Some(target) = self.target(path).await? else {
             return Ok(false);
         };
         dav_locks::unlock(self.services(), self.principal(), &target, token).await
@@ -166,7 +164,7 @@ impl RequestLocks {
         token: &str,
         timeout: Option<Duration>,
     ) -> Result<Option<DavLock>, AppError> {
-        let DavTarget::Node(target) = self.target(path).await? else {
+        let Some(target) = self.target(path).await? else {
             return Ok(None);
         };
         let (s, p) = (self.services(), self.principal());
