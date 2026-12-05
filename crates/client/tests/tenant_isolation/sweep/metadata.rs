@@ -200,32 +200,32 @@ impl Attacker {
             ..UpdateAnnotationRequest::default()
         };
         vec![
-            stub(not_found(
+            not_found(
                 "listAnnotations",
                 "A's file",
                 c.list_annotations(a.file, &ListAnnotationsQuery::default())
                     .await,
-            )),
-            stub(not_found(
+            ),
+            not_found(
                 "createAnnotation",
                 "A's file",
                 c.create_annotation(a.file, &create).await,
-            )),
-            stub(not_found(
+            ),
+            not_found(
                 "getAnnotation",
                 "A's file",
                 c.get_annotation(a.file, id).await,
-            )),
-            stub(not_found(
+            ),
+            not_found(
                 "updateAnnotation",
                 "A's file",
                 c.update_annotation(a.file, id, &resolve).await,
-            )),
-            stub(not_found(
+            ),
+            not_found(
                 "deleteAnnotation",
                 "A's file",
                 c.delete_annotation(a.file, id).await,
-            )),
+            ),
         ]
     }
 

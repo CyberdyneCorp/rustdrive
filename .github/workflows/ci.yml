@@ -239,7 +239,7 @@ jobs:
           docker logs blob
           exit 1
       - run: cargo build --locked -p rustdrive --bin rustdrive --example test_issuer
-      - name: Smoke tests (docs/api/files.md, changes.md, share-links.md, file-requests.md, metadata.md)
+      - name: Smoke tests (docs/api/files.md, changes.md, share-links.md, file-requests.md, metadata.md, annotations.md)
         run: scripts/smoke/run.sh
         env:
           SMOKE_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive

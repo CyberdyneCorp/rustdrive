@@ -948,13 +948,7 @@ fn judge(expect: Expect, allowed: Allowed, reply: &Reply) -> Result<(), String> 
 
 /// The operations whose route may still answer 501 because their stream has not landed: remove
 /// each one when its stream merges (a table fails while a listed operation answers otherwise).
-const PENDING: [&str; 10] = [
-    // W2-ANNOTATIONS
-    "listAnnotations",
-    "createAnnotation",
-    "getAnnotation",
-    "updateAnnotation",
-    "deleteAnnotation",
+const PENDING: [&str; 5] = [
     // W2-COMMENTS
     "listComments",
     "createComment",

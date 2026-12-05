@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE annotations\n               SET body = $4, edited_at = $5, resolved_by = $6, resolved_at = $7\n               WHERE tenant_id = $1 AND node_id = $2 AND id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Jsonb",
+        "Timestamptz",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dcd71f7f5d35844fc8e1e95e5b02f1ba581397849e6c520a3cc75ffc40976def"
+}

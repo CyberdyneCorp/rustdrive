@@ -102,4 +102,5 @@ export RUSTDRIVE_TOKEN RUSTDRIVE_ADMIN_TOKEN
 "$here/metadata.sh"
 "$here/metadata-schemas.sh"
 "$here/labels.sh"
+"$here/annotations.sh"
 echo "all smoke tests passed"
