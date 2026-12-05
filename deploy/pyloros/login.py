@@ -7,6 +7,7 @@ read from the Location header; nothing listens on the redirect URI.
 
 Usage: deploy/pyloros/login.sh member            # prints the access token
        deploy/pyloros/login.sh guest --claims    # prints the decoded token claims as JSON
+       deploy/pyloros/login.sh admin --admin-scope   # also asks for rustdrive:admin
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from pathlib import Path
 from pyloros_cli import DEFAULT_ENV_FILE, ENV_PYLOROS_URL, SetupError, fail, read_env
 
 SCOPE = "openid profile email roles offline_access rustdrive:read rustdrive:write rustdrive:share"
+ADMIN_SCOPE = "rustdrive:admin"
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -93,6 +95,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="login.sh", description=__doc__.splitlines()[0])
     parser.add_argument("user", choices=["admin", "member", "guest"])
     parser.add_argument("--claims", action="store_true", help="print the decoded access-token claims instead")
+    parser.add_argument("--admin-scope", action="store_true", help=f"also ask for {ADMIN_SCOPE} (admin endpoints need it)")
     parser.add_argument("--env-file", type=Path, default=Path(os.environ.get("RUSTDRIVE_ENV_FILE", DEFAULT_ENV_FILE)))
     return parser.parse_args(argv)
 
@@ -111,6 +114,7 @@ def main(argv: list[str] | None = None) -> int:
             env["RUSTDRIVE_PYLOROS_WEB_REDIRECT_URI"],
             env[f"{prefix}_EMAIL"],
             env[f"{prefix}_PASSWORD"],
+            f"{SCOPE} {ADMIN_SCOPE}" if args.admin_scope else SCOPE,
         )
     except SetupError as err:
         fail(str(err))

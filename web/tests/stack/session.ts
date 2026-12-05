@@ -17,12 +17,17 @@ export async function signIn(page: Page, user: DevUser): Promise<void> {
 	await expect(page.getByTestId('user-name')).toBeVisible();
 }
 
-/** An access token for `user` from deploy/pyloros/login.sh, for setup the UI cannot do. */
-export function accessToken(user: DevUser): string {
-	return execFileSync(LOGIN_SCRIPT, [user.role], { encoding: 'utf8' }).trim();
+/**
+ * An access token for `user` from deploy/pyloros/login.sh, for setup the UI cannot do;
+ * `adminScope` also asks for `rustdrive:admin`, which admin endpoints need.
+ */
+export function accessToken(user: DevUser, { adminScope = false } = {}): string {
+	const args = adminScope ? [user.role, '--admin-scope'] : [user.role];
+	return execFileSync(LOGIN_SCRIPT, args, { encoding: 'utf8' }).trim();
 }
 
-async function api(token: string, path: string, init: RequestInit = {}): Promise<Response> {
+/** Calls the API with `token`; a non-2xx answer throws with its status and body. */
+export async function api(token: string, path: string, init: RequestInit = {}): Promise<Response> {
 	const response = await fetch(`${API_URL}${path}`, {
 		...init,
 		headers: { ...init.headers, authorization: `Bearer ${token}` }

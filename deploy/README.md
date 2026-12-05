@@ -178,6 +178,7 @@ After a reset (`down -v`), delete `deploy/.env.local` and run `seed-dev.sh` agai
 deploy/pyloros/login.sh member            # prints the access token
 deploy/pyloros/login.sh guest --claims    # prints the decoded claims instead
 curl -H "Authorization: Bearer $(deploy/pyloros/login.sh admin)" http://127.0.0.1:8080/...
+deploy/pyloros/login.sh admin --admin-scope   # also asks for rustdrive:admin (admin endpoints)
 ```
 
 Pyloros has no password grant, so the helper does what a browser would, without one:
