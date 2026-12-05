@@ -16,6 +16,10 @@ use crate::ids::{NodeId, SubjectId, TenantId};
 /// Largest serialized document, in bytes, unless `metadata.max_doc_bytes` lowers it.
 pub const MAX_DOC_BYTES: usize = 64 * 1024;
 
+/// Largest registered JSON Schema, in serialized (compact JSON) bytes: a larger one is 413
+/// `payload_too_large` at registration.
+pub const MAX_SCHEMA_BYTES: usize = 64 * 1024;
+
 /// A metadata namespace: exactly two lowercase segments (`legal.contract`, `hook.exif`), each a
 /// letter followed by letters, digits or `_`, at most 128 characters in total (decision C4).
 ///
