@@ -32,6 +32,16 @@ function isNotFound(error: unknown): boolean {
 }
 
 /**
+ * The part of a drive the caller cannot read as a whole that they can browse: a folder shared
+ * with them, from its highest readable folder `top` down. It shows as a drive named after `top`
+ * with read access (its kind is unknown and unused here); the API still decides every action on
+ * the nodes in it.
+ */
+function sharedPart(driveId: string, top: DriveFile): Drive {
+	return { id: driveId, name: top.name, kind: 'personal', rootId: top.id, access: 'read', createdAt: top.createdAt };
+}
+
+/**
  * One drive folder on screen: the folder's items (list or grid, sorted by the server, paged),
  * its breadcrumbs, the drive's folder tree and the selection. A folder the user cannot read
  * shows as not found, as the API answers 404 for it (A15).
@@ -159,15 +169,27 @@ export class DriveBrowserVM {
 
 	async #load(driveId: string, folderId: string | undefined): Promise<OpenFolder | null> {
 		try {
-			const drive = await this.#api.getDrive(driveId);
-			const folder = await this.#api.getFile(folderId ?? drive.rootId);
-			if (folder.kind !== 'folder' || folder.driveId !== drive.id || folder.trashed) throw new NotAFolder();
+			const drive = await this.#readableDrive(driveId);
+			const id = folderId ?? drive?.rootId;
+			if (!id) throw new NotAFolder();
+			const folder = await this.#api.getFile(id);
+			if (folder.kind !== 'folder' || folder.driveId !== driveId || folder.trashed) throw new NotAFolder();
 			const pages = folder.id === this.folder?.id ? this.#pages : 1;
 			const [breadcrumbs, listing] = await Promise.all([
-				loadAncestors(this.#api, folder),
+				loadAncestors(this.#api, folder, drive === null),
 				this.#listPages(folder.id, pages)
 			]);
-			return { drive, folder, breadcrumbs, listing };
+			return { drive: drive ?? sharedPart(driveId, breadcrumbs[0] ?? folder), folder, breadcrumbs, listing };
+		} catch (error) {
+			if (isNotFound(error)) return null;
+			throw error;
+		}
+	}
+
+	/** The drive, or `null` when the caller cannot read it (a folder in it may be shared with them). */
+	async #readableDrive(driveId: string): Promise<Drive | null> {
+		try {
+			return await this.#api.getDrive(driveId);
 		} catch (error) {
 			if (isNotFound(error)) return null;
 			throw error;

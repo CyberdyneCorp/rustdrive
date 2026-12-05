@@ -1,6 +1,6 @@
 /** Signing in to the stack's Pyloros, from the browser and for direct API calls. */
 import { execFileSync } from 'node:child_process';
-import { expect, type Page } from '@playwright/test';
+import { expect, type Page, type Request } from '@playwright/test';
 import { API_URL, LOGIN_SCRIPT, PYLOROS_URL, type DevUser } from './env.ts';
 
 /**
@@ -29,6 +29,20 @@ async function api(token: string, path: string, init: RequestInit = {}): Promise
 	});
 	if (!response.ok) throw new Error(`${init.method ?? 'GET'} ${path} -> ${response.status}: ${await response.text()}`);
 	return response;
+}
+
+/**
+ * The identity-provider subject (the ID the share dialog takes for a user) of whoever sent
+ * `request`, an API call of the signed-in app: read from its bearer token, so finding it costs no
+ * extra sign-in against Pyloros' login rate limit.
+ */
+export async function subjectOf(request: Request): Promise<string> {
+	const token = /^Bearer (.+)$/.exec((await request.allHeaders()).authorization ?? '')?.[1];
+	const payload = token?.split('.')[1];
+	if (!payload) throw new Error(`${request.url()} carries no bearer token`);
+	const { sub } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { sub?: string };
+	if (!sub) throw new Error(`the access token sent to ${request.url()} has no sub`);
+	return sub;
 }
 
 /** The id of the file called `name` in folder `parentId`. */
