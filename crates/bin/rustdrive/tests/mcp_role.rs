@@ -139,6 +139,16 @@ async fn the_mcp_role_authenticates_with_its_own_audience() {
     assert_eq!(ready.status(), 200);
 
     check_api_discovery_and_me(&node.url(), &issuer, &api_token).await;
+
+    // The other direction: a `/mcp` token is refused by the REST API.
+    let me = mcp
+        .http
+        .get(format!("{}/v1/me", node.url()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(me.status(), 401);
 }
 
 /// The api role's protected-resource document and `GET /v1/me` on the real stack.

@@ -97,10 +97,21 @@ impl RequestAuthenticator for PendingAuthenticator {
     }
 }
 
+/// The integration tests' stand-in issuer, for the audience tests below.
+#[cfg(test)]
+#[path = "../../tests/support/issuer.rs"]
+#[allow(dead_code, reason = "the audience tests mint member tokens only")]
+mod test_issuer;
+
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+
     use rustdrive_application::auth::Caller;
     use rustdrive_domain::TenantId;
+    use uuid::Uuid;
+
+    use super::test_issuer::{AUDIENCE, ROLES_CLIENT, TestIssuer};
 
     use super::*;
 
@@ -112,6 +123,17 @@ mod tests {
     impl TenantResolver for NoTenants {
         async fn resolve(&self, _caller: &Caller) -> Result<TenantId, AppError> {
             unreachable!("tenant resolution after a failed authentication")
+        }
+    }
+
+    /// Every verified caller belongs to one tenant.
+    #[derive(Debug)]
+    struct OneTenant;
+
+    #[async_trait]
+    impl TenantResolver for OneTenant {
+        async fn resolve(&self, _caller: &Caller) -> Result<TenantId, AppError> {
+            Ok(TenantId::from_uuid(Uuid::from_u128(1)))
         }
     }
 
@@ -186,5 +208,37 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::Unauthenticated);
+    }
+
+    fn bearer(token: String) -> AuthRequest {
+        AuthRequest {
+            bearer: Some(token),
+            ..AuthRequest::default()
+        }
+    }
+
+    /// The mcp role's verifier (C3) refuses a valid token issued for the REST API, and the
+    /// api's refuses a valid `/mcp` token: each audience is accepted only where it belongs.
+    #[tokio::test]
+    async fn each_verifier_accepts_only_its_own_audience() {
+        let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
+        let identity = IdentityConfig {
+            issuer: Some(issuer.url.clone()),
+            audience: AUDIENCE.into(),
+            roles_client_id: Some(ROLES_CLIENT.into()),
+            ..IdentityConfig::default()
+        };
+        let scope = "rustdrive:read";
+        let api_token = issuer.member_token_for(AUDIENCE, "u", "org", scope);
+        let mcp_token = issuer.member_token_for("rustdrive-mcp", "u", "org", scope);
+        let mcp = authenticator_for_audience(&identity, "rustdrive-mcp", Arc::new(OneTenant));
+        let api = authenticator_for_audience(&identity, AUDIENCE, Arc::new(OneTenant));
+
+        let err = mcp.authenticate(&bearer(api_token.clone())).await;
+        assert_eq!(err.unwrap_err().code(), ErrorCode::Unauthenticated);
+        let err = api.authenticate(&bearer(mcp_token.clone())).await;
+        assert_eq!(err.unwrap_err().code(), ErrorCode::Unauthenticated);
+        mcp.authenticate(&bearer(mcp_token)).await.unwrap();
+        api.authenticate(&bearer(api_token)).await.unwrap();
     }
 }

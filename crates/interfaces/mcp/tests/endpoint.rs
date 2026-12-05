@@ -110,7 +110,7 @@ async fn without_a_token_the_401_names_the_metadata_document() {
 }
 
 #[tokio::test]
-async fn a_token_for_another_audience_is_401() {
+async fn a_refused_token_is_401_with_invalid_token() {
     let base = serve().await;
     let response = post_initialize(&base, Some(API_TOKEN)).await;
     assert_eq!(response.status(), 401);
