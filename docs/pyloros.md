@@ -7,9 +7,11 @@ Rustdrive keeps everything it needs from Pyloros in the repository, so every env
 | `deploy/pyloros/setup.sh` (`setup.py`) | Registers scopes, protected resources, the three clients, the role catalog with its product permissions, and installs the ReBAC model. Idempotent; `--check` only compares the installed model |
 | `deploy/pyloros/rebac-model.json` | The ReBAC model (design D-2.2), installed on the `rustdrive-service` client |
 | `deploy/pyloros/rebac.py` | The model endpoints of Pyloros' `openapi/rebac.yaml`, a client-credentials token, and the model digest |
+| `deploy/pyloros/consent-ui.json` | The consent page Pyloros shows before a self-registered MCP client gets a code ([The MCP resource](#the-mcp-resource)) |
 | `deploy/pyloros/seed-dev.sh` | Dev stack only: registers the operator, runs `setup.sh`, seeds the `rustdrive-dev` organization and three users |
 | `tests/pyloros/test_offline.py` | Checks of the model file and the role catalog that need no Pyloros |
 | `tests/pyloros/test_rebac_model.py` | Contract test of the model against a running Pyloros |
+| `tests/pyloros/test_mcp_resource.py` | Contract test of the `/mcp` resource, dynamic client registration and the role claims of an MCP token |
 | `deploy/pyloros/test_setup.py` | End-to-end test of the scripts on a throwaway compose project |
 
 The scripts need Python 3.9+ (standard library only) and, except for `--check`, the `cyberauth` CLI built from the pinned Pyloros checkout ([deploy/README.md](../deploy/README.md#pyloros-setup-and-login) explains how to install it, how to seed the dev stack, and the env file).
@@ -94,6 +96,7 @@ Never edit the installed model by hand: `--check` fails until `setup.sh` reinsta
 ```sh
 python3 -m unittest discover -s tests/pyloros -p 'test_offline.py'
 python3 tests/pyloros/test_rebac_model.py
+python3 tests/pyloros/test_mcp_resource.py
 RUSTDRIVE_TEST_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive \
   python3 tests/pyloros/authz_matrix.py
 python3 deploy/pyloros/test_setup.py
@@ -101,11 +104,36 @@ python3 deploy/pyloros/test_setup.py
 
 The live scripts read `deploy/.env.local` and need `cyberauth`, like `seed-dev.sh`. Arguments after `--` go to the test binary (`--nocapture`, a test name).
 
-- `test_offline.py` (no Pyloros): the model's four types; `drive`, `folder` and `file` declare all four permissions; drive members, groups and organizations get only `read`; every destination is declared; every inherited path satisfies Pyloros' rule, and removing `drive.write` breaks it; the digest ignores key and destination order but not proof order; the role catalog table; setup adds missing catalog keys, deletes unknown ones and recreates one whose description changed; a token request that fails (unreachable Pyloros, no `access_token`) is a one-line setup error; arguments after `--` of the live scripts reach the test binary.
+- `test_offline.py` (no Pyloros): the model's four types; `drive`, `folder` and `file` declare all four permissions; drive members, groups and organizations get only `read`; every destination is declared; every inherited path satisfies Pyloros' rule, and removing `drive.write` breaks it; the digest ignores key and destination order but not proof order; the role catalog table; setup adds missing catalog keys, deletes unknown ones and recreates one whose description changed; a token request that fails (unreachable Pyloros, no `access_token`) is a one-line setup error; arguments after `--` of the live scripts reach the test binary; the consent bundle describes every product scope and posts the ticket with `approve` or `deny`, and `deploy/compose.yaml` enables registration and mounts the bundle.
 - `test_rebac_model.py` (task 1.1) runs against the Pyloros in the env file (`--env-file`, `--pyloros-url`) with the operator's credentials. It registers its own confidential client, organization and two users with a random suffix, so it never touches the dev tenant or `rustdrive-service`, and deletes them at the end (Pyloros keeps a deleted client as inactive; `--keep` leaves them active). It checks that the variant without `drive.write` is refused with 422 and installs nothing; the model installs, reads back with the repo digest and reinstalls; organizer → drive → folder → file yields `manage`; a drive group's member reads but cannot write; a file 14 folders deep is readable through organization membership and through a drive group (16 hops), and an outsider gets an explicit denial there; through an organization 15 folders are allowed and 16 answer 503; through a group 15 folders answer 503.
+- `test_mcp_resource.py` (phase 4b task 2.7); see [The MCP resource](#the-mcp-resource).
 - `rebac_contract.py` (tasks 2.3, 2.4) runs the ReBAC adapter contract suite against the Pyloros in the env file; see [The ReBAC adapter](#the-rebac-adapter).
 - `authz_matrix.py` (tasks 3.1, 3.7) creates six users (the matrix's node roles), runs the authorization matrix (`cargo test -p rustdrive-http --test authz_matrix`) and the listing budget (`cargo test -p rustdrive --test listing_perf`, which also needs `RUSTDRIVE_TEST_DATABASE_URL`) against the `rustdrive-service` client with `RUSTDRIVE_TEST_PYLOROS_{URL,CLIENT_ID,CLIENT_SECRET}`, `RUSTDRIVE_TEST_MATRIX_USERS` and `RUSTDRIVE_REQUIRE_PYLOROS=1`, and deletes the users (`--keep` leaves them). Both tests delete the relationships they wrote. See [authz.md](authz.md#authorization-matrix).
 - `test_setup.py` (tasks 1.2 and 1.3) starts its own compose project. Besides the phase-1 checks, it asserts the permission catalog and each role's permissions, that setup deletes an unknown catalog key and recreates one whose description changed (granting it again), each seeded user's `org_permissions`, that `--check` passes after setup, fails after the installed model was replaced by hand and passes again after `setup.sh` reinstalled it, and fails for an edited model file that was not installed.
+
+## The MCP resource
+
+The MCP server (`--role mcp`, phase 4b) accepts only access tokens issued for the `/mcp` protected resource. `setup.py` registers it next to `/api`: `<public URL>/mcp` with audience `rustdrive-mcp` and the four product scopes (`rustdrive:read`, `rustdrive:write`, `rustdrive:share`, `rustdrive:admin`). MCP clients are not registered by setup: each one registers itself with Pyloros, which needs two settings on the Pyloros service (both in `deploy/compose.yaml`; set them in every deployment that serves MCP):
+
+| Setting | Why |
+| --- | --- |
+| `OAUTH_DCR_ENABLED=true` | Turns on dynamic client registration at `POST /api/v1/auth/oauth2/register` and advertises it as `registration_endpoint` in discovery. Pyloros registers only public clients (`token_endpoint_auth_method` `none`, PKCE) with the `authorization_code` and `refresh_token` grants, and only loopback `http` redirect URIs or `https` origins listed in `OAUTH_DCR_ALLOWED_REDIRECT_ORIGINS`. It allows 10 registrations per address and hour (`RATELIMIT_DCR_PER_HOUR`) |
+| `PYLOROS_CONSENT_UI_PATH` | A self-registered client is never trusted, so the user approves it once on a consent page. Pyloros renders it from this bundle (`deploy/pyloros/consent-ui.json`, mounted at `/etc/pyloros/consent-ui.json`); without it, authorization answers 503 "Interactive consent unavailable". The bundle is a MiniJinja `template` that posts the signed `ticket` and a `decision` of `approve` or `deny`, and `descriptions` for the scopes it lists |
+
+A dev stack started before these settings existed needs its Pyloros container recreated once (`docker compose -f deploy/compose.yaml up -d pyloros`); the database and its clients stay.
+
+The flow an MCP client runs: register (`client_name`, `redirect_uris`, `scope`), send the user to `/api/v1/auth/oauth2/authorize` with an S256 PKCE challenge and `resource=<public URL>/mcp`, and exchange the code with the verifier (and the same `resource`). The token has `aud` `rustdrive-mcp`, the client's `dcr_...` id in `client_id`, and the granted scopes. A registered client is offered every product scope; what the user may do is still decided by their roles and the ReBAC graph.
+
+**Role claims.** The token carries the user's organization roles exactly like an `/api` token: `org_roles` holds `<rustdrive-service id>:<role>` for each organization, so Rustdrive's claims mapper finds the role and never answers `role_claims_missing` for a healthy MCP token. A refreshed token carries them too. `org_permissions` is empty (`{}`): Pyloros fills it from the calling client's role permissions and those of admin-registered clients whose access-token audience is the token's audience, and no admin client has the audience `rustdrive-mcp`. Rustdrive does not depend on it, because a role's product permissions come from its static role table (decision A4), which grants the same permissions as `ROLE_PERMISSIONS` in `setup.py`.
+
+`tests/pyloros/test_mcp_resource.py` proves all of this on the Pyloros in the env file:
+
+```sh
+python3 tests/pyloros/test_mcp_resource.py                # as the seeded member
+python3 tests/pyloros/test_mcp_resource.py --user guest   # or admin
+```
+
+It checks that exactly one resource has the audience `rustdrive-mcp`, ends in `/mcp`, is active and offers exactly the four product scopes; that discovery advertises registration and a client registers itself as public and is offered the product scopes; that authorize without a PKCE challenge is refused; that a new client gets the consent page naming the `/mcp` resource and approving it yields a code on the loopback redirect URI; that the code and its verifier buy a token with `aud` `rustdrive-mcp`, the client's id, the product scopes and the user's role in the dev organization in `org_roles`; that a refresh keeps all of that; that a replayed code is refused and ends the session it started (the rotated refresh token stops working); and that a wrong verifier is refused. It prints `org_permissions` without asserting it. It registers one client and deletes it at the end (`--keep` leaves it); mind the registration quota when rerunning it.
 
 ## The ReBAC adapter
 
@@ -145,6 +173,6 @@ The cases cover inheritance down folders, each role's levels, sibling isolation,
 | --- | --- |
 | `offline` | `test_offline.py` |
 | `gate` | Reports whether the `PYLOROS_READ_TOKEN` secret is available; without it, `contract` is skipped with a notice |
-| `contract` | Builds the pinned Pyloros image and `cyberauth` from the private repository, starts Postgres, Pyloros and single-node RustFS from `deploy/compose.yaml`, runs `seed-dev.sh`, the model contract test, the ReBAC adapter contract suite, the authorization matrix and listing budget (`authz_matrix.py`), the two-node sharing test (task 2.5, `--package rustdrive --test sharing_nodes`), `setup.sh --check`, then `test_setup.py` |
+| `contract` | Builds the pinned Pyloros image and `cyberauth` from the private repository, starts Postgres, Pyloros and single-node RustFS from `deploy/compose.yaml`, runs `seed-dev.sh`, the model contract test, the `/mcp` contract test, the ReBAC adapter contract suite, the authorization matrix and listing budget (`authz_matrix.py`), the two-node sharing test (task 2.5, `--package rustdrive --test sharing_nodes`), `setup.sh --check`, then `test_setup.py` |
 
 The workflow runs on pull requests and pushes to `main` that touch `deploy/pyloros/`, `tests/pyloros/`, `deploy/compose.yaml`, the ReBAC adapter (`crates/adapters/auth-pyloros/`), the contract suite, the in-memory evaluator, the `RebacPort` (`crates/application/src/ports/rebac.rs`) and the domain ReBAC types it sends (`crates/domain/src/rebac.rs`), `RebacAuthz` and the decision cache (`crates/application/src/authz/`), the outbox (`crates/application/src/outbox/`), the sharing use cases and their two-node test, the matrix and listing budget tests, the Pyloros clone script, the Rust setup action or the workflow itself, and on demand (`workflow_dispatch`). The image is built from the private Pyloros repository, so `contract` cannot run until the repository has the `PYLOROS_READ_TOKEN` secret (decision B6).
