@@ -67,6 +67,7 @@ async fn dispatch(
         ClientCommand::Link(c) => commands::link::run(c, globals, env, io).await,
         ClientCommand::Request(c) => commands::request::run(c, globals, env, io).await,
         ClientCommand::Changes(args) => commands::changes::run(args, globals, env, io).await,
+        ClientCommand::Audit(c) => commands::audit::run(c, globals, env, io).await,
         ClientCommand::Login(_)
         | ClientCommand::Logout
         | ClientCommand::Whoami
@@ -75,8 +76,7 @@ async fn dispatch(
         | ClientCommand::Mv(_)
         | ClientCommand::Rm(_)
         | ClientCommand::Meta(_)
-        | ClientCommand::Sync(_)
-        | ClientCommand::Audit(_) => Err(Failure::not_implemented(command.name())),
+        | ClientCommand::Sync(_) => Err(Failure::not_implemented(command.name())),
     }
 }
 

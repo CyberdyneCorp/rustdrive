@@ -1,6 +1,7 @@
 //! One handler file per command group; each takes its parsed arguments, the global options and
 //! the streams, and returns how it ended.
 
+pub mod audit;
 pub mod changes;
 pub mod link;
 pub mod request;
