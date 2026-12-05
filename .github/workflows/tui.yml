@@ -2,7 +2,8 @@ name: TUI
 
 # Phase 4c (decision D-4c.7 C5). `ci.yml` already runs the TUI's update and replay tests, since
 # crates/tui is a workspace member. This workflow holds what it cannot: release builds of the
-# binary without and with the `tui` feature, each checked for the presence of the subcommand.
+# binary without and with the `tui` feature, each checked for the presence of the subcommand,
+# and the end-to-end smoke test against a served node.
 
 on:
   pull_request:
@@ -59,6 +60,89 @@ jobs:
           fi
       - name: The binary's tui_feature test
         run: cargo test --locked --release -p rustdrive --features "$FEATURES" --test tui_feature
+
+  smoke:
+    # Task 3.2: the TUI's end-to-end smoke test (crates/tui/tests/e2e_smoke.rs) against a served
+    # `api,worker` node, started as `cli.yml`'s cli-e2e job starts it (the `test_issuer` example
+    # instead of Pyloros): a stored session, an upload stopped after its first chunk, a restart,
+    # and the resume from the server's offset. The test skips without RUSTDRIVE_TEST_SERVER;
+    # here it is always set.
+    name: end-to-end smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      E2E_WORK: ${{ github.workspace }}/target/tui-e2e
+      E2E_API_PORT: "18080"
+      E2E_ISSUER_PORT: "18090"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Start RustFS
+        run: |
+          docker run -d --name blob -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      - run: cargo build --locked -p rustdrive --bin rustdrive --example test_issuer
+      - name: Build the smoke test
+        run: cargo test --locked -p rustdrive-tui --test e2e_smoke --no-run
+      - name: Serve an api,worker node
+        run: |
+          mkdir -p "$E2E_WORK"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" \
+            -u rustdrive:rustdrive-dev-secret http://127.0.0.1:9000/rustdrive-tui-e2e)
+          case $status in 200 | 409) ;; *) echo "creating the bucket answered $status"; exit 1 ;; esac
+          nohup target/debug/examples/test_issuer "127.0.0.1:$E2E_ISSUER_PORT" "$E2E_WORK/token" \
+            "tui-e2e-${{ github.run_id }}" > "$E2E_WORK/issuer.log" 2>&1 &
+          for _ in $(seq 60); do test -s "$E2E_WORK/token" && break; sleep 0.5; done
+          test -s "$E2E_WORK/token"
+          openssl rand -hex 32 > "$E2E_WORK/master.key"
+          chmod 600 "$E2E_WORK/master.key"
+          export RUSTDRIVE_DATABASE__URL=postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+          export RUSTDRIVE_BLOB__ENDPOINT=http://127.0.0.1:9000 RUSTDRIVE_BLOB__ALLOW_HTTP=true
+          export RUSTDRIVE_BLOB__BUCKET=rustdrive-tui-e2e RUSTDRIVE_BLOB__ACCESS_KEY_ID=rustdrive
+          export RUSTDRIVE_BLOB__SECRET_ACCESS_KEY=rustdrive-dev-secret
+          export RUSTDRIVE_IDENTITY__ISSUER="http://127.0.0.1:$E2E_ISSUER_PORT"
+          # Must match crates/bin/rustdrive/tests/support/issuer.rs (AUDIENCE, ROLES_CLIENT).
+          export RUSTDRIVE_IDENTITY__AUDIENCE=rustdrive-api RUSTDRIVE_IDENTITY__ROLES_CLIENT_ID=rustdrive-test
+          export RUSTDRIVE_KMS__LOCAL_KEY_FILE=$E2E_WORK/master.key
+          RUSTDRIVE_API__SIGNING_KEY=$(openssl rand -hex 32)
+          export RUSTDRIVE_API__SIGNING_KEY RUSTDRIVE_API__LISTEN="127.0.0.1:$E2E_API_PORT"
+          export RUSTDRIVE_VIRUS_SCAN__BACKEND=fake RUSTDRIVE_VIRUS_SCAN__ALLOW_FAKE=true
+          target/debug/rustdrive migrate
+          nohup target/debug/rustdrive serve --role api,worker > "$E2E_WORK/server.log" 2>&1 &
+          for _ in $(seq 120); do
+            curl -fs -m 2 -o /dev/null "http://127.0.0.1:$E2E_API_PORT/readyz" && break
+            sleep 0.5
+          done
+          curl -fsS -m 2 -o /dev/null "http://127.0.0.1:$E2E_API_PORT/readyz"
+          {
+            echo "RUSTDRIVE_TEST_SERVER=http://127.0.0.1:$E2E_API_PORT"
+            echo "RUSTDRIVE_TEST_ISSUER=http://127.0.0.1:$E2E_ISSUER_PORT"
+            echo "RUSTDRIVE_TEST_TOKEN=$(cat "$E2E_WORK/token")"
+          } >> "$GITHUB_ENV"
+      - name: TUI end-to-end smoke test
+        run: cargo test --locked -p rustdrive-tui --test e2e_smoke --no-fail-fast -- --nocapture
+      - name: Server, issuer and RustFS logs
+        if: failure()
+        run: |
+          tail -n 200 "$E2E_WORK/server.log" "$E2E_WORK/issuer.log" || true
+          docker logs blob
 
   termite-free:
     # Task 1.4 (D-4c.2): Termite reaches only the tui-featured binary. The default build and the
