@@ -543,6 +543,7 @@ const QUERIES: &[&str] = &[
     r#"name ~ "%""#,
     r#"name ~ "_""#,
     r#"name ~ "\\""#,
+    r#"name ~ "ÉTÉ""#,
     r#"name != "a.pdf""#,
     r#"name in ["b.txt", "docs", "nope"]"#,
     r#"mime = "application/pdf""#,
@@ -651,6 +652,8 @@ async fn expected_answers_pin_the_semantics() {
     let cases: &[(&str, &[&str])] = &[
         (r#"name ~ "q4""#, &["Q4 Report.PDF"]),
         (r#"name ~ "%""#, &["50%_off.txt"]),
+        // Unicode case folding: the fake's `to_lowercase`, ILIKE under a UTF-8 collation.
+        (r#"name ~ "ÉTÉ""#, &["été.txt"]),
         ("starred", &["b.txt"]),
         ("trashed", &["t.pdf"]),
         ("label:FINANCE", &["docs", "a.pdf"]),

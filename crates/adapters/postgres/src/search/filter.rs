@@ -12,6 +12,11 @@
 //! differently from the fake by that fraction; a metadata `=` compares numbers as `jsonb`
 //! numerics (exact decimals), the fake as doubles, which differ only beyond double precision.
 //!
+//! Case folding: `~` is an `ILIKE`, which folds case as the database collation does. Under a
+//! UTF-8 collation (`en_US.UTF-8`, the default of the official PostgreSQL images) it folds
+//! Unicode like the fake's `to_lowercase`, so `name ~ "ÉTÉ"` finds `été.txt`; under `C` or
+//! `POSIX` it folds ASCII only. `tests/search.rs` pins the UTF-8 behavior.
+//!
 //! Index use: an equality on a metadata value also emits `m.doc @> {...}` (the GIN index
 //! `metadata_doc`); `name ~` is an `ILIKE` on the trigram index `nodes_name_trgm`
 //! (migration 0600).
