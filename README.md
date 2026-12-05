@@ -22,6 +22,7 @@ Status: phase 0 (foundations). The workspace, the role-based binary with health 
 | [docs/audit.md](docs/audit.md) | Hash-chained audit log, checkpoints and verification |
 | [docs/api/files.md](docs/api/files.md) | Uploading (simple and tus) and downloading, with curl examples the CI smoke job runs |
 | [docs/api/file-requests.md](docs/api/file-requests.md) | File requests: upload-only links, uploader subfolders, limits, quarantine, with curl examples the CI smoke job runs |
+| [docs/api/metadata-schemas.md](docs/api/metadata-schemas.md) | JSON Schemas for metadata namespaces: admin registration, versions, validation of writes, with curl examples the CI smoke job runs |
 | [docs/api/downloads.md](docs/api/downloads.md) | Streamed downloads: ranges, `If-Range`, 410 for shredded content, integrity aborts |
 | [docs/keys.md](docs/keys.md) | KEK rotation and crypto-shredding |
 | [docs/ci.md](docs/ci.md) | CI and nightly workflows, named exit-gate tests, smoke tests, the cognitive-complexity gate |

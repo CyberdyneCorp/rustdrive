@@ -44,10 +44,11 @@ The named tests also run again in the full `cargo test --workspace`, and the pac
 - `scripts/smoke/files.sh`: the examples of [api/files.md](api/files.md) (simple upload, new version, tus upload, download, ranges, a resumed download), then 401 and 416 answers, `If-Range` with a stale validator sending the whole file (200), and 409 for a duplicate name.
 - `scripts/smoke/changes.sh`: the resume example of [api/changes.md](api/changes.md), then 400 for a tampered cursor.
 - `scripts/smoke/requests.sh`: the example of [api/file-requests.md](api/file-requests.md) (create, open, anonymous upload, a disguised executable refused with 415, the scanned file appearing, the token refused as a bearer token, 410 after closing), then an EICAR upload that never appears while a clean one sent after it does, 404 for an unknown token, and 400 without an uploader name. The server runs the fake scanner (`virus_scan.backend = "fake"`), which flags only the EICAR test string.
+- `scripts/smoke/metadata-schemas.sh`: the examples of [api/metadata-schemas.md](api/metadata-schemas.md) (register, a member refused with 403, a remote `$ref` refused with 422, version 2, reads by version; then, in the same shell, a valid document recording version 2 and an invalid one refused at `/status`), then 404 for an unknown namespace and 400 for a malformed one. Until the metadata routes answer anything but 501, only the registration example runs.
 
 The scripts do not copy the documented commands: `scripts/smoke/lib.sh` extracts the fenced blocks between `<!-- smoke:NAME:begin -->` and `<!-- smoke:NAME:end -->`, runs them with `bash -euo pipefail` in a scratch directory, and compares what they print with the `NAME-output` block of the same document. Editing an example without updating its output fails the job.
 
-There is no Pyloros in CI. The `test_issuer` example (`crates/bin/rustdrive/tests/support/issuer.rs`) serves a discovery document and a JWKS with an RS256 key generated at start, and writes a member token signed with it. The server verifies it like any Pyloros token; nothing in the product is bypassed.
+There is no Pyloros in CI. The `test_issuer` example (`crates/bin/rustdrive/tests/support/issuer.rs`) serves a discovery document and a JWKS with an RS256 key generated at start, and writes a member token and an admin token of one organization signed with it. The server verifies it like any Pyloros token; nothing in the product is bypassed.
 
 Run them locally against any PostgreSQL and S3 store with the dev credentials:
 
