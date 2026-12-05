@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: WebDAV endpoint and authentication
-The system SHALL serve WebDAV at `/dav`, over TLS only. Requests SHALL authenticate with HTTP Basic using the user's email or username and a Rustdrive app password. Plain-HTTP requests SHALL be refused, except when the operator explicitly enables a development mode.
+The system SHALL serve WebDAV at `/dav`, over TLS only. Requests SHALL authenticate with HTTP Basic using the app password's login (its key ID, shown with the password at creation) and the app password. Plain-HTTP requests SHALL be refused, except when the operator explicitly enables a development mode.
 
 #### Scenario: Mount with an app password
 - **WHEN** a client sends PROPFIND to `/dav/` with valid app-password Basic credentials
@@ -16,7 +16,7 @@ The system SHALL serve WebDAV at `/dav`, over TLS only. Requests SHALL authentic
 - **THEN** the system SHALL refuse it and SHALL NOT process the credentials
 
 ### Requirement: Namespace mapping
-`/dav/<drive>/<path>` SHALL map to the drive's folder tree. A credential scoped to a folder SHALL see that folder as its root. Only nodes the caller can read SHALL appear, and trashed nodes SHALL be hidden.
+`/dav/<drive>/<path>` SHALL map to the drive's folder tree, where `<drive>` is the drive's bucket name (its slug, or `personal` for the caller's own personal drive). A credential scoped to a folder SHALL see that folder as its root. Only nodes the caller can read SHALL appear, and trashed nodes SHALL be hidden.
 
 #### Scenario: Scoped app password sees its folder as root
 - **WHEN** an app password scoped to `/Projects` sends PROPFIND to `/dav/`
@@ -46,12 +46,16 @@ The endpoint SHALL support OPTIONS, PROPFIND (depth 0 and 1; depth infinity refu
 - **THEN** the system SHALL respond `403` and nothing SHALL change
 
 ### Requirement: Dead properties map to metadata
-PROPPATCH on properties outside the DAV: namespace SHALL be stored in the node's `dav.props` metadata namespace and returned by PROPFIND. Live properties SHALL be read-only.
+PROPPATCH on properties outside the DAV: namespace SHALL be stored in the node's `dav.props` metadata namespace and returned by PROPFIND. Live properties SHALL be read-only. Metadata namespaces starting with `dav.` SHALL be writable only through the WebDAV endpoint; the REST API and MCP SHALL refuse writes to them with `403` and SHALL still return them to readers.
 
 #### Scenario: Custom property round-trip
 - **WHEN** a client sets property `{urn:example}color` to `blue` via PROPPATCH
 - **THEN** a later PROPFIND for that property SHALL return `blue`
 - **AND** `GET /v1/files/{id}/metadata/dav.props` SHALL include it
+
+#### Scenario: REST cannot write the WebDAV namespace
+- **WHEN** an editor sends `PUT /v1/files/{id}/metadata/dav.props`
+- **THEN** the system SHALL respond `403` and the namespace SHALL be unchanged
 
 ### Requirement: Class 2 locking across nodes
 The endpoint SHALL support LOCK and UNLOCK with exclusive and shared write locks, lock timeouts, lock refresh and `If` header lock tokens. Locks SHALL be stored centrally so a lock taken through one node is enforced on every node. Expired locks SHALL stop being enforced.

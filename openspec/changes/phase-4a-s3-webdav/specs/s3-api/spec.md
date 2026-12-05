@@ -16,7 +16,7 @@ The S3 endpoint SHALL authenticate every request with AWS Signature Version 4, u
 - **THEN** the system SHALL respond `403 AccessDenied`
 
 ### Requirement: Bucket and key mapping
-Each drive the user can read SHALL appear as a bucket. A tenant admin SHALL be able to define a bucket alias that maps to a folder. An object key SHALL be the `/`-separated path of a file under the bucket root. ListBuckets SHALL return only buckets whose root the caller can read.
+Each drive the user can read SHALL appear as a bucket, named by the drive's slug (unique in the tenant, DNS-compatible, kept across renames); the caller's own personal drive SHALL be the bucket `personal`, and other users' personal drives SHALL NOT be buckets. A tenant admin SHALL be able to define a bucket alias that maps to a folder. An object key SHALL be the `/`-separated path of a file under the bucket root. ListBuckets SHALL return only buckets whose root the caller can read.
 
 #### Scenario: ListBuckets returns readable drives
 - **WHEN** a user with access to drives `personal` and `team-docs` calls ListBuckets
@@ -95,11 +95,15 @@ The S3 endpoint SHALL support CreateMultipartUpload, UploadPart, UploadPartCopy,
 - **THEN** no node, version or event SHALL be created, and staged data SHALL be removed
 
 ### Requirement: Tags and user metadata
-PutObjectTagging, GetObjectTagging and DeleteObjectTagging SHALL read and write the file's `s3.tags` metadata namespace. `x-amz-meta-*` headers SHALL be stored in the `s3.meta` namespace and returned on Get and Head.
+PutObjectTagging, GetObjectTagging and DeleteObjectTagging SHALL read and write the file's `s3.tags` metadata namespace. `x-amz-meta-*` headers SHALL be stored in the `s3.meta` namespace and returned on Get and Head. Metadata namespaces starting with `s3.` SHALL be writable only through the S3 endpoint; the REST API and MCP SHALL refuse writes to them with `403` and SHALL still return them to readers.
 
 #### Scenario: Tags round-trip through metadata
 - **WHEN** a client sets tag `project=apollo` on an object
 - **THEN** `GET /v1/files/{id}/metadata/s3.tags` SHALL return `{"project": "apollo"}`
+
+#### Scenario: REST cannot write the S3 namespaces
+- **WHEN** an editor sends `PUT /v1/files/{id}/metadata/s3.tags`
+- **THEN** the system SHALL respond `403` and the tags SHALL be unchanged
 
 ### Requirement: Unsupported operations fail explicitly
 Operations outside the supported set (bucket policies, ACL writes, object lock, lifecycle, replication, versioning configuration) SHALL return `501 NotImplemented`, never a silent success.
