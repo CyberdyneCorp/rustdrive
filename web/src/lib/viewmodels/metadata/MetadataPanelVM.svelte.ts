@@ -128,7 +128,7 @@ export class MetadataPanelVM {
 		this.editor = this.#editorFor(namespace, this.current?.doc ?? {});
 	}
 
-	/** Starts a document in a namespace the file has none in; resolves whether it was accepted. */
+	/** Starts a document in a namespace the file has none in; returns whether the name was accepted. */
 	addNamespace(input: string): boolean {
 		const namespace = input.trim();
 		if (!isNamespace(namespace)) {
