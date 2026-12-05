@@ -47,7 +47,7 @@ An annotation records `versionId`, the file's current version when it was made. 
 
 `PATCH` takes `body` and `resolved`, both optional; absent ones stay unchanged.
 
-- `body`: the author only (**403** for anyone else, also for a manager). The answer carries `editedAt`.
+- `body`: the author only (**403** for anyone else, also for a manager, recorded as an `authz.denied` audit event with `operation: annotation.edit_body`). The answer carries `editedAt`.
 - `resolved: true` records `resolution: {resolvedBy, resolvedAt}`; `resolved: false` removes it. Resolving a resolved annotation, or reopening an open one, changes nothing.
 
 A request that changes nothing writes nothing and answers the annotation as it is.

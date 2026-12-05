@@ -13,6 +13,7 @@ use crate::error::ErrorCode;
 use crate::fakes::FakeWorld;
 use crate::ports::page::PageRequest;
 use crate::ports::{AnnotationFilter, Clock};
+use crate::uow::UnitOfWork;
 use crate::usecases::tree;
 use crate::usecases::upload::testing::{provision_keys, upload_bytes, upload_to};
 
@@ -208,6 +209,25 @@ mod create {
     }
 
     #[tokio::test]
+    async fn a_file_without_content_is_409() {
+        let f = fixture().await;
+        let shared = f.world.uow.shared_state();
+        let mut state = shared.lock().await;
+        state
+            .tree
+            .nodes
+            .get_mut(&f.file.id)
+            .unwrap()
+            .current_version = None;
+        drop(state);
+        assert_eq!(
+            code(f.create("alice", text(0, 1)).await),
+            ErrorCode::Conflict
+        );
+        assert_eq!(f.events(EventKind::AnnotationCreated).await.len(), 0);
+    }
+
+    #[tokio::test]
     async fn the_created_event_names_the_annotation_without_its_body() {
         let f = fixture().await;
         let a = f.created("carol").await;
@@ -356,6 +376,24 @@ mod update {
     }
 
     #[tokio::test]
+    async fn a_body_edit_by_someone_else_is_an_audited_denial() {
+        let f = fixture().await;
+        let a = f.created("carol").await;
+        let by_bob = f.update("bob", &a, Some(json!({"text": "mine"})), Some(true));
+        assert_eq!(code(by_bob.await), ErrorCode::Forbidden);
+
+        let denials = f.events(EventKind::AuthzDenied).await;
+        let denial = denials.last().unwrap();
+        assert_eq!(denial.actor, Some(SubjectId::new("bob")));
+        assert_eq!(denial.payload["operation"], "annotation.edit_body");
+        assert_eq!(denial.payload["needed"], "comment");
+        assert_eq!(denial.payload["target"], f.file.id.to_string());
+        let stored = f.world.uow.state().await.annotations.annotations;
+        assert_eq!(stored.values().next(), Some(&a));
+        assert_eq!(f.events(EventKind::AnnotationResolved).await.len(), 0);
+    }
+
+    #[tokio::test]
     async fn any_commenter_resolves_and_reopens() {
         let f = fixture().await;
         let a = f.created("alice").await;
@@ -455,4 +493,34 @@ mod delete {
         let denials = f.events(EventKind::AuthzDenied).await;
         assert_eq!(denials.last().unwrap().payload["needed"], "comment");
     }
+}
+
+/// C15: a quarantined file is invisible, so are its annotations.
+#[tokio::test]
+async fn a_quarantined_files_annotations_are_not_found() {
+    let f = fixture().await;
+    let a = f.created("carol").await;
+    let mut tx = f.world.uow.begin().await.unwrap();
+    tx.tree()
+        .quarantine(f.world.tenant(), f.file.id)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let (s, ctx) = (&f.world.services, f.world.ctx("alice"));
+    let page = PageRequest::first(10);
+    let listed = list_annotations(s, &ctx, f.file.id, AnnotationFilter::default(), &page);
+    assert_eq!(code(listed.await), ErrorCode::NotFound);
+    assert_eq!(
+        code(get_annotation(s, &ctx, f.at(&a)).await),
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        code(f.create("alice", text(0, 1)).await),
+        ErrorCode::NotFound
+    );
+    let resolve = f.update("carol", &a, None, Some(true));
+    assert_eq!(code(resolve.await), ErrorCode::NotFound);
+    assert_eq!(code(f.delete("carol", &a).await), ErrorCode::NotFound);
+    assert_eq!(f.world.uow.state().await.annotations.annotations.len(), 1);
 }

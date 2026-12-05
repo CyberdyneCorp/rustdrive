@@ -131,6 +131,24 @@ pub async fn deny_node(
     deny(s, ctx, (Target::Node(node), None), readable, needed).await
 }
 
+/// Records the denial of `operation` on `node` for a reason other than a missing access level,
+/// such as someone other than an annotation's author editing its body, and returns
+/// `forbidden` with `detail`. `needed` is the access level the operation needs besides that
+/// condition (the caller holds it), so the audit entry reads like every other denial.
+pub async fn deny_node_operation(
+    s: &Services,
+    ctx: &RequestContext,
+    node: NodeId,
+    needed: Access,
+    operation: &'static str,
+    detail: &'static str,
+) -> AppError {
+    match record_denial(s, ctx, (Target::Node(node), Some(operation)), needed).await {
+        Ok(()) => AppError::forbidden(detail),
+        Err(e) => e,
+    }
+}
+
 async fn decide(
     s: &Services,
     ctx: &RequestContext,

@@ -1,7 +1,7 @@
 //! Edit an annotation's body (its author), resolve or reopen it (any commenter).
 
 use rustdrive_domain::{
-    Access, Annotation, AnnotationBody, EventKind, NewEvent, Node, Resolution, Scope,
+    Access, Annotation, AnnotationBody, EventKind, NewEvent, Node, Resolution, Scope, Timestamp,
 };
 use serde_json::Value;
 
@@ -41,17 +41,49 @@ pub async fn update_annotation(
     ensure_live(&file)?;
     let old = load_annotation(tx.as_mut(), ctx.tenant, target).await?;
     if body.is_some() && old.author != ctx.subject {
-        return Err(AppError::forbidden(
-            "only its author edits an annotation's body",
-        ));
+        tx.rollback().await?;
+        return Err(deny_body_edit(s, ctx, &file).await);
     }
-    let now = s.clock.now();
+    let new = changed(&old, body, change.resolved, ctx, s.clock.now());
+    if new == old {
+        tx.rollback().await?;
+        return Ok(AnnotationView::of(&file, new));
+    }
+    tx.annotations().update(&new).await?;
+    for event in events(ctx, &file, &old, &new) {
+        tx.events().append(&event).await?;
+    }
+    tx.commit().await?;
+    Ok(AnnotationView::of(&file, new))
+}
+
+/// A body edit by someone other than the author: 403, audited like every denial.
+async fn deny_body_edit(s: &Services, ctx: &RequestContext, file: &Node) -> AppError {
+    access::deny_node_operation(
+        s,
+        ctx,
+        file.id,
+        Access::Comment,
+        "annotation.edit_body",
+        "only its author edits an annotation's body",
+    )
+    .await
+}
+
+/// `old` with the new body (stamping `edited_at` when it differs) and the new state applied.
+fn changed(
+    old: &Annotation,
+    body: Option<AnnotationBody>,
+    resolved: Option<bool>,
+    ctx: &RequestContext,
+    now: Timestamp,
+) -> Annotation {
     let mut new = old.clone();
     if let Some(body) = body.filter(|b| *b != old.body) {
         new.body = body;
         new.edited_at = Some(now);
     }
-    match change.resolved {
+    match resolved {
         Some(true) if old.resolution.is_none() => {
             new.resolution = Some(Resolution {
                 by: ctx.subject.clone(),
@@ -61,15 +93,7 @@ pub async fn update_annotation(
         Some(false) => new.resolution = None,
         _ => {}
     }
-    if new == old {
-        return Ok(AnnotationView::of(&file, new));
-    }
-    tx.annotations().update(&new).await?;
-    for event in events(ctx, &file, &old, &new) {
-        tx.events().append(&event).await?;
-    }
-    tx.commit().await?;
-    Ok(AnnotationView::of(&file, new))
+    new
 }
 
 /// `annotation.updated` for a new body, then `annotation.resolved` or `annotation.reopened`
