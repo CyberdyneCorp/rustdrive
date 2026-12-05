@@ -4101,11 +4101,20 @@ dependencies = [
 name = "rustdrive-cli"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "base64 0.22.1",
  "clap",
+ "reqwest",
+ "rustdrive-application",
  "rustdrive-client",
+ "rustdrive-domain",
+ "rustdrive-http",
  "serde",
  "serde_json",
+ "tempfile",
+ "time",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

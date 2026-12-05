@@ -6,15 +6,18 @@
 //! table in [`exit`].
 
 pub mod args;
+mod commands;
 pub mod exit;
 pub mod output;
 pub mod paths;
+pub mod remote;
 
 use std::process::ExitCode;
 
 pub use args::{ClientCommand, ClientGlobals};
 pub use exit::{Exit, Failure};
 pub use output::{Io, Output, with_std_io};
+pub use remote::Env;
 
 /// Runs `command` on a current-thread runtime and returns the process exit code.
 pub fn run(command: ClientCommand, globals: &ClientGlobals, io: &mut Io<'_>) -> ExitCode {
@@ -34,25 +37,35 @@ pub fn run(command: ClientCommand, globals: &ClientGlobals, io: &mut Io<'_>) -> 
 
 /// Runs `command`, reporting a failure on stderr; returns how it ended.
 pub async fn execute(command: ClientCommand, globals: &ClientGlobals, io: &mut Io<'_>) -> Exit {
+    execute_in(command, globals, &Env::default(), io).await
+}
+
+/// Like [`execute`], with the session store and state directory `env` names (the end-to-end
+/// tests keep both in a temporary directory).
+pub async fn execute_in(
+    command: ClientCommand,
+    globals: &ClientGlobals,
+    env: &Env,
+    io: &mut Io<'_>,
+) -> Exit {
     let output = Output { json: globals.json };
-    match dispatch(command, globals, io).await {
+    match dispatch(command, globals, env, io).await {
         Ok(()) => Exit::Success,
         Err(failure) => output.fail(io, &failure),
     }
 }
 
-/// Every command, by name; phase-4b wave 2 gives each its own arm calling its handler in
-/// `commands/*.rs`.
-#[allow(
-    clippy::unused_async,
-    reason = "the wave-2 handlers are async; the signature is their contract"
-)]
+/// Every command, by name, to its handler in `commands/*.rs`.
 async fn dispatch(
     command: ClientCommand,
-    _globals: &ClientGlobals,
-    _io: &mut Io<'_>,
+    globals: &ClientGlobals,
+    env: &Env,
+    io: &mut Io<'_>,
 ) -> Result<(), Failure> {
     match command {
+        ClientCommand::Share(c) => commands::share::run(c, globals, env, io).await,
+        ClientCommand::Link(c) => commands::link::run(c, globals, env, io).await,
+        ClientCommand::Request(c) => commands::request::run(c, globals, env, io).await,
         ClientCommand::Login(_)
         | ClientCommand::Logout
         | ClientCommand::Whoami
@@ -62,9 +75,6 @@ async fn dispatch(
         | ClientCommand::Rm(_)
         | ClientCommand::Meta(_)
         | ClientCommand::Sync(_)
-        | ClientCommand::Share(_)
-        | ClientCommand::Link(_)
-        | ClientCommand::Request(_)
         | ClientCommand::Changes(_)
         | ClientCommand::Audit(_) => Err(Failure::not_implemented(command.name())),
     }
@@ -73,7 +83,7 @@ async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::args::{AuditCommand, AuditVerifyArgs, LsArgs};
+    use crate::args::{LsArgs, PathArg, ShareCommand};
     use crate::paths::RemotePath;
 
     fn run_captured(command: ClientCommand, globals: &ClientGlobals) -> (ExitCode, String) {
@@ -103,7 +113,9 @@ mod tests {
 
     #[tokio::test]
     async fn execute_reports_json_errors_with_json() {
-        let verify = ClientCommand::Audit(AuditCommand::Verify(AuditVerifyArgs { from: None }));
+        let list = ClientCommand::Share(ShareCommand::List(PathArg {
+            path: RemotePath::personal_root(),
+        }));
         let globals = ClientGlobals {
             json: true,
             ..ClientGlobals::default()
@@ -115,13 +127,16 @@ mod tests {
             input: &mut input,
             interactive: false,
         };
-        assert_eq!(execute(verify, &globals, &mut io).await, Exit::Failure);
+        assert_eq!(
+            execute(list, &globals, &mut io).await,
+            Exit::Unauthenticated
+        );
         let printed: serde_json::Value = serde_json::from_slice(&err).unwrap_or_default();
-        assert_eq!(printed["error"]["exitCode"], 1);
+        assert_eq!(printed["error"]["exitCode"], 3);
         assert!(
             printed["error"]["message"]
                 .as_str()
-                .is_some_and(|m| m.contains("audit verify"))
+                .is_some_and(|m| m.contains("--server"))
         );
     }
 }

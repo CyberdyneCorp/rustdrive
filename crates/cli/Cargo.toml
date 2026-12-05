@@ -14,12 +14,27 @@ workspace = true
 # nothing here may pull in Termite (`cli.yml` job `termite-free`). The `cp` and `sync` streams
 # add `indicatif` (declared in the workspace) with their progress bars.
 [dependencies]
+# Reading the `org` claim of the access token (`share add --everyone`).
+base64.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
+# The HTTP client handed to `rustdrive_client::auth::TokenSource`.
+reqwest.workspace = true
 rustdrive-client.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Link and file-request expiries (`--expires`), printed as RFC 3339.
+time.workspace = true
 # Client commands run on a current-thread runtime (decision C11).
 tokio = { workspace = true, features = ["rt"] }
+uuid.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros"] }
+# The end-to-end suites also run against the real `/v1` router over the application's fakes,
+# in process: no server to start, and fixtures (a tampered audit chain, an expired change-feed
+# cursor) a served node cannot offer. Dev-dependencies only, so decision D10 holds.
+axum.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
+rustdrive-domain.workspace = true
+rustdrive-http.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "net", "time"] }
