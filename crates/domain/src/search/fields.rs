@@ -262,6 +262,24 @@ pub const FIELDS: [FieldSpec; 12] = [
 ];
 
 impl FieldName {
+    /// The field's name without its parameters: `label`, `metadata`, `size`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FieldName::Name => "name",
+            FieldName::Mime => "mime",
+            FieldName::Owner => "owner",
+            FieldName::Parent => "parent",
+            FieldName::Under => "under",
+            FieldName::Created => "created",
+            FieldName::Modified => "modified",
+            FieldName::Size => "size",
+            FieldName::Label => "label",
+            FieldName::Starred => "starred",
+            FieldName::Trashed => "trashed",
+            FieldName::Metadata => "metadata",
+        }
+    }
+
     /// The catalog entry. [`FIELDS`] lists the fields in declaration order, so the
     /// discriminant is the index (a unit test holds the two together).
     pub fn spec(self) -> &'static FieldSpec {
@@ -429,6 +447,11 @@ mod tests {
         for spec in &FIELDS {
             assert_eq!(spec.name.spec(), spec);
             assert_eq!(spec.value == ValueKind::Flag, spec.operators.is_empty());
+            assert!(
+                spec.syntax.starts_with(spec.name.as_str()),
+                "{}",
+                spec.syntax
+            );
         }
     }
 

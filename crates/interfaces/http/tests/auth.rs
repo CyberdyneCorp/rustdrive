@@ -460,7 +460,56 @@ fn endpoints() -> Vec<Endpoint> {
     ]
     .into_iter()
     .chain(sharing_endpoints())
+    .chain(metadata_endpoints())
     .collect()
+}
+
+const METADATA: &str = "/v1/files/0190a5e0-0000-7000-8000-000000000001/metadata/legal.contract";
+const LABEL: &str = "/v1/labels/0190a5e0-0000-7000-8000-00000000000a";
+const FILE_LABEL: &str =
+    "/v1/files/0190a5e0-0000-7000-8000-000000000001/labels/0190a5e0-0000-7000-8000-00000000000a";
+const ANNOTATIONS: &str = "/v1/files/0190a5e0-0000-7000-8000-000000000001/annotations";
+const ANNOTATION: &str = "/v1/files/0190a5e0-0000-7000-8000-000000000001/annotations/0190a5e0-0000-7000-8000-00000000000b";
+const COMMENTS: &str = "/v1/files/0190a5e0-0000-7000-8000-000000000001/comments";
+const COMMENT: &str =
+    "/v1/files/0190a5e0-0000-7000-8000-000000000001/comments/0190a5e0-0000-7000-8000-00000000000c";
+
+/// The authenticated phase-3 endpoints: metadata, schemas, labels, annotations and comments.
+fn metadata_endpoints() -> Vec<Endpoint> {
+    use Method as M;
+    use Permission as P;
+    use Scope::{Admin as SA, Read as SR, Write as SW};
+    let anchor = r#"{"anchor":{"type":"text_range","start":0,"end":4},"body":{"text":"x"}}"#;
+    vec![
+        ep(M::GET, METADATA, SR),
+        ep(M::PUT, METADATA, SW).json(r#"{"status":"signed"}"#),
+        Endpoint {
+            body: Some(("application/merge-patch+json", r#"{"status":null}"#)),
+            ..ep(M::PATCH, METADATA, SW)
+        },
+        ep(M::DELETE, METADATA, SW),
+        ep(M::GET, "/v1/metadata-schemas", SR),
+        ep(M::POST, "/v1/metadata-schemas", SA)
+            .json(r#"{"namespace":"legal.contract","schema":{"type":"object"}}"#)
+            .needs(P::AdminMetadataSchemas, [true, false, false]),
+        ep(M::GET, "/v1/metadata-schemas/legal.contract", SR),
+        ep(M::GET, "/v1/labels", SR),
+        ep(M::POST, "/v1/labels", SW).json(r##"{"name":"finance","color":"#2e7d32"}"##),
+        ep(M::PATCH, LABEL, SW).json(r#"{"name":"money"}"#),
+        ep(M::DELETE, LABEL, SW),
+        ep(M::PUT, FILE_LABEL, SW),
+        ep(M::DELETE, FILE_LABEL, SW),
+        ep(M::GET, ANNOTATIONS, SR),
+        ep(M::POST, ANNOTATIONS, SW).json(anchor),
+        ep(M::GET, ANNOTATION, SR),
+        ep(M::PATCH, ANNOTATION, SW).json(r#"{"resolved":true}"#),
+        ep(M::DELETE, ANNOTATION, SW),
+        ep(M::GET, COMMENTS, SR),
+        ep(M::POST, COMMENTS, SW).json(r#"{"body":"hello"}"#),
+        ep(M::GET, COMMENT, SR),
+        ep(M::PATCH, COMMENT, SW).json(r#"{"resolved":true}"#),
+        ep(M::DELETE, COMMENT, SW),
+    ]
 }
 
 const PERMISSION: &str = "/v1/files/0190a5e0-0000-7000-8000-000000000001/permissions/0190a5e0-0000-7000-8000-000000000006";

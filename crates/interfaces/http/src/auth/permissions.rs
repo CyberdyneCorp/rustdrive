@@ -43,3 +43,7 @@ permission_marker!(
     /// `drive.admin.groups`.
     AdminGroups => Some(Permission::AdminGroups)
 );
+permission_marker!(
+    /// `drive.admin.metadata_schemas`.
+    AdminMetadataSchemas => Some(Permission::AdminMetadataSchemas)
+);

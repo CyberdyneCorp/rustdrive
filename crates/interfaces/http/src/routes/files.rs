@@ -7,19 +7,20 @@ use rustdrive_api_types::files::{
     CopyFileRequest, File, FileKind, FileList, GetFileQuery, ListFilesQuery, OrderBy,
     UpdateFileRequest,
 };
-use rustdrive_application::AppError;
 use rustdrive_application::ports::page::{Page, PageCursor, PageRequest};
 use rustdrive_application::ports::tree_repo::{ChildOrder, ChildOrderKey, ChildQuery};
 use rustdrive_application::usecases::tree::{self as uc, NodeView};
+use rustdrive_application::{AppError, ErrorCode};
 use rustdrive_domain::{Node, NodeId, NodeKind};
 
 use super::prelude::*;
 use crate::conventions::{EntityTag, Fields, IfMatch, PageTokens, QueryBinding, Tagged};
 use crate::state::AppState;
 
-/// List a folder's children.
+/// List a folder's children, or search.
 ///
-/// Folders first by default, then by `orderBy`; trashed children only with `trashed=true`.
+/// Exactly one of `parentId` and `q`. With `parentId`: folders first by default, then by
+/// `orderBy`; trashed children only with `trashed=true`.
 /// Only children the caller can read are listed. In a folder the caller cannot read (they hold
 /// grants on some children only) a page can be short, even empty, while `nextPageToken` is
 /// present: only a missing `nextPageToken` ends the listing. A folder the caller cannot read and
@@ -31,7 +32,7 @@ use crate::state::AppState;
     operation_id = "listFiles",
     params(ListFilesQuery),
     responses(
-        (status = 200, description = "One page of children", body = FileList),
+        (status = 200, description = "One page of children or search results", body = FileList),
         (status = "default", description = "Error", body = Problem, content_type = "application/problem+json"),
     ),
     security(("bearer" = ["rustdrive:read"])),
@@ -43,12 +44,13 @@ pub(crate) async fn list_files(
     ApiQuery(query): ApiQuery<ListFilesQuery>,
 ) -> ApiResult<impl IntoResponse> {
     let fields = Fields::parse(query.fields.as_deref())?;
-    let child_query = child_query(&query);
-    let binding = list_binding(&query, child_query);
+    let parent = listed_folder(&query)?;
+    let child_query = child_query(&query)?;
+    let binding = list_binding(parent, child_query);
     let now = app.services.clock.now();
     let after = tokens.verify_opt(ctx.tenant, &binding, query.page_token.as_deref(), now)?;
     let cmd = uc::ListChildren {
-        parent: NodeId::from_uuid(query.parent_id),
+        parent,
         query: child_query,
         page: page_request(after, query.page_size),
     };
@@ -59,26 +61,57 @@ pub(crate) async fn list_files(
     fields.respond_items(&list, "files")
 }
 
-fn child_query(query: &ListFilesQuery) -> ChildQuery {
+/// The folder a listing reads (decision C9): exactly one of `parentId` and `q`, and search is
+/// not implemented yet (W3-SEARCH, 501 until then).
+fn listed_folder(query: &ListFilesQuery) -> ApiResult<NodeId> {
+    match (query.parent_id, query.q.as_deref()) {
+        (Some(parent), None) => Ok(NodeId::from_uuid(parent)),
+        (None, Some(_)) => Err(search_query_error(query)),
+        _ => Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "send exactly one of `parentId` (list a folder) and `q` (search)",
+        )),
+    }
+}
+
+/// A search request's error until search lands: 400 for the folder-listing parameters it does
+/// not take, 501 otherwise.
+fn search_query_error(query: &ListFilesQuery) -> ApiError {
+    if query.trashed.is_some() || query.folders_first.is_some() {
+        return ApiError::new(
+            ErrorCode::InvalidRequest,
+            "`trashed` and `foldersFirst` do not apply to a search; use the `trashed` term",
+        );
+    }
+    ApiError::not_implemented("search (`q`)")
+}
+
+fn child_query(query: &ListFilesQuery) -> ApiResult<ChildQuery> {
     let key = match query.order_by.unwrap_or_default() {
         OrderBy::Name => ChildOrderKey::Name,
         OrderBy::ModifiedTime => ChildOrderKey::Modified,
         OrderBy::Size => ChildOrderKey::Size,
+        OrderBy::CreatedTime => {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "`createdTime` orders search results only",
+            ));
+        }
     };
-    ChildQuery {
+    Ok(ChildQuery {
         order: ChildOrder {
             key,
             descending: query.descending.unwrap_or(false),
             folders_first: query.folders_first.unwrap_or(true),
         },
         trashed: query.trashed.unwrap_or(false),
-    }
+    })
 }
 
 /// A page token only continues the listing (folder, order and filter) that issued it.
-fn list_binding(query: &ListFilesQuery, child: ChildQuery) -> QueryBinding {
+fn list_binding(parent: NodeId, child: ChildQuery) -> QueryBinding {
     QueryBinding::new("files.list")
-        .param("parentId", &query.parent_id.to_string())
+        .param("parentId", &parent.to_string())
         .param("orderBy", &format!("{:?}", child.order.key))
         .param("descending", &child.order.descending.to_string())
         .param("foldersFirst", &child.order.folders_first.to_string())
@@ -260,5 +293,7 @@ pub(crate) fn file_dto(view: &NodeView) -> File {
         created_by: node.created_by.as_str().to_owned(),
         created_at: node.created_at,
         modified_at: node.updated_at,
+        labels: None,
+        metadata: None,
     }
 }

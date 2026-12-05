@@ -109,5 +109,7 @@ fn file_dto(uploaded: Uploaded) -> File {
         created_by: created_by.as_str().to_owned(),
         created_at,
         modified_at: updated_at,
+        labels: None,
+        metadata: None,
     }
 }
