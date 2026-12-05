@@ -2,6 +2,7 @@
 	import { tick } from 'svelte';
 	import type { Suggestion } from '$lib/models/search/suggest';
 	import type { SearchVM } from '$lib/viewmodels/search/SearchVM.svelte';
+	import ErrorPanel from '../ErrorPanel.svelte';
 
 	interface Props {
 		vm: SearchVM;
@@ -97,6 +98,8 @@
 		<pre data-testid="query-error-mark">{vm.queryError.before}<mark>{vm.queryError.at || ' '}</mark>{vm.queryError.after}</pre>
 	</div>
 {/if}
+<!-- Other failures of a search, shown whether or not results are up, with a retry when transient. -->
+<ErrorPanel presenter={vm.errors} />
 
 <style>
 	.search {

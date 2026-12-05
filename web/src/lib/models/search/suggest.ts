@@ -37,9 +37,14 @@ function wordBounds(query: string, caret: number): { from: number; to: number } 
 	return { from, to };
 }
 
-/** Whether `index` is inside a quoted string (an odd number of quotes before it). */
+/** Whether `index` is inside a quoted string; in one, `\` escapes the next character (as the lexer has it). */
 function insideQuotes(query: string, index: number): boolean {
-	return (query.slice(0, index).match(/"/g)?.length ?? 0) % 2 === 1;
+	let quoted = false;
+	for (let i = 0; i < index; i += 1) {
+		if (quoted && query[i] === '\\') i += 1;
+		else if (query[i] === '"') quoted = !quoted;
+	}
+	return quoted;
 }
 
 /** What choosing a field inserts: where its term continues, or the name and a space. */

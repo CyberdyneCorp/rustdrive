@@ -61,10 +61,13 @@ export class FileLabelsVM {
 		this.attached = [];
 		this.readOnly = false;
 		this.inputError = null;
-		const loaded = await this.errors.run(() => Promise.all([this.#api.labelsOf(fileId), this.#api.listLabels()]));
-		if (generation !== this.#generation || !loaded) return;
-		this.attached = [...loaded[0]].sort(byName);
-		this.catalog = [...loaded[1]].sort(byName);
+		// The state is set inside the command, so the presenter's retry shows what it loaded.
+		await this.errors.run(async () => {
+			const [attached, catalog] = await Promise.all([this.#api.labelsOf(fileId), this.#api.listLabels()]);
+			if (generation !== this.#generation) return;
+			this.attached = [...attached].sort(byName);
+			this.catalog = [...catalog].sort(byName);
+		});
 	}
 
 	attach(label: Label): Promise<boolean> {

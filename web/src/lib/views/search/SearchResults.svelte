@@ -1,7 +1,6 @@
 <script lang="ts">
 	import type { Layout } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
 	import type { SearchVM } from '$lib/viewmodels/search/SearchVM.svelte';
-	import ErrorPanel from '../ErrorPanel.svelte';
 	import DriveItems, { type ItemActions } from '../drive/DriveItems.svelte';
 
 	interface Props {
@@ -15,7 +14,6 @@
 </script>
 
 <section class="results" aria-label="Search results">
-	<ErrorPanel presenter={vm.errors} />
 	<p class="summary">Results for <code>{vm.shown}</code></p>
 	<!-- No total: the API returns pages without counts, and a short page can still have a next one. -->
 	<DriveItems

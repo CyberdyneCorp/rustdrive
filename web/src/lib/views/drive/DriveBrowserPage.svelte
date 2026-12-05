@@ -50,6 +50,7 @@
 		const folder = folderId;
 		untrack(() => {
 			search.clear();
+			labels = null;
 			void browser.open(drive, folder);
 		});
 	});

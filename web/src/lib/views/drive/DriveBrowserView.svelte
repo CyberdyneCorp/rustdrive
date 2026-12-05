@@ -84,16 +84,16 @@
 		onLabels: onOpenLabels
 	});
 
-	/** Search results reload after a rename or star, which the operations only do for the folder. */
-	const searchActions: ItemActions = $derived({
-		...actions,
-		onRename: async (file, name) => {
-			const renamed = await ops.rename(file, name);
-			if (renamed) await search?.refresh();
-			return renamed;
-		},
-		onStar: (file) => void ops.toggleStar(file).then(() => search?.refresh())
-	});
+	/** On results, a rename or star goes through the search, which reruns once it succeeded. */
+	const searchActions: ItemActions = $derived(
+		search
+			? {
+					...actions,
+					onRename: (file, name) => search.afterChange(ops.rename(file, name)),
+					onStar: (file) => void search.afterChange(ops.toggleStar(file))
+				}
+			: actions
+	);
 
 	type Dialog = { kind: 'none' } | { kind: 'new-folder' } | { kind: 'move' | 'copy'; tree: DriveFolderTreeVM };
 	let dialog = $state<Dialog>({ kind: 'none' });

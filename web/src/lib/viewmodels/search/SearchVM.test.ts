@@ -128,6 +128,67 @@ describe('SearchVM', () => {
 		expect(vm.loading).toBe(false);
 	});
 
+	it('shows the results when a failed first search is retried', async () => {
+		const { vm, search } = await setup();
+		const real = search.search.bind(search);
+		search.search = () => Promise.reject(new ApiError({ status: 503, title: 'Unavailable', code: 'unavailable' }));
+		await run(vm, 'name ~ "q4"');
+		expect(vm.active).toBe(false);
+
+		search.search = real;
+		await vm.errors.retry();
+
+		expect(vm.errors.error).toBeNull();
+		expect(vm.active).toBe(true);
+		expect(vm.items.map((f) => f.id)).toEqual(['b', 'a']);
+	});
+
+	it('appends the page when a failed load more is retried', async () => {
+		const { vm, search } = await setup();
+		search.match = () => true;
+		const real = search.search.bind(search);
+		const paged: FakeSearchApi['search'] = (request) => real({ ...request, pageSize: 2 });
+		search.search = paged;
+		await run(vm, 'starred');
+		search.search = () => Promise.reject(new ApiError({ status: 503, title: 'Unavailable', code: 'unavailable' }));
+		await vm.loadMore();
+		expect(vm.items.map((f) => f.id)).toEqual(['c', 'b']);
+		expect(vm.loading).toBe(false);
+
+		search.search = paged;
+		await vm.errors.retry();
+
+		expect(vm.items.map((f) => f.id)).toEqual(['c', 'b', 'a']);
+		expect(vm.nextPageToken).toBeUndefined();
+	});
+
+	it('loads the next page once when load more is asked for twice', async () => {
+		const { vm, search } = await setup();
+		search.match = () => true;
+		const real = search.search.bind(search);
+		search.search = (request) => real({ ...request, pageSize: 2 });
+		await run(vm, 'starred');
+
+		await Promise.all([vm.loadMore(), vm.loadMore()]);
+
+		expect(search.requests.filter((r) => r.pageToken === '2')).toHaveLength(1);
+		expect(vm.items.map((f) => f.id)).toEqual(['c', 'b', 'a']);
+	});
+
+	it('reruns the search after a change to a result succeeded, not after a failed one', async () => {
+		const { vm, search } = await setup();
+		await run(vm, 'name ~ "q4"');
+		const sent = search.requests.length;
+
+		expect(await vm.afterChange(Promise.resolve(false))).toBe(false);
+		expect(search.requests).toHaveLength(sent);
+
+		search.files = search.files.filter((f) => f.id !== 'a');
+		expect(await vm.afterChange(Promise.resolve(true))).toBe(true);
+		expect(search.requests).toHaveLength(sent + 1);
+		expect(vm.items.map((f) => f.id)).toEqual(['b']);
+	});
+
 	it('pages by token and shows no count', async () => {
 		const { vm, search } = await setup();
 		search.match = () => true;
@@ -230,5 +291,24 @@ describe('SearchVM', () => {
 		expect(vm.errors.error).toBeNull();
 		await vm.submit();
 		expect(vm.active).toBe(true);
+	});
+
+	it('tries to load the suggestions again after a failed load', async () => {
+		const { vm, search } = await setup();
+		const fields = search.filterFields.bind(search);
+		search.filterFields = () => Promise.reject(new TypeError('offline'));
+		await vm.load();
+		vm.input('mod', 3);
+		expect(vm.suggestions).toBeNull();
+
+		search.filterFields = fields;
+		await vm.load();
+		vm.input('mod', 3);
+		expect(vm.suggestions?.items.map((s) => s.label)).toEqual(['modified']);
+
+		search.filterFields = () => Promise.reject(new TypeError('not called again'));
+		await vm.load();
+		vm.input('mod', 3);
+		expect(vm.suggestions?.items).toHaveLength(1);
 	});
 });

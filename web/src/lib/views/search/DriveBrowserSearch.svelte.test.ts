@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { FakeDriveApi } from '$lib/models/drive/FakeDriveApi';
 import { FakeLabelsApi } from '$lib/models/labels/FakeLabelsApi';
+import { ApiError } from '$lib/models/problem';
 import { FakeSearchApi } from '$lib/models/search/FakeSearchApi';
 import { FakeUploadService } from '$lib/models/upload/FakeUploadService';
 import { FakeTimers } from '$lib/testing/fakeTimers';
@@ -54,7 +55,7 @@ async function setup() {
 		onCloseLabels: () => (props.labels = null)
 	});
 	render(DriveBrowserView, props);
-	return { drive, report, finance, browser, search, labelsApi };
+	return { drive, report, finance, browser, search, searchApi, labelsApi };
 }
 
 async function searchFor(query: string) {
@@ -106,6 +107,25 @@ describe('drive browser search and labels', () => {
 		await searchFor('name ~ "nothing"');
 
 		expect(within(screen.getByRole('region', { name: 'Search results' })).getByText('No files match.')).toBeInTheDocument();
+	});
+
+	it('shows a failed first search with a retry that brings the results up', async () => {
+		const { searchApi } = await setup();
+		const real = searchApi.search.bind(searchApi);
+		searchApi.search = () => Promise.reject(new ApiError({ status: 503, title: 'Search is unavailable.', code: 'unavailable' }));
+
+		await searchFor('name ~ "q4"');
+
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain('Search is unavailable.');
+		expect(screen.queryByRole('region', { name: 'Search results' })).toBeNull();
+		expect(screen.getByRole('button', { name: 'Search' })).toBeEnabled();
+
+		searchApi.search = real;
+		await userEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+		const results = await screen.findByRole('region', { name: 'Search results' });
+		expect(within(results).getAllByRole('row')).toHaveLength(3);
+		expect(screen.queryByRole('alert')).toBeNull();
 	});
 
 	it('attaches and detaches labels from the labels panel, and the listing follows', async () => {

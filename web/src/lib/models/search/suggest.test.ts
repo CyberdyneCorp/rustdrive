@@ -33,6 +33,12 @@ describe('suggest', () => {
 		expect(suggest('size', 4, SOURCE)).toBeNull();
 	});
 
+	it('reads escaped quotes and backslashes in a value as the lexer does', () => {
+		expect(inserts(String.raw`name = "a\"b" AND mo`)).toEqual(['modified ']);
+		expect(inserts(String.raw`name = "a\\" AND mo`)).toEqual(['modified ']);
+		expect(inserts(String.raw`name = "a\" mo`)).toEqual([]);
+	});
+
 	it('uses the word around the caret and caps the list', () => {
 		const set = suggest('si AND x', 1, SOURCE)!;
 		expect(set).toMatchObject({ from: 0, to: 2 });

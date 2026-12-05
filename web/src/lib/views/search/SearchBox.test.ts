@@ -3,6 +3,7 @@ import { render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { FakeLabelsApi } from '$lib/models/labels/FakeLabelsApi';
+import { ApiError } from '$lib/models/problem';
 import { FakeSearchApi } from '$lib/models/search/FakeSearchApi';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { SearchVM } from '$lib/viewmodels/search/SearchVM.svelte';
@@ -35,6 +36,18 @@ describe('SearchBox', () => {
 
 		await userEvent.type(input, 'a)');
 		expect(screen.queryByRole('alert')).toBeNull();
+		expect(input.getAttribute('aria-invalid')).toBe('false');
+	});
+
+	it('shows a failure other than invalid_query in the error panel', async () => {
+		const { search, input } = await setup();
+		search.search = () => Promise.reject(new ApiError({ status: 503, title: 'Search is unavailable.', code: 'unavailable' }));
+
+		await userEvent.type(input, 'starred{Enter}');
+
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain('Search is unavailable.');
+		expect(within(alert).getByRole('button', { name: 'Retry' })).toBeEnabled();
 		expect(input.getAttribute('aria-invalid')).toBe('false');
 	});
 

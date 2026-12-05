@@ -66,6 +66,22 @@ describe('FileLabelsVM', () => {
 		expect(vm.attached.map((l) => l.name)).toEqual(['finance', 'legal']);
 	});
 
+	it('shows the labels when a failed open is retried', async () => {
+		const { api, vm } = await setup();
+		const labelsOf = api.labelsOf.bind(api);
+		api.labelsOf = () => Promise.reject(new ApiError({ status: 503, title: 'Unavailable', code: 'unavailable' }));
+		await vm.open('f');
+		expect(vm.errors.error).toMatchObject({ status: 503, retryable: true });
+		expect(vm.attached).toEqual([]);
+
+		api.labelsOf = labelsOf;
+		await vm.errors.retry();
+
+		expect(vm.errors.error).toBeNull();
+		expect(vm.attached.map((l) => l.name)).toEqual(['legal']);
+		expect(vm.available.map((l) => l.name)).toEqual(['finance']);
+	});
+
 	it('attaches a catalog label by name in any case, or creates it first', async () => {
 		const { api, vm } = await setup();
 

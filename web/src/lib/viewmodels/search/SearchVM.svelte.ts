@@ -88,16 +88,12 @@ export class SearchVM {
 	}
 
 	/**
-	 * Loads what suggestions draw on, once. Suggestions are an aid: when they cannot be loaded
-	 * the box still searches, so a failure here leaves them empty and is not shown.
+	 * Loads what suggestions draw on, once it succeeded. Suggestions are an aid: when they cannot
+	 * be loaded the box still searches, so a failure leaves them empty, is not shown, and the
+	 * next call (the next focus) tries again.
 	 */
 	load(): Promise<void> {
-		this.#sourceLoaded ??= Promise.all([
-			this.#api.filterFields().catch(() => []),
-			this.#labelNames()
-		]).then(([fields, labelNames]) => {
-			this.#source = { fields, labelNames };
-		});
+		this.#sourceLoaded ??= this.#loadSource();
 		return this.#sourceLoaded;
 	}
 
@@ -147,15 +143,32 @@ export class SearchVM {
 		if (this.shown !== null) await this.#first(this.shown);
 	}
 
+	/** Appends the next page; ignored while a page is loading. */
 	async loadMore(): Promise<void> {
 		const q = this.shown;
 		const pageToken = this.nextPageToken;
-		if (q === null || !pageToken) return;
+		if (q === null || !pageToken || this.loading) return;
 		const generation = this.#generation;
-		const page = await this.#run(q, pageToken);
-		if (generation !== this.#generation || !page || page instanceof InvalidQueryError) return;
-		this.items = [...this.items, ...page.items];
-		this.nextPageToken = page.nextPageToken;
+		this.loading = true;
+		await this.errors.run(async () => {
+			const page = await this.#fetch(q, pageToken);
+			// A page is appended once: not after a new search, nor when another load got it first.
+			if (generation !== this.#generation || pageToken !== this.nextPageToken) return;
+			if (page instanceof InvalidQueryError) return;
+			this.items = [...this.items, ...page.items];
+			this.nextPageToken = page.nextPageToken;
+		});
+		if (generation === this.#generation) this.loading = false;
+	}
+
+	/**
+	 * Runs `change` on a result (a rename or a star); once it succeeded the results are
+	 * searched again, since the item may no longer match or sort where it did.
+	 */
+	async afterChange(change: Promise<boolean>): Promise<boolean> {
+		const changed = await change;
+		if (changed) await this.refresh();
+		return changed;
 	}
 
 	/** Sorts by `orderBy`; choosing the current order again reverses it. The token starts over. */
@@ -190,25 +203,26 @@ export class SearchVM {
 		return false;
 	}
 
+	/** The first page of `q`; the presenter's retry re-runs all of it, state update included. */
 	async #first(q: string): Promise<void> {
 		const generation = ++this.#generation;
 		this.loading = true;
-		const page = await this.#run(q);
-		if (generation !== this.#generation) return;
-		this.loading = false;
-		if (page instanceof InvalidQueryError) this.#reject(q, page);
-		else if (page) this.#show(q, page);
+		await this.errors.run(async () => {
+			const page = await this.#fetch(q);
+			if (generation !== this.#generation) return;
+			if (page instanceof InvalidQueryError) this.#reject(q, page);
+			else this.#show(q, page);
+		});
+		if (generation === this.#generation) this.loading = false;
 	}
 
-	/** One page, or the query's rejection; other failures are shown and resolve to undefined. */
-	#run(q: string, pageToken?: string): Promise<Page<DriveFile> | InvalidQueryError | undefined> {
+	/** One page, or the query's rejection; other failures reject. */
+	#fetch(q: string, pageToken?: string): Promise<Page<DriveFile> | InvalidQueryError> {
 		const request = { q, pageToken, ...this.sort, withLabels: true };
-		return this.errors.run(() =>
-			this.#api.search(request).catch((error: unknown) => {
-				if (error instanceof InvalidQueryError) return error;
-				throw error;
-			})
-		);
+		return this.#api.search(request).catch((error: unknown) => {
+			if (error instanceof InvalidQueryError) return error;
+			throw error;
+		});
 	}
 
 	#show(q: string, page: Page<DriveFile>): void {
@@ -224,9 +238,19 @@ export class SearchVM {
 		if (this.query === q) this.queryError = markError(q, error);
 	}
 
+	async #loadSource(): Promise<void> {
+		let complete = true;
+		const failed = () => {
+			complete = false;
+			return [];
+		};
+		const [fields, labelNames] = await Promise.all([this.#api.filterFields().catch(failed), this.#labelNames().catch(failed)]);
+		this.#source = { fields, labelNames };
+		if (!complete) this.#sourceLoaded = null;
+	}
+
 	async #labelNames(): Promise<string[]> {
-		if (!this.#labels) return [];
-		const labels = await this.#labels.listLabels().catch(() => []);
+		const labels = (await this.#labels?.listLabels()) ?? [];
 		return labels.map((label) => label.name);
 	}
 }
