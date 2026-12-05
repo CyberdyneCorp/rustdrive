@@ -22,7 +22,7 @@ async function setup(access: Drive['access']) {
 	const drives = { getDrive: async (id: string) => ({ id, access }) as Drive };
 	const vm = new MetadataPanelVM({ metadata: api, drives, timers: new FakeTimers() });
 	await vm.open('f', 'd');
-	vm.select('legal.contract');
+	await vm.select('legal.contract');
 	render(MetadataPanel, { vm });
 	return { api, vm };
 }
@@ -76,5 +76,32 @@ describe('MetadataPanel', () => {
 		expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
 		expect(screen.queryByLabelText('New namespace')).toBeNull();
 		expect(screen.getByText('You can view this metadata but not change it.')).toBeInTheDocument();
+	});
+
+	it('marks required fields and links the namespace error to its input', async () => {
+		const { vm } = await setup('write');
+		const status = screen.getByLabelText('Status *');
+		const party = screen.getByLabelText('Party');
+
+		expect(status).toHaveAttribute('aria-required', 'true');
+		expect(party).toHaveAttribute('aria-required', 'false');
+		expect(status.id).not.toBe(party.id);
+
+		vm.addNamespace('legal');
+		const input = await screen.findByLabelText('New namespace');
+		await expect.poll(() => input.getAttribute('aria-invalid')).toBe('true');
+		expect(document.getElementById(input.getAttribute('aria-describedby')!)).toHaveTextContent('two lowercase segments');
+	});
+
+	it('disables Save after a 412 so the stale ETag is not sent again', async () => {
+		const { api } = await setup('write');
+		await userEvent.type(screen.getByLabelText('Party'), '!');
+		await api.putDocument('f', 'legal.contract', { status: 'signed', party: 'Theirs' });
+		const save = screen.getByRole('button', { name: 'Save' });
+
+		await userEvent.click(save);
+
+		await screen.findByRole('alert');
+		expect(save).toBeDisabled();
 	});
 });

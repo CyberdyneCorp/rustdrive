@@ -11,6 +11,7 @@
 	let { vm }: { vm: MetadataPanelVM } = $props();
 
 	let newNamespace = $state('');
+	const namespaceErrorId = $props.id();
 
 	function add(event: SubmitEvent) {
 		event.preventDefault();
@@ -30,16 +31,24 @@
 			<ul class="namespaces">
 				{#each vm.namespaces as namespace (namespace)}
 					<li>
-						<button type="button" aria-pressed={vm.selected === namespace} onclick={() => vm.select(namespace)}>{namespace}</button>
+						<button type="button" aria-pressed={vm.selected === namespace} onclick={() => void vm.select(namespace)}
+								>{namespace}{vm.hasDraft(namespace) ? ' (unsaved)' : ''}</button
+							>
 					</li>
 				{/each}
 			</ul>
 		{/if}
 		{#if vm.canWrite}
 			<form class="add" onsubmit={add}>
-				<input bind:value={newNamespace} aria-label="New namespace" placeholder="legal.contract" />
+				<input
+					bind:value={newNamespace}
+					aria-label="New namespace"
+					placeholder="legal.contract"
+					aria-invalid={vm.namespaceError ? 'true' : undefined}
+					aria-describedby={vm.namespaceError ? namespaceErrorId : undefined}
+				/>
 				<button type="submit">Add</button>
-				{#if vm.namespaceError}<p class="field-error">{vm.namespaceError}</p>{/if}
+				{#if vm.namespaceError}<p class="field-error" id={namespaceErrorId}>{vm.namespaceError}</p>{/if}
 			</form>
 		{/if}
 		{#if vm.selected && vm.editor}
@@ -55,7 +64,10 @@
 				{/if}
 				{#if vm.conflict}
 					<div class="conflict" role="alert">
-						<p>Someone changed this document since you opened it. Your edits are kept below; reload to see the latest version.</p>
+						<p>
+						Someone changed this document since you opened it. Your edits are kept below but cannot be saved over theirs; reload to
+						see the latest version.
+					</p>
 						<button type="button" onclick={() => void vm.reload()}>Reload latest</button>
 					</div>
 				{/if}
