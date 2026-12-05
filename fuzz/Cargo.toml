@@ -1,0 +1,29 @@
+# Fuzz targets for the filter-language parser (design D-3.3, decision C11). Not a workspace
+# member: `cargo fuzz` needs a nightly toolchain and libFuzzer. Run from the repository root:
+#
+#   cargo +nightly fuzz run parse_filter -- -max_total_time=600
+#
+# .github/workflows/fuzz.yml runs it on pull requests touching the parser and nightly.
+[package]
+name = "rustdrive-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.12"
+rustdrive-domain = { path = "../crates/domain" }
+
+# Its own workspace, so the main workspace's commands never build it.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "parse_filter"
+path = "fuzz_targets/parse_filter.rs"
+test = false
+doc = false
+bench = false
