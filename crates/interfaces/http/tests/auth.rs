@@ -598,6 +598,7 @@ fn sharing_endpoints() -> Vec<Endpoint> {
         .needs(P::AdminGroups, admin_only),
         ep(M::PUT, GROUP_MEMBER, SA).needs(P::AdminGroups, admin_only),
         ep(M::DELETE, GROUP_MEMBER, SA).needs(P::AdminGroups, admin_only),
+        ep(M::GET, "/v1/me", SR),
     ]
 }
 

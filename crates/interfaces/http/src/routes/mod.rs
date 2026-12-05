@@ -25,6 +25,7 @@ pub(crate) mod files_post;
 pub(crate) mod files_upload;
 pub(crate) mod labels;
 pub(crate) mod links;
+pub(crate) mod me;
 pub(crate) mod metadata;
 pub(crate) mod metadata_schemas;
 pub(crate) mod permissions;
@@ -61,7 +62,13 @@ pub(crate) fn api() -> Api {
     let api = OpenApiRouter::with_openapi(ApiDoc::openapi());
     let api = admin(drives_and_changes(uploads_and_versions(files(api))));
     let api = groups(public_links_and_requests(sharing(api)));
-    annotations_and_comments(metadata_and_labels(api))
+    let api = annotations_and_comments(metadata_and_labels(api));
+    caller(api)
+}
+
+/// Phase-4b `GET /v1/me` (4b C9).
+fn caller(api: Api) -> Api {
+    api.routes(routes!(me::get_me))
 }
 
 /// Phase-3 metadata, schemas and labels (W2-METADATA, W2-SCHEMAS, W2-LABELS).

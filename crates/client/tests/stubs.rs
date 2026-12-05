@@ -557,6 +557,7 @@ async fn every_documented_operation_reaches_its_route() {
     calls.extend(group_calls(&admin).await);
     calls.extend(metadata_calls(&member, &admin).await);
     calls.extend(annotation_calls(&member).await);
+    calls.push(("getMe", member.get_me().await.map(drop)));
 
     for (operation, result) in &calls {
         assert_reaches_route(operation, result);

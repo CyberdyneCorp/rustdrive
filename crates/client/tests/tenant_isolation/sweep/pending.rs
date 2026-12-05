@@ -1,4 +1,4 @@
-//! The grant, shared-with-me and group operations, called through the client with tenant A's
+//! The grant, shared-with-me, caller (`getMe`) and group operations, called through the client with tenant A's
 //! IDs: A's file and group are not found, and the listings leak nothing of A. (Every phase-2
 //! stream has landed, so no operation is a pending stub any more; links and file requests have
 //! their own modules.)
@@ -65,6 +65,14 @@ impl Attacker {
                 c.transfer_ownership(a.file, &transfer).await,
             ),
             no_leak("listSharedWithMe", c.list_shared_with_me(&page).await),
+            // The caller's own tenant ID is A's for mallory, so it is left out; everything
+            // else must describe the caller alone.
+            no_leak(
+                "getMe",
+                c.get_me()
+                    .await
+                    .map(|me| (me.subject, me.roles, me.permissions, me.scopes)),
+            ),
         ]
     }
 

@@ -801,6 +801,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Describe the caller: subject, tenant, product roles, effective permissions and token scopes. */
+        get: operations["getMe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/metadata-schemas": {
         parameters: {
             query?: never;
@@ -1530,6 +1547,26 @@ export interface components {
          * @enum {string}
          */
         LinkRole: "view" | "comment" | "edit";
+        /**
+         * @description The authenticated caller exactly as the request's authorization sees it. It says nothing
+         *     about other users.
+         */
+        Me: {
+            /** @description Effective product permissions, such as `drive.create_shared` or `drive.admin.audit`. */
+            permissions: string[];
+            /** @description Product roles in that tenant: `admin`, `member`, `guest`. */
+            roles: string[];
+            /** @description The token's Rustdrive scopes, such as `rustdrive:read`. */
+            scopes: string[];
+            /** @description The identity provider's subject (`sub`). */
+            subject: string;
+            /**
+             * Format: uuid
+             * @description The tenant the request runs in (the token's organization, or the one
+             *     `X-Rustdrive-Tenant` selected).
+             */
+            tenantId: string;
+        };
         /**
          * @description One namespace's document on a file or folder. The `ETag` header (and `etag`) changes on
          *     every write; send it in `If-Match` to update without overwriting someone else's change.
@@ -4175,6 +4212,35 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The caller */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Me"];
+                };
             };
             /** @description Error */
             default: {

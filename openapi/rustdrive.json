@@ -3918,6 +3918,44 @@
         ]
       }
     },
+    "/v1/me": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Describe the caller: subject, tenant, product roles, effective permissions and token scopes.",
+        "operationId": "getMe",
+        "responses": {
+          "200": {
+            "description": "The caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/metadata-schemas": {
       "get": {
         "tags": [
@@ -6374,6 +6412,49 @@
           "edit"
         ]
       },
+      "Me": {
+        "type": "object",
+        "description": "The authenticated caller exactly as the request's authorization sees it. It says nothing\nabout other users.",
+        "required": [
+          "subject",
+          "tenantId",
+          "roles",
+          "permissions",
+          "scopes"
+        ],
+        "properties": {
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Effective product permissions, such as `drive.create_shared` or `drive.admin.audit`."
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Product roles in that tenant: `admin`, `member`, `guest`."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The token's Rustdrive scopes, such as `rustdrive:read`."
+          },
+          "subject": {
+            "type": "string",
+            "description": "The identity provider's subject (`sub`)."
+          },
+          "tenantId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The tenant the request runs in (the token's organization, or the one\n`X-Rustdrive-Tenant` selected)."
+          }
+        }
+      },
       "MetadataDocument": {
         "type": "object",
         "description": "One namespace's document on a file or folder. The `ETag` header (and `etag`) changes on\nevery write; send it in `If-Match` to update without overwriting someone else's change.",
@@ -7520,6 +7601,10 @@
     {
       "name": "comments",
       "description": "Threaded comments with mentions"
+    },
+    {
+      "name": "account",
+      "description": "The caller"
     }
   ],
   "x-filter-fields": {

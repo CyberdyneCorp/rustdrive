@@ -28,6 +28,7 @@ mod groups;
 mod labels;
 mod links;
 mod local_files;
+mod me;
 mod metadata;
 mod pagination;
 pub mod resume;
