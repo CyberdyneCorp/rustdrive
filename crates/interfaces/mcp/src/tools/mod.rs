@@ -7,16 +7,23 @@
 //! for anything it cannot read, `forbidden` for what it reads but may not do, `unavailable`
 //! (retryable) when authorization cannot be decided, never a silent allow or denial.
 
+mod annotate;
+mod file_request;
 mod get_changes;
 mod get_metadata;
 mod list_folder;
+mod move_node;
 mod read_file;
 mod search;
+mod set_metadata;
+mod share;
+mod share_link;
+mod upload;
 
 use rmcp::model::{CallToolResult, JsonObject};
 use rustdrive_application::usecases::tree::NodeView;
 use rustdrive_application::{AppError, ErrorCode, RequestContext};
-use rustdrive_domain::{Node, NodeKind, Timestamp};
+use rustdrive_domain::{Node, NodeKind, Scope, Timestamp};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -55,6 +62,13 @@ async fn dispatch(
         "read_file" => read_file::run(state, ctx, parse(arguments)?).await,
         "get_metadata" => get_metadata::run(state, ctx, parse(arguments)?).await,
         "get_changes" => get_changes::run(state, ctx, parse(arguments)?).await,
+        "upload_file" => upload::run(state, ctx, parse(arguments)?).await,
+        "move" => move_node::run(state, ctx, parse(arguments)?).await,
+        "set_metadata" => set_metadata::run(state, ctx, parse(arguments)?).await,
+        "annotate" => annotate::run(state, ctx, parse(arguments)?).await,
+        "share" => share::run(state, ctx, parse(arguments)?).await,
+        "create_share_link" => share_link::run(state, ctx, parse(arguments)?).await,
+        "create_file_request" => file_request::run(state, ctx, parse(arguments)?).await,
         _ => Err(not_implemented(spec)),
     }
 }
@@ -100,6 +114,44 @@ pub(crate) fn app_error(err: &AppError) -> CallToolResult {
 /// `Ok` of a serializable value.
 pub(crate) fn to_value(value: &impl Serialize) -> ToolResult {
     serde_json::to_value(value).map_err(|e| app_error(&AppError::internal(e.to_string())))
+}
+
+/// The caller as the sharing use cases see it, for the sharing tools only.
+///
+/// Sharing tools need `rustdrive:share` (decision C4), while the sharing use cases, shared with
+/// REST where sharing is a write, ask for `rustdrive:write`. A token with `rustdrive:share` is
+/// therefore handed to them with `rustdrive:write` added; the context lives for that one call,
+/// so no other tool gains anything. Without `rustdrive:share` the call is refused here, whether
+/// or not the gate ran first. ReBAC still checks every node.
+pub(crate) fn sharing_ctx(ctx: &RequestContext) -> Result<RequestContext, CallToolResult> {
+    ctx.require_scope(Scope::Share)
+        .map_err(|err| app_error(&err))?;
+    let mut sharing = ctx.clone();
+    sharing.scopes.insert(Scope::Write);
+    Ok(sharing)
+}
+
+/// `days` from `now`; `None` without days. Zero days or more than the clock can count are
+/// `invalid_request`.
+pub(crate) fn expiry(
+    now: Timestamp,
+    days: Option<u32>,
+) -> Result<Option<Timestamp>, CallToolResult> {
+    let Some(days) = days else {
+        return Ok(None);
+    };
+    let invalid = || {
+        error_result(
+            ErrorCode::InvalidRequest,
+            "expiresInDays must be 1 or more days that fit the calendar",
+        )
+    };
+    if days == 0 {
+        return Err(invalid());
+    }
+    now.checked_add(time::Duration::days(i64::from(days)))
+        .map(Some)
+        .ok_or_else(invalid)
 }
 
 /// A file or folder as the tools describe it: no content, no internal state.
@@ -185,5 +237,37 @@ mod tests {
         let parsed = parse::<crate::inputs::ReadFileInput>(JsonObject::new());
         let result = parsed.err().map(|r| text_of(&r)).unwrap_or_default();
         assert!(result.contains("invalid_request"), "{result}");
+    }
+
+    fn caller(scopes: &[Scope]) -> RequestContext {
+        RequestContext {
+            tenant: rustdrive_domain::TenantId::from_uuid(Uuid::from_u128(1)),
+            subject: rustdrive_domain::SubjectId::new("agent"),
+            roles: std::collections::BTreeSet::new(),
+            permissions: std::collections::BTreeSet::new(),
+            scopes: scopes.iter().copied().collect(),
+            request_id: None,
+        }
+    }
+
+    #[test]
+    fn sharing_needs_the_share_scope_and_then_counts_as_a_write() {
+        let refused = sharing_ctx(&caller(&[Scope::Read, Scope::Write])).err();
+        let text = refused.map(|r| text_of(&r)).unwrap_or_default();
+        assert!(text.contains("insufficient_scope"), "{text}");
+
+        let sharing = sharing_ctx(&caller(&[Scope::Read, Scope::Share])).ok();
+        let scopes = sharing.map(|c| c.scopes.into_iter().collect::<Vec<_>>());
+        assert_eq!(scopes, Some(vec![Scope::Read, Scope::Write, Scope::Share]));
+    }
+
+    #[test]
+    fn expiry_counts_whole_days_and_refuses_zero_or_overflow() {
+        let now = Timestamp::UNIX_EPOCH;
+        assert_eq!(expiry(now, None).ok(), Some(None));
+        let week = expiry(now, Some(7)).ok().flatten();
+        assert_eq!(week, Some(now + time::Duration::days(7)));
+        assert!(expiry(now, Some(0)).is_err());
+        assert!(expiry(now, Some(u32::MAX)).is_err());
     }
 }
