@@ -111,6 +111,7 @@ pub(crate) fn status_of(code: ErrorCode) -> (StatusCode, WireCode) {
         C::SchemaViolation => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::SchemaViolation),
         C::InvalidAnchor => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::InvalidAnchor),
         C::InvalidMention => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::InvalidMention),
+        C::Locked => (StatusCode::LOCKED, WireCode::Locked),
     }
 }
 
@@ -208,6 +209,7 @@ mod tests {
             (ErrorCode::LinkGone, 410),
             (ErrorCode::RateLimited, 429),
             (ErrorCode::PasswordRequired, 401),
+            (ErrorCode::Locked, 423),
         ];
         for (code, status) in cases {
             assert_eq!(status_of(code).0.as_u16(), status, "{code:?}");

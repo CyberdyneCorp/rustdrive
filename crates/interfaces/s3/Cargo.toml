@@ -1,0 +1,29 @@
+[package]
+name = "rustdrive-s3"
+description = "S3-compatible interface (s3s) over the application core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+rustdrive-application.workspace = true
+rustdrive-domain.workspace = true
+s3s.workspace = true
+tower.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# SigV4 signing in tests/skeleton.rs.
+hmac.workspace = true
+sha2.workspace = true
+time.workspace = true

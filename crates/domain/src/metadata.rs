@@ -143,6 +143,36 @@ pub enum MetadataWriter {
     Hook(HookName),
     /// Rustdrive itself.
     System,
+    /// The S3 or WebDAV interface: writes only its own namespaces (decision C11 of D-4a.6).
+    Protocol(Protocol),
+}
+
+/// A protocol interface that owns metadata namespaces: `s3.*` belongs to S3 (`s3.tags`,
+/// `s3.meta`), `dav.*` to WebDAV (`dav.props`). Only that protocol writes them; everyone with
+/// `read` reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Protocol {
+    S3,
+    Dav,
+}
+
+impl Protocol {
+    pub const ALL: [Protocol; 2] = [Protocol::S3, Protocol::Dav];
+
+    /// The namespace prefix the protocol owns.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Protocol::S3 => "s3",
+            Protocol::Dav => "dav",
+        }
+    }
+
+    /// The protocol owning `namespace`, if any.
+    pub fn owning(namespace: &Namespace) -> Option<Protocol> {
+        Self::ALL
+            .into_iter()
+            .find(|p| p.prefix() == namespace.prefix())
+    }
 }
 
 impl MetadataWriter {
@@ -151,6 +181,8 @@ impl MetadataWriter {
     /// - `system.labels` is written by nobody: labels change through the label catalog;
     /// - `hook.<name>` only by `Hook(name)`;
     /// - other `system.*` namespaces only by `System`;
+    /// - `s3.*` and `dav.*` only by their `Protocol` (and `System`); a protocol writes nothing
+    ///   but its own;
     /// - every other namespace by `User` and `System`; a hook writes nothing but its own.
     ///
     /// Reading follows node access alone: every namespace is readable with `read`.
@@ -158,9 +190,16 @@ impl MetadataWriter {
         if namespace.is_virtual() {
             return false;
         }
+        if let Some(owner) = Protocol::owning(namespace) {
+            return matches!(self, MetadataWriter::System)
+                || matches!(self, MetadataWriter::Protocol(p) if *p == owner);
+        }
         match (self, namespace.prefix()) {
             (MetadataWriter::Hook(hook), Namespace::HOOK) => hook.as_str() == namespace.name(),
-            (MetadataWriter::Hook(_), _) | (_, Namespace::HOOK) => false,
+            // A protocol writes nothing but its own namespaces (handled above).
+            (MetadataWriter::Hook(_) | MetadataWriter::Protocol(_), _) | (_, Namespace::HOOK) => {
+                false
+            }
             (MetadataWriter::System, _) => true,
             (MetadataWriter::User, prefix) => prefix != Namespace::SYSTEM,
         }
@@ -331,6 +370,44 @@ mod tests {
         for writer in [MetadataWriter::User, MetadataWriter::System, hook("labels")] {
             assert!(!writer.may_write(&labels), "{writer:?}");
         }
+    }
+
+    #[test]
+    fn protocol_namespaces_are_written_only_by_their_protocol() {
+        let s3 = MetadataWriter::Protocol(Protocol::S3);
+        let dav = MetadataWriter::Protocol(Protocol::Dav);
+        let cases = [
+            (&s3, "s3.tags", true),
+            (&s3, "s3.meta", true),
+            (&s3, "dav.props", false),
+            (&s3, "legal.contract", false),
+            (&s3, "system.audit", false),
+            (&s3, "hook.exif", false),
+            (&dav, "dav.props", true),
+            (&dav, "s3.tags", false),
+            (&dav, "legal.contract", false),
+            (&MetadataWriter::User, "s3.tags", false),
+            (&MetadataWriter::User, "dav.props", false),
+            (&MetadataWriter::System, "s3.meta", true),
+            (&hook("s3"), "s3.tags", false),
+        ];
+        for (writer, namespace, allowed) in cases {
+            assert_eq!(
+                writer.may_write(&ns(namespace)),
+                allowed,
+                "{writer:?} {namespace}"
+            );
+        }
+        let err = MetadataWriter::User.ensure_may_write(&ns("dav.props"));
+        assert_eq!(err, Err(DomainError::NamespaceNotWritable));
+    }
+
+    #[test]
+    fn protocols_own_their_prefix() {
+        assert_eq!(Protocol::owning(&ns("s3.tags")), Some(Protocol::S3));
+        assert_eq!(Protocol::owning(&ns("dav.props")), Some(Protocol::Dav));
+        assert_eq!(Protocol::owning(&ns("s3x.tags")), None);
+        assert_eq!(Protocol::owning(&ns("legal.s3")), None);
     }
 
     #[test]

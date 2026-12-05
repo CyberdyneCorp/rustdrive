@@ -12,10 +12,13 @@ pub mod conventions;
 pub mod event_bus;
 pub mod jobs;
 pub mod kms;
+pub mod mcp;
 pub mod outbox;
 pub mod postgres;
 pub mod rate_limiter;
 pub mod virus_scan;
+// Phase 4a.
+pub mod credentials;
 
 use std::sync::Arc;
 

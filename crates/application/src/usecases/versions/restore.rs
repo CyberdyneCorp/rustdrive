@@ -5,7 +5,7 @@ use rustdrive_domain::{Access, BlobState, EventKind, NewEvent, Scope, Version, V
 use super::{VersionRef, VersionView, ensure_live, load_file, load_version};
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
-use crate::usecases::{Services, access};
+use crate::usecases::{Services, access, locks};
 
 /// Makes a new current version that references the restored version's blob (reference count
 /// +1), so history stays intact, and records `version.created`. The new version has no label
@@ -25,6 +25,7 @@ pub async fn restore_version(
     let mut tx = s.uow.begin().await?;
     let mut node = load_file(tx.as_mut(), ctx.tenant, target.file, true).await?;
     ensure_live(&node)?;
+    locks::ensure_writable(tx.as_mut(), ctx, node.id, s.clock.now()).await?;
     let old = load_version(tx.as_mut(), &node, target.version).await?;
     let blob = tx
         .blobs()

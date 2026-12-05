@@ -2,8 +2,8 @@
 
 ## 1. Access keys and app passwords
 
-- [ ] 1.1 Add migration for `access_keys` and `bucket_aliases`; verify `sqlx migrate run` succeeds on the compose stack and `cargo sqlx prepare --check` passes
-- [ ] 1.2 Add the `CredentialStore` port and `CredentialScope` type in `application`; verify unit tests with an in-memory fake cover create, list, revoke, expiry
+- [x] 1.1 Add migration for `access_keys` and `bucket_aliases`; verify `sqlx migrate run` succeeds on the compose stack and `cargo sqlx prepare --check` passes
+- [x] 1.2 Add the `CredentialStore` port and `CredentialScope` type in `application`; verify unit tests with an in-memory fake cover create, list, revoke, expiry
 - [ ] 1.3 Implement the Postgres adapter, sealing S3 secrets with the tenant KEK and hashing app passwords with Argon2id; verify integration tests show the secret column never holds plaintext
 - [ ] 1.4 Add `POST/GET/DELETE /v1/access-keys` with utoipa docs; verify API tests cover create (secret shown once), list without secrets, guest `403`, scope root not readable `403`, cross-user revoke `404`
 - [ ] 1.5 Map a credential to a `Principal` + scope, with per-node cache eviction on `access_key.revoked`; verify a two-node test where a key revoked on node A fails on node B on the next request

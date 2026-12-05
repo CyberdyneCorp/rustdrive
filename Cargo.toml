@@ -16,12 +16,15 @@ members = [
     "crates/cli",
     "crates/blob-conformance",
     "crates/tui",
+    "crates/interfaces/s3",
+    "crates/interfaces/webdav",
+    "crates/interfaces/mcp",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.96"
 license = "LicenseRef-Proprietary"
 publish = false
 
@@ -41,6 +44,8 @@ rustdrive-http = { version = "0.1.0", path = "crates/interfaces/http" }
 rustdrive-client = { version = "0.1.0", path = "crates/client" }
 rustdrive-tui = { version = "0.1.0", path = "crates/tui" }
 rustdrive-blob-conformance = { version = "0.1.0", path = "crates/blob-conformance" }
+rustdrive-mcp = { version = "0.1.0", path = "crates/interfaces/mcp" }
+rustdrive-cli = { version = "0.1.0", path = "crates/cli" }
 # Runtime and plumbing
 anyhow = "1.0.105"
 async-trait = "0.1.92"
@@ -103,6 +108,21 @@ ipnet = "2.12.3"
 # (`rustdrive_domain::metadata::merge_patch`); `libfuzzer-sys` is declared in `fuzz/`, outside
 # the workspace.
 jsonschema = { version = "0.64.1", default-features = false }
+# Phase 4a (S3 and WebDAV). `s3s` parses, verifies (SigV4) and serializes S3 over hyper 1;
+# `dav-server` handles the WebDAV methods, properties and `If` headers. dav-server's default
+# features bring its local filesystem and in-memory lock system, which rustdrive never uses
+# (D-4a.3), so only `proppatch` (dead properties, stored in `dav.props`) is kept. s3s 0.17
+# declares rust-version 1.96, which sets the workspace `rust-version`.
+rustdrive-s3 = { version = "0.1.0", path = "crates/interfaces/s3" }
+rustdrive-webdav = { version = "0.1.0", path = "crates/interfaces/webdav" }
+s3s = "0.17.0"
+dav-server = { version = "0.12.0", default-features = false, features = ["proppatch"] }
+# Phase 4b (MCP and CLI). rmcp's streamable-HTTP server runs stateless with JSON responses
+# (decision D-4b.5 C2); tool input schemas derive from Rust types through schemars (C4).
+# `keyring` stays in crates/client/Cargo.toml, where W1-CLIENT declared it.
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-streamable-http-server"] }
+schemars = { version = "1.2.3", features = ["uuid1"] }
+indicatif = "0.18.6"
 
 [workspace.lints.cargo]
 # Phase-1 dependencies are declared up front so parallel streams never edit this file; crates

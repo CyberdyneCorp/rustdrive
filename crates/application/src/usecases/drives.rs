@@ -7,8 +7,8 @@
 //! cannot manage is 403 (decision A15), and both write an `authz.denied` event (decision A5).
 
 use rustdrive_domain::{
-    Access, Drive, DriveId, DriveKind, DriveMember, DriveRole, EventKind, NewEvent, NodeId,
-    NodeName, Permission, Scope, SubjectId, TenantId,
+    Access, Drive, DriveId, DriveKind, DriveMember, DriveRole, DriveSlug, EventKind, NewEvent,
+    NodeId, NodeName, Permission, Scope, SubjectId, TenantId,
 };
 
 use crate::context::RequestContext;
@@ -82,11 +82,13 @@ pub async fn create_shared_drive(
     access::require_permission(s, ctx, Permission::CreateSharedDrive).await?;
     let name = NodeName::parse(name)?;
     let at = s.clock.now();
+    let mut tx = s.uow.begin().await?;
     let drive = Drive {
         id: DriveId::from_uuid(s.ids.next()),
         tenant: ctx.tenant,
         kind: DriveKind::Shared,
         name: name.as_str().to_owned(),
+        slug: free_slug(tx.as_mut(), ctx.tenant, name.as_str()).await?,
         root: NodeId::from_uuid(s.ids.next()),
         created_by: ctx.subject.clone(),
         created_at: at,
@@ -99,7 +101,6 @@ pub async fn create_shared_drive(
         added_by: ctx.subject.clone(),
         added_at: at,
     };
-    let mut tx = s.uow.begin().await?;
     if !tx.drives().insert_if_absent(&drive).await? {
         return Err(AppError::internal("a new shared drive was not inserted"));
     }
@@ -116,7 +117,23 @@ pub async fn create_shared_drive(
     })
 }
 
-/// Renames a shared drive (organizers only) and records `drive.updated`.
+/// The slug a new shared drive named `name` gets: derived from the name, with the first `-n`
+/// suffix that is neither a drive slug nor a bucket alias, since both share the bucket
+/// namespace (decision C6 of D-4a.6). A concurrent creation that takes it first makes the
+/// insert fail with `conflict`; the client retries.
+async fn free_slug(tx: &mut dyn Tx, tenant: TenantId, name: &str) -> Result<DriveSlug, AppError> {
+    let base = DriveSlug::from_name(name);
+    let mut taken = tx.drives().slugs_like(tenant, &base).await?;
+    loop {
+        let candidate = base.first_free(&taken);
+        if tx.bucket_aliases().get(tenant, &candidate).await?.is_none() {
+            return Ok(candidate);
+        }
+        taken.push(candidate);
+    }
+}
+
+/// Renames a shared drive (organizers only) and records `drive.updated`. The slug stays.
 pub async fn rename_drive(
     s: &Services,
     ctx: &RequestContext,
@@ -340,10 +357,12 @@ fn member_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustdrive_domain::Role;
+    use rustdrive_domain::{BucketAlias, Role};
 
     use crate::error::ErrorCode;
     use crate::fakes::FakeWorld;
+    use crate::ports::Clock;
+    use crate::uow::UnitOfWork;
 
     fn guest(world: &FakeWorld, subject: &str) -> RequestContext {
         let mut ctx = world.ctx(subject);
@@ -380,6 +399,30 @@ mod tests {
         let events = world.uow.events_of(EventKind::DriveCreated).await;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].drive, Some(view.drive.id));
+    }
+
+    #[tokio::test]
+    async fn a_new_drive_slug_steps_over_bucket_aliases() {
+        let world = FakeWorld::new();
+        let (_, root) = world.personal_drive("olga").await;
+        let mut tx = world.uow.begin().await.unwrap();
+        for name in ["docs", "docs-2"] {
+            let alias = BucketAlias {
+                tenant: world.tenant(),
+                name: DriveSlug::parse(name).unwrap(),
+                node: root.id,
+                created_by: SubjectId::new("olga"),
+                created_at: world.clock.now(),
+            };
+            assert!(tx.bucket_aliases().insert(&alias).await.unwrap());
+        }
+        tx.commit().await.unwrap();
+
+        let view = create_shared_drive(&world.services, &world.ctx("olga"), "Docs".into())
+            .await
+            .unwrap();
+
+        assert_eq!(view.drive.slug.as_str(), "docs-3");
     }
 
     #[tokio::test]

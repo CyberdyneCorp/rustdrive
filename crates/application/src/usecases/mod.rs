@@ -25,6 +25,13 @@ pub mod tree;
 pub mod upload;
 pub mod versions;
 pub mod virus_scan;
+// Phase 4a (S3 and WebDAV).
+pub mod access_keys;
+pub mod bucket_aliases;
+pub mod dav_locks;
+pub mod locks;
+pub mod object_paths;
+pub mod s3_multipart;
 
 use std::sync::Arc;
 use std::time::Duration;

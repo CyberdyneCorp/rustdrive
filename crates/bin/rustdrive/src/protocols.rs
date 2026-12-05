@@ -1,0 +1,72 @@
+//! The s3 and dav roles (phase 4a): each serves its protocol on its own listener over the same
+//! use cases as the api role, authenticating with access keys and app passwords through the
+//! credential authenticator (`wiring::credentials`).
+
+use std::sync::Arc;
+
+use anyhow::Context;
+use rustdrive_postgres::Database;
+use rustdrive_s3::S3Gateway;
+use rustdrive_webdav::DavGateway;
+use tokio::net::TcpListener;
+
+use crate::config::Config;
+use crate::wiring;
+
+/// What a role's runner returns: the serving future, once its listener is bound.
+type Serving = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
+
+pub async fn run_s3(
+    config: &Config,
+    db: &Database,
+    stopped: impl Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<Serving> {
+    let blobs = Arc::new(wiring::blob::blob_store(config)?);
+    let services = wiring::app_state(config, db, blobs)?.services;
+    let credentials = wiring::credentials::authenticator(config, db);
+    let gateway = S3Gateway::new(services, credentials, config.s3.gateway_settings());
+    let addr = config.s3.listen;
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("bind s3 listener on {addr}"))?;
+    tracing::info!(%addr, "s3 listening");
+    let app = rustdrive_s3::router(gateway);
+    Ok(Box::pin(async move {
+        rustdrive_http::serve(listener, app, stopped)
+            .await
+            .context("s3 server")
+    }))
+}
+
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 1"
+)]
+pub async fn run_dav(
+    config: &Config,
+    db: &Database,
+    stopped: impl Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<Serving> {
+    let blobs = Arc::new(wiring::blob::blob_store(config)?);
+    let services = wiring::app_state(config, db, blobs)?.services;
+    let credentials = wiring::credentials::authenticator(config, db);
+    let gateway = DavGateway::new(services, credentials, config.dav.gateway_settings());
+    if config.dav.allow_insecure_http {
+        // Decision C13: development only, and said so at every start.
+        tracing::warn!(
+            "dav.allow_insecure_http is set: WebDAV accepts app passwords over plain HTTP; \
+             never use this in production"
+        );
+    }
+    let addr = config.dav.listen;
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("bind dav listener on {addr}"))?;
+    tracing::info!(%addr, "dav listening");
+    let app = rustdrive_webdav::router(gateway);
+    Ok(Box::pin(async move {
+        rustdrive_http::serve(listener, app, stopped)
+            .await
+            .context("dav server")
+    }))
+}

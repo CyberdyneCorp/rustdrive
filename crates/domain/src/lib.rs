@@ -8,6 +8,7 @@ pub mod access;
 pub mod annotation;
 pub mod blob;
 pub mod comment;
+pub mod credential;
 pub mod drive;
 pub mod error;
 pub mod event;
@@ -16,6 +17,7 @@ pub mod group;
 pub mod ids;
 pub mod label;
 pub mod link;
+pub mod lock;
 pub mod metadata;
 pub mod name;
 pub mod node;
@@ -32,19 +34,21 @@ pub use access::{Access, Permission, Role, Scope};
 pub use annotation::{Anchor, Annotation, AnnotationBody, Resolution, ensure_annotatable};
 pub use blob::{Blob, BlobState, Locator};
 pub use comment::{Comment, CommentBody, thread_of};
-pub use drive::{Drive, DriveKind, DriveMember, DriveRole};
+pub use credential::{Credential, CredentialKind, CredentialSecret, KeyId};
+pub use drive::{BucketAlias, Drive, DriveKind, DriveMember, DriveRole, DriveSlug};
 pub use error::{AnchorError, DomainError};
 pub use event::{Event, EventKind, EventSeq, FeedVisibility, NewEvent};
 pub use file_request::{FileRequest, RequestGone, RequestUpload, UploadLimits, UploadRefused};
 pub use group::{Group, GroupMember, GroupSummary, valid_group_name};
 pub use ids::{
     AnnotationId, BlobId, CommentId, DriveId, FileRequestId, GroupId, JobId, LabelId, LinkId,
-    NodeId, OrgId, PermissionId, ReceiptId, SubjectId, TenantId, UploadId, VersionId,
+    MultipartId, NodeId, OrgId, PermissionId, ReceiptId, SubjectId, TenantId, UploadId, VersionId,
 };
 pub use label::{Label, LabelColor, LabelName};
 pub use link::{LinkGone, LinkGrant, LinkRole, ShareLink, TokenHash, within_subtree};
+pub use lock::{DavLock, LockDepth, LockScope, LockToken};
 pub use metadata::{
-    HookName, MetadataDoc, MetadataEntry, MetadataSchema, MetadataWriter, Namespace,
+    HookName, MetadataDoc, MetadataEntry, MetadataSchema, MetadataWriter, Namespace, Protocol,
 };
 pub use name::NodeName;
 pub use node::{NewNode, Node, NodeKind, Trash};

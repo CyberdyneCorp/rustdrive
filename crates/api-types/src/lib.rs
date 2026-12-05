@@ -14,10 +14,15 @@ pub mod files;
 pub mod headers;
 pub mod labels;
 pub mod links;
+pub mod me;
 pub mod metadata;
+pub mod oauth;
 pub mod problem;
 pub mod sharing;
 pub mod versions;
+// Phase 4a.
+pub mod access_keys;
+pub mod bucket_aliases;
 
 pub use problem::{ErrorCode, Problem, SchemaViolation};
 

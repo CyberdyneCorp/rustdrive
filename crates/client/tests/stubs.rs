@@ -9,12 +9,14 @@ mod support;
 use std::collections::BTreeSet;
 
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_client::types::access_keys::{AccessKeyKind, CreateAccessKeyRequest};
 use rustdrive_client::types::admin::{
     AuditQuery, ListJobsQuery, ShredRequest, ShredTarget, VerifyAuditRequest,
 };
 use rustdrive_client::types::annotations::{
     CreateAnnotationRequest, ListAnnotationsQuery, UpdateAnnotationRequest,
 };
+use rustdrive_client::types::bucket_aliases::CreateBucketAliasRequest;
 use rustdrive_client::types::changes::ListChangesQuery;
 use rustdrive_client::types::comments::{
     CreateCommentRequest, ListCommentsQuery, UpdateCommentRequest,
@@ -511,6 +513,42 @@ async fn annotation_calls(c: &Client) -> Vec<(&'static str, Result<()>)> {
     ]
 }
 
+/// Calls the phase-4a access-key and bucket-alias operations.
+async fn protocol_calls(c: &Client, admin: &Client) -> Vec<(&'static str, Result<()>)> {
+    let key = CreateAccessKeyRequest {
+        kind: AccessKeyKind::S3,
+        label: "backup".into(),
+        read_only: true,
+        root_id: Some(id(1)),
+        expires_at: None,
+    };
+    let alias = CreateBucketAliasRequest {
+        name: "invoices".into(),
+        folder_id: id(1),
+    };
+    let page = PageQuery::default();
+    vec![
+        ("createAccessKey", c.create_access_key(&key).await.map(drop)),
+        ("listAccessKeys", c.list_access_keys(&page).await.map(drop)),
+        (
+            "revokeAccessKey",
+            c.revoke_access_key("RDKABCDEFGHIJKLMNOPQ").await,
+        ),
+        (
+            "listBucketAliases",
+            admin.list_bucket_aliases(&page).await.map(drop),
+        ),
+        (
+            "createBucketAlias",
+            admin.create_bucket_alias(&alias).await.map(drop),
+        ),
+        (
+            "deleteBucketAlias",
+            admin.delete_bucket_alias("invoices").await,
+        ),
+    ]
+}
+
 /// The call reached its route and the route accepted the request. Routes answer for real, which
 /// on these placeholder IDs is often a domain error such as `not_found`; 501 `not_implemented`
 /// (a bare 501 for `HEAD`) is tolerated only for future contract-first stubs. What must not happen is
@@ -557,6 +595,8 @@ async fn every_documented_operation_reaches_its_route() {
     calls.extend(group_calls(&admin).await);
     calls.extend(metadata_calls(&member, &admin).await);
     calls.extend(annotation_calls(&member).await);
+    calls.extend(protocol_calls(&member, &admin).await);
+    calls.push(("getMe", member.get_me().await.map(drop)));
 
     for (operation, result) in &calls {
         assert_reaches_route(operation, result);

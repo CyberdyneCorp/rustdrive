@@ -25,6 +25,7 @@ pub(crate) mod files_post;
 pub(crate) mod files_upload;
 pub(crate) mod labels;
 pub(crate) mod links;
+pub(crate) mod me;
 pub(crate) mod metadata;
 pub(crate) mod metadata_schemas;
 pub(crate) mod permissions;
@@ -34,6 +35,9 @@ pub(crate) mod shared_with_me;
 pub(crate) mod trash;
 pub(crate) mod uploads;
 pub(crate) mod versions;
+// Phase 4a.
+pub(crate) mod access_keys;
+pub(crate) mod bucket_aliases;
 
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -61,7 +65,13 @@ pub(crate) fn api() -> Api {
     let api = OpenApiRouter::with_openapi(ApiDoc::openapi());
     let api = admin(drives_and_changes(uploads_and_versions(files(api))));
     let api = groups(public_links_and_requests(sharing(api)));
-    annotations_and_comments(metadata_and_labels(api))
+    let api = annotations_and_comments(metadata_and_labels(api));
+    caller(protocol_credentials(api))
+}
+
+/// Phase-4b `GET /v1/me` (4b C9).
+fn caller(api: Api) -> Api {
+    api.routes(routes!(me::get_me))
 }
 
 /// Phase-3 metadata, schemas and labels (W2-METADATA, W2-SCHEMAS, W2-LABELS).
@@ -198,4 +208,18 @@ fn admin(api: Api) -> Api {
         .routes(routes!(admin_keys::shred))
         .routes(routes!(admin_jobs::list_jobs))
         .routes(routes!(admin_jobs::requeue_job))
+}
+
+/// Phase-4a access keys and S3 bucket aliases (W2-CREDS, W2-S3-READ).
+fn protocol_credentials(api: Api) -> Api {
+    api.routes(routes!(
+        access_keys::list_access_keys,
+        access_keys::create_access_key
+    ))
+    .routes(routes!(access_keys::revoke_access_key))
+    .routes(routes!(
+        bucket_aliases::list_bucket_aliases,
+        bucket_aliases::create_bucket_alias
+    ))
+    .routes(routes!(bucket_aliases::delete_bucket_alias))
 }

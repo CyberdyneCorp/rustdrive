@@ -7,7 +7,7 @@
 
 ## 2. MCP server
 
-- [ ] 2.1 Create `crates/interfaces/mcp` with rmcp streamable HTTP at `/mcp`, wire `--role mcp`, and serve protected-resource metadata; verify an unauthenticated call gets `401` with the metadata URL and an `/api`-audience token is refused
+- [x] 2.1 Create `crates/interfaces/mcp` with rmcp streamable HTTP at `/mcp`, wire `--role mcp`, and serve protected-resource metadata; verify an unauthenticated call gets `401` with the metadata URL and an `/api`-audience token is refused
 - [ ] 2.2 Implement scope-gated tool listing and per-call scope checks, with `mcp.tool_denied` audit entries; verify tests that a read-only token lists only read tools and that a forced `upload_file` call is denied and audited
 - [ ] 2.3 Implement read tools (`search_files`, `list_folder`, `get_metadata`, `get_changes` polling) on the use cases; verify tests that search hides unreadable files and that listing pages with a cursor
 - [ ] 2.4 Implement `read_file` with text detection and chunk limits; verify tests for chunked reads, binary refusal and the size limit

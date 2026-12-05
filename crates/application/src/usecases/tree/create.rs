@@ -9,7 +9,7 @@ use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::outbox::tuples::enqueue_parents;
 use crate::outbox::undo::RemoveCreated;
-use crate::usecases::{Services, access};
+use crate::usecases::{Services, access, locks};
 
 /// What [`create_node`] creates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +74,7 @@ pub async fn create_node(
 
     let mut tx = s.uow.begin().await?;
     let parent = lock_node(tx.as_mut(), ctx.tenant, cmd.parent).await?;
+    locks::ensure_writable(tx.as_mut(), ctx, parent.id, s.clock.now()).await?;
     ensure_name_free(tx.as_mut(), ctx.tenant, parent.id, &name, None).await?;
     let new = NewNode {
         id: NodeId::from_uuid(s.ids.next()),

@@ -139,6 +139,15 @@ event_kinds! {
     LabelCreated => "label.created", Hidden, true;
     LabelUpdated => "label.updated", Hidden, true;
     LabelDeleted => "label.deleted", Hidden, true;
+    // Phase 4a (decision C15 of D-4a.6): credential and bucket-alias changes are audited and
+    // never in the change feed.
+    AccessKeyCreated => "access_key.created", Hidden, true;
+    AccessKeyRevoked => "access_key.revoked", Hidden, true;
+    BucketAliasCreated => "bucket_alias.created", Hidden, true;
+    BucketAliasDeleted => "bucket_alias.deleted", Hidden, true;
+    // Phase 4b (C5): an MCP tool call outside the token's scopes. Names the tool, the scope it
+    // needs and the reason; nothing else ran.
+    McpToolDenied => "mcp.tool_denied", Hidden, true;
 }
 
 impl fmt::Display for EventKind {
@@ -366,6 +375,28 @@ mod tests {
             assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden, "{name}");
             assert!(kind.always_audited(), "{name}");
         }
+    }
+
+    #[test]
+    fn phase_four_a_kinds_are_audited_and_hidden() {
+        for name in [
+            "access_key.created",
+            "access_key.revoked",
+            "bucket_alias.created",
+            "bucket_alias.deleted",
+        ] {
+            let kind = EventKind::parse(name).unwrap();
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden, "{name}");
+            assert!(kind.always_audited(), "{name}");
+        }
+    }
+
+    #[test]
+    fn mcp_denials_are_audited_and_never_in_the_feed() {
+        let k = EventKind::McpToolDenied;
+        assert_eq!(EventKind::parse("mcp.tool_denied"), Some(k));
+        assert!(k.always_audited());
+        assert_eq!(k.feed_visibility(), FeedVisibility::Hidden);
     }
 
     #[test]

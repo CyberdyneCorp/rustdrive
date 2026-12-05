@@ -23,11 +23,15 @@ figment = { workspace = true, features = ["toml", "env"] }
 rustdrive-application.workspace = true
 rustdrive-auth-pyloros.workspace = true
 rustdrive-clamav.workspace = true
+rustdrive-cli.workspace = true
 rustdrive-domain.workspace = true
 rustdrive-http.workspace = true
 rustdrive-kms.workspace = true
+rustdrive-mcp.workspace = true
 rustdrive-postgres.workspace = true
 rustdrive-rustfs.workspace = true
+rustdrive-s3.workspace = true
+rustdrive-webdav.workspace = true
 rustdrive-tui = { workspace = true, optional = true }
 secrecy = { workspace = true, features = ["serde"] }
 serde = { workspace = true, features = ["derive"] }

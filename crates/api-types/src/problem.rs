@@ -78,6 +78,9 @@ pub enum ErrorCode {
     InvalidAnchor,
     /// 422: a comment mentions users who cannot read the file; `users` lists them.
     InvalidMention,
+    /// 423: a WebDAV lock held by someone else covers the resource; retry once it is unlocked
+    /// or expires.
+    Locked,
 }
 
 /// One place a document breaks its schema.

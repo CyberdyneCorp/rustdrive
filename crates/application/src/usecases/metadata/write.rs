@@ -2,7 +2,7 @@
 
 use rustdrive_domain::{
     Access, DomainError, MetadataDoc, MetadataEntry, MetadataWriter, Namespace, Node, NodeId,
-    Scope, TenantId,
+    Protocol, Scope, TenantId,
 };
 use serde_json::{Map, Value};
 
@@ -10,7 +10,7 @@ use super::{parse_namespace, updated_event};
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::uow::Tx;
-use crate::usecases::{Services, access};
+use crate::usecases::{Services, access, locks};
 
 /// How a write changes the document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +64,7 @@ where
 
     let mut tx = s.uow.begin().await?;
     let node = lock_live_node(tx.as_mut(), ctx.tenant, cmd.node).await?;
+    honor_dav_locks(s, tx.as_mut(), ctx, &node, &namespace).await?;
     let old = tx
         .metadata()
         .get_for_update(ctx.tenant, cmd.node, &namespace)
@@ -117,6 +118,7 @@ where
 
     let mut tx = s.uow.begin().await?;
     let node = lock_live_node(tx.as_mut(), ctx.tenant, id).await?;
+    honor_dav_locks(s, tx.as_mut(), ctx, &node, &namespace).await?;
     let old = tx
         .metadata()
         .get_for_update(ctx.tenant, id, &namespace)
@@ -165,6 +167,21 @@ async fn lock_live_node(tx: &mut dyn Tx, tenant: TenantId, id: NodeId) -> Result
         return Err(DomainError::TrashState.into());
     }
     Ok(node)
+}
+
+/// `dav.props` is part of the WebDAV resource, so a lock of someone else on the node blocks its
+/// writes like a content write (decision C14 of D-4a.6); other namespaces ignore locks.
+async fn honor_dav_locks(
+    s: &Services,
+    tx: &mut dyn Tx,
+    ctx: &RequestContext,
+    node: &Node,
+    namespace: &Namespace,
+) -> Result<(), AppError> {
+    if Protocol::owning(namespace) != Some(Protocol::Dav) {
+        return Ok(());
+    }
+    locks::ensure_writable(tx, ctx, node.id, s.clock.now()).await
 }
 
 /// The document `change` makes of `old`: the replacement, or the patch merged into the current

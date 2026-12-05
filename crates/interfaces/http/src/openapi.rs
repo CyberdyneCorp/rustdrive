@@ -45,6 +45,8 @@ use crate::routes;
         (name = "labels", description = "The tenant's label catalog and labels on files"),
         (name = "annotations", description = "Anchored annotations on files"),
         (name = "comments", description = "Threaded comments with mentions"),
+        (name = "access-keys", description = "S3 access keys and WebDAV app passwords"),
+        (name = "account", description = "The caller"),
     ),
 )]
 pub(crate) struct ApiDoc;

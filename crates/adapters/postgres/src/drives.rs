@@ -5,8 +5,8 @@ use rustdrive_application::AppError;
 use rustdrive_application::ports::DriveRepo;
 use rustdrive_application::ports::page::{Page, PageCursor, PageRequest};
 use rustdrive_domain::{
-    Drive, DriveId, DriveKind, DriveMember, DriveRole, NodeId, NodeName, SubjectId, TenantId,
-    Timestamp,
+    Drive, DriveId, DriveKind, DriveMember, DriveRole, DriveSlug, NodeId, NodeName, SubjectId,
+    TenantId, Timestamp,
 };
 use uuid::Uuid;
 
@@ -20,6 +20,7 @@ struct DriveRow {
     kind: String,
     owner_id: Option<String>,
     name: String,
+    slug: String,
     root_id: Uuid,
     created_by: String,
     created_at: Timestamp,
@@ -39,6 +40,7 @@ impl DriveRow {
             tenant: TenantId::from_uuid(self.tenant_id),
             kind,
             name: self.name,
+            slug: DriveSlug::parse(self.slug)?,
             root: NodeId::from_uuid(self.root_id),
             created_by: SubjectId::new(self.created_by),
             created_at: self.created_at,
@@ -73,7 +75,7 @@ impl DriveRepo for PgTx {
     async fn get(&mut self, tenant: TenantId, id: DriveId) -> Result<Option<Drive>, AppError> {
         let row = sqlx::query_as!(
             DriveRow,
-            r#"SELECT tenant_id, id, kind, owner_id, name, root_id, created_by, created_at
+            r#"SELECT tenant_id, id, kind, owner_id, name, slug, root_id, created_by, created_at
                FROM drives WHERE tenant_id = $1 AND id = $2"#,
             tenant.as_uuid(),
             id.as_uuid(),
@@ -91,7 +93,7 @@ impl DriveRepo for PgTx {
     ) -> Result<Option<Drive>, AppError> {
         let row = sqlx::query_as!(
             DriveRow,
-            r#"SELECT tenant_id, id, kind, owner_id, name, root_id, created_by, created_at
+            r#"SELECT tenant_id, id, kind, owner_id, name, slug, root_id, created_by, created_at
                FROM drives WHERE tenant_id = $1 AND id = $2
                FOR UPDATE"#,
             tenant.as_uuid(),
@@ -111,7 +113,7 @@ impl DriveRepo for PgTx {
         let ids: Vec<Uuid> = ids.iter().map(DriveId::as_uuid).collect();
         let rows = sqlx::query_as!(
             DriveRow,
-            r#"SELECT tenant_id, id, kind, owner_id, name, root_id, created_by, created_at
+            r#"SELECT tenant_id, id, kind, owner_id, name, slug, root_id, created_by, created_at
                FROM drives WHERE tenant_id = $1 AND id = ANY($2)"#,
             tenant.as_uuid(),
             &ids,
@@ -129,7 +131,7 @@ impl DriveRepo for PgTx {
     ) -> Result<Option<Drive>, AppError> {
         let row = sqlx::query_as!(
             DriveRow,
-            r#"SELECT tenant_id, id, kind, owner_id, name, root_id, created_by, created_at
+            r#"SELECT tenant_id, id, kind, owner_id, name, slug, root_id, created_by, created_at
                FROM drives WHERE tenant_id = $1 AND owner_id = $2 AND kind = 'personal'"#,
             tenant.as_uuid(),
             owner.as_str(),
@@ -138,6 +140,45 @@ impl DriveRepo for PgTx {
         .await
         .map_err(db_err)?;
         row.map(DriveRow::into_drive).transpose()
+    }
+
+    async fn by_slug(
+        &mut self,
+        tenant: TenantId,
+        slug: &DriveSlug,
+    ) -> Result<Option<Drive>, AppError> {
+        let row = sqlx::query_as!(
+            DriveRow,
+            r#"SELECT tenant_id, id, kind, owner_id, name, slug, root_id, created_by, created_at
+               FROM drives WHERE tenant_id = $1 AND slug = $2"#,
+            tenant.as_uuid(),
+            slug.as_str(),
+        )
+        .fetch_optional(self.conn())
+        .await
+        .map_err(db_err)?;
+        row.map(DriveRow::into_drive).transpose()
+    }
+
+    async fn slugs_like(
+        &mut self,
+        tenant: TenantId,
+        base: &DriveSlug,
+    ) -> Result<Vec<DriveSlug>, AppError> {
+        // `base` is [a-z0-9-] only, so it holds no LIKE or regex metacharacter.
+        let slugs = sqlx::query_scalar!(
+            r#"SELECT slug FROM drives
+               WHERE tenant_id = $1 AND (slug = $2 OR slug ~ ('^' || $2 || '-[0-9]+$'))"#,
+            tenant.as_uuid(),
+            base.as_str(),
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        slugs
+            .into_iter()
+            .map(|s| Ok(DriveSlug::parse(s)?))
+            .collect()
     }
 
     async fn insert_if_absent(&mut self, drive: &Drive) -> Result<bool, AppError> {
@@ -150,8 +191,8 @@ impl DriveRepo for PgTx {
         // DO NOTHING applies and nothing is returned. `root_id` is checked at commit.
         let inserted = sqlx::query_scalar!(
             r#"INSERT INTO drives (tenant_id, id, kind, owner_id, name, root_id, created_by,
-                                   created_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                                   created_at, slug)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                ON CONFLICT (tenant_id, owner_id) WHERE kind = 'personal' DO NOTHING
                RETURNING id"#,
             drive.tenant.as_uuid(),
@@ -162,10 +203,11 @@ impl DriveRepo for PgTx {
             drive.root.as_uuid(),
             drive.created_by.as_str(),
             drive.created_at,
+            drive.slug.as_str(),
         )
         .fetch_optional(self.conn())
         .await
-        .map_err(db_err)?;
+        .map_err(|e| unique_is_conflict(e, "another drive has this slug; retry"))?;
         if inserted.is_none() {
             return Ok(false);
         }

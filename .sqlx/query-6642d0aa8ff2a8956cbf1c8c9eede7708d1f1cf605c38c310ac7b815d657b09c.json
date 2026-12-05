@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT tenant_id, id, kind, owner_id, name, root_id, created_by, created_at\n               FROM drives WHERE tenant_id = $1 AND id = $2\n               FOR UPDATE",
+  "query": "SELECT tenant_id, id, kind, owner_id, name, slug, root_id, created_by, created_at\n               FROM drives WHERE tenant_id = $1 AND owner_id = $2 AND kind = 'personal'",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,17 @@
       },
       {
         "ordinal": 5,
+        "name": "slug",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "drives",
+            "name": "slug"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "root_id",
         "type_info": "Uuid",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "created_by",
         "type_info": "Text",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -95,7 +106,7 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid"
+        "Text"
       ]
     },
     "nullable": [
@@ -106,8 +117,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "fa72ad52289c64395d9413f9ce0eafab1f3cb2a58e8f6100b882a3977b5f0dce"
+  "hash": "6642d0aa8ff2a8956cbf1c8c9eede7708d1f1cf605c38c310ac7b815d657b09c"
 }
