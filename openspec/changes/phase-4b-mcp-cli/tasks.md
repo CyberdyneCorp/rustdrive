@@ -2,8 +2,8 @@
 
 ## 1. Shared client auth
 
-- [ ] 1.1 Add the `auth` module to `crates/client`: device flow, refresh rotation, `TokenStore` with keychain and 0600-file implementations; verify unit tests with a mock OIDC server cover approve, deny, expired code and refresh
-- [ ] 1.2 Add a CI check that `crates/cli` and `crates/client` have no Termite dependency (`cargo tree -i termite` must find nothing); verify the check fails when a test branch adds the dependency
+- [x] 1.1 Add the `auth` module to `crates/client`: device flow, refresh rotation, `TokenStore` with keychain and 0600-file implementations; verify unit tests with a mock OIDC server cover approve, deny, expired code and refresh
+- [x] 1.2 Add a CI check that `crates/cli` and `crates/client` have no Termite dependency (`cargo tree -i termite` must find nothing); verify the check fails when a test branch adds the dependency
 
 ## 2. MCP server
 

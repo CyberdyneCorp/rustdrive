@@ -2,14 +2,14 @@
 
 ## 1. Crate setup and Termite pin
 
-- [ ] 1.1 Check in `crates/tui/TERMITE_LICENSE.md` (SPDX `MIT OR Apache-2.0`, https://github.com/vanedaltro/termite, tag `v0.2.0`, commit `e21df833c4b95da08bbe3c06c5b20b4cd5487ff8`) and record the pinned revision and license in `docs/tui.md`; verify both name the commit that `Cargo.lock` resolves
-- [ ] 1.2 Create `crates/tui` with `termite-tui = { git = "https://github.com/vanedaltro/termite", tag = "v0.2.0" }`, and add the `tui` feature (off by default) to `bin/rustdrive`; verify `cargo build --release` produces a binary with no `tui` subcommand
+- [x] 1.1 Check in `crates/tui/TERMITE_LICENSE.md` (SPDX `MIT OR Apache-2.0`, https://github.com/vanedaltro/termite, tag `v0.2.0`, commit `e21df833c4b95da08bbe3c06c5b20b4cd5487ff8`) and record the pinned revision and license in `docs/tui.md`; verify both name the commit that `Cargo.lock` resolves
+- [x] 1.2 Create `crates/tui` with `termite-tui = { git = "https://github.com/vanedaltro/termite", tag = "v0.2.0" }`, and add the `tui` feature (off by default) to `bin/rustdrive`; verify `cargo build --release` produces a binary with no `tui` subcommand
 - [ ] 1.3 Add the release build with `--features tui` to `.github/workflows/tui.yml`; verify `cargo build --release -p rustdrive --features tui` succeeds in CI and the binary lists `tui` in `--help`
-- [ ] 1.4 Confirm the 4b CI check (`cargo tree` shows no Termite under `crates/cli`) also covers this change; verify it is green with `crates/tui` in the workspace
+- [x] 1.4 Confirm the 4b CI check (`cargo tree` shows no Termite under `crates/cli`) also covers this change; verify it is green with `crates/tui` in the workspace
 
 ## 2. App architecture and login
 
-- [ ] 2.1 Implement `State`, `Msg`, `update`, the `Cmd` runner on Termite workers and a fake-client trait; verify `update` unit tests for navigation and error states
+- [x] 2.1 Implement `State`, `Msg`, `update`, the `Cmd` runner on Termite workers and a fake-client trait; verify `update` unit tests for navigation and error states
 - [ ] 2.2 Implement launch with stored tokens and an in-UI device-flow login screen; verify replay snapshots for the logged-in start and the login screen
 
 ## 3. Screens
