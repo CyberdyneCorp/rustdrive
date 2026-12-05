@@ -88,7 +88,7 @@ Revoking deletes the row and writes an audited `access_key.revoked` event in the
 
 ## Authenticating S3 and WebDAV requests
 
-The s3 and dav roles share one authenticator. For every request it:
+The s3 and dav roles authenticate the same way, each with its own authenticator (a node running both keeps two caches; a revocation evicts from both). For every request it:
 
 1. **Finds the credential by key ID.** S3 and WebDAV requests name no tenant. An unknown, revoked or expired key is refused as unauthenticated:
    - S3 answers `InvalidAccessKeyId`.
@@ -96,7 +96,7 @@ The s3 and dav roles share one authenticator. For every request it:
 2. **Checks the secret.**
    - S3: the role verifies the SigV4 signature with the unsealed secret.
    - WebDAV: the password is checked against its Argon2id hash.
-3. **Reads the owner's product roles from Pyloros.** `GET /api/v1/users/{user_id}/roles` uses the service client of `authz.pyloros.{url, client_id, client_secret}`, which needs `roles:read`. The roles of the tenant's organization are used, and the user's global roles when the organization has none. Answers are cached for 60 s per user.
+3. **Reads the owner's product roles from Pyloros.** `GET /api/v1/users/{user_id}/roles` uses the service client of `authz.pyloros.{url, client_id, client_secret}`, which needs `roles:read`. Only the roles bound to the tenant's organization (`org_roles`) count. Global roles never authorize a credential, because the role read cannot tell which organization is the user's primary one, the only one a token applies them to. Grant product roles per organization; a user removed from the organization loses every credential in that tenant. Answers are cached for 60 s per user.
    - A user with no role left is refused as unauthenticated.
    - If Pyloros cannot be reached, or the service client is not configured, the answer is **503** `unavailable`. A credential never authenticates without its owner's roles.
 4. **Builds the request's identity.** It is the owner's identity in their tenant:
@@ -122,7 +122,7 @@ Revocation reaches every node at once. Each node follows the event bus the way t
 
 ### Brute-force protection
 
-Failed authentications are counted per key ID and per client address, over the shared rate limiter:
+Failed authentications are counted per key ID, and per client address when the protocol layer resolves one (through `api.trusted_proxies`), over the shared rate limiter. Until the S3 and WebDAV interfaces pass the client address, only the per-key counter applies:
 
 - Each counter allows `access_keys.failed_auth_per_window` failures (default 10) per `access_keys.failed_auth_window_seconds` (default 300).
 - A wrong app password counts, and so does each S3 `SignatureDoesNotMatch`.

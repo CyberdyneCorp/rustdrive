@@ -145,10 +145,16 @@ async fn the_tenants_organization_roles_are_read_with_a_roles_read_token() {
 }
 
 #[tokio::test]
-async fn global_roles_apply_without_an_organization_entry() {
+async fn global_roles_grant_nothing_without_an_organization_entry() {
     let s = setup().await;
-    s.answer(200, json!({"user_id": USER, "roles": ["member"]}));
-    assert_eq!(s.roles().await, Ok(vec![Role::Member]));
+    s.answer(200, json!({"user_id": USER, "roles": ["admin"]}));
+    assert_eq!(s.roles().await, Ok(vec![]));
+    // Removed from the tenant's organization, still a member elsewhere.
+    s.answer(
+        200,
+        json!({"user_id": USER, "roles": ["admin"], "org_roles": {"other": ["member"]}}),
+    );
+    assert_eq!(s.roles().await, Ok(vec![]));
 }
 
 #[tokio::test]
@@ -178,7 +184,7 @@ async fn outages_and_refusals_are_unavailable_never_no_roles() {
     }
     s.answer(200, json!("not an object"));
     assert_eq!(s.roles().await, Err(ErrorCode::Unavailable), "garbage");
-    s.answer(200, json!({"roles": ["member"]}));
+    s.answer(200, json!({"org_roles": {s.org.as_str(): ["member"]}}));
     *s.pyloros.delay.lock().unwrap() = Duration::from_secs(2);
     assert_eq!(s.roles().await, Err(ErrorCode::Unavailable), "timeout");
 }
@@ -186,7 +192,7 @@ async fn outages_and_refusals_are_unavailable_never_no_roles() {
 #[tokio::test]
 async fn a_rejected_token_is_replaced_once() {
     let s = setup().await;
-    s.answer(200, json!({"roles": ["member"]}));
+    s.answer(200, json!({"org_roles": {s.org.as_str(): ["member"]}}));
     *s.pyloros.reject_first.lock().unwrap() = true;
     assert_eq!(s.roles().await, Ok(vec![Role::Member]));
     let bearers: Vec<String> = s

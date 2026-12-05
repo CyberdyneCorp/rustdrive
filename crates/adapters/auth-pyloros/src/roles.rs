@@ -9,10 +9,13 @@
 //! answers the same body but needs `roles:manage`, which Rustdrive is not granted.)
 //!
 //! A tenant is a Pyloros organization (`tenants.org_id`). The grant is the organization's
-//! `org_roles` entry; a user with no entry there gets their global roles, which the token path
-//! applies to the user's primary organization. Role keys other than `admin`, `member` and
-//! `guest` are ignored, and permissions come from the role table (`org_permissions` is not
-//! used, see 4b W1-PYLOROS).
+//! `org_roles` entry and nothing else. The token path applies global `roles` to the user's
+//! primary organization only, and this read cannot tell which organization that is (the body
+//! does not carry it, and `roles:read` reads no user record), so global roles never authorize
+//! a credential: a user removed from an organization loses its `org_roles` entry, and with it
+//! every credential in that tenant, whatever their global roles. Role keys other than `admin`,
+//! `member` and `guest` are ignored, and permissions come from the role table
+//! (`org_permissions` is not used, see 4b W1-PYLOROS).
 //!
 //! Failing closed: a user Pyloros does not know (404), or a subject that is not a UUID, has no
 //! roles, and the authenticator refuses the credential. A timeout, a connection error and any
@@ -66,18 +69,17 @@ impl PylorosRolesConfig {
 #[derive(Debug, Deserialize)]
 struct UserRoles {
     #[serde(default)]
-    roles: Vec<String>,
-    #[serde(default)]
     org_roles: Option<BTreeMap<String, Vec<String>>>,
 }
 
 impl UserRoles {
-    /// The grant in organization `org`: its bound roles, else the global ones.
+    /// The grant in organization `org`: its bound roles, none without an entry. The global
+    /// `roles` are deliberately not read (see the module docs).
     fn grant_in(self, org: &str) -> RoleGrant {
         let keys = self
             .org_roles
             .and_then(|mut by_org| by_org.remove(org))
-            .unwrap_or(self.roles);
+            .unwrap_or_default();
         RoleGrant::of_roles(keys.iter().filter_map(|k| Role::from_str(k).ok()))
     }
 }
@@ -194,16 +196,16 @@ mod tests {
     }
 
     #[test]
-    fn without_an_organization_entry_the_global_roles_apply() {
-        let grant = body(r#"{"user_id":"x","roles":["guest"]}"#).grant_in("o1");
-        assert_eq!(grant.roles.into_iter().collect::<Vec<_>>(), [Role::Guest]);
+    fn without_an_organization_entry_global_roles_grant_nothing() {
+        let grant = body(r#"{"user_id":"x","roles":["admin"]}"#).grant_in("o1");
+        assert!(grant.roles.is_empty(), "global roles");
         let none = body(r#"{"user_id":"x","roles":[],"org_roles":{"o2":["admin"]}}"#);
         assert!(none.grant_in("o1").roles.is_empty(), "another org's roles");
     }
 
     #[test]
     fn permissions_follow_the_role_table() {
-        let grant = body(r#"{"roles":["admin"]}"#).grant_in("o1");
+        let grant = body(r#"{"org_roles":{"o1":["admin"]}}"#).grant_in("o1");
         assert_eq!(
             grant.permissions.len(),
             rustdrive_domain::Permission::ALL.len()
