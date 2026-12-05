@@ -28,6 +28,11 @@ function firstLiteral(q: string): string | null {
 	return /"([^"]*)"/.exec(q)?.[1]?.toLowerCase() ?? null;
 }
 
+/** Whether `q` has a `trashed` term (outside quotes), which lets trashed files match (C9). */
+export function mentionsTrashed(q: string): boolean {
+	return /\btrashed\b/i.test(q.replace(/"[^"]*"/g, '""'));
+}
+
 /** By default a file matches when its name contains the query's first quoted literal. */
 export function nameContainsLiteral(file: SearchItem, q: string): boolean {
 	const literal = firstLiteral(q);
@@ -63,7 +68,8 @@ function compare(a: SearchItem, b: SearchItem, orderBy: NonNullable<SearchReques
 /**
  * Search over a list of files. It does not implement the filter language: it rejects empty and
  * over-long queries and unbalanced parentheses with InvalidQueryError at the server's offsets,
- * leaves out trashed files, and keeps the files `match` accepts (`nameContainsLiteral` by default).
+ * leaves out trashed files unless `q` has a `trashed` term (as the server does; the term's value is
+ * left to `match`), and keeps the files `match` accepts (`nameContainsLiteral` by default).
  * Every request is recorded, so tests can check the page token and ordering they sent.
  */
 export class FakeSearchApi implements SearchApi {
@@ -79,8 +85,9 @@ export class FakeSearchApi implements SearchApi {
 		const { q, orderBy = 'modifiedTime', descending = true, withLabels = false } = request;
 		this.#check(q);
 		const pageSize = Math.min(request.pageSize ?? DEFAULT_SEARCH_PAGE_SIZE, MAX_SEARCH_PAGE_SIZE);
+		const withTrashed = mentionsTrashed(q);
 		const found = this.files
-			.filter((file) => !file.trashed && this.match(file, q))
+			.filter((file) => (withTrashed || !file.trashed) && this.match(file, q))
 			.sort((a, b) => (descending ? -1 : 1) * compare(a, b, orderBy) || a.id.localeCompare(b.id))
 			.map((file) => (withLabels ? { ...file, labels: this.labels.get(file.id) ?? [] } : file));
 		return pageOfItems(found, pageSize, request.pageToken);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DriveFile } from '../drive/types';
-import { FakeSearchApi, unbalancedParenthesis } from './FakeSearchApi';
+import { FakeSearchApi, mentionsTrashed, unbalancedParenthesis } from './FakeSearchApi';
 import { InvalidQueryError, MAX_QUERY_CHARS } from './types';
 
 function file(id: string, name: string, modifiedAt: string, trashed = false): DriveFile {
@@ -47,6 +47,19 @@ describe('FakeSearchApi', () => {
 		const next = await api.search({ q: 'name ~ "q4"', withLabels: true, pageSize: 1, pageToken: page.nextPageToken });
 		expect(next).toEqual({ items: [{ ...api.files[0], labels: [{ id: 'l1', name: 'finance', color: '#2e7d32' }] }] });
 		expect((await api.search({ q: 'name ~ "q4"', orderBy: 'name', descending: false })).items.map((f) => f.id)).toEqual(['b', 'a']);
+	});
+
+	it('keeps trashed files only when the query has a trashed term', async () => {
+		const api = new FakeSearchApi();
+		api.files = [file('a', 'Q4 report.pdf', '2026-10-01T00:00:00Z'), file('c', 'Q4 old.pdf', '2026-09-01T00:00:00Z', true)];
+		api.match = (f, q) => !/trashed = true/.test(q) || f.trashed;
+
+		const ids = async (q: string) => (await api.search({ q })).items.map((f) => f.id);
+
+		expect(await ids('name ~ "q4"')).toEqual(['a']);
+		expect(await ids('name ~ "q4" AND trashed = true')).toEqual(['c']);
+		expect(await ids('name ~ "trashed"')).toEqual(['a']);
+		expect(mentionsTrashed('name = "trashed" AND TRASHED = false')).toBe(true);
 	});
 
 	it('rejects bad queries with the offset', async () => {
