@@ -13,6 +13,8 @@ use crate::inputs::UploadFileInput;
 
 /// The MIME type of content uploaded without one.
 const DEFAULT_MIME_TYPE: &str = "text/plain";
+/// `rustdrive_http::metrics::UPLOAD_BYTES`: MCP uploads count with REST's (a test pins the name).
+const UPLOAD_BYTES: &str = "rustdrive_upload_bytes_total";
 
 pub(super) async fn run(
     state: &McpState,
@@ -26,6 +28,7 @@ pub(super) async fn run(
     )
     .map_err(|e| app_error(&e))?;
     let body = Bytes::from(input.content.into_bytes());
+    count_received(&body);
     let cmd = SimpleUpload {
         target,
         mime_type: mime_type(input.mime_type),
@@ -38,6 +41,11 @@ pub(super) async fn run(
         "file": NodeSummary::of(&uploaded.node),
         "versionId": uploaded.version.id.as_uuid(),
     }))
+}
+
+/// Counts the content in `rustdrive_upload_bytes_total`, as REST counts the body bytes it reads.
+fn count_received(body: &Bytes) {
+    metrics::counter!(UPLOAD_BYTES).increment(body.len() as u64);
 }
 
 /// The MIME type asked for, or plain UTF-8 text.
@@ -57,5 +65,17 @@ mod tests {
         assert_eq!(mime_type(None), DEFAULT_MIME_TYPE);
         assert_eq!(mime_type(Some("  ".into())), DEFAULT_MIME_TYPE);
         assert_eq!(mime_type(Some(" text/markdown ".into())), "text/markdown");
+    }
+
+    #[test]
+    fn uploads_count_in_the_rest_upload_metric() {
+        assert_eq!(UPLOAD_BYTES, rustdrive_http::metrics::UPLOAD_BYTES);
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            count_received(&Bytes::from_static(b"hello"));
+        });
+        let text = handle.render();
+        assert!(text.contains("rustdrive_upload_bytes_total 5"), "{text}");
     }
 }

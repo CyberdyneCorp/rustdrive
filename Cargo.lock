@@ -4228,6 +4228,8 @@ dependencies = [
  "bytes",
  "futures",
  "http-body-util",
+ "metrics",
+ "metrics-exporter-prometheus",
  "reqwest",
  "rmcp",
  "rustdrive-api-types",
