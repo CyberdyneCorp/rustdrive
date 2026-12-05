@@ -15,7 +15,12 @@
  *   file gets no answer, so a spec can reload the page mid-upload at a known offset. A held request
  *   is never answered.
  * - `GET /__public`: every public request so far (path and `Authorization` header, or null).
+ *
+ * Preview files (`PREVIEWS`, outside the root listing) answer `GET /v1/files/{id}` and
+ * `GET /v1/files/{id}/content`: a two-page PDF (`fixtures/preview.pdf`), Markdown with a script
+ * in it, a PNG and an HTML page.
  */
+import { readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { API_PORT, API_URL, APP_ORIGIN } from './env.ts';
 
@@ -37,7 +42,7 @@ interface Upload {
 	requests: UploadRequest[];
 }
 
-type Reply = { status: number; headers?: Record<string, string>; body?: unknown } | 'hold';
+type Reply = { status: number; headers?: Record<string, string>; body?: unknown; raw?: Buffer } | 'hold';
 
 const CORS = {
 	'access-control-allow-origin': APP_ORIGIN,
@@ -67,6 +72,29 @@ function fileEntry(id: string, name: string, kind: 'file' | 'folder', size: numb
 }
 
 const ROOT = fileEntry(DRIVE.rootId, DRIVE.name, 'folder', 0, null);
+
+/** A Markdown file whose script and event handler must never run in the preview. */
+const HOSTILE_MARKDOWN = '# Release notes\n\n<script>window.__pwned = 1</script>\n\n<img src=x onerror="window.__pwned = 2">\n';
+const PIXEL_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC';
+
+function preview(id: string, name: string, mimeType: string, content: Buffer) {
+	return { file: { ...fileEntry(id, name, 'file', content.length, DRIVE.rootId), mimeType }, content };
+}
+
+const PREVIEWS = [
+	preview('preview-pdf', 'quarterly.pdf', 'application/pdf', readFileSync(new URL('fixtures/preview.pdf', import.meta.url))),
+	preview('preview-md', 'notes.md', 'text/markdown', Buffer.from(HOSTILE_MARKDOWN)),
+	preview('preview-png', 'pixel.png', 'image/png', Buffer.from(PIXEL_PNG, 'base64')),
+	preview('preview-html', 'page.html', 'text/html', Buffer.from('<script>window.__pwned = 3</script>'))
+];
+
+/** `GET /v1/files/{id}` and `/v1/files/{id}/content` of a preview file, or null for any other id. */
+function previewFile(id: string | undefined, action: string | undefined): Reply | null {
+	const found = PREVIEWS.find((entry) => entry.file.id === id);
+	if (!found) return null;
+	if (action !== 'content') return { status: 200, body: found.file };
+	return { status: 200, headers: { 'content-type': 'application/octet-stream' }, raw: found.content };
+}
 const files: Array<ReturnType<typeof fileEntry>> = [];
 const uploads = new Map<string, Upload>();
 const held = new Set<string>();
@@ -131,7 +159,9 @@ async function tus(req: IncomingMessage, id: string | undefined, request: Upload
 
 /** The read-only drive endpoints the browser screen calls. */
 function read(url: URL): Reply {
-	const [, , resource, id] = url.pathname.split('/');
+	const [, , resource, id, action] = url.pathname.split('/');
+	const previewed = resource === 'files' ? previewFile(id, action) : null;
+	if (previewed) return previewed;
 	const json = (body: unknown): Reply => ({ status: 200, body });
 	switch (`${resource}/${id ?? ''}`) {
 		case 'drives/':
@@ -198,6 +228,10 @@ async function api(req: IncomingMessage, url: URL): Promise<Reply> {
 function send(res: ServerResponse, reply: Reply): void {
 	if (reply === 'hold') return;
 	const headers: Record<string, string> = { ...CORS, ...reply.headers };
+	if (reply.raw) {
+		res.writeHead(reply.status, headers).end(reply.raw);
+		return;
+	}
 	if (reply.body === undefined) {
 		res.writeHead(reply.status, headers).end();
 		return;
