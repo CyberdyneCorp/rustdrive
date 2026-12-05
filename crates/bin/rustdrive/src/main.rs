@@ -3,6 +3,7 @@
 mod admin;
 mod config;
 mod logging;
+mod protocols;
 mod roles;
 mod runtime;
 mod wiring;

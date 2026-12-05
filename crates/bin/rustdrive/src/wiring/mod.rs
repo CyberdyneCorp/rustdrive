@@ -16,6 +16,8 @@ pub mod outbox;
 pub mod postgres;
 pub mod rate_limiter;
 pub mod virus_scan;
+// Phase 4a.
+pub mod credentials;
 
 use std::sync::Arc;
 

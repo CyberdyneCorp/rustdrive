@@ -16,6 +16,9 @@ use rustdrive_application::usecases::changes::purge::EventPurge;
 use rustdrive_application::usecases::keys::RotationJob;
 use rustdrive_application::usecases::tree::TrashPurge;
 use rustdrive_application::usecases::upload::UploadExpiry;
+// Phase 4a.
+use rustdrive_application::usecases::dav_locks::LockSweep;
+use rustdrive_application::usecases::s3_multipart::MultipartExpiry;
 use rustdrive_postgres::{Database, PgSingletonLock};
 
 use crate::admin;
@@ -57,6 +60,16 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
         super::virus_scan::MAX_RUNNING_SCANS,
     )?;
     registry.register_singleton(Arc::new(super::virus_scan::sweep(config, db)))?;
+    // Phase 4a: protocol cleanup. Both are singletons, not job kinds: nothing enqueues them.
+    registry.register_singleton(Arc::new(MultipartExpiry::new(
+        super::postgres::unit_of_work(db),
+        Arc::new(super::blob::blob_store(config)?),
+        Arc::new(SystemClock),
+    )))?;
+    registry.register_singleton(Arc::new(LockSweep::new(
+        super::postgres::unit_of_work(db),
+        Arc::new(SystemClock),
+    )))?;
     Ok(())
 }
 
@@ -150,6 +163,24 @@ mod tests {
             .map(|t| t.name().to_owned())
             .collect();
         assert!(names.contains(&"changes.purge".to_owned()), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn the_protocol_cleanups_run_as_singletons() {
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://localhost/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&worker_config(), &db).unwrap();
+        let names: Vec<_> = registry
+            .singletons()
+            .iter()
+            .map(|t| t.name().to_owned())
+            .collect();
+        for name in [MultipartExpiry::NAME, LockSweep::NAME] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
     }
 
     #[test]

@@ -28,8 +28,8 @@ One binary runs every role. Each node is stateless, so roles scale independently
 | --- | --- | --- |
 | `api` | Available | REST API (`/v1`, `/openapi.json`), `/healthz`, `/readyz` |
 | `worker` | Available | Background jobs and singleton tasks (see [Background jobs](#background-jobs)) |
-| `s3` | Phase 4a | S3-compatible API |
-| `dav` | Phase 4a | WebDAV |
+| `s3` | Available, in progress (phase 4a) | S3-compatible API on `s3.listen`. Anonymous requests get `403 AccessDenied`; signed ones need an access key, and access keys are not issued yet (`/v1/access-keys` answers `501`) |
+| `dav` | Available, in progress (phase 4a) | WebDAV under `/dav` on `dav.listen`, HTTP Basic with an app password. Until the filesystem lands every authenticated request answers `501` |
 | `mcp` | Phase 4b | MCP server |
 | `hooks` | Phase 5 | WebAssembly upload hooks |
 | `sites` | Phase 6 | Published static sites |
@@ -143,6 +143,15 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `shutdown.drain_seconds` | `30` | | Then wait at most this long for in-flight requests |
 | `log.format` | `json` | | `json` (one object per line) or `pretty` |
 | `log.level` | `info` | | `tracing` filter, e.g. `info` or `rustdrive=debug,info`. `RUST_LOG` overrides it |
+| `s3.listen` | `0.0.0.0:8081` | | Address the s3 role listens on |
+| `s3.region` | `us-east-1` | | Region S3 clients sign for; GetBucketLocation returns it |
+| `s3.multipart_expiry_hours` | `168` | | Age at which the `s3.multipart_expiry` singleton aborts an incomplete multipart upload and deletes its staged parts. From `1` to `720`; a value outside stops startup |
+| `dav.listen` | `0.0.0.0:8082` | | Address the dav role listens on |
+| `dav.allow_insecure_http` | `false` | | Accept WebDAV (Basic authentication) over plain HTTP. Development only: the dav role logs a warning at startup while it is set. Otherwise a request must arrive over HTTPS through a trusted proxy (`X-Forwarded-Proto: https`), else `403` |
+| `dav.max_lock_seconds` | `3600` | | Longest WebDAV lock a client may take or refresh to. From `1` to `86400`; a value outside stops startup |
+| `access_keys.cache_seconds` | `30` | | How long a node keeps a verified access key or app password. A revocation evicts it on every node at once; the cache only bounds how long a missed eviction lasts. From `0` to `300` |
+| `access_keys.failed_auth_per_window` | `10` | | Failed S3 or WebDAV authentications allowed per key ID and per client address in one window (at least 1); then `429` (S3 `SlowDown`) until the window passes |
+| `access_keys.failed_auth_window_seconds` | `300` | | The window of `access_keys.failed_auth_per_window`. From `1` to `86400` |
 
 ## Health and readiness
 
@@ -232,6 +241,7 @@ Worker nodes (`--role worker`) run durable jobs from the `jobs` table and the pe
 - **Singletons.** Each singleton task (trash purge, upload expiry, change-feed event purge, quarantine sweep, audit writer, checkpoints) runs on the one worker node that holds its PostgreSQL session-level advisory lock; the others stand by and take over at their next interval once the holder stops or its database session ends. A held singleton keeps one pooled connection checked out, so size `database.max_connections` for `jobs.concurrency` plus the number of singletons.
 - **Trash purge.** The `trash.purge` singleton runs every 15 minutes. It permanently deletes what was trashed more than `drive.trash_retention_days` ago, oldest first and one trashed item (with its subtree) per transaction, releases the deleted versions' blob references, and records an audited `file.deleted` with no actor and `reason: trash_retention`. An item restored in the meantime is skipped. An item inside a purged folder that was trashed on its own is not deleted with the folder: it stays in the trash, moved to the drive root, until its own retention expires.
 - **Relationship delivery.** The `rebac.outbox_relay` singleton (every second, only with a ReBAC backend) retries relationship writes the request path could not deliver, the `rebac.backfill` singleton (every 5 minutes) enqueues the relationships of phase-1 data, resumably, and the `rebac.outbox_prune` singleton (hourly) deletes delivered and cancelled entries after 7 days ([relationship delivery](authz.md#relationship-delivery-outbox)). Alert on the relay's `singleton tick failed` warning: it means Pyloros rejected batches, now `failed` in `relationship_outbox`, which an operator must look at. Switching `authz.backend` from `postgres` to `pyloros` delivers a backlog first; see the same section for how long that takes.
+- **Protocol cleanup (phase 4a).** The `dav.lock_sweep` singleton (every 5 minutes) deletes expired WebDAV locks; expired locks are already ignored when read, so it only bounds the table. The `s3.multipart_expiry` singleton (every 15 minutes) aborts S3 multipart uploads older than `s3.multipart_expiry_hours` and deletes their staged parts.
 - **Shutdown.** On a stop signal a worker claims nothing more, lets running jobs and ticks finish within `shutdown.drain_seconds`, and releases its singleton locks. A job cut off by the drain deadline is picked up by another worker after its lease expires.
 
 ## Event bus

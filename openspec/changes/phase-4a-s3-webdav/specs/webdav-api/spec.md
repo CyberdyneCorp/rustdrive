@@ -15,6 +15,11 @@ The system SHALL serve WebDAV at `/dav`, over TLS only. Requests SHALL authentic
 - **WHEN** a request reaches `/dav` over plain HTTP in production mode
 - **THEN** the system SHALL refuse it and SHALL NOT process the credentials
 
+#### Scenario: Development mode is announced
+- **WHEN** a node starts the dav role with `dav.allow_insecure_http` set
+- **THEN** it SHALL accept Basic authentication over plain HTTP
+- **AND** it SHALL log a warning at startup that the setting is for development only
+
 ### Requirement: Namespace mapping
 `/dav/<drive>/<path>` SHALL map to the drive's folder tree, where `<drive>` is the drive's bucket name (its slug, or `personal` for the caller's own personal drive). A credential scoped to a folder SHALL see that folder as its root. Only nodes the caller can read SHALL appear, and trashed nodes SHALL be hidden.
 
@@ -72,6 +77,11 @@ The endpoint SHALL support LOCK and UNLOCK with exclusive and shared write locks
 #### Scenario: Unlock by a different user
 - **WHEN** a user who does not own the lock sends UNLOCK with a guessed token
 - **THEN** the system SHALL respond `403` and the lock SHALL stay
+
+#### Scenario: REST writes honor WebDAV locks
+- **WHEN** a user other than the lock owner renames, moves, trashes, deletes, uploads a new version of, or restores a version of a file locked through WebDAV, through the REST API
+- **THEN** the system SHALL respond `423` with code `locked` and the file SHALL be unchanged
+- **AND** the same request by the lock owner SHALL succeed
 
 ### Requirement: Client compatibility
 The endpoint SHALL pass the litmus basic, copymove, props and locks suites in CI. It SHALL also mount and support browse, copy-in, rename and delete in macOS Finder, Windows Explorer, davfs2 and rclone. Desktop clients are checked by hand per release.
