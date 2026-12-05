@@ -847,6 +847,22 @@ impl Config {
             self.ensure_safe_backends()?;
         }
         self.ensure_limits_in_range()?;
+        self.ensure_resource_settings(roles)
+    }
+
+    /// Checks the public URLs published in protected-resource documents and the `/mcp`
+    /// token audience.
+    fn ensure_resource_settings(&self, roles: &RoleSet) -> Result<(), ConfigError> {
+        if let Some(url) = &self.identity.resource_url
+            && !mcp::is_http_url(url)
+        {
+            return Err(ConfigError::Invalid(
+                "identity.resource_url must be an http:// or https:// URL".into(),
+            ));
+        }
+        if roles.contains(Role::Mcp) {
+            self.mcp.ensure_own_audience(&self.identity.audience)?;
+        }
         self.mcp.ensure_valid()
     }
 
@@ -1236,6 +1252,56 @@ mod tests {
         let both: RoleSet = "api,mcp".parse().unwrap();
         let err = c.validate_for(&both).unwrap_err().to_string();
         assert_eq!(err.matches("identity.issuer").count(), 1, "{err}");
+    }
+
+    fn ready_for_mcp() -> Config {
+        let mut c = Config::default();
+        c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+        c.blob.endpoint = Some("https://s3".into());
+        c.blob.access_key_id = Some("k".into());
+        c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+        c.identity.issuer = Some("https://id".into());
+        c.mcp.resource_url = Some("https://d.example/mcp".into());
+        c
+    }
+
+    /// An `mcp.audience` equal to the api's (or empty) would let `/mcp` accept REST tokens.
+    #[test]
+    fn the_mcp_role_refuses_the_api_audience_or_an_empty_one() {
+        let mcp: RoleSet = "mcp".parse().unwrap();
+        let mut c = ready_for_mcp();
+        c.validate_for(&mcp).unwrap();
+        for audience in [c.identity.audience.clone(), String::new()] {
+            c.mcp.audience = audience;
+            let err = c.validate_for(&mcp).unwrap_err().to_string();
+            assert!(err.contains("mcp.audience"), "{err}");
+            assert!(err.contains("identity.audience"), "{err}");
+        }
+        // Only the mcp role uses the setting.
+        c.validate_for(&"api".parse().unwrap()).unwrap();
+    }
+
+    /// A path other than `/mcp` would make a 401 name a document the role does not serve.
+    #[test]
+    fn the_mcp_resource_url_must_name_the_served_path() {
+        let mcp: RoleSet = "mcp".parse().unwrap();
+        let mut c = ready_for_mcp();
+        for url in ["https://d.example", "https://d.example/agents/mcp"] {
+            c.mcp.resource_url = Some(url.into());
+            let err = c.validate_for(&mcp).unwrap_err().to_string();
+            assert!(err.contains("mcp.resource_url"), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_api_resource_url_must_be_http() {
+        let api: RoleSet = "api".parse().unwrap();
+        let mut c = ready_for_mcp();
+        c.identity.resource_url = Some("https://d.example".into());
+        c.validate_for(&api).unwrap();
+        c.identity.resource_url = Some("drive.example.com".into());
+        let err = c.validate_for(&api).unwrap_err().to_string();
+        assert!(err.contains("identity.resource_url"), "{err}");
     }
 
     #[test]

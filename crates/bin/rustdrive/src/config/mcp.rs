@@ -5,6 +5,8 @@ use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
+use rustdrive_mcp::MCP_PATH;
+
 use super::ConfigError;
 
 /// Largest `mcp.read_chunk_bytes` accepted: what one tool result may carry to the model.
@@ -18,7 +20,8 @@ pub struct McpConfig {
     /// Tokens for the REST API's audience are refused.
     pub audience: String,
     /// The public URL of `/mcp`, such as `https://drive.example.com/mcp`: the `resource` of
-    /// the role's protected-resource document. Required by the `mcp` role.
+    /// the role's protected-resource document. Required by the `mcp` role. Its path must be
+    /// `/mcp`, the path the role serves, so the URL a 401 names is the role's own document.
     pub resource_url: Option<String>,
     /// Most bytes `read_file` returns per call, cut back to a UTF-8 boundary.
     pub read_chunk_bytes: u64,
@@ -52,19 +55,42 @@ impl McpConfig {
             ));
         }
         match self.resource_url.as_deref() {
-            Some(url) if !is_http_url(url) => Err(ConfigError::Invalid(
-                "mcp.resource_url must be an http:// or https:// URL".into(),
-            )),
+            Some(url) if url_path(url) != Some(MCP_PATH) => Err(ConfigError::Invalid(format!(
+                "mcp.resource_url must be an http:// or https:// URL whose path is {MCP_PATH}"
+            ))),
             _ => Ok(()),
         }
     }
+
+    /// Refuses an empty `mcp.audience` or one equal to `identity.audience`: either would let
+    /// `/mcp` accept tokens issued for the REST API (C3).
+    pub fn ensure_own_audience(&self, api_audience: &str) -> Result<(), ConfigError> {
+        let audience = self.audience.trim();
+        if audience.is_empty() || audience == api_audience.trim() {
+            return Err(ConfigError::Invalid(
+                "mcp.audience must be set and differ from identity.audience".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
-fn is_http_url(url: &str) -> bool {
+/// The path of an http(s) URL with a host and no query or fragment (`""` when it has no
+/// path); `None` for anything else.
+fn url_path(url: &str) -> Option<&str> {
     let rest = url
         .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"));
-    rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/'))
+        .or_else(|| url.strip_prefix("http://"))?;
+    if rest.contains(['?', '#']) {
+        return None;
+    }
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    (!host.is_empty()).then_some(path)
+}
+
+/// Whether `url` is an http(s) URL with a host and no query or fragment.
+pub fn is_http_url(url: &str) -> bool {
+    url_path(url).is_some()
 }
 
 #[cfg(test)]
@@ -100,6 +126,13 @@ mod tests {
             ("http://127.0.0.1:8083/mcp", true),
             ("drive.example/mcp", false),
             ("https:///mcp", false),
+            // The role serves only `/mcp` and its document; any other path would make a 401
+            // name a document this role does not serve (or the api role's, on a shared host).
+            ("https://drive.example", false),
+            ("https://drive.example/", false),
+            ("https://drive.example/mcp/", false),
+            ("https://drive.example/agents/mcp", false),
+            ("https://drive.example/mcp?x=1", false),
         ] {
             let c = McpConfig {
                 resource_url: Some(url.into()),
@@ -107,5 +140,35 @@ mod tests {
             };
             assert_eq!(c.ensure_valid().is_ok(), ok, "{url}");
         }
+    }
+
+    #[test]
+    fn the_audience_must_be_set_and_not_the_api_audience() {
+        for (audience, ok) in [
+            ("rustdrive-mcp", true),
+            ("", false),
+            ("  ", false),
+            ("rustdrive", false),
+        ] {
+            let c = McpConfig {
+                audience: audience.into(),
+                ..McpConfig::default()
+            };
+            let result = c.ensure_own_audience("rustdrive");
+            assert_eq!(result.is_ok(), ok, "{audience:?}");
+            if let Err(err) = result {
+                let err = err.to_string();
+                assert!(err.contains("mcp.audience") && err.contains("identity.audience"));
+            }
+        }
+    }
+
+    #[test]
+    fn http_urls_need_a_host() {
+        assert!(is_http_url("https://drive.example"));
+        assert!(is_http_url("http://127.0.0.1:8080/base"));
+        assert!(!is_http_url("drive.example.com"));
+        assert!(!is_http_url("https://"));
+        assert!(!is_http_url("ftp://drive.example"));
     }
 }
