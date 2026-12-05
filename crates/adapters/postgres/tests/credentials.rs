@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::StreamExt;
 use rustdrive_application::auth::roles::permissions_for;
 use rustdrive_application::auth::{Caller, TenantResolver};
 use rustdrive_application::content::ContentKeys;
@@ -23,7 +24,7 @@ use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::credential_store::contract;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
-use rustdrive_application::ports::{CredentialAuthenticator, EventBus, Presented};
+use rustdrive_application::ports::{CredentialAuthenticator, EventBus, Presented, Wake};
 use rustdrive_application::usecases::access_keys::{
     CreatedAccessKey, NewAccessKey, create_access_key, revoke_access_key,
 };
@@ -162,18 +163,34 @@ impl World {
             .unwrap()
     }
 
-    /// One s3/dav node: its own cache, following its own bus subscription.
-    fn node(&self) -> (Arc<CredentialVerifier>, tokio::task::JoinHandle<()>) {
+    /// One s3/dav node: its own cache, following its own bus subscription. Unlike
+    /// `RevocationFollower::run`, the subscription is open and the start-up resync (which
+    /// drops the whole cache) done before this returns, so an entry cached afterwards can only
+    /// be evicted by a revocation.
+    async fn node(&self) -> (Arc<CredentialVerifier>, tokio::task::JoinHandle<()>) {
         let roles = Arc::new(FakeRoleDirectory::default());
         let settings = CredentialSettings {
             cache_ttl: Duration::from_mins(5),
             ..CredentialSettings::default()
         };
         let verifier = Arc::new(CredentialVerifier::new(&self.services, roles, settings));
-        let bus: Arc<dyn EventBus> = Arc::new(PgEventBus::new(&self.db.db));
-        let follower = verifier.revocation_follower();
-        let task = tokio::spawn(follower.run(bus, |err| panic!("follower: {err}")));
+        let bus = PgEventBus::new(&self.db.db);
+        let mut wakeups = bus.subscribe().await.unwrap();
+        let mut follower = verifier.revocation_follower();
+        follower.on_wake(Wake::Resync).await.unwrap();
+        let task = tokio::spawn(async move {
+            // The bus owns the listener: it lives as long as the subscription is followed.
+            let _bus = bus;
+            while let Some(wake) = wakeups.next().await {
+                follower.on_wake(wake).await.unwrap();
+            }
+        });
         (verifier, task)
+    }
+
+    /// Argon2id checks run so far, on every node (they share the services' counter).
+    fn password_checks(&self) -> u64 {
+        self.services.settings.links.password_checks.runs()
     }
 }
 
@@ -223,7 +240,7 @@ async fn secrets_never_reach_the_table_in_clear() {
     }
 
     // Both still authenticate: the sealed secret opens, the hash verifies.
-    let (node, _task) = w.node();
+    let (node, _task) = w.node().await;
     let secret = node.s3_secret(&presented(&s3)).await.unwrap();
     assert_eq!(secret.expose(), s3.secret.expose());
     let principal = node.basic(&presented(&dav), &dav.secret).await.unwrap();
@@ -235,10 +252,15 @@ async fn a_key_revoked_on_one_node_is_refused_by_another() {
     let Some(w) = world().await else { return };
     let key = w.issue(CredentialKind::Webdav).await;
     let p = presented(&key);
-    let (node_a, _a) = w.node();
-    let (node_b, _b) = w.node();
-    node_a.basic(&p, &key.secret).await.unwrap();
-    node_b.basic(&p, &key.secret).await.unwrap();
+    let (node_a, _a) = w.node().await;
+    let (node_b, _b) = w.node().await;
+    for node in [&node_a, &node_b] {
+        node.basic(&p, &key.secret).await.unwrap();
+        // Served from the node's cache from now on: no further Argon2id run.
+        let runs = w.password_checks();
+        node.basic(&p, &key.secret).await.unwrap();
+        assert_eq!(w.password_checks(), runs, "cached before the revocation");
+    }
 
     revoke_access_key(&w.services, &w.alice, &p.key_id)
         .await
