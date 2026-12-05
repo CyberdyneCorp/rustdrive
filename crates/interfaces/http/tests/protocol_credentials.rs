@@ -1,5 +1,6 @@
 //! The phase-4a REST contract (W1-CORE): `/v1/access-keys` and `/v1/admin/bucket-aliases`
-//! authenticate and check scopes, then answer 501 until W2-CREDS and W2-S3-READ land.
+//! authenticate and check scopes; the bucket aliases answer 501 until W2-S3-READ lands (the
+//! access keys' behavior is in `access_keys.rs`).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::sync::Arc;
@@ -60,7 +61,7 @@ async fn call(
 }
 
 #[tokio::test]
-async fn access_key_routes_answer_501_after_authentication() {
+async fn access_key_routes_need_authentication() {
     let create = json!({"kind": "s3", "label": "backup", "readOnly": true});
     let cases = [
         (Method::POST, "/v1/access-keys", Some(create)),
@@ -68,16 +69,13 @@ async fn access_key_routes_answer_501_after_authentication() {
         (Method::DELETE, "/v1/access-keys/RDKABCDEFGHIJKLMNOPQ", None),
     ];
     for (method, path, body) in cases {
-        let (status, _) = call(method.clone(), path, None, body.clone()).await;
+        let (status, _) = call(method.clone(), path, None, body).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
-        let (status, problem) = call(method.clone(), path, Some(ALICE), body).await;
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
-        assert_eq!(problem["code"], "not_implemented");
     }
 }
 
 #[tokio::test]
-async fn a_malformed_create_request_is_400_before_501() {
+async fn a_malformed_create_request_is_400() {
     let (status, _) = call(
         Method::POST,
         "/v1/access-keys",

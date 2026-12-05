@@ -38,17 +38,17 @@ impl Attacker {
             folder_id: a.folder,
         };
         vec![
-            stub(not_found(
+            not_found(
                 "createAccessKey",
                 "A's folder as scope root",
                 c.create_access_key(&key).await,
-            )),
-            stub(no_leak("listAccessKeys", c.list_access_keys(&page).await)),
-            stub(not_found(
+            ),
+            no_leak("listAccessKeys", c.list_access_keys(&page).await),
+            not_found(
                 "revokeAccessKey",
                 "unknown key",
                 c.revoke_access_key(UNKNOWN_KEY).await,
-            )),
+            ),
             stub(admin(no_leak(
                 "listBucketAliases",
                 c.list_bucket_aliases(&page).await,

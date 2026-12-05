@@ -38,6 +38,8 @@ pub struct TokenSource {
     url: String,
     client_id: String,
     client_secret: SecretString,
+    /// The scopes asked for: [`SCOPES`] unless [`Self::with_scopes`] says otherwise.
+    scopes: &'static str,
     cached: Mutex<Option<Cached>>,
 }
 
@@ -53,8 +55,16 @@ impl TokenSource {
             url: format!("{base_url}/api/v1/auth/oauth2/token"),
             client_id,
             client_secret,
+            scopes: SCOPES,
             cached: Mutex::new(None),
         }
+    }
+
+    /// The same source asking for `scopes` instead (the role directory's `roles:read`).
+    #[must_use]
+    pub fn with_scopes(mut self, scopes: &'static str) -> Self {
+        self.scopes = scopes;
+        self
     }
 
     /// A token valid for a while yet: the cached one, or a fresh one.
@@ -86,7 +96,7 @@ impl TokenSource {
             .http
             .post(&self.url)
             .basic_auth(&self.client_id, Some(self.client_secret.expose_secret()))
-            .form(&[("grant_type", "client_credentials"), ("scope", SCOPES)])
+            .form(&[("grant_type", "client_credentials"), ("scope", self.scopes)])
             .send()
             .await
             .map_err(|e| RebacError::Unavailable(format!("token request: {}", e.without_url())))?;

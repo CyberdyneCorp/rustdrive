@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM access_keys WHERE tenant_id = $1 AND key_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8e01fba8b2ae24d9efe8d589cd041ae0728d4ee1190cab1bf63b0ee723c39fcf"
+}

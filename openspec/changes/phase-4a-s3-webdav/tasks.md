@@ -5,7 +5,7 @@
 - [x] 1.1 Add migration for `access_keys` and `bucket_aliases`; verify `sqlx migrate run` succeeds on the compose stack and `cargo sqlx prepare --check` passes
 - [x] 1.2 Add the `CredentialStore` port and `CredentialScope` type in `application`; verify unit tests with an in-memory fake cover create, list, revoke, expiry
 - [ ] 1.3 Implement the Postgres adapter, sealing S3 secrets with the tenant KEK and hashing app passwords with Argon2id; verify integration tests show the secret column never holds plaintext
-- [ ] 1.4 Add `POST/GET/DELETE /v1/access-keys` with utoipa docs; verify API tests cover create (secret shown once), list without secrets, guest `403`, scope root not readable `403`, cross-user revoke `404`
+- [ ] 1.4 Add `POST/GET/DELETE /v1/access-keys` with utoipa docs; verify API tests cover create (secret shown once), list without secrets, guest `403`, scope root not readable `404` (decision C16), cross-user revoke `404`
 - [ ] 1.5 Map a credential to a `Principal` + scope, with per-node cache eviction on `access_key.revoked`; verify a two-node test where a key revoked on node A fails on node B on the next request
 - [ ] 1.6 Add throttled `last_used_at` updates and auth-failure rate limits; verify tests for the one-minute throttle and the `429` after N failures
 - [ ] 1.7 Document credentials in `docs/access-keys.md`; verify the documented curl examples run against compose

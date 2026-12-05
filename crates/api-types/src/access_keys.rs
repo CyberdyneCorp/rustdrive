@@ -26,7 +26,8 @@ pub struct CreateAccessKeyRequest {
     /// Refuse every write made with this credential.
     #[serde(default)]
     pub read_only: bool,
-    /// Reach only this folder's subtree. The caller must be able to read it (else 403).
+    /// Reach only this folder's subtree. The caller must be able to read it (else 404, like
+    /// any unreadable node).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_id: Option<Uuid>,
     #[serde(

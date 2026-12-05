@@ -140,7 +140,11 @@ async fn write_keys(world: &FakeWorld) -> WriteKeys {
 }
 
 /// Gives the seeded tenant secrets and a KEK the fake KMS can unwrap (once).
-async fn provision_keys(world: &FakeWorld) {
+///
+/// # Panics
+///
+/// On any failure: test code.
+pub async fn provision_keys(world: &FakeWorld) {
     let tenant = world.tenant();
     let mut tx = world.uow.begin().await.expect("begin");
     if tx
