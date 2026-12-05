@@ -59,6 +59,14 @@ Phases 1–3 shipped code that D-4b.1 to D-4b.4 did not assume: one token audien
 | C14 | CLI end-to-end tests call the CLI library in process against a test server and skip without `RUSTDRIVE_TEST_SERVER`; MCP tool tests use rmcp's client on the in-process router. Both run in `.github/workflows/cli.yml` |
 | C15 | `cli.yml` fails when `cargo tree -p rustdrive-cli -p rustdrive-client` lists any `termite` package |
 
+Settled while building W1-CORE (they refine C2, C3, C8, C10 and C11):
+
+- rmcp 3.12 names C2's switch `legacy_session_mode: false` (with `json_response: true` and no SSE keep-alive), served through its `NeverSessionManager`. Its `Host` and `Origin` checks are off: they protect unauthenticated local servers from DNS rebinding, and every `/mcp` request carries a bearer token.
+- The api's protected-resource document needs the api's public URL as its `resource` (the CLI refuses metadata for another resource), so `identity.resource_url` joins `identity.cli_client_id`; without it the document is not served. The mcp role listens on `mcp.listen` (default `0.0.0.0:8083`) and serves `/healthz` and `/readyz` too.
+- The MCP crate cannot depend on the HTTP interface, so C8's page-token signer is the `rustdrive_mcp::PageTokenSigner` trait, implemented in `wiring/mcp.rs` over the api's `PageTokens`; MCP cursors are the REST API's signed tokens, bound to the tenant and listing.
+- The tool input types live in `crates/interfaces/mcp/src/inputs.rs`; `catalog.rs` holds the table.
+- The client options are `--server`, `--org` (the `X-Rustdrive-Tenant` organization; `--tenant` is taken by `admin`) and `--json`, global so they go before or after the command. `share add` names its subject with `--user`, `--group` or `--everyone`; `link create` reads a password with `--password-stdin`, never from the command line.
+
 ## Risks / Trade-offs
 
 | Risk | Mitigation in this change |

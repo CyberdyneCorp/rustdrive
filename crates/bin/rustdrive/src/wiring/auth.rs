@@ -21,7 +21,17 @@ pub fn authenticator(
     config: &Config,
     tenants: Arc<dyn TenantResolver>,
 ) -> Arc<dyn RequestAuthenticator> {
-    match token_verifier(&config.identity) {
+    authenticator_for_audience(&config.identity, &config.identity.audience, tenants)
+}
+
+/// Like [`authenticator`], for tokens whose `aud` must be `audience`: the mcp role's second
+/// authenticator takes `mcp.audience` (phase 4b C3), so an api token is refused there.
+pub fn authenticator_for_audience(
+    identity: &IdentityConfig,
+    audience: &str,
+    tenants: Arc<dyn TenantResolver>,
+) -> Arc<dyn RequestAuthenticator> {
+    match token_verifier(identity, audience) {
         Ok(tokens) => Arc::new(Authenticator::new(Arc::new(tokens), tenants)),
         Err(reason) => {
             tracing::error!(reason, "token verification is disabled");
@@ -30,8 +40,8 @@ pub fn authenticator(
     }
 }
 
-/// The Pyloros verifier for the `identity` section, or why it cannot be built.
-fn token_verifier(identity: &IdentityConfig) -> Result<PylorosAuth, &'static str> {
+/// The Pyloros verifier for the `identity` section and `audience`, or why it cannot be built.
+fn token_verifier(identity: &IdentityConfig, audience: &str) -> Result<PylorosAuth, &'static str> {
     let issuer = identity
         .issuer
         .as_deref()
@@ -40,7 +50,7 @@ fn token_verifier(identity: &IdentityConfig) -> Result<PylorosAuth, &'static str
         .roles_client_id
         .as_deref()
         .ok_or("identity.roles_client_id is not set")?;
-    let mut config = PylorosConfig::new(issuer, &identity.audience, roles_client);
+    let mut config = PylorosConfig::new(issuer, audience, roles_client);
     config.jwks_cache = Duration::from_secs(identity.jwks_cache_seconds);
     config.clock_skew = Duration::from_secs(identity.clock_skew_seconds);
     config.introspection = introspection(identity);
@@ -119,16 +129,16 @@ mod tests {
 
     #[test]
     fn the_verifier_needs_issuer_and_roles_client() {
-        assert!(token_verifier(&identity()).is_ok());
+        assert!(token_verifier(&identity(), "aud").is_ok());
         let mut id = identity();
         id.roles_client_id = None;
         assert_eq!(
-            token_verifier(&id).unwrap_err(),
+            token_verifier(&id, "aud").unwrap_err(),
             "identity.roles_client_id is not set"
         );
         id.issuer = None;
         assert_eq!(
-            token_verifier(&id).unwrap_err(),
+            token_verifier(&id, "aud").unwrap_err(),
             "identity.issuer is not set"
         );
     }

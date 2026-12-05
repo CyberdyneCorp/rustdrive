@@ -3,6 +3,7 @@
 mod admin;
 mod config;
 mod logging;
+mod mcp;
 mod roles;
 mod runtime;
 mod wiring;
@@ -23,6 +24,10 @@ struct Cli {
     /// TOML config file. Secrets are not accepted here; see docs/operations.md.
     #[arg(long, global = true, env = "RUSTDRIVE_CONFIG")]
     config: Option<PathBuf>,
+
+    /// `--server`, `--org` and `--json` of the client commands (phase 4b C11).
+    #[command(flatten)]
+    client: rustdrive_cli::ClientGlobals,
 
     #[command(subcommand)]
     command: Command,
@@ -51,6 +56,9 @@ enum Command {
     /// Interactive terminal UI.
     #[cfg(feature = "tui")]
     Tui(rustdrive_tui::TuiArgs),
+    /// The client commands: `login`, `ls`, `cp`, `share` and the rest (phase 4b C11).
+    #[command(flatten)]
+    Client(rustdrive_cli::ClientCommand),
 }
 
 fn main() -> ExitCode {
@@ -71,6 +79,10 @@ fn main() -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => fail(&format!("{err:#}")),
             };
+        }
+        // A client of the REST API: it reads no server config.
+        Command::Client(command) => {
+            return rustdrive_cli::with_std_io(|io| rustdrive_cli::run(command, &cli.client, io));
         }
         _ => {}
     }
@@ -103,7 +115,7 @@ async fn run(config: Config, command: Command) -> anyhow::Result<()> {
         }
         Command::Migrate => migrate(&config).await,
         Command::Admin(command) => admin::run(&config, command).await,
-        Command::Openapi | Command::Version => Ok(()),
+        Command::Openapi | Command::Version | Command::Client(_) => Ok(()),
         #[cfg(feature = "tui")]
         Command::Tui(_) => Ok(()),
     }
