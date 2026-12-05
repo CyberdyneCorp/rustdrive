@@ -295,7 +295,6 @@ fn metadata_path(node: Uuid) -> String {
 /// Task 2.2 over HTTP: a valid document records the schema version, an invalid one is 422
 /// naming `/status` and leaves the stored document alone.
 #[tokio::test]
-#[ignore = "needs W2-METADATA"]
 async fn writes_are_validated_against_the_latest_schema() {
     let world = world();
     let node = alice_folder(&world).await;
@@ -327,7 +326,6 @@ async fn writes_are_validated_against_the_latest_schema() {
 
 /// A merge patch is validated as the merged document: removing a required member is 422.
 #[tokio::test]
-#[ignore = "needs W2-METADATA"]
 async fn a_merge_patch_is_validated_as_the_merged_document() {
     let world = world();
     let node = alice_folder(&world).await;
@@ -368,7 +366,6 @@ async fn a_merge_patch_is_validated_as_the_merged_document() {
 /// Task 2.3 over HTTP: registering v2 leaves a document written under v1 at version 1 until
 /// it is next written.
 #[tokio::test]
-#[ignore = "needs W2-METADATA"]
 async fn documents_keep_their_schema_version_until_written_again() {
     let world = world();
     let node = alice_folder(&world).await;
