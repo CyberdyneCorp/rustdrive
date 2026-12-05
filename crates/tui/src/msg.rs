@@ -2,7 +2,7 @@
 //! wrapping that screen's own messages (decision D-4c.7 C6).
 
 use crate::keys::{Action, Key};
-use crate::remote::RemoteError;
+use crate::remote::{Caller, RemoteError};
 use crate::screens::{
     ScreenId, activity, audit, browser, login, palette, preview, queue, search, share,
 };
@@ -18,6 +18,9 @@ pub enum Msg {
         screen: ScreenId,
         error: RemoteError,
     },
+    /// The caller is signed in (`GET /v1/me` answered): keep their permissions and, on the
+    /// login page, open the browser.
+    SignedIn(Caller),
     Login(login::Msg),
     Browser(browser::Msg),
     Queue(queue::Msg),

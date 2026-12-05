@@ -1,40 +1,77 @@
-//! The browser: the remote pane over the personal drive. Wave 1 skeleton: it loads the drive
-//! root, lists folders and moves through them; the local pane and transfers come with the
-//! browser screen proper.
+//! The two-pane browser (task 3.1): a local directory on the left, a folder of the personal
+//! drive on the right, vim keys in the focused pane and `Tab` to switch. The remote pane shows
+//! what the server lists, which is only what the caller can read. `c` copies the selected file
+//! to the other pane through the transfer queue (the root turns [`State::copy_request`] into a
+//! queued transfer), and a transfer that lands in an open folder refreshes it.
+
+use std::path::{Path, PathBuf};
 
 use termite::Node;
+use time::OffsetDateTime;
 use time::macros::format_description;
 
 use crate::cmd::Cmd as RootCmd;
 use crate::keys::Action;
 use crate::msg::Msg as RootMsg;
-use crate::remote::{EntryKind, Remote, RemoteEntry, RemoteError, RemoteFolder};
+use crate::remote::{
+    Direction, EntryKind, LocalEntry, LocalFolder, Remote, RemoteEntry, RemoteError, RemoteFolder,
+    Transfer,
+};
 use crate::screens::{ScreenId, Target};
 
+/// Rows of a pane shown at once; the window follows the cursor.
+const WINDOW: usize = 16;
+/// Characters of a name before it is cut.
+const NAME_WIDTH: usize = 15;
+
+/// The remote pane's fields sit at the top level; the local pane is [`State::local`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
-    /// The open folder; `None` until the drive root has loaded.
+    /// The open remote folder; `None` until the drive root has loaded.
     pub folder: Option<RemoteFolder>,
     /// The folders above the open one, outermost first.
     pub trail: Vec<RemoteFolder>,
     pub entries: Vec<RemoteEntry>,
     pub cursor: usize,
     pub loading: bool,
-    /// The latest request sent. Workers answer in any order, so only the reply to this one
-    /// is applied; earlier ones are stale.
+    /// The latest remote request sent. Workers answer in any order, so only the reply to this
+    /// one is applied; earlier ones are stale.
     pub request: Request,
+    pub local: LocalPane,
+    pub focus: Pane,
 }
 
 /// Numbers the browser's requests, so a late reply to an earlier one is recognised.
 pub type Request = u64;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Pane {
+    Local,
+    #[default]
+    Remote,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalPane {
+    /// The open directory; `None` until the first listing.
+    pub path: Option<PathBuf>,
+    pub entries: Vec<LocalEntry>,
+    pub cursor: usize,
+    pub loading: bool,
+    pub request: Request,
+}
 
 impl State {
     pub fn selected(&self) -> Option<&RemoteEntry> {
         self.entries.get(self.cursor)
     }
 
-    /// The selected node, for the preview and share modals.
+    /// The selected remote node, for the preview and share modals; none while the local pane
+    /// has the focus.
     pub fn target(&self) -> Option<Target> {
+        if self.focus != Pane::Remote {
+            return None;
+        }
         self.selected().map(|entry| Target {
             id: entry.id,
             name: entry.name.clone(),
@@ -52,16 +89,54 @@ impl State {
             .join(" / ")
     }
 
-    /// Clears the listing for a new session. The request counter moves on, so every reply still
-    /// in flight is stale.
+    /// The transfer `c` asks for: the selected file of the focused pane into the other pane's
+    /// open folder. `Err` holds what to tell the user instead.
+    pub fn copy_request(&self) -> Result<Transfer, &'static str> {
+        let (Some(folder), Some(dir)) = (&self.folder, &self.local.path) else {
+            return Err("Wait for both panes to load before copying.");
+        };
+        match self.focus {
+            Pane::Local => {
+                let entry = self.local.entries.get(self.local.cursor);
+                let file = entry
+                    .filter(|e| !e.is_dir)
+                    .ok_or("Select a local file to upload.")?;
+                Ok(Transfer {
+                    direction: Direction::Upload,
+                    name: file.name.clone(),
+                    size: file.size,
+                    local: dir.join(&file.name),
+                    remote: folder.id,
+                })
+            }
+            Pane::Remote => {
+                let entry = self.selected().filter(|e| e.kind == EntryKind::File);
+                let file = entry.ok_or("Select a remote file to download.")?;
+                Ok(Transfer {
+                    direction: Direction::Download,
+                    name: file.name.clone(),
+                    size: file.size,
+                    local: dir.join(&file.name),
+                    remote: file.id,
+                })
+            }
+        }
+    }
+
+    /// Clears both panes for a new session. The request counters move on, so every reply
+    /// still in flight is stale.
     pub fn forget(&mut self) {
         *self = Self {
             request: self.request + 1,
+            local: LocalPane {
+                request: self.local.request + 1,
+                ..LocalPane::default()
+            },
             ..Self::default()
         };
     }
 
-    /// Starts a new request; replies to every earlier one become stale.
+    /// Starts a new remote request; replies to every earlier one become stale.
     fn next_request(&mut self) -> Request {
         self.request += 1;
         self.loading = true;
@@ -74,13 +149,20 @@ pub enum Msg {
     Action(Action),
     /// The root has shown a failure of this screen; stop loading.
     Failed(RemoteError),
-    /// Load the personal drive's root folder.
+    /// Load the personal drive's root folder and the starting local directory.
     Start,
-    /// The answer to `request`, applied only if it is still the latest one.
+    /// The answer to remote `request`, applied only if it is still the latest one.
     Reply {
         request: Request,
         reply: Reply,
     },
+    /// The answer to local `request`, likewise.
+    LocalReply {
+        request: Request,
+        reply: LocalReply,
+    },
+    /// A transfer finished: refresh the pane showing its destination.
+    Landed(Transfer),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +177,12 @@ pub enum Reply {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalReply {
+    Listed(LocalFolder),
+    Failed(RemoteError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
     LoadRoot {
         request: Request,
@@ -105,6 +193,11 @@ pub enum Cmd {
         folder: RemoteFolder,
         trail: Vec<RemoteFolder>,
     },
+    /// List a local directory; `None` is the one the TUI started in.
+    ListLocal {
+        request: Request,
+        dir: Option<PathBuf>,
+    },
 }
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
@@ -112,14 +205,21 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<RootCmd> {
         Msg::Action(action) => on_action(state, action),
         Msg::Failed(_) => {
             state.loading = false;
+            state.local.loading = false;
             Vec::new()
         }
         Msg::Start => {
             let request = state.next_request();
-            vec![RootCmd::Browser(Cmd::LoadRoot { request })]
+            let mut cmds = vec![RootCmd::Browser(Cmd::LoadRoot { request })];
+            cmds.extend(list_local(state, None));
+            cmds
         }
         Msg::Reply { request, reply } if request == state.request => on_reply(state, reply),
-        Msg::Reply { .. } => Vec::new(),
+        Msg::LocalReply { request, reply } if request == state.local.request => {
+            on_local_reply(state, reply)
+        }
+        Msg::Reply { .. } | Msg::LocalReply { .. } => Vec::new(),
+        Msg::Landed(transfer) => landed(state, &transfer),
     }
 }
 
@@ -131,40 +231,85 @@ fn on_reply(state: &mut State, reply: Reply) -> Vec<RootCmd> {
             trail,
             entries,
         } => {
-            *state = State {
-                folder: Some(folder),
-                trail,
-                entries,
-                cursor: 0,
-                loading: false,
-                request: state.request,
-            };
+            state.folder = Some(folder);
+            state.trail = trail;
+            state.entries = entries;
+            state.cursor = 0;
+            state.loading = false;
             Vec::new()
         }
-        // The root shows it and hands it back as `Msg::Failed`.
-        Reply::Failed(error) => vec![RootCmd::Fail {
-            screen: ScreenId::Browser,
-            error,
-        }],
+        Reply::Failed(error) => fail(error),
     }
+}
+
+fn on_local_reply(state: &mut State, reply: LocalReply) -> Vec<RootCmd> {
+    match reply {
+        LocalReply::Listed(folder) => {
+            let pane = &mut state.local;
+            pane.path = Some(folder.path);
+            pane.entries = folder.entries;
+            pane.cursor = 0;
+            pane.loading = false;
+            Vec::new()
+        }
+        LocalReply::Failed(error) => fail(error),
+    }
+}
+
+/// The root shows it and hands it back as `Msg::Failed`.
+fn fail(error: RemoteError) -> Vec<RootCmd> {
+    vec![RootCmd::Fail {
+        screen: ScreenId::Browser,
+        error,
+    }]
 }
 
 fn on_action(state: &mut State, action: Action) -> Vec<RootCmd> {
-    let last = state.entries.len().saturating_sub(1);
     match action {
-        Action::Down => state.cursor = (state.cursor + 1).min(last),
-        Action::Up => state.cursor = state.cursor.saturating_sub(1),
-        Action::Top => state.cursor = 0,
-        Action::Bottom => state.cursor = last,
-        Action::Open => return open(state),
-        Action::Parent => return parent(state),
-        Action::Refresh => return refresh(state),
+        Action::SwitchPane => {
+            state.focus = match state.focus {
+                Pane::Local => Pane::Remote,
+                Pane::Remote => Pane::Local,
+            };
+            Vec::new()
+        }
+        Action::Open => open(state),
+        Action::Parent => parent(state),
+        Action::Refresh => refresh(state),
+        other => {
+            move_cursor(state, other);
+            Vec::new()
+        }
+    }
+}
+
+fn move_cursor(state: &mut State, action: Action) {
+    let (cursor, len) = match state.focus {
+        Pane::Local => (&mut state.local.cursor, state.local.entries.len()),
+        Pane::Remote => (&mut state.cursor, state.entries.len()),
+    };
+    let last = len.saturating_sub(1);
+    match action {
+        Action::Down => *cursor = (*cursor + 1).min(last),
+        Action::Up => *cursor = cursor.saturating_sub(1),
+        Action::Top => *cursor = 0,
+        Action::Bottom => *cursor = last,
         _ => {}
     }
-    Vec::new()
 }
 
 fn open(state: &mut State) -> Vec<RootCmd> {
+    if state.focus == Pane::Local {
+        let pane = &state.local;
+        let dir = pane.entries.get(pane.cursor).filter(|e| e.is_dir);
+        return match (dir, &pane.path) {
+            (Some(dir), Some(path)) => {
+                let next = path.join(&dir.name);
+                list_local(state, Some(next))
+            }
+            _ => Vec::new(),
+        };
+    }
     let (Some(current), Some(entry)) = (state.folder.clone(), state.selected()) else {
         return Vec::new();
     };
@@ -182,6 +327,13 @@ fn open(state: &mut State) -> Vec<RootCmd> {
 }
 
 fn parent(state: &mut State) -> Vec<RootCmd> {
+    if state.focus == Pane::Local {
+        let up = state.local.path.as_deref().and_then(Path::parent);
+        return match up.map(Path::to_path_buf) {
+            Some(up) => list_local(state, Some(up)),
+            None => Vec::new(),
+        };
+    }
     let mut trail = state.trail.clone();
     match trail.pop() {
         Some(folder) => list(state, folder, trail),
@@ -190,9 +342,40 @@ fn parent(state: &mut State) -> Vec<RootCmd> {
 }
 
 fn refresh(state: &mut State) -> Vec<RootCmd> {
-    match state.folder.clone() {
-        Some(folder) => list(state, folder, state.trail.clone()),
-        None => update(state, Msg::Start),
+    if state.focus == Pane::Local {
+        let dir = state.local.path.clone();
+        return list_local(state, dir);
+    }
+    refresh_remote(state)
+}
+
+fn refresh_remote(state: &mut State) -> Vec<RootCmd> {
+    if let Some(folder) = state.folder.clone() {
+        return list(state, folder, state.trail.clone());
+    }
+    let request = state.next_request();
+    vec![RootCmd::Browser(Cmd::LoadRoot { request })]
+}
+
+/// Refreshes the pane whose open folder `transfer` went into.
+fn landed(state: &mut State, transfer: &Transfer) -> Vec<RootCmd> {
+    match transfer.direction {
+        Direction::Upload
+            if state
+                .folder
+                .as_ref()
+                .is_some_and(|f| f.id == transfer.remote) =>
+        {
+            refresh_remote(state)
+        }
+        Direction::Download
+            if state.local.path.is_some()
+                && state.local.path.as_deref() == transfer.local.parent() =>
+        {
+            let dir = state.local.path.clone();
+            list_local(state, dir)
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -202,6 +385,15 @@ fn list(state: &mut State, folder: RemoteFolder, trail: Vec<RemoteFolder>) -> Ve
         request,
         folder,
         trail,
+    })]
+}
+
+fn list_local(state: &mut State, dir: Option<PathBuf>) -> Vec<RootCmd> {
+    state.local.request += 1;
+    state.local.loading = true;
+    vec![RootCmd::Browser(Cmd::ListLocal {
+        request: state.local.request,
+        dir,
     })]
 }
 
@@ -223,6 +415,11 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
                 }),
             )
         }
+        Cmd::ListLocal { request, dir } => {
+            let listed = remote.list_local(dir).await;
+            let reply = listed.map_or_else(LocalReply::Failed, LocalReply::Listed);
+            return RootMsg::Browser(Msg::LocalReply { request, reply });
+        }
     };
     let reply = result.unwrap_or_else(Reply::Failed);
     RootMsg::Browser(Msg::Reply { request, reply })
@@ -230,42 +427,112 @@ pub async fn run(cmd: Cmd, remote: &dyn Remote) -> RootMsg {
 
 pub fn view(state: &State) -> Node {
     let base = ScreenId::Browser.key_base();
-    let mut rows = vec![Node::label(base + 1, format!("Remote: {}", state.path()))];
-    if state.loading {
-        rows.push(Node::label(base + 2, "Loading..."));
-    } else if state.entries.is_empty() {
-        rows.push(Node::label(base + 2, "(empty folder)"));
-    }
-    rows.extend(state.entries.iter().enumerate().map(|(index, entry)| {
-        Node::label(base + 10 + index as u64, row(entry, index == state.cursor))
-    }));
-    Node::column(base, rows)
+    Node::row(
+        base,
+        vec![local_view(state, base + 1), remote_view(state, base + 500)],
+    )
 }
 
-fn row(entry: &RemoteEntry, selected: bool) -> String {
-    let cursor = if selected { ">" } else { " " };
+fn local_view(state: &State, base: u64) -> Node {
+    let pane = &state.local;
+    let title = match &pane.path {
+        Some(path) => format!("Local: {}", path.display()),
+        None => "Local:".to_owned(),
+    };
+    let rows = pane.entries.iter().map(local_row);
+    pane_view(
+        base,
+        title,
+        pane.loading,
+        rows.collect(),
+        pane.cursor,
+        state.focus == Pane::Local,
+    )
+}
+
+fn remote_view(state: &State, base: u64) -> Node {
+    let rows = state.entries.iter().map(remote_row);
+    pane_view(
+        base,
+        format!("Remote: {}", state.path()),
+        state.loading,
+        rows.collect(),
+        state.cursor,
+        state.focus == Pane::Remote,
+    )
+}
+
+/// One pane: its title, a status line while loading or empty, and a window of rows around the
+/// cursor, which is `>` in the focused pane and `-` in the other.
+fn pane_view(
+    base: u64,
+    title: String,
+    loading: bool,
+    rows: Vec<String>,
+    cursor: usize,
+    focused: bool,
+) -> Node {
+    let mut nodes = vec![Node::label(base + 1, title)];
+    if loading {
+        nodes.push(Node::label(base + 2, "Loading..."));
+    } else if rows.is_empty() {
+        nodes.push(Node::label(base + 2, "(empty folder)"));
+    }
+    let start = (cursor + 1).saturating_sub(WINDOW);
+    let marker = if focused { '>' } else { '-' };
+    let visible = rows.into_iter().enumerate().skip(start).take(WINDOW);
+    nodes.extend(visible.map(|(index, row)| {
+        let mark = if index == cursor { marker } else { ' ' };
+        Node::label(base + 10 + (index - start) as u64, format!("{mark}{row}"))
+    }));
+    Node::column(base, nodes)
+}
+
+/// `S name size date` after the cursor column: `*` marks a shared node.
+fn remote_row(entry: &RemoteEntry) -> String {
     let name = match entry.kind {
         EntryKind::Folder => format!("{}/", entry.name),
         EntryKind::File => entry.name.clone(),
-        EntryKind::Shortcut => format!("{} ->", entry.name),
+        EntryKind::Shortcut => format!("{}->", entry.name),
     };
-    let size = if entry.is_folder() {
-        String::new()
+    let size = (!entry.is_folder()).then_some(entry.size);
+    let shared = if entry.shared { '*' } else { ' ' };
+    row(shared, &name, size, Some(entry.modified))
+}
+
+fn local_row(entry: &LocalEntry) -> String {
+    let name = if entry.is_dir {
+        format!("{}/", entry.name)
     } else {
-        human_size(entry.size)
+        entry.name.clone()
     };
-    let modified = entry
-        .modified
-        .format(format_description!("[year]-[month]-[day] [hour]:[minute]"))
+    let size = (!entry.is_dir).then_some(entry.size);
+    row(' ', &name, size, entry.modified)
+}
+
+fn row(marker: char, name: &str, size: Option<u64>, modified: Option<OffsetDateTime>) -> String {
+    let name = cut(name, NAME_WIDTH);
+    let size = size.map(human_size).unwrap_or_default();
+    let modified = modified
+        .and_then(|m| m.format(format_description!("[year]-[month]-[day]")).ok())
         .unwrap_or_default();
-    let shared = if entry.shared { "shared" } else { "" };
-    format!("{cursor} {name:<32} {size:>9}  {modified}  {shared}")
+    format!("{marker} {name:<NAME_WIDTH$} {size:>9} {modified}")
         .trim_end()
         .to_owned()
 }
 
+/// `name` in at most `width` characters, ending in `~` when cut.
+fn cut(name: &str, width: usize) -> String {
+    if name.chars().count() <= width {
+        return name.to_owned();
+    }
+    let mut short: String = name.chars().take(width - 1).collect();
+    short.push('~');
+    short
+}
+
 /// Sizes in binary units with one decimal (truncated), such as `4.7 KiB`.
-fn human_size(bytes: u64) -> String {
+pub fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut tenths = u128::from(bytes) * 10;
     let mut unit = 0;
@@ -300,8 +567,17 @@ mod tests {
             name: name.into(),
             kind,
             size: 1_536,
-            modified: time::OffsetDateTime::UNIX_EPOCH,
+            modified: OffsetDateTime::UNIX_EPOCH,
             shared: n == 3,
+        }
+    }
+
+    fn local(name: &str, is_dir: bool) -> LocalEntry {
+        LocalEntry {
+            name: name.into(),
+            is_dir,
+            size: if is_dir { 0 } else { 10 },
+            modified: None,
         }
     }
 
@@ -321,6 +597,18 @@ mod tests {
         }
     }
 
+    fn local_msg(request: Request, path: &str, entries: Vec<LocalEntry>) -> Msg {
+        Msg::LocalReply {
+            request,
+            reply: LocalReply::Listed(LocalFolder {
+                path: PathBuf::from(path),
+                entries,
+            }),
+        }
+    }
+
+    /// Both panes loaded: `My Drive` with `docs/` and `a.txt`, `/home/me` with `src/` and
+    /// `b.txt`.
     fn listed() -> State {
         let mut state = State::default();
         let entries = vec![
@@ -331,10 +619,12 @@ mod tests {
             &mut state,
             listed_msg(0, folder(1, "My Drive"), Vec::new(), entries),
         );
+        let files = vec![local("src", true), local("b.txt", false)];
+        update(&mut state, local_msg(0, "/home/me", files));
         state
     }
 
-    /// The request of the single listing command in `cmds`.
+    /// The request of the single remote listing command in `cmds`.
     fn list_request(cmds: &[RootCmd]) -> (Request, RemoteFolder, Vec<RemoteFolder>) {
         let [
             RootCmd::Browser(Cmd::List {
@@ -349,6 +639,29 @@ mod tests {
         (*request, folder.clone(), trail.clone())
     }
 
+    fn local_request(cmds: &[RootCmd]) -> (Request, Option<PathBuf>) {
+        let [RootCmd::Browser(Cmd::ListLocal { request, dir })] = cmds else {
+            panic!("expected a local listing, got {cmds:?}");
+        };
+        (*request, dir.clone())
+    }
+
+    #[test]
+    fn starting_loads_the_drive_root_and_the_local_start_directory() {
+        let mut state = State::default();
+        assert_eq!(
+            update(&mut state, Msg::Start),
+            [
+                RootCmd::Browser(Cmd::LoadRoot { request: 1 }),
+                RootCmd::Browser(Cmd::ListLocal {
+                    request: 1,
+                    dir: None
+                }),
+            ]
+        );
+        assert!(state.loading && state.local.loading);
+    }
+
     #[test]
     fn the_cursor_stays_inside_the_listing() {
         let mut state = listed();
@@ -361,6 +674,37 @@ mod tests {
         assert_eq!(state.cursor, 0);
         update(&mut state, Msg::Action(Action::Bottom));
         assert_eq!(state.selected().map(|e| e.name.as_str()), Some("a.txt"));
+    }
+
+    #[test]
+    fn tab_moves_the_vim_keys_to_the_other_pane() {
+        let mut state = listed();
+        assert_eq!(state.focus, Pane::Remote);
+        update(&mut state, Msg::Action(Action::SwitchPane));
+        assert_eq!(state.focus, Pane::Local);
+        update(&mut state, Msg::Action(Action::Down));
+        assert_eq!((state.local.cursor, state.cursor), (1, 0));
+        assert_eq!(state.target(), None, "modals open on remote nodes only");
+        update(&mut state, Msg::Action(Action::SwitchPane));
+        update(&mut state, Msg::Action(Action::Down));
+        assert_eq!((state.local.cursor, state.cursor), (1, 1));
+        assert_eq!(state.target().map(|t| t.name), Some("a.txt".to_owned()));
+    }
+
+    #[test]
+    fn the_local_pane_opens_directories_and_goes_up() {
+        let mut state = listed();
+        update(&mut state, Msg::Action(Action::SwitchPane));
+        let (request, dir) = local_request(&update(&mut state, Msg::Action(Action::Open)));
+        assert_eq!(dir, Some(PathBuf::from("/home/me/src")));
+        update(&mut state, local_msg(request, "/home/me/src", Vec::new()));
+        assert_eq!(state.local.path, Some(PathBuf::from("/home/me/src")));
+        let (_, up) = local_request(&update(&mut state, Msg::Action(Action::Parent)));
+        assert_eq!(up, Some(PathBuf::from("/home/me")));
+        // Files do not open, and a stale local reply changes nothing.
+        let before = state.clone();
+        update(&mut state, local_msg(request, "/elsewhere", Vec::new()));
+        assert_eq!(state, before);
     }
 
     #[test]
@@ -446,16 +790,107 @@ mod tests {
     }
 
     #[test]
+    fn copy_uploads_a_local_file_or_downloads_a_remote_one() {
+        let mut state = listed();
+        assert!(state.copy_request().is_err(), "docs/ is a folder");
+        update(&mut state, Msg::Action(Action::Down));
+        let download = state.copy_request().unwrap();
+        assert_eq!(download.direction, Direction::Download);
+        assert_eq!(download.remote, Uuid::from_u128(3));
+        assert_eq!(download.local, PathBuf::from("/home/me/a.txt"));
+        update(&mut state, Msg::Action(Action::SwitchPane));
+        assert!(state.copy_request().is_err(), "src/ is a directory");
+        update(&mut state, Msg::Action(Action::Down));
+        let upload = state.copy_request().unwrap();
+        assert_eq!(
+            (upload.direction, upload.remote, upload.local),
+            (
+                Direction::Upload,
+                Uuid::from_u128(1),
+                PathBuf::from("/home/me/b.txt")
+            )
+        );
+        assert!(State::default().copy_request().is_err());
+    }
+
+    #[test]
+    fn a_landed_transfer_refreshes_the_pane_showing_its_destination() {
+        let mut state = listed();
+        let upload = Transfer {
+            direction: Direction::Upload,
+            name: "b.txt".into(),
+            size: 10,
+            local: PathBuf::from("/home/me/b.txt"),
+            remote: Uuid::from_u128(1),
+        };
+        let (_, refreshed, _) = list_request(&update(&mut state, Msg::Landed(upload.clone())));
+        assert_eq!(refreshed.name, "My Drive");
+        let elsewhere = Transfer {
+            remote: Uuid::from_u128(77),
+            ..upload.clone()
+        };
+        assert_eq!(update(&mut state, Msg::Landed(elsewhere)), []);
+        let download = Transfer {
+            direction: Direction::Download,
+            ..upload
+        };
+        let (_, dir) = local_request(&update(&mut state, Msg::Landed(download)));
+        assert_eq!(dir, Some(PathBuf::from("/home/me")));
+    }
+
+    #[test]
+    fn forgetting_makes_replies_of_both_panes_stale() {
+        let mut state = listed();
+        let (remote, ..) = list_request(&update(&mut state, Msg::Action(Action::Refresh)));
+        update(&mut state, Msg::Action(Action::SwitchPane));
+        let (local_req, _) = local_request(&update(&mut state, Msg::Action(Action::Refresh)));
+        state.forget();
+        update(
+            &mut state,
+            listed_msg(remote, folder(1, "x"), Vec::new(), Vec::new()),
+        );
+        update(&mut state, local_msg(local_req, "/x", Vec::new()));
+        assert_eq!(
+            (state.folder.clone(), state.local.path.clone()),
+            (None, None)
+        );
+    }
+
+    #[test]
     fn rows_show_name_size_date_and_the_shared_marker() {
         let state = listed();
         assert_eq!(
-            row(&state.entries[1], true),
-            format!(
-                "> {:<32} {:>9}  1970-01-01 00:00  shared",
-                "a.txt", "1.5 KiB"
-            )
+            remote_row(&state.entries[1]),
+            format!("* {:<15} {:>9} 1970-01-01", "a.txt", "1.5 KiB")
         );
+        assert_eq!(
+            remote_row(&state.entries[0]),
+            format!("  {:<15} {:>9} 1970-01-01", "docs/", "")
+        );
+        assert_eq!(local_row(&state.local.entries[0]), "  src/");
+        assert_eq!(cut("a-very-long-file-name.txt", 15), "a-very-long-fi~");
         assert_eq!(human_size(999), "999 B");
         assert_eq!(human_size(5 * 1024 * 1024), "5.0 MiB");
+    }
+
+    #[test]
+    fn the_window_follows_the_cursor() {
+        let mut state = State::default();
+        let entries = (0..40)
+            .map(|n| entry(100 + n, &format!("f{n:02}"), EntryKind::File))
+            .collect();
+        update(
+            &mut state,
+            listed_msg(0, folder(1, "big"), Vec::new(), entries),
+        );
+        for _ in 0..30 {
+            update(&mut state, Msg::Action(Action::Down));
+        }
+        let mut pilot = termite::testing::Pilot::new(80, 24).unwrap();
+        pilot.session_mut().submit(view(&state)).unwrap();
+        let text = pilot.screen_text().unwrap();
+        assert!(text.contains(">  f30"), "{text}");
+        assert!(text.contains("   f15"), "{text}");
+        assert!(!text.contains("f14"), "{text}");
     }
 }
