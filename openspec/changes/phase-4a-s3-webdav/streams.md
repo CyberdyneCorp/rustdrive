@@ -118,7 +118,7 @@ Critical path: W1-CORE → W2-S3-WRITE (multipart, C9) and W2-CREDS (real authen
 | Item | Tasks | What is needed |
 |---|---|---|
 | Phase-3 exit gate | all | Metadata use cases with `MetadataWriter`, phase-3 task 8.6 (the `NotWired` file state that C3 relies on) |
-| Pyloros role lookup | 1.5 | The endpoint that answers a user's roles and permissions in an organization for the `rustdrive-service` client (`roles:read`, already granted by `deploy/pyloros/setup.py`). To be confirmed from the pinned Pyloros source before W2-CREDS starts; fallback in section 4, item 2 |
+| Pyloros role lookup | 1.5 | The endpoint that answers a user's roles and permissions in an organization for the `rustdrive-service` client (`roles:read`, already granted by `deploy/pyloros/setup.py`). Confirmed in the pinned Pyloros source (v0.1.0, 7b0b5ff): `GET /api/v1/clients/me/users/{user_id}/roles` with a `roles:read` service token answers the user's roles for that client (BDD scenario "A granted role reaches the token and the client's reads until it is withdrawn"), and a withdrawn role disappears from it at once. The fallback in section 4, item 2 is not needed |
 | `PYLOROS_READ_TOKEN` | 1.5 (live variant) | As in phases 2–3; without it the live role-lookup test skips |
 | ceph/s3-tests | 2.9 | A pinned commit, Python 3 in CI, and the curated list; `compat.yml` runs it against `rustdrive serve --role api,worker,s3` on the runner |
 | litmus, rclone, aws-cli, mc | 2.9, 3.5, 4.4 | Pinned versions installed in `compat.yml` (litmus built from a pinned tarball) |
