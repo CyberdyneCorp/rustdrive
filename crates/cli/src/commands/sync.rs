@@ -4,7 +4,10 @@
 //! execute step. Files compare by size, then by the SHA-256 that `sync` records in the
 //! `cli.sync` namespace after each upload (decision C13): another size is changed; the same
 //! size costs one read of `cli.sync` and a local hash; no `cli.sync` counts as changed, so a
-//! file uploaded by other means is uploaded once, then stable. Remote nodes missing locally are
+//! file uploaded by other means is uploaded once, then stable. The record also names the
+//! version it describes, so a newer version uploaded by someone else counts as changed. A file
+//! whose hash after the upload differs from the hash before it changed while it was sent: it
+//! gets no record, so the next run uploads it again. Remote nodes missing locally are
 //! trashed only with `--delete` (a folder's descendants go with it). Symbolic links and
 //! unfinished downloads (`*.rustdrive-part`) are skipped.
 
@@ -60,8 +63,8 @@ struct Action {
     local: Option<PathBuf>,
     /// The remote node of an update or trash.
     remote: Option<Uuid>,
-    /// The local file's SHA-256, when the plan already computed it.
-    sha256: Option<String>,
+    /// The local file's content, when the plan already hashed it.
+    content: Option<Content>,
 }
 
 impl Action {
@@ -71,9 +74,16 @@ impl Action {
             rel: rel.to_owned(),
             local: None,
             remote: None,
-            sha256: None,
+            content: None,
         }
     }
+}
+
+/// A local file's SHA-256 (hex) and the byte count that was hashed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Content {
+    sha256: String,
+    size: u64,
 }
 
 /// Files of equal size whose `cli.sync` hash decides.
@@ -81,8 +91,9 @@ impl Action {
 struct Candidate {
     rel: String,
     local: PathBuf,
-    size: u64,
     remote: Uuid,
+    /// The remote file's current version.
+    version: Option<Uuid>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -321,8 +332,8 @@ fn compare_entry(
                 diff.candidates.push(Candidate {
                     rel: entry.rel.clone(),
                     local: entry.path.clone(),
-                    size,
                     remote: file.id,
+                    version: file.current_version_id,
                 });
             } else {
                 diff.actions
@@ -342,11 +353,11 @@ fn compare_entry(
     Ok(())
 }
 
-fn update(rel: &str, local: &Path, remote: Uuid, sha256: Option<String>) -> Action {
+fn update(rel: &str, local: &Path, remote: Uuid, content: Option<Content>) -> Action {
     Action {
         local: Some(local.to_owned()),
         remote: Some(remote),
-        sha256,
+        content,
         ..Action::new(Step::Update, rel)
     }
 }
@@ -370,7 +381,8 @@ fn trashes(local: &[LocalEntry], remote: &BTreeMap<String, File>) -> Vec<Action>
     actions
 }
 
-/// Decides the equal-size files: unchanged when `cli.sync` records the local hash and size.
+/// Decides the equal-size files: unchanged when `cli.sync` records the local hash and size for
+/// the remote's current version.
 async fn settle(
     connection: &Connection,
     candidates: Vec<Candidate>,
@@ -379,15 +391,15 @@ async fn settle(
     let mut actions = Vec::new();
     for candidate in candidates {
         let recorded = recorded_hash(connection, candidate.remote).await?;
-        let sha256 = hash_file(&candidate.local).await?;
-        if recorded == Some(sync_record(&sha256, candidate.size)) {
+        let content = hash_file(&candidate.local).await?;
+        if recorded == Some(sync_record(&content, candidate.version)) {
             *unchanged += 1;
         } else {
             let action = update(
                 &candidate.rel,
                 &candidate.local,
                 candidate.remote,
-                Some(sha256),
+                Some(content),
             );
             actions.push(action);
         }
@@ -404,9 +416,17 @@ async fn recorded_hash(connection: &Connection, file: Uuid) -> Result<Option<Val
     }
 }
 
-/// The `cli.sync` document of a file with this content.
-fn sync_record(sha256: &str, size: u64) -> Value {
-    json!({ "sha256": sha256, "size": size })
+/// The `cli.sync` document of a file version with this content.
+fn sync_record(content: &Content, version: Option<Uuid>) -> Value {
+    json!({ "sha256": content.sha256, "size": content.size, "versionId": version })
+}
+
+/// The record to keep after an upload: `None` when the file changed while it was sent (the
+/// hash before and after differ, or the server stored another size), so the next run uploads
+/// it again instead of trusting a hash of bytes that were never sent.
+fn verified_record(before: &Content, after: &Content, uploaded: &File) -> Option<Value> {
+    (before == after && uploaded.size == after.size)
+        .then(|| sync_record(after, uploaded.current_version_id))
 }
 
 /// Folders, then uploads and updates, then trashes; each group in path order, so parents come
@@ -487,7 +507,7 @@ async fn mkdir(
     Ok(connection.client.create_file(&request, None).await?.id)
 }
 
-/// Uploads one file, then records its hash in `cli.sync`.
+/// Uploads one file, then records its hash in `cli.sync` if it did not change meanwhile.
 async fn send(
     connection: &Connection,
     ctx: Context<'_>,
@@ -508,14 +528,17 @@ async fn send(
             name: name.to_owned(),
         }
     };
-    let sha256 = match &action.sha256 {
-        Some(sha256) => sha256.clone(),
+    let before = match &action.content {
+        Some(content) => content.clone(),
         None => hash_file(local).await?,
     };
     let bar = progress_bar(ctx, io);
     let file = upload(connection, ctx.env, local, target, &bar).await?;
     bar.finish_and_clear();
-    let record = sync_record(&sha256, file.size);
+    let after = hash_file(local).await?;
+    let Some(record) = verified_record(&before, &after, &file) else {
+        return Ok(());
+    };
     connection
         .client
         .put_metadata(file.id, SYNC_NAMESPACE, &record, None)
@@ -539,8 +562,8 @@ fn required(id: Option<Uuid>, rel: &str) -> Result<Uuid, Failure> {
     id.ok_or_else(|| Failure::new(Exit::Failure, format!("no remote node for `{rel}`")))
 }
 
-/// The hex SHA-256 of a local file, hashed off the runtime thread.
-async fn hash_file(path: &Path) -> Result<String, Failure> {
+/// The content of a local file, hashed off the runtime thread.
+async fn hash_file(path: &Path) -> Result<Content, Failure> {
     let owned = path.to_owned();
     tokio::task::spawn_blocking(move || sha256_file(&owned))
         .await
@@ -548,16 +571,19 @@ async fn hash_file(path: &Path) -> Result<String, Failure> {
         .map_err(|e| local_failure(path, &e))
 }
 
-fn sha256_file(path: &Path) -> std::io::Result<String> {
+fn sha256_file(path: &Path) -> std::io::Result<Content> {
     let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; HASH_BUFFER];
+    let mut size = 0;
     loop {
         let read = file.read(&mut buffer)?;
         if read == 0 {
-            return Ok(hex::encode(hasher.finalize()));
+            let sha256 = hex::encode(hasher.finalize());
+            return Ok(Content { sha256, size });
         }
         hasher.update(&buffer[..read]);
+        size += read as u64;
     }
 }
 
@@ -709,12 +735,48 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("abc");
         fs::write(&path, b"abc").unwrap();
-        let sha = sha256_file(&path).unwrap();
+        let content = sha256_file(&path).unwrap();
+        let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert_eq!(
-            sha,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            content,
+            Content {
+                sha256: sha.into(),
+                size: 3
+            }
         );
-        assert_eq!(sync_record(&sha, 3), json!({"sha256": sha, "size": 3}));
+        let version = Uuid::from_u128(9);
+        assert_eq!(
+            sync_record(&content, Some(version)),
+            json!({"sha256": sha, "size": 3, "versionId": version})
+        );
+    }
+
+    #[test]
+    fn a_file_that_changed_during_its_upload_gets_no_record() {
+        let content = |sha: &str, size| Content {
+            sha256: sha.into(),
+            size,
+        };
+        let mut uploaded = remote(1, "a.txt", FileKind::File, 3);
+        uploaded.current_version_id = Some(Uuid::from_u128(7));
+        let before = content("aaa", 3);
+        assert_eq!(
+            verified_record(&before, &content("aaa", 3), &uploaded),
+            Some(sync_record(&before, uploaded.current_version_id))
+        );
+        assert_eq!(
+            verified_record(&before, &content("bbb", 3), &uploaded),
+            None
+        );
+        assert_eq!(
+            verified_record(&before, &content("aaa", 4), &uploaded),
+            None
+        );
+        uploaded.size = 4;
+        assert_eq!(
+            verified_record(&before, &content("aaa", 3), &uploaded),
+            None
+        );
     }
 
     #[test]
