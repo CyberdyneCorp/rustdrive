@@ -10,14 +10,18 @@
 //!   token rotation) shortly before it expires and saving the new tokens; [`logout`] forgets
 //!   them and revokes the refresh token (RFC 7009).
 //! - **Storage**: [`TokenStore`] with the OS keychain ([`KeyringStore`]) and a file readable
-//!   only by the user ([`FileTokenStore`]); [`default_store`] picks the keychain when one works.
+//!   only by the user ([`FileTokenStore`]); [`default_store`] picks the keychain when one works,
+//!   still reading (and then moving) a session left in the file ([`KeychainFirstStore`]).
+//!   Refreshes take an advisory lock file and re-read the store first, so processes sharing a
+//!   session never present a refresh token another one already rotated.
 //!
-//! Everything is hand-written over `reqwest`, the client's HTTP stack. Token endpoints must
-//! use HTTPS unless they are on a loopback address.
+//! Everything is hand-written over `reqwest`, the client's HTTP stack. The Rustdrive server and
+//! every OAuth endpoint must use HTTPS unless they are on a loopback address.
 
 mod device;
 mod discovery;
 mod error;
+mod lock;
 mod oidc;
 mod session;
 mod store;
@@ -29,7 +33,7 @@ pub use error::AuthError;
 pub use oidc::OidcClient;
 pub use session::{DEFAULT_SCOPE, LoginOptions, PendingLogin, TokenSource, logout, start_login};
 pub use store::{
-    FileTokenStore, KEYRING_SERVICE, Keychain, KeyringStore, OsKeychain, TokenStore, default_store,
-    server_key,
+    FileTokenStore, KEYRING_SERVICE, Keychain, KeychainFirstStore, KeyringStore, OsKeychain,
+    TokenStore, default_store, server_key,
 };
 pub use tokens::{Session, TokenSet};

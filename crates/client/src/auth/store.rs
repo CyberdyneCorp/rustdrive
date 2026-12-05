@@ -23,6 +23,10 @@ pub trait TokenStore: fmt::Debug + Send + Sync {
     fn save(&self, session: &Session) -> Result<(), AuthError>;
     /// Forgets the server's session; forgetting a missing one is not an error.
     fn delete(&self, server: &str) -> Result<(), AuthError>;
+    /// The lock file that serializes token refreshes across processes, when the store has one.
+    fn refresh_lock_path(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// A server URL as a store key: `https://drive.example/` and `https://drive.example` are the
@@ -32,15 +36,19 @@ pub fn server_key(server: &str) -> String {
 }
 
 /// The keychain when it works on this machine, else the token file under
-/// `$XDG_CONFIG_HOME/rustdrive/` (or `~/.config/rustdrive/`).
+/// `$XDG_CONFIG_HOME/rustdrive/` (or `~/.config/rustdrive/`). With a keychain, a session an
+/// earlier run left in the token file is still found, and moves to the keychain on its next
+/// save ([`KeychainFirstStore`]).
 pub fn default_store() -> Result<Arc<dyn TokenStore>, AuthError> {
-    if OsKeychain::is_available() {
-        return Ok(Arc::new(KeyringStore::new(OsKeychain)));
+    let file = FileTokenStore::default_location();
+    match (OsKeychain::is_available(), file) {
+        (true, Some(file)) => Ok(Arc::new(KeychainFirstStore::new(OsKeychain, file))),
+        (true, None) => Ok(Arc::new(KeyringStore::new(OsKeychain))),
+        (false, Some(file)) => Ok(Arc::new(file)),
+        (false, None) => Err(AuthError::Store(
+            "no keychain and no home directory for the token file".into(),
+        )),
     }
-    let store = FileTokenStore::default_location().ok_or_else(|| {
-        AuthError::Store("no keychain and no home directory for the token file".into())
-    })?;
-    Ok(Arc::new(store))
 }
 
 // --- file store -------------------------------------------------------------------------------
@@ -108,6 +116,11 @@ impl TokenStore for FileTokenStore {
             return local_files::remove_optional(&self.path).map_err(AuthError::store);
         }
         self.write(&file)
+    }
+
+    /// `tokens.lock` beside the token file.
+    fn refresh_lock_path(&self) -> Option<PathBuf> {
+        Some(self.path.with_extension("lock"))
     }
 }
 
@@ -192,6 +205,50 @@ impl<K: Keychain> TokenStore for KeyringStore<K> {
 
     fn delete(&self, server: &str) -> Result<(), AuthError> {
         self.keychain.delete(&server_key(server))
+    }
+}
+
+// --- keychain with the token file as fallback -------------------------------------------------
+
+/// The keychain, falling back to the token file for sessions saved there while no keychain
+/// answered. A save goes to the keychain and removes the server's session from the file, and a
+/// delete clears both, so no plaintext refresh token is left behind.
+#[derive(Debug, Clone)]
+pub struct KeychainFirstStore<K = OsKeychain> {
+    keychain: KeyringStore<K>,
+    file: FileTokenStore,
+}
+
+impl<K: Keychain> KeychainFirstStore<K> {
+    pub fn new(keychain: K, file: FileTokenStore) -> Self {
+        Self {
+            keychain: KeyringStore::new(keychain),
+            file,
+        }
+    }
+}
+
+impl<K: Keychain> TokenStore for KeychainFirstStore<K> {
+    fn load(&self, server: &str) -> Result<Option<Session>, AuthError> {
+        match self.keychain.load(server)? {
+            Some(session) => Ok(Some(session)),
+            None => self.file.load(server),
+        }
+    }
+
+    fn save(&self, session: &Session) -> Result<(), AuthError> {
+        self.keychain.save(session)?;
+        self.file.delete(&session.server)
+    }
+
+    fn delete(&self, server: &str) -> Result<(), AuthError> {
+        self.keychain.delete(server)?;
+        self.file.delete(server)
+    }
+
+    /// The token file's lock: one lock whichever of the two holds the session.
+    fn refresh_lock_path(&self) -> Option<PathBuf> {
+        self.file.refresh_lock_path()
     }
 }
 
@@ -312,6 +369,53 @@ mod tests {
         contract(&store);
         let accounts: Vec<String> = store.keychain.0.lock().unwrap().keys().cloned().collect();
         assert_eq!(accounts, ["https://b.example"], "one secret per server");
+    }
+
+    #[test]
+    fn the_keychain_first_store_meets_the_contract() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = FileTokenStore::new(dir.path().join("tokens.json"));
+        contract(&KeychainFirstStore::new(MemoryKeychain::default(), file));
+    }
+
+    #[test]
+    fn a_session_left_in_the_token_file_is_found_then_moved_to_the_keychain() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = FileTokenStore::new(dir.path().join("tokens.json"));
+        file.save(&session("https://a.example", "one")).unwrap();
+        let store = KeychainFirstStore::new(MemoryKeychain::default(), file.clone());
+
+        assert_eq!(
+            store.load("https://a.example").unwrap(),
+            Some(session("https://a.example", "one")),
+            "signed in while no keychain answered: still signed in"
+        );
+        store.save(&session("https://a.example", "two")).unwrap();
+        assert!(!file.path().exists(), "the plaintext copy is gone");
+        assert_eq!(
+            store
+                .load("https://a.example")
+                .unwrap()
+                .unwrap()
+                .tokens
+                .access_token,
+            "two"
+        );
+    }
+
+    #[test]
+    fn deleting_clears_the_token_file_as_well() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = FileTokenStore::new(dir.path().join("tokens.json"));
+        file.save(&session("https://a.example", "one")).unwrap();
+        let store = KeychainFirstStore::new(MemoryKeychain::default(), file.clone());
+        store.delete("https://a.example").unwrap();
+        assert_eq!(store.load("https://a.example").unwrap(), None);
+        assert!(!file.path().exists());
+        assert_eq!(
+            store.refresh_lock_path(),
+            Some(dir.path().join("tokens.lock"))
+        );
     }
 
     #[test]

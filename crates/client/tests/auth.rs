@@ -1,6 +1,6 @@
 //! The `auth` module against a mock OIDC server served in process: discovery, the device grant
-//! (approve, deny, expired code, slow down), refresh-token rotation, sign-out with revocation,
-//! and the token stores. Clocks are paused, so polling intervals are exact and instant.
+//! (approve, deny, expired code, slow down), refresh-token rotation (also across two processes
+//! sharing one stored session), sign-out with revocation, and the token stores. Clocks are paused, so polling intervals are exact and instant.
 //!
 //! One test runs against a real Pyloros when `RUSTDRIVE_TEST_PYLOROS_ISSUER` and
 //! `RUSTDRIVE_TEST_PYLOROS_CLI_CLIENT_ID` are set, and skips otherwise.
@@ -41,6 +41,8 @@ struct MockState {
     cli_client_id: Option<String>,
     /// `issuer` of the OpenID configuration; the base URL when `None`.
     claimed_issuer: Option<String>,
+    /// `resource` of the protected-resource document; the base URL when `None`.
+    claimed_resource: Option<String>,
     expires_in: u64,
     interval: Option<u64>,
     answers: VecDeque<Answer>,
@@ -99,7 +101,7 @@ impl Mock {
 async fn protected_resource(State(mock): State<Mock>) -> Json<serde_json::Value> {
     let state = mock.state();
     Json(json!({
-        "resource": state.base,
+        "resource": state.claimed_resource.clone().unwrap_or_else(|| state.base.clone()),
         "authorization_servers": [state.base],
         "rustdrive_cli_client_id": state.cli_client_id,
     }))
@@ -294,6 +296,17 @@ async fn polling_stops_when_the_code_lifetime_runs_out() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_zero_interval_still_waits_a_second_between_polls() {
+    let mock = Mock::with(&[Answer::Pending, Answer::Pending, Answer::Approve]);
+    mock.state().interval = Some(0);
+    let server = mock.clone().serve().await;
+    let pending = start_login(&http(), &options(&server)).await.unwrap();
+    let started = Instant::now();
+    pending.finish().await.unwrap();
+    assert_eq!(gaps(&mock.state().polls, started), [1, 1, 1]);
+}
+
 #[tokio::test]
 async fn one_poll_answers_pending_or_slow_down() {
     let mock = Mock::with(&[Answer::Pending, Answer::SlowDown, Answer::Approve]);
@@ -343,6 +356,38 @@ async fn an_issuer_claiming_another_name_is_refused() {
     mock.state().claimed_issuer = Some("https://evil.example".into());
     let server = mock.clone().serve().await;
     let error = start_login(&http(), &options(&server)).await.unwrap_err();
+    assert!(matches!(error, AuthError::Discovery(_)), "{error}");
+}
+
+#[tokio::test]
+async fn metadata_for_another_resource_is_refused() {
+    let mock = Mock::with(&[]);
+    mock.state().claimed_resource = Some("https://evil.example".into());
+    let server = mock.clone().serve().await;
+    let error = start_login(&http(), &options(&server)).await.unwrap_err();
+    assert!(matches!(error, AuthError::Discovery(_)), "{error}");
+    assert!(mock.state().scopes_asked.is_empty(), "no device code asked");
+}
+
+#[tokio::test]
+async fn an_insecure_server_is_refused_before_any_request() {
+    // Nothing is asked of the server: a non-loopback HTTP server could name any issuer, and
+    // would receive the access token in the clear.
+    for explicit in [false, true] {
+        let login = LoginOptions {
+            server: "http://drive.example".into(),
+            issuer: explicit.then(|| "https://id.example".into()),
+            client_id: explicit.then(|| CLIENT_ID.into()),
+            scope: None,
+        };
+        let error = start_login(&http(), &login).await.unwrap_err();
+        assert!(matches!(error, AuthError::Discovery(_)), "{error}");
+    }
+    let (_dir, store) = file_store();
+    store
+        .save(&session("http://drive.example", 0, "refresh-0"))
+        .unwrap();
+    let error = TokenSource::load(http(), store, "http://drive.example").unwrap_err();
     assert!(matches!(error, AuthError::Discovery(_)), "{error}");
 }
 
@@ -408,13 +453,123 @@ async fn an_expiring_token_is_refreshed_and_the_rotation_saved() {
         "the rotated refresh token is stored at once"
     );
 
-    // The spent refresh token no longer works: a session holding it has expired.
+    // The spent refresh token no longer works: a store holding only it has expired.
     store.save(&session(&server, 0, "refresh-0")).unwrap();
     let mut stale = TokenSource::load(http(), store, &server).unwrap();
     assert!(matches!(
         stale.access_token().await,
         Err(AuthError::SessionExpired)
     ));
+}
+
+#[tokio::test]
+async fn a_second_process_adopts_the_rotation_of_the_first() {
+    let mock = Mock::with(&[]);
+    let server = mock.clone().serve().await;
+    mock.state().live_refresh = Some("refresh-0".into());
+    let (_dir, store) = file_store();
+    store
+        .save(&session(&server, now_secs() + 30, "refresh-0"))
+        .unwrap();
+
+    // Both load the session before either refreshes, like a long-running TUI and a CLI run.
+    let mut first = TokenSource::load(http(), store.clone(), &server).unwrap();
+    let mut second = TokenSource::load(http(), store.clone(), &server).unwrap();
+    first.refresh().await.unwrap();
+    second.refresh().await.unwrap();
+
+    assert_eq!(second.access_token().await.unwrap(), "access-1");
+    assert_eq!(
+        second.session().tokens.refresh_token.as_deref(),
+        Some("refresh-1")
+    );
+    assert_eq!(
+        mock.state().refreshes,
+        1,
+        "the spent refresh-0 is never presented again"
+    );
+}
+
+#[tokio::test]
+async fn a_rotation_stored_while_this_process_refreshed_is_adopted_after_invalid_grant() {
+    let mock = Mock::with(&[]);
+    let server = mock.clone().serve().await;
+    let (_dir, file) = file_store();
+    // This process holds refresh-0, which another process already spent: the store returns
+    // the old session to the first read and the rotated one afterwards.
+    mock.state().live_refresh = Some("refresh-9".into());
+    let store = Arc::new(ScriptedStore::new(
+        [
+            session(&server, 0, "refresh-0"),
+            session(&server, 0, "refresh-0"),
+        ],
+        &session(&server, 0, "refresh-9"),
+        file,
+    ));
+    let mut source = TokenSource::load(http(), store.clone(), &server).unwrap();
+    assert_eq!(source.access_token().await.unwrap(), "access-1");
+    assert_eq!(
+        mock.state().refreshes,
+        1,
+        "refreshed with the adopted refresh-9"
+    );
+    assert_eq!(
+        store.load(&server).unwrap().unwrap().tokens.access_token,
+        "access-1"
+    );
+}
+
+#[tokio::test]
+async fn a_session_signed_out_by_another_process_is_not_refreshed() {
+    let mock = Mock::with(&[]);
+    let server = mock.clone().serve().await;
+    mock.state().live_refresh = Some("refresh-0".into());
+    let (_dir, store) = file_store();
+    store.save(&session(&server, 0, "refresh-0")).unwrap();
+    let mut source = TokenSource::load(http(), store.clone(), &server).unwrap();
+    store.delete(&server).unwrap();
+    assert!(matches!(
+        source.refresh().await,
+        Err(AuthError::NotLoggedIn { .. })
+    ));
+    assert_eq!(mock.state().refreshes, 0);
+    assert_eq!(store.load(&server).unwrap(), None, "not resurrected");
+}
+
+/// A store whose first loads answer from a script, then from the file store underneath.
+#[derive(Debug)]
+struct ScriptedStore {
+    script: Mutex<VecDeque<Session>>,
+    file: Arc<FileTokenStore>,
+}
+
+impl ScriptedStore {
+    fn new<const N: usize>(
+        script: [Session; N],
+        stored: &Session,
+        file: Arc<FileTokenStore>,
+    ) -> Self {
+        file.save(stored).unwrap();
+        Self {
+            script: Mutex::new(script.into()),
+            file,
+        }
+    }
+}
+
+impl TokenStore for ScriptedStore {
+    fn load(&self, server: &str) -> Result<Option<Session>, AuthError> {
+        match self.script.lock().unwrap().pop_front() {
+            Some(session) => Ok(Some(session)),
+            None => self.file.load(server),
+        }
+    }
+    fn save(&self, session: &Session) -> Result<(), AuthError> {
+        self.file.save(session)
+    }
+    fn delete(&self, server: &str) -> Result<(), AuthError> {
+        self.file.delete(server)
+    }
 }
 
 #[tokio::test]

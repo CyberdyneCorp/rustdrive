@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use super::device::DeviceAuthorization;
-use super::discovery::discover_server;
+use super::discovery::{discover_server, require_secure};
 use super::error::AuthError;
+use super::lock;
 use super::oidc::OidcClient;
 use super::store::{TokenStore, server_key};
 use super::tokens::Session;
@@ -42,11 +43,13 @@ pub struct PendingLogin {
 }
 
 /// Discovers the issuer and client ID (unless both are given) and starts a device
-/// authorization.
+/// authorization. The server must be HTTPS (or HTTP on loopback): it names the issuer, and it
+/// receives the access token.
 pub async fn start_login(
     http: &reqwest::Client,
     options: &LoginOptions,
 ) -> Result<PendingLogin, AuthError> {
+    require_secure(&options.server)?;
     let (issuer, client_id) = resolve_client(http, options).await?;
     let oidc = OidcClient::discover(http.clone(), &issuer, client_id).await?;
     let scope = options.scope.as_deref().unwrap_or(DEFAULT_SCOPE);
@@ -112,15 +115,15 @@ pub struct TokenSource {
 }
 
 impl TokenSource {
-    /// The stored session for `server`; [`AuthError::NotLoggedIn`] without one.
+    /// The stored session for `server`; [`AuthError::NotLoggedIn`] without one. An insecure
+    /// server is refused, as at login.
     pub fn load(
         http: reqwest::Client,
         store: Arc<dyn TokenStore>,
         server: &str,
     ) -> Result<Self, AuthError> {
-        let session = store.load(server)?.ok_or_else(|| AuthError::NotLoggedIn {
-            server: server_key(server),
-        })?;
+        require_secure(server)?;
+        let session = load_session(store.as_ref(), server)?;
         Ok(Self {
             http,
             store,
@@ -135,11 +138,7 @@ impl TokenSource {
 
     /// The access token, refreshed first when it expires within a minute.
     pub async fn access_token(&mut self) -> Result<&str, AuthError> {
-        if self
-            .session
-            .tokens
-            .expires_within(SystemTime::now(), REFRESH_MARGIN)
-        {
+        if self.expiring() {
             self.refresh().await?;
         }
         Ok(&self.session.tokens.access_token)
@@ -147,7 +146,59 @@ impl TokenSource {
 
     /// Refreshes now (for instance after a 401) and saves the rotated tokens before returning,
     /// so a crash never loses the only valid refresh token.
+    ///
+    /// Another process (the CLI and the TUI share the stored session) may have rotated the
+    /// tokens since this one loaded them. So the refresh holds the store's lock file, first
+    /// adopts newer stored tokens (and stops there when their access token is fresh), and after
+    /// an `invalid_grant` re-reads the store once more before reporting the session expired.
     pub async fn refresh(&mut self) -> Result<(), AuthError> {
+        let _lock = match self.store.refresh_lock_path() {
+            Some(path) => lock::acquire(&path).await,
+            None => None,
+        };
+        if self.adopt_stored()? && !self.expiring() {
+            return Ok(());
+        }
+        match self.refresh_at_issuer().await {
+            Err(AuthError::SessionExpired) if self.adopt_stored()? => {
+                if self.expiring() {
+                    self.refresh_at_issuer().await
+                } else {
+                    Ok(())
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// An API client for the session's server with a fresh access token.
+    pub async fn client(&mut self) -> Result<Client, AuthError> {
+        let token = self.access_token().await?.to_owned();
+        Ok(Client::with_http(self.http.clone(), &self.session.server)?.with_token(token))
+    }
+
+    fn expiring(&self) -> bool {
+        self.session
+            .tokens
+            .expires_within(SystemTime::now(), REFRESH_MARGIN)
+    }
+
+    /// Takes the stored session when it differs from the one in memory; `true` when it did.
+    /// A session signed out meanwhile is [`AuthError::NotLoggedIn`].
+    fn adopt_stored(&mut self) -> Result<bool, AuthError> {
+        let stored = load_session(self.store.as_ref(), &self.session.server)?;
+        if stored == self.session {
+            return Ok(false);
+        }
+        if (&stored.issuer, &stored.client_id) != (&self.session.issuer, &self.session.client_id) {
+            self.oidc = None;
+        }
+        self.session = stored;
+        Ok(true)
+    }
+
+    /// One refresh-token grant at the issuer; the rotated tokens are saved before returning.
+    async fn refresh_at_issuer(&mut self) -> Result<(), AuthError> {
         let oidc = match self.oidc.take() {
             Some(oidc) => oidc,
             None => {
@@ -164,12 +215,12 @@ impl TokenSource {
         self.session.tokens = refreshed?;
         self.store.save(&self.session)
     }
+}
 
-    /// An API client for the session's server with a fresh access token.
-    pub async fn client(&mut self) -> Result<Client, AuthError> {
-        let token = self.access_token().await?.to_owned();
-        Ok(Client::with_http(self.http.clone(), &self.session.server)?.with_token(token))
-    }
+fn load_session(store: &dyn TokenStore, server: &str) -> Result<Session, AuthError> {
+    store.load(server)?.ok_or_else(|| AuthError::NotLoggedIn {
+        server: server_key(server),
+    })
 }
 
 /// Forgets the server's session, then revokes its refresh token. The local session is gone

@@ -27,6 +27,9 @@ pub struct ServerAuth {
 
 #[derive(Deserialize)]
 struct ProtectedResource {
+    /// Must be the server asked (RFC 9728 section 3.3).
+    #[serde(default)]
+    resource: Option<String>,
     #[serde(default)]
     authorization_servers: Vec<String>,
     #[serde(default)]
@@ -46,13 +49,17 @@ pub struct ProviderMetadata {
     pub revocation_endpoint: Option<String>,
 }
 
-/// Reads `<server>/.well-known/oauth-protected-resource`.
+/// Reads `<server>/.well-known/oauth-protected-resource`. The server must be secure, and the
+/// document's `resource` must be the server itself.
 pub async fn discover_server(
     http: &reqwest::Client,
     server: &str,
 ) -> Result<ServerAuth, AuthError> {
-    let url = well_known(&server_key(server), PROTECTED_RESOURCE_PATH)?;
+    require_secure(server)?;
+    let server = server_key(server);
+    let url = well_known(&server, PROTECTED_RESOURCE_PATH)?;
     let document: ProtectedResource = get_json(http, url).await?;
+    check_resource(document.resource.as_deref(), &server)?;
     let issuer = document
         .authorization_servers
         .into_iter()
@@ -63,6 +70,19 @@ pub async fn discover_server(
         issuer,
         client_id: document.rustdrive_cli_client_id,
     })
+}
+
+/// RFC 9728 section 3.3: metadata for another resource is refused.
+fn check_resource(resource: Option<&str>, server: &str) -> Result<(), AuthError> {
+    match resource {
+        Some(resource) if trim_slash(resource) == server => Ok(()),
+        Some(resource) => Err(AuthError::Discovery(format!(
+            "the protected-resource document of {server} describes another resource, {resource}"
+        ))),
+        None => Err(AuthError::Discovery(format!(
+            "the protected-resource document of {server} names no resource"
+        ))),
+    }
 }
 
 impl ProviderMetadata {
@@ -170,6 +190,18 @@ mod tests {
             assert!(
                 matches!(require_secure(bad), Err(AuthError::Discovery(_))),
                 "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_resource_must_be_the_server_asked() {
+        let server = "https://drive.example.com";
+        assert!(check_resource(Some("https://drive.example.com/"), server).is_ok());
+        for bad in [Some("https://other.example.com"), None] {
+            assert!(
+                matches!(check_resource(bad, server), Err(AuthError::Discovery(_))),
+                "{bad:?}"
             );
         }
     }

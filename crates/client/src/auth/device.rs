@@ -15,6 +15,8 @@ use super::tokens::TokenSet;
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// Polling interval when the authorization server names none (RFC 8628 section 3.2).
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
+/// Floor of a server-named interval: `0` must not make polling a busy loop.
+const MIN_INTERVAL_SECS: u64 = 1;
 /// How much a `slow_down` answer lengthens the interval (RFC 8628 section 3.5).
 const SLOW_DOWN_STEP: Duration = Duration::from_secs(5);
 
@@ -115,9 +117,9 @@ impl OidcClient {
         authorization: &DeviceAuthorization,
     ) -> Result<TokenSet, AuthError> {
         let deadline = Instant::now() + Duration::from_secs(authorization.expires_in);
-        let mut interval = authorization
-            .interval
-            .map_or(DEFAULT_INTERVAL, Duration::from_secs);
+        let mut interval = authorization.interval.map_or(DEFAULT_INTERVAL, |seconds| {
+            Duration::from_secs(seconds.max(MIN_INTERVAL_SECS))
+        });
         loop {
             tokio::time::sleep(interval).await;
             if Instant::now() >= deadline {

@@ -49,7 +49,7 @@ impl ResumeKey {
         let path = path.canonicalize()?;
         let metadata = std::fs::metadata(&path)?;
         Ok(Self {
-            server: server.trim_end_matches('/').to_owned(),
+            server: crate::auth::server_key(server),
             size: metadata.len(),
             modified_ns: unix_nanos(metadata.modified()?),
             sha256: sha256_file(&path)?,
