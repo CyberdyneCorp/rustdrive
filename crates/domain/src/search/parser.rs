@@ -16,8 +16,8 @@
 //! shallow) and by [`FilterAst::new`] (terms, depth, the field catalog). Every error carries the
 //! character offset it points at; an unclosed parenthesis points at the `(`.
 
-use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 
 use crate::ids::NodeId;
@@ -264,19 +264,30 @@ fn compare_op(op: Operator) -> Option<CompareOp> {
 /// A string literal as the field's value kind: a time, a node ID, or the string itself.
 fn typed(field: &Field, text: String, at: usize) -> Result<Literal, QueryError> {
     match field.spec().value {
-        ValueKind::Time => OffsetDateTime::parse(&text, &Rfc3339)
-            .map(Literal::Time)
-            .map_err(|_| {
-                QueryError::new(
-                    at,
-                    format!("`{field}` takes an RFC 3339 time, like \"2026-10-01T00:00:00Z\""),
-                )
-            }),
+        ValueKind::Time => utc_time(&text).map(Literal::Time).ok_or_else(|| {
+            QueryError::new(
+                at,
+                format!(
+                    "`{field}` takes an RFC 3339 time between years 0000 and 9999 UTC, \
+                     like \"2026-10-01T00:00:00Z\""
+                ),
+            )
+        }),
         ValueKind::Node => Uuid::parse_str(&text)
             .map(|id| Literal::Node(NodeId::from_uuid(id)))
             .map_err(|_| QueryError::new(at, format!("`{field}` takes a folder ID"))),
         _ => Ok(Literal::String(text)),
     }
+}
+
+/// An RFC 3339 time normalized to UTC, or `None` when it does not parse or its UTC instant
+/// falls outside years 0000..=9999. The AST only ever holds times the printer can write back
+/// as RFC 3339 and a database driver can bind without overflowing.
+fn utc_time(text: &str) -> Option<OffsetDateTime> {
+    let utc = OffsetDateTime::parse(text, &Rfc3339)
+        .ok()?
+        .checked_to_offset(UtcOffset::UTC)?;
+    (0..=9999).contains(&utc.year()).then_some(utc)
 }
 
 #[cfg(test)]

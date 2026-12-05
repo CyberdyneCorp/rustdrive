@@ -252,6 +252,23 @@ fn values_are_typed_by_their_field() {
     let e = err(r#"modified > "yesterday""#);
     assert_eq!(e.offset, 11);
     assert!(e.message.contains("RFC 3339"), "{e}");
+    let e = err(r#"modified >= "9999-12-31T23:30:00-01:00""#);
+    assert_eq!(e.offset, 12, "year 10000 in UTC: {e}");
+    let e = err(r#"created < "0000-01-01T00:00:00+01:00""#);
+    assert_eq!(e.offset, 10, "year -1 in UTC: {e}");
+    let edges = parse(
+        r#"modified >= "9999-12-31T22:30:00-01:00" AND created < "0000-01-01T01:00:00+01:00""#,
+    )
+    .unwrap();
+    assert_eq!(
+        edges.to_string(),
+        r#"modified >= "9999-12-31T23:30:00Z" AND created < "0000-01-01T00:00:00Z""#,
+        "offsets at the edges normalize to UTC and print back"
+    );
+    assert_eq!(
+        parse(&edges.to_string()).unwrap().without_spans(),
+        edges.without_spans()
+    );
     let e = err(r#"under = "not-an-id""#);
     assert_eq!(e.offset, 8);
     let looks_like_time = only_term(r#"metadata.a.b.c = "2026-10-01T00:00:00Z""#);
@@ -341,8 +358,8 @@ fn number() -> impl Strategy<Value = f64> {
 }
 
 fn time() -> impl Strategy<Value = OffsetDateTime> {
-    // Years 1 to 9999 and nanosecond precision: what RFC 3339 can write.
-    (-62_135_596_800i64..253_402_300_799, 0u32..1_000_000_000).prop_map(|(secs, nanos)| {
+    // Years 0000 to 9999 UTC and nanosecond precision: what RFC 3339 can write.
+    (-62_167_219_200i64..253_402_300_799, 0u32..1_000_000_000).prop_map(|(secs, nanos)| {
         OffsetDateTime::from_unix_timestamp(secs).unwrap()
             + time::Duration::nanoseconds(nanos.into())
     })

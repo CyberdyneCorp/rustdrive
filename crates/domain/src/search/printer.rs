@@ -97,7 +97,8 @@ fn write_literal(f: &mut fmt::Formatter<'_>, value: &Literal) -> fmt::Result {
         Literal::Number(n) => write!(f, "{n:?}"),
         Literal::Bool(b) => write!(f, "{b}"),
         Literal::Time(at) => {
-            let utc = at.to_offset(UtcOffset::UTC);
+            // The parser stores UTC times only; `checked_` keeps a hand-built literal from panicking.
+            let utc = at.checked_to_offset(UtcOffset::UTC).unwrap_or(*at);
             let text = utc.format(&Rfc3339).unwrap_or_else(|_| utc.to_string());
             write_string(f, &text)
         }
