@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use rustdrive_cli::{Env, Exit};
 use rustdrive_client::auth::FileTokenStore;
+use rustdrive_client::types::sharing::CreateGroupRequest;
 use sharing_harness::{Harness, User, unique};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -179,6 +180,39 @@ async fn a_user_permission_is_added_listed_and_removed(h: &Harness) {
     assert!(!listed.out.contains(member), "{listed:?}");
 }
 
+/// A group permission, and `share remove` through another path never removing it.
+async fn a_group_permission_is_removed_on_its_own_node_only(h: &Harness) {
+    let path = owned_folder(h, "roadmap").await;
+    let other = owned_folder(h, "other").await;
+    let request = CreateGroupRequest {
+        name: unique("team"),
+    };
+    let group = h.admin.client.create_group(&request).await.unwrap().id;
+    let group = group.to_string();
+
+    let add = [
+        "--json", "share", "add", &path, "--group", &group, "--role", "viewer",
+    ];
+    let added = h.run(&h.owner, &add).await.expect(Exit::Success).json();
+    assert_eq!(added["subject"]["type"], "group", "{added}");
+    assert_eq!(added["subject"]["id"], group.as_str(), "{added}");
+    let id = added["id"].as_str().unwrap().to_owned();
+    let listed = h.run(&h.owner, &["share", "list", &path]).await;
+    listed
+        .expect(Exit::Success)
+        .out_has(&format!("{id}  viewer  group:{group}"));
+
+    h.run(&h.owner, &["share", "remove", &other, &id])
+        .await
+        .expect(Exit::Failure);
+    h.run(&h.owner, &["share", "list", &path])
+        .await
+        .out_has(&format!("{id}  viewer  group:{group}"));
+    h.run(&h.owner, &["share", "remove", &path, &id])
+        .await
+        .expect(Exit::Success);
+}
+
 async fn the_organization_is_granted_with_everyone(h: &Harness) {
     let path = owned_folder(h, "handbook").await;
     let mut args = vec!["--json".to_owned()];
@@ -267,6 +301,10 @@ on_both!(link_list_revoke, links_are_listed_and_revoked);
 on_both!(link_revoke_own_node, a_link_is_revoked_on_its_own_node_only);
 on_both!(no_share_rights, sharing_without_share_rights_is_exit_4);
 on_both!(share_user, a_user_permission_is_added_listed_and_removed);
+on_both!(
+    share_group,
+    a_group_permission_is_removed_on_its_own_node_only
+);
 on_both!(share_everyone, the_organization_is_granted_with_everyone);
 on_both!(request_create, a_file_request_is_created_and_listed);
 on_both!(request_close, a_file_request_is_closed);

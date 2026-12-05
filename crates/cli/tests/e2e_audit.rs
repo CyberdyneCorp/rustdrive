@@ -94,8 +94,9 @@ async fn a_tampered_chain_exits_6_naming_the_first_bad_sequence() {
     let error: serde_json::Value = serde_json::from_str(&json.err).unwrap();
     assert_eq!(error["error"]["exitCode"], 6);
 
-    // `--from` reaches the server: a range starting before the bad entry names it too.
-    let from = h.run(&h.admin, &["audit", "verify", "--from", "1"]).await;
-    assert_eq!(from.exit, Exit::VerificationFailed, "{from:?}");
-    assert!(from.err.contains("at seq 4"), "{from:?}");
+    // `--from` reaches the server: a range starting after the bad entry checks only the
+    // entries from there on, anchored on the entry before, and passes.
+    let from = h.run(&h.admin, &["audit", "verify", "--from", "5"]).await;
+    assert_eq!(from.exit, Exit::Success, "{from:?}");
+    assert!(from.out.contains(" 2 entries"), "{from:?}");
 }
