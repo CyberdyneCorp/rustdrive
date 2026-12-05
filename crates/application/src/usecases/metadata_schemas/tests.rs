@@ -126,13 +126,11 @@ async fn only_admins_with_the_permission_register() {
     assert_eq!(denied[0].payload["needed"], "drive.admin.metadata_schemas");
 
     assert_eq!(stored_versions(&world).await, 0);
-    assert!(
-        world
-            .uow
-            .events_of(EventKind::MetadataSchemaRegistered)
-            .await
-            .is_empty()
-    );
+    let registered = world
+        .uow
+        .events_of(EventKind::MetadataSchemaRegistered)
+        .await;
+    assert_eq!(registered.len(), 0);
 }
 
 #[tokio::test]
@@ -251,7 +249,7 @@ async fn listing_returns_the_latest_version_per_namespace_of_the_callers_tenant(
     let page = list_schemas(s, &outsider, &PageRequest::first(10))
         .await
         .unwrap();
-    assert!(page.items.is_empty());
+    assert_eq!(page.items, []);
     let err = get_schema(s, &outsider, CONTRACT, None).await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);
 }

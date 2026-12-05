@@ -204,7 +204,7 @@ async fn registrations_are_versioned_per_namespace_and_tenant() {
     let page = list_schemas(s, &other, &PageRequest::first(10))
         .await
         .unwrap();
-    assert!(page.items.is_empty());
+    assert_eq!(page.items, []);
     let theirs = register_schema(s, &other, "legal.contract", json!({}))
         .await
         .unwrap();

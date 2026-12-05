@@ -36,7 +36,7 @@ pub const MAX_VIOLATIONS: usize = 100;
 /// Compiled schemas kept per process before the least recently used are evicted.
 const CACHE_ENTRIES: u64 = 1_000;
 /// A compiled schema unused this long is dropped.
-const CACHE_IDLE: Duration = Duration::from_secs(60 * 60);
+const CACHE_IDLE: Duration = Duration::from_hours(1);
 
 /// Keywords whose value is data, not a subschema: a `$ref` inside them is not a reference.
 const DATA_KEYWORDS: [&str; 4] = ["const", "enum", "default", "examples"];
@@ -319,8 +319,8 @@ mod tests {
         let d = doc(json!({"status": "draft"}));
         let v1 = stored(1, contract_schema());
         let v2 = stored(2, json!({"properties": {"status": {"const": "signed"}}}));
-        assert!(v.validate(&v1, &d).unwrap().is_empty());
-        assert!(v.validate(&v1, &d).unwrap().is_empty());
+        assert_eq!(v.validate(&v1, &d).unwrap(), []);
+        assert_eq!(v.validate(&v1, &d).unwrap(), []);
         assert_eq!(v.cached(), 1);
         // A new version is compiled on its own: v1's compiled form is not reused for it.
         assert_eq!(v.validate(&v2, &d).unwrap().len(), 1);
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(found[0].pointer, "/properties/x/type");
         let found = schema_violations(&json!({"minLength": -1}));
         assert_eq!(found[0].pointer, "/minLength");
-        assert!(!schema_violations(&json!("x")).is_empty());
+        assert_eq!(schema_violations(&json!("x")).len(), 1);
     }
 
     #[test]
