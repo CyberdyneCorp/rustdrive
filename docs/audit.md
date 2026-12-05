@@ -9,6 +9,7 @@ An audit entry comes from an event that was written in the same transaction as t
 | Action | Event kind |
 | --- | --- |
 | Denied access (403 or 404 because of authorization) | `authz.denied` |
+| An MCP tool call refused for a missing scope or permission (phase 4b) | `mcp.tool_denied` |
 | Permanent deletion of a file or a version | `file.deleted`, `version.deleted` |
 | Emptying the trash | `trash.emptied` |
 | A quarantined upload the virus scan flagged and deleted (with the signature name) | `file.infected` |

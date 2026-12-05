@@ -115,6 +115,12 @@ async fn start_roles(
                 let fut = crate::protocols::run_dav(config, db, stopped).await?;
                 tasks.spawn(fut.instrument(span));
             }
+            Role::Mcp => {
+                let stop = lifecycle.clone().stopped();
+                let draining = lifecycle.draining.clone();
+                let fut = crate::mcp::run_mcp(config, db.clone(), draining, stop).await?;
+                tasks.spawn(fut.instrument(span));
+            }
             other => bail!("role `{other}` has no runner"),
         }
         tracing::info!(role = role.name(), "role started");
@@ -190,6 +196,16 @@ async fn run_api(
     let cors = rustdrive_http::cors::layer(&config.cors_origins()?);
     let trusted_proxies = config.trusted_proxies()?;
     let app = rustdrive_http::router_with_page_tokens(health, app, page_tokens);
+    // The protected-resource document `rustdrive login --server` reads (phase 4b C10).
+    let id = &config.identity;
+    let app = match (&id.resource_url, &id.issuer) {
+        (Some(resource), Some(issuer)) => app.merge(rustdrive_http::protected_resource_router(
+            resource,
+            issuer,
+            id.cli_client_id.clone(),
+        )),
+        _ => app,
+    };
     let app = rustdrive_http::client_ip::layer(app, trusted_proxies);
     let app = match cors {
         Some(cors) => app.layer(cors),

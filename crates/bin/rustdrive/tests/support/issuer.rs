@@ -74,13 +74,42 @@ impl TestIssuer {
         scope: &str,
         lifetime: Duration,
     ) -> String {
+        self.token_for(AUDIENCE, subject, org, role, scope, lifetime)
+    }
+
+    /// A member token for `audience` with `scope`, valid for ten minutes: `rustdrive-mcp` for
+    /// the mcp role (phase 4b C3).
+    #[allow(
+        dead_code,
+        reason = "the test_issuer example shares this module and mints api tokens only"
+    )]
+    pub fn member_token_for(
+        &self,
+        audience: &str,
+        subject: &str,
+        org: &str,
+        scope: &str,
+    ) -> String {
+        let lifetime = Duration::from_secs(600);
+        self.token_for(audience, subject, org, "member", scope, lifetime)
+    }
+
+    fn token_for(
+        &self,
+        audience: &str,
+        subject: &str,
+        org: &str,
+        role: &str,
+        scope: &str,
+        lifetime: Duration,
+    ) -> String {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after 1970")
             .as_secs();
         self.sign(&json!({
             "iss": self.url,
-            "aud": AUDIENCE,
+            "aud": audience,
             "sub": subject,
             "iat": now,
             "exp": now + lifetime.as_secs(),

@@ -66,6 +66,48 @@ pub fn router_with_page_tokens(health: ApiState, app: AppState, page_tokens: Pag
     middleware::apply(routes)
 }
 
+/// `/healthz` and `/readyz` alone, for the listeners of other roles (the mcp role, phase 4b).
+pub fn health_router(health: ApiState) -> Router {
+    health::routes(health)
+}
+
+/// The scopes REST routes ask for: `rustdrive:share` is an MCP-only scope (phase 4b C4).
+pub const REST_SCOPES: [rustdrive_domain::Scope; 3] = [
+    rustdrive_domain::Scope::Read,
+    rustdrive_domain::Scope::Write,
+    rustdrive_domain::Scope::Admin,
+];
+
+/// The api role's protected-resource document (RFC 9728) at
+/// `/.well-known/oauth-protected-resource`, from which `rustdrive login --server` learns the
+/// issuer and the CLI's client ID (phase 4b C10). `resource` is the api's public URL; the
+/// [`REST_SCOPES`] are listed. Merged into the api router by the binary.
+pub fn protected_resource_router(
+    resource: &str,
+    issuer: &str,
+    cli_client_id: Option<String>,
+) -> Router {
+    use rustdrive_api_types::oauth::ProtectedResourceMetadata;
+    let scopes = REST_SCOPES.map(rustdrive_domain::Scope::as_str);
+    let mut document = ProtectedResourceMetadata::new(resource, issuer, &scopes);
+    document.resource_name = Some("Rustdrive API".to_owned());
+    document.rustdrive_cli_client_id = cli_client_id;
+    let document = Arc::new(document);
+    middleware::apply(Router::new().route(
+        rustdrive_api_types::oauth::PROTECTED_RESOURCE_PATH,
+        get(move || {
+            let document = document.clone();
+            async move { axum::Json((*document).clone()) }
+        }),
+    ))
+}
+
+/// The middleware every api route gets (request IDs, sensitive-header redaction, request
+/// tracing), for routers built elsewhere, such as the mcp role's.
+pub fn with_middleware(router: Router) -> Router {
+    middleware::apply(router)
+}
+
 /// Serves `app` on `listener` until `stop` resolves, then lets in-flight requests finish.
 /// Every request carries its peer address (`ConnectInfo<SocketAddr>`), which
 /// [`client_ip::layer`] and the public-route rate limits rely on.

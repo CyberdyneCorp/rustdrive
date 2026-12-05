@@ -36,7 +36,7 @@ Not planned:
 
 ### Modified Capabilities
 
-- `authentication`: adds `GET /v1/me`, which describes the caller (subject, tenant, roles, permissions, scopes) for `rustdrive whoami` and the TUI (design D-4b.5 C9).
+- `authentication`: adds `GET /v1/me`, which describes the caller (subject, tenant, roles, permissions, scopes) for `rustdrive whoami` and the TUI (design D-4b.5 C9), and the api role's sign-in discovery document at `/.well-known/oauth-protected-resource`, from which `rustdrive login --server` learns the issuer and the CLI's client (C10).
 
 ## Impact
 

@@ -33,6 +33,9 @@ mod s3;
 pub use access_keys::AccessKeysConfig;
 pub use dav::DavConfig;
 pub use s3::S3Config;
+pub mod mcp;
+
+use mcp::McpConfig;
 
 /// Settings that hold secrets. They may not appear in the TOML file.
 const SECRET_KEYS: &[&str] = &[
@@ -70,6 +73,7 @@ pub struct Config {
     pub s3: S3Config,
     pub dav: DavConfig,
     pub access_keys: AccessKeysConfig,
+    pub mcp: McpConfig,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -179,6 +183,12 @@ pub struct IdentityConfig {
     #[serde(serialize_with = "redacted")]
     pub introspection_client_secret: Option<SecretString>,
     pub introspection_client_secret_file: Option<PathBuf>,
+    /// The public OAuth client the CLI and TUI sign in as, published in the api role's
+    /// protected-resource document (phase 4b C10).
+    pub cli_client_id: Option<String>,
+    /// The api role's public URL, such as `https://drive.example.com`: the `resource` of its
+    /// protected-resource document. Without it the document is not served.
+    pub resource_url: Option<String>,
 }
 
 impl Default for IdentityConfig {
@@ -192,6 +202,8 @@ impl Default for IdentityConfig {
             introspection_client_id: None,
             introspection_client_secret: None,
             introspection_client_secret_file: None,
+            cli_client_id: None,
+            resource_url: None,
         }
     }
 }
@@ -811,8 +823,8 @@ impl Config {
     /// Checks that every setting the selected roles need is present.
     pub fn validate_for(&self, roles: &RoleSet) -> Result<(), ConfigError> {
         let mut missing = Vec::new();
-        // The s3 and dav roles run the same use cases as the api role.
-        let needs_db = [Role::Api, Role::Worker, Role::S3, Role::Dav]
+        // The s3, dav and mcp roles run the same use cases as the api role.
+        let needs_db = [Role::Api, Role::Worker, Role::S3, Role::Dav, Role::Mcp]
             .into_iter()
             .any(|role| roles.contains(role));
         if needs_db && self.database.url.is_none() {
@@ -830,8 +842,12 @@ impl Config {
                 missing.push("blob.secret_access_key");
             }
         }
-        if roles.contains(Role::Api) && self.identity.issuer.is_none() {
+        let verifies_tokens = roles.contains(Role::Api) || roles.contains(Role::Mcp);
+        if verifies_tokens && self.identity.issuer.is_none() {
             missing.push("identity.issuer");
+        }
+        if roles.contains(Role::Mcp) && self.mcp.resource_url.is_none() {
+            missing.push("mcp.resource_url");
         }
         if needs_db {
             missing.extend(self.missing_authz_settings());
@@ -843,7 +859,24 @@ impl Config {
             self.ensure_safe_backends()?;
         }
         self.ensure_limits_in_range()?;
-        self.ensure_protocol_limits_in_range()
+        self.ensure_protocol_limits_in_range()?;
+        self.ensure_resource_settings(roles)
+    }
+
+    /// Checks the public URLs published in protected-resource documents and the `/mcp`
+    /// token audience.
+    fn ensure_resource_settings(&self, roles: &RoleSet) -> Result<(), ConfigError> {
+        if let Some(url) = &self.identity.resource_url
+            && !mcp::is_http_url(url)
+        {
+            return Err(ConfigError::Invalid(
+                "identity.resource_url must be an http:// or https:// URL".into(),
+            ));
+        }
+        if roles.contains(Role::Mcp) {
+            self.mcp.ensure_own_audience(&self.identity.audience)?;
+        }
+        self.mcp.ensure_valid()
     }
 
     /// The phase-4a limits, as [`Self::ensure_limits_in_range`] checks the others.
@@ -1258,6 +1291,89 @@ mod tests {
                 && !err.contains("identity.issuer"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn the_mcp_role_needs_the_database_the_issuer_and_its_resource_url() {
+        let c = Config::default();
+        let mcp: RoleSet = "mcp".parse().unwrap();
+        let err = c.validate_for(&mcp).unwrap_err().to_string();
+        for key in [
+            "database.url",
+            "blob.endpoint",
+            "identity.issuer",
+            "mcp.resource_url",
+        ] {
+            assert!(err.contains(key), "{err}");
+        }
+        let both: RoleSet = "api,mcp".parse().unwrap();
+        let err = c.validate_for(&both).unwrap_err().to_string();
+        assert_eq!(err.matches("identity.issuer").count(), 1, "{err}");
+    }
+
+    fn ready_for_mcp() -> Config {
+        let mut c = Config::default();
+        c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+        c.blob.endpoint = Some("https://s3".into());
+        c.blob.access_key_id = Some("k".into());
+        c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+        c.identity.issuer = Some("https://id".into());
+        c.mcp.resource_url = Some("https://d.example/mcp".into());
+        c
+    }
+
+    /// An `mcp.audience` equal to the api's (or empty) would let `/mcp` accept REST tokens.
+    #[test]
+    fn the_mcp_role_refuses_the_api_audience_or_an_empty_one() {
+        let mcp: RoleSet = "mcp".parse().unwrap();
+        let mut c = ready_for_mcp();
+        c.validate_for(&mcp).unwrap();
+        for audience in [c.identity.audience.clone(), String::new()] {
+            c.mcp.audience = audience;
+            let err = c.validate_for(&mcp).unwrap_err().to_string();
+            assert!(err.contains("mcp.audience"), "{err}");
+            assert!(err.contains("identity.audience"), "{err}");
+        }
+        // Only the mcp role uses the setting.
+        c.validate_for(&"api".parse().unwrap()).unwrap();
+    }
+
+    /// A path other than `/mcp` would make a 401 name a document the role does not serve.
+    #[test]
+    fn the_mcp_resource_url_must_name_the_served_path() {
+        let mcp: RoleSet = "mcp".parse().unwrap();
+        let mut c = ready_for_mcp();
+        for url in ["https://d.example", "https://d.example/agents/mcp"] {
+            c.mcp.resource_url = Some(url.into());
+            let err = c.validate_for(&mcp).unwrap_err().to_string();
+            assert!(err.contains("mcp.resource_url"), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_api_resource_url_must_be_http() {
+        let api: RoleSet = "api".parse().unwrap();
+        let mut c = ready_for_mcp();
+        c.identity.resource_url = Some("https://d.example".into());
+        c.validate_for(&api).unwrap();
+        c.identity.resource_url = Some("drive.example.com".into());
+        let err = c.validate_for(&api).unwrap_err().to_string();
+        assert!(err.contains("identity.resource_url"), "{err}");
+    }
+
+    #[test]
+    fn mcp_settings_come_from_the_environment() {
+        jailed(|jail| {
+            jail.set_env("RUSTDRIVE_MCP__RESOURCE_URL", "https://d.example/mcp");
+            jail.set_env("RUSTDRIVE_MCP__READ_CHUNK_BYTES", "1024");
+            jail.set_env("RUSTDRIVE_IDENTITY__CLI_CLIENT_ID", "rustdrive-cli");
+            let c = Config::load(None).unwrap();
+            assert_eq!(c.mcp.resource_url.as_deref(), Some("https://d.example/mcp"));
+            assert_eq!(c.mcp.read_chunk_bytes, 1024);
+            assert_eq!(c.mcp.audience, "rustdrive-mcp");
+            assert_eq!(c.identity.cli_client_id.as_deref(), Some("rustdrive-cli"));
+            Ok(())
+        });
     }
 
     #[test]

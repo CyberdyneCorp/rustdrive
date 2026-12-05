@@ -41,8 +41,7 @@ impl Role {
     /// `None` when this build implements the role; otherwise the roadmap phase that ships it.
     pub fn ships_in(self) -> Option<&'static str> {
         match self {
-            Role::Api | Role::Worker | Role::S3 | Role::Dav => None,
-            Role::Mcp => Some("phase 4b"),
+            Role::Api | Role::Worker | Role::S3 | Role::Dav | Role::Mcp => None,
             Role::Hooks => Some("phase 5"),
             Role::Sites => Some("phase 6"),
         }
@@ -126,6 +125,12 @@ mod tests {
     }
 
     #[test]
+    fn the_mcp_role_is_available() {
+        let set: RoleSet = "api,mcp".parse().unwrap();
+        assert!(set.ensure_available().is_ok());
+    }
+
+    #[test]
     fn unknown_role_is_named_with_the_valid_list() {
         let err = "api,ftp".parse::<RoleSet>().unwrap_err();
         assert_eq!(err, RoleError::Unknown("ftp".into()));
@@ -147,7 +152,7 @@ mod tests {
 
     #[test]
     fn later_phase_roles_are_unavailable() {
-        for (input, phase) in [("mcp", "4b"), ("hooks", "5"), ("sites", "6")] {
+        for (input, phase) in [("hooks", "5"), ("sites", "6")] {
             let set: RoleSet = format!("api,{input}").parse().unwrap();
             let err = set.ensure_available().unwrap_err().to_string();
             assert!(err.contains(input) && err.contains(phase), "{err}");

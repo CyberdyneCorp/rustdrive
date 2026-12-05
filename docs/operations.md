@@ -15,6 +15,7 @@ How to run the `rustdrive` binary: commands, roles, configuration, health checks
 | `rustdrive admin audit verify --tenant <org> [--from <seq>]` | Re-computes a tenant's audit hash chain and checks its signed checkpoints; exits non-zero at the first failing entry. |
 | `rustdrive openapi` | Prints the OpenAPI 3.1 document of the REST API (the committed `openapi/rustdrive.json`). |
 | `rustdrive version` | Prints the version. |
+| `rustdrive login`, `logout`, `whoami`, `ls`, `cp`, `mv`, `rm`, `share`, `link`, `request`, `meta`, `changes`, `sync`, `audit verify` | The client commands (phase 4b): clients of the REST API that read no server configuration and take `--server`, `--org` and `--json`. Usage errors exit 2; the other exit codes are listed in `crates/cli/src/exit.rs`. This build answers "not implemented" (exit 1) until their phase-4b tasks land. Server commands ignore the client options, and client commands ignore `--config` (`RUSTDRIVE_CONFIG`). |
 
 The `admin` commands are part of the command line already; this build answers "not implemented" until their phase-1 tasks land.
 
@@ -30,7 +31,7 @@ One binary runs every role. Each node is stateless, so roles scale independently
 | `worker` | Available | Background jobs and singleton tasks (see [Background jobs](#background-jobs)) |
 | `s3` | Available, in progress (phase 4a) | S3-compatible API on `s3.listen`. Anonymous requests get `403 AccessDenied`. Until access keys land (`/v1/access-keys` answers `501`), every signed request gets `503 ServiceUnavailable`: no credential can be verified |
 | `dav` | Available, in progress (phase 4a) | WebDAV under `/dav` on `dav.listen`, HTTP Basic with an app password. Every request gets `403` unless `dav.allow_insecure_http` is set (the trusted-proxy HTTPS check has not landed); with it set, a request without Basic credentials gets `401` and one with them `503` until app passwords land, then `501` until the filesystem lands |
-| `mcp` | Phase 4b | MCP server |
+| `mcp` | Available | MCP at `/mcp` (streamable HTTP, stateless) and its protected-resource document, `/healthz`, `/readyz`, on `mcp.listen` (see [MCP](#mcp)) |
 | `hooks` | Phase 5 | WebAssembly upload hooks |
 | `sites` | Phase 6 | Published static sites |
 
@@ -87,6 +88,8 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `identity.introspection_client_id` | | | Client for token introspection, the fallback when a token cannot be verified locally |
 | `identity.introspection_client_secret` | | | Its secret (secret) |
 | `identity.introspection_client_secret_file` | | | File holding `identity.introspection_client_secret` |
+| `identity.cli_client_id` | | | Public Pyloros client the `rustdrive` CLI and TUI sign in as (device flow), published as `rustdrive_cli_client_id` in the api role's protected-resource document |
+| `identity.resource_url` | | | Public URL of the api role, such as `https://drive.example.com`: the `resource` of its protected-resource document at `/.well-known/oauth-protected-resource`, which `rustdrive login --server` reads. Without it (or `identity.issuer`) the document is not served and `login` needs `--issuer` and `--client-id`. A value that is not an http(s) URL stops startup |
 | `kms.backend` | `local-file` | | `local-file` (development and tests only) or `vault-transit` |
 | `kms.key_id` | `rustdrive-master` | | Master key that wraps tenant KEKs and secrets |
 | `kms.signing_key_id` | `rustdrive-audit` | | Ed25519 key that signs audit checkpoints |
@@ -152,6 +155,11 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `access_keys.cache_seconds` | `30` | | How long a node keeps a verified access key or app password. A revocation evicts it on every node at once; the cache only bounds how long a missed eviction lasts. From `0` to `300` |
 | `access_keys.failed_auth_per_window` | `10` | | Failed S3 or WebDAV authentications allowed per key ID and per client address in one window (at least 1); then `429` (S3 `SlowDown`) until the window passes |
 | `access_keys.failed_auth_window_seconds` | `300` | | The window of `access_keys.failed_auth_per_window`. From `1` to `86400` |
+| `mcp.listen` | `0.0.0.0:8083` | | Address the mcp role listens on |
+| `mcp.audience` | `rustdrive-mcp` | | Required `aud` of `/mcp` access tokens: the audience of the `/mcp` resource in Pyloros. Tokens for `identity.audience` are refused with 401. The mcp role refuses to start when it is empty or equal to `identity.audience` |
+| `mcp.resource_url` | | mcp | Public URL of `/mcp`, such as `https://drive.example.com/mcp`: the `resource` of the role's protected-resource document, whose URL every 401 names. Its path must be `/mcp`, the path the role serves; another path stops startup |
+| `mcp.read_chunk_bytes` | `262144` | | Most bytes `read_file` returns per call (cut back to a UTF-8 boundary). From `1` to `4194304`; a value outside stops startup |
+| `mcp.read_max_file_bytes` | `10485760` | | Largest file `read_file` reads without an explicit range; at least `mcp.read_chunk_bytes` |
 
 ## Health and readiness
 
@@ -272,3 +280,15 @@ Files uploaded through a file request are committed quarantined (`nodes.quaranti
 ## Rate limits
 
 Anonymous actions are limited per client: wrong share-link passwords (per link and client, `links.password_attempts_per_minute`, and per link from every client, `links.link_password_attempts_per_minute`) and opens of unknown or gone share-link tokens (per client, `links.failed_opens_per_minute`). A client is its IPv4 address, or the /64 network of its IPv6 address, since one IPv6 host usually holds a whole /64. A permit is taken when the attempt arrives, before its password check, so concurrent attempts cannot pass a limit together; a right password gives its permit back. Each limited key has one fixed window of a minute in the `rate_limits` table (migration 0420), shared by every api node, so a limit holds whichever node a client reaches; across a window edge up to twice the limit can pass. Refused attempts count too, so a client hammering past its limit stays blocked until the window ends. A node also remembers up to 10,000 keys it saw blocked until their window ends and answers them without a query. A blocked request answers 429 `rate_limited` with `Retry-After` (the seconds left in the window). Expired windows are deleted by the next request after a minute. Password checks are also bounded per process (`links.max_concurrent_password_checks`), so a flood of failed opens costs at most that many Argon2id runs at once. The client address is the peer address, or behind a proxy listed in `api.trusted_proxies` the right-most `X-Forwarded-For` hop that is not a trusted proxy: list every proxy in front of the API, or all clients behind an unlisted one share its address and its limits. See [docs/api/share-links.md](api/share-links.md).
+
+## MCP
+
+The mcp role serves MCP over streamable HTTP at `POST /mcp` on `mcp.listen`, for AI agents. It runs stateless with JSON responses: no `Mcp-Session-Id`, no server-initiated messages, so any mcp node answers any request and a load balancer needs no sticky routing. rmcp's `Host` and `Origin` checks are off because every request needs a bearer token; put the role behind the same TLS proxy as the api role.
+
+- **Tokens.** Every `/mcp` request needs an access token whose `aud` is `mcp.audience` (`rustdrive-mcp`, the `/mcp` resource that `deploy/pyloros/setup.py` registers), verified against `identity.issuer` like api tokens. Tokens for the api's audience are 401 here, and mcp tokens are 401 on the api. The tenant and roles come from the token exactly as for REST; missing role claims or an unreachable dependency answer 503, never a denial or an allow.
+- **Discovery.** `GET /.well-known/oauth-protected-resource/mcp` (no token) is the role's protected-resource document (RFC 9728): `resource` is `mcp.resource_url`, `authorization_servers` is `[identity.issuer]`, and `scopes_supported` lists `rustdrive:read`, `rustdrive:write` and `rustdrive:share`. A 401 names it: `WWW-Authenticate: Bearer resource_metadata="<document URL>"`, plus `error="invalid_token"` when a token was refused. MCP clients register with Pyloros dynamically, so Pyloros needs `OAUTH_DCR_ENABLED=true` (see [pyloros.md](pyloros.md)).
+- **Tools.** The catalog (`crates/interfaces/mcp/src/catalog.rs`) names each tool's scope: read tools need `rustdrive:read`, write tools `rustdrive:write`, sharing tools `rustdrive:share`. In this build every tool answers a "not implemented" tool error.
+- **Health.** `/healthz` and `/readyz` on `mcp.listen` check the same dependencies as the api role.
+- **Proxy.** On a host shared with the api role, route `/mcp` and `/.well-known/oauth-protected-resource/mcp` to the mcp role, and `/.well-known/oauth-protected-resource` (and the rest) to the api role: each document must come from its own role, or an MCP client following the 401 finds the other resource's document and refuses it.
+
+The api role serves its own protected-resource document at `GET /.well-known/oauth-protected-resource` when `identity.resource_url` is set, naming `identity.issuer` and the CLI's client (`identity.cli_client_id`); `rustdrive login --server <url>` reads it. `GET /v1/me` describes the caller (subject, tenant, roles, permissions, scopes).

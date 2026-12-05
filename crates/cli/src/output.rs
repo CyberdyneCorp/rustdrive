@@ -1,0 +1,149 @@
+//! Where commands write, and how: plain text for people, or with `--json` one JSON document
+//! per result on stdout, the shape scripts rely on (`docs/cli.md`). Errors always go to
+//! stderr; with `--json` as `{"error": {"message", "exitCode"}}`.
+//!
+//! Commands write through [`Io`], never to the process's streams directly, so the end-to-end
+//! tests run them in process and read what they printed (decision C14).
+
+use std::io::{self, IsTerminal, Read, Write};
+
+use serde::Serialize;
+use serde_json::json;
+
+use crate::exit::{Exit, Failure};
+
+/// The streams of one command run.
+pub struct Io<'a> {
+    pub out: &'a mut dyn Write,
+    pub err: &'a mut dyn Write,
+    pub input: &'a mut dyn Read,
+    /// Whether a person can answer prompts (stdin is a terminal). `rm --permanent` without
+    /// `--yes` fails when this is false.
+    pub interactive: bool,
+}
+
+impl std::fmt::Debug for Io<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Io")
+            .field("interactive", &self.interactive)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Runs `f` with the process's stdout, stderr and stdin.
+pub fn with_std_io<R>(f: impl FnOnce(&mut Io<'_>) -> R) -> R {
+    let mut out = io::stdout();
+    let mut err = io::stderr();
+    let mut input = io::stdin();
+    let interactive = input.is_terminal();
+    f(&mut Io {
+        out: &mut out,
+        err: &mut err,
+        input: &mut input,
+        interactive,
+    })
+}
+
+/// How results are printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Output {
+    pub json: bool,
+}
+
+impl Output {
+    /// Prints `value`: as JSON with `--json`, else as `human` renders it.
+    pub fn print<T: Serialize>(
+        self,
+        io: &mut Io<'_>,
+        value: &T,
+        human: impl FnOnce(&T) -> String,
+    ) -> Result<(), Failure> {
+        let text = if self.json {
+            serde_json::to_string_pretty(value)
+                .map_err(|e| Failure::new(Exit::Failure, format!("cannot encode JSON: {e}")))?
+        } else {
+            human(value)
+        };
+        writeln!(io.out, "{text}").map_err(|e| write_failed(&e))
+    }
+
+    /// Reports `failure` on stderr and returns its exit code.
+    pub fn fail(self, io: &mut Io<'_>, failure: &Failure) -> Exit {
+        let exit = failure.exit;
+        let line = if self.json {
+            json!({ "error": { "message": failure.message, "exitCode": exit.code() } }).to_string()
+        } else {
+            format!("rustdrive: {}", failure.message)
+        };
+        // Nothing better to do when stderr itself is gone.
+        let _ = writeln!(io.err, "{line}");
+        exit
+    }
+}
+
+fn write_failed(err: &io::Error) -> Failure {
+    Failure::new(Exit::Failure, format!("cannot write the output: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Captured {
+        out: Vec<u8>,
+        err: Vec<u8>,
+    }
+
+    fn capture(f: impl FnOnce(&mut Io<'_>)) -> Captured {
+        let (mut out, mut err, mut input) = (Vec::new(), Vec::new(), io::empty());
+        f(&mut Io {
+            out: &mut out,
+            err: &mut err,
+            input: &mut input,
+            interactive: false,
+        });
+        Captured { out, err }
+    }
+
+    fn text(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    #[test]
+    fn json_output_is_the_value_and_human_output_the_rendering() {
+        let value = json!({ "subject": "alice" });
+        let json = capture(|io| {
+            assert!(
+                Output { json: true }
+                    .print(io, &value, |_| "unused".into())
+                    .is_ok()
+            );
+        });
+        let printed: serde_json::Value = serde_json::from_slice(&json.out).unwrap_or_default();
+        assert_eq!(printed, value);
+        let human = capture(|io| {
+            assert!(
+                Output { json: false }
+                    .print(io, &value, |v| format!("user {}", v["subject"]))
+                    .is_ok()
+            );
+        });
+        assert_eq!(text(&human.out), "user \"alice\"\n");
+    }
+
+    #[test]
+    fn failures_go_to_stderr_with_their_exit_code() {
+        let failure = Failure::new(Exit::Forbidden, "no share rights");
+        let human = capture(|io| {
+            assert_eq!(Output { json: false }.fail(io, &failure), Exit::Forbidden);
+        });
+        assert_eq!(text(&human.out), "");
+        assert_eq!(text(&human.err), "rustdrive: no share rights\n");
+        let json = capture(|io| {
+            Output { json: true }.fail(io, &failure);
+        });
+        let printed: serde_json::Value = serde_json::from_slice(&json.err).unwrap_or_default();
+        assert_eq!(printed["error"]["exitCode"], 4);
+        assert_eq!(printed["error"]["message"], "no share rights");
+    }
+}

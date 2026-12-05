@@ -10,4 +10,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# Decision D10 and 4b C15: rustdrive-client is the only workspace crate this crate uses, and
+# nothing here may pull in Termite (`cli.yml` job `termite-free`). The `cp` and `sync` streams
+# add `indicatif` (declared in the workspace) with their progress bars.
 [dependencies]
+clap = { workspace = true, features = ["derive", "env"] }
+rustdrive-client.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Client commands run on a current-thread runtime (decision C11).
+tokio = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }

@@ -16,6 +16,8 @@ Rules, read from `cargo metadata`:
   REST API like the CLI (phase 4c, D-4c.1).
 - rustdrive-s3 and rustdrive-webdav depend only on rustdrive-domain and rustdrive-application:
   the protocols reach storage through the use cases, never an adapter (phase 4a).
+- rustdrive-cli depends on no workspace crate but rustdrive-client, and rustdrive-mcp (an
+  interface) only on rustdrive-application, rustdrive-domain and rustdrive-api-types (phase 4b).
 
 Usage: scripts/check_dependency_direction.py [--manifest-path Cargo.toml]
 """
@@ -33,6 +35,8 @@ ALLOWED_CORE = {
     "rustdrive-tui": {"rustdrive-client"},
     "rustdrive-s3": {"rustdrive-domain", "rustdrive-application"},
     "rustdrive-webdav": {"rustdrive-domain", "rustdrive-application"},
+    "rustdrive-cli": {"rustdrive-client"},
+    "rustdrive-mcp": {"rustdrive-application", "rustdrive-domain", "rustdrive-api-types"},
 }
 
 

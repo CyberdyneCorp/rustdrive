@@ -43,10 +43,10 @@ fn empty_role_list_fails() {
 
 #[test]
 fn later_phase_role_is_unavailable() {
-    let out = run(&["serve", "--role", "mcp"], &[]);
+    let out = run(&["serve", "--role", "hooks"], &[]);
     assert!(!out.status.success());
     let err = stderr(&out);
-    assert!(err.contains("mcp") && err.contains("phase 4b"), "{err}");
+    assert!(err.contains("hooks") && err.contains("phase 5"), "{err}");
 }
 
 #[test]
@@ -532,4 +532,31 @@ fn assert_fails_with(args: &[&str], env: &[(&str, &str)], needle: &str) {
     let out = run(args, env);
     assert!(!out.status.success(), "{args:?}");
     assert!(stderr(&out).contains(needle), "{}", stderr(&out));
+}
+
+#[test]
+fn help_lists_the_client_commands() {
+    let out = run(&["--help"], &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let help = String::from_utf8_lossy(&out.stdout);
+    for command in [
+        "serve", "login", "logout", "whoami", "ls", "cp", "mv", "rm", "share", "link", "request",
+        "meta", "changes", "sync", "audit",
+    ] {
+        assert!(help.contains(&format!("  {command} ")), "{command}: {help}");
+    }
+    assert!(
+        help.contains("--server") && help.contains("--json"),
+        "{help}"
+    );
+}
+
+#[test]
+fn client_commands_need_no_server_config_and_report_not_implemented() {
+    // `database.url` and friends are unset: a client command must not load the server config.
+    let out = run(&["ls"], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out), "rustdrive: `ls` is not implemented yet\n");
+    let out = run(&["mv", "not-remote", "drive:/b"], &[]);
+    assert_eq!(out.status.code(), Some(2), "usage errors exit 2");
 }

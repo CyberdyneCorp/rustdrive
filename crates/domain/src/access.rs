@@ -12,16 +12,20 @@ pub enum Scope {
     Read,
     Write,
     Admin,
+    /// Sharing through MCP tools (`share`, `create_share_link`, `create_file_request`; phase
+    /// 4b C4). REST routes do not ask for it.
+    Share,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 3] = [Scope::Read, Scope::Write, Scope::Admin];
+    pub const ALL: [Scope; 4] = [Scope::Read, Scope::Write, Scope::Admin, Scope::Share];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Scope::Read => "rustdrive:read",
             Scope::Write => "rustdrive:write",
             Scope::Admin => "rustdrive:admin",
+            Scope::Share => "rustdrive:share",
         }
     }
 }

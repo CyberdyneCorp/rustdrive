@@ -1582,6 +1582,7 @@ async fn caller_scoped_operations_and_upload_sessions() {
                 Call::get("/v1/shared-with-me"),
                 Expect::Allowed,
             ),
+            ("getMe", Call::get("/v1/me"), Expect::Allowed),
             (
                 "uploadOptions",
                 Call::new(Method::OPTIONS, "/v1/uploads"),
@@ -1672,6 +1673,7 @@ fn every_operation_has_a_row() {
         "listChanges",
         "listDrives",
         "listSharedWithMe",
+        "getMe",
         "uploadOptions",
         "uploadOffset",
         "appendChunk",
