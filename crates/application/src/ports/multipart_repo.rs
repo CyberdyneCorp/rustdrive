@@ -6,13 +6,15 @@
 //! streams them in part order through an internal resumable session.
 
 use async_trait::async_trait;
-use rustdrive_domain::{MultipartId, NodeId, SubjectId, TenantId, Timestamp};
+use rustdrive_domain::{Cipher, MultipartId, NodeId, SubjectId, TenantId, Timestamp};
 use serde_json::{Map, Value};
 
 use crate::error::AppError;
 use crate::ports::page::{Page, PageRequest};
 
-/// An S3 multipart upload in progress.
+/// An S3 multipart upload in progress. Its `root` may be gone: a bucket root deleted for good
+/// drops its uploads (`ON DELETE CASCADE`), and those parts' staged objects become
+/// [`OrphanedPart`]s.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MultipartUpload {
     pub tenant: TenantId,
@@ -23,6 +25,8 @@ pub struct MultipartUpload {
     /// The upload's random DEK, wrapped by the tenant KEK `kek_version`.
     pub dek_wrapped: Vec<u8>,
     pub kek_version: u32,
+    /// The cipher the parts are encrypted with (the tenant's at creation).
+    pub cipher: Cipher,
     pub mime_type: Option<String>,
     /// `x-amz-meta-*` and tagging sent at creation, applied at completion.
     pub metadata: Map<String, Value>,
@@ -58,6 +62,16 @@ pub struct MultipartPart {
     pub created_at: Timestamp,
 }
 
+/// A staged part object whose row was deleted: by abort, completion or expiry (which delete
+/// the object themselves, so it is usually gone already), or with its upload when the
+/// upload's root was deleted for good. The expiry sweep deletes the object if it is still
+/// there, then forgets the record.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OrphanedPart {
+    pub tenant: TenantId,
+    pub staging_key: String,
+}
+
 #[async_trait]
 pub trait MultipartRepo: Send {
     async fn create(&mut self, upload: &MultipartUpload) -> Result<(), AppError>;
@@ -68,7 +82,7 @@ pub trait MultipartRepo: Send {
         id: MultipartId,
     ) -> Result<Option<MultipartUpload>, AppError>;
 
-    /// The uploads in progress below bucket root `root`, by key then creation.
+    /// The uploads in progress below bucket root `root`, by key then ID (IDs are time-ordered).
     async fn list(
         &mut self,
         tenant: TenantId,
@@ -88,7 +102,9 @@ pub trait MultipartRepo: Send {
     ) -> Result<Vec<MultipartPart>, AppError>;
 
     /// Deletes the upload and its part rows; returns whether it existed. The caller deletes
-    /// the staged objects.
+    /// the staged objects first, so a failure leaves the rows to retry with. Every deleted
+    /// part is also recorded as an [`OrphanedPart`], so the expiry sweep deletes an object the
+    /// caller missed (a part recorded meanwhile).
     async fn delete(&mut self, tenant: TenantId, id: MultipartId) -> Result<bool, AppError>;
 
     /// Up to `limit` uploads that expired before `before`, in every tenant (the expiry
@@ -98,4 +114,10 @@ pub trait MultipartRepo: Send {
         before: Timestamp,
         limit: u32,
     ) -> Result<Vec<MultipartUpload>, AppError>;
+
+    /// Up to `limit` orphaned staged parts, in every tenant, oldest first.
+    async fn orphans(&mut self, limit: u32) -> Result<Vec<OrphanedPart>, AppError>;
+
+    /// Forgets orphaned parts whose staged objects were deleted.
+    async fn forget_orphans(&mut self, parts: &[OrphanedPart]) -> Result<(), AppError>;
 }
