@@ -327,8 +327,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List a folder's children.
-         * @description Folders first by default, then by `orderBy`; trashed children only with `trashed=true`.
+         * List a folder's children, or search.
+         * @description Exactly one of `parentId` and `q`. With `parentId`: folders first by default, then by
+         *     `orderBy`; trashed children only with `trashed=true`.
          *     Only children the caller can read are listed. In a folder the caller cannot read (they hold
          *     grants on some children only) a page can be short, even empty, while `nextPageToken` is
          *     present: only a missing `nextPageToken` ends the listing. A folder the caller cannot read and
@@ -376,6 +377,80 @@ export interface paths {
         patch: operations["updateFile"];
         trace?: never;
     };
+    "/v1/files/{fileId}/annotations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a file's annotations, oldest first. */
+        get: operations["listAnnotations"];
+        put?: never;
+        /** Annotate the file's current version. */
+        post: operations["createAnnotation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/files/{fileId}/annotations/{annotationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one annotation. */
+        get: operations["getAnnotation"];
+        put?: never;
+        post?: never;
+        /** Delete an annotation (author or manager). */
+        delete: operations["deleteAnnotation"];
+        options?: never;
+        head?: never;
+        /** Edit the body (author), or resolve or reopen (any commenter). */
+        patch: operations["updateAnnotation"];
+        trace?: never;
+    };
+    "/v1/files/{fileId}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List a file's threads, newest first, each with its replies. */
+        get: operations["listComments"];
+        put?: never;
+        /** Start a thread, or reply to one with `parentId`. */
+        post: operations["createComment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/files/{fileId}/comments/{commentId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one comment. */
+        get: operations["getComment"];
+        put?: never;
+        post?: never;
+        /** Delete a comment (author or manager). A root with replies stays as deleted for them. */
+        delete: operations["deleteComment"];
+        options?: never;
+        head?: never;
+        /** Edit the body (author), or resolve or reopen a thread through its root (any commenter). */
+        patch: operations["updateComment"];
+        trace?: never;
+    };
     "/v1/files/{fileId}/content": {
         parameters: {
             query?: never;
@@ -418,6 +493,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/files/{fileId}/labels/{labelId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Attach a label from the catalog; attaching it again changes nothing. */
+        put: operations["attachLabel"];
+        post?: never;
+        /** Detach a label; detaching one the node does not carry changes nothing. */
+        delete: operations["detachLabel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/files/{fileId}/links": {
         parameters: {
             query?: never;
@@ -434,6 +527,32 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/files/{fileId}/metadata/{namespace}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one namespace's document. */
+        get: operations["getMetadata"];
+        /**
+         * Replace one namespace's document with a JSON object of at most 64 KiB (413 above). A
+         *     namespace with a registered schema validates it (422 `schema_violation`).
+         */
+        put: operations["putMetadata"];
+        post?: never;
+        /** Delete one namespace's document. */
+        delete: operations["deleteMetadata"];
+        options?: never;
+        head?: never;
+        /**
+         * Merge an RFC 7396 patch into one namespace's document (`null` removes a member). The merged
+         *     document is what the size limit and the schema check.
+         */
+        patch: operations["patchMetadata"];
         trace?: never;
     };
     "/v1/files/{fileId}/permissions": {
@@ -611,6 +730,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the tenant's labels by name. */
+        get: operations["listLabels"];
+        put?: never;
+        /** Create a label; names are unique in the tenant ignoring case (409 `name_conflict`). */
+        post: operations["createLabel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/labels/{labelId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a label (admins); it leaves every node it was on. */
+        delete: operations["deleteLabel"];
+        options?: never;
+        head?: never;
+        /** Rename or recolor a label (admins). */
+        patch: operations["updateLabel"];
+        trace?: never;
+    };
     "/v1/links/{linkId}": {
         parameters: {
             query?: never;
@@ -623,6 +778,44 @@ export interface paths {
         post?: never;
         /** Revoke a link; its next use on any node answers 410. */
         delete: operations["revokeLink"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/metadata-schemas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The latest schema of each namespace. */
+        get: operations["listMetadataSchemas"];
+        put?: never;
+        /**
+         * Register the namespace's next schema version; later writes to the namespace are validated
+         *     against it. A schema that is itself invalid is 422 `schema_violation`.
+         */
+        post: operations["registerMetadataSchema"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/metadata-schemas/{namespace}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One namespace's schema: the latest version, or `version`. */
+        get: operations["getMetadataSchema"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -812,6 +1005,66 @@ export interface components {
          * @enum {string}
          */
         Access: "read" | "comment" | "write" | "manage";
+        /**
+         * @description Where an annotation or comment points. Requests send it as JSON and the server validates
+         *     it, so an unknown type, a missing field, an end before its start or a box outside the unit
+         *     square is 422 `invalid_anchor`, not a 400.
+         */
+        Anchor: {
+            /** Format: int64 */
+            end: number;
+            /** Format: int64 */
+            start: number;
+            /** @enum {string} */
+            type: "text_range";
+        } | {
+            /** Format: double */
+            h: number;
+            /** Format: int32 */
+            page: number;
+            /** @enum {string} */
+            type: "bbox";
+            /** Format: double */
+            w: number;
+            /** Format: double */
+            x: number;
+            /** Format: double */
+            y: number;
+        } | {
+            /** Format: int64 */
+            end_ms: number;
+            /** Format: int64 */
+            start_ms: number;
+            /** @enum {string} */
+            type: "time_range";
+        };
+        Annotation: {
+            anchor: components["schemas"]["Anchor"];
+            author: string;
+            /** @description Any JSON value, as given. */
+            body: Record<string, never>;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            editedAt?: string | null;
+            /** Format: uuid */
+            fileId: string;
+            /** Format: uuid */
+            id: string;
+            /** @description Whether `versionId` is still the file's current version. */
+            onCurrentVersion: boolean;
+            resolution?: components["schemas"]["Resolution"] | null;
+            /**
+             * Format: uuid
+             * @description The version annotated: the current one when it was created.
+             */
+            versionId: string;
+        };
+        /** @description Oldest first. */
+        AnnotationList: {
+            annotations: components["schemas"]["Annotation"][];
+            nextPageToken?: string | null;
+        };
         /** @description One entry of the tenant's hash-chained audit log. */
         AuditEntry: {
             action: string;
@@ -860,6 +1113,48 @@ export interface components {
              */
             upToDate: boolean;
         };
+        Comment: {
+            anchor?: components["schemas"]["Anchor"] | null;
+            author: string;
+            /** @description Markdown as stored: render it as untrusted (no raw HTML). Absent once deleted. */
+            body?: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /**
+             * Format: date-time
+             * @description Set on a deleted root kept for its replies.
+             */
+            deletedAt?: string | null;
+            /** Format: date-time */
+            editedAt?: string | null;
+            /** Format: uuid */
+            fileId: string;
+            /** Format: uuid */
+            id: string;
+            /** @description The users the body mentions (`@user`). */
+            mentions: string[];
+            /**
+             * Format: uuid
+             * @description The root, for a reply; absent on a root.
+             */
+            parentId?: string | null;
+            resolution?: components["schemas"]["Resolution"] | null;
+            /**
+             * Format: uuid
+             * @description The thread's root comment; a root names itself.
+             */
+            threadId: string;
+        };
+        /** @description A root comment with its replies, oldest reply first. */
+        CommentThread: {
+            replies: components["schemas"]["Comment"][];
+            root: components["schemas"]["Comment"];
+        };
+        /** @description Newest thread first. */
+        CommentThreadList: {
+            nextPageToken?: string | null;
+            threads: components["schemas"]["CommentThread"][];
+        };
         /** @description `POST /v1/files/{fileId}/copy`. */
         CopyFileRequest: {
             /** @description Defaults to the source's name. */
@@ -868,6 +1163,25 @@ export interface components {
              * Format: uuid
              * @description Defaults to the source's parent.
              */
+            parentId?: string | null;
+        };
+        /** @description `POST /v1/files/{fileId}/annotations` (needs `comment`). */
+        CreateAnnotationRequest: {
+            anchor: components["schemas"]["Anchor"];
+            body: Record<string, never>;
+        };
+        /**
+         * @description `POST /v1/files/{fileId}/comments` (needs `comment`). With `parentId` it replies to that
+         *     comment's thread; a reply to a reply joins the root's thread.
+         */
+        CreateCommentRequest: {
+            anchor?: components["schemas"]["Anchor"] | null;
+            /**
+             * @description Markdown, 1 to 10,000 characters; at most 20 distinct `@user` mentions, each a reader
+             *     of the file (422 `invalid_mention` otherwise).
+             */
+            body: string;
+            /** Format: uuid */
             parentId?: string | null;
         };
         /** @description `POST /v1/drives`: create a shared drive (needs `drive.create_shared`). */
@@ -918,6 +1232,11 @@ export interface components {
          * @enum {string}
          */
         CreateKind: "folder" | "shortcut";
+        /** @description `POST /v1/labels` (admins and members). */
+        CreateLabelRequest: {
+            color: string;
+            name: string;
+        };
         /** @description `POST /v1/files/{fileId}/links` (needs `manage`). */
         CreateLinkRequest: {
             /** Format: date-time */
@@ -994,7 +1313,7 @@ export interface components {
          * @description Stable error codes. Clients branch on these, never on `title` or `detail`.
          * @enum {string}
          */
-        ErrorCode: "invalid_request" | "unauthenticated" | "insufficient_scope" | "forbidden" | "missing_org" | "not_found" | "name_conflict" | "cycle" | "offset_mismatch" | "conflict" | "content_destroyed" | "cursor_expired" | "precondition_failed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "depth_limit" | "idempotency_mismatch" | "internal" | "integrity" | "not_implemented" | "role_claims_missing" | "unavailable" | "last_owner" | "invalid_role_for_subject" | "invalid_subject" | "link_gone" | "rate_limited" | "password_required";
+        ErrorCode: "invalid_request" | "unauthenticated" | "insufficient_scope" | "forbidden" | "missing_org" | "not_found" | "name_conflict" | "cycle" | "offset_mismatch" | "conflict" | "content_destroyed" | "cursor_expired" | "precondition_failed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "depth_limit" | "idempotency_mismatch" | "internal" | "integrity" | "not_implemented" | "role_claims_missing" | "unavailable" | "last_owner" | "invalid_role_for_subject" | "invalid_subject" | "link_gone" | "rate_limited" | "password_required" | "invalid_query" | "schema_violation" | "invalid_anchor" | "invalid_mention";
         /** @description A file, folder or shortcut. With `fields=`, only the requested properties are present. */
         File: {
             /** @description Folders only: uploads below it use random keys and never dedup. */
@@ -1012,6 +1331,15 @@ export interface components {
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["FileKind"];
+            /** @description Expansion: present only when `fields` names `labels` (get, listing and search). */
+            labels?: components["schemas"]["Label"][] | null;
+            /**
+             * @description Expansion: present only when `fields` names `metadata` (`GET /v1/files/{fileId}`), the
+             *     documents of every namespace the caller may read, by namespace.
+             */
+            metadata?: {
+                [key: string]: Record<string, never>;
+            } | null;
             mimeType?: string | null;
             /** Format: date-time */
             modifiedAt: string;
@@ -1154,13 +1482,76 @@ export interface components {
             cipher: string;
             rotation?: components["schemas"]["KeyRotation"] | null;
         };
+        Label: {
+            /**
+             * @description `#rrggbb`, lowercase.
+             * @example #2e7d32
+             */
+            color: string;
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            /** Format: uuid */
+            id: string;
+            /**
+             * @description 1 to 64 letters, digits, `-` and `_`; unique in the tenant, ignoring case.
+             * @example finance
+             */
+            name: string;
+        };
+        /** @description By name, ignoring case. */
+        LabelList: {
+            labels: components["schemas"]["Label"][];
+            nextPageToken?: string | null;
+        };
         /**
          * @description What a link lets its holder do.
          * @enum {string}
          */
         LinkRole: "view" | "comment" | "edit";
+        /**
+         * @description One namespace's document on a file or folder. The `ETag` header (and `etag`) changes on
+         *     every write; send it in `If-Match` to update without overwriting someone else's change.
+         */
+        MetadataDocument: {
+            /** @description A JSON object of at most 64 KiB serialized. */
+            doc: Record<string, never>;
+            etag: string;
+            /**
+             * @description Two dot-separated lowercase segments, e.g. `legal.contract`.
+             * @example legal.contract
+             */
+            namespace: string;
+            /**
+             * Format: int32
+             * @description The version of the namespace's schema the document was validated against; absent when
+             *     the namespace had no schema.
+             */
+            schemaVersion?: number | null;
+            /** Format: date-time */
+            updatedAt: string;
+            updatedBy: string;
+        };
+        /** @description A registered schema version. */
+        MetadataSchema: {
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            namespace: string;
+            schema: Record<string, never>;
+            /**
+             * Format: int32
+             * @description 1 for the first registration, increasing by one.
+             */
+            version: number;
+        };
+        /** @description The latest version of each namespace's schema, by namespace. */
+        MetadataSchemaList: {
+            nextPageToken?: string | null;
+            schemas: components["schemas"]["MetadataSchema"][];
+        };
         /** @enum {string} */
-        OrderBy: "name" | "modifiedTime" | "size";
+        OrderBy: "name" | "modifiedTime" | "size" | "createdTime";
         /** @description A grant on a node, direct or inherited from an ancestor folder. */
         Permission: {
             /** Format: date-time */
@@ -1192,11 +1583,20 @@ export interface components {
             detail?: string | null;
             /** @description The request ID, for support. */
             instance?: string | null;
+            /**
+             * Format: int64
+             * @description `invalid_query`: the character offset in `q` where the error starts.
+             */
+            offset?: number | null;
             /** Format: int32 */
             status: number;
             title: string;
             /** @description URI naming the problem type (`about:blank` or a documented Rustdrive URI). */
             type: string;
+            /** @description `invalid_mention`: the mentioned users who cannot read the file. */
+            users?: string[] | null;
+            /** @description `schema_violation`: every violation found. */
+            violations?: components["schemas"]["SchemaViolation"][] | null;
         };
         /** @description `GET /v1/r/{token}`: what an uploader sees before uploading. Never the folder's contents. */
         PublicFileRequest: {
@@ -1248,8 +1648,30 @@ export interface components {
         PutDriveMemberRequest: {
             role: components["schemas"]["DriveRole"];
         };
+        /** @description `POST /v1/metadata-schemas`: register the namespace's next schema version. */
+        RegisterMetadataSchemaRequest: {
+            /** @example legal.contract */
+            namespace: string;
+            /** @description A JSON Schema (draft 2020-12). */
+            schema: Record<string, never>;
+        };
+        /** @description Who resolved an annotation or a comment thread, and when. */
+        Resolution: {
+            /** Format: date-time */
+            resolvedAt: string;
+            resolvedBy: string;
+        };
         /** @enum {string} */
         RotationState: "running" | "completed" | "failed";
+        /** @description One place a document breaks its schema. */
+        SchemaViolation: {
+            message: string;
+            /**
+             * @description RFC 6901 JSON Pointer into the document (or the schema, at registration).
+             * @example /status
+             */
+            pointer: string;
+        };
         /** @description A share link as its managers see it. The token is never part of it. */
         ShareLink: {
             /** Format: date-time */
@@ -1342,6 +1764,22 @@ export interface components {
             newOwner: string;
             previousOwnerRole?: components["schemas"]["ShareRole"] | null;
         };
+        /**
+         * @description `PATCH /v1/files/{fileId}/annotations/{annotationId}`. Only the author edits `body`; any
+         *     commenter resolves (`resolved: true`) or reopens (`false`). Absent properties stay unchanged.
+         */
+        UpdateAnnotationRequest: {
+            body?: Record<string, never> | null;
+            resolved?: boolean | null;
+        };
+        /**
+         * @description `PATCH /v1/files/{fileId}/comments/{commentId}`. Only the author edits `body`; any
+         *     commenter resolves or reopens a thread through its root. Absent properties stay unchanged.
+         */
+        UpdateCommentRequest: {
+            body?: string | null;
+            resolved?: boolean | null;
+        };
         /** @description `PATCH /v1/drives/{driveId}`: rename a shared drive (organizers only). */
         UpdateDriveRequest: {
             name?: string | null;
@@ -1381,6 +1819,11 @@ export interface components {
             maxTotalBytes?: number | null;
             requireSignIn?: boolean | null;
             title?: string | null;
+        };
+        /** @description `PATCH /v1/labels/{labelId}` (admins). Absent properties stay unchanged. */
+        UpdateLabelRequest: {
+            color?: string | null;
+            name?: string | null;
         };
         /** @description `PATCH /v1/files/{fileId}/permissions/{permissionId}`: change a direct grant's role. */
         UpdatePermissionRequest: {
@@ -2212,16 +2655,25 @@ export interface operations {
     };
     listFiles: {
         parameters: {
-            query: {
-                parentId: string;
+            query?: {
+                /** @description The folder to list. */
+                parentId?: string;
+                /**
+                 * @description A search query in the filter language (`x-filter-fields` lists its fields), e.g.
+                 *     `mime = "application/pdf" AND metadata.legal.contract.status = "signed"`. Results come
+                 *     from every drive and share the caller reads, newest change first by default; no total
+                 *     is returned. At most 2,000 characters and 20 terms (400 `invalid_query` otherwise).
+                 */
+                q?: string;
+                /** @description `createdTime` is for search only. */
                 orderBy?: components["schemas"]["OrderBy"];
                 /** @description Reverse the order within each group. */
                 descending?: boolean;
-                /** @description List folders before files (default `true`). */
+                /** @description List folders before files (default `true`). Not with `q`. */
                 foldersFirst?: boolean;
-                /** @description List trashed children instead of live ones. */
+                /** @description List trashed children instead of live ones. Not with `q`: use the `trashed` term. */
                 trashed?: boolean;
-                /** @description 1 to 1000, default 100. */
+                /** @description 1 to 1000, default 100; with `q`, 1 to 100, default 50. */
                 pageSize?: number;
                 pageToken?: string;
                 /** @description Comma-separated properties to return, e.g. `id,name`. */
@@ -2233,7 +2685,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description One page of children */
+            /** @description One page of children or search results */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2393,6 +2845,346 @@ export interface operations {
             };
         };
     };
+    listAnnotations: {
+        parameters: {
+            query?: {
+                /** @description Only annotations of this version. */
+                versionId?: string;
+                /** @description Only resolved (`true`) or open (`false`) annotations. */
+                resolved?: boolean;
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of annotations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnnotationList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createAnnotation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAnnotationRequest"];
+            };
+        };
+        responses: {
+            /** @description The new annotation */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Annotation"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getAnnotation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                annotationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The annotation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Annotation"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteAnnotation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                annotationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateAnnotation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                annotationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAnnotationRequest"];
+            };
+        };
+        responses: {
+            /** @description The updated annotation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Annotation"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listComments: {
+        parameters: {
+            query?: {
+                /** @description Only resolved (`true`) or open (`false`) threads. */
+                resolved?: boolean;
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of threads */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommentThreadList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createComment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCommentRequest"];
+            };
+        };
+        responses: {
+            /** @description The new comment */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Comment"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getComment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                commentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The comment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Comment"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteComment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                commentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateComment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                commentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCommentRequest"];
+            };
+        };
+        responses: {
+            /** @description The updated comment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Comment"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     downloadFile: {
         parameters: {
             query?: {
@@ -2478,6 +3270,66 @@ export interface operations {
             };
         };
     };
+    attachLabel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                labelId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Attached */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    detachLabel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                labelId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Detached */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listLinks: {
         parameters: {
             query?: {
@@ -2535,6 +3387,145 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CreatedShareLink"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMetadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                /** @example legal.contract */
+                namespace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The document; `ETag` names its revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataDocument"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putMetadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                /** @example legal.contract */
+                namespace: string;
+            };
+            cookie?: never;
+        };
+        /** @description The whole document */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description The stored document */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataDocument"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteMetadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                /** @example legal.contract */
+                namespace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchMetadata: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+                /** @example legal.contract */
+                namespace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/merge-patch+json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description The merged document */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataDocument"];
                 };
             };
             /** @description Error */
@@ -3015,6 +4006,136 @@ export interface operations {
             };
         };
     };
+    listLabels: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of labels */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabelList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createLabel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateLabelRequest"];
+            };
+        };
+        responses: {
+            /** @description The new label */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Label"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteLabel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                labelId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateLabel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                labelId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateLabelRequest"];
+            };
+        };
+        responses: {
+            /** @description The updated label */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Label"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     revokeLink: {
         parameters: {
             query?: never;
@@ -3032,6 +4153,107 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listMetadataSchemas: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of schemas */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataSchemaList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    registerMetadataSchema: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterMetadataSchemaRequest"];
+            };
+        };
+        responses: {
+            /** @description The new schema version */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataSchema"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getMetadataSchema: {
+        parameters: {
+            query?: {
+                /** @description A specific version; the latest by default. */
+                version?: number;
+            };
+            header?: never;
+            path: {
+                /** @example legal.contract */
+                namespace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The schema */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataSchema"];
+                };
             };
             /** @description Error */
             default: {
