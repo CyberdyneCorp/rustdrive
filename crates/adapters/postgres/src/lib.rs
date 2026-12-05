@@ -8,6 +8,7 @@ mod db;
 mod error;
 mod tx;
 
+mod annotations;
 mod audit;
 mod blobs;
 mod drives;
