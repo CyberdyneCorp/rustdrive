@@ -107,20 +107,15 @@ export class MetadataPanelVM {
 		if (fileId !== this.fileId) this.#reset(fileId);
 		this.#driveId = driveId;
 		await this.errors.run(async () => {
-			try {
-				const [documents, schemas, access] = await Promise.all([
-					this.#deps.metadata.listDocuments(fileId),
-					this.#deps.metadata.listSchemas(),
-					this.#driveAccess(driveId)
-				]);
-				this.documents = [...documents].sort((a, b) => a.namespace.localeCompare(b.namespace));
-				this.schemas = schemas;
-				this.canWrite = writes(access) && !this.#denied;
-			} catch (error) {
-				if (!hasStatus(error, 404)) throw error;
-				this.notFound = true;
-				this.documents = [];
-			}
+			const [documents, schemas, access] = await Promise.all([
+				this.#documents(fileId),
+				this.#deps.metadata.listSchemas(),
+				this.#driveAccess(driveId)
+			]);
+			this.notFound = documents === null;
+			this.documents = [...(documents ?? [])].sort((a, b) => a.namespace.localeCompare(b.namespace));
+			this.schemas = schemas;
+			this.canWrite = writes(access) && !this.#denied;
 			this.#reselect();
 		});
 	}
@@ -235,6 +230,14 @@ export class MetadataPanelVM {
 		const schema = this.#schema(namespace);
 		const fields = schema ? schemaFields(schema.schema) : null;
 		return fields ? new SchemaFormVM(fields, doc) : new JsonDocumentVM(doc);
+	}
+
+	/** The file's documents; null when the file is not there for this caller (404). */
+	#documents(fileId: string): Promise<MetadataDocument[] | null> {
+		return this.#deps.metadata.listDocuments(fileId).catch((error: unknown) => {
+			if (hasStatus(error, 404)) return null;
+			throw error;
+		});
 	}
 
 	async #driveAccess(driveId: string | undefined): Promise<Access | undefined> {

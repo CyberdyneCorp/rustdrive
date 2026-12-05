@@ -212,6 +212,16 @@ describe('MetadataPanelVM', () => {
 		expect(vm.errors.error).toBeNull();
 	});
 
+	it('treats only the file\'s own 404 as not found', async () => {
+		const { api, vm } = setup();
+		api.listSchemas = () => Promise.reject(new ApiError({ status: 404, title: 'No such route' }));
+
+		await vm.open('f', 'd');
+
+		expect(vm.notFound).toBe(false);
+		expect(vm.errors.error?.title).toBe('No such route');
+	});
+
 	it('flags a document validated against an older schema version', async () => {
 		const { api, vm } = setup();
 		await api.registerSchema('legal.contract', CONTRACT);
