@@ -136,7 +136,7 @@ async fn an_unreadable_match_is_hidden_until_it_is_shared() {
     let page = run(&e.world, "bob", cmd(r#"name ~ "salaries""#))
         .await
         .unwrap();
-    assert!(page.items.is_empty());
+    assert_eq!(page.items, []);
     assert!(page.next.is_none());
     assert_eq!(
         e.world.graph.calls(),
@@ -190,7 +190,7 @@ async fn a_share_revoked_before_the_search_hides_its_nodes() {
         .await
         .unwrap();
 
-    assert!(page.items.is_empty());
+    assert_eq!(page.items, []);
     assert!(page.next.is_none());
     assert!(e.world.graph.calls() > calls, "the candidate was checked");
 }
@@ -295,14 +295,14 @@ async fn the_scope_keeps_roots_outside_readable_drives_up_to_the_cap() {
     let scope = scope::search_scope(&e.world.services, &e.world.ctx("bob"))
         .await
         .unwrap();
-    assert!(scope.drives.is_empty());
+    assert_eq!(scope.drives, []);
     assert_eq!(scope.roots, [e.docs.id], "the newest share only");
 
     let alice = scope::search_scope(&e.world.services, &e.world.ctx("alice"))
         .await
         .unwrap();
     assert_eq!(alice.drives.len(), 1);
-    assert!(alice.roots.is_empty());
+    assert_eq!(alice.roots, []);
     let (bobs, _) = e.world.personal_drive("bob").await;
     stale_share(&e.world, e.hr.id, "alice").await;
     let alice = scope::search_scope(&e.world.services, &e.world.ctx("alice"))

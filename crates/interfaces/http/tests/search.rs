@@ -5,6 +5,7 @@
 //! run over `TestAuthz::Rebac`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -114,7 +115,7 @@ fn search(q: &str) -> String {
         if b.is_ascii_alphanumeric() || b"-._".contains(&b) {
             out.push(char::from(b));
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            write!(out, "%{b:02X}").unwrap();
         }
     }
     out
@@ -191,7 +192,7 @@ async fn a_match_is_hidden_until_shared_and_nothing_is_counted() {
     let q = search(r#"name ~ "salaries""#);
 
     let hidden = api.ok(BOB, &q).await;
-    assert!(hidden.names().is_empty());
+    assert_eq!(hidden.names(), Vec::<&str>::new());
     assert_eq!(keys(&hidden.body), ["files"]);
 
     api.share_with_bob(&api.finance).await;

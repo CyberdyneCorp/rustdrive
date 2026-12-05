@@ -31,6 +31,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::collections::{BTreeSet, HashSet};
+use std::fmt::Write as _;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1085,7 +1086,7 @@ fn search_path(q: &str) -> String {
         if b.is_ascii_alphanumeric() || b"-._".contains(&b) {
             path.push(char::from(b));
         } else {
-            path.push_str(&format!("%{b:02X}"));
+            write!(path, "%{b:02X}").unwrap();
         }
     }
     path

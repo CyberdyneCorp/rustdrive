@@ -33,6 +33,7 @@
 mod support;
 
 use std::collections::{BTreeSet, HashSet};
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -82,7 +83,7 @@ const BUDGET: Duration = Duration::from_millis(500);
 /// of term (metadata equality and range, label, name substring, MIME and size, a time range).
 const QUERIES: [&str; 6] = [
     r#"metadata.legal.contract.status = "signed" AND label:finance"#,
-    r#"metadata.legal.contract.value > 50000 AND metadata.legal.contract.party exists"#,
+    "metadata.legal.contract.value > 50000 AND metadata.legal.contract.party exists",
     "label:finance",
     r#"name ~ "report-12""#,
     r#"mime = "application/pdf" AND size < 1048576"#,
@@ -227,9 +228,9 @@ async fn seed(
         .unwrap();
     let started = Instant::now();
     let sql = seed_sql(
-        owner.tenant.to_string(),
-        drive.id.to_string(),
-        drive.root.to_string(),
+        &owner.tenant.to_string(),
+        &drive.id.to_string(),
+        &drive.root.to_string(),
         nodes,
     );
     psql(db_url, &sql);
@@ -255,7 +256,7 @@ async fn seed(
 /// The set-based seed: folders, files, documents, the label and its attachments. IDs are
 /// `md5('folder' || i)` and `md5('file' || i)`, paths one hex label per node as the tree
 /// repository writes them.
-fn seed_sql(tenant: String, drive: String, root: String, nodes: usize) -> String {
+fn seed_sql(tenant: &str, drive: &str, root: &str, nodes: usize) -> String {
     let files = nodes - FOLDERS - 1;
     format!(
         "BEGIN;
@@ -317,7 +318,7 @@ async fn first_page(app: &axum::Router, token: &str, q: &str) -> (Duration, Vec<
         if b.is_ascii_alphanumeric() {
             uri.push(char::from(b));
         } else {
-            uri.push_str(&format!("%{b:02X}"));
+            write!(uri, "%{b:02X}").unwrap();
         }
     }
     let req = Request::get(uri)
