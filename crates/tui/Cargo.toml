@@ -14,13 +14,23 @@ workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 clap = { workspace = true, features = ["derive"] }
+# The HTTP stack of rustdrive-client's sign-in (`remote/http`).
+reqwest.workspace = true
 rustdrive-client.workspace = true
+# The saved transfer queue (`remote/http/transfers.rs`).
+serde.workspace = true
+serde_json.workspace = true
 # Pinned by tag here and by commit in Cargo.lock (decision D-4c.2). Not a workspace dependency,
 # so no other crate picks it up by accident. License record: TERMITE_LICENSE.md.
 termite-tui = { git = "https://github.com/vanedaltro/termite", tag = "v0.2.0" }
 time.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 uuid.workspace = true
 
 [dev-dependencies]
+# Mock OIDC and content endpoints for the HTTP remote's sign-in and download tests.
+axum.workspace = true
+# The compose smoke test (`tests/e2e_smoke.rs`) checks the uploaded bytes.
+sha2.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

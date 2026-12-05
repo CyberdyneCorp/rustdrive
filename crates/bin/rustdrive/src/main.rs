@@ -77,7 +77,8 @@ fn main() -> ExitCode {
         // A client: it reads no server config.
         #[cfg(feature = "tui")]
         Command::Tui(args) => {
-            return match rustdrive_tui::launch(&args) {
+            let (server, org) = (cli.client.server.as_deref(), cli.client.org.as_deref());
+            return match rustdrive_tui::launch(&args, server, org) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => fail(&format!("{err:#}")),
             };

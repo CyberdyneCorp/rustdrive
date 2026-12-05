@@ -44,13 +44,17 @@ fn the_browser_opens_on_the_personal_drive_through_a_worker() {
     let fake = Arc::new(FakeRemote::demo());
     let mut runtime = start(&fake, &tokio);
     let root = fake.root_id();
-    assert_eq!(fake.calls(), [Call::PersonalRoot, Call::ListFolder(root)]);
+    let remote_pane: Vec<_> = fake
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, Call::PersonalRoot | Call::ListFolder(_)))
+        .collect();
+    assert_eq!(remote_pane, [Call::PersonalRoot, Call::ListFolder(root)]);
     let text = runtime.screen_text().unwrap();
-    assert!(
-        text.starts_with("rustdrive | Browser\nRemote: My Drive\n> projects/"),
-        "{text}"
-    );
-    assert!(text.contains("  README.md"), "{text}");
+    assert!(text.starts_with("rustdrive | Browser\nLocal: "), "{text}");
+    assert!(text.contains("Remote: My Drive\n"), "{text}");
+    assert!(text.contains(">  projects/"), "{text}");
+    assert!(text.contains("   README.md"), "{text}");
     assert!(text.contains("j, Down Move down"), "{text}");
 }
 
@@ -62,20 +66,15 @@ fn vim_keys_open_a_folder_and_go_back() {
     runtime.press(Key::Char('l')).unwrap();
     runtime.settle(SETTLE).unwrap();
     let text = runtime.screen_text().unwrap();
-    assert!(
-        text.contains("Remote: My Drive / projects\n> plan.md"),
-        "{text}"
-    );
+    assert!(text.contains("Remote: My Drive / projects\n"), "{text}");
+    assert!(text.contains(">  plan.md"), "{text}");
     runtime.press(Key::Char('j')).unwrap();
-    assert!(runtime.screen_text().unwrap().contains("> notes.txt"));
+    assert!(runtime.screen_text().unwrap().contains(">  notes.txt"));
     runtime.press(Key::Char('h')).unwrap();
     runtime.settle(SETTLE).unwrap();
-    assert!(
-        runtime
-            .screen_text()
-            .unwrap()
-            .contains("Remote: My Drive\n> projects/")
-    );
+    let text = runtime.screen_text().unwrap();
+    assert!(text.contains("Remote: My Drive\n"), "{text}");
+    assert!(text.contains(">  projects/"), "{text}");
 }
 
 #[test]
@@ -110,7 +109,7 @@ fn an_unavailable_server_shows_a_warning_and_a_retry_recovers() {
     runtime.press(Key::Char('r')).unwrap();
     runtime.settle(SETTLE).unwrap();
     assert_eq!(runtime.state().notice, None);
-    assert!(runtime.screen_text().unwrap().contains("> projects/"));
+    assert!(runtime.screen_text().unwrap().contains(">  projects/"));
 }
 
 #[test]
