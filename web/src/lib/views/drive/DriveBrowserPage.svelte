@@ -21,6 +21,8 @@
 	import { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
 	import { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelte';
 	import { FileRequestManagerVM } from '$lib/viewmodels/fileRequests/FileRequestManagerVM.svelte';
+	import { FileLabelsVM } from '$lib/viewmodels/labels/FileLabelsVM.svelte';
+	import { SearchVM } from '$lib/viewmodels/search/SearchVM.svelte';
 	import { LinkManagerVM } from '$lib/viewmodels/links/LinkManagerVM.svelte';
 	import { ShareDialogVM } from '$lib/viewmodels/share/ShareDialogVM.svelte';
 	import { VersionHistoryVM } from '$lib/viewmodels/versions/VersionHistoryVM.svelte';
@@ -37,6 +39,8 @@
 	let versions = $state<VersionHistoryVM | null>(null);
 	let sharing = $state<{ vm: ShareDialogVM; links: LinkManagerVM } | null>(null);
 	let requests = $state<FileRequestManagerVM | null>(null);
+	let labels = $state<{ vm: FileLabelsVM; fileName: string } | null>(null);
+	const search = new SearchVM({ search: app.search, labels: app.labels });
 	const clipboard = browserClipboard();
 	const origin = window.location.origin;
 
@@ -44,7 +48,10 @@
 	$effect(() => {
 		const drive = driveId;
 		const folder = folderId;
-		untrack(() => void browser.open(drive, folder));
+		untrack(() => {
+			search.clear();
+			void browser.open(drive, folder);
+		});
 	});
 
 	$effect(() => untrack(() => browser.follow(app.changes)));
@@ -85,6 +92,16 @@
 		void vm.open(file.id);
 	}
 
+	function openLabels(file: DriveFile) {
+		const vm = new FileLabelsVM({
+			labels: app.labels,
+			// The chips in the listing (or the results) show the change.
+			onChanged: () => void (search.active ? search.refresh() : browser.refresh())
+		});
+		labels = { vm, fileName: file.name };
+		void vm.open(file.id);
+	}
+
 	function openRequests() {
 		const folder = browser.folder;
 		if (!folder) return;
@@ -107,4 +124,8 @@
 	{requests}
 	onOpenRequests={openRequests}
 	onCloseRequests={() => (requests = null)}
+	{search}
+	{labels}
+	onOpenLabels={openLabels}
+	onCloseLabels={() => (labels = null)}
 />
