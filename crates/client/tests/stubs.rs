@@ -441,9 +441,9 @@ async fn metadata_calls(c: &Client, admin: &Client) -> Vec<(&'static str, Result
         ("createLabel", c.create_label(&label).await.map(drop)),
         (
             "updateLabel",
-            c.update_label(id(10), &recolor).await.map(drop),
+            admin.update_label(id(10), &recolor).await.map(drop),
         ),
-        ("deleteLabel", c.delete_label(id(10)).await),
+        ("deleteLabel", admin.delete_label(id(10)).await),
         ("attachLabel", c.attach_label(id(1), id(10)).await),
         ("detachLabel", c.detach_label(id(1), id(10)).await),
     ]

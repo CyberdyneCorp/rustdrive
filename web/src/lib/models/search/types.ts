@@ -21,8 +21,11 @@ export interface SearchRequest {
 	withLabels?: boolean;
 }
 
-/** A result: a file the caller can read, the same shape the drive browser lists. */
-export type SearchItem = DriveFile & { labels?: Label[] };
+/**
+ * A result: a file the caller can read, the same shape the drive browser lists, with the
+ * catalog labels (id, name, color) when the `labels` expansion was asked for.
+ */
+export type SearchItem = Omit<DriveFile, 'labels'> & { labels?: Label[] };
 
 /** The value type a filter field compares against. */
 export type FilterValueType = 'string' | 'number' | 'date' | 'boolean' | 'id' | 'label' | 'json';

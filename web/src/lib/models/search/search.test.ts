@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { DriveFile } from '../drive/types';
+import type { SearchItem } from './types';
 import { FakeSearchApi, mentionsTrashed, unbalancedParenthesis } from './FakeSearchApi';
 import { InvalidQueryError, MAX_QUERY_CHARS } from './types';
 
-function file(id: string, name: string, modifiedAt: string, trashed = false): DriveFile {
+function file(id: string, name: string, modifiedAt: string, trashed = false): SearchItem {
 	return {
 		id,
 		name,
