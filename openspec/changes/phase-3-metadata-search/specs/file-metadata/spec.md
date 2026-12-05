@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Namespaced metadata documents
-Each file and folder SHALL carry zero or more metadata documents, one per namespace. A namespace SHALL be a dotted lowercase name (for example `legal.contract`, `ai.summary`, `hook.exif`) of at most 128 characters. A document SHALL be a JSON object of at most 64 KiB. Documents SHALL be read and written through `GET`, `PUT`, `PATCH` (JSON Merge Patch) and `DELETE` on `/v1/files/{id}/metadata/{namespace}`. `GET /v1/files/{id}?fields=metadata` SHALL return all namespaces the caller can read.
+Each file and folder SHALL carry zero or more metadata documents, one per namespace. A namespace SHALL follow the naming rule below. A document SHALL be a JSON object of at most 64 KiB. Documents SHALL be read and written through `GET`, `PUT`, `PATCH` (JSON Merge Patch) and `DELETE` on `/v1/files/{id}/metadata/{namespace}`. `GET /v1/files/{id}?fields=metadata` SHALL return all namespaces the caller can read.
 
 #### Scenario: Write and read a namespace
 - **WHEN** an editor of file F sends `PUT /v1/files/{F}/metadata/legal.contract` with `{"status":"draft"}`
@@ -14,6 +14,17 @@ Each file and folder SHALL carry zero or more metadata documents, one per namesp
 #### Scenario: Document too large
 - **WHEN** a client writes a 70 KiB document
 - **THEN** the system SHALL respond with HTTP 413 and keep the previous document
+
+### Requirement: Namespace names
+A namespace SHALL be a lowercase name of exactly two dot-separated segments (for example `legal.contract`, `ai.summary`, `hook.exif`), each starting with a letter and made of letters, digits and `_`, of at most 128 characters in total, so that `metadata.<namespace>.<key path>` in a search query is unambiguous. `system.labels` SHALL be reserved for label events and SHALL NOT be stored or returned as a document.
+
+#### Scenario: Three-segment namespace rejected
+- **WHEN** an editor sends `PUT /v1/files/{F}/metadata/legal.contract.v2`
+- **THEN** the system SHALL respond with HTTP 400 and store nothing
+
+#### Scenario: Reserved label namespace
+- **WHEN** an editor sends `PUT /v1/files/{F}/metadata/system.labels`
+- **THEN** the system SHALL respond with HTTP 403
 
 ### Requirement: Metadata access follows node permissions
 Reading metadata SHALL require `read` on the node. Writing or deleting metadata SHALL require `write` on the node. Namespaces starting with `hook.` SHALL be writable only by the upload hook that owns them, and namespaces starting with `system.` only by Rustdrive itself. Both SHALL be readable by anyone with `read`.
