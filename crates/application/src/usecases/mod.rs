@@ -9,7 +9,10 @@ pub mod access;
 pub mod changes;
 pub mod download;
 pub mod drives;
+pub mod file_requests;
 pub mod keys;
+pub mod links;
+pub mod sharing;
 pub mod tenancy;
 pub mod tree;
 pub mod upload;
@@ -24,11 +27,12 @@ use rustdrive_domain::DepthLimit;
 use crate::audit::VerifyPolicy;
 use crate::content::ContentKeys;
 use crate::outbox::Relationships;
-use crate::ports::{AuditLog, AuthzPort, BlobStore, Clock, HookRunner, IdGen, Kms};
+use crate::ports::{AuditLog, AuthzPort, BlobStore, Clock, HookRunner, IdGen, Kms, RateLimiter};
 use crate::uow::UnitOfWork;
+use file_requests::FileRequestSettings;
 
-/// Behavior settings the use cases need (from the `drive`, `upload`, `changes`, `api`, `audit`
-/// and `kms` config sections).
+/// Behavior settings the use cases need (from the `drive`, `upload`, `changes`, `api`, `audit`,
+/// `kms` and `file_requests` config sections).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// Folder levels allowed below a drive root.
@@ -47,6 +51,10 @@ pub struct Settings {
     pub idempotency_ttl: Duration,
     /// Checkpoint coverage and trusted signing keys for audit verification.
     pub audit_verify: VerifyPolicy,
+    /// Share-link URLs, lifetimes and rate limits.
+    pub links: links::LinkSettings,
+    /// Deployment-wide caps and rate limits of file requests.
+    pub file_requests: FileRequestSettings,
 }
 
 impl Default for Settings {
@@ -61,6 +69,8 @@ impl Default for Settings {
             event_retention: Duration::from_secs(30 * DAY),
             idempotency_ttl: Duration::from_secs(DAY),
             audit_verify: VerifyPolicy::default(),
+            links: links::LinkSettings::default(),
+            file_requests: FileRequestSettings::default(),
         }
     }
 }
@@ -81,5 +91,7 @@ pub struct Services {
     pub ids: Arc<dyn IdGen>,
     /// Delivers the relationship writes use cases enqueue (design D-2.4).
     pub relationships: Relationships,
+    /// Limits on anonymous actions: link passwords, file-request uploads (design D-2.6).
+    pub rate_limiter: Arc<dyn RateLimiter>,
     pub settings: Settings,
 }

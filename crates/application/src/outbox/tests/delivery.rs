@@ -237,6 +237,63 @@ async fn a_kept_change_is_retried_by_the_relay() {
     assert_eq!(states(&world).await, [OutboxState::Delivered]);
 }
 
+/// `deliver_in_force` waits for an entry the relay holds, and counts it once the relay has
+/// delivered it.
+#[tokio::test]
+async fn delivering_in_force_waits_for_an_entry_the_relay_holds() {
+    let (world, graph) = world();
+    let ctx = world.ctx("alice");
+    let ids = committed(&world, &ctx).await;
+    let mut tx = world.uow.begin().await.unwrap();
+    let lease = std::time::Duration::from_secs(30);
+    let held = tx.outbox().claim(ctx.tenant, ids[0], lease).await.unwrap();
+    tx.commit().await.unwrap();
+    let uow = world.uow.clone();
+    let relay = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let mut tx = uow.begin().await.unwrap();
+        tx.outbox().mark_delivered(&held.unwrap()).await.unwrap();
+        tx.commit().await.unwrap();
+    });
+
+    let relationships = &world.services.relationships;
+    relationships
+        .deliver_in_force(ctx.tenant, &ids, &Revert)
+        .await
+        .unwrap();
+
+    relay.await.unwrap();
+    assert_eq!(states(&world).await, [OutboxState::Delivered]);
+    assert!(
+        graph.written().is_empty(),
+        "the relay wrote it, not the request"
+    );
+}
+
+/// Past the claim lease an entry still held elsewhere is an unknown outcome: compensated, 503.
+#[tokio::test(start_paused = true)]
+async fn delivering_in_force_gives_up_after_the_lease() {
+    let (world, _graph) = world();
+    let ctx = world.ctx("alice");
+    let ids = committed(&world, &ctx).await;
+    let mut tx = world.uow.begin().await.unwrap();
+    let lease = std::time::Duration::from_secs(3600);
+    tx.outbox().claim(ctx.tenant, ids[0], lease).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let relationships = &world.services.relationships;
+    let err = relationships
+        .deliver_in_force(ctx.tenant, &ids, &Revert)
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.code(), ErrorCode::Unavailable);
+    // Its holder may still deliver it, so its inverse follows it.
+    let entries = entries(&world).await;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[1].batch, entries[0].batch.inverse());
+}
+
 /// Undoes nothing in the domain and reverts the graph.
 struct Revert;
 

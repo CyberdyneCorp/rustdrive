@@ -8,7 +8,8 @@
 //!    deleted, so a rerun is harmless) and unwraps its content key;
 //! 2. streams the decrypted content through the content pipeline into the
 //!    [`VirusScanPort`], holding at most one segment plus one storage read in memory;
-//! 3. on clean, clears the quarantine and writes `file.created` in one transaction;
+//! 3. on clean, clears the quarantine and writes `file.created`, and for a file-request upload
+//!    `file_request.upload_received`, in one transaction;
 //! 4. on infected, deletes the node with its versions and releases its blob reference, and
 //!    writes an audited `file.infected` (never in the change feed) in one transaction.
 //!
@@ -24,7 +25,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use futures::StreamExt;
 use rustdrive_domain::{
-    Blob, EventKind, JobId, NewEvent, Node, NodeId, NodeKind, TenantId, Timestamp, Version,
+    Blob, EventKind, JobId, NewEvent, Node, NodeId, NodeKind, RelationshipOp, RequestUpload,
+    TenantId, Timestamp, Version,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -32,12 +34,14 @@ use uuid::Uuid;
 use crate::content::{ContentKeys, Dek, read_range};
 use crate::error::{AppError, ErrorCode};
 use crate::jobs::{JobError, JobHandler};
+use crate::outbox::enqueue;
+use crate::outbox::tuples::parent_of;
 use crate::ports::blob_store::BlobError;
 use crate::ports::blob_store::ByteStream;
 use crate::ports::job_queue::{Job, NewJob};
 use crate::ports::{BlobStore, ScanVerdict, VirusScanPort};
 use crate::uow::{Tx, UnitOfWork};
-use crate::usecases::tree::remove_subtree;
+use crate::usecases::tree::delete_subtree_rows;
 
 mod sweep;
 #[cfg(test)]
@@ -181,7 +185,27 @@ async fn release(tx: &mut dyn Tx, node: &Node, version: &Version) -> Result<(), 
         .field("kind", node.kind.as_str())
         .field("mime_type", version.mime_type.as_str());
     tx.events().append(&event).await?;
+    let upload = tx
+        .file_requests()
+        .upload_for_node(node.tenant, node.id)
+        .await?;
+    if let Some(upload) = upload {
+        tx.events().append(&upload_received(node, &upload)).await?;
+    }
     Ok(())
+}
+
+/// The request owner's notice of a released upload (file-requests spec). The uploader's name
+/// is shown as given; `uploader_verified` is false for anonymous uploads.
+fn upload_received(node: &Node, upload: &RequestUpload) -> NewEvent {
+    NewEvent::new(node.tenant, EventKind::FileRequestUploadReceived, None)
+        .node(node)
+        .field("request", upload.request.to_string())
+        .field("node", node.id.to_string())
+        .field("name", node.name.as_str())
+        .field("size", upload.size)
+        .field("uploader_name", upload.uploader_name.as_str())
+        .field("uploader_verified", upload.uploader.is_some())
 }
 
 async fn delete(
@@ -190,10 +214,31 @@ async fn delete(
     version: &Version,
     signature: &str,
 ) -> Result<(), AppError> {
-    remove_subtree(tx, node.tenant, node.id).await?;
+    remove_quarantined(tx, node).await?;
     let event = file_event(EventKind::FileInfected, node, version).field("signature", signature);
     tx.events().append(&event).await?;
     Ok(())
+}
+
+/// Deletes quarantined `node` with its versions, releases its blob reference and deletes its
+/// `parent` relationship through the outbox. Returns how many nodes were deleted.
+///
+/// A file-request upload stops counting toward its request's file and size limits, so
+/// rejected uploads never fill a request.
+///
+/// The tree hides a quarantined node from the subtree walk of `remove_subtree`, so its
+/// relationship is named here.
+pub(crate) async fn remove_quarantined(tx: &mut dyn Tx, node: &Node) -> Result<usize, AppError> {
+    let upload = tx
+        .file_requests()
+        .upload_for_node(node.tenant, node.id)
+        .await?;
+    if let Some(upload) = upload {
+        tx.file_requests().remove_upload(&upload).await?;
+    }
+    let below = delete_subtree_rows(tx, node.tenant, node.id).await?;
+    enqueue(tx, vec![RelationshipOp::Delete(parent_of(node)?)]).await?;
+    Ok(below.len() + 1)
 }
 
 /// An event about `node` by its uploader.

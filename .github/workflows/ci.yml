@@ -152,6 +152,10 @@ jobs:
             a_revocation_during_a_reconnect_is_still_denied \
             a_revocation_in_another_tenant_keeps_this_tenant_cached \
             an_open_writer_does_not_delay_the_denial
+      - name: Listing latency budget, 1,000 children, p99 < 150 ms per page (task 3.7)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive listing_perf \
+            listing_a_folder_of_1000_children_stays_within_the_budget
       # RustFS so the S3-backed tests (process tests: migrate, serve, SIGTERM drain) run instead of
       # skipping. The full 2 GiB case runs in blob-conformance; here it is kept small.
       - name: Start RustFS
@@ -204,8 +208,8 @@ jobs:
         if: failure()
         run: docker logs clamd
 
-  # Tasks 7.7 and 9.4: a real server (api and worker roles) on PostgreSQL and RustFS runs the
-  # examples of docs/api/files.md and docs/api/changes.md. There is no Pyloros here: the
+  # Tasks 7.7, 9.4 and 6.7: a real server (api and worker roles) on PostgreSQL and RustFS runs the
+  # examples of docs/api/files.md, changes.md, share-links.md and file-requests.md. There is no Pyloros here: the
   # test_issuer example serves a JWKS and mints the token, which the server verifies normally.
   smoke:
     runs-on: ubuntu-24.04
@@ -235,7 +239,7 @@ jobs:
           docker logs blob
           exit 1
       - run: cargo build --locked -p rustdrive --bin rustdrive --example test_issuer
-      - name: Smoke tests (docs/api/files.md, docs/api/changes.md)
+      - name: Smoke tests (docs/api/files.md, changes.md, share-links.md, file-requests.md)
         run: scripts/smoke/run.sh
         env:
           SMOKE_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE share_links SET downloads = downloads + 1\n               WHERE tenant_id = $1 AND id = $2\n                 AND (max_downloads IS NULL OR downloads < max_downloads)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "115bfc0f58c798d3d9bdffb10fa483fc6dcbb05f9bd862ab74928e96d8c38f93"
+}

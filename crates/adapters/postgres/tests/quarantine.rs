@@ -33,7 +33,7 @@ use rustdrive_application::{ErrorCode, RequestContext, Services, Settings};
 use rustdrive_domain::{
     JobId, Node, NodeId, NodeName, OrgId, Role, Scope, SubjectId, UploadTarget,
 };
-use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgUnitOfWork};
+use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgRateLimiter, PgUnitOfWork};
 use serde_json::json;
 use sqlx::Connection;
 use uuid::Uuid;
@@ -126,6 +126,7 @@ async fn world(content: &[u8]) -> Option<World> {
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
         relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db.db))),
+        rate_limiter: Arc::new(PgRateLimiter::new(&db.db)),
         settings: Settings::default(),
     };
     let ctx = sign_in(&services, "alice").await;

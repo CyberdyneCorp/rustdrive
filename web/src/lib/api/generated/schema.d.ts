@@ -218,8 +218,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Changes after `cursor` in commit order, limited to drives the caller can read. An expired
-         *     cursor answers 410 `cursor_expired`.
+         * Changes after `cursor` in commit order, limited to what the caller can read now. A page can
+         *     be short, even empty, while more changes wait: only `upToDate` says the feed is caught up.
+         *     An expired cursor answers 410 `cursor_expired`.
          */
         get: operations["listChanges"];
         put?: never;
@@ -328,6 +329,10 @@ export interface paths {
         /**
          * List a folder's children.
          * @description Folders first by default, then by `orderBy`; trashed children only with `trashed=true`.
+         *     Only children the caller can read are listed. In a folder the caller cannot read (they hold
+         *     grants on some children only) a page can be short, even empty, while `nextPageToken` is
+         *     present: only a missing `nextPageToken` ends the listing. A folder the caller cannot read and
+         *     holds nothing readable in answers 404.
          */
         get: operations["listFiles"];
         put?: never;
@@ -363,8 +368,10 @@ export interface paths {
         head?: never;
         /**
          * Rename, move, star, describe, or mark a folder confidential.
-         * @description Honors `If-Match`. Moving checks for cycles and the nesting limit; marking confidential
-         *     needs manage access.
+         * @description Honors `If-Match`. Starring needs read access, renaming and describing write access, and
+         *     marking confidential manage access. A move needs write access on the file, on its current
+         *     folder and on the destination folder, and checks for cycles and the nesting limit; a file
+         *     moved by someone else while the move was being checked answers 409 `conflict`.
          */
         patch: operations["updateFile"];
         trace?: never;
@@ -846,6 +853,12 @@ export interface components {
             changes: components["schemas"]["Change"][];
             /** @description Resume from here; always present. */
             nextCursor: string;
+            /**
+             * @description `true`: the feed has nothing more for now; poll again later. `false`: more changes,
+             *     visible to you or not, are waiting after `nextCursor`, even when this page is short or
+             *     empty; call again at once.
+             */
+            upToDate: boolean;
         };
         /** @description `POST /v1/files/{fileId}/copy`. */
         CopyFileRequest: {
@@ -911,7 +924,11 @@ export interface components {
             expiresAt?: string | null;
             /** Format: int32 */
             maxDownloads?: number | null;
-            /** @description Stored as an Argon2id hash; never returned. */
+            /**
+             * @description 1 to 1024 printable ASCII characters (0x20 to 0x7E), with no space at either end, so
+             *     the `Rustdrive-Link-Password` header can carry it. Stored as an Argon2id hash; never
+             *     returned.
+             */
             password?: string | null;
             role: components["schemas"]["LinkRole"];
         };

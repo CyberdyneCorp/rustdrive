@@ -10,6 +10,8 @@
 //!   `parent` tuple, so it holds at least the parent's level and only the higher levels are
 //!   checked; below a parent the caller manages, nothing is (the parent-readable shortcut,
 //!   design D-2.5). The remaining items go out in bulk checks of up to 100.
+//! - **Readable nodes** ([`AuthzPort::readable_nodes`], listing and change-feed filters): one
+//!   `read` item per node, so a page of 100 children is one bulk check (design D-2.5).
 //! - **A drive** ([`AuthzPort::drive_access`]): the drive's permissions, raised by the root
 //!   folder's up to `write`. A shared-drive member holds `drive#member` (read) and an `editor`
 //!   grant on the root folder (B2), so they keep the phase-1 `write`; `manage` on a drive only
@@ -41,11 +43,12 @@ use crate::uow::UnitOfWork;
 /// checked first: for a single node the extra round trip saves nothing.
 const SHORTCUT_MIN_CHILDREN: usize = 2;
 
-/// One object to rate, known to hold at least `floor`.
+/// One object to rate, known to hold at least `floor`, asked about levels up to `ceiling`.
 #[derive(Debug, Clone, Copy)]
 struct Query {
     object: ObjectRef,
     floor: Option<Access>,
+    ceiling: Access,
 }
 
 impl Query {
@@ -53,14 +56,24 @@ impl Query {
         Self {
             object,
             floor: None,
+            ceiling: Access::Manage,
         }
     }
 
-    /// The levels still to check: those above the floor.
+    /// Only whether the caller holds `level`: one item.
+    fn only(object: ObjectRef, level: Access) -> Self {
+        Self {
+            object,
+            floor: None,
+            ceiling: level,
+        }
+    }
+
+    /// The levels still to check: those above the floor, up to the ceiling.
     fn levels(self) -> impl Iterator<Item = Access> {
-        Access::ALL
-            .into_iter()
-            .filter(move |level| self.floor.is_none_or(|floor| *level > floor))
+        Access::ALL.into_iter().filter(move |level| {
+            *level <= self.ceiling && self.floor.is_none_or(|floor| *level > floor)
+        })
     }
 }
 
@@ -98,6 +111,19 @@ impl RebacAuthz {
     ) -> Result<Vec<Option<Access>>, AppError> {
         let queries: Vec<Query> = objects.iter().copied().map(Query::new).collect();
         self.rate(ctx, &queries).await
+    }
+
+    /// Whether the caller holds `level` on each object, in input order: one item per object,
+    /// up to 100 per bulk check. An object of another tenant is `false` without a port call.
+    pub async fn holds(
+        &self,
+        ctx: &RequestContext,
+        objects: &[ObjectRef],
+        level: Access,
+    ) -> Result<Vec<bool>, AppError> {
+        let queries: Vec<Query> = objects.iter().map(|o| Query::only(*o, level)).collect();
+        let rated = self.rate(ctx, &queries).await?;
+        Ok(rated.into_iter().map(|l| l.is_some()).collect())
     }
 
     /// The highest allowed level of each query, never below its floor. The items go out in
@@ -138,8 +164,9 @@ impl RebacAuthz {
     ///
     /// Below a parent the caller reads, a child's floor is the parent's level and the graph is
     /// asked only about higher levels, so the graph cannot hide such a child. Anything that must
-    /// hide a node regardless of its parent (quarantined nodes, task B9) has to be filtered here
-    /// or in the node reads, not in the graph. The parent is the Postgres one: between a move's
+    /// hide a node regardless of its parent is therefore filtered in the node reads, not in the
+    /// graph: [`Self::nodes`] reads through `TreeRepo::get`, which does not see quarantined
+    /// nodes (decision B9), so they answer `None` before any rating. The parent is the Postgres one: between a move's
     /// commit and the delivery (or compensation) of its `parent` tuple, a child moved into a
     /// readable folder is already rated by that folder (design D-2.5 accepts this window).
     async fn rate_nodes(
@@ -153,8 +180,8 @@ impl RebacAuthz {
         let queries: Vec<Query> = nodes
             .iter()
             .map(|node| Query {
-                object: ObjectRef::node(node),
                 floor: floors.get(&parent_object(node)).copied().flatten(),
+                ..Query::new(ObjectRef::node(node))
             })
             .collect();
         self.rate(ctx, &queries).await
@@ -261,6 +288,17 @@ impl AuthzPort for RebacAuthz {
             .iter()
             .map(|n| n.as_ref().and_then(|_| levels.next().flatten()))
             .collect())
+    }
+
+    /// One `read` item per node, without reading the nodes again: they come from the tree
+    /// repository, which hides quarantined nodes.
+    async fn readable_nodes(
+        &self,
+        ctx: &RequestContext,
+        nodes: &[Node],
+    ) -> Result<Vec<bool>, AppError> {
+        let objects: Vec<ObjectRef> = nodes.iter().map(ObjectRef::node).collect();
+        self.holds(ctx, &objects, Access::Read).await
     }
 
     async fn drive_access(
@@ -489,6 +527,60 @@ mod tests {
             world.graph.calls(),
             3,
             "the parent, then 120 items in two bulks"
+        );
+    }
+
+    /// Listing filters ask one `read` item per node: 100 children of an unreadable folder are
+    /// one bulk check, 150 are two; another tenant's node is unreadable without a call.
+    #[tokio::test]
+    async fn readable_nodes_is_one_read_item_per_node() {
+        let (world, authz) = mirrored();
+        let (_, root) = world.personal_drive("alice").await;
+        let kids = children(&world, &root, 150).await;
+        let grants = kids.iter().step_by(3).map(|k| {
+            Relationship::grant(ObjectRef::node(k), ShareRole::Viewer, &user(&world, "bob"))
+                .unwrap()
+        });
+        world.graph.seed(grants.collect::<Vec<_>>());
+        let bob = world.ctx("bob");
+
+        let first = authz.readable_nodes(&bob, &kids[..100]).await.unwrap();
+        assert_eq!(world.graph.calls(), 1);
+        let all = authz.readable_nodes(&bob, &kids).await.unwrap();
+        assert_eq!(world.graph.calls(), 3);
+        assert_eq!(&all[..100], &first[..]);
+        for (i, readable) in all.iter().enumerate() {
+            assert_eq!(*readable, i % 3 == 0, "child {i}");
+        }
+
+        let mut theirs = kids[0].clone();
+        theirs.tenant = world.other_tenant();
+        assert_eq!(
+            authz.readable_nodes(&bob, &[theirs]).await.unwrap(),
+            [false]
+        );
+        assert_eq!(world.graph.calls(), 3, "no call for another tenant's node");
+    }
+
+    /// Hand-off from wave 2 (decision B9): the parent shortcut never rates a quarantined child,
+    /// because the node reads do not see it. Its owner, who manages the folder, gets nothing.
+    #[tokio::test]
+    async fn a_quarantined_node_has_no_access_even_below_a_managed_folder() {
+        let (world, authz) = mirrored();
+        let (_, root) = world.personal_drive("alice").await;
+        let kids = children(&world, &root, 3).await;
+        let mut tx = world.uow.begin().await.unwrap();
+        tx.tree()
+            .quarantine(world.tenant(), kids[1].id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let alice = world.ctx("alice");
+
+        assert_eq!(authz.node_access(&alice, kids[1].id).await.unwrap(), None);
+        assert_eq!(
+            authz.nodes_access(&alice, &ids(&kids)).await.unwrap(),
+            [Some(Access::Manage), None, Some(Access::Manage)]
         );
     }
 

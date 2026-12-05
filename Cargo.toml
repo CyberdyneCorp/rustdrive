@@ -116,3 +116,11 @@ cognitive_complexity = "warn"
 unwrap_used = "warn"
 dbg_macro = "warn"
 print_stdout = "warn"
+
+# Link passwords are Argon2id-hashed on every check (decision B8); unoptimized, one hash takes
+# seconds and the share-link suites would crawl. Release builds are unaffected.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

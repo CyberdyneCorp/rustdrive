@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE file_requests SET closed_at = $3\n               WHERE tenant_id = $1 AND id = $2 AND closed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3b256b2fa3d32bac29e03668b3901e60a361bb1ad38931c45ff3a992401e8611"
+}

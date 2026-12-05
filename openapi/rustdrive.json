@@ -760,7 +760,7 @@
         "tags": [
           "changes"
         ],
-        "summary": "Changes after `cursor` in commit order, limited to drives the caller can read. An expired\ncursor answers 410 `cursor_expired`.",
+        "summary": "Changes after `cursor` in commit order, limited to what the caller can read now. A page can\nbe short, even empty, while more changes wait: only `upToDate` says the feed is caught up.\nAn expired cursor answers 410 `cursor_expired`.",
         "operationId": "listChanges",
         "parameters": [
           {
@@ -1263,7 +1263,7 @@
           "files"
         ],
         "summary": "List a folder's children.",
-        "description": "Folders first by default, then by `orderBy`; trashed children only with `trashed=true`.",
+        "description": "Folders first by default, then by `orderBy`; trashed children only with `trashed=true`.\nOnly children the caller can read are listed. In a folder the caller cannot read (they hold\ngrants on some children only) a page can be short, even empty, while `nextPageToken` is\npresent: only a missing `nextPageToken` ends the listing. A folder the caller cannot read and\nholds nothing readable in answers 404.",
         "operationId": "listFiles",
         "parameters": [
           {
@@ -1563,7 +1563,7 @@
           "files"
         ],
         "summary": "Rename, move, star, describe, or mark a folder confidential.",
-        "description": "Honors `If-Match`. Moving checks for cycles and the nesting limit; marking confidential\nneeds manage access.",
+        "description": "Honors `If-Match`. Starring needs read access, renaming and describing write access, and\nmarking confidential manage access. A move needs write access on the file, on its current\nfolder and on the destination folder, and checks for cycles and the nesting limit; a file\nmoved by someone else while the move was being checked answers 409 `conflict`.",
         "operationId": "updateFile",
         "parameters": [
           {
@@ -3636,7 +3636,8 @@
         "type": "object",
         "required": [
           "changes",
-          "nextCursor"
+          "nextCursor",
+          "upToDate"
         ],
         "properties": {
           "changes": {
@@ -3649,6 +3650,10 @@
           "nextCursor": {
             "type": "string",
             "description": "Resume from here; always present."
+          },
+          "upToDate": {
+            "type": "boolean",
+            "description": "`true`: the feed has nothing more for now; poll again later. `false`: more changes,\nvisible to you or not, are waiting after `nextCursor`, even when this page is short or\nempty; call again at once."
           }
         }
       },
@@ -3826,7 +3831,7 @@
               "string",
               "null"
             ],
-            "description": "Stored as an Argon2id hash; never returned."
+            "description": "1 to 1024 printable ASCII characters (0x20 to 0x7E), with no space at either end, so\nthe `Rustdrive-Link-Password` header can carry it. Stored as an Argon2id hash; never\nreturned."
           },
           "role": {
             "$ref": "#/components/schemas/LinkRole"

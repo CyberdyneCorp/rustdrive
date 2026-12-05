@@ -1,10 +1,18 @@
-//! Share-link management (owned by W3-LINKS). Every operation needs `manage` on the linked
-//! node; responses never contain a link's token, except the one creating it.
+//! Share-link management (owned by W3-LINKS). The rules live in
+//! `rustdrive_application::usecases::links`; this file maps HTTP to them. Every operation needs
+//! `manage` on the linked node; responses never contain a link's token, except the one
+//! creating it.
 
+use axum::extract::State;
 use rustdrive_api_types::PageQuery;
-use rustdrive_api_types::links::{CreateLinkRequest, CreatedShareLink, ShareLinkList};
+use rustdrive_api_types::links::{self as dto, CreateLinkRequest, CreatedShareLink, ShareLinkList};
+use rustdrive_application::usecases::links::{self as uc, CreateLink};
+use rustdrive_domain::{self as domain, LinkId, NodeId};
 
+use super::files::page_request;
 use super::prelude::*;
+use crate::conventions::{PageTokens, QueryBinding};
+use crate::state::AppState;
 
 /// List a node's share links, newest first.
 #[utoipa::path(
@@ -20,11 +28,24 @@ use super::prelude::*;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_links(
-    _caller: RequireScope<Read>,
-    ApiPath(_id): ApiPath<Uuid>,
-    ApiQuery(_query): ApiQuery<PageQuery>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Read>,
+    tokens: PageTokens,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<ShareLinkList>> {
-    Err(ApiError::not_implemented("links.list"))
+    let binding = QueryBinding::new("links.list").param("fileId", &id.to_string());
+    let now = app.services.clock.now();
+    let after = tokens.verify_opt(ctx.tenant, &binding, query.page_token.as_deref(), now)?;
+    let page = page_request(after, query.page_size);
+    let links = uc::list_links(&app.services, &ctx, NodeId::from_uuid(id), &page).await?;
+    Ok(Json(ShareLinkList {
+        next_page_token: links
+            .next
+            .map(|c| tokens.sign(ctx.tenant, &binding, &c, now))
+            .transpose()?,
+        links: links.items.iter().map(link_dto).collect(),
+    }))
 }
 
 /// Create a share link. The answer carries the URL and token; nothing returns them again.
@@ -42,11 +63,27 @@ pub(crate) async fn list_links(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn create_link(
-    _caller: RequireScope<Write>,
-    ApiPath(_id): ApiPath<Uuid>,
-    ApiJson(_body): ApiJson<CreateLinkRequest>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(body): ApiJson<CreateLinkRequest>,
 ) -> ApiResult<(StatusCode, Json<CreatedShareLink>)> {
-    Err(ApiError::not_implemented("links.create"))
+    let cmd = CreateLink {
+        node: NodeId::from_uuid(id),
+        role: role_from_dto(body.role),
+        expires_at: body.expires_at,
+        password: body.password,
+        max_downloads: body.max_downloads,
+    };
+    let created = uc::create_link(&app.services, &ctx, cmd).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedShareLink {
+            link: link_dto(&created.link),
+            url: created.url,
+            token: created.token,
+        }),
+    ))
 }
 
 /// Revoke a link; its next use on any node answers 410.
@@ -63,8 +100,41 @@ pub(crate) async fn create_link(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn revoke_link(
-    _caller: RequireScope<Write>,
-    ApiPath(_id): ApiPath<Uuid>,
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Write>,
+    ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<StatusCode> {
-    Err(ApiError::not_implemented("links.revoke"))
+    uc::revoke_link(&app.services, &ctx, LinkId::from_uuid(id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) fn role_dto(role: domain::LinkRole) -> dto::LinkRole {
+    match role {
+        domain::LinkRole::View => dto::LinkRole::View,
+        domain::LinkRole::Comment => dto::LinkRole::Comment,
+        domain::LinkRole::Edit => dto::LinkRole::Edit,
+    }
+}
+
+fn role_from_dto(role: dto::LinkRole) -> domain::LinkRole {
+    match role {
+        dto::LinkRole::View => domain::LinkRole::View,
+        dto::LinkRole::Comment => domain::LinkRole::Comment,
+        dto::LinkRole::Edit => domain::LinkRole::Edit,
+    }
+}
+
+fn link_dto(link: &domain::ShareLink) -> dto::ShareLink {
+    dto::ShareLink {
+        id: link.id.as_uuid(),
+        file_id: link.node.as_uuid(),
+        role: role_dto(link.role),
+        expires_at: link.expires_at,
+        has_password: link.has_password(),
+        max_downloads: link.max_downloads,
+        downloads: link.downloads,
+        created_by: link.created_by.as_str().to_owned(),
+        created_at: link.created_at,
+        revoked_at: link.revoked_at,
+    }
 }

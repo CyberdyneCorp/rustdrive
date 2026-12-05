@@ -7,7 +7,7 @@ use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::ports::job_queue::{Job, JobState};
 use crate::ports::page::{Page, PageRequest};
-use crate::usecases::Services;
+use crate::usecases::{Services, access};
 
 /// Lists the caller's tenant's jobs in `state`, optionally of one kind, ordered by ID.
 pub async fn list_jobs(
@@ -48,23 +48,13 @@ pub async fn requeue_job(s: &Services, ctx: &RequestContext, id: JobId) -> Resul
     Ok(job)
 }
 
-/// 403 without `drive.admin.jobs`, recording an `authz.denied` event.
-async fn authorize(s: &Services, ctx: &RequestContext, action: &str) -> Result<(), AppError> {
-    let Err(denied) = ctx.require_permission(Permission::AdminJobs) else {
-        return Ok(());
-    };
-    let event = NewEvent::new(
-        ctx.tenant,
-        EventKind::AuthzDenied,
-        Some(ctx.subject.clone()),
-    )
-    .field("target_kind", "admin")
-    .field("target", action)
-    .field("needed", Permission::AdminJobs.as_str());
-    let mut tx = s.uow.begin().await?;
-    tx.events().append(&event).await?;
-    tx.commit().await?;
-    Err(denied)
+/// 403 without `drive.admin.jobs`, recording an `authz.denied` event naming `action`.
+async fn authorize(
+    s: &Services,
+    ctx: &RequestContext,
+    action: &'static str,
+) -> Result<(), AppError> {
+    access::require_permission_for(s, ctx, Permission::AdminJobs, Some(action)).await
 }
 
 #[cfg(test)]
@@ -136,6 +126,8 @@ mod tests {
         let denials = world.uow.events_of(EventKind::AuthzDenied).await;
         assert_eq!(denials.len(), 2);
         assert_eq!(denials[1].payload["needed"], "drive.admin.jobs");
+        assert_eq!(denials[1].payload["operation"], "jobs.requeue");
+        assert_eq!(denials[1].payload["outcome"], "denied");
         assert_eq!(world.uow.events_of(EventKind::JobRequeued).await.len(), 0);
     }
 }

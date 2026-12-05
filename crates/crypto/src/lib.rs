@@ -6,7 +6,9 @@ mod hash;
 mod header;
 mod keys;
 mod layout;
+mod password;
 mod stream;
+mod token;
 
 pub use cipher::{CipherKind, KEY_LEN, TAG_LEN};
 pub use error::CryptoError;
@@ -19,4 +21,6 @@ pub use keys::{
     ContentHash, ConvergenceSecret, Dek, Kek, Locator, ObjectKeySecret, ObjectName, WrappedDek,
 };
 pub use layout::{Layout, SegmentSpan};
+pub use password::{hash_password, verify_password};
 pub use stream::{Decryptor, Encryptor, EncryptorState, SegmentCipher, decrypt, encrypt};
+pub use token::{TOKEN_LEN, Token};

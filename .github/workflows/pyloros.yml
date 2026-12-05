@@ -17,6 +17,12 @@ on:
       - crates/application/src/ports/rebac.rs
       - crates/domain/src/rebac.rs
       - crates/application/src/fakes/rebac.rs
+      - crates/application/src/authz/**
+      - crates/interfaces/http/tests/authz_matrix.rs
+      - crates/bin/rustdrive/tests/listing_perf.rs
+      - crates/application/src/outbox/**
+      - crates/application/src/usecases/sharing/**
+      - crates/bin/rustdrive/tests/sharing_nodes.rs
       - web/tests/stack/clone-pyloros.sh
       - .github/actions/setup-rust/**
       - .github/workflows/pyloros.yml
@@ -93,8 +99,8 @@ jobs:
       - name: Install cyberauth
         run: cargo install --locked --path "$RUNNER_TEMP/pyloros/cli"
 
-      - name: Start Postgres and Pyloros
-        run: docker compose -f deploy/compose.yaml up -d --wait postgres pyloros
+      - name: Start Postgres, Pyloros and RustFS
+        run: docker compose -f deploy/compose.yaml --profile single up -d --wait postgres pyloros rustfs-single
       - name: Seed the dev tenant (runs setup.sh, which installs the model)
         run: deploy/pyloros/seed-dev.sh
       - name: Model contract test
@@ -103,6 +109,20 @@ jobs:
       # evaluator runs the same list in ci.yml's cargo test).
       - name: ReBAC adapter contract suite
         run: python3 tests/pyloros/rebac_contract.py
+      # Tasks 3.1, 3.7: every role against every endpoint, and the listing budget, on live
+      # Pyloros. The script creates the matrix's users and removes them again.
+      - name: Authorization matrix and listing budget on Pyloros
+        env:
+          RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive
+          RUSTDRIVE_REQUIRE_DATABASE: "1"
+        run: python3 tests/pyloros/authz_matrix.py
+      # Task 2.5: two `rustdrive serve` nodes on one database over this Pyloros; a revocation made
+      # on one is refused by the other within 2 s. Fails (not skips) without its database or S3.
+      - name: Two-node sharing over live Pyloros
+        env:
+          RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive
+          RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:29000
+        run: python3 tests/pyloros/rebac_contract.py --package rustdrive --test sharing_nodes
       - name: The installed model matches the repo copy
         run: deploy/pyloros/setup.sh --check
       # Its own compose project on other ports: idempotency, --check after drift, role catalog.
@@ -113,4 +133,4 @@ jobs:
         if: failure()
         run: |
           docker compose -f deploy/compose.yaml ps -a
-          docker compose -f deploy/compose.yaml logs --no-color --tail 300 pyloros pyloros-migrate
+          docker compose -f deploy/compose.yaml logs --no-color --tail 300 pyloros pyloros-migrate rustfs-single

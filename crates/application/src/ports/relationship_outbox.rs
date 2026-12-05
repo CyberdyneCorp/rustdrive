@@ -22,7 +22,8 @@
 //! [`RelationshipBatch::inverse`], which the request path delivers like any entry, the relay
 //! retrying it if needed. If the claim is refused because an older change to the same object
 //! is still pending, the request path leaves the entry to the relay, which delivers both in
-//! order.
+//! order; a change that must be in force on return (sharing) waits for it instead, within the
+//! claim lease, and is compensated past that.
 //!
 //! A batch the graph rejects is never sent again: it becomes `failed`, leaves the pending set
 //! and so stops holding back later changes to its objects. Delivered and cancelled entries

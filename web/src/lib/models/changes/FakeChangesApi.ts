@@ -20,6 +20,10 @@ export class FakeChangesApi implements ChangesApi {
 		if (after < this.expiredBefore) {
 			throw new ApiError({ status: 410, code: 'cursor_expired', title: 'Cursor expired' });
 		}
-		return { changes: this.events.slice(after), nextCursor: `c${this.events.length}` };
+		return {
+			changes: this.events.slice(after),
+			nextCursor: `c${this.events.length}`,
+			upToDate: true
+		};
 	}
 }

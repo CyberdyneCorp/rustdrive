@@ -48,6 +48,22 @@ pub async fn authorize_drive(
     decide(s, ctx, (Target::Drive(drive), None), access, needed).await
 }
 
+/// Fails unless the caller has at least `needed` on `node`, a node whose existence the caller
+/// already knows because they read a node related to it (the current folder of a node they
+/// move). Without the access the answer is 403 `forbidden` even when the caller cannot read
+/// `node`: a 404 would claim that the folder of a node they read does not exist.
+pub async fn authorize_known_node(
+    s: &Services,
+    ctx: &RequestContext,
+    node: NodeId,
+    needed: Access,
+) -> Result<Access, AppError> {
+    match s.authz.node_access(ctx, node).await? {
+        Some(a) if a.allows(needed) => Ok(a),
+        _ => Err(deny(s, ctx, (Target::Node(node), None), true, needed).await),
+    }
+}
+
 /// Fails with 403 `forbidden` unless the caller holds the product `permission`, and records
 /// the denial like any other.
 pub async fn require_permission(
@@ -55,11 +71,26 @@ pub async fn require_permission(
     ctx: &RequestContext,
     permission: Permission,
 ) -> Result<(), AppError> {
+    require_permission_for(s, ctx, permission, None).await
+}
+
+/// Like [`require_permission`], naming `operation` (such as `jobs.requeue`) in a denial's audit
+/// entry. Every product-permission check goes through here, so every such denial carries
+/// `outcome: denied` (task 3.6).
+pub async fn require_permission_for(
+    s: &Services,
+    ctx: &RequestContext,
+    permission: Permission,
+    operation: Option<&'static str>,
+) -> Result<(), AppError> {
     if ctx.has_permission(permission) {
         return Ok(());
     }
-    let event = denial(ctx, "permission", permission.as_str().to_owned())
+    let mut event = denial(ctx, "permission", permission.as_str().to_owned())
         .field("needed", permission.as_str());
+    if let Some(operation) = operation {
+        event = event.field("operation", operation);
+    }
     append(s, &event).await?;
     ctx.require_permission(permission)
 }
@@ -85,6 +116,19 @@ pub async fn deny_drive(
     needed: Access,
 ) -> AppError {
     deny(s, ctx, (Target::Drive(drive), None), readable, needed).await
+}
+
+/// Records the denial of `needed` on `node` and returns its error: 403 `forbidden` when the
+/// caller can still read the node, 404 `not_found` otherwise. For a decision the use case made
+/// itself, such as a folder listing that found nothing the caller may read.
+pub async fn deny_node(
+    s: &Services,
+    ctx: &RequestContext,
+    node: NodeId,
+    readable: bool,
+    needed: Access,
+) -> AppError {
+    deny(s, ctx, (Target::Node(node), None), readable, needed).await
 }
 
 async fn decide(

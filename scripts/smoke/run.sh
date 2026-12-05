@@ -79,6 +79,9 @@ RUSTDRIVE_API__SIGNING_KEY=$(openssl rand -hex 32)
 export RUSTDRIVE_API__SIGNING_KEY
 export RUSTDRIVE_API__LISTEN="127.0.0.1:$api_port"
 export RUSTDRIVE_OBSERVABILITY__METRICS_ADDR="127.0.0.1:$metrics_port"
+# No clamd here: the fake scanner flags only the EICAR test string, which is all
+# requests.sh sends it.
+export RUSTDRIVE_VIRUS_SCAN__BACKEND=fake RUSTDRIVE_VIRUS_SCAN__ALLOW_FAKE=true
 
 "$bin_dir/rustdrive" migrate 2> "$work/migrate.log" || { cat "$work/migrate.log" >&2; exit 1; }
 "$bin_dir/rustdrive" serve --role api,worker 2> "$work/server.log" &
@@ -90,4 +93,6 @@ RUSTDRIVE_TOKEN=$(cat "$work/token")
 export RUSTDRIVE_TOKEN
 "$here/files.sh"
 "$here/changes.sh"
+"$here/links.sh"
+"$here/requests.sh"
 echo "all smoke tests passed"

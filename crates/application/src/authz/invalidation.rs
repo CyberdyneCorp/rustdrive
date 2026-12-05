@@ -26,7 +26,9 @@ use crate::ports::{EventBus, Wake};
 use crate::uow::UnitOfWork;
 
 /// Events whose use case changes relationships that can turn an allow into a denial: grants
-/// and revocations, a node's `parent` (move, restore from trash), and drive membership.
+/// and revocations, a node's `parent` (move, restore from trash), drive membership, and group
+/// membership and deletion (a group deletion also revokes its grants, each a
+/// `permission.removed`).
 ///
 /// Creations (`file.created`, `drive.created`) are left out on purpose: a new object only adds
 /// access, so the worst stale answer is a denial cached for the new object before its tuples
@@ -39,6 +41,9 @@ pub const INVALIDATING_KINDS: &[EventKind] = &[
     EventKind::FileRestored,
     EventKind::DriveMemberAdded,
     EventKind::DriveMemberRemoved,
+    EventKind::GroupMemberAdded,
+    EventKind::GroupMemberRemoved,
+    EventKind::GroupDeleted,
     EventKind::RelationshipsDelivered,
 ];
 

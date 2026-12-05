@@ -2,7 +2,8 @@
 //!
 //! Two kinds:
 //! - **Transactional repositories** (`*_repo`, `version_*`, `event_*`, `job_queue`,
-//!   `idempotency_store`, `relationship_outbox`, `rebac_backfill`, `share_index`): methods take `&mut self` and
+//!   `idempotency_store`, `relationship_outbox`, `rebac_backfill`, `share_index`,
+//!   `group_repo`, `member_directory`): methods take `&mut self` and
 //!   run inside one database transaction, reached through [`crate::uow::Tx`]. Every method
 //!   takes the [`TenantId`] it acts on, except the few cross-tenant work lists of singletons
 //!   and the token lookups of public links, which say so.
@@ -26,12 +27,14 @@ pub mod event_bus;
 pub mod event_reader;
 pub mod event_writer;
 pub mod file_request_repo;
+pub mod group_repo;
 pub mod health;
 pub mod hook_runner;
 pub mod id_gen;
 pub mod idempotency_store;
 pub mod job_queue;
 pub mod kms;
+pub mod member_directory;
 pub mod page;
 pub mod permission_repo;
 pub mod rate_limiter;
@@ -60,12 +63,14 @@ pub use event_bus::{EventBus, Wake, Wakeups};
 pub use event_reader::EventReader;
 pub use event_writer::EventWriter;
 pub use file_request_repo::FileRequestRepo;
+pub use group_repo::GroupRepo;
 pub use health::HealthProbe;
 pub use hook_runner::HookRunner;
 pub use id_gen::IdGen;
 pub use idempotency_store::IdempotencyStore;
 pub use job_queue::JobQueue;
 pub use kms::Kms;
+pub use member_directory::MemberDirectory;
 pub use page::{Page, PageCursor, PageRequest};
 pub use permission_repo::PermissionRepo;
 pub use rate_limiter::{RateKey, RateLimiter};

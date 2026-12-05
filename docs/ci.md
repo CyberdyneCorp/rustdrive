@@ -29,6 +29,7 @@ Tests that need a service return early when its environment variable is unset, a
 | Audit tamper detection, component level (task 14.2) | `rustdrive-postgres` `audit`: a row edited in the database, and a rehashed rewrite without its checkpoints, fail verification; `rustdrive-http` `admin_audit`: the verify endpoint reports the tampered sequence |
 | Crypto-shredding (task 14.2) | `rustdrive-postgres` `key_rotation`: a shredded tenant's old content is unreadable and writes keep working; `rustdrive-http` `admin_keys` and `content`: a shredded blob answers 410 `content_destroyed`, and a tenant shred needs its confirmation |
 | Event bus and cross-node decision cache invalidation (task 2.5) | `rustdrive-postgres` `event_bus`: wake-ups reach every node, a commit publishes its highest `seq`, a dropped listener resyncs, the invalidation query names each changed tenant, the watermark wait is bounded; `rustdrive` `decision_cache`: two nodes in one process over the in-memory graph deny a revocation at once on the writing node and within 2 s on the other, also across a reconnect and with a writer left open, and keep other tenants cached |
+| Listing latency budget (task 3.7) | `rustdrive` `listing_perf`: a folder of 1,000 children, listed 100 per page over PostgreSQL and `RebacAuthz` with an instant graph, answers each page in under 150 ms at p99, for its owner and for a caller whose pages are filtered ([authz.md](authz.md#listings)) |
 
 Rename one of these tests and the step fails until the workflow names the new test.
 
@@ -42,6 +43,7 @@ The named tests also run again in the full `cargo test --workspace`, and the pac
 
 - `scripts/smoke/files.sh`: the examples of [api/files.md](api/files.md) (simple upload, new version, tus upload, download, ranges, a resumed download), then 401 and 416 answers, `If-Range` with a stale validator sending the whole file (200), and 409 for a duplicate name.
 - `scripts/smoke/changes.sh`: the resume example of [api/changes.md](api/changes.md), then 400 for a tampered cursor.
+- `scripts/smoke/requests.sh`: the example of [api/file-requests.md](api/file-requests.md) (create, open, anonymous upload, a disguised executable refused with 415, the scanned file appearing, the token refused as a bearer token, 410 after closing), then an EICAR upload that never appears while a clean one sent after it does, 404 for an unknown token, and 400 without an uploader name. The server runs the fake scanner (`virus_scan.backend = "fake"`), which flags only the EICAR test string.
 
 The scripts do not copy the documented commands: `scripts/smoke/lib.sh` extracts the fenced blocks between `<!-- smoke:NAME:begin -->` and `<!-- smoke:NAME:end -->`, runs them with `bash -euo pipefail` in a scratch directory, and compares what they print with the `NAME-output` block of the same document. Editing an example without updating its output fails the job.
 

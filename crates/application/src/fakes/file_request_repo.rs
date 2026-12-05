@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    FileRequest, FileRequestId, NodeId, ReceiptId, RequestUpload, TenantId, Timestamp, TokenHash,
+    FileRequest, FileRequestId, NodeId, ReceiptId, RequestUpload, SubjectId, TenantId, Timestamp,
+    TokenHash,
 };
 
 use super::{FakeTx, paginate};
@@ -75,6 +76,7 @@ impl FileRequestRepo for FakeTx {
         &mut self,
         tenant: TenantId,
         folder: NodeId,
+        created_by: Option<&SubjectId>,
         page: &PageRequest,
     ) -> Result<Page<FileRequest>, AppError> {
         let mut found: Vec<FileRequest> = self
@@ -83,6 +85,7 @@ impl FileRequestRepo for FakeTx {
             .requests
             .values()
             .filter(|r| r.tenant == tenant && r.folder == folder)
+            .filter(|r| created_by.is_none_or(|by| r.created_by == *by))
             .cloned()
             .collect();
         found.sort_by_key(|r| std::cmp::Reverse((r.created_at, r.id)));
@@ -141,6 +144,32 @@ impl FileRequestRepo for FakeTx {
             .insert((upload.tenant, upload.id), upload.clone());
         Ok(())
     }
+
+    async fn remove_upload(&mut self, upload: &RequestUpload) -> Result<bool, AppError> {
+        let table = &mut self.state().file_requests;
+        let Some(stored) = table.uploads.remove(&(upload.tenant, upload.id)) else {
+            return Ok(false);
+        };
+        if let Some(request) = table.request_mut(stored.tenant, stored.request) {
+            request.uploads = request.uploads.saturating_sub(1);
+            request.bytes = request.bytes.saturating_sub(stored.size);
+        }
+        Ok(true)
+    }
+
+    async fn upload_for_node(
+        &mut self,
+        tenant: TenantId,
+        node: NodeId,
+    ) -> Result<Option<RequestUpload>, AppError> {
+        Ok(self
+            .state()
+            .file_requests
+            .uploads
+            .values()
+            .find(|u| u.tenant == tenant && u.node == node)
+            .cloned())
+    }
 }
 
 #[cfg(test)]
@@ -191,12 +220,19 @@ mod tests {
         let repo = tx.file_requests();
         repo.insert(&request).await.unwrap();
         repo.record_upload(&upload).await.unwrap();
+        let found = repo.upload_for_node(t, upload.node).await.unwrap();
+        assert_eq!(found.as_ref(), Some(&upload));
         let stored = repo
             .find_by_token(&TokenHash([1; 32]))
             .await
             .unwrap()
             .unwrap();
         assert_eq!((stored.uploads, stored.bytes), (1, 10));
+        assert!(repo.remove_upload(&upload).await.unwrap());
+        assert!(!repo.remove_upload(&upload).await.unwrap());
+        let stored = repo.get(t, id).await.unwrap().unwrap();
+        assert_eq!((stored.uploads, stored.bytes), (0, 0));
+        repo.record_upload(&upload).await.unwrap();
         assert!(repo.close(t, id, world.clock.now()).await.unwrap());
         assert!(!repo.close(t, id, world.clock.now()).await.unwrap());
         assert!(repo.delete(t, id).await.unwrap());

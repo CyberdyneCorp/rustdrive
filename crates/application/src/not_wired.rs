@@ -11,7 +11,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustdrive_domain::{
     FileRequest, FileRequestId, Grant, LinkId, NodeId, PermissionId, RelationshipBatch,
-    RequestUpload, ShareLink, ShareRole, Subject, TenantId, Timestamp, TokenHash,
+    RequestUpload, ShareLink, ShareRole, Subject, SubjectId, TenantId, Timestamp, TokenHash,
 };
 
 use crate::error::AppError;
@@ -106,6 +106,9 @@ impl PermissionRepo for NotWired {
     async fn list_for_nodes(&mut self, _: TenantId, _: &[NodeId]) -> Result<Vec<Grant>, AppError> {
         fail()
     }
+    async fn for_subject(&mut self, _: TenantId, _: &Subject) -> Result<Vec<Grant>, AppError> {
+        fail()
+    }
     async fn set_role(
         &mut self,
         _: TenantId,
@@ -193,6 +196,7 @@ impl FileRequestRepo for NotWired {
         &mut self,
         _: TenantId,
         _: NodeId,
+        _: Option<&SubjectId>,
         _: &PageRequest,
     ) -> Result<Page<FileRequest>, AppError> {
         fail()
@@ -212,6 +216,16 @@ impl FileRequestRepo for NotWired {
         fail()
     }
     async fn record_upload(&mut self, _: &RequestUpload) -> Result<(), AppError> {
+        fail()
+    }
+    async fn remove_upload(&mut self, _: &RequestUpload) -> Result<bool, AppError> {
+        fail()
+    }
+    async fn upload_for_node(
+        &mut self,
+        _: TenantId,
+        _: NodeId,
+    ) -> Result<Option<RequestUpload>, AppError> {
         fail()
     }
 }

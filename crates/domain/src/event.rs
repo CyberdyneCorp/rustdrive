@@ -99,10 +99,19 @@ event_kinds! {
     AuthzDenied => "authz.denied", Hidden, true;
     PermissionAdded => "permission.added", Readers, true;
     PermissionRemoved => "permission.removed", Readers, true;
+    // Groups (decision B5): administered by tenant admins, never in the change feed.
+    GroupCreated => "group.created", Hidden, true;
+    GroupDeleted => "group.deleted", Hidden, true;
+    GroupMemberAdded => "group.member_added", Hidden, true;
+    GroupMemberRemoved => "group.member_removed", Hidden, true;
     LinkCreated => "link.created", Readers, true;
     LinkRevoked => "link.revoked", Readers, true;
+    // A file served through a share link: the per-download audit entry (link, node, client IP).
+    LinkDownloaded => "link.downloaded", Hidden, true;
     FileRequestCreated => "file_request.created", Readers, true;
+    FileRequestUpdated => "file_request.updated", Readers, true;
     FileRequestClosed => "file_request.closed", Readers, true;
+    FileRequestDeleted => "file_request.deleted", Readers, true;
     FileRequestUploadReceived => "file_request.upload_received", Readers, false;
     // Relationship batches reached the ReBAC graph after the domain change's own event, so
     // other nodes drop their cached decisions again (decision B7).
@@ -263,7 +272,9 @@ mod tests {
             "link.created",
             "link.revoked",
             "file_request.created",
+            "file_request.updated",
             "file_request.closed",
+            "file_request.deleted",
             "file_request.upload_received",
         ] {
             let kind = EventKind::parse(name).unwrap();
@@ -272,6 +283,8 @@ mod tests {
         assert!(EventKind::PermissionAdded.always_audited());
         assert!(EventKind::LinkRevoked.always_audited());
         assert!(!EventKind::FileRequestUploadReceived.always_audited());
+        assert!(EventKind::FileRequestUpdated.always_audited());
+        assert!(EventKind::FileRequestDeleted.always_audited());
     }
 
     #[test]
@@ -283,6 +296,14 @@ mod tests {
             EventKind::FileStarred.feed_visibility(),
             FeedVisibility::Actor
         );
+    }
+
+    #[test]
+    fn link_downloads_are_audited_and_never_in_the_feed() {
+        let k = EventKind::LinkDownloaded;
+        assert_eq!(EventKind::parse("link.downloaded"), Some(k));
+        assert!(k.always_audited());
+        assert_eq!(k.feed_visibility(), FeedVisibility::Hidden);
     }
 
     #[test]

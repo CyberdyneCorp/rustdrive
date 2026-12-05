@@ -14,7 +14,7 @@ use crate::error::AppError;
 use crate::ports::AuditLog;
 use crate::ports::audit_log::AuditEntry;
 use crate::ports::page::{Page, PageRequest};
-use crate::usecases::Services;
+use crate::usecases::{Services, access};
 
 /// Entries per page of an export.
 const EXPORT_PAGE: u16 = 500;
@@ -90,21 +90,10 @@ impl AuditExport {
     }
 }
 
-/// 403 unless the caller holds `drive.admin.audit`; the denial is audited.
+/// 403 unless the caller holds `drive.admin.audit`; the denial is audited with outcome
+/// `denied`.
 async fn require_audit_permission(s: &Services, ctx: &RequestContext) -> Result<(), AppError> {
-    let permission = Permission::AdminAudit;
-    let Err(denied) = ctx.require_permission(permission) else {
-        return Ok(());
-    };
-    let event = NewEvent::new(
-        ctx.tenant,
-        EventKind::AuthzDenied,
-        Some(ctx.subject.clone()),
-    )
-    .field("target_kind", "permission")
-    .field("target", permission.as_str());
-    record(s, &event).await?;
-    Err(denied)
+    access::require_permission(s, ctx, Permission::AdminAudit).await
 }
 
 fn admin_event(ctx: &RequestContext, kind: EventKind) -> NewEvent {

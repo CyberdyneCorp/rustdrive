@@ -6,7 +6,10 @@ use rustdrive_client::types::admin::{AuditQuery, JobState, ListJobsQuery};
 use rustdrive_client::types::drives::{
     CreateDriveRequest, DriveKind, DriveRole, PutDriveMemberRequest,
 };
+use rustdrive_client::types::file_requests::CreateFileRequestRequest;
 use rustdrive_client::types::files::{CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery};
+use rustdrive_client::types::links::{CreateLinkRequest, LinkRole};
+use rustdrive_client::types::sharing::CreateGroupRequest;
 use rustdrive_client::types::versions::ListVersionsQuery;
 use rustdrive_client::{Client, DownloadOptions, NewUpload, UploadTarget};
 use uuid::Uuid;
@@ -21,16 +24,23 @@ const SECRET: &str = "alpha secret content v3";
 pub(crate) const IDEMPOTENCY_KEY: &str = "alpha-folder-key";
 /// The name of Alice's folder.
 pub(crate) const FOLDER: &str = "alpha-secret-folder";
+/// The title of the file request on Alice's folder.
+const REQUEST: &str = "alpha-secret-request";
 
 /// A's names and content (every body starts with its file's name or with this phrase).
-const NAMES: [&str; 6] = [
+const NAMES: [&str; 8] = [
     FOLDER,
+    REQUEST,
     "alpha-secret.txt",
     "alpha-trashed.txt",
     "alpha-secret-team",
     "alpha-pending.bin",
     "alpha secret content",
+    GROUP,
 ];
+
+/// A's group, administered by its admin.
+const GROUP: &str = "alpha-secret-group";
 
 /// What must never appear in an answer to an outsider.
 #[derive(Debug, Default)]
@@ -56,16 +66,21 @@ pub(crate) struct TenantA {
     pub(crate) versions: Vec<Uuid>,
     pub(crate) trashed: Uuid,
     pub(crate) upload: Uuid,
+    /// A view link on the file.
+    pub(crate) link: Uuid,
+    /// A file request on the folder.
+    pub(crate) request: Uuid,
     pub(crate) cursor: String,
     /// A page token handed to Alice (`listVersions` of the file).
     pub(crate) page_token: String,
     pub(crate) job: Uuid,
+    pub(crate) group: Uuid,
     pub(crate) markers: Markers,
 }
 
 impl TenantA {
-    /// Seeds A as Alice (tree, versions, upload, shared drive) and its admin (rotation, job,
-    /// audit log).
+    /// Seeds A as Alice (tree, versions, upload, link, shared drive, file request) and its admin
+    /// (group, rotation, job, audit log).
     pub(crate) async fn seed(stack: &impl Stack, alice: &Client, admin: &Client) -> Self {
         let cursor = alice.start_cursor().await.unwrap().cursor;
         let (drive, root) = personal_drive(alice).await;
@@ -80,6 +95,7 @@ impl TenantA {
         let (shared, shared_root) = shared_drive(alice).await;
         let upload = pending_upload(alice, folder).await;
         let page_token = second_page_token(alice, file).await;
+        let (link, request, group) = sharing_objects(alice, admin, file, folder).await;
         let rotation = admin.rotate_keys().await.unwrap().id;
         // Last: the audit chain takes in every event above.
         let job = stack.seed_admin_data().await;
@@ -94,9 +110,12 @@ impl TenantA {
             versions,
             trashed,
             upload,
+            link,
+            request,
             cursor,
             page_token,
             job,
+            group,
             markers: Markers::default(),
         };
         a.markers = a.markers(rotation, audit_hashes(admin).await);
@@ -115,7 +134,10 @@ impl TenantA {
             self.file,
             self.trashed,
             self.upload,
+            self.link,
+            self.request,
             self.job,
+            self.group,
             rotation,
         ];
         let ids = ids.iter().chain(&self.versions).map(Uuid::to_string);
@@ -133,23 +155,33 @@ impl TenantA {
     /// Everything the sweep could have changed, as Alice and A's admin see it.
     pub(crate) async fn snapshot(&self, alice: &Client, admin: &Client) -> Vec<String> {
         let page = PageQuery::default();
+        let dead = ListJobsQuery {
+            state: Some(JobState::Dead),
+            ..Default::default()
+        };
+        let mut state = self.tree_snapshot(alice).await;
+        state.extend([
+            format!("{:?}", alice.list_drives(&page).await.unwrap()),
+            format!(
+                "{:?}",
+                alice.list_drive_members(self.shared, &page).await.unwrap()
+            ),
+            format!("{:?}", admin.list_jobs(&dead).await.unwrap()),
+            format!("{:?}", admin.key_status().await.unwrap()),
+            content(alice, self.file).await,
+            self.sharing_snapshot(alice, admin).await,
+            self.requests(alice).await,
+        ]);
+        state
+    }
+
+    /// A's files, folders, trash, versions and pending upload.
+    async fn tree_snapshot(&self, alice: &Client) -> Vec<String> {
         let trash = TrashQuery {
             drive_id: self.drive,
             page_size: None,
             page_token: None,
         };
-        let dead = ListJobsQuery {
-            state: Some(JobState::Dead),
-            ..Default::default()
-        };
-        let content = alice
-            .download(self.file, &DownloadOptions::default())
-            .await
-            .unwrap()
-            .unwrap()
-            .bytes()
-            .await
-            .unwrap();
         vec![
             format!("{:?}", alice.get_file(self.file).await.unwrap()),
             format!("{:?}", alice.get_file(self.trashed).await.unwrap()),
@@ -174,16 +206,55 @@ impl TenantA {
                     .unwrap()
             ),
             format!("{:?}", alice.upload_offset(self.upload).await.unwrap()),
-            format!("{:?}", alice.list_drives(&page).await.unwrap()),
-            format!(
-                "{:?}",
-                alice.list_drive_members(self.shared, &page).await.unwrap()
-            ),
-            format!("{:?}", admin.list_jobs(&dead).await.unwrap()),
-            format!("{:?}", admin.key_status().await.unwrap()),
-            String::from_utf8(content.to_vec()).unwrap(),
         ]
     }
+
+    /// The file's grants and links, and A's group with its members.
+    async fn sharing_snapshot(&self, alice: &Client, admin: &Client) -> String {
+        let page = PageQuery::default();
+        format!(
+            "{:?} {:?} {:?} {:?}",
+            alice.list_permissions(self.file, &page).await.unwrap(),
+            alice.list_links(self.file, &page).await.unwrap(),
+            admin.list_groups(&page).await.unwrap(),
+            admin.list_group_members(self.group, &page).await.unwrap(),
+        )
+    }
+
+    /// The folder's file requests, as Alice lists them.
+    async fn requests(&self, alice: &Client) -> String {
+        let page = PageQuery::default();
+        let list = alice.list_file_requests(self.folder, &page).await.unwrap();
+        format!("{list:?}")
+    }
+}
+
+/// A view link on `file`, a file request on `folder` and a group: Alice's and the admin's
+/// phase-2 objects.
+async fn sharing_objects(
+    alice: &Client,
+    admin: &Client,
+    file: Uuid,
+    folder: Uuid,
+) -> (Uuid, Uuid, Uuid) {
+    let link = view_link(alice, file).await;
+    let request = file_request(alice, folder).await;
+    let group = CreateGroupRequest { name: GROUP.into() };
+    let group = admin.create_group(&group).await.unwrap().id;
+    (link, request, group)
+}
+
+/// The file's current content.
+async fn content(alice: &Client, file: Uuid) -> String {
+    let bytes = alice
+        .download(file, &DownloadOptions::default())
+        .await
+        .unwrap()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 pub(crate) fn folder(name: &str, parent_id: Uuid) -> CreateFileRequest {
@@ -271,6 +342,16 @@ async fn shared_drive(alice: &Client) -> (Uuid, Uuid) {
 }
 
 /// An open tus session for `alpha-pending.bin`, nothing written yet.
+async fn view_link(alice: &Client, file: Uuid) -> Uuid {
+    let request = CreateLinkRequest {
+        role: LinkRole::View,
+        expires_at: None,
+        password: None,
+        max_downloads: None,
+    };
+    alice.create_link(file, &request).await.unwrap().link.id
+}
+
 async fn pending_upload(alice: &Client, parent_id: Uuid) -> Uuid {
     let upload = NewUpload {
         target: UploadTarget::NewFile {
@@ -281,6 +362,20 @@ async fn pending_upload(alice: &Client, parent_id: Uuid) -> Uuid {
         mime_type: None,
     };
     alice.create_upload(&upload).await.unwrap()
+}
+
+/// [`REQUEST`] on the folder; returns its id.
+async fn file_request(alice: &Client, folder: Uuid) -> Uuid {
+    let request = CreateFileRequestRequest {
+        title: REQUEST.into(),
+        ..CreateFileRequestRequest::default()
+    };
+    alice
+        .create_file_request(folder, &request)
+        .await
+        .unwrap()
+        .request
+        .id
 }
 
 /// The token of the second page of `file`'s versions.

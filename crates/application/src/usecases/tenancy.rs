@@ -4,7 +4,9 @@
 //! The first request of an organization creates its tenant: a KEK and three tenant secrets
 //! (convergence, locator, object; decision A8) are drawn from the KMS and stored wrapped by the
 //! master key. The first request of a non-guest user creates their personal drive (decision
-//! A12). Both are safe under concurrent first requests: key material is generated outside any
+//! A12). Every caller is recorded as a user of the tenant (the member directory that grants
+//! resolve users through), once per process and user. These are safe under concurrent first
+//! requests: key material is generated outside any
 //! transaction, and the insert is decided by the database's unique indexes
 //! ([`TenantRepo::insert_if_absent`], [`DriveRepo::insert_if_absent`]); the losers' candidates
 //! are dropped.
@@ -13,6 +15,7 @@
 //! [`DriveRepo::insert_if_absent`]: crate::ports::DriveRepo::insert_if_absent
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use rustdrive_domain::{
@@ -47,7 +50,14 @@ pub struct Provisioner {
     relationships: Relationships,
     /// The KMS master key that wraps new tenants' KEKs and secrets (`kms.key_id`).
     master_key: KmsKeyId,
+    /// Users this process has recorded in the member directory already.
+    known: moka::sync::Cache<(TenantId, SubjectId), ()>,
 }
+
+/// How many recorded users a process remembers, and for how long; a forgotten one costs one
+/// idempotent insert on their next request.
+const KNOWN_USERS: u64 = 100_000;
+const KNOWN_FOR: Duration = Duration::from_hours(1);
 
 impl Provisioner {
     pub fn new(services: &Services, master_key: KmsKeyId) -> Self {
@@ -58,7 +68,24 @@ impl Provisioner {
             ids: services.ids.clone(),
             relationships: services.relationships.clone(),
             master_key,
+            known: moka::sync::Cache::builder()
+                .max_capacity(KNOWN_USERS)
+                .time_to_live(KNOWN_FOR)
+                .build(),
         }
+    }
+
+    /// Records `user` as a user of `tenant` (the member directory), once per process.
+    pub async fn ensure_user(&self, tenant: TenantId, user: &SubjectId) -> Result<(), AppError> {
+        let key = (tenant, user.clone());
+        if self.known.contains_key(&key) {
+            return Ok(());
+        }
+        let mut tx = self.uow.begin().await?;
+        tx.members().record(tenant, user, self.clock.now()).await?;
+        tx.commit().await?;
+        self.known.insert(key, ());
+        Ok(())
     }
 
     /// The tenant of `org`, created with its first KEK if it does not exist yet.
@@ -177,6 +204,7 @@ impl Provisioner {
 impl TenantResolver for Provisioner {
     async fn resolve(&self, caller: &Caller) -> Result<TenantId, AppError> {
         let tenant = self.ensure_tenant(&caller.org, &caller.subject).await?;
+        self.ensure_user(tenant, &caller.subject).await?;
         let gets_personal_drive = caller.roles.iter().any(|r| r.has_personal_drive());
         if gets_personal_drive {
             self.ensure_personal_drive(tenant, &caller.subject).await?;
@@ -361,6 +389,40 @@ mod tests {
         );
         let drives = state.drives.drives.values().filter(|d| d.tenant == tenant);
         assert_eq!(drives.count(), 1);
+    }
+
+    /// Every caller, guests included, becomes a user of the tenant that grants can name; the
+    /// directory is written once per process and user.
+    #[tokio::test]
+    async fn callers_are_recorded_in_the_member_directory_once() {
+        let world = FakeWorld::new();
+        let p = provisioner(&world);
+        let tenant = p
+            .resolve(&caller("acme", "gina", &[Role::Guest]))
+            .await
+            .unwrap();
+        p.resolve(&caller("acme", "alice", &[Role::Member]))
+            .await
+            .unwrap();
+        let first_seen = world.uow.state().await.members.users[&(tenant, SubjectId::new("gina"))];
+        world.clock.advance(std::time::Duration::from_secs(5));
+        world.uow.fail_next_commit();
+        p.resolve(&caller("acme", "gina", &[Role::Guest]))
+            .await
+            .expect("a known user needs no write");
+
+        let state = world.uow.state().await;
+        let users: Vec<&str> = state
+            .members
+            .users
+            .keys()
+            .map(|(_, s)| s.as_str())
+            .collect();
+        assert_eq!(users, ["alice", "gina"]);
+        assert_eq!(
+            state.members.users[&(tenant, SubjectId::new("gina"))],
+            first_seen
+        );
     }
 
     #[test]

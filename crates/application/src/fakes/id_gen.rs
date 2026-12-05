@@ -14,6 +14,15 @@ impl Default for FakeIds {
     }
 }
 
+impl FakeIds {
+    /// Continues the sequence after `last`, so the next ID is `last + 1`. Tests that write to a
+    /// shared graph (a live Pyloros, whose object IDs carry no tenant) start each world at a
+    /// random point so worlds never share an object.
+    pub fn continue_after(&self, last: u64) {
+        self.0.store(last, Ordering::SeqCst);
+    }
+}
+
 impl IdGen for FakeIds {
     fn next(&self) -> Uuid {
         Uuid::from_u128(u128::from(self.0.fetch_add(1, Ordering::SeqCst) + 1))

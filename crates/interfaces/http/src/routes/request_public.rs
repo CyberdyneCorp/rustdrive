@@ -12,11 +12,38 @@
 //! (429 `rate_limited` with `Retry-After`) and refused with 413 or 415 past the request's
 //! limits.
 
-use axum::body::Body;
-use rustdrive_api_types::file_requests::{PublicFileRequest, RequestUploadQuery, UploadReceipt};
+use std::marker::PhantomData;
 
+use axum::body::Body;
+use axum::extract::{FromRequestParts, State};
+use axum::http::HeaderMap;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::request::Parts;
+use rustdrive_api_types::file_requests::{PublicFileRequest, RequestUploadQuery, UploadReceipt};
+use rustdrive_application::RequestContext;
+use rustdrive_application::usecases::file_requests::{self as uc, RequestUploadCmd};
+
+use super::files_upload::counted;
 use super::prelude::*;
-use crate::auth::PublicToken;
+use crate::auth::{Authenticated, PublicToken, ScopeMarker};
+use crate::state::AppState;
+
+/// The signed-in uploader when the request carries a bearer token, else `None`. A token that
+/// does not authenticate is 401, never treated as anonymous; one without scope `S` is 403.
+pub(crate) struct MaybeCaller<S: ScopeMarker>(Option<RequestContext>, PhantomData<S>);
+
+impl<S: ScopeMarker> FromRequestParts<AppState> for MaybeCaller<S> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        if !parts.headers.contains_key(AUTHORIZATION) {
+            return Ok(Self(None, PhantomData));
+        }
+        let Authenticated(ctx) = Authenticated::from_request_parts(parts, state).await?;
+        ctx.require_scope(S::SCOPE)?;
+        Ok(Self(Some(ctx), PhantomData))
+    }
+}
 
 /// What an uploader sees: the request's title, instructions and limits. A bearer token is
 /// optional; a request that requires sign-in answers 401 without one.
@@ -33,8 +60,23 @@ use crate::auth::PublicToken;
         (status = "default", description = "Error", body = Problem, content_type = "application/problem+json"),
     ),
 )]
-pub(crate) async fn open_file_request(_token: PublicToken) -> ApiResult<Json<PublicFileRequest>> {
-    Err(ApiError::not_implemented("file_requests.open"))
+pub(crate) async fn open_file_request(
+    token: PublicToken,
+    State(app): State<AppState>,
+    MaybeCaller(caller, _): MaybeCaller<Read>,
+) -> ApiResult<Json<PublicFileRequest>> {
+    let request = uc::open_request(&app.services, caller.as_ref(), token.secret()).await?;
+    let limits = request.limits;
+    Ok(Json(PublicFileRequest {
+        title: request.title,
+        instructions: request.instructions,
+        max_file_bytes: limits.max_file_bytes,
+        max_files: limits.max_files,
+        max_total_bytes: limits.max_total_bytes,
+        allowed_mime_types: limits.allowed_mime_types,
+        require_sign_in: request.require_sign_in,
+        expires_at: request.expires_at,
+    }))
 }
 
 /// Upload one file to a request; the body is the file's bytes, streamed in one request. The
@@ -55,9 +97,32 @@ pub(crate) async fn open_file_request(_token: PublicToken) -> ApiResult<Json<Pub
     ),
 )]
 pub(crate) async fn upload_to_file_request(
-    _token: PublicToken,
-    ApiQuery(_query): ApiQuery<RequestUploadQuery>,
-    _body: Body,
+    token: PublicToken,
+    State(app): State<AppState>,
+    MaybeCaller(caller, _): MaybeCaller<Write>,
+    ApiQuery(query): ApiQuery<RequestUploadQuery>,
+    headers: HeaderMap,
+    body: Body,
 ) -> ApiResult<(StatusCode, Json<UploadReceipt>)> {
-    Err(ApiError::not_implemented("file_requests.upload"))
+    let declared_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let cmd = RequestUploadCmd {
+        secret: *token.secret(),
+        client_ip: token.client_ip,
+        name: query.name,
+        uploader_name: query.uploader_name,
+        declared_type,
+        body: counted(body),
+    };
+    let receipt = uc::upload_to_request(&app.services, caller.as_ref(), cmd).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(UploadReceipt {
+            id: receipt.id.as_uuid(),
+            size: receipt.size,
+            received_at: receipt.received_at,
+        }),
+    ))
 }

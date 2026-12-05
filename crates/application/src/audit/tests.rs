@@ -456,6 +456,8 @@ async fn admin_use_cases_need_the_audit_permission() {
     assert_eq!(denials.len(), 3);
     assert!(denials.iter().all(|e| e.audited));
     assert_eq!(denials[0].payload["target"], "drive.admin.audit");
+    assert_eq!(denials[0].payload["needed"], "drive.admin.audit");
+    assert_eq!(denials[0].payload["outcome"], "denied");
 }
 
 #[tokio::test]

@@ -1,0 +1,107 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.tenant_id, e.subject_kind, e.subject_id, e.node_id, e.role, e.shared_by,\n                      e.shared_at\n               FROM share_index e\n               JOIN unnest($2::text[], $3::text[]) AS wanted (kind, id)\n                 ON wanted.kind = e.subject_kind AND wanted.id = e.subject_id\n               WHERE e.tenant_id = $1\n                 AND ($4::timestamptz IS NULL\n                      OR (e.shared_at, e.node_id, e.subject_kind, e.subject_id COLLATE \"C\")\n                         < ($4, $5::uuid, $6::text, $7::text COLLATE \"C\"))\n               ORDER BY e.shared_at DESC, e.node_id DESC, e.subject_kind DESC,\n                        e.subject_id COLLATE \"C\" DESC\n               LIMIT $8",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "share_index",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "subject_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "share_index",
+            "name": "subject_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "subject_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "share_index",
+            "name": "subject_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "node_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "share_index",
+            "name": "node_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "role",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "share_index",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "shared_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "share_index",
+            "name": "shared_by"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "shared_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "share_index",
+            "name": "shared_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "TextArray",
+        "Timestamptz",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1bc250525b6290e6db2d0764fc7d79e4a8bd96ef7accbf9175fc736a43b026d9"
+}
