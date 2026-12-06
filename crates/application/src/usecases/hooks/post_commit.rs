@@ -8,12 +8,18 @@
 //! never writes twice. A completed run's writes, its `hook_runs` row and `hook.completed` are
 //! one transaction; a failed run records its row and `hook.failed`, and the job is retried with
 //! the job queue's backoff until its attempts are used up. A file trashed or deleted since the
-//! commit is skipped, as is a version that no longer exists.
+//! commit is skipped, as is a version that no longer exists. A version that is no longer the
+//! file's current one (a later version committed, and jobs run concurrently and are retried in
+//! any order) keeps its annotations, which are anchored to it, but writes no metadata or labels:
+//! those describe the file, which now holds other content.
+//!
+//! A file-request upload is committed quarantined: its job is enqueued when the virus scan
+//! releases it ([`enqueue_job`]), so no hook ever reads unscanned content.
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    Blob, HookTrigger, JobId, Node, NodeId, RunOutcome, TenantId, UploadFacts, UploadTarget,
-    Version, VersionId,
+    Blob, HookTrigger, JobId, Node, NodeId, RunOutcome, TenantId, Timestamp, UploadFacts,
+    UploadTarget, Version, VersionId,
 };
 use serde_json::{Value, json};
 
@@ -24,7 +30,7 @@ use super::pre_commit::{HookWrites, Plan, matching, placement, record_run, run_e
 use crate::error::AppError;
 use crate::jobs::{JobError, JobHandler};
 use crate::ports::job_queue::{Job, NewJob};
-use crate::ports::{BoundHook, FileInfo, RunReport};
+use crate::ports::{BoundHook, FileInfo, IdGen, RunReport};
 use crate::uow::Tx;
 use crate::usecases::Services;
 
@@ -36,6 +42,17 @@ pub(crate) async fn enqueue(
     node: &Node,
     version: &Version,
 ) -> Result<(), AppError> {
+    enqueue_job(tx, (s.ids.as_ref(), s.clock.now()), node, version).await
+}
+
+/// [`enqueue`] for callers without [`Services`] (the virus scan's release of a file-request
+/// upload): the job's ID comes from `ids` and it is due at `run_at`.
+pub(crate) async fn enqueue_job(
+    tx: &mut dyn Tx,
+    (ids, run_at): (&dyn IdGen, Timestamp),
+    node: &Node,
+    version: &Version,
+) -> Result<(), AppError> {
     let tenant = node.tenant;
     let bound = tx
         .hook_bindings()
@@ -44,11 +61,11 @@ pub(crate) async fn enqueue(
         return Ok(());
     }
     let job = NewJob {
-        id: JobId::from_uuid(s.ids.next()),
+        id: JobId::from_uuid(ids.next()),
         tenant,
         kind: PostCommitJob::KIND.to_owned(),
         payload: json!({ "node": node.id.to_string(), "version": version.id.to_string() }),
-        run_at: s.clock.now(),
+        run_at,
         // The kind's limit alone (`jobs.max_attempts` unless the kind overrides it): the first
         // claim lowers this to it, then the job is dead-lettered.
         max_attempts: u32::MAX,
@@ -204,7 +221,7 @@ async fn finish(
             // Trashed or deleted while the hook ran: nothing to write to.
             return tx.rollback().await;
         };
-        let writes = [HookWrites::of(&hook.component.name, report)];
+        let writes = [writes_for(&node, target, hook, report)];
         apply::apply(s, tx.as_mut(), &node, &target.version, &writes).await?;
     }
     let file = (Some(id), Some(target.version.id));
@@ -219,4 +236,15 @@ async fn finish(
     let event = run_event(hook, HookTrigger::PostCommit, report, &target.plan.anchor);
     tx.events().append(&event).await?;
     tx.commit().await
+}
+
+/// What a completed run writes: everything on the file's current version; only the
+/// version-anchored annotations on a version a later one superseded.
+fn writes_for(node: &Node, target: &Target, hook: &BoundHook, report: &RunReport) -> HookWrites {
+    let mut writes = HookWrites::of(&hook.component.name, report);
+    if node.current_version != Some(target.version.id) {
+        writes.metadata = None;
+        writes.labels.clear();
+    }
+    writes
 }

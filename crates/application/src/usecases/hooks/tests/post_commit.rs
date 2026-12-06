@@ -2,7 +2,7 @@
 //! `hook.failed`, retries that never write twice, and what is skipped.
 
 use bytes::Bytes;
-use rustdrive_domain::{EventKind, HookTrigger, RunOutcome};
+use rustdrive_domain::{EventKind, HookTrigger, RunOutcome, VersionId};
 use serde_json::{Value, json};
 
 use super::pipeline::{Reader, accepting, hook_doc, seed_label};
@@ -282,4 +282,89 @@ async fn a_malformed_payload_is_dead_lettered() {
         .unwrap_err();
 
     assert!(!err.retryable);
+}
+
+/// Runs the queued job of `version`.
+async fn run_job_of(world: &FakeWorld, version: VersionId) -> Result<(), JobError> {
+    let job = jobs(world)
+        .await
+        .into_iter()
+        .find(|j| j.payload["version"] == version.to_string())
+        .unwrap();
+    PostCommitJob::new(world.services.clone()).run(&job).await
+}
+
+#[tokio::test]
+async fn a_late_job_of_a_superseded_version_keeps_the_current_versions_metadata() {
+    let env = env().await;
+    let label = seed_label(&env.world, "old").await;
+    env.world
+        .bind_hook("exif_extractor", HookTrigger::PostCommit)
+        .await;
+    let v1 = upload_typed(&env, "photo.jpg", "image/jpeg", JPEG).await;
+    let cmd = SimpleUpload {
+        target: target_from(None, None, Some(v1.node.id)).unwrap(),
+        mime_type: "image/jpeg".into(),
+        body: Box::pin(futures::stream::iter([Ok(Bytes::from_static(b"v2"))])),
+    };
+    let v2 = simple_upload(&env.world.services, &env.ctx, cmd)
+        .await
+        .unwrap();
+    // v2's job completes first; v1's (retried after the hooks role was down) runs later.
+    env.world.hooks.script(Ok(accepting(
+        HookTrigger::PostCommit,
+        json!({ "Model": "v2" }),
+        &[],
+    )));
+    let mut late = accepting(HookTrigger::PostCommit, json!({ "Model": "v1" }), &["old"]);
+    late.annotations = vec![crate::ports::AnnotationWrite {
+        anchor: json!({ "type": "text_range", "start": 0, "end": 1 }),
+        body: json!({ "kind": "face" }),
+    }];
+    env.world.hooks.script(Ok(late));
+
+    run_job_of(&env.world, v2.version.id).await.unwrap();
+    run_job_of(&env.world, v1.version.id).await.unwrap();
+
+    let doc = hook_doc(&env.world, v1.node.id, "exif_extractor").await;
+    assert_eq!(doc.map(Value::Object), Some(json!({ "Model": "v2" })));
+    let state = env.world.uow.state().await;
+    assert!(
+        !state
+            .labels
+            .on_nodes
+            .contains(&(env.world.tenant(), v1.node.id, label)),
+        "no label from the old content"
+    );
+    let annotation = state.annotations.annotations.values().next().unwrap();
+    assert_eq!(annotation.version, v1.version.id, "anchored to its version");
+    let runs: Vec<RunOutcome> = state.hook_runs.runs.iter().map(|r| r.outcome).collect();
+    assert_eq!(runs, [RunOutcome::Completed, RunOutcome::Completed]);
+}
+
+#[tokio::test]
+async fn an_outcome_outside_the_trigger_fails_the_run_and_writes_nothing() {
+    let env = env().await;
+    env.world
+        .bind_hook("confused", HookTrigger::PostCommit)
+        .await;
+    let file = upload_typed(&env, "a.txt", "text/plain", b"x").await;
+    env.world.hooks.script(Ok(accepting(
+        HookTrigger::PreCommit,
+        json!({ "a": 1 }),
+        &[],
+    )));
+
+    let err = run_job(&env.world, &env.world.services).await.unwrap_err();
+
+    assert!(err.retryable);
+    assert_eq!(hook_doc(&env.world, file.node.id, "confused").await, None);
+    let completed = env.world.uow.events_of(EventKind::HookCompleted).await;
+    assert_eq!(completed.len(), 0);
+    let failed = env.world.uow.events_of(EventKind::HookFailed).await;
+    assert_eq!(failed.len(), 1);
+    let runs = env.world.uow.state().await.hook_runs.runs;
+    assert_eq!(runs[0].outcome, RunOutcome::Failed);
+    let error = runs[0].error.as_deref().unwrap();
+    assert!(error.contains("unexpected outcome accepted"), "{error}");
 }
