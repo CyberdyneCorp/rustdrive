@@ -208,6 +208,19 @@ impl Tx for PgTx {
         self
     }
 
+    // Phase 5: hook administration (W2-HOOK-ADMIN).
+    fn hook_components(&mut self) -> &mut dyn rustdrive_application::ports::HookComponentRepo {
+        self
+    }
+
+    fn hook_bindings(&mut self) -> &mut dyn rustdrive_application::ports::HookBindingRepo {
+        self
+    }
+
+    fn hook_runs(&mut self) -> &mut dyn rustdrive_application::ports::HookRunRepo {
+        self
+    }
+
     async fn commit(self: Box<Self>) -> Result<(), AppError> {
         self.tx.commit().await.map_err(db_err)?;
         if let (Some(bus), Some(seq)) = (self.bus, self.last_event)

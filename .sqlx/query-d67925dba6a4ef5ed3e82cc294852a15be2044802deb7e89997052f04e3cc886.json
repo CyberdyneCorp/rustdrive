@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT wasm FROM hook_components WHERE tenant_id = $1 AND id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "wasm",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "hook_components",
+            "name": "wasm"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d67925dba6a4ef5ed3e82cc294852a15be2044802deb7e89997052f04e3cc886"
+}

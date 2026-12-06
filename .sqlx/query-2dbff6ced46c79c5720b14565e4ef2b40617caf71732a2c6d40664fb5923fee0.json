@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO hook_bindings\n                 (tenant_id, id, component_id, trigger, folder_id, mime_types, min_size,\n                  max_size, priority, enabled, fail_open, created_at, updated_at)\n             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "TextArray",
+        "Int8",
+        "Int8",
+        "Int4",
+        "Bool",
+        "Bool",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2dbff6ced46c79c5720b14565e4ef2b40617caf71732a2c6d40664fb5923fee0"
+}
