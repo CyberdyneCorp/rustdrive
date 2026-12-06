@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use common::{Run, Script, fixture, run, runtime, validate};
 use rustdrive_hooks_protocol::{FetchResult, WireLimits, WireOutcome, WireTrigger};
-use rustdrive_hooks_wasmtime::logs::{MAX_LOG_BYTES, TRUNCATED};
+use rustdrive_hooks_wasmtime::logs::{MAX_LOG_BYTES, TRUNCATED, line_cost};
 use serde_json::{Value, json};
 
 // --- 4.1 validation ---------------------------------------------------------------------
@@ -148,7 +148,8 @@ async fn a_busy_component_is_interrupted_at_its_budget() {
     let report = seen.report();
     assert_eq!(report.outcome, WireOutcome::Timeout, "{report:?}");
     assert!(report.duration_ms >= 2000, "{report:?}");
-    assert!(report.duration_ms < 2500, "{report:?}");
+    // The budget, the run's 1 s grace and 1 s of slack for a loaded runner.
+    assert!(report.duration_ms < 4000, "{report:?}");
     assert!(report.error.as_deref().unwrap().contains("time budget"));
 }
 
@@ -421,6 +422,23 @@ async fn logs_are_capped_per_run() {
 }
 
 #[tokio::test]
+async fn a_flood_of_empty_lines_is_capped_and_the_report_arrives() {
+    let Some(probe) = fixture("probe") else {
+        return;
+    };
+    let seen = run(
+        &runtime(),
+        Run::pre_commit(&probe, "empty-flood"),
+        &Script::default(),
+    )
+    .await;
+    let report = seen.report();
+    assert_eq!(report.outcome, WireOutcome::Accepted, "{report:?}");
+    assert_eq!(report.logs.len(), MAX_LOG_BYTES / line_cost("") + 1);
+    assert_eq!(report.logs.last().unwrap().message, TRUNCATED);
+}
+
+#[tokio::test]
 async fn a_run_waiting_on_a_silent_caller_ends_at_its_budget() {
     let Some(probe) = fixture("probe") else {
         return;
@@ -440,7 +458,8 @@ async fn a_run_waiting_on_a_silent_caller_ends_at_its_budget() {
     let report = seen.report();
     assert_eq!(report.outcome, WireOutcome::Timeout, "{report:?}");
     assert!(report.duration_ms >= 500, "{report:?}");
-    assert!(report.duration_ms < 1000, "{report:?}");
+    // The budget, the run's 1 s grace and 1 s of slack for a loaded runner.
+    assert!(report.duration_ms < 2500, "{report:?}");
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@ workspace; `wit-bindgen` is pinned to the version of the `wit-bindgen` CLI in
 
 | Crate | What it is for |
 |---|---|
-| `probe` | Implements the upload-hook world and acts on the file's name: accept, reject, a fuel loop (`spin`), a slow loop (`slow`, stopped by the epoch deadline), memory growth (`grow`), a trap, reads up to the cap, writes, a write naming a foreign namespace, a fetch of the cloud metadata address, `get-metadata`, and a log flood. See its `src/lib.rs`. |
+| `probe` | Implements the upload-hook world and acts on the file's name: accept, reject, a fuel loop (`spin`), a slow loop (`slow`, stopped by the epoch deadline), memory growth (`grow`), a trap, reads up to the cap, writes, a write naming the reserved `system.labels` namespace, a fetch of the cloud metadata address, `get-metadata`, a log flood and a flood of empty lines. See its `src/lib.rs`. |
 | `wrong-world` | Exports `pre-commit` with another signature and no `post-commit`: validation names the mismatch. |
 | `socket-import` | Implements the world but opens a TCP socket, so it imports `wasi:sockets`: validation refuses it. |
 

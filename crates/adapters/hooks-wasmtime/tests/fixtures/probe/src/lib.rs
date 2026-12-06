@@ -13,10 +13,11 @@
 //! | `read-all`    | reads the file in 64 KiB chunks to its end, fails with a read error |
 //! | `read-once`   | reads 16 bytes                                                      |
 //! | `write`       | sets metadata, adds a label and an annotation                       |
-//! | `foreign`     | writes a document naming another namespace                          |
+//! | `foreign`     | writes a document naming the reserved `system.labels` namespace     |
 //! | `fetch`       | fetches the cloud metadata address                                  |
 //! | `metadata`    | fails with its own namespace's document, or "none"                  |
 //! | `log-flood`   | logs and prints far more than the per-run log cap                   |
+//! | `empty-flood` | prints a million newlines, then logs 20,000 empty lines             |
 
 use std::hint::black_box;
 
@@ -60,6 +61,7 @@ fn act(file: &FileInfo) -> Result<(), String> {
         "fetch" => fetch(),
         "metadata" => Err(host::get_metadata("hook.probe").unwrap_or_else(|| "none".into())),
         "log-flood" => flood(),
+        "empty-flood" => empty_flood(),
         other => Err(format!("unknown action {other}")),
     }
 }
@@ -117,6 +119,15 @@ fn fetch() -> Result<(), String> {
     };
     let response = host::http_fetch(&request)?;
     Err(format!("fetched {}", response.status))
+}
+
+fn empty_flood() -> Result<(), String> {
+    let newlines = vec![b'\n'; 1_000_000];
+    std::io::Write::write_all(&mut std::io::stdout(), &newlines).map_err(|e| e.to_string())?;
+    for _ in 0..20_000 {
+        host::log(2, "");
+    }
+    Ok(())
 }
 
 fn flood() -> Result<(), String> {
