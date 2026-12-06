@@ -41,6 +41,23 @@ echo "running ${#tests[@]} s3-tests"
 cd "$S3TESTS_DIR"
 # Rustdrive's region (s3.region); no local AWS profile may change it.
 export AWS_DEFAULT_REGION=us-east-1 AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
+report=${S3TESTS_REPORT:-$S3TESTS_WORK/s3-tests.xml}
 S3TEST_CONF="$S3TESTS_WORK/s3tests.conf" PYTHONPATH="$here" \
   "$python" -m pytest -p s3tests_rustdrive -q -o cache_dir="$S3TESTS_WORK/pytest-cache" \
-  --junitxml="${S3TESTS_REPORT:-$S3TESTS_WORK/s3-tests.xml}" "${tests[@]/#/s3tests/functional/test_s3.py::}"
+  --junitxml="$report" "${tests[@]/#/s3tests/functional/test_s3.py::}"
+
+# pytest passes a run whose tests were skipped (a missing config section, a feature probe) or
+# not collected; a curated test must have run and passed.
+"$python" -I - "$report" "${#tests[@]}" <<'PY'
+import sys
+import xml.etree.ElementTree as ElementTree
+
+report, expected = sys.argv[1], int(sys.argv[2])
+root = ElementTree.parse(report).getroot()
+suite = root if root.tag == "testsuite" else root.find("testsuite")
+counts = {k: int(suite.get(k, 0)) for k in ("tests", "skipped", "failures", "errors")}
+passed = counts["tests"] - counts["skipped"] - counts["failures"] - counts["errors"]
+print(f"s3-tests: {passed}/{expected} passed ({counts})")
+if counts["tests"] != expected or passed != expected:
+    sys.exit(f"s3-tests: expected {expected} tests to run and pass")
+PY

@@ -67,17 +67,9 @@ test_list_buckets_bad_auth
 test_bucket_list_special_prefix
 test_list_multipart_upload
 
-# Bucket access through drives and aliases (HEAD, ListBuckets, alias names the runner creates)
+# Bucket access through drives and aliases (HEAD)
 test_bucket_head
 test_bucket_head_notexist
-test_bucket_create_naming_good_long_60
-test_bucket_create_naming_good_long_61
-test_bucket_create_naming_good_long_62
-test_bucket_create_naming_good_long_63
-test_bucket_create_naming_dns_long
-test_bucket_create_naming_good_starts_alpha
-test_bucket_create_naming_good_starts_digit
-test_bucket_create_naming_good_contains_hyphen
 
 # Object reads and writes, metadata, deletes
 test_object_write_to_nonexist_bucket
@@ -121,14 +113,7 @@ test_ranged_request_invalid_range
 test_ranged_request_empty_object
 
 # Authentication: presigned URLs, bad credentials, anonymous refusals
-test_object_raw_get_object_acl
-test_object_raw_authenticated
 test_object_raw_response_headers
-test_object_raw_authenticated_bucket_acl
-test_object_raw_authenticated_object_acl
-test_object_raw_authenticated_bucket_gone
-test_object_raw_authenticated_object_gone
-test_object_raw_get_x_amz_expires_out_range_zero
 test_object_anon_put
 test_object_put_authenticated
 test_object_presigned_put_object_with_acl

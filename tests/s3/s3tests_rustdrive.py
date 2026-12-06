@@ -7,6 +7,11 @@ a folder in the main user's personal drive and an alias of the same name for it
 (`POST /v1/admin/bucket-aliases`); DeleteBucket removes the alias and deletes the folder for good
 with everything in it. Every other call reaches the S3 endpoint unchanged.
 
+CreateBucket with an ACL other than `private`, or with a grant, fails with 501 NotImplemented,
+as the S3 endpoint answers an object write asking for one: a test whose setup asks for a public
+bucket must fail, not pass on a bucket that is not public. Tests that pass only because the
+plugin answered CreateBucket (bucket naming rules) are excluded, not curated.
+
 The suite's cleanup between tests lists object versions, which Rustdrive does not serve; it is
 replaced by DeleteBucket alone, which takes the folder's content with it.
 
@@ -16,6 +21,7 @@ Environment: RUSTDRIVE_URL and RUSTDRIVE_ADMIN_TOKEN (the main user, an admin).
 import os
 
 import botocore.client
+import botocore.exceptions
 import requests
 
 _API = os.environ["RUSTDRIVE_URL"].rstrip("/")
@@ -64,8 +70,19 @@ def _empty_response(status):
     return {"ResponseMetadata": {"HTTPStatusCode": status}}
 
 
+def _refuse_acl(params):
+    asks_for_acl = params.get("ACL", "private") != "private" or any(
+        name.startswith("Grant") for name in params
+    )
+    if asks_for_acl:
+        error = {"Code": "NotImplemented", "Message": "ACLs are not supported"}
+        response = {"Error": error, "ResponseMetadata": {"HTTPStatusCode": 501}}
+        raise botocore.exceptions.ClientError(response, "CreateBucket")
+
+
 def _make_api_call(self, operation_name, api_params):
     if operation_name == "CreateBucket":
+        _refuse_acl(api_params)
         _create_bucket(api_params["Bucket"])
         return _empty_response(200)
     if operation_name == "DeleteBucket":

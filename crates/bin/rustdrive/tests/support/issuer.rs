@@ -10,7 +10,8 @@
 //! 4a, decision C2): with `authz.pyloros.url = <url>` and any service client ID and secret,
 //! `POST /api/v1/auth/oauth2/token` hands out a service token and
 //! `GET /api/v1/users/{user_id}/roles` answers the organization roles of the tokens minted for
-//! that user (404 for a user it minted none for). The role read only answers UUID subjects.
+//! that user (404 for a user it minted none for). Rustdrive's role lookup asks only about UUID
+//! subjects, so a credential's owner needs one.
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;

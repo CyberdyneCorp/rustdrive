@@ -3,7 +3,7 @@
 Every test in `s3tests/functional/test_s3.py` of ceph/s3-tests, at the commit pinned in
 `.github/workflows/compat.yml`, is either in `s3-tests.txt` (run in CI, must pass) or below with
 the reason it is not. The list comes from a run of the whole file against Rustdrive (838 test
-IDs: 168 curated, 670 excluded). Decisions C9 and C10 are in
+IDs: 153 curated, 685 excluded). Decisions C9 and C10 are in
 `openspec/changes/phase-4a-s3-webdav/design.md`.
 
 When Rustdrive gains a feature, run its tests (`S3TESTS_LIST` names a file of test IDs, see
@@ -441,10 +441,17 @@ Bucket policies are not supported: access is decided by Rustdrive's authorizatio
 - `test_multipart_upload_on_a_bucket_with_policy`
 - `test_head_object_404_with_policy_prefix`
 
-## ACLs and public access (73)
+## ACLs and public access (80)
 
-ACLs, canned ACLs, public-access blocks and ownership controls are not supported: access comes from Rustdrive grants. Tests that set an ACL as setup fail for the same reason.
+ACLs, canned ACLs, public-access blocks and ownership controls are not supported: access comes from Rustdrive grants. PutObject, CopyObject and CreateMultipartUpload accept the canned ACL `private` as a no-op and answer any other canned ACL or `x-amz-grant-*` header with 501 NotImplemented; the runner's CreateBucket does the same. Tests that set a non-private ACL as setup (`_setup_bucket_object_acl('public-read', ...)`) fail for that reason.
 
+- `test_object_raw_get_object_acl`
+- `test_object_raw_authenticated`
+- `test_object_raw_authenticated_bucket_acl`
+- `test_object_raw_authenticated_object_acl`
+- `test_object_raw_authenticated_bucket_gone`
+- `test_object_raw_authenticated_object_gone`
+- `test_object_raw_get_x_amz_expires_out_range_zero`
 - `test_bucket_list_return_data`
 - `test_bucket_list_objects_anonymous`
 - `test_bucket_listv2_objects_anonymous`
@@ -621,10 +628,18 @@ A bucket or object the caller cannot read answers 404, not 403, so its existence
 
 - `test_object_copy_not_owned_bucket`
 
-## Bucket management (24)
+## Bucket management (32)
 
-Bucket management: a bucket is a drive or an admin-made bucket alias, so CreateBucket, DeleteBucket, bucket naming rules, GetBucketLocation, bucket tagging, ListBuckets pagination, ExpectedBucketOwner, RGW tenants (tenant:bucket names) and RGW usage headers are not S3 operations here. The runner backs CreateBucket and DeleteBucket with the REST API (s3tests_rustdrive.py), which follows Rustdrive's alias rules, not S3's.
+Bucket management: a bucket is a drive or an admin-made bucket alias, so CreateBucket, DeleteBucket, bucket naming rules, GetBucketLocation, bucket tagging, ListBuckets pagination, ExpectedBucketOwner, RGW tenants (tenant:bucket names) and RGW usage headers are not S3 operations here. The runner backs CreateBucket and DeleteBucket with the REST API (s3tests_rustdrive.py), which follows Rustdrive's alias rules, not S3's. The `naming_good` and `dns_long` tests would pass, but only because the runner answers their one call, CreateBucket, without reaching the S3 endpoint, so they prove nothing about it.
 
+- `test_bucket_create_naming_good_long_60`
+- `test_bucket_create_naming_good_long_61`
+- `test_bucket_create_naming_good_long_62`
+- `test_bucket_create_naming_good_long_63`
+- `test_bucket_create_naming_dns_long`
+- `test_bucket_create_naming_good_starts_alpha`
+- `test_bucket_create_naming_good_starts_digit`
+- `test_bucket_create_naming_good_contains_hyphen`
 - `test_account_usage`
 - `test_head_bucket_usage`
 - `test_bucket_delete_notexist`

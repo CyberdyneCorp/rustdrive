@@ -1,7 +1,6 @@
 # shellcheck shell=bash
 # Serves one rustdrive node with the api, worker, s3 and dav roles for the client compatibility
-# runs (tests/s3/run.sh, tests/webdav/run.sh, web/tests/e2e/access-keys.spec.ts with the compose
-# stack aside). Sourced, not run. No Pyloros is needed: the `test_issuer` example signs a member
+# runs (tests/s3/run.sh and tests/webdav/run.sh). Sourced, not run. No Pyloros is needed: the `test_issuer` example signs a member
 # token and an admin token of a fresh organization and stands in for Pyloros' role read, which
 # access keys and app passwords need (decision C2 of D-4a.6). Nothing in the product is bypassed.
 #
@@ -21,7 +20,7 @@
 # After compat_serve: RUSTDRIVE_URL, RUSTDRIVE_TOKEN (member), RUSTDRIVE_ADMIN_TOKEN (admin),
 # COMPAT_S3_URL and COMPAT_DAV_URL are exported, and compat_credential creates keys. Everything
 # stops and the work directory goes when the shell exits. Needs bash, curl (7.75+), jq, openssl
-# and uuidgen.
+# and python3.
 
 compat_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 compat_work=$(mktemp -d)
@@ -53,6 +52,10 @@ compat_wait() {
   done
 }
 
+compat_uuid() {
+  python3 -c 'import uuid; print(uuid.uuid4())'
+}
+
 compat_blob_bucket() {
   local status
   status=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" \
@@ -71,8 +74,8 @@ compat_serve() {
   local metrics_port=${COMPAT_METRICS_PORT:-18564}
   compat_blob_bucket
 
-  # UUID subjects: the role read answers only those.
-  TEST_ISSUER_MEMBER=$(uuidgen | tr '[:upper:]' '[:lower:]') TEST_ISSUER_ADMIN=$(uuidgen | tr '[:upper:]' '[:lower:]') \
+  # UUID subjects: Rustdrive's role lookup asks Pyloros only about those.
+  TEST_ISSUER_MEMBER=$(compat_uuid) TEST_ISSUER_ADMIN=$(compat_uuid) \
     "$bin_dir/examples/test_issuer" "127.0.0.1:$issuer_port" "$compat_work/token" \
     "compat-$(date +%s)-$$" "$compat_work/admin-token" &
   compat_pids+=($!)

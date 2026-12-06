@@ -7,8 +7,9 @@ name: S3 and WebDAV compatibility
 # - `s3`: the curated ceph/s3-tests subset (tests/s3/s3-tests.txt; exclusions and their reasons
 #   in tests/s3/EXCLUDED.md), then the aws-cli, rclone and mc smoke scripts (tests/s3/clients).
 # - `webdav`: litmus' basic, copymove, props and locks suites (tests/webdav/run.sh).
-# Every third-party tool is pinned: s3-tests by commit, its Python requirements and aws-cli in
-# tests/s3/requirements.txt, rclone, mc and the litmus tarball by version and SHA-256.
+# Every third-party tool is pinned: s3-tests by commit, its Python requirements and aws-cli
+# (with every transitive dependency, by hash) in tests/s3/requirements.txt, rclone, mc and the
+# litmus tarball by version and SHA-256.
 
 on:
   pull_request:
@@ -86,7 +87,7 @@ jobs:
       - name: Install s3-tests' requirements and aws-cli
         run: |
           python -m venv target/compat-venv
-          target/compat-venv/bin/pip install --quiet -r tests/s3/requirements.txt
+          target/compat-venv/bin/pip install --quiet --require-hashes -r tests/s3/requirements.txt
       - name: Install rclone and mc
         run: |
           mkdir -p target/tools && cd target/tools

@@ -8,8 +8,9 @@
 //! ```
 //!
 //! The subjects are `smoke-user` and `smoke-admin`, or the values of `TEST_ISSUER_MEMBER` and
-//! `TEST_ISSUER_ADMIN`. Access keys and app passwords need UUID subjects, because the issuer's
-//! stand-in for Pyloros' role read answers only those (`tests/s3/serve.sh` sets them).
+//! `TEST_ISSUER_ADMIN`. Access keys and app passwords need UUID subjects, because Rustdrive's
+//! role lookup (`auth-pyloros`, `roles.rs`) asks Pyloros only about those (`tests/s3/serve.sh`
+//! sets them).
 //!
 //! The member token file appears last, once the issuer answers (written to a temporary name,
 //! then renamed), so a script can wait for it. The process serves until it is killed.
