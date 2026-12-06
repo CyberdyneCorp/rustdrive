@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM ipfs_worker_heartbeats WHERE node_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f141712ee2af3d7d71e514e31bb3ef93e43a867fc448a587bc7b617c9c7c5d31"
+}
