@@ -163,9 +163,10 @@ pub fn error_response(err: &AppError) -> Response {
             return res;
         }
         ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-        ErrorCode::Forbidden | ErrorCode::InsufficientScope | ErrorCode::MissingOrg => {
-            StatusCode::FORBIDDEN
-        }
+        ErrorCode::Forbidden
+        | ErrorCode::InsufficientScope
+        | ErrorCode::MissingOrg
+        | ErrorCode::HookRejected => StatusCode::FORBIDDEN,
         ErrorCode::NotFound | ErrorCode::Quarantined => StatusCode::NOT_FOUND,
         ErrorCode::NotImplemented => StatusCode::NOT_IMPLEMENTED,
         ErrorCode::Locked => StatusCode::LOCKED,
@@ -188,7 +189,9 @@ pub fn error_response(err: &AppError) -> Response {
 
 /// dav-server's error for a use-case error inside the filesystem. `FsError` has no `503` or
 /// `423`: an unavailable dependency becomes a `500` and a lock conflict a `403`, never a
-/// success; [`fs::Exchange`] then replaces the response with the `503` or `423` itself.
+/// success; [`fs::Exchange`] then replaces the response with the `503` or `423` itself. An
+/// upload hook's rejection is a `403` whose `text/plain` body [`fs::Exchange`] fills with the
+/// hook's reason.
 /// Requests the tree refuses (a move across drives or into itself, a drive root, past the depth
 /// limit, a trashed node) are `403`.
 pub fn fs_error(err: &AppError) -> FsError {
@@ -199,6 +202,7 @@ pub fn fs_error(err: &AppError) -> FsError {
         ErrorCode::Forbidden
         | ErrorCode::InsufficientScope
         | ErrorCode::Locked
+        | ErrorCode::HookRejected
         | ErrorCode::InvalidRequest
         | ErrorCode::Cycle
         | ErrorCode::DepthLimit
@@ -240,5 +244,25 @@ mod tests {
             fs_error(&AppError::unavailable("authz")),
             FsError::GeneralFailure
         );
+        assert_eq!(
+            fs_error(&AppError::hook_rejected("no invoice number")),
+            FsError::Forbidden
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hook_rejection_is_403_with_the_reason_as_plain_text() {
+        let res = error_response(&AppError::hook_rejected("missing invoice number"));
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert!(
+            res.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/plain")
+        );
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"missing invoice number");
     }
 }

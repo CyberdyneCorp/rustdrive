@@ -18,10 +18,11 @@ const DEFAULT_MIME_TYPE: &str = "application/octet-stream";
 /// The request's media type, and the failure that must decide its answer.
 ///
 /// dav-server turns every filesystem error into a status of its own, and `FsError` has neither
-/// `503` nor `423`. Each error therefore passes [`Exchange::fail`], which keeps the ones that
+/// `503` nor `423`, and its `403` has no body. Each error therefore passes [`Exchange::fail`], which keeps the ones that
 /// must reach the client as they are; [`Exchange::finish`] then answers with the most serious
-/// kept one instead of dav-server's response. An unavailable dependency wins over a lock, so
-/// an undetermined answer is never reported as anything but `503`.
+/// kept one instead of dav-server's response. An unavailable dependency wins over a lock, and
+/// a lock over an upload hook's rejection (a `403` carrying the hook's reason), so an
+/// undetermined answer is never reported as anything but `503`.
 ///
 /// dav-server does much of its work while its response body streams (PROPFIND reads each
 /// listing and its properties there), so `finish` reads the whole body before deciding: a
@@ -103,8 +104,9 @@ impl Exchange {
 /// How much a failure must decide the answer: 0 for failures dav-server reports faithfully.
 fn severity(code: ErrorCode) -> u8 {
     match code {
-        ErrorCode::Unavailable | ErrorCode::RoleClaimsMissing => 2,
-        ErrorCode::Locked => 1,
+        ErrorCode::Unavailable | ErrorCode::RoleClaimsMissing => 3,
+        ErrorCode::Locked => 2,
+        ErrorCode::HookRejected => 1,
         _ => 0,
     }
 }
@@ -149,6 +151,36 @@ mod tests {
         exchange.fail(&AppError::new(ErrorCode::Locked, "locked"));
         let res = exchange.finish(&Method::PUT, StatusCode::FORBIDDEN.into_response());
         assert_eq!(res.await.status(), StatusCode::LOCKED);
+    }
+
+    #[tokio::test]
+    async fn a_hook_rejection_is_403_with_the_hooks_reason() {
+        let exchange = Exchange::default();
+        let rejected = AppError::hook_rejected("missing invoice number");
+        assert_eq!(exchange.fail(&rejected), FsError::Forbidden);
+        let res = exchange
+            .finish(&Method::PUT, StatusCode::FORBIDDEN.into_response())
+            .await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"missing invoice number");
+    }
+
+    #[tokio::test]
+    async fn a_lock_or_an_outage_outranks_a_hook_rejection() {
+        let exchange = Exchange::default();
+        exchange.fail(&AppError::new(ErrorCode::Locked, "locked"));
+        exchange.fail(&AppError::hook_rejected("no"));
+        let res = exchange.finish(&Method::PUT, StatusCode::FORBIDDEN.into_response());
+        assert_eq!(res.await.status(), StatusCode::LOCKED);
+
+        let exchange = Exchange::default();
+        exchange.fail(&AppError::hook_rejected("no"));
+        exchange.fail(&AppError::unavailable("hooks"));
+        let res = exchange.finish(&Method::PUT, StatusCode::FORBIDDEN.into_response());
+        assert_eq!(res.await.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[test]
