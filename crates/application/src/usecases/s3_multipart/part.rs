@@ -48,7 +48,7 @@ pub async fn upload_part(
     if !(1..=MAX_PART_NUMBER).contains(&cmd.number) {
         return Err(AppError::invalid("part numbers run from 1 to 10000"));
     }
-    let upload = owned(s, principal, &cmd.upload, Scope::Write).await?;
+    let upload = owned(s, principal, &cmd.upload, (Scope::Write, "s3.upload_part")).await?;
     let root = live_root(s, &upload).await?;
     authorize_key(s, principal, &root, &upload.key, "s3.upload_part").await?;
     let (dek, staging_key) = part_keys(s, &upload).await?;

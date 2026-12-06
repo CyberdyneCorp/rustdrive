@@ -5,16 +5,17 @@
 //! bucket hides almost nothing, so the check stays for revocations the page has not seen.
 //! Common prefixes are folders: they carry no node, and a folder in a readable bucket is
 //! readable. A folder-scoped credential sees only its folder: the listing is narrowed to the
-//! folder's key before anything is read.
+//! folder's key before anything is read, and a prefix wholly outside the folder is denied (403)
+//! and audited, like any other request outside the credential's scope.
 
-use rustdrive_domain::{Node, NodeId, Version};
+use rustdrive_domain::{Access, Node, NodeId, Version};
 
 use super::authorize::ancestry;
 use super::buckets::Bucket;
 use crate::credentials::Principal;
 use crate::error::AppError;
 use crate::ports::{KeyEntry, KeyQuery};
-use crate::usecases::Services;
+use crate::usecases::{Services, access};
 
 /// The most keys one page returns (S3's `max-keys` ceiling).
 pub const MAX_KEYS: u16 = 1000;
@@ -72,10 +73,24 @@ pub async fn list_objects(
             Narrowed::Query(req) => readable_entries(s, principal, bucket, &req).await?,
             Narrowed::Prefix(prefix) => vec![KeyEntry::CommonPrefix(prefix)],
             Narrowed::Nothing => Vec::new(),
+            Narrowed::Outside => return Err(deny_outside(s, principal, bucket).await),
         },
         Window::All => readable_entries(s, principal, bucket, &req).await?,
     };
     into_listing(s, principal, entries, usize::from(max_keys)).await
+}
+
+/// Records and returns the denial of a listing whose prefix lies outside the credential's folder.
+async fn deny_outside(s: &Services, principal: &Principal, bucket: &Bucket) -> AppError {
+    access::deny_node_operation(
+        s,
+        &principal.ctx,
+        bucket.root.id,
+        Access::Read,
+        "s3.list_objects_v2",
+        "this credential reaches only its folder",
+    )
+    .await
 }
 
 /// What a folder-scoped credential sees of a bucket.
@@ -129,7 +144,10 @@ enum Narrowed {
     Query(ListObjects),
     /// The level listed lies above the folder: its only entry is this common prefix.
     Prefix(String),
+    /// Past the level's only entry (a continuation after the folder's prefix).
     Nothing,
+    /// The prefix lies wholly outside the folder.
+    Outside,
 }
 
 fn narrow(req: &ListObjects, window: &str) -> Narrowed {
@@ -137,7 +155,7 @@ fn narrow(req: &ListObjects, window: &str) -> Narrowed {
         return Narrowed::Query(req.clone());
     }
     if !window.starts_with(req.prefix.as_str()) {
-        return Narrowed::Nothing;
+        return Narrowed::Outside;
     }
     if !req.delimiter {
         let prefix = window.to_owned();
