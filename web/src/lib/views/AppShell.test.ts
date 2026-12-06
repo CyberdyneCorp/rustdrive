@@ -9,10 +9,11 @@ import AppShell from './AppShell.svelte';
 
 const children = createRawSnippet(() => ({ render: () => '<p>page</p>' }));
 
-function shell(signedIn: boolean): ShellVM {
+function shell(signedIn: boolean, permissions: string[] = []): ShellVM {
 	const h = createAuthHarness();
 	const vm = new ShellVM(async () => h.auth, new FakeTimers());
 	vm.user = signedIn ? { subject: 'ada', displayName: 'Ada Lovelace' } : null;
+	vm.permissions = permissions;
 	return vm;
 }
 
@@ -20,6 +21,18 @@ describe('AppShell', () => {
 	it('links a signed-in user to Settings → Access keys', () => {
 		render(AppShell, { shell: shell(true), children });
 		expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings/access-keys');
+	});
+
+	it('links Webhooks and Hooks only for the permissions that allow them', () => {
+		render(AppShell, { shell: shell(true), children });
+		expect(screen.queryByRole('link', { name: 'Webhooks' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Hooks' })).toBeNull();
+	});
+
+	it('links Webhooks for drive.webhooks.manage and Hooks for drive.admin.hooks', () => {
+		render(AppShell, { shell: shell(true, ['drive.webhooks.manage', 'drive.admin.hooks']), children });
+		expect(screen.getByRole('link', { name: 'Webhooks' })).toHaveAttribute('href', '/settings/webhooks');
+		expect(screen.getByRole('link', { name: 'Hooks' })).toHaveAttribute('href', '/admin/hooks');
 	});
 
 	it('shows no navigation without a user', () => {

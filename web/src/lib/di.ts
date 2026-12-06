@@ -29,6 +29,10 @@ import { TusUploadService } from './models/upload/TusUploadService';
 import type { UploadService } from './models/upload/UploadService';
 import { UploadUrlStorage } from './models/upload/uploadStorage';
 import { httpVersionsApi, type VersionsApi } from './models/versions/VersionsApi';
+import type { HooksApi } from './models/hooks/HooksApi';
+import { httpHooksApi } from './models/hooks/httpHooksApi';
+import { httpWebhooksApi } from './models/webhooks/httpWebhooksApi';
+import type { WebhooksApi } from './models/webhooks/WebhooksApi';
 
 /** Everything view models get injected with, built once per page load. */
 export interface Services {
@@ -54,6 +58,9 @@ export interface Services {
 	search: SearchApi;
 	/** Phase-4a: the caller's S3 access keys and WebDAV app passwords. */
 	accessKeys: AccessKeysService;
+	/** Phase 5: webhook subscriptions and upload hooks. */
+	webhooks: WebhooksApi;
+	hooks: HooksApi;
 }
 
 /**
@@ -119,7 +126,9 @@ async function build(): Promise<Services> {
 		annotations: httpAnnotationsApi(api),
 		comments: httpCommentsApi(api),
 		search: httpSearchApi(api),
-		accessKeys: httpAccessKeysService(api)
+		accessKeys: httpAccessKeysService(api),
+		webhooks: httpWebhooksApi(api),
+		hooks: httpHooksApi(api)
 	};
 	return current;
 }

@@ -97,3 +97,43 @@ describe('ShellVM session', () => {
 		expect(h.lastNavigation()).toContain(`${TEST_ISSUER}/logout`);
 	});
 });
+
+describe('ShellVM permissions', () => {
+	async function signedIn(loadPermissions: () => Promise<readonly string[]>) {
+		const h = createAuthHarness();
+		const shell = new ShellVM(async () => h.auth, new FakeTimers(), loadPermissions);
+		await shell.open(at('/'));
+		await h.auth.completeSignIn(await h.pyloros.authorize(h.lastNavigation()));
+		return shell;
+	}
+
+	it('loads the caller\'s permissions once a session exists, once per session', async () => {
+		let loads = 0;
+		const shell = await signedIn(async () => {
+			loads += 1;
+			return ['drive.webhooks.manage'];
+		});
+		expect(loads).toBe(0);
+
+		await shell.open(at('/drives'));
+		await shell.open(at('/settings/access-keys'));
+		expect(loads).toBe(1);
+		expect(shell.holds('drive.webhooks.manage')).toBe(true);
+		expect(shell.holds('drive.admin.hooks')).toBe(false);
+	});
+
+	it('shows no extra links when the permissions cannot load, and tries again later', async () => {
+		let loads = 0;
+		const shell = await signedIn(async () => {
+			loads += 1;
+			if (loads === 1) throw new TypeError('Failed to fetch');
+			return ['drive.admin.hooks'];
+		});
+
+		await shell.open(at('/drives'));
+		expect(shell.permissions).toEqual([]);
+		expect(shell.errors.error).toBeNull();
+		await shell.open(at('/drives'));
+		expect(shell.holds('drive.admin.hooks')).toBe(true);
+	});
+});

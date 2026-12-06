@@ -9,7 +9,11 @@
 
 	let { children }: { children: Snippet } = $props();
 
-	const shell = new ShellVM(async () => (await loadServices()).auth);
+	const shell = new ShellVM(
+		async () => (await loadServices()).auth,
+		undefined,
+		async () => (await (await loadServices()).accessKeys.caller()).permissions
+	);
 	// Share-link and file-request pages have their own layout and never touch the session.
 	const publicPage = $derived(isPublicLinkPath(page.url.pathname));
 
