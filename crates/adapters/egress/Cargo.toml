@@ -11,3 +11,20 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+ipnet.workspace = true
+reqwest.workspace = true
+rustdrive-application.workspace = true
+rustdrive-domain.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net"] }
+# The WHATWG URL parser reqwest uses, for its host normalization.
+url = "2.5.9"
+
+[dev-dependencies]
+# The local TLS server of the SSRF suite (a test CA in testdata/), on the rustls reqwest uses.
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
