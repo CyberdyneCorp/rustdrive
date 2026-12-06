@@ -3,17 +3,15 @@
 //! per delivery.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role allowed to create databases); skipped otherwise.
-//! Also skipped, with a message, while `PgTx` does not implement the webhook repositories yet
-//! (their accessors answer 501 until W2-WEBHOOKS' adapter merges): it runs from then on.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustdrive_application::UnitOfWork;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::usecases::webhooks::dispatch::Dispatcher;
-use rustdrive_application::{ErrorCode, UnitOfWork};
 use rustdrive_domain::{DriveId, EventKind, NewEvent, TenantId};
 use rustdrive_postgres::{Database, DbSettings, PgUnitOfWork};
 use sqlx::Connection;
@@ -143,15 +141,6 @@ async fn a_killed_or_rewound_dispatcher_enqueues_each_job_once() {
     };
     let uow = Arc::new(PgUnitOfWork::new(&db));
     let first = dispatcher(&uow).dispatch_batch().await;
-    // Remove this guard when merging after W2-WEBHOOKS: from then on a 501 is a regression.
-    if first
-        .as_ref()
-        .is_err_and(|e| e.code() == ErrorCode::NotImplemented)
-    {
-        eprintln!("skipped: PgTx does not implement the webhook repositories yet");
-        drop_db(db, &name, &admin_url).await;
-        return;
-    }
     assert!(first.unwrap(), "the first run starts at the watermark");
     let tenant = seed_tenant(&db).await;
     let start = count(&db, "SELECT COALESCE(max(seq), 0) FROM events").await;

@@ -13,13 +13,14 @@ use rustdrive_api_types::webhooks::{
     self as dto, CreateWebhookRequest, CreatedWebhook, ReplayWebhookQuery, UpdateWebhookRequest,
     Webhook, WebhookDeliveryList, WebhookList,
 };
-use rustdrive_application::AppError;
 use rustdrive_application::ports::webhook_delivery_repo::DeliveryLogEntry;
+use rustdrive_application::usecases::changes::FeedPosition;
 use rustdrive_application::usecases::webhooks::manage::{self as uc, NewWebhook, WebhookPatch};
 use rustdrive_application::usecases::webhooks::{deliveries, replay};
+use rustdrive_application::{AppError, RequestContext};
 use rustdrive_domain::{
-    self as domain, AttemptStatus, DisabledReason, DriveId, EventKind, NodeId, WebhookId,
-    WebhookStatus,
+    self as domain, AttemptStatus, DisabledReason, DriveId, EventKind, EventSeq, NodeId,
+    WebhookDelivery as WebhookDeliveryRecord, WebhookId, WebhookStatus,
 };
 
 use super::changes::Cursors;
@@ -204,7 +205,13 @@ pub(crate) async fn list_webhook_deliveries(
             .next
             .map(|c| tokens.sign(ctx.tenant, &binding, &c, now))
             .transpose()?,
-        deliveries: log.items.into_iter().filter_map(delivery_dto).collect(),
+        deliveries: {
+            let cursors = Cursors::new(&app, tokens.clone());
+            log.items
+                .into_iter()
+                .filter_map(|entry| delivery_dto(entry, replay_cursor(&cursors, &ctx, &app)))
+                .collect()
+        },
     }))
 }
 
@@ -295,8 +302,12 @@ fn webhook_dto(webhook: domain::Webhook) -> Webhook {
 
 /// One attempt of the log. A delivery whose first attempt is still queued has no line yet:
 /// the log lists attempts.
-fn delivery_dto(entry: DeliveryLogEntry) -> Option<dto::WebhookDelivery> {
+fn delivery_dto(
+    entry: DeliveryLogEntry,
+    cursor: impl FnOnce(&WebhookDeliveryRecord) -> Option<String>,
+) -> Option<dto::WebhookDelivery> {
     let attempt = entry.attempt?;
+    let cursor = cursor(&entry.delivery);
     Some(dto::WebhookDelivery {
         webhook_id: entry.delivery.webhook_id,
         kind: entry.delivery.event_kind.as_str().to_owned(),
@@ -311,5 +322,31 @@ fn delivery_dto(entry: DeliveryLogEntry) -> Option<dto::WebhookDelivery> {
         response_code: attempt.response_code,
         error: attempt.error_class,
         at: attempt.at,
+        cursor,
     })
+}
+
+/// A feed cursor just before the delivery's event, so replaying from it delivers that event
+/// again; none once the delivery (made just after its event) is past retention. The delivery's
+/// creation time stands in for the event's, which it follows by the dispatch delay only.
+fn replay_cursor<'a>(
+    cursors: &'a Cursors,
+    ctx: &'a RequestContext,
+    app: &'a AppState,
+) -> impl FnOnce(&WebhookDeliveryRecord) -> Option<String> + 'a {
+    move |delivery| {
+        let retention = i64::try_from(app.services.settings.event_retention.as_secs()).ok()?;
+        let expires = delivery
+            .created_at
+            .unix_timestamp()
+            .saturating_add(retention);
+        if expires <= app.services.clock.now().unix_timestamp() {
+            return None;
+        }
+        let position = FeedPosition {
+            seq: EventSeq(delivery.event_seq.0.saturating_sub(1)),
+            at: delivery.created_at,
+        };
+        cursors.sign(ctx, position).ok()
+    }
 }

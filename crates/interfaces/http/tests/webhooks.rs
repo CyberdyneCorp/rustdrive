@@ -572,3 +572,47 @@ async fn the_delivery_log_lists_attempts_newest_first_in_pages() {
         .await;
     assert_eq!(body["deliveries"][1]["error"], "http_status");
 }
+
+/// Each log entry carries a cursor just before its event, so the owner can replay from an
+/// entry; past retention the entry has none.
+#[tokio::test]
+async fn a_log_entry_carries_a_cursor_that_replays_its_event() {
+    let api = api().await;
+    let filter = json!({"folderIds": [api.folder.id.to_string()]});
+    let id = api.subscribe(filter).await;
+    let event = append(&api, &api.folder).await;
+    seed_delivery(&api, &id, event.0, &[(1, false)]).await;
+
+    let deliveries = format!("/v1/webhooks/{id}/deliveries");
+    let (status, body) = api.call(Method::GET, &deliveries, ALICE, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cursor = body["deliveries"][0]["cursor"].as_str().unwrap().to_owned();
+    let replay = format!("/v1/webhooks/{id}/replay?from={cursor}");
+    let (status, body) = api.call(Method::POST, &replay, ALICE, None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    run_replay_jobs(&api).await;
+    let replayed: Vec<EventSeq> = api
+        .world
+        .uow
+        .state()
+        .await
+        .webhook_deliveries
+        .deliveries
+        .values()
+        .filter(|d| d.subscription == webhook_uuid(&id) && d.generation == 1)
+        .map(|d| d.event_seq)
+        .collect();
+    assert_eq!(
+        replayed,
+        [event],
+        "the entry's own event is delivered again"
+    );
+
+    let retention = api.world.services.settings.event_retention;
+    api.world.clock.advance(retention + Duration::from_secs(1));
+    let (_, body) = api.call(Method::GET, &deliveries, ALICE, None).await;
+    assert!(
+        body["deliveries"][0].get("cursor").is_none(),
+        "no cursor past retention: {body}"
+    );
+}
