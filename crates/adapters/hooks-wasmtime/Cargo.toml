@@ -1,0 +1,22 @@
+[package]
+name = "rustdrive-hooks-wasmtime"
+description = "The hooks role: tenant WebAssembly components in a wasmtime sandbox, served over the hooks protocol."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+futures.workspace = true
+rustdrive-hooks-protocol.workspace = true
+subtle.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "rt"] }
+tracing.workspace = true
+wasmtime.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
