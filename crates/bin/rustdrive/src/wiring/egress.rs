@@ -12,13 +12,6 @@ use rustdrive_egress::{EgressGuard, EgressSettings};
 
 use crate::config::{Config, EgressConfig};
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "W2-DISPATCH and W2-HOOK-PIPELINE wire it into their jobs"
-    )
-)]
 pub fn egress_client(config: &Config) -> Arc<dyn EgressClient> {
     if config.egress.is_relaxed() {
         warn_relaxed();

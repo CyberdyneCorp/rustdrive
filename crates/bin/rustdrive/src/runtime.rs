@@ -249,6 +249,7 @@ async fn run_api(
     };
     let app = rustdrive_http::client_ip::layer(app, trusted_proxies);
     let app = rustdrive_http::watch::layer(app, hub);
+    let app = rustdrive_http::egress::layer(app, wiring::egress::egress_client(config));
     let app = match cors {
         Some(cors) => app.layer(cors),
         None => app,

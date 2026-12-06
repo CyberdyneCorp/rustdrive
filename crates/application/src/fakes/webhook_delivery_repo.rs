@@ -91,14 +91,10 @@ impl WebhookDeliveryRepo for FakeTx {
             .values()
             .filter(|d| d.tenant == tenant && d.subscription == subscription)
         {
-            let attempts: Vec<&WebhookAttempt> = table
+            let attempts = table
                 .attempts
                 .iter()
-                .filter(|a| a.tenant == tenant && a.delivery == delivery.id)
-                .collect();
-            if attempts.is_empty() {
-                entries.push(entry(delivery, None, delivery.created_at));
-            }
+                .filter(|a| a.tenant == tenant && a.delivery == delivery.id);
             for attempt in attempts {
                 entries.push(entry(delivery, Some(attempt), attempt.at));
             }

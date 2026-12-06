@@ -8,6 +8,7 @@ pub mod auth;
 pub mod client_ip;
 pub mod conventions;
 pub mod cors;
+pub mod egress;
 mod error;
 mod extract;
 mod health;

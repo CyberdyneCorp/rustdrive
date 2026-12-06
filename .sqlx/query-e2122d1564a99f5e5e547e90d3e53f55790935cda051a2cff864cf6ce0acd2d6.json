@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO webhook_dispatch_state (singleton, after_seq, updated_at)\n             VALUES (true, $1, now())\n             ON CONFLICT (singleton) DO UPDATE SET after_seq = $1, updated_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e2122d1564a99f5e5e547e90d3e53f55790935cda051a2cff864cf6ce0acd2d6"
+}

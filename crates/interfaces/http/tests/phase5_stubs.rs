@@ -48,8 +48,6 @@ fn app() -> axum::Router {
 enum Needs {
     /// `rustdrive:read`.
     Read,
-    /// `rustdrive:write` and `drive.webhooks.manage`.
-    ManageWebhooks,
     /// `rustdrive:admin` and `drive.admin.hooks`.
     AdminHooks,
 }
@@ -83,51 +81,10 @@ fn operations() -> Vec<Op> {
     ops
 }
 
-/// The change stream and the webhooks.
+/// The change stream (the webhooks are in `tests/webhooks.rs`, the egress allowlist in
+/// `tests/admin_egress.rs`).
 fn webhook_operations() -> Vec<Op> {
-    use Needs::{ManageWebhooks, Read};
-    let webhook = json!({"targetUrl": "https://hooks.example.com/rd"});
-    vec![
-        op("watchChanges", Method::GET, "/v1/changes/watch", Read),
-        op("listWebhooks", Method::GET, "/v1/webhooks", Read),
-        with_body(
-            op(
-                "createWebhook",
-                Method::POST,
-                "/v1/webhooks",
-                ManageWebhooks,
-            ),
-            webhook,
-        ),
-        op("getWebhook", Method::GET, "/v1/webhooks/{id}", Read),
-        with_body(
-            op(
-                "updateWebhook",
-                Method::PATCH,
-                "/v1/webhooks/{id}",
-                ManageWebhooks,
-            ),
-            json!({"active": false}),
-        ),
-        op(
-            "deleteWebhook",
-            Method::DELETE,
-            "/v1/webhooks/{id}",
-            ManageWebhooks,
-        ),
-        op(
-            "listWebhookDeliveries",
-            Method::GET,
-            "/v1/webhooks/{id}/deliveries",
-            Read,
-        ),
-        op(
-            "replayWebhook",
-            Method::POST,
-            "/v1/webhooks/{id}/replay?from=c",
-            ManageWebhooks,
-        ),
-    ]
+    vec![op("watchChanges", Method::GET, "/v1/changes/watch", Needs::Read)]
 }
 
 /// The hook components and bindings.
@@ -224,7 +181,7 @@ fn the_table_covers_every_phase_five_operation() {
         .unwrap()
         .iter()
         .filter(|(path, _)| {
-            ["/v1/changes/watch", "/v1/webhooks", "/v1/hook"]
+            ["/v1/changes/watch", "/v1/hook"]
                 .iter()
                 .any(|prefix| path.starts_with(prefix))
         })
@@ -262,7 +219,6 @@ async fn scopes_and_permissions_are_checked_before_the_stub() {
         let (reader, reader_body) = call(&op, Some(READER)).await;
         let (member_code, reader_code) = match op.needs {
             Needs::Read => ("not_implemented", "not_implemented"),
-            Needs::ManageWebhooks => ("forbidden", "insufficient_scope"),
             Needs::AdminHooks => ("insufficient_scope", "insufficient_scope"),
         };
         assert_eq!(member_body["code"], member_code, "{} as member", op.id);
