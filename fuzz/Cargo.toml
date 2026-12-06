@@ -1,9 +1,11 @@
-# Fuzz targets for the filter-language parser (design D-3.3, decision C11). Not a workspace
-# member: `cargo fuzz` needs a nightly toolchain and libFuzzer. Run from the repository root:
+# Fuzz targets: the filter-language parser (design D-3.3, decision C11) and the hooks role's
+# host-call arguments (phase 5, task 4.5). Not a workspace member: `cargo fuzz` needs a nightly
+# toolchain and libFuzzer. Run from the repository root:
 #
 #   cargo +nightly fuzz run parse_filter -- -max_total_time=600
+#   cargo +nightly fuzz run hook_host_args -- -max_total_time=600
 #
-# .github/workflows/fuzz.yml runs it on pull requests touching the parser and nightly.
+# .github/workflows/fuzz.yml runs them on pull requests touching their code and nightly.
 [package]
 name = "rustdrive-fuzz"
 version = "0.0.0"
@@ -16,6 +18,9 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4.12"
 rustdrive-domain = { path = "../crates/domain" }
+rustdrive-hooks-protocol = { path = "../crates/adapters/hooks-protocol" }
+rustdrive-hooks-wasmtime = { path = "../crates/adapters/hooks-wasmtime" }
+serde_json = "1.0.154"
 
 # Its own workspace, so the main workspace's commands never build it.
 [workspace]
@@ -24,6 +29,13 @@ members = ["."]
 [[bin]]
 name = "parse_filter"
 path = "fuzz_targets/parse_filter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hook_host_args"
+path = "fuzz_targets/hook_host_args.rs"
 test = false
 doc = false
 bench = false
