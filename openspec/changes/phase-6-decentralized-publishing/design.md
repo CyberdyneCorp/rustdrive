@@ -77,6 +77,10 @@ Choices W1-CORE made while writing the contracts, within the decisions above. Wa
 | UnixFS builder (C6) | `UnixFsBuilder::finish` returns `Result<Cid, AppError>` and answers 501 until W2-IPFS-PIN implements it, so no caller can record an unchecked CID. `FakeIpfs` answers the raw-leaf CID of the SHA-256 of the content (Kubo's CID up to one chunk) and can script a mismatch |
 | Web (C23) | `StorageApi`, `SitesApi` and `CreditsApi` with fakes and 501 HTTP stubs; the drive browser takes optional `onOpenStorage` and `onOpenPublish` (the page passes it only to holders of `drive.site.publish`, from `GET /v1/me`; the view offers it on drives the caller manages, since folders carry no access of their own in the web model) and mounts `views/storage/StoragePanel.svelte` and `views/sites/PublishDialog.svelte`, placeholders the web streams replace; the preview page mounts the storage panel; the shell links `/sites` for `drive.site.publish` |
 
+### UnixFS builder: a direct implementation (task 1.4, W2-IPFS-PIN)
+
+`application::ipfs::unixfs` implements Kubo's layout itself instead of adopting a crate: the blocks `ipfs add --cid-version=1 --raw-leaves` writes for a file are raw leaves (256 KiB chunks) and dag-pb nodes with a fixed handful of protobuf fields (links with `Hash`, an empty `Name` and `Tsize`, then UnixFS `Data` with `Type = File`, `filesize` and unpacked `blocksizes`), 174 links per node in boxo's balanced layout. That is about 150 lines over `sha2`, adds no dependency and streams in constant memory (one chunk plus at most 174 links per tree level). It reproduces the pinned Kubo CLI (v0.43.2) on 0 B, 1 B, 1 KiB, 256 KiB, 256 KiB + 1, 1 MiB, 174 chunks, 174 chunks + 1, 175 chunks + 1 and 100 MiB fixtures; the CIDs are recorded in the unit tests and `ipfs_kubo_unixfs_matches_the_cli` re-checks them against the CLI in `decentral.yml`. `FakeIpfs::add` uses the builder, so fakes record Kubo's CID at every size.
+
 ## Risks / Trade-offs
 
 | Risk (register) | Mitigation in this change |
