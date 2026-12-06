@@ -14,7 +14,7 @@ workspace = true
 futures.workspace = true
 rustdrive-hooks-protocol.workspace = true
 subtle.workspace = true
-tokio = { workspace = true, features = ["net", "io-util", "rt"] }
+tokio = { workspace = true, features = ["macros", "net", "io-util", "rt"] }
 tracing.workspace = true
 wasmtime.workspace = true
 
