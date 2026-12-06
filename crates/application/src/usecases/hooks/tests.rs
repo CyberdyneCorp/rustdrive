@@ -1,6 +1,9 @@
 //! The W1-CORE hook points over the fakes: when the pre-commit hooks run and what their
 //! decisions do, and the post-commit enqueue.
 
+mod pipeline;
+mod post_commit;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

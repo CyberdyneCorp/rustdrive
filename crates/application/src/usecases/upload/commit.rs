@@ -57,7 +57,7 @@ pub(super) async fn record_version(
             insert_file(s, ctx, tx, (parent, name), content, at).await?
         }
         Placement::NewVersion { file } => {
-            let (node, version) = insert_version(ctx, tx, file, content, at).await?;
+            let (node, version) = insert_version(s, ctx, tx, file, content, at).await?;
             (node, version, Vec::new())
         }
     };
@@ -88,7 +88,7 @@ async fn insert_file(
     let version = current_version(ctx, &mut node, (blob, mime_type), (accepted, 1, at));
     tx.tree().insert(&node).await?;
     tx.versions().insert(&version).await?;
-    apply::apply(tx, &node, &version, &accepted.writes).await?;
+    apply::apply(s, tx, &node, &version, &accepted.writes).await?;
     let event = created_event(ctx, &node, &version).field("parent", parent.id.to_string());
     tx.events().append(&event).await?;
     let pending = enqueue_parents(tx, std::slice::from_ref(&node)).await?;
@@ -97,6 +97,7 @@ async fn insert_file(
 
 /// Adds the next version of `file` and makes it current.
 async fn insert_version(
+    s: &Services,
     ctx: &RequestContext,
     tx: &mut dyn Tx,
     file: Node,
@@ -109,7 +110,7 @@ async fn insert_version(
     node.touch(at);
     tx.versions().insert(&version).await?;
     tx.tree().update(&node).await?;
-    apply::apply(tx, &node, &version, &accepted.writes).await?;
+    apply::apply(s, tx, &node, &version, &accepted.writes).await?;
     tx.events()
         .append(&version_event(ctx, &node, &version))
         .await?;
