@@ -4,7 +4,8 @@ name: Decentralized storage
 # integration tests against real nodes, no secret needed.
 # - `ipfs`: Kubo (the compose image, by digest) and an IPFS Cluster peer in front of it, plus the
 #   Kubo CLI, whose `ipfs add --cid-version=1 --raw-leaves` CIDs the local UnixFS builder must
-#   reproduce. Runs every test named `ipfs_kubo_*`.
+#   reproduce (offline, against its own repo in .compat/ipfs-repo). Runs every test named
+#   `ipfs_kubo_*`.
 # - `arweave`: arlocal installed with `npm ci` from tests/arweave/package-lock.json (every
 #   package checked by its lockfile integrity). Runs every test named `arlocal_*`.
 # With RUSTDRIVE_KUBO_URL or RUSTDRIVE_ARLOCAL_URL set, a test whose service is missing fails
@@ -66,6 +67,8 @@ jobs:
       RUSTDRIVE_KUBO_URL: http://127.0.0.1:5001
       RUSTDRIVE_CLUSTER_URL: http://127.0.0.1:9094
       RUSTDRIVE_KUBO_CLI: ${{ github.workspace }}/.compat/tools/kubo/ipfs
+      # The CLI needs an initialised repo even for `add --only-hash`; it never runs a daemon.
+      IPFS_PATH: ${{ github.workspace }}/.compat/ipfs-repo
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the Kubo CLI
@@ -76,6 +79,7 @@ jobs:
           echo "$DECENTRAL_KUBO_SHA256  $tarball" | sha256sum -c -
           tar xzf "$tarball" kubo/ipfs
           ./kubo/ipfs version
+          ./kubo/ipfs init --profile=test > /dev/null
       - name: The CLI, the node and the cluster agree on a CID
         run: |
           printf 'rustdrive' > .compat/probe.txt
