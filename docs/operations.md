@@ -165,7 +165,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `mcp.read_max_file_bytes` | `10485760` | | Largest file `read_file` reads without an explicit range; at least `mcp.read_chunk_bytes` |
 | `webhooks.dispatch_interval_ms` | `1000` | | Pause between runs of the `webhooks.dispatch` singleton, which turns new events into webhook deliveries. From `10` to `60000` |
 | `webhooks.failure_window_hours` | `24` | | A subscription whose deliveries all failed for this long is disabled (`disabledReason: delivery_failures`). From `1` to `720` |
-| `egress.timeout_seconds` | `10` | | Total deadline of one outbound request (webhook delivery or hook `http-fetch`): connect, send and read. From `1` to `120` |
+| `egress.timeout_seconds` | `10` | | Total deadline of one outbound request (webhook delivery or hook `http-fetch`): DNS, connect, send and read. Also bounds the target check when a webhook is created. From `1` to `120` |
 | `egress.max_response_bytes` | `1048576` | | Largest response body an outbound request reads; a longer one fails. From `1` to `67108864` |
 | `egress.allow_private_targets` | `false` | | Lets outbound requests reach private, loopback and link-local addresses. Development only: it opens an SSRF path; the roles log a warning at startup while it is set |
 | `egress.allow_http` | `false` | | Lets outbound requests use plain `http`. Development only, warned at startup like `egress.allow_private_targets` |

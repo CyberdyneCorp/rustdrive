@@ -2,9 +2,9 @@ name: SSRF
 
 # The SSRF suite (phase 5, tasks 2.1 and 3.7; docs/security/egress.md): every test named
 # `ssrf_*` in the workspace, with the egress development overrides explicitly off. The egress
-# guard's tests run against a local TLS server with a test CA and a scripted resolver, so the
-# job needs no external network. A crate adds rows by naming a test `ssrf_*`; this file does
-# not change.
+# guard's tests run against a local TLS server with a test CA and a scripted resolver; they need
+# no outside service (one rebinding test dials the unroutable 203.0.113.1 and expects it to
+# fail). A crate adds rows by naming a test `ssrf_*`; this file does not change.
 
 on:
   pull_request:
@@ -23,11 +23,13 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
-  # The development overrides stay off: the suite proves the production rules.
+  # The development overrides stay off: the suite proves the production rules. Belt and braces:
+  # the guard's own tests build their settings directly with both overrides off, so these
+  # variables reach only tests that load the configuration.
   RUSTDRIVE_EGRESS__ALLOW_PRIVATE_TARGETS: "false"
   RUSTDRIVE_EGRESS__ALLOW_HTTP: "false"
   # The egress guard's own suite has this many `ssrf_*` tests; fewer means some stopped running.
-  SSRF_MIN_EGRESS_TESTS: "26"
+  SSRF_MIN_EGRESS_TESTS: "27"
 
 jobs:
   ssrf:

@@ -25,8 +25,9 @@ A request that passes these rules is sent like this:
 - **TLS on the host name.** The connection goes to the pinned IP address, but TLS sends the host name as SNI and verifies the certificate against that name, using the platform's trusted roots.
 - **No proxy.** `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lowercase forms are ignored.
 - **No redirects.** A 3xx answer is returned to the caller as it is. Its `Location` is never requested. Webhooks count a 3xx as a failed attempt.
-- **Timeout.** The whole exchange (connect, TLS, request and body) must finish within `egress.timeout_seconds` (10 s by default). Otherwise it fails with `timeout`.
-- **Size cap.** The guard reads at most `egress.max_response_bytes` of the body (1 MiB by default). A larger `Content-Length`, or more bytes than the cap, fails with `too_large`.
+- **Timeout.** The whole exchange (DNS resolution, connect, TLS, request and body) must finish within `egress.timeout_seconds` (10 s by default). Otherwise it fails with `timeout`. The same budget bounds the target check run when a webhook subscription is created, so a name server that never answers cannot stall that request either. A system lookup that is abandoned this way still occupies a blocking-pool thread until the operating system's resolver gives up.
+- **Size cap.** The guard reads at most `egress.max_response_bytes` of the body (1 MiB by default). A larger `Content-Length`, or more bytes than the cap, fails with `too_large`. A `HEAD` answer has no body, so its `Content-Length` is not judged.
+- **One client per request.** Each request builds its own pinned HTTP client, so no connection is reused across requests or tenants. This costs a fresh TLS configuration per request; if webhook dispatch volume makes that visible, measure before adding a short-lived client cache keyed by host and pinned addresses.
 - **Reserved headers.** The guard sets `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade` and `Proxy-Authorization` itself, so a caller's values for these are dropped. A header name or value that HTTP does not allow refuses the request as `url`.
 - **No decompression.** The client is built without gzip, brotli or deflate support. The size cap therefore applies to the bytes on the wire.
 
@@ -51,10 +52,15 @@ Errors name only their class: `Blocked(class)`, `Timeout`, `TooLarge` or `Networ
 | `fe80::/10` | Link-local |
 | `ff00::/8` | Multicast |
 | `64:ff9b::/96`, `64:ff9b:1::/48` | NAT64 (RFC 6052, RFC 8215), blocked whatever IPv4 address they embed |
+| `::ffff:0:0:0/96` | IPv4-translated addresses (RFC 2765) |
+| `2001::/32` | Teredo (embeds an IPv4 address) |
+| `2002::/16` | 6to4 (embeds an IPv4 address, e.g. `2002:a9fe:a9fe::` carries `169.254.169.254`) |
+| `100::/64` | Discard-only (RFC 6666) |
+| `fec0::/10` | Site-local (deprecated, still routable inside some networks) |
 
 IPv4-mapped (`::ffff:a.b.c.d`) and IPv4-compatible (`::a.b.c.d`) IPv6 addresses are judged as the IPv4 address they carry. For example, `::ffff:127.0.0.1` and `::169.254.169.254` are refused.
 
-`192.88.99.0/24` and `64:ff9b:1::/48` are not in decision C5's list. The guard blocks them because they reach other addresses through translation, as the C5 NAT64 prefix does.
+`192.88.99.0/24`, `64:ff9b:1::/48`, `::ffff:0:0:0/96`, `2001::/32` and `2002::/16` are not in decision C5's list. The guard blocks them because they carry or reach IPv4 addresses through translation, as the C5 NAT64 prefix does. `100::/64` and `fec0::/10` are blocked because no public service lives there.
 
 ## Tenant allowlist
 
@@ -70,6 +76,7 @@ Content-Type: application/json
 
 - Both calls need the `rustdrive:admin` scope and the tenant admin role. Without the scope the answer is 403 `insufficient_scope`. Without the role it is 403 `forbidden`, and the denial is recorded as `authz.denied`.
 - `"hosts": null` (the default) allows every public host. `"hosts": []` allows none, so every webhook delivery and hook `http-fetch` is refused as `not_allowlisted`.
+- `hosts` is required in a `PUT` body and no other field is accepted. A body without it (`{}`) or with a misspelled field (`{"host": [...]}`) is 400 and changes nothing; only an explicit `null` allows every public host.
 - An entry is an exact host name (`api.example.com`) or a suffix pattern (`*.example.com`). A suffix pattern matches every subdomain of the suffix but not the suffix itself. Matching ignores case and a trailing dot.
 - Entries are stored lowercase without a trailing dot, and `PUT` returns them in that form. A list of more than 200 entries, or an entry that is not a host name or `*.suffix`, is refused with 400 `invalid_request`. Examples of refused entries: a URL, a port, a CIDR range, an IPv6 literal, or `*` on its own. Nothing is stored when the list is refused.
 - Each successful `PUT` writes one `tenant.egress_updated` event to the audit log. The event records the old and new lists (`hosts.old`, `hosts.new`). It never appears in the change feed.
@@ -91,12 +98,12 @@ The other rules still apply with these settings on, including the allowlist, pin
 
 Every test of a refusal is named `ssrf_*`. `.github/workflows/ssrf.yml` runs `cargo test --workspace ssrf_` with both overrides explicitly set to `false`. It also fails if fewer of the egress guard's own `ssrf_*` tests ran than expected. Another crate adds tests to the suite by naming them `ssrf_*`; the workflow does not change.
 
-The egress guard's suite (`crates/adapters/egress/src`) runs with no external network:
+The egress guard's suite (`crates/adapters/egress/src`) needs no outside service. One rebinding test dials `203.0.113.1` (TEST-NET-3, unroutable) and expects the attempt to fail:
 
-- **Ranges.** One address inside, and the first address outside, each blocked range. IPv4-mapped and IPv4-compatible IPv6, NAT64, and `fd00:ec2::254`.
+- **Ranges.** One address inside, and the first address outside, each blocked range. IPv4-mapped, IPv4-compatible and IPv4-translated IPv6, NAT64, 6to4, Teredo, site-local, discard-only, and `fd00:ec2::254`.
 - **Before DNS.** Non-HTTPS URLs, user information, malformed URLs, and hosts outside the allowlist. A counting resolver proves that no lookup happened.
-- **After DNS.** A host resolving into any blocked range. One private address among public ones. IP literals checked without DNS. An unresolvable host.
+- **After DNS.** A host resolving into any blocked range. One private address among public ones. IP literals checked without DNS. An unresolvable host. A name server that never answers times out at 10 s, for a request and for a target check (paused clock).
 - **Rebinding.** A resolver double answers a public address first and `127.0.0.1` next. The guard resolves once and never connects to the loopback server, even with loopback exempted. Separately, a target checked as public and then rebound to loopback is refused at send time.
-- **Transport.** These tests use a local TLS server with a test CA (`testdata/`). The SNI is the host name. A certificate for another name is refused, and so is a certificate from an untrusted CA. A 302 is returned and its `Location` is never requested. Answers over 1 MiB are refused, with or without `Content-Length`. A stalled server times out, and the default timeout is 10 s (paused clock). Proxy variables are ignored: a child process runs with the proxy variables set, and the proxy sees no connection.
+- **Transport.** These tests use a local TLS server with a test CA (`testdata/`). The SNI is the host name. A certificate for another name is refused, and so is a certificate from an untrusted CA. A 302 is returned and its `Location` is never requested. Answers over 1 MiB are refused, with or without `Content-Length`. A stalled server times out, and with the default settings a request fails at exactly 10 s (paused clock; under it the budget may run out during the handshake, which proves the same budget). Proxy variables are ignored: a child process runs with the proxy variables set, and the proxy sees no connection.
 
 To reach its local server with both overrides off, the suite exempts exactly `127.0.0.1` through `EgressGuard::exempt_for_tests`. That method exists only in the crate's unit-test build, so no configuration can turn it on.

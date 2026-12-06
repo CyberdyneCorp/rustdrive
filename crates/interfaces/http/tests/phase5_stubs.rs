@@ -83,7 +83,7 @@ fn operations() -> Vec<Op> {
     ops
 }
 
-/// The change stream, the webhooks and the egress allowlist.
+/// The change stream and the webhooks.
 fn webhook_operations() -> Vec<Op> {
     use Needs::{ManageWebhooks, Read};
     let webhook = json!({"targetUrl": "https://hooks.example.com/rd"});
