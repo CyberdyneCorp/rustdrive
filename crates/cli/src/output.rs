@@ -1,6 +1,8 @@
 //! Where commands write, and how: plain text for people, or with `--json` one JSON document
 //! per result on stdout, the shape scripts rely on (`docs/cli.md`). Errors always go to
-//! stderr; with `--json` as `{"error": {"message", "exitCode"}}`.
+//! stderr; with `--json` as problem+json (RFC 9457) with the exit code as the extension member
+//! `exitCode`: the server's problem as it sent it, else `type`, `title` and `detail` of the
+//! CLI's own failure.
 //!
 //! Commands write through [`Io`], never to the process's streams directly, so the end-to-end
 //! tests run them in process and read what they printed (decision C14).
@@ -8,7 +10,7 @@
 use std::io::{self, IsTerminal, Read, Write};
 
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::exit::{Exit, Failure};
 
@@ -71,7 +73,7 @@ impl Output {
     pub fn fail(self, io: &mut Io<'_>, failure: &Failure) -> Exit {
         let exit = failure.exit;
         let line = if self.json {
-            json!({ "error": { "message": failure.message, "exitCode": exit.code() } }).to_string()
+            problem_json(failure).to_string()
         } else {
             format!("rustdrive: {}", failure.message)
         };
@@ -79,6 +81,20 @@ impl Output {
         let _ = writeln!(io.err, "{line}");
         exit
     }
+}
+
+/// `failure` as the problem+json document `--json` prints on stderr.
+fn problem_json(failure: &Failure) -> Value {
+    let mut problem = match failure.problem.as_deref().map(serde_json::to_value) {
+        Some(Ok(server)) => server,
+        _ => json!({
+            "type": "about:blank",
+            "title": failure.exit.title(),
+            "detail": failure.message,
+        }),
+    };
+    problem["exitCode"] = json!(failure.exit.code());
+    problem
 }
 
 fn write_failed(err: &io::Error) -> Failure {
@@ -143,7 +159,48 @@ mod tests {
             Output { json: true }.fail(io, &failure);
         });
         let printed: serde_json::Value = serde_json::from_slice(&json.err).unwrap_or_default();
-        assert_eq!(printed["error"]["exitCode"], 4);
-        assert_eq!(printed["error"]["message"], "no share rights");
+        assert_eq!(
+            printed,
+            json!({
+                "type": "about:blank",
+                "title": "Permission denied",
+                "detail": "no share rights",
+                "exitCode": 4,
+            })
+        );
+    }
+
+    #[test]
+    fn a_server_problem_is_printed_as_sent_with_the_exit_code() {
+        use rustdrive_client::types::{ErrorCode, Problem};
+        let failure = Failure {
+            problem: Some(Box::new(Problem {
+                kind: "about:blank".into(),
+                title: "Gone".into(),
+                status: 410,
+                code: ErrorCode::CursorExpired,
+                detail: Some("resync".into()),
+                instance: None,
+                offset: None,
+                violations: None,
+                users: None,
+            })),
+            ..Failure::new(Exit::Gone, "Gone: resync")
+        };
+        let json = capture(|io| {
+            Output { json: true }.fail(io, &failure);
+        });
+        let printed: serde_json::Value = serde_json::from_slice(&json.err).unwrap_or_default();
+        assert_eq!(
+            printed,
+            json!({
+                "type": "about:blank",
+                "title": "Gone",
+                "status": 410,
+                "code": "cursor_expired",
+                "detail": "resync",
+                "exitCode": 5,
+            })
+        );
     }
 }

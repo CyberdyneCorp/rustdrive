@@ -16,7 +16,7 @@ Every example on this page runs in CI: `crates/cli/tests/e2e_docs.rs` runs the c
 | `--org ORG` | `RUSTDRIVE_ORG` | The organization to act in when your token names several (sent as `X-Rustdrive-Tenant`) |
 | `--json` | | Print results as JSON for scripts: one pretty-printed JSON document on stdout (`changes --follow`: one compact document per line) |
 
-**Output.** Results go to stdout, progress and prompts to stderr. Errors go to stderr as `rustdrive: <message>`, or with `--json` as `{"error": {"message": "...", "exitCode": N}}`, and the process exits with a code of the [exit-code table](#exit-codes). The `--json` shapes below are the contract scripts can rely on; the plain text is for people and may change.
+**Output.** Results go to stdout, progress and prompts to stderr. Errors go to stderr as `rustdrive: <message>`, and the process exits with a code of the [exit-code table](#exit-codes). With `--json` an error is one problem+json document (RFC 9457) on stderr with the exit code as the extension member `exitCode`: when the server refused the request, its problem as it sent it (`type`, `title`, `status`, the stable `code` and `detail`, as in [api/conventions.md](api/conventions.md)); when the CLI itself failed (not signed in, a local file, a broken audit chain), `type` `about:blank`, the exit code's `title` from the table and the message as `detail`. The `--json` shapes below are the contract scripts can rely on; the plain text is for people and may change.
 
 **Placeholders.** The examples use `https://drive.example.com` for the server, `<subject>` for another user's identity-provider subject, and `<permission-id>`, `<link-id>`, `<request-id>` and `<cursor>` for values an earlier command printed. They start from a local folder holding `report.pdf`, `notes.txt`, `contract.json`, `password.txt` and `site/` (with `index.html` and `about.html`), and a personal drive with an empty folder `inbox`.
 
@@ -68,6 +68,13 @@ $ rustdrive --json logout
 }
 $ rustdrive ls  # exit 3
 rustdrive: not signed in to https://drive.example.com; run `rustdrive login`
+$ rustdrive --json ls  # exit 3
+{
+  "type": "about:blank",
+  "title": "Not signed in",
+  "detail": "not signed in to https://drive.example.com; run `rustdrive login`",
+  "exitCode": 3
+}
 ```
 
 Access tokens are refreshed when they expire; a refresh the server no longer accepts exits 3 and asks you to sign in again.
@@ -232,6 +239,15 @@ $ rustdrive --json meta rm drive:/report.pdf team.review
 }
 $ rustdrive meta set drive:/report.pdf hook.exif '{}'  # exit 4
 rustdrive: Forbidden: this namespace is not writable by the caller
+$ rustdrive --json meta set drive:/report.pdf hook.exif '{}'  # exit 4
+{
+  "type": "about:blank",
+  "title": "Forbidden",
+  "status": 403,
+  "code": "forbidden",
+  "detail": "this namespace is not writable by the caller",
+  "exitCode": 4
+}
 ```
 
 A namespace with a registered schema also prints `schemaVersion`, the schema version the document was validated against.
@@ -484,16 +500,16 @@ rustdrive: Forbidden: this operation needs the `rustdrive:admin` scope
 
 ## Exit codes
 
-Every command maps its outcome through one table (`crates/cli/src/exit.rs`):
+Every command maps its outcome through one table (`crates/cli/src/exit.rs`). The meaning starts with the `title` a `--json` error of the CLI's own carries:
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Any other failure: not found, conflict, a refused or expired device code, a local file error, a server error |
+| 1 | Failure: anything else, such as not found, conflict, a refused or expired device code, a local file error, a server error |
 | 2 | Usage error: a malformed argument or option (clap's own code), or a command that cannot run as given |
-| 3 | Not signed in, or the session or token was refused (HTTP 401); run `rustdrive login` |
-| 4 | Permission denied (HTTP 403) |
-| 5 | Gone (HTTP 410), such as an expired change-feed cursor; `changes --resync` recovers |
+| 3 | Not signed in: no session, or the session or token was refused (HTTP 401); run `rustdrive login` |
+| 4 | Permission denied: HTTP 403 |
+| 5 | Gone: HTTP 410, such as an expired change-feed cursor; `changes --resync` recovers |
 | 6 | Verification failed: `audit verify` found a broken chain |
 
 ## Local state
@@ -509,7 +525,7 @@ The CLI and `rustdrive-client`, the library under it, never depend on Termite (t
 
 ## Testing the examples
 
-`crates/cli/tests/e2e_docs.rs` reads this page: each line starting with `$ rustdrive` in a `console` block is a command, the lines after it its output, and a trailing `# exit N` the exit code it must end with (0 otherwise). With `--json`, the printed JSON must have the documented keys at every level and values of the same kind; `null` matches anything. Plain output is not compared. A block runs as a signed-in member unless an HTML comment above it names an admin (`<!-- cli-docs: admin -->`) or a new CLI with nobody signed in (`<!-- cli-docs: fresh -->`). The test also fails when a command of the CLI has no example with `--json` output, or when the exit-code table differs from the one the CLI uses.
+`crates/cli/tests/e2e_docs.rs` reads this page: each line starting with `$ rustdrive` in a `console` block is a command, the lines after it its output, and a trailing `# exit N` the exit code it must end with (0 otherwise). With `--json`, the printed JSON must have the documented keys at every level and values of the same kind; `null` matches anything. A failing `--json` command's documented output is its problem+json on stderr, compared the same way. A documented non-empty array must be printed non-empty; `[]` documents a list that may be empty. Plain output is not compared. A block runs as a signed-in member unless an HTML comment above it names an admin (`<!-- cli-docs: admin -->`) or a new CLI with nobody signed in (`<!-- cli-docs: fresh -->`). The test also fails when a command of the CLI has no example with `--json` output, or when the exit-code table differs from the one the CLI uses.
 
 ```sh
 cargo test -p rustdrive-cli --test e2e_docs

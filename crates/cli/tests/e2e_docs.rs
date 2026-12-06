@@ -6,8 +6,10 @@
 //! lines after it its documented output. A trailing `# exit N` comment is the exit code the
 //! command must end with (0 otherwise). With `--json`, a successful command's output must have
 //! the documented JSON shape: the same keys at every level and values of the same kind (`null`
-//! matches anything; an array element must match one documented element). Plain output is not
-//! compared, since it carries IDs and times.
+//! matches anything; an array element must match one documented element, and a documented
+//! non-empty array must not be printed empty). A failing `--json` command's documented output is
+//! its problem+json error on stderr, compared the same way. Plain output is not compared, since
+//! it carries IDs and times.
 //!
 //! A block runs as the signed-in member unless an HTML comment right above it says otherwise:
 //! `<!-- cli-docs: admin -->` (the organization admin) or `<!-- cli-docs: fresh -->` (a new
@@ -259,6 +261,12 @@ fn same_shape(documented: &Value, actual: &Value, path: &str) -> Result<(), Stri
             doc.iter()
                 .try_for_each(|(key, value)| same_shape(value, &act[key], &format!("{path}/{key}")))
         }
+        (Value::Array(doc), Value::Array(act)) if act.is_empty() && !doc.is_empty() => {
+            Err(format!(
+                "{path}: documented {} element(s), printed none (document `[]` where none is right)",
+                doc.len()
+            ))
+        }
         (Value::Array(doc), Value::Array(act)) => {
             act.iter().enumerate().try_for_each(|(i, item)| {
                 let path = format!("{path}/{i}");
@@ -478,16 +486,22 @@ fn check(command: &Command, outcome: &Outcome) {
         outcome.out,
         outcome.err
     );
-    if !command.json() || command.exit != 0 || command.output.trim().is_empty() {
+    if !command.json() || command.output.trim().is_empty() {
         return;
     }
+    // A success prints its result on stdout; a failure its problem+json on stderr.
+    let stream = if command.exit == 0 {
+        &outcome.out
+    } else {
+        &outcome.err
+    };
     let documented =
         json_values(&command.output).unwrap_or_else(|e| panic!("{at}: documented output: {e}"));
-    let printed = json_values(&outcome.out).unwrap_or_else(|e| panic!("{at}: printed output: {e}"));
-    assert_eq!(documented.len(), printed.len(), "{at}: {}", outcome.out);
+    let printed = json_values(stream).unwrap_or_else(|e| panic!("{at}: printed output: {e}"));
+    assert_eq!(documented.len(), printed.len(), "{at}: {stream}");
     for (doc, act) in documented.iter().zip(&printed) {
         if let Err(difference) = same_shape(doc, act, "") {
-            panic!("{at}: {difference}\nprinted: {}", outcome.out);
+            panic!("{at}: {difference}\nprinted: {stream}");
         }
     }
 }
@@ -546,22 +560,41 @@ fn the_exit_code_table_is_the_one_the_cli_uses() {
         .nth(1)
         .expect("an `## Exit codes` section");
     let section = section.split("\n## ").next().unwrap();
-    let documented: Vec<u8> = section
+    // Rows are `| <code> | <title>[: <explanation>] |`.
+    let documented: Vec<(u8, String)> = section
         .lines()
         .filter_map(|l| l.strip_prefix("| "))
-        .filter_map(|l| l.split(' ').next()?.parse().ok())
+        .filter_map(|l| {
+            let (code, meaning) = l.split_once(" | ")?;
+            let title = meaning.split([':', '|']).next()?.trim();
+            Some((code.parse().ok()?, title.to_owned()))
+        })
         .collect();
-    let used = [
-        Exit::Success,
-        Exit::Failure,
-        Exit::Usage,
-        Exit::Unauthenticated,
-        Exit::Forbidden,
-        Exit::Gone,
-        Exit::VerificationFailed,
-    ]
-    .map(Exit::code);
+    let used: Vec<(u8, String)> = Exit::ALL
+        .iter()
+        .map(|e| (e.code(), e.title().to_owned()))
+        .collect();
     assert_eq!(documented, used);
+}
+
+#[test]
+fn a_failing_json_example_is_checked_against_its_problem() {
+    let doc = r#"```console
+$ rustdrive --json ls  # exit 3
+{"type": "about:blank", "title": "Not signed in", "detail": "x", "exitCode": 3}
+```
+"#;
+    let command = &blocks(doc)[0].commands[0];
+    let outcome = |err: &str| Outcome {
+        exit: Exit::Unauthenticated,
+        out: String::new(),
+        err: err.to_owned(),
+    };
+    let problem = r#"{"type":"about:blank","title":"Not signed in","detail":"y","exitCode":3}"#;
+    check(command, &outcome(problem));
+    let old = r#"{"error":{"message":"y","exitCode":3}}"#;
+    let caught = std::panic::catch_unwind(|| check(command, &outcome(old)));
+    assert!(caught.is_err(), "the old error envelope must not pass");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -606,7 +639,7 @@ fn shapes_compare_keys_and_kinds_not_values() {
     assert!(
         same_shape(
             &doc,
-            &json!({"id": "b", "size": 9, "tags": [], "expires": "x"}),
+            &json!({"id": "b", "size": 9, "tags": [{"k": "w"}], "expires": "x"}),
             ""
         )
         .is_ok()
@@ -628,6 +661,15 @@ fn shapes_compare_keys_and_kinds_not_values() {
         element.unwrap_err(),
         "/tags/0/k: documented a string, printed 1"
     );
+    // A documented element needs a printed one; `[]` documents a list that may be empty.
+    let empty = json!({"id": "b", "size": 9, "tags": [], "expires": null});
+    let empty = same_shape(&doc, &empty, "").unwrap_err();
+    assert!(
+        empty.starts_with("/tags: documented 1 element(s)"),
+        "{empty}"
+    );
+    assert!(same_shape(&json!({"tags": []}), &json!({"tags": []}), "").is_ok());
+    assert!(same_shape(&json!({"tags": []}), &json!({"tags": [{"k": "v"}]}), "").is_ok());
     // An array element may match any documented one (a folder has no `mimeType`).
     let listing = json!([{"name": "a", "mimeType": "text/plain"}, {"name": "b"}]);
     assert!(

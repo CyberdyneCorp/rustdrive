@@ -143,9 +143,9 @@ mod tests {
             Exit::Unauthenticated
         );
         let printed: serde_json::Value = serde_json::from_slice(&err).unwrap_or_default();
-        assert_eq!(printed["error"]["exitCode"], 3);
+        assert_eq!(printed["exitCode"], 3);
         assert!(
-            printed["error"]["message"]
+            printed["detail"]
                 .as_str()
                 .is_some_and(|m| m.contains("--server"))
         );
