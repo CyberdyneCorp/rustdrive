@@ -366,6 +366,12 @@ class LoginScope(unittest.TestCase):
         self.assertEqual(scope.split(), ["openid", "offline_access", "rustdrive:read", "rustdrive:write", "rustdrive:share"])
         self.assertNotIn("roles", scope.split())
 
+    def test_read_only_is_for_mcp_tokens_without_the_admin_scope(self):
+        mcp = ["--mcp-resource", "https://rustdrive.localhost/mcp"]
+        for argv in (["member", "--read-only"], ["member", *mcp, "--read-only", "--admin-scope"]):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                login.parse_args(argv)
+
 
 if __name__ == "__main__":
     unittest.main()

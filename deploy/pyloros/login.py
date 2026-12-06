@@ -108,9 +108,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--claims", action="store_true", help="print the decoded access-token claims instead")
     parser.add_argument("--admin-scope", action="store_true", help=f"also ask for {ADMIN_SCOPE} (admin endpoints need it)")
     parser.add_argument("--mcp-resource", metavar="URL", help="ask for a token for this /mcp protected resource (audience rustdrive-mcp)")
-    parser.add_argument("--read-only", action="store_true", help=f"ask for {READ_ONLY_SCOPE!r} only")
+    parser.add_argument("--read-only", action="store_true", help=f"with --mcp-resource: ask for {READ_ONLY_SCOPE!r} only")
     parser.add_argument("--env-file", type=Path, default=Path(os.environ.get("RUSTDRIVE_ENV_FILE", DEFAULT_ENV_FILE)))
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    # A read-only token is for /mcp only: the REST API needs the role claims a read-only token
+    # lacks, and the admin scope would be dropped silently.
+    if args.read_only and not args.mcp_resource:
+        parser.error("--read-only needs --mcp-resource")
+    if args.read_only and args.admin_scope:
+        parser.error("--read-only and --admin-scope exclude each other")
+    return args
 
 
 def scope_for(args: argparse.Namespace) -> str:
