@@ -66,11 +66,11 @@ impl Attacker {
             ..WatchChangesQuery::default()
         };
         vec![
-            stub(not_found(
+            not_found(
                 "watchChanges",
                 "A's drive",
                 read(c.watch_changes(&watch, None).await).await,
-            )),
+            ),
             stub(no_leak("listWebhooks", c.list_webhooks(&page).await)),
             stub(manage(not_found(
                 "createWebhook",
