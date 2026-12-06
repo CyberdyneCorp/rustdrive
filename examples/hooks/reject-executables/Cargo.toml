@@ -1,0 +1,17 @@
+[package]
+name = "reject-executables"
+description = "Example pre-commit hook: rejects ELF, PE and Mach-O executables."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen.workspace = true
+
+[lints]
+workspace = true

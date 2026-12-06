@@ -12,5 +12,6 @@ __pycache__/
 /.compat
 # Hook components (scripts/build_hooks.sh): each crate's target directory and the output.
 /build
+/examples/hooks/target
 /examples/hooks/*/target
 /crates/adapters/hooks-wasmtime/tests/fixtures/*/target
