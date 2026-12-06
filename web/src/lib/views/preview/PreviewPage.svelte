@@ -11,6 +11,7 @@
 	import FileMetadata from '../metadata/FileMetadata.svelte';
 	import AnnotationList from '../annotations/AnnotationList.svelte';
 	import CommentsPanel from '../comments/CommentsPanel.svelte';
+	import StoragePanel from '../storage/StoragePanel.svelte';
 	import PreviewView from './PreviewView.svelte';
 
 	/** Wires the preview screen; the route only passes the URL parameters. */
@@ -66,6 +67,7 @@
 			<AnnotationList {layer} tool={toolFor(vm.content?.kind)} />
 			<CommentsPanel vm={comments} />
 			<FileMetadata {fileId} {driveId} />
+			<StoragePanel {fileId} />
 		</aside>
 	{/if}
 </div>
