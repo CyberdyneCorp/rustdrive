@@ -50,4 +50,10 @@ describe('httpChangesApi.watch', () => {
 		expect(error).toBeInstanceOf(ApiError);
 		expect((error as ApiError).problem.code).toBe('cursor_expired');
 	});
+
+	it('rejects a 200 that is not an event stream', async () => {
+		const { api } = setup(() => new Response('<html></html>', { status: 200, headers: { 'content-type': 'text/html' } }));
+
+		await expect(api.watch!('c', new AbortController().signal)).rejects.toBeInstanceOf(TypeError);
+	});
 });

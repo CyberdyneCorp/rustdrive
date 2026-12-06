@@ -269,7 +269,7 @@ describe('TusUploadService', () => {
 		service.start(same, { parentId: 'f' }, events);
 		await held.held;
 		const [rejected] = await service.stored();
-		const other = { size: 1024, metadata: { name: same.name, parentId: 'f' }, creationTime: 'then', urlStorageKey: '', uploadUrl: `${API}/v1/uploads/other` };
+		const other = { size: 1024, metadata: { name: same.name, parentId: 'f' }, creationTime: 'then', urlStorageKey: '', parallelUploadUrls: null, uploadUrl: `${API}/v1/uploads/other` };
 		const urlStorage = new UploadUrlStorage(storage);
 		const [stored] = await urlStorage.findAllUploads();
 		await urlStorage.addUpload(fingerprintOf(stored!), other);

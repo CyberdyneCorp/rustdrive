@@ -32,15 +32,23 @@ export class FakeChangesApi implements ChangesApi {
 	}
 }
 
+/** Event number `n` (1-based) as one `text/event-stream` message. */
+function frame(n: number, change: Change): string {
+	return `id: c${n}\ndata: ${JSON.stringify(change)}\n\n`;
+}
+
 /**
- * The same feed with the live stream: each `watch` opens one stream, `commit` appends an event
- * and sends it on the open stream as `id: cN`, and `refuse` scripts connections that fail.
+ * The same feed with the live stream: each `watch` opens one stream and first sends the events
+ * after its cursor, `commit` appends an event and sends it on the open stream as `id: cN`, and
+ * `refuse` scripts connections that fail.
  */
 export class FakeLiveChangesApi extends FakeChangesApi {
 	/** The cursor of every `watch` call, in order. */
 	readonly watches: string[] = [];
 	/** Errors the next `watch` calls reject with, one per call. */
 	refuse: unknown[] = [];
+	/** How many of the next streams open and then close at once, sending nothing. */
+	closeAtOnce = 0;
 	#stream: ReadableStreamDefaultController<Uint8Array> | null = null;
 
 	/** Whether a stream is open. */
@@ -53,10 +61,18 @@ export class FakeLiveChangesApi extends FakeChangesApi {
 		const refusal = this.refuse.shift();
 		if (refusal !== undefined) throw refusal;
 		if (Number(cursor.slice(1)) < this.expiredBefore) throw expired();
+		if (this.closeAtOnce > 0) {
+			this.closeAtOnce -= 1;
+			return new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
+		}
 		return new ReadableStream<Uint8Array>({
 			start: (controller) => {
 				this.#stream = controller;
 				controller.enqueue(encoder.encode('retry: 2000\n\n'));
+				// The backlog after `cursor` comes first, in one chunk, as the server sends it.
+				const after = Number(cursor.slice(1));
+				const backlog = this.events.slice(after).map((change, i) => frame(after + i + 1, change));
+				if (backlog.length > 0) controller.enqueue(encoder.encode(backlog.join('')));
 				signal.addEventListener('abort', () => {
 					if (this.#stream === controller) this.#stream = null;
 					controller.error(new DOMException('The stream was aborted.', 'AbortError'));
@@ -68,7 +84,7 @@ export class FakeLiveChangesApi extends FakeChangesApi {
 	/** Appends an event and sends it on the open stream, if any. */
 	commit(change: Change): void {
 		this.events.push(change);
-		this.send(`id: c${this.events.length}\ndata: ${JSON.stringify(change)}\n\n`);
+		this.send(frame(this.events.length, change));
 	}
 
 	/** Sends raw `text/event-stream` text on the open stream, if any. */

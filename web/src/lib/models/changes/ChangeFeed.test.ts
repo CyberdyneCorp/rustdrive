@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FakeTimers } from '$lib/testing/fakeTimers';
+import { ApiError } from '../problem';
 import { ChangeFeed, type ChangeBatch } from './ChangeFeed';
 import type { Change } from './ChangesApi';
 import { FakeChangesApi, FakeLiveChangesApi } from './FakeChangesApi';
@@ -142,12 +143,19 @@ describe('ChangeFeed over the live stream', () => {
 		api.end();
 		await settle();
 		expect([...timers.pending.values()].map((t) => t.ms)).toEqual([2_000]);
-		api.events.push(change('committed while reconnecting'));
+		api.events.push(change('g1'), change('g2'));
 		await tick(timers);
 
 		expect(api.watches).toEqual(['c0', 'c1']);
 		expect(api.open).toBe(true);
-		expect(batches.map((b) => b.changes.map((c) => c.fileId))).toEqual([['f1']]);
+		// What was committed while reconnecting arrives first, as one batch.
+		expect(batches.map((b) => b.changes.map((c) => c.fileId))).toEqual([['f1'], ['g1', 'g2']]);
+
+		api.end();
+		await settle();
+		await tick(timers);
+		expect(api.watches).toEqual(['c0', 'c1', 'c3']);
+		expect(batches).toHaveLength(2);
 	});
 
 	it('waits for the retry the server sent before reconnecting', async () => {
@@ -215,6 +223,49 @@ describe('ChangeFeed over the live stream', () => {
 		expect(api.watches).toHaveLength(4);
 		expect(api.open).toBe(true);
 		expect(feed.transport).toBe('stream');
+	});
+
+	it('polls at once, and keeps polling, when the server has no stream (501)', async () => {
+		const api = new FakeLiveChangesApi();
+		api.refuse = [new ApiError({ status: 501, title: 'Not implemented' })];
+		const timers = new FakeTimers();
+		const feed = new ChangeFeed(api, timers, 5_000);
+		const stop = feed.subscribe(() => undefined);
+		await settle();
+
+		expect(feed.transport).toBe('poll');
+		expect([...timers.pending.values()].map((t) => t.ms)).toEqual([5_000]);
+		stop();
+		feed.subscribe(() => undefined);
+		await settle();
+		expect(feed.transport).toBe('poll');
+		expect(api.watches).toEqual(['c0']);
+	});
+
+	it("waits for a refusal's Retry-After before the next connection", async () => {
+		const api = new FakeLiveChangesApi();
+		api.refuse = [new ApiError({ status: 429, title: 'Too many streams' }, 30)];
+		const timers = new FakeTimers();
+		new ChangeFeed(api, timers, 5_000).subscribe(() => undefined);
+		await settle();
+
+		expect([...timers.pending.values()].map((t) => t.ms)).toEqual([30_000]);
+		await tick(timers);
+		expect(api.open).toBe(true);
+	});
+
+	it('counts a stream that closes before sending anything as a failed connection', async () => {
+		const api = new FakeLiveChangesApi();
+		api.closeAtOnce = 3;
+		const timers = new FakeTimers();
+		const feed = new ChangeFeed(api, timers, 5_000);
+		feed.subscribe(() => undefined);
+		await settle();
+		await tick(timers);
+		await tick(timers);
+
+		expect(api.watches).toEqual(['c0', 'c0', 'c0']);
+		expect(feed.transport).toBe('poll');
 	});
 
 	it('closes the stream when the last subscriber leaves and opens it again for the next', async () => {

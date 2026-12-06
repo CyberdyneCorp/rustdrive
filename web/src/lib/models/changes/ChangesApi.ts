@@ -32,6 +32,9 @@ export function httpChangesApi(api: ApiFetch): ChangesApi {
 				cache: 'no-store',
 				signal
 			});
+			// A proxy or an HTML fallback may answer 200 with something else: that is no stream.
+			const type = response.headers.get('content-type') ?? '';
+			if (!type.startsWith('text/event-stream')) throw new TypeError(`the change stream answered ${type || 'without a type'}`);
 			if (!response.body) throw new TypeError('the change stream answered without a body');
 			return response.body;
 		}
