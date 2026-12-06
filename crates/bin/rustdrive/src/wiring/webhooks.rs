@@ -12,10 +12,12 @@ use std::sync::Arc;
 
 use rustdrive_application::content::ContentKeys;
 use rustdrive_application::credentials::CachedRoleDirectory;
-use rustdrive_application::jobs::JobRegistry;
+use rustdrive_application::jobs::{Backoff, JobRegistry, KindOverrides};
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
-use rustdrive_application::usecases::webhooks::deliver::{DeliverJob, DeliveryPorts};
+use rustdrive_application::usecases::webhooks::deliver::{
+    DeliverJob, DeliveryPorts, infra_attempts,
+};
 use rustdrive_application::usecases::webhooks::dispatch::Dispatcher;
 use rustdrive_application::usecases::webhooks::replay::ReplayJob;
 use rustdrive_application::usecases::webhooks::retention::DeliveryRetention;
@@ -41,6 +43,15 @@ pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> a
         Arc::new(DeliverJob::new(delivery_ports(config, db)?)),
         MAX_RUNNING_DELIVERIES,
     )?;
+    // Infrastructure retries span the failure window (`jobs.kinds.webhook.deliver` still wins).
+    let tries = infra_attempts(settings.failure_window, Backoff::default());
+    registry.override_kind(
+        DeliverJob::KIND,
+        KindOverrides {
+            max_attempts: Some(tries),
+            ..KindOverrides::default()
+        },
+    )?;
     registry.register(Arc::new(ReplayJob), 2)?;
     registry.register_singleton(Arc::new(DeliveryRetention::new(
         uow,
@@ -53,7 +64,14 @@ pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> a
 /// What the delivery job needs, built from the configuration.
 fn delivery_ports(config: &Config, db: &Database) -> anyhow::Result<DeliveryPorts> {
     let uow = super::postgres::unit_of_work(db);
-    let roles = super::credentials::role_directory(&config.authz.pyloros, uow.clone())?;
+    let pyloros = &config.authz.pyloros;
+    if pyloros.url.is_none() || pyloros.client_id.is_none() || pyloros.client_secret.is_none() {
+        tracing::warn!(
+            "authz.pyloros.url, client_id or client_secret is not set: webhook deliveries cannot \
+             authorize their owners, so they are retried and then abandoned"
+        );
+    }
+    let roles = super::credentials::role_directory(pyloros, uow.clone())?;
     Ok(DeliveryPorts {
         authz: super::authz::authz(db, uow.clone(), super::authz::rebac(config)?),
         keys: ContentKeys::new(super::kms::kms(config)),
@@ -106,5 +124,7 @@ mod tests {
             .find(|l| l.kind == DeliverJob::KIND)
             .unwrap();
         assert_eq!(limit.max_running, MAX_RUNNING_DELIVERIES);
+        // Ten-second doubling capped at an hour: about 24 h of infrastructure retries.
+        assert_eq!(limit.max_attempts, 33);
     }
 }
