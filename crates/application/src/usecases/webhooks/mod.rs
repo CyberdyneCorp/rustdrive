@@ -38,3 +38,6 @@ impl Default for WebhookSettings {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

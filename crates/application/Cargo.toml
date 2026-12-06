@@ -33,10 +33,14 @@ sha2.workspace = true
 moka.workspace = true
 infer.workspace = true
 base64.workspace = true
+hmac.workspace = true
 getrandom.workspace = true
 # Adopted by the `SchemaValidator` adapter (W2-SCHEMAS); locked here so parallel streams do not
 # edit Cargo.lock.
 jsonschema.workspace = true
 
 [dev-dependencies]
+standardwebhooks.workspace = true
+# The reference verifier reads `http` headers.
+http = "1.6.0"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
