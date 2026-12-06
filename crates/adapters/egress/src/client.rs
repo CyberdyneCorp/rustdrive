@@ -20,7 +20,7 @@ use bytes::{Bytes, BytesMut};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Certificate, Client, Method, redirect};
 use rustdrive_application::ports::{
-    EgressClient, EgressError, EgressMethod, EgressRequest, EgressResponse,
+    EgressClient, EgressError, EgressMethod, EgressRequest, EgressResponse, EgressStreamRequest,
 };
 use rustdrive_domain::{BlockClass, EgressAllowlist};
 
@@ -82,8 +82,8 @@ pub struct EgressGuard {
 }
 
 /// A target that passed every check, with the addresses to connect to.
-struct Checked {
-    target: Target,
+pub(crate) struct Checked {
+    pub(crate) target: Target,
     addrs: Vec<SocketAddr>,
 }
 
@@ -120,7 +120,11 @@ impl EgressGuard {
     }
 
     /// Every check up to and including the address ranges; connects nowhere.
-    async fn check(&self, url: &str, allowlist: &EgressAllowlist) -> Result<Checked, BlockClass> {
+    pub(crate) async fn check(
+        &self,
+        url: &str,
+        allowlist: &EgressAllowlist,
+    ) -> Result<Checked, BlockClass> {
         let target = Target::parse(url, self.settings.allow_http, allowlist)?;
         let port = target.port();
         let ips = match &target.host {
@@ -153,7 +157,7 @@ impl EgressGuard {
     /// A new client per request: no connection is reused across tenants or across rebinding,
     /// at the cost of a fresh TLS configuration each time. Revisit with a measurement (for
     /// example a short-lived cache keyed by host and addresses) if dispatch volume needs it.
-    fn pinned_client(&self, checked: &Checked) -> Result<Client, EgressError> {
+    pub(crate) fn pinned_client(&self, checked: &Checked) -> Result<Client, EgressError> {
         let mut builder = Client::builder()
             .no_proxy()
             .redirect(redirect::Policy::none())
@@ -246,9 +250,16 @@ impl EgressClient for EgressGuard {
         };
         self.bounded(check).await
     }
+
+    async fn send_stream(
+        &self,
+        request: EgressStreamRequest,
+    ) -> Result<EgressResponse, EgressError> {
+        crate::stream::send(self, request).await
+    }
 }
 
-fn method(method: EgressMethod) -> Method {
+pub(crate) fn method(method: EgressMethod) -> Method {
     match method {
         EgressMethod::Get => Method::GET,
         EgressMethod::Head => Method::HEAD,
@@ -261,7 +272,7 @@ fn method(method: EgressMethod) -> Method {
 
 /// The caller's headers without the reserved ones; an invalid name or value is a malformed
 /// request (`Blocked(Url)`), refused before anything is resolved or sent.
-fn request_headers(headers: &[(String, String)]) -> Result<HeaderMap, EgressError> {
+pub(crate) fn request_headers(headers: &[(String, String)]) -> Result<HeaderMap, EgressError> {
     let malformed = || EgressError::Blocked(BlockClass::Url);
     let mut map = HeaderMap::new();
     for (name, value) in headers {
@@ -276,14 +287,14 @@ fn request_headers(headers: &[(String, String)]) -> Result<HeaderMap, EgressErro
 }
 
 /// The answer's headers whose values are text.
-fn response_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+pub(crate) fn response_headers(headers: &HeaderMap) -> Vec<(String, String)> {
     headers
         .iter()
         .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
         .collect()
 }
 
-fn classify(err: &reqwest::Error) -> EgressError {
+pub(crate) fn classify(err: &reqwest::Error) -> EgressError {
     if err.is_timeout() {
         EgressError::Timeout
     } else {
