@@ -9,7 +9,9 @@ name: CLI and MCP
 #   through scripts/run_named_tests.sh, which fails if the served node's variables are unset or
 #   a named test is missing; then the whole suite, and the in-process half again over ReBAC.
 # - `mcp`: the MCP tool tests (crates/interfaces/mcp/tests/**), rmcp's client on the in-process
-#   router over fakes (also over ReBAC), then once against a served `api,mcp` node.
+#   router over fakes (also over ReBAC); then a served `api,mcp` node on PostgreSQL and RustFS:
+#   its authentication (mcp_role) and one call of each tool kind through the real adapters
+#   (mcp_tools_served: write, read, search, metadata, a resource, the scope gate, authz).
 # New test files need no edit here; renaming a named test fails its step until it is renamed
 # here too.
 
@@ -61,7 +63,7 @@ jobs:
 
   cli-e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
@@ -179,12 +181,17 @@ jobs:
             --require RUSTDRIVE_TEST_ADMIN_TOKEN rustdrive-cli e2e_docs \
             every_example_runs_as_documented every_command_has_an_example_and_a_json_shape \
             the_exit_code_table_is_the_one_the_cli_uses
+      # The 2 GiB resume test ran in its named step; the full runs skip it to stay in the budget.
       - name: CLI end-to-end suite
-        run: cargo test --locked -p rustdrive-cli --tests --no-fail-fast
+        run: |
+          cargo test --locked -p rustdrive-cli --tests --no-fail-fast -- \
+            --skip a_2_gib_upload_interrupted_resumes_from_the_servers_offset
       # Without RUSTDRIVE_TEST_SERVER the suites serve the API router over the fakes; with
       # RUSTDRIVE_TEST_AUTHZ=rebac authorization goes through RebacAuthz on the in-memory graph.
       - name: CLI end-to-end suite on fakes over ReBAC
-        run: env -u RUSTDRIVE_TEST_SERVER RUSTDRIVE_TEST_AUTHZ=rebac cargo test --locked -p rustdrive-cli --tests --no-fail-fast
+        run: |
+          env -u RUSTDRIVE_TEST_SERVER RUSTDRIVE_TEST_AUTHZ=rebac cargo test --locked -p rustdrive-cli --tests --no-fail-fast -- \
+            --skip a_2_gib_upload_interrupted_resumes_from_the_servers_offset
       - name: Server, issuer and RustFS logs
         if: failure()
         run: |
@@ -193,7 +200,7 @@ jobs:
 
   mcp:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
@@ -222,8 +229,9 @@ jobs:
           done
           docker logs blob
           exit 1
-      # A real `serve --role api,mcp` process on PostgreSQL and RustFS with the test issuer: 401
-      # with the metadata URL, an API-audience token refused, a `rustdrive-mcp` token listing tools.
+      # Real `serve --role api,mcp` processes on PostgreSQL and RustFS with the test issuer: 401
+      # with the metadata URL, an API-audience token refused, a `rustdrive-mcp` token listing tools;
+      # then the tools writing, reading, searching and refusing through the real adapters.
       - name: The mcp role served by a node (tasks 2.1, 4.1)
         env:
           RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
@@ -231,3 +239,10 @@ jobs:
         run: |
           scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL --require RUSTDRIVE_CONFORMANCE_ENDPOINT \
             rustdrive mcp_role the_mcp_role_authenticates_with_its_own_audience
+      - name: The MCP tools on a served node (task 4.1)
+        env:
+          RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+          RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL --require RUSTDRIVE_CONFORMANCE_ENDPOINT \
+            rustdrive mcp_tools_served the_tools_read_and_write_through_a_served_node
