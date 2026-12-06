@@ -220,6 +220,16 @@ impl Tx for PgTx {
         self
     }
 
+    fn ipfs_pins(&mut self) -> &mut dyn rustdrive_application::ports::IpfsPinRepo {
+        self
+    }
+
+    fn remote_pinning_settings(
+        &mut self,
+    ) -> &mut dyn rustdrive_application::ports::RemotePinningSettingsRepo {
+        self
+    }
+
     fn webhooks(&mut self) -> &mut dyn rustdrive_application::ports::WebhookRepo {
         self
     }
