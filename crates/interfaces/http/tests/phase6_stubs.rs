@@ -262,13 +262,14 @@ async fn an_admin_reaches_every_stub() {
 
 /// What a caller gets before the stub: the scope first, then the permission, then the role.
 fn expected(op: &Op, token: &str) -> &'static str {
-    match (op.needs, token) {
-        (Needs::Read, _) => "not_implemented",
-        (Needs::Write(_), READER) => "insufficient_scope",
-        (Needs::Write(_), MEMBER) => "forbidden",
-        (Needs::Write(_), _) => "not_implemented",
-        (Needs::AdminRole | Needs::AuditAdmin, SCOPED_MEMBER) => "forbidden",
-        (Needs::AdminRole | Needs::AuditAdmin, _) => "insufficient_scope",
+    let admin = matches!(op.needs, Needs::AdminRole | Needs::AuditAdmin);
+    let write = matches!(op.needs, Needs::Write(_));
+    if (write && token == READER) || (admin && token != SCOPED_MEMBER) {
+        "insufficient_scope"
+    } else if (write && token == MEMBER) || admin {
+        "forbidden"
+    } else {
+        "not_implemented"
     }
 }
 

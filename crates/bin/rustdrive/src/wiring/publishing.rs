@@ -24,16 +24,28 @@ pub fn publishing(config: &Config) -> anyhow::Result<Publishing> {
 }
 
 /// The `IpfsPort` of `ipfs.mode`; `None` when it is `off`.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the wave-1 placeholder; the adapter stream's builder fails on unusable settings"
+)]
 pub fn ipfs(_config: &Config) -> anyhow::Result<Option<Arc<dyn IpfsPort>>> {
     Ok(None)
 }
 
 /// The Pinning Service API client over the egress guard.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the wave-1 placeholder; the adapter stream's builder fails on unusable settings"
+)]
 pub fn remote_pinning(_config: &Config) -> anyhow::Result<Option<Arc<dyn RemotePinningPort>>> {
     Ok(None)
 }
 
 /// The `ArweavePort` of `arweave.mode`; `None` when it is `off`.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the wave-1 placeholder; the adapter stream's builder fails on unusable settings"
+)]
 pub fn arweave(_config: &Config) -> anyhow::Result<Option<Arc<dyn ArweavePort>>> {
     Ok(None)
 }
