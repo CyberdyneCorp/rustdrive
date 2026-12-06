@@ -41,6 +41,24 @@ A publish creates a `site_snapshots` row listing (path → version ID) for every
 ### Web (D11)
 New view models: `StorageStatusVM`, `ArchiveDialogVM`, `PublishDialogVM`, `SitesListVM`. All take `ApiClient` and `ChangeFeed` through injected interfaces and are unit-tested with fakes. Dialogs render the server preview; they never compute costs or counts themselves.
 
+### Decisions taken before wave 1 (C1–C27)
+
+Phases 1–5 shipped code the decisions above did not assume: no IPFS or Arweave columns on `blobs` (and blobs shared across files by convergent dedup), append-only audit checkpoints written by a role that cannot enqueue jobs, `drive.*` permission names, an egress guard that is HTTPS-only with a 1 MiB buffered response, no secret store, no entitlement adapter, no app-domain setting, Kubo already in the compose stack, and `NotWired` accessor defaults. The decisions in [streams.md](streams.md) section 0 settle the differences; every stream treats them as fixed, and where they refine a decision above, they win. In short:
+
+| # | Decision |
+| --- | --- |
+| C1 | Migrations 0900–0999; 0900–0919 create every phase-6 table; streams use reserved sub-ranges |
+| C2 | Pins and archives are per-file-version rows in their own tables; the Kubo pin is per CID and released when no row references it; an orphan sweep replaces edits to purge paths; `shredded` is derived from the blob state |
+| C3–C4 | Permissions `drive.storage.pin_ipfs`, `drive.storage.arweave_upload`, `drive.site.publish` (admins by default); feed-visible, audited `ipfs.*`, `arweave.*`, `site.*` events; checkpoint anchors write no event |
+| C5–C7 | `IpfsPort` and `RemotePinningPort`; a local streaming UnixFS builder checks every CID; IPFS modes `off`/`sidecar`/`cluster` with heartbeat-based readiness |
+| C8 | Confirmation tokens in `confirmation_tokens`, 409 `confirmation_invalid`, one shared use case |
+| C9 | Kubo and Cluster are operator infrastructure outside the egress guard; remote pinning, the Arweave gateway and bundler, and anchor verification go through it, with a new streaming send |
+| C10–C12 | ANS-104 data items signed by one installation wallet; `direct` (arlocal) and `bundler` transports; anchor-only items hold the plaintext SHA-256; a local credits ledger in winston with operator grants and 402 `insufficient_credits` |
+| C13–C14 | `audit_anchors` plus an `audit.anchor_scan` singleton anchor the newest checkpoint once per interval; verification finds anchors on the gateway by tags and owner; CLI exit 3 for `unchecked`; docs in `docs/audit.md` |
+| C15–C17 | Snapshots of live files only, with limits; the `sites` role decrypts and streams, caches lookups for 30 s and checks registrable domains against the configured app hosts; custom domains for the IPFS target only |
+| C18–C20 | Sealed per-site IPNS keys with a republish singleton; unpublish points the name at an empty directory; ArNS is record-only; confirmation threshold and window are configuration |
+| C21–C27 | Cluster and arlocal in compose and `decentral.yml`, pinned by version and checksum, downloads in `.compat/`; `NotWired` defaults until task 7.6; web panels and dialogs render the server preview; no MCP or CLI publishing commands; configuration in `config/{ipfs,arweave,sites,publishing}.rs`; a CI check keeps the decrypting reader out of the pin and archive paths |
+
 ## Risks / Trade-offs
 
 | Risk (register) | Mitigation in this change |
@@ -49,5 +67,5 @@ New view models: `StorageStatusVM`, `ArchiveDialogVM`, `PublishDialogVM`, `Sites
 | GDPR erasure vs. Arweave/IPFS permanence | Crypto-shredding: destroying the DEK or tenant KEK makes permanent ciphertext copies unreadable; storage state reports `shredded`; documented in the privacy policy. Published plaintext Arweave sites cannot be erased, which the preview states before confirmation |
 | Rust ANS-104 tooling is thin | Week-one spike; fall back to a direct implementation tested against reference vectors; arlocal in CI |
 | Convergent ciphertext on public IPFS links identical files within a tenant | Same as today inside RustFS: dedup is per tenant and object names are HMAC'd; confidential folders use random DEKs, so their pins share nothing |
-| Sites domain not chosen yet | Follow-up action from ROADMAP.md: choose and register the sites domain before this phase starts; the `sites` role refuses to start if `sites_domain` shares a registrable domain with `app_domain` (checked against the public suffix list) |
+| Sites domain not chosen yet | `sites.domain` is configuration (placeholder `rustdrive-sites.example`, `sites.localhost` in development and CI), so the phase does not wait for it; registering the domain stays a ROADMAP follow-up that blocks production. The `sites` role refuses to start if `sites.domain` shares a registrable domain with any configured app host (public suffix list; streams.md C16) |
 | Bundler or gateway outages | Jobs retry with backoff; unconfirmed uploads fail after a window and refund credits; verify reports `unchecked` instead of passing |

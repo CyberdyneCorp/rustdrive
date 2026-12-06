@@ -47,7 +47,7 @@ When more than one Rustdrive node runs, pins SHALL go through an IPFS Cluster so
 - **THEN** the pin SHALL be removed from the Rustdrive cluster and the state SHALL be `unpinned`
 
 ### Requirement: Optional remote pinning service
-When a tenant configures a remote Pinning Service API endpoint, the system SHALL also pin the CID there and report the remote pin status separately.
+When a tenant admin configures a remote Pinning Service API endpoint, the system SHALL also pin the CID there and report the remote pin status separately. Every request to that endpoint SHALL go through the egress guard with the tenant allowlist.
 
 #### Scenario: Remote pin
 - **WHEN** a tenant has a remote pinning service configured and a pin completes locally
