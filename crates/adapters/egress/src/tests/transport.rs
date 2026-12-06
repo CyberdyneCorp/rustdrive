@@ -105,6 +105,22 @@ async fn ssrf_answers_over_one_mebibyte_are_too_large() {
     }
 }
 
+/// A HEAD answer declares the resource's length but carries no body, so a large declared
+/// length is not refused.
+#[tokio::test]
+async fn a_head_answer_declaring_a_large_length_is_not_too_large() {
+    let big = Reply::Body {
+        len: MIB + 1,
+        declared: true,
+    };
+    let target = server::tls("egress.test", big).await;
+    let mut request = get(&url(&target, "/"));
+    request.method = EgressMethod::Head;
+    let response = guard().send(request).await.unwrap();
+    assert_eq!(response.status, 200);
+    assert!(response.body.is_empty());
+}
+
 #[tokio::test]
 async fn ssrf_a_stalled_target_times_out() {
     let stalled = server::tls("egress.test", Reply::Stall).await;
@@ -124,7 +140,9 @@ async fn ssrf_a_stalled_target_times_out() {
     );
 }
 
-/// The default budget is 10 s for the whole exchange (paused clock).
+/// The default budget is 10 s for the whole exchange (paused clock). Under the paused clock the
+/// budget may run out during the handshake rather than while waiting for the answer; either
+/// way the request fails at 10 s.
 #[tokio::test(start_paused = true)]
 async fn ssrf_the_default_timeout_is_ten_seconds() {
     let stalled = server::tls("egress.test", Reply::Stall).await;

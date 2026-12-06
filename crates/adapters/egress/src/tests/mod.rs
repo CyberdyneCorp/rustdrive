@@ -75,6 +75,17 @@ impl Resolver for Scripted {
     }
 }
 
+/// A name server that never answers.
+#[derive(Debug)]
+pub struct Silent;
+
+#[async_trait]
+impl Resolver for Silent {
+    async fn resolve(&self, _host: &str, _port: u16) -> io::Result<Vec<IpAddr>> {
+        std::future::pending().await
+    }
+}
+
 /// Strict settings trusting only the test CA.
 pub fn settings() -> EgressSettings {
     EgressSettings {

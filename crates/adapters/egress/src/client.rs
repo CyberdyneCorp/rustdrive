@@ -6,8 +6,10 @@
 //! address checked against [`crate::ranges`]. The request then goes out on a client pinned to
 //! exactly the checked addresses (`resolve_to_addrs`), so TLS still sends the host name as SNI
 //! and verifies the certificate against it, and the client's own resolver refuses every name.
-//! The client ignores proxy variables, follows no redirect, stops after the timeout and reads
-//! at most `max_response_bytes` of the answer.
+//! The client ignores proxy variables, follows no redirect and reads at most
+//! `max_response_bytes` of the answer. One timeout bounds the whole of `send` (resolution,
+//! connection, TLS, request and body) and the whole of `check_target`, so a name server that
+//! never answers cannot hold a delivery or a webhook-creating request past it.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -39,7 +41,7 @@ const RESERVED_HEADERS: [&str; 6] = [
 /// How the guard behaves (`egress.*`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EgressSettings {
-    /// Total time for one request, connection and body included.
+    /// Total time for one request, DNS, connection and body included.
     pub timeout: Duration,
     /// Most bytes of an answer's body read; more is [`EgressError::TooLarge`].
     pub max_response_bytes: u64,
@@ -147,12 +149,15 @@ impl EgressGuard {
     }
 
     /// A client that can reach only `checked`'s addresses.
+    ///
+    /// A new client per request: no connection is reused across tenants or across rebinding,
+    /// at the cost of a fresh TLS configuration each time. Revisit with a measurement (for
+    /// example a short-lived cache keyed by host and addresses) if dispatch volume needs it.
     fn pinned_client(&self, checked: &Checked) -> Result<Client, EgressError> {
         let mut builder = Client::builder()
             .no_proxy()
             .redirect(redirect::Policy::none())
             .referer(false)
-            .timeout(self.settings.timeout)
             .user_agent("rustdrive-egress")
             .dns_resolver(Arc::new(RefuseAll));
         if let TargetHost::Name(name) = &checked.target.host {
@@ -164,10 +169,15 @@ impl EgressGuard {
         builder.build().map_err(|_| EgressError::Network)
     }
 
-    /// Reads at most `max_response_bytes` of the body.
-    async fn read_capped(&self, mut response: reqwest::Response) -> Result<Bytes, EgressError> {
+    /// Reads at most `max_response_bytes` of the body. A HEAD answer has no body, so its
+    /// declared length is not judged.
+    async fn read_capped(
+        &self,
+        mut response: reqwest::Response,
+        head: bool,
+    ) -> Result<Bytes, EgressError> {
         let cap = self.settings.max_response_bytes;
-        if response.content_length().is_some_and(|len| len > cap) {
+        if !head && response.content_length().is_some_and(|len| len > cap) {
             return Err(EgressError::TooLarge);
         }
         let mut body = BytesMut::new();
@@ -179,11 +189,9 @@ impl EgressGuard {
         }
         Ok(body.freeze())
     }
-}
 
-#[async_trait]
-impl EgressClient for EgressGuard {
-    async fn send(&self, request: EgressRequest) -> Result<EgressResponse, EgressError> {
+    /// `send` without the overall timeout.
+    async fn exchange(&self, request: EgressRequest) -> Result<EgressResponse, EgressError> {
         let checked = self
             .check(&request.url, &request.allowlist)
             .await
@@ -199,7 +207,8 @@ impl EgressClient for EgressGuard {
             .map_err(|e| classify(&e))?;
         let status = response.status().as_u16();
         let headers = response_headers(response.headers());
-        let body = self.read_capped(response).await?;
+        let head = request.method == EgressMethod::Head;
+        let body = self.read_capped(response, head).await?;
         Ok(EgressResponse {
             status,
             headers,
@@ -207,15 +216,35 @@ impl EgressClient for EgressGuard {
         })
     }
 
+    /// Runs `work` within the configured timeout; running out is [`EgressError::Timeout`].
+    async fn bounded<T>(
+        &self,
+        work: impl Future<Output = Result<T, EgressError>>,
+    ) -> Result<T, EgressError> {
+        tokio::time::timeout(self.settings.timeout, work)
+            .await
+            .unwrap_or(Err(EgressError::Timeout))
+    }
+}
+
+#[async_trait]
+impl EgressClient for EgressGuard {
+    async fn send(&self, request: EgressRequest) -> Result<EgressResponse, EgressError> {
+        self.bounded(self.exchange(request)).await
+    }
+
     async fn check_target(
         &self,
         url: &str,
         allowlist: &EgressAllowlist,
     ) -> Result<(), EgressError> {
-        self.check(url, allowlist)
-            .await
-            .map(drop)
-            .map_err(EgressError::Blocked)
+        let check = async {
+            self.check(url, allowlist)
+                .await
+                .map(drop)
+                .map_err(EgressError::Blocked)
+        };
+        self.bounded(check).await
     }
 }
 

@@ -7,7 +7,7 @@ use rustdrive_application::ports::{EgressClient, EgressError};
 use rustdrive_domain::{BlockClass, EgressAllowlist, HostPattern};
 
 use super::server::{self, Reply};
-use super::{Scripted, get, reaching_loopback, settings, strict};
+use super::{Scripted, Silent, get, reaching_loopback, settings, strict};
 
 const PRIVATE: EgressError = EgressError::Blocked(BlockClass::PrivateAddress);
 
@@ -146,6 +146,24 @@ async fn ssrf_unresolvable_hosts_are_refused() {
     let any = EgressAllowlist::any();
     let refused = guard.check_target("https://empty.example.com/", &any).await;
     assert_eq!(refused, Err(EgressError::Blocked(BlockClass::Unresolvable)));
+}
+
+/// The timeout covers resolution: a name server that never answers fails the request and the
+/// target check at 10 s instead of holding them (paused clock).
+#[tokio::test(start_paused = true)]
+async fn ssrf_a_silent_name_server_times_out_at_ten_seconds() {
+    let guard = crate::EgressGuard::new(settings())
+        .unwrap()
+        .with_resolver(std::sync::Arc::new(Silent));
+    let started = tokio::time::Instant::now();
+    let err = guard.send(get("https://slow.example.com/")).await;
+    assert_eq!(err.unwrap_err(), EgressError::Timeout);
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
+    let started = tokio::time::Instant::now();
+    let any = EgressAllowlist::any();
+    let checked = guard.check_target("https://slow.example.com/", &any).await;
+    assert_eq!(checked, Err(EgressError::Timeout));
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
 }
 
 #[tokio::test]

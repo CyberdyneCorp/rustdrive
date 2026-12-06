@@ -18,7 +18,7 @@ reqwest.workspace = true
 rustdrive-application.workspace = true
 rustdrive-domain.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net", "time"] }
 # The WHATWG URL parser reqwest uses, for its host normalization.
 url = "2.5.9"
 
