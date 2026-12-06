@@ -355,6 +355,17 @@ class LoginScope(unittest.TestCase):
         self.assertEqual(scope.split(), [*login.SCOPE.split(), login.ADMIN_SCOPE])
         self.assertEqual(login.ADMIN_SCOPE, "rustdrive:admin")
 
+    def test_read_only_asks_for_rustdrive_read_alone(self):
+        args = login.parse_args(["member", "--mcp-resource", "https://rustdrive.localhost/mcp", "--read-only"])
+        self.assertEqual(login.scope_for(args).split(), ["openid", "rustdrive:read"])
+        self.assertEqual(args.mcp_resource, "https://rustdrive.localhost/mcp")
+        self.assertIsNone(login.parse_args(["member"]).mcp_resource)
+
+    def test_an_mcp_token_asks_for_the_product_scopes_only(self):
+        scope = login.scope_for(login.parse_args(["member", "--mcp-resource", "https://rustdrive.localhost/mcp"]))
+        self.assertEqual(scope.split(), ["openid", "offline_access", "rustdrive:read", "rustdrive:write", "rustdrive:share"])
+        self.assertNotIn("roles", scope.split())
+
 
 if __name__ == "__main__":
     unittest.main()
