@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use rustdrive_domain::SubjectId;
 use rustdrive_domain::{Access, DriveId, NewNode, Node, NodeId, NodeKind, NodeName, Protocol};
+use rustdrive_domain::{EventKind, SubjectId};
 
 use super::*;
 use crate::context::RequestContext;
@@ -227,10 +227,38 @@ async fn a_folder_scoped_credential_lists_only_its_folder() {
     assert_eq!(keys(&after), Vec::<String>::new());
     let flat = tree.list_as(&scoped, req("", false, None, 100)).await;
     assert_eq!(keys(&flat), ["a/b", "a/c/d"]);
-    let outside = tree.list_as(&scoped, req("a-", false, None, 100)).await;
-    assert_eq!(keys(&outside), Vec::<String>::new());
     let inside = tree.list_as(&scoped, req("a/c/", false, None, 100)).await;
     assert_eq!(keys(&inside), ["a/c/d"]);
+}
+
+#[tokio::test]
+async fn a_folder_scoped_credential_is_denied_a_prefix_outside_its_folder() {
+    let tree = Tree::new().await;
+    let a = tree.sample().await;
+    let scoped = tree.world.principal(
+        "alice",
+        CredentialScope {
+            read_only: false,
+            root: Some(a.id),
+        },
+    );
+    let bucket = resolve_bucket(&tree.services, &scoped, "personal", Protocol::S3)
+        .await
+        .unwrap();
+    for prefix in ["a-", "b/", "z"] {
+        let err = list_objects(
+            &tree.services,
+            &scoped,
+            &bucket,
+            req(prefix, true, None, 10),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Forbidden, "prefix {prefix}");
+    }
+    let denied = tree.world.uow.events_of(EventKind::AuthzDenied).await;
+    assert_eq!(denied.len(), 3);
+    assert_eq!(denied[0].payload["operation"], "s3.list_objects_v2");
 }
 
 #[tokio::test]

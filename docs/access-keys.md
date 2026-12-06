@@ -94,7 +94,7 @@ The s3 and dav roles authenticate the same way, each with its own authenticator 
    - S3 answers `InvalidAccessKeyId`.
    - WebDAV answers `401` with a Basic challenge.
 2. **Checks the secret.**
-   - S3: the role verifies the SigV4 signature with the unsealed secret.
+   - S3: the role verifies the SigV4 signature with the unsealed secret, from the `Authorization` header or from the query string of a presigned URL. A presigned URL goes through these same steps on every use, so revoking or expiring its key, or the key's scope, applies to URLs already handed out; its `X-Amz-Expires` may not exceed seven days. Presigned URLs reach Rustdrive's S3 gateway, which decrypts as for any request, never RustFS directly.
    - WebDAV: the password is checked against its Argon2id hash.
 3. **Reads the owner's product roles from Pyloros.** `GET /api/v1/users/{user_id}/roles` uses the service client of `authz.pyloros.{url, client_id, client_secret}`, which needs `roles:read`. Only the roles bound to the tenant's organization (`org_roles`) count. Global roles never authorize a credential, because the role read cannot tell which organization is the user's primary one, the only one a token applies them to. Grant product roles per organization; a user removed from the organization loses every credential in that tenant. Answers are cached for 60 s per user.
    - A user with no role left is refused as unauthenticated.

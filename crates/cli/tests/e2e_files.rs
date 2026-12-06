@@ -424,8 +424,15 @@ async fn mv_of_a_read_only_file_exits_4_with_the_problem() {
         ])
         .await;
     let err: serde_json::Value = serde_json::from_str(&json.err).unwrap();
-    assert_eq!(err["error"]["exitCode"], 4);
-    assert_eq!(err["error"]["message"], DENIED);
+    assert_eq!((&err["exitCode"], &err["status"]), (&4.into(), &403.into()));
+    assert_eq!(
+        format!(
+            "{}: {}",
+            err["title"].as_str().unwrap(),
+            err["detail"].as_str().unwrap()
+        ),
+        DENIED
+    );
     assert_eq!(cli.run(&["ls", &format!("{name}:/")]).await.out, "a.txt\n");
 }
 

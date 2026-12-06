@@ -92,7 +92,8 @@ async fn a_tampered_chain_exits_6_naming_the_first_bad_sequence() {
     assert_eq!(json.exit, Exit::VerificationFailed);
     assert_eq!(json.json()["firstFailedSeq"], 4);
     let error: serde_json::Value = serde_json::from_str(&json.err).unwrap();
-    assert_eq!(error["error"]["exitCode"], 6);
+    assert_eq!(error["exitCode"], 6);
+    assert_eq!(error["title"], "Verification failed");
 
     // `--from` reaches the server: a range starting after the bad entry checks only the
     // entries from there on, anchored on the entry before, and passes.

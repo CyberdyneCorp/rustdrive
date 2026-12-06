@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: SigV4 authentication
-The S3 endpoint SHALL authenticate every request with AWS Signature Version 4, using Rustdrive-issued access keys. Unsigned (anonymous) requests SHALL be refused.
+The S3 endpoint SHALL authenticate every request with AWS Signature Version 4, using Rustdrive-issued access keys, signed either in the `Authorization` header or in the query string (a presigned URL). Unsigned (anonymous) requests SHALL be refused.
 
 #### Scenario: Valid signature
 - **WHEN** a client signs a request with an active access key and correct secret
@@ -18,6 +18,21 @@ The S3 endpoint SHALL authenticate every request with AWS Signature Version 4, u
 #### Scenario: Anonymous request
 - **WHEN** a request carries no signature
 - **THEN** the system SHALL respond `403 AccessDenied`
+
+### Requirement: Presigned URLs
+A presigned URL SHALL be verified on every use like a header signature: its access key SHALL be looked up again, so the key's revocation, expiry and scope apply to URLs already handed out. `X-Amz-Expires` SHALL be at most seven days. Presigned URLs SHALL reach the S3 gateway, which decrypts as for any request; presigned URLs straight to RustFS remain reserved for published plaintext (D8).
+
+#### Scenario: Presigned URL after revocation
+- **WHEN** a client uses a presigned URL whose access key was revoked after the URL was made
+- **THEN** the system SHALL respond `403 InvalidAccessKeyId` and return no content
+
+#### Scenario: Presigned URL outside the key's scope
+- **WHEN** a presigned URL made with a key limited to folder `F` names an object outside `F`
+- **THEN** the system SHALL refuse it as it refuses that key's signed requests
+
+#### Scenario: Presigned URL validity
+- **WHEN** a presigned URL has expired, or its `X-Amz-Expires` exceeds seven days
+- **THEN** the system SHALL refuse it
 
 ### Requirement: Bucket and key mapping
 Each drive the user can read SHALL appear as a bucket, named by the drive's slug (unique in the tenant, DNS-compatible, kept across renames); the caller's own personal drive SHALL be the bucket `personal`, and other users' personal drives SHALL NOT be buckets. A tenant admin SHALL be able to define a bucket alias that maps to a folder. An object key SHALL be the `/`-separated path of a file under the bucket root. ListBuckets SHALL return only buckets whose root the caller can read.
@@ -36,7 +51,7 @@ Each drive the user can read SHALL appear as a bucket, named by the drive's slug
 - **THEN** the system SHALL respond `404 NoSuchBucket` and SHALL NOT reveal that the drive exists
 
 ### Requirement: Listing with prefix and delimiter
-ListObjectsV2 SHALL support `prefix`, `delimiter=/`, `max-keys`, `continuation-token` and `start-after`. With `delimiter=/` it SHALL return direct children as objects and subfolders as common prefixes. Results SHALL include only nodes the caller can read and SHALL exclude trashed nodes.
+ListObjectsV2 SHALL support `prefix`, `delimiter=/`, `max-keys`, `continuation-token` and `start-after`, and ListObjects (version 1) `prefix`, `delimiter=/`, `max-keys` and `marker`. An empty `delimiter` or `continuation-token` SHALL count as absent. With `delimiter=/` it SHALL return direct children as objects and subfolders as common prefixes. Results SHALL include only nodes the caller can read and SHALL exclude trashed nodes.
 
 #### Scenario: Folder-style listing
 - **WHEN** a client lists bucket `team-docs` with `prefix=reports/` and `delimiter=/`
@@ -51,8 +66,12 @@ ListObjectsV2 SHALL support `prefix`, `delimiter=/`, `max-keys`, `continuation-t
 - **WHEN** a listing has more results than `max-keys`
 - **THEN** the response SHALL set `IsTruncated=true` and a `NextContinuationToken` that returns the next page
 
+#### Scenario: Version-one pagination
+- **WHEN** a ListObjects (version 1) listing has more results than `max-keys`
+- **THEN** the response SHALL set `IsTruncated=true` and a `NextMarker` that, sent as `marker`, returns the next page
+
 ### Requirement: Object read operations
-GetObject and HeadObject SHALL return the current version's decrypted bytes and metadata. GetObject SHALL support `Range`, `If-Match`, `If-None-Match`, `If-Modified-Since` and `If-Unmodified-Since`. The ETag SHALL be stable for a given version.
+GetObject and HeadObject SHALL return the current version's decrypted bytes and metadata. GetObject SHALL support `Range`, `If-Match`, `If-None-Match`, `If-Modified-Since` and `If-Unmodified-Since`; a `304 Not Modified` SHALL carry the `ETag` and `Last-Modified` headers. The ETag SHALL be stable for a given version.
 
 #### Scenario: Ranged read
 - **WHEN** a client sends GetObject with `Range: bytes=1048576-2097151`
@@ -91,8 +110,12 @@ PutObject SHALL create the file (and missing parent folders) or add a new versio
 - **WHEN** a client copies a 1 GB object to another key
 - **THEN** the new file's version SHALL reference the same blob, without the bytes being uploaded again
 
+#### Scenario: DeleteObjects key limit
+- **WHEN** a DeleteObjects request names more than 1000 keys
+- **THEN** the system SHALL respond `400 MalformedXML` and delete none of them
+
 ### Requirement: Multipart upload
-The S3 endpoint SHALL support CreateMultipartUpload, UploadPart, UploadPartCopy, CompleteMultipartUpload, AbortMultipartUpload, ListParts and ListMultipartUploads. Upload state SHALL survive a restart of the node that started it, and any node SHALL accept further parts. Incomplete uploads SHALL be aborted after a configurable expiry.
+The S3 endpoint SHALL support CreateMultipartUpload, UploadPart, UploadPartCopy, CompleteMultipartUpload, AbortMultipartUpload, ListParts and ListMultipartUploads. UploadPartCopy SHALL refuse a source range outside the source object with `416 InvalidRange`. Upload state SHALL survive a restart of the node that started it, and any node SHALL accept further parts. Incomplete uploads SHALL be aborted after a configurable expiry.
 
 #### Scenario: Parts on different nodes
 - **WHEN** a client uploads part 1 to node A and part 2 to node B, then completes the upload on node A
@@ -122,11 +145,19 @@ PutObjectTagging, GetObjectTagging and DeleteObjectTagging SHALL read and write 
 - **THEN** the system SHALL respond `403` and the tags SHALL be unchanged
 
 ### Requirement: Unsupported operations fail explicitly
-Operations outside the supported set (bucket policies, ACL writes, object lock, lifecycle, replication, versioning configuration) SHALL return `501 NotImplemented`, never a silent success.
+Operations outside the supported set (bucket policies, ACL writes, object lock, lifecycle, replication, versioning configuration) SHALL return `501 NotImplemented`, never a silent success. PutObject, CopyObject and CreateMultipartUpload SHALL accept the canned ACL `private` as a no-op and SHALL refuse any other `x-amz-acl` value and any `x-amz-grant-*` header with `501 NotImplemented`, writing nothing.
 
 #### Scenario: Bucket policy write
 - **WHEN** a client calls PutBucketPolicy
 - **THEN** the system SHALL respond `501 NotImplemented`
+
+#### Scenario: Public canned ACL on a write
+- **WHEN** a client puts an object with `x-amz-acl: public-read`
+- **THEN** the system SHALL respond `501 NotImplemented` and SHALL NOT create the object
+
+#### Scenario: Private canned ACL on a write
+- **WHEN** a client puts an object with `x-amz-acl: private`
+- **THEN** the object SHALL be written as without the header
 
 ### Requirement: Client compatibility
 The S3 endpoint SHALL pass the project's selected ceph/s3-tests subset and the rclone, aws-cli and mc smoke suites in CI.

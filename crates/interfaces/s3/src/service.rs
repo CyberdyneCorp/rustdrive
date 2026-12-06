@@ -24,9 +24,10 @@ use s3s::dto::{
     GetBucketLocationOutput, GetObjectInput, GetObjectOutput, GetObjectTaggingInput,
     GetObjectTaggingOutput, HeadBucketInput, HeadBucketOutput, HeadObjectInput, HeadObjectOutput,
     ListBucketsInput, ListBucketsOutput, ListMultipartUploadsInput, ListMultipartUploadsOutput,
-    ListObjectsV2Input, ListObjectsV2Output, ListPartsInput, ListPartsOutput, PutObjectInput,
-    PutObjectOutput, PutObjectTaggingInput, PutObjectTaggingOutput, UploadPartCopyInput,
-    UploadPartCopyOutput, UploadPartInput, UploadPartOutput,
+    ListObjectsInput, ListObjectsOutput, ListObjectsV2Input, ListObjectsV2Output, ListPartsInput,
+    ListPartsOutput, PutObjectInput, PutObjectOutput, PutObjectTaggingInput,
+    PutObjectTaggingOutput, UploadPartCopyInput, UploadPartCopyOutput, UploadPartInput,
+    UploadPartOutput,
 };
 use s3s::service::S3ServiceBuilder;
 use s3s::{S3, S3Error, S3ErrorCode, S3Request, S3Response, S3Result};
@@ -146,11 +147,17 @@ pub fn router(gateway: S3Gateway) -> Router {
     })
 }
 
-/// The s3s settings: signatures must name `s3.region`. Configuration validation refuses a
-/// region s3s cannot parse; one that still gets here leaves the region unchecked, and is
-/// logged.
+/// The longest a presigned URL may stay valid (`X-Amz-Expires`), as S3 allows: seven days. A
+/// presigned URL is checked like a signed header on every request, so revoking or expiring its
+/// key, or narrowing its scope, takes effect on the URL's next use.
+pub const PRESIGNED_URL_MAX_EXPIRES_SECS: u32 = 7 * 24 * 60 * 60;
+
+/// The s3s settings: signatures must name `s3.region`, and presigned URLs may not outlive
+/// [`PRESIGNED_URL_MAX_EXPIRES_SECS`]. Configuration validation refuses a region s3s cannot
+/// parse; one that still gets here leaves the region unchecked, and is logged.
 fn s3s_config(settings: &S3Settings) -> S3Config {
     let mut config = S3Config::default();
+    config.presigned_url_max_expires_secs = PRESIGNED_URL_MAX_EXPIRES_SECS;
     config.expected_region = settings.region.parse().ok();
     if config.expected_region.is_none() {
         tracing::warn!(region = %settings.region, "s3.region is not a valid region name");
@@ -230,6 +237,13 @@ impl S3 for S3Gateway {
         req: S3Request<GetBucketLocationInput>,
     ) -> S3Result<S3Response<GetBucketLocationOutput>> {
         buckets::get_bucket_location(self, req).await
+    }
+
+    async fn list_objects(
+        &self,
+        req: S3Request<ListObjectsInput>,
+    ) -> S3Result<S3Response<ListObjectsOutput>> {
+        list::list_objects(self, req).await
     }
 
     async fn list_objects_v2(

@@ -7,6 +7,11 @@
 //!     [<admin token file>]
 //! ```
 //!
+//! The subjects are `smoke-user` and `smoke-admin`, or the values of `TEST_ISSUER_MEMBER` and
+//! `TEST_ISSUER_ADMIN`. Access keys and app passwords need UUID subjects, because Rustdrive's
+//! role lookup (`auth-pyloros`, `roles.rs`) asks Pyloros only about those (`tests/s3/serve.sh`
+//! sets them).
+//!
 //! The member token file appears last, once the issuer answers (written to a temporary name,
 //! then renamed), so a script can wait for it. The process serves until it is killed.
 
@@ -33,18 +38,25 @@ fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(listen).with_context(|| format!("bind {listen}"))?;
     let issuer = issuer::TestIssuer::start(listener);
     if let Some(admin_file) = admin_file {
-        write_token(
-            admin_file,
-            &issuer.admin_token("smoke-admin", org, TOKEN_LIFETIME),
-        )?;
+        let admin = subject("TEST_ISSUER_ADMIN", "smoke-admin");
+        write_token(admin_file, &issuer.admin_token(&admin, org, TOKEN_LIFETIME))?;
     }
+    let member = subject("TEST_ISSUER_MEMBER", "smoke-user");
     write_token(
         token_file,
-        &issuer.member_token("smoke-user", org, TOKEN_LIFETIME),
+        &issuer.member_token(&member, org, TOKEN_LIFETIME),
     )?;
     loop {
         std::thread::park();
     }
+}
+
+/// The subject named by the environment variable `var`, else `default`.
+fn subject(var: &str, default: &str) -> String {
+    std::env::var(var)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default.to_owned())
 }
 
 /// Writes `token` to `file` through a temporary name, so the file appears complete.

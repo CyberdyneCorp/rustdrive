@@ -7,6 +7,7 @@
 mod buckets;
 mod list;
 mod objects;
+mod presigned;
 mod sign;
 
 use std::net::SocketAddr;

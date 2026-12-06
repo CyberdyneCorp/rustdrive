@@ -18,7 +18,13 @@ pub async fn abort_multipart(
     principal: &Principal,
     upload: &UploadRef,
 ) -> Result<(), AppError> {
-    let upload = owned(s, principal, upload, Scope::Write).await?;
+    let upload = owned(
+        s,
+        principal,
+        upload,
+        (Scope::Write, "s3.abort_multipart_upload"),
+    )
+    .await?;
     if forget_upload(&*s.uow, &*s.blobs, &upload).await? {
         Ok(())
     } else {
@@ -43,7 +49,7 @@ pub async fn list_parts(
     marker: u16,
     max: usize,
 ) -> Result<PartList, AppError> {
-    let upload = owned(s, principal, upload, Scope::Read).await?;
+    let upload = owned(s, principal, upload, (Scope::Read, "s3.list_parts")).await?;
     let mut tx = s.uow.begin().await?;
     let all = tx.s3_multipart().parts(upload.tenant, upload.id).await?;
     drop(tx);

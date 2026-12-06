@@ -36,7 +36,7 @@ use rustdrive_application::usecases::dav_locks::{self, Discovered, LockRequest};
 use rustdrive_application::usecases::object_paths::Resolved;
 use rustdrive_application::{AppError, ErrorCode, Services};
 use rustdrive_domain::{DavLock, LockDepth, LockScope, NodeId, Timestamp};
-use xmltree::{Element, EmitterConfig};
+use xmltree::{Element, EmitterConfig, Namespace};
 
 use crate::handler::{DavGateway, error_response};
 
@@ -292,8 +292,18 @@ fn ancestor(path: &DavPath, levels: usize) -> DavPath {
     (0..levels.min(depth)).fold(path.clone(), |p, _| p.parent())
 }
 
-/// The `DAV:owner` element as stored text, if it fits.
+/// The `DAV:owner` element as stored text, if it fits. dav-server renames the element `D:owner`
+/// without declaring `D`, which a request in the default namespace (`<lockinfo xmlns="DAV:">`,
+/// as litmus and neon send) never declared either; the declaration is added here, or the stored
+/// text would not parse back and discovery would lose the owner.
 fn owner_xml(owner: &Element) -> Option<String> {
+    let mut owner = owner.clone();
+    if let (Some(prefix), Some(uri)) = (owner.prefix.clone(), owner.namespace.clone()) {
+        owner
+            .namespaces
+            .get_or_insert_with(Namespace::empty)
+            .force_put(prefix, uri);
+    }
     let mut out = Vec::new();
     let config = EmitterConfig::new().write_document_declaration(false);
     owner.write_with_config(&mut out, config).ok()?;
@@ -461,6 +471,21 @@ mod tests {
         assert_eq!(back.name, "owner");
         let href = back.get_child("href").unwrap();
         assert_eq!(href.get_text().as_deref(), Some("mailto:a@example.com"));
+    }
+
+    /// litmus `locks/discover`: the owner of a lock taken in the default namespace came back
+    /// empty, because the stored `<D:owner xmlns="DAV:">` left `D` unbound.
+    #[test]
+    fn owner_elements_in_the_default_namespace_survive_storage() {
+        let lockinfo = br"<lockinfo xmlns='DAV:'><owner>litmus test suite</owner></lockinfo>";
+        let tree = Element::parse(&lockinfo[..]).unwrap();
+        let mut owner = tree.get_child("owner").unwrap().clone();
+        owner.prefix = Some("D".to_owned()); // what dav-server's LOCK handler does
+        let stored = owner_xml(&owner).unwrap();
+        let back = parse_owner(&stored).expect("the stored owner parses");
+        assert_eq!(back.name, "owner");
+        assert_eq!(back.namespace.as_deref(), Some("DAV:"));
+        assert_eq!(back.get_text().as_deref(), Some("litmus test suite"));
     }
 
     #[test]

@@ -163,6 +163,16 @@ impl rustdrive_tui::remote::Remote for PanickingRemote {
         self.0.personal_root().await
     }
 
+    // The other start-up commands answer like the fake: left to the trait's `unsupported`
+    // defaults they post Error notices that race the listing's Warning for the notice slot.
+    async fn me(&self) -> remote::RemoteResult<remote::Caller> {
+        self.0.me().await
+    }
+
+    async fn load_queue(&self) -> remote::RemoteResult<Vec<remote::Transfer>> {
+        self.0.load_queue().await
+    }
+
     async fn list_folder(
         &self,
         _folder: uuid::Uuid,

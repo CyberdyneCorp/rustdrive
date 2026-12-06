@@ -52,6 +52,18 @@ fn canonical_query(pairs: &[(&str, &str)]) -> String {
     encoded.join("&")
 }
 
+/// The `SigV4` date (`YYYYMMDD`) and timestamp (`YYYYMMDDTHHMMSSZ`) of `at`.
+fn timestamps(at: time::OffsetDateTime) -> (String, String) {
+    let date = format!("{:04}{:02}{:02}", at.year(), u8::from(at.month()), at.day());
+    let stamp = format!(
+        "{date}T{:02}{:02}{:02}Z",
+        at.hour(),
+        at.minute(),
+        at.second()
+    );
+    (date, stamp)
+}
+
 impl Signed {
     pub fn new(key: &str, secret: &str) -> Self {
         Self {
@@ -75,34 +87,14 @@ impl Signed {
         headers: &[(&str, &str)],
     ) -> Request<Body> {
         let query = canonical_query(query);
-        let now = time::OffsetDateTime::now_utc();
-        let date = format!(
-            "{:04}{:02}{:02}",
-            now.year(),
-            u8::from(now.month()),
-            now.day()
-        );
-        let stamp = format!(
-            "{date}T{:02}{:02}{:02}Z",
-            now.hour(),
-            now.minute(),
-            now.second()
-        );
+        let (date, stamp) = timestamps(time::OffsetDateTime::now_utc());
         let payload = hex(&Sha256::digest(b""));
         let signed_headers = "host;x-amz-content-sha256;x-amz-date";
         let canonical = format!(
             "{method}\n{path}\n{query}\nhost:{HOST}\nx-amz-content-sha256:{payload}\nx-amz-date:{stamp}\n\n{signed_headers}\n{payload}"
         );
         let scope = format!("{date}/{REGION}/s3/aws4_request");
-        let to_sign = format!(
-            "AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{}",
-            hex(&Sha256::digest(canonical.as_bytes()))
-        );
-        let mut signing = format!("AWS4{}", self.secret).into_bytes();
-        for part in [date.as_str(), REGION, "s3", "aws4_request"] {
-            signing = hmac(&signing, part);
-        }
-        let signature = hex(&hmac(&signing, &to_sign));
+        let signature = self.signature(&date, &stamp, &canonical);
         let uri = if query.is_empty() {
             path.to_owned()
         } else {
@@ -125,5 +117,48 @@ impl Signed {
             builder = builder.header(*name, *value);
         }
         builder.body(Body::empty()).unwrap()
+    }
+    /// A presigned URL (query-string `SigV4`) for `method` on `path`, signed at `at` and valid
+    /// for `expires` seconds, as a request carrying no `Authorization` header.
+    pub fn presigned(
+        &self,
+        method: &str,
+        path: &str,
+        at: time::OffsetDateTime,
+        expires: u64,
+    ) -> Request<Body> {
+        let (date, stamp) = timestamps(at);
+        let scope = format!("{date}/{REGION}/s3/aws4_request");
+        let credential = format!("{}/{scope}", self.key);
+        let expires = expires.to_string();
+        let query = canonical_query(&[
+            ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
+            ("X-Amz-Credential", &credential),
+            ("X-Amz-Date", &stamp),
+            ("X-Amz-Expires", &expires),
+            ("X-Amz-SignedHeaders", "host"),
+        ]);
+        let canonical = format!("{method}\n{path}\n{query}\nhost:{HOST}\n\nhost\nUNSIGNED-PAYLOAD");
+        let signature = self.signature(&date, &stamp, &canonical);
+        Request::builder()
+            .method(method)
+            .uri(format!("{path}?{query}&X-Amz-Signature={signature}"))
+            .header("host", HOST)
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    /// The `SigV4` signature of the canonical request `canonical`, made at `stamp` on `date`.
+    fn signature(&self, date: &str, stamp: &str, canonical: &str) -> String {
+        let scope = format!("{date}/{REGION}/s3/aws4_request");
+        let to_sign = format!(
+            "AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{}",
+            hex(&Sha256::digest(canonical.as_bytes()))
+        );
+        let mut signing = format!("AWS4{}", self.secret).into_bytes();
+        for part in [date, REGION, "s3", "aws4_request"] {
+            signing = hmac(&signing, part);
+        }
+        hex(&hmac(&signing, &to_sign))
     }
 }

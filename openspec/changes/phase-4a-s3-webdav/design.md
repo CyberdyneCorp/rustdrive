@@ -12,7 +12,7 @@ By the start of phase 4, phases 1–3 provide the application core: tree, upload
 - Client compatibility proven in CI (s3-tests subset, rclone/aws-cli/mc, litmus).
 
 **Non-Goals:**
-- Presigned URLs for private objects, bucket policies/ACLs, object lock, lifecycle, replication.
+- Presigned RustFS URLs for private objects (D8), bucket policies/ACLs, object lock, lifecycle, replication. Query-string SigV4 through the gateway is accepted as another form of the access key's signature (`s3-api` spec); a canned ACL other than `private` is refused with 501.
 - WebDAV Class 3, CalDAV/CardDAV.
 - Hooks on these paths. They come for free in phase 5 through the shared upload use case.
 

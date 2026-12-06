@@ -1,15 +1,19 @@
 name: CLI and MCP
 
-# Phase 4b (openspec/changes/phase-4b-mcp-cli, decisions C14 and C15):
+# Phase 4b (openspec/changes/phase-4b-mcp-cli, decisions C14 and C15). Its three jobs are
+# meant to be required status checks of `main` (branch protection; docs/ci.md):
 # - `termite-free`: the CLI and the client crate it is built on never depend on Termite (D10).
 # - `cli-e2e`: the CLI's end-to-end suite (crates/cli/tests/e2e_*.rs) against a served
 #   `api,worker` node, started the way scripts/smoke/run.sh starts it (the `test_issuer` example
-#   instead of Pyloros). The tests skip without RUSTDRIVE_TEST_SERVER; here it is always set.
+#   instead of Pyloros). Named steps first run the tests the exit gate names (tasks 3.1-3.8)
+#   through scripts/run_named_tests.sh, which fails if the served node's variables are unset or
+#   a named test is missing; then the whole suite, and the in-process half again over ReBAC.
 # - `mcp`: the MCP tool tests (crates/interfaces/mcp/tests/**), rmcp's client on the in-process
-#   router over fakes. Until 4b W1-CORE adds the `rustdrive-mcp` crate the job says so and
-#   passes; from then on it runs the suite.
-# New test files need no edit here. Phase 4b's exit gate adds the named steps that turn a skip
-# into a failure and makes this workflow a required check.
+#   router over fakes (also over ReBAC); then a served `api,mcp` node on PostgreSQL and RustFS:
+#   its authentication (mcp_role) and one call of each tool kind through the real adapters
+#   (mcp_tools_served: write, read, search, metadata, a resource, the scope gate, authz).
+# New test files need no edit here; renaming a named test fails its step until it is renamed
+# here too.
 
 on:
   pull_request:
@@ -59,7 +63,7 @@ jobs:
 
   cli-e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
@@ -130,8 +134,64 @@ jobs:
             echo "RUSTDRIVE_TEST_TOKEN=$(cat "$E2E_WORK/token")"
             echo "RUSTDRIVE_TEST_ADMIN_TOKEN=$(cat "$E2E_WORK/admin-token")"
           } >> "$GITHUB_ENV"
+      # The exit gate's tests, by name (docs/ci.md). Each fails unless the served node's variables
+      # are set and every named test ran and passed; `::served` variants run against the node.
+      - name: Sign-in, whoami, sign-out and exit 3 (task 3.1)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_SERVER --require RUSTDRIVE_TEST_TOKEN \
+            --require RUSTDRIVE_TEST_ADMIN_TOKEN rustdrive-cli e2e_auth \
+            login_by_scripted_approval_then_whoami_then_logout a_denied_or_expired_code_stores_nothing \
+            commands_without_a_session_exit_3_and_name_login
+      - name: A 2 GiB upload resumed, mv and rm denied with exit 4 (task 3.2)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_SERVER --require RUSTDRIVE_TEST_TOKEN \
+            --require RUSTDRIVE_TEST_ADMIN_TOKEN rustdrive-cli e2e_files \
+            a_2_gib_upload_interrupted_resumes_from_the_servers_offset \
+            mv_of_a_read_only_file_exits_4_with_the_problem permanent_delete_without_manage_access_exits_4 \
+            rm_trashes_and_permanent_delete_needs_a_confirmation
+      - name: Share, link with expiry, file request, exit 4 without share rights (task 3.3)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_SERVER --require RUSTDRIVE_TEST_TOKEN \
+            --require RUSTDRIVE_TEST_ADMIN_TOKEN rustdrive-cli e2e_sharing \
+            share_user::served link_create::served request_create::served no_share_rights::served
+      - name: Metadata round trip from an argument, a file and stdin (task 3.4)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_SERVER --require RUSTDRIVE_TEST_TOKEN \
+            --require RUSTDRIVE_TEST_ADMIN_TOKEN rustdrive-cli e2e_meta \
+            set_from_stdin_then_get_prints_the_document set_from_an_argument_or_a_file_patch_and_rm
+      - name: Change feed restart without gap or duplicate, expired cursor exit 5 (task 3.5)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_SERVER --require RUSTDRIVE_TEST_TOKEN \
+            --require RUSTDRIVE_TEST_ADMIN_TOKEN rustdrive-cli e2e_changes \
+            follow_restart::served an_expired_cursor_is_exit_5_until_resync \
+            follow_with_resync_continues_after_an_expired_cursor
+      - name: Sync dry run changes nothing, a second run uploads nothing (task 3.6)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_SERVER --require RUSTDRIVE_TEST_TOKEN \
+            --require RUSTDRIVE_TEST_ADMIN_TOKEN rustdrive-cli e2e_sync \
+            a_dry_run_changes_nothing_and_a_second_run_uploads_nothing
+      - name: Audit verify, tamper fixture exit 6, non-admin exit 4 (task 3.7)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_SERVER --require RUSTDRIVE_TEST_TOKEN \
+            --require RUSTDRIVE_TEST_ADMIN_TOKEN rustdrive-cli e2e_audit \
+            intact::served non_admin::served a_tampered_chain_exits_6_naming_the_first_bad_sequence
+      - name: Every docs/cli.md example runs as documented (task 3.8)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_SERVER --require RUSTDRIVE_TEST_TOKEN \
+            --require RUSTDRIVE_TEST_ADMIN_TOKEN rustdrive-cli e2e_docs \
+            every_example_runs_as_documented every_command_has_an_example_and_a_json_shape \
+            the_exit_code_table_is_the_one_the_cli_uses
+      # The 2 GiB resume test ran in its named step; the full runs skip it to stay in the budget.
       - name: CLI end-to-end suite
-        run: cargo test --locked -p rustdrive-cli --tests --no-fail-fast
+        run: |
+          cargo test --locked -p rustdrive-cli --tests --no-fail-fast -- \
+            --skip a_2_gib_upload_interrupted_resumes_from_the_servers_offset
+      # Without RUSTDRIVE_TEST_SERVER the suites serve the API router over the fakes; with
+      # RUSTDRIVE_TEST_AUTHZ=rebac authorization goes through RebacAuthz on the in-memory graph.
+      - name: CLI end-to-end suite on fakes over ReBAC
+        run: |
+          env -u RUSTDRIVE_TEST_SERVER RUSTDRIVE_TEST_AUTHZ=rebac cargo test --locked -p rustdrive-cli --tests --no-fail-fast -- \
+            --skip a_2_gib_upload_interrupted_resumes_from_the_servers_offset
       - name: Server, issuer and RustFS logs
         if: failure()
         run: |
@@ -140,15 +200,49 @@ jobs:
 
   mcp:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
       - name: MCP tool tests (in-process router on fakes)
+        run: cargo test --locked -p rustdrive-mcp --tests --no-fail-fast
+      - name: MCP tool tests over ReBAC
+        run: RUSTDRIVE_TEST_AUTHZ=rebac cargo test --locked -p rustdrive-mcp --tests --no-fail-fast
+      - name: Start RustFS
         run: |
-          if ! cargo metadata --locked --no-deps --format-version 1 \
-            | jq -e '.packages | any(.name == "rustdrive-mcp")' > /dev/null; then
-            echo "::notice::rustdrive-mcp does not exist yet (phase 4b W1-CORE); no MCP tests to run"
-            exit 0
-          fi
-          cargo test --locked -p rustdrive-mcp --tests --no-fail-fast
+          docker run -d --name blob -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      # Real `serve --role api,mcp` processes on PostgreSQL and RustFS with the test issuer: 401
+      # with the metadata URL, an API-audience token refused, a `rustdrive-mcp` token listing tools;
+      # then the tools writing, reading, searching and refusing through the real adapters.
+      - name: The mcp role served by a node (tasks 2.1, 4.1)
+        env:
+          RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+          RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL --require RUSTDRIVE_CONFORMANCE_ENDPOINT \
+            rustdrive mcp_role the_mcp_role_authenticates_with_its_own_audience
+      - name: The MCP tools on a served node (task 4.1)
+        env:
+          RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+          RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL --require RUSTDRIVE_CONFORMANCE_ENDPOINT \
+            rustdrive mcp_tools_served the_tools_read_and_write_through_a_served_node

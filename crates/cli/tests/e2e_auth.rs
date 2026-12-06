@@ -213,7 +213,8 @@ async fn commands_without_a_session_exit_3_and_name_login() {
         .run(&["whoami", "--json", "--server", "http://127.0.0.1:9"])
         .await;
     let err: serde_json::Value = serde_json::from_str(&json.err).unwrap();
-    assert_eq!(err["error"]["exitCode"], 3);
+    assert_eq!(err["exitCode"], 3);
+    assert_eq!(err["title"], "Not signed in");
 }
 
 #[tokio::test]
