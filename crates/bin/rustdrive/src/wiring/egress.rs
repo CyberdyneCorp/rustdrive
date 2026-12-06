@@ -14,13 +14,6 @@ use crate::config::Config;
 // Linked now so W2-EGRESS fills its crate without editing the binary's manifest.
 use rustdrive_egress as _;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "W2-EGRESS and W2-DISPATCH wire it into their jobs"
-    )
-)]
 pub fn egress_client(config: &Config) -> Arc<dyn EgressClient> {
     if config.egress.is_relaxed() {
         tracing::warn!(
