@@ -7,7 +7,8 @@ name: Decentralized storage
 #   reproduce (offline, against its own repo in .compat/ipfs-repo). Runs every test named
 #   `ipfs_kubo_*`.
 # - `arweave`: arlocal installed with `npm ci` from tests/arweave/package-lock.json (every
-#   package checked by its lockfile integrity). Runs every test named `arlocal_*`.
+#   package checked by its lockfile integrity, except one git dependency check-lock.cjs holds to
+#   its commit). Runs every test named `arlocal_*`.
 # With RUSTDRIVE_KUBO_URL or RUSTDRIVE_ARLOCAL_URL set, a test whose service is missing fails
 # instead of skipping, so streams add tests without editing this workflow. Every download lives
 # in .compat/, outside target/ (the Rust cache restores target/).
