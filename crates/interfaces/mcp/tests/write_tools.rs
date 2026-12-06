@@ -580,7 +580,8 @@ async fn each_tool_needs_its_own_scope() {
         assert_eq!(agent.error_code("move", rename).await, "insufficient_scope");
     }
 
-    assert_eq!(events(&mcp.world).await, before);
+    // The gate records each refusal (`mcp.tool_denied`); nothing else is written.
+    assert_eq!(writes(&events(&mcp.world).await), writes(&before));
 }
 
 /// As in REST, who may not manage a node learns nothing from a malformed subject.
