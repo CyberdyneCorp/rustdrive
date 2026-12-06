@@ -46,7 +46,7 @@ The token's scopes decide which tools the client sees and may call; your permiss
 
 Start agents with `rustdrive:read` alone. A read-only agent can answer questions about your files but cannot change, move or share anything, and the tool list it sees has no write or share tools to be talked into. Grant `rustdrive:write` when you want an agent to file things for you, and `rustdrive:share` only to an agent you trust to decide who sees your content: share links and file requests work for anyone who holds their URL.
 
-How you choose depends on the client: clients that let you pick the scopes they request (the MCP Inspector's OAuth settings, a client registered with a `scope`) should ask for `rustdrive:read`; a client that asks for every scope the server offers gets all three, and Pyloros' consent page lists them before you allow it. To take access away, revoke the client's grant in Pyloros; its refresh token stops working.
+How you choose depends on the client: clients that let you pick the scopes they request (the MCP Inspector's OAuth settings, a client registered with a `scope`) should ask for `rustdrive:read`; a client that asks for every scope the server offers gets all three, and Pyloros' consent page lists them before you allow it. To take access away, revoke the client's grant in Pyloros: its refresh token stops working at once, but `/mcp` verifies access tokens locally against the issuer's keys, so an access token the client already holds keeps working until it expires (15 minutes on the dev stack's Pyloros; the token's `exp` claim says exactly).
 
 ## Tools
 
