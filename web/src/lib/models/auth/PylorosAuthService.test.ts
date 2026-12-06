@@ -38,7 +38,8 @@ describe('PylorosAuthService sign-in', () => {
 				'offline_access',
 				'rustdrive:read',
 				'rustdrive:write',
-				'rustdrive:share'
+				'rustdrive:share',
+				'rustdrive:admin'
 			])
 		);
 		expect(h.auth.isSignedIn()).toBe(false);

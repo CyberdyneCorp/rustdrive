@@ -10,10 +10,12 @@ import type { TransactionStore } from './transactionStore';
 
 /**
  * Scopes the web app asks for: the set deploy/pyloros/login.py uses, whose tokens carry the
- * `org_roles` claim the API reads. `offline_access` yields the rotating refresh token.
+ * `org_roles` claim the API reads, plus `rustdrive:admin` for the admin screens (Admin → Upload
+ * hooks): admin routes need that scope and the admin role or permission, so a member's token
+ * holding the scope still gets 403 there. `offline_access` yields the rotating refresh token.
  */
 export const DEFAULT_SCOPE =
-	'openid profile email roles offline_access rustdrive:read rustdrive:write rustdrive:share';
+	'openid profile email roles offline_access rustdrive:read rustdrive:write rustdrive:share rustdrive:admin';
 
 /** Refresh this long before the access token expires, so a request never carries a stale one. */
 const EXPIRY_MARGIN_MS = 30_000;
