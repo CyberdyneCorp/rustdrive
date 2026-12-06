@@ -29,13 +29,18 @@ test('a second browser sees a rename live', async ({ page, browser }) => {
 	try {
 		const other = await second.newPage();
 		await test.step('the second browser opens the same folder and streams changes', async () => {
-			const watching = other.waitForRequest((r) => r.url().startsWith(`${API_URL}/v1/changes/watch`));
+			// A failed stream (401, CORS, 5xx) would fall back to polling, which could still show the
+			// rename in time: require the stream itself to be open.
+			const watching = other.waitForResponse(
+				(r) => r.url().startsWith(`${API_URL}/v1/changes/watch`) && r.status() === 200
+			);
 			await other.goto('/');
 			await expect(other.getByTestId('user-name')).toBeVisible();
 			await openDriveRoot(other);
 			await openFolder(other, FOLDER);
 			await expect(row(other, FILE)).toBeVisible();
-			await watching;
+			const stream = await watching;
+			expect(stream.headers()['content-type']).toContain('text/event-stream');
 		});
 
 		await test.step('a rename in the first browser shows in the second without a reload', async () => {

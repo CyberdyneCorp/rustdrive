@@ -77,10 +77,22 @@ echo "rustdrive serve --role hooks: pid $(cat "$state/rustdrive-hooks.pid"), log
 echo $! > "$state/rustdrive.pid"
 echo "rustdrive serve: pid $(cat "$state/rustdrive.pid"), log $state/rustdrive.log"
 
+# The hooks role must be up too (a busy port or a leftover process would otherwise surface later
+# as a confusing hooks.spec failure): its pid alive and its listener accepting connections.
+hooks_up() {
+  kill -0 "$(cat "$state/rustdrive-hooks.pid")" 2> /dev/null &&
+    bash -c "exec 2> /dev/null 3<> /dev/tcp/${RUSTDRIVE_HOOKS__ENDPOINT/://}"
+}
+
 for _ in $(seq 60); do
   if curl -fsS "http://$RUSTDRIVE_API__LISTEN/readyz"; then
     echo
-    exit 0
+    if hooks_up; then
+      exit 0
+    fi
+    echo "rustdrive serve --role hooks is not up; log:" >&2
+    cat "$state/rustdrive-hooks.log" >&2
+    exit 1
   fi
   sleep 2
 done
