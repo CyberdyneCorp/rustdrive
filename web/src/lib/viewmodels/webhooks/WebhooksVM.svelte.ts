@@ -4,6 +4,7 @@ import { ApiError } from '$lib/models/problem';
 import { ErrorPresenterVM, type Timers } from '../ErrorPresenterVM.svelte';
 import { RootFolderPickerVM, type PickerDriveApi } from '../accessKeys/RootFolderPickerVM.svelte';
 import type { Clipboard } from '../share/shareSupport';
+import { lookUpFolderNames } from './folderNames';
 import { draftFromWebhook, EMPTY_WEBHOOK_DRAFT, filterFromDraft, webhookDraftProblem, type WebhookDraft } from './webhookDraft';
 import { WebhookDeliveriesVM } from './WebhookDeliveriesVM.svelte';
 
@@ -205,16 +206,9 @@ export class WebhooksVM {
 		this.draft = { ...EMPTY_WEBHOOK_DRAFT, folders: [], driveIds: [] };
 	}
 
-	/** Looks up the names of filter folders not named yet; one that fails stays unnamed (null). */
+	/** Names the filter folders not named yet; one that cannot be opened stays unnamed (null). */
 	async #nameFolders(): Promise<void> {
-		const ids = new Set(this.webhooks.flatMap((w) => w.filter.folderIds ?? []).filter((id) => !(id in this.folderNames)));
-		await Promise.all(
-			[...ids].map(async (id) => {
-				this.folderNames[id] = await this.#deps.files.getFile(id).then(
-					(file) => file.name,
-					() => null
-				);
-			})
-		);
+		const names = await lookUpFolderNames(this.#deps.files, this.webhooks.flatMap((w) => w.filter.folderIds ?? []), this.folderNames);
+		Object.assign(this.folderNames, names);
 	}
 }

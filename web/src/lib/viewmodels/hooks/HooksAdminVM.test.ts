@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { FakeDriveApi } from '$lib/models/drive/FakeDriveApi';
 import { FakeHooksApi } from '$lib/models/hooks/FakeHooksApi';
 import type { HooksApi } from '$lib/models/hooks/HooksApi';
-import { ADMIN_HOOKS, type HookTestResult } from '$lib/models/hooks/types';
+import { ADMIN_HOOKS, type HookRunResult, type HookTestResult } from '$lib/models/hooks/types';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { HooksAdminVM } from './HooksAdminVM.svelte';
 
@@ -80,7 +80,7 @@ describe('HooksAdminVM', () => {
 		expect(vm.uploadName).toBe('');
 
 		const result: HookTestResult = {
-			preCommit: { outcome: 'rejected', reason: 'executables are not allowed', metadata: { kind: 'pe' }, labels: [], annotations: [], logs: [{ level: 2, message: 'MZ header' }], fuel: 1200, durationMs: 4 },
+			preCommit: { outcome: 'rejected', reason: 'executables are not allowed', metadata: { kind: 'pe' } as unknown as HookRunResult['metadata'], labels: [], annotations: [], logs: [{ level: 2, message: 'MZ header' }], fuel: 1200, durationMs: 4 },
 			postCommit: null
 		};
 		fake.testResult = result;

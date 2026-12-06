@@ -2,6 +2,7 @@ import type { HooksApi } from '$lib/models/hooks/HooksApi';
 import { ADMIN_HOOKS, isHookName, type HookBinding, type HookComponent, type HookRun, type HookTestResult } from '$lib/models/hooks/types';
 import { ErrorPresenterVM, type Timers } from '../ErrorPresenterVM.svelte';
 import type { PickerDriveApi } from '../accessKeys/RootFolderPickerVM.svelte';
+import { lookUpFolderNames } from '../webhooks/folderNames';
 import { emptyBindingDraft, filterFromDraft, numberField } from './bindingDraft';
 import { BindingFormVM } from './BindingFormVM.svelte';
 import { HookBindingVM } from './HookBindingVM.svelte';
@@ -174,19 +175,10 @@ export class HooksAdminVM {
 		});
 	}
 
-	/** Looks up the names of filter folders not named yet; one that fails stays unnamed (null). */
+	/** Names the filter folders not named yet; one that cannot be opened stays unnamed (null). */
 	async #nameFolders(): Promise<void> {
-		const ids = new Set(
-			this.bindings.map((row) => row.binding.filter.folderId).filter((id): id is string => !!id && !(id in this.folderNames))
-		);
-		await Promise.all(
-			[...ids].map(async (id) => {
-				this.folderNames[id] = await this.#deps.files.getFile(id).then(
-					(file) => file.name,
-					() => null
-				);
-			})
-		);
+		const names = await lookUpFolderNames(this.#deps.files, this.bindings.map((row) => row.binding.filter.folderId), this.folderNames);
+		Object.assign(this.folderNames, names);
 	}
 }
 
