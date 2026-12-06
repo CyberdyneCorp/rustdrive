@@ -212,6 +212,14 @@ async fn shut_down(
     Ok(())
 }
 
+/// Ends every change stream when the listener stops accepting, so they never hold the drain.
+fn end_streams_at_stop(hub: WatchHub, lifecycle: Lifecycle) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        lifecycle.stopped().await;
+        hub.shutdown();
+    })
+}
+
 async fn run_api(
     config: &Config,
     db: Database,
@@ -223,14 +231,7 @@ async fn run_api(
     let app = wiring::app_state(config, &db, blob.clone())?;
     let bus = wiring::event_bus::event_bus(&db);
     let hub = WatchHub::new(bus, config.changes.watch_settings());
-    // Change streams end when the listener stops accepting, so they never hold the drain.
-    tokio::spawn({
-        let (hub, stopped) = (hub.clone(), lifecycle.clone().stopped());
-        async move {
-            stopped.await;
-            hub.shutdown();
-        }
-    });
+    end_streams_at_stop(hub.clone(), lifecycle.clone());
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(db), blob, Arc::new(identity)];
     let health = ApiState {
         probes,
@@ -329,5 +330,35 @@ async fn wait_for_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustdrive_application::fakes::{FakeEventBus, FakeWorld};
+    use rustdrive_application::usecases::changes::watch::{WatchRequest, WatchSettings};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_stop_signal_ends_open_change_streams() {
+        use futures::StreamExt;
+
+        let world = FakeWorld::new();
+        let hub = WatchHub::new(Arc::new(FakeEventBus::default()), WatchSettings::default());
+        let (stop_tx, stop) = watch::channel(false);
+        let lifecycle = Lifecycle {
+            draining: Arc::new(AtomicBool::new(false)),
+            stop,
+        };
+        let services = Arc::new(world.services.clone());
+        let open = hub.open(services, world.ctx("alice"), WatchRequest::default());
+        let mut stream = open.await.unwrap();
+        let task = end_streams_at_stop(hub, lifecycle);
+
+        stop_tx.send(true).unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(2), stream.next()).await;
+        assert!(end.expect("ended at once").is_none());
+        task.await.unwrap();
     }
 }
