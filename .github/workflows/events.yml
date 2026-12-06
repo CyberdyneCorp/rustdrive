@@ -1,0 +1,92 @@
+name: Events and hooks
+
+# Phase 5's exit gate on served nodes (openspec/changes/phase-5-events-hooks, tasks 1.5 and 7.1;
+# docs/ci.md). Rustdrive runs on the runner against PostgreSQL and RustFS; the `test_issuer`
+# example signs the tokens and answers the role read in place of Pyloros, so no secret is needed
+# and nothing in the product is bypassed.
+# - tests/events/two-nodes.sh: two `serve --role api` nodes on one database; a change stream on
+#   node A gets what node B commits within 2 s, and each node holds one LISTEN backend.
+# - tests/events/gate.sh: `serve --role hooks` alone and an `api,worker,s3,dav` node with the
+#   reject-executables example bound; an executable is rejected with the hook's reason through
+#   REST, S3 PutObject (aws-cli) and WebDAV PUT, and a webhook delivery verifies with the
+#   documented receiver example.
+# Pins: aws-cli with every transitive dependency by hash in tests/s3/requirements.txt (shared with
+# compat.yml). Everything the job installs or builds outside cargo lives in .compat/, outside
+# target/, which the Rust cache restores.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: events-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  EVENTS_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+  EVENTS_BLOB_ENDPOINT: http://127.0.0.1:9000
+
+jobs:
+  events:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      AWS: ${{ github.workspace }}/.compat/venv/bin/aws
+      EVENTS_HOOK_COMPONENT: ${{ github.workspace }}/.compat/hooks/reject-executables.wasm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/setup-rust
+      - name: Start RustFS
+        run: |
+          docker run -d --name blob -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      - name: Install aws-cli
+        run: |
+          python -m venv --clear .compat/venv
+          .compat/venv/bin/pip install --quiet --require-hashes -r tests/s3/requirements.txt
+          .compat/venv/bin/aws --version
+      - name: Check psql
+        run: psql --version
+      - name: Build the reject-executables hook
+        run: |
+          rustup target add wasm32-wasip2
+          cargo build --locked --release --target wasm32-wasip2 \
+            --manifest-path examples/hooks/reject-executables/Cargo.toml --target-dir .compat/hooks-target
+          mkdir -p .compat/hooks
+          cp .compat/hooks-target/wasm32-wasip2/release/reject_executables.wasm "$EVENTS_HOOK_COMPONENT"
+      - run: cargo build --locked -p rustdrive --bin rustdrive --example test_issuer
+      - name: Two api nodes share the change stream (task 1.5)
+        run: tests/events/two-nodes.sh
+      - name: Hooks, REST, S3, WebDAV and a webhook delivery (task 7.1)
+        run: tests/events/gate.sh
+      - name: RustFS logs
+        if: failure()
+        run: docker logs blob
