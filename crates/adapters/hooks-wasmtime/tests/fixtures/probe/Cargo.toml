@@ -1,0 +1,12 @@
+[package]
+name = "fixture-probe"
+description = "Does what the file's name says: accept, reject, spin, grow, trap, read, write, fetch, log."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen.workspace = true

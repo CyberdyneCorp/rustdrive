@@ -174,7 +174,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `hooks.token` | | hooks; any role with `hooks.endpoint` | Shared secret callers present to the hooks role (secret), at least 32 bytes; a blank value counts as unset. The hooks role refuses to start without it |
 | `hooks.token_file` | | | File holding `hooks.token` |
 | `hooks.fuel_per_run` | `5000000000` | | WebAssembly fuel one run may burn before it ends as `fuel_exhausted` |
-| `hooks.memory_bytes` | `67108864` | | Linear memory one run may grow to (64 MiB). From 1 MiB to 4 GiB |
+| `hooks.memory_bytes` | `67108864` | | Linear memory one run may grow to (64 MiB), counted over all its memories together. From 1 MiB to 4 GiB |
 | `hooks.pre_commit_budget_ms` | `2000` | | Wall-clock budget of one pre-commit run, which the upload waits for; past it the run ends as `timeout`. From `1` to `60000` |
 | `hooks.post_commit_budget_ms` | `30000` | | Wall-clock budget of one post-commit run. From `1` to `600000` |
 | `hooks.max_read_bytes` | `16777216` | | Most bytes of the file one run may read (16 MiB) |

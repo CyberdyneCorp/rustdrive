@@ -1,0 +1,19 @@
+# The runtime's test components (wasm32-wasip2), built by scripts/build_hooks.sh, which finds
+# each member by glob. Their own workspace outside the main one, with one lock file. wit-bindgen
+# is pinned to the version of the wit-bindgen CLI in .github/workflows/hooks.yml.
+[workspace]
+members = ["probe", "wrong-world", "socket-import"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+wit-bindgen = { version = "=0.64.0", default-features = false, features = ["macros", "realloc"] }
+
+[profile.release]
+opt-level = "s"
+debug = false
+strip = true

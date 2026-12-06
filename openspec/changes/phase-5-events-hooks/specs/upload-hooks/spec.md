@@ -80,11 +80,12 @@ Matching post-commit hooks SHALL run as background jobs after the commit. They S
 - **AND** a `hook.completed` event SHALL be written
 
 #### Scenario: Write outside its namespace
-- **WHEN** a hook calls `set-metadata` for a namespace other than its own
+- **WHEN** a hook calls `set-metadata` for a namespace other than its own (`set-metadata` takes no namespace, so a document whose top-level key names a `system.*` or `hook.*` namespace, such as `{"system.labels": ...}`, is such a call)
 - **THEN** the call SHALL return an error and nothing SHALL be written
+- **AND** any other key, dotted or not (`exif.make`), SHALL be data of the hook's own `hook.<name>` document
 
 ### Requirement: Sandbox isolation and limits
-Hooks SHALL run in a process separate from every API role. Each run SHALL have a fuel limit, an epoch deadline, a memory limit (default 64 MiB) and a cap on decrypted bytes read. Hooks SHALL have no filesystem access and no network access except the host `http-fetch` call, which SHALL go through the egress proxy with the same SSRF rules and tenant allowlist as webhooks.
+Hooks SHALL run in a process separate from every API role. Each run SHALL have a fuel limit, an epoch deadline, a memory limit (default 64 MiB, over all the run's linear memories together) and a cap on decrypted bytes read. Hooks SHALL have no filesystem access and no network access except the host `http-fetch` call, which SHALL go through the egress proxy with the same SSRF rules and tenant allowlist as webhooks.
 
 #### Scenario: Crash does not affect the API
 - **WHEN** a hook triggers a host-process crash
