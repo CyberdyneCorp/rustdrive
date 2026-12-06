@@ -201,8 +201,11 @@ fn principal(ctx: &RequestContext) -> Principal {
     }
 }
 
+/// Now, at the microsecond precision PostgreSQL keeps: Linux clocks give nanoseconds, so a
+/// lock read back would otherwise differ from the one written.
 fn now() -> Timestamp {
-    Timestamp::now_utc()
+    let t = Timestamp::now_utc();
+    t.replace_nanosecond(t.microsecond() * 1_000).unwrap()
 }
 
 impl World {
