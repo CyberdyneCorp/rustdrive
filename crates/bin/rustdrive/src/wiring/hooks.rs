@@ -36,6 +36,12 @@ pub fn hook_runner(config: &Config) -> Arc<dyn HookRunner> {
 }
 
 /// Registers `hook.post_commit` and `hooks.run_retention`.
+///
+/// The post-commit handler runs use cases, so it gets its own `Services`, built like the
+/// request roles' (`app_state`): the job registry is built before and apart from them, as
+/// for every other handler here, which also build their own ports. On a node that is both
+/// api and worker that is a second set of clients (blob store, KMS, Pyloros and its decision
+/// cache, rate limiter); sharing one would mean threading `Services` through the registry.
 pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyhow::Result<()> {
     let blobs: Arc<dyn BlobStore> = Arc::new(super::blob::blob_store(config)?);
     let services = super::services(config, db, blobs)?;
