@@ -11,12 +11,19 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bytes.workspace = true
 futures.workspace = true
+hex.workspace = true
+rustdrive-domain.workspace = true
 rustdrive-hooks-protocol.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 subtle.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "io-util", "rt"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "io-util", "rt", "time"] }
 tracing.workspace = true
 wasmtime.workspace = true
+wasmtime-wasi.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time", "test-util"] }
