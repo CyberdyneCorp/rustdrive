@@ -1,9 +1,8 @@
 //! The tenant egress allowlist (owned by W2-EGRESS; webhooks spec, decision C6 of phase 5),
-//! for callers with `rustdrive:admin` and the tenant admin role. Until W2-EGRESS lands the
-//! handlers answer 501.
+//! for callers with `rustdrive:admin` and the tenant admin role. A replacement is audited as
+//! `tenant.egress_updated`; an invalid entry is 400 and changes nothing.
 use axum::extract::State;
 use rustdrive_api_types::egress::EgressAllowlist;
-use rustdrive_application::AppError;
 use rustdrive_application::usecases::egress::allowlist;
 
 use crate::state::AppState;
@@ -26,8 +25,10 @@ pub(crate) async fn get_egress_allowlist(
     State(app): State<AppState>,
     RequireScope { ctx, .. }: RequireScope<Admin>,
 ) -> ApiResult<Json<EgressAllowlist>> {
-    allowlist::authorize(&app.services, &ctx, "egress.get").await?;
-    Err(AppError::not_implemented("egress.get").into())
+    let stored = allowlist::get_allowlist(&app.services, &ctx).await?;
+    Ok(Json(EgressAllowlist {
+        hosts: allowlist::host_strings(&stored),
+    }))
 }
 
 /// Replace the allowlist (`hosts: null` allows every public host, `[]` none).
@@ -46,8 +47,10 @@ pub(crate) async fn get_egress_allowlist(
 pub(crate) async fn put_egress_allowlist(
     State(app): State<AppState>,
     RequireScope { ctx, .. }: RequireScope<Admin>,
-    ApiJson(_body): ApiJson<EgressAllowlist>,
+    ApiJson(body): ApiJson<EgressAllowlist>,
 ) -> ApiResult<Json<EgressAllowlist>> {
-    allowlist::authorize(&app.services, &ctx, "egress.put").await?;
-    Err(AppError::not_implemented("egress.put").into())
+    let stored = allowlist::set_allowlist(&app.services, &ctx, body.hosts.as_deref()).await?;
+    Ok(Json(EgressAllowlist {
+        hosts: allowlist::host_strings(&stored),
+    }))
 }
