@@ -42,5 +42,5 @@ jsonschema.workspace = true
 [dev-dependencies]
 standardwebhooks.workspace = true
 # The reference verifier reads `http` headers.
-http = "1.6.0"
+http.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
