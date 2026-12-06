@@ -30,6 +30,7 @@ Status: phase 0 (foundations). The workspace, the role-based binary with health 
 | [docs/api/search.md](docs/api/search.md) | Search: the filter language, scope and authorization, pages, the `labels` and `metadata` expansions, with curl examples the CI smoke job runs |
 | [docs/api/annotations.md](docs/api/annotations.md) | Annotations: anchors, bodies, versions, resolve and reopen, events, with curl examples the CI smoke job runs |
 | [docs/keys.md](docs/keys.md) | KEK rotation and crypto-shredding |
+| [docs/hooks.md](docs/hooks.md) | Upload hooks: the WIT world, sandbox limits, and a guide to writing, testing and registering a hook, with three examples |
 | [docs/ci.md](docs/ci.md) | CI and nightly workflows, named exit-gate tests, smoke tests, the cognitive-complexity gate |
 | [deploy/README.md](deploy/README.md) | Local development stack: start, stop, reset, login |
 | [openspec/](openspec/) | Specs and change proposals (OpenSpec) |
