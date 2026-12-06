@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { FakeUploadService } from '$lib/models/upload/FakeUploadService';
-import { ApiError } from '$lib/models/problem';
+import { blobFileReader, FakeTusServer } from '$lib/models/upload/fakeTusServer';
+import { TusUploadService } from '$lib/models/upload/TusUploadService';
+import { UploadUrlStorage } from '$lib/models/upload/uploadStorage';
+import { ApiError, apiErrorFromResponse } from '$lib/models/problem';
+import { MemoryStorage } from '$lib/testing/memoryStorage';
 import { UploadQueueVM } from './UploadQueueVM.svelte';
 
 const file = (name: string, size = 100) => new File([new Uint8Array(size)], name);
@@ -82,6 +86,7 @@ describe('UploadQueueVM', () => {
 
 		expect(a!.status).toBe('failed');
 		expect(a!.error?.title).toBe('That is too large.');
+		expect(a!.rejection).toBeNull();
 
 		queue.resume(a!);
 		expect(a!.status).toBe('uploading');
@@ -122,5 +127,54 @@ describe('UploadQueueVM', () => {
 		queue.add([file('a', 100)], 'g');
 
 		expect(queue.entries.map((e) => e.status)).toEqual(['interrupted', 'uploading', 'uploading']);
+	});
+
+	describe('a file an upload hook rejects', () => {
+		const rejection = (reason: string) =>
+			JSON.stringify({ title: 'Upload rejected', status: 422, code: 'hook_rejected', reason });
+
+		it('is marked failed with the reason from the 422 of a simple upload', async () => {
+			const { service, queue, uploaded } = setup();
+			queue.add([file('setup.exe')], 'f');
+			const [entry] = queue.entries;
+			const response = new Response(rejection('executables are not allowed'), {
+				status: 422,
+				headers: { 'content-type': 'application/problem+json' }
+			});
+
+			service.started[0]!.events.onError(await apiErrorFromResponse(response));
+
+			expect(entry!.status).toBe('failed');
+			expect(entry!.rejection).toBe('executables are not allowed');
+			expect(entry!.error).toMatchObject({ status: 422, code: 'hook_rejected', retryable: false });
+			expect(uploaded).toEqual([]);
+
+			queue.resume(entry!);
+			expect(entry!.rejection).toBeNull();
+		});
+
+		it('is marked failed with the reason from the completing tus PATCH', async () => {
+			const server = new FakeTusServer();
+			server.intercept = (req) =>
+				req.method === 'PATCH'
+					? { status: 422, headers: { 'Content-Type': 'application/problem+json' }, body: rejection('missing invoice number') }
+					: undefined;
+			const service = new TusUploadService({
+				apiBaseUrl: 'https://api.example.com',
+				tokens: { accessToken: async () => 'token' },
+				urlStorage: new UploadUrlStorage(new MemoryStorage()),
+				retryDelays: [0],
+				transport: { httpStack: server, fileReader: blobFileReader }
+			});
+			const queue = new UploadQueueVM(service);
+
+			queue.add([file('invoice.pdf', 1024)], 'f');
+			const [entry] = queue.entries;
+
+			await expect.poll(() => entry!.status).toBe('failed');
+			expect(entry!.rejection).toBe('missing invoice number');
+			expect(entry!.error?.code).toBe('hook_rejected');
+			expect(await service.stored()).toEqual([]);
+		});
 	});
 });

@@ -3,6 +3,7 @@ import type { TokenSource } from '../auth/AuthService';
 import { ApiError } from '../problem';
 import { MemoryStorage } from '$lib/testing/memoryStorage';
 import { blobFileReader, FakeTusServer } from './fakeTusServer';
+import { hookRejectionReason } from './hookRejection';
 import { assertChunkSize, CHUNK_MULTIPLE, DEFAULT_CHUNK_SIZE, TusUploadService } from './TusUploadService';
 import type { UploadEvents } from './UploadService';
 import { UploadUrlStorage } from './uploadStorage';
@@ -222,6 +223,43 @@ describe('TusUploadService', () => {
 		const error = await ended;
 		expect(error).toBeInstanceOf(ApiError);
 		expect((error as ApiError).problem).toMatchObject({ title: 'Folder not found', code: 'not_found' });
+	});
+
+	it('reports a hook rejection of the completing PATCH with its reason, without retrying, and forgets the upload', async () => {
+		const { service, server, storage } = setup();
+		server.intercept = (req) =>
+			req.method === 'PATCH' && req.headers['Upload-Offset'] === String(10 * MiB)
+				? {
+						status: 422,
+						headers: { 'Content-Type': 'application/problem+json' },
+						body: JSON.stringify({ title: 'Upload rejected', status: 422, code: 'hook_rejected', reason: 'missing invoice number' })
+					}
+				: undefined;
+		const { events, ended } = recorder();
+
+		service.start(file(13 * MiB), { parentId: 'f' }, events);
+
+		const error = await ended;
+		expect(error).toBeInstanceOf(ApiError);
+		expect(hookRejectionReason(error)).toBe('missing invoice number');
+		expect(patches(server).map((r) => r.headers['Upload-Offset'])).toEqual(['0', String(10 * MiB)]);
+		// The server aborted it: nothing is left to resume after a reload.
+		expect(await service.stored()).toEqual([]);
+		expect(storage.length).toBe(0);
+	});
+
+	it('keeps an upload that failed for another reason, so it can resume', async () => {
+		const { service, server } = setup();
+		server.intercept = (req) =>
+			req.method === 'PATCH'
+				? { status: 422, headers: { 'Content-Type': 'application/problem+json' }, body: JSON.stringify({ title: 'Too deep', status: 422, code: 'depth_limit' }) }
+				: undefined;
+		const { events, ended } = recorder();
+
+		service.start(file(1024), { parentId: 'f' }, events);
+
+		expect(hookRejectionReason(await ended)).toBeNull();
+		expect(await service.stored()).toHaveLength(1);
 	});
 
 	it('never sends the token to another origin', async () => {
