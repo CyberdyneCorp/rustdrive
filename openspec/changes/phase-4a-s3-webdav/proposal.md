@@ -16,7 +16,7 @@ Most existing tools speak S3 or WebDAV, not Rustdrive's REST API: rclone, aws-cl
 
 ## Non-goals
 
-- Presigned S3 URLs for private content. Encryption rules them out (D8); presigned URLs exist only for published site assets in phase 6.
+- Presigned RustFS URLs for private content. Encryption rules them out (D8): stored bytes are ciphertext, so storage-level presigned URLs exist only for published site assets in phase 6. A presigned URL signed with a Rustdrive access key is different: it is query-string SigV4 authentication through the S3 gateway, which decrypts like any other request (see the `s3-api` spec).
 - S3 bucket policies, ACL APIs, object lock/WORM, versioning APIs, lifecycle rules and replication. Sharing stays in ReBAC (phase 2).
 - WebDAV Class 3, CalDAV/CardDAV, and the DAV quota properties beyond what clients need to mount.
 - Pre-commit upload hooks on S3/WebDAV writes. They arrive with phase 5 and apply automatically, because both protocols use the shared upload use case.

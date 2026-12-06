@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: SigV4 authentication
-The S3 endpoint SHALL authenticate every request with AWS Signature Version 4, using Rustdrive-issued access keys. Unsigned (anonymous) requests SHALL be refused.
+The S3 endpoint SHALL authenticate every request with AWS Signature Version 4, using Rustdrive-issued access keys, signed either in the `Authorization` header or in the query string (a presigned URL). Unsigned (anonymous) requests SHALL be refused.
 
 #### Scenario: Valid signature
 - **WHEN** a client signs a request with an active access key and correct secret
@@ -18,6 +18,21 @@ The S3 endpoint SHALL authenticate every request with AWS Signature Version 4, u
 #### Scenario: Anonymous request
 - **WHEN** a request carries no signature
 - **THEN** the system SHALL respond `403 AccessDenied`
+
+### Requirement: Presigned URLs
+A presigned URL SHALL be verified on every use like a header signature: its access key SHALL be looked up again, so the key's revocation, expiry and scope apply to URLs already handed out. `X-Amz-Expires` SHALL be at most seven days. Presigned URLs SHALL reach the S3 gateway, which decrypts as for any request; presigned URLs straight to RustFS remain reserved for published plaintext (D8).
+
+#### Scenario: Presigned URL after revocation
+- **WHEN** a client uses a presigned URL whose access key was revoked after the URL was made
+- **THEN** the system SHALL respond `403 InvalidAccessKeyId` and return no content
+
+#### Scenario: Presigned URL outside the key's scope
+- **WHEN** a presigned URL made with a key limited to folder `F` names an object outside `F`
+- **THEN** the system SHALL refuse it as it refuses that key's signed requests
+
+#### Scenario: Presigned URL validity
+- **WHEN** a presigned URL has expired, or its `X-Amz-Expires` exceeds seven days
+- **THEN** the system SHALL refuse it
 
 ### Requirement: Bucket and key mapping
 Each drive the user can read SHALL appear as a bucket, named by the drive's slug (unique in the tenant, DNS-compatible, kept across renames); the caller's own personal drive SHALL be the bucket `personal`, and other users' personal drives SHALL NOT be buckets. A tenant admin SHALL be able to define a bucket alias that maps to a folder. An object key SHALL be the `/`-separated path of a file under the bucket root. ListBuckets SHALL return only buckets whose root the caller can read.
@@ -130,11 +145,19 @@ PutObjectTagging, GetObjectTagging and DeleteObjectTagging SHALL read and write 
 - **THEN** the system SHALL respond `403` and the tags SHALL be unchanged
 
 ### Requirement: Unsupported operations fail explicitly
-Operations outside the supported set (bucket policies, ACL writes, object lock, lifecycle, replication, versioning configuration) SHALL return `501 NotImplemented`, never a silent success.
+Operations outside the supported set (bucket policies, ACL writes, object lock, lifecycle, replication, versioning configuration) SHALL return `501 NotImplemented`, never a silent success. PutObject, CopyObject and CreateMultipartUpload SHALL accept the canned ACL `private` as a no-op and SHALL refuse any other `x-amz-acl` value and any `x-amz-grant-*` header with `501 NotImplemented`, writing nothing.
 
 #### Scenario: Bucket policy write
 - **WHEN** a client calls PutBucketPolicy
 - **THEN** the system SHALL respond `501 NotImplemented`
+
+#### Scenario: Public canned ACL on a write
+- **WHEN** a client puts an object with `x-amz-acl: public-read`
+- **THEN** the system SHALL respond `501 NotImplemented` and SHALL NOT create the object
+
+#### Scenario: Private canned ACL on a write
+- **WHEN** a client puts an object with `x-amz-acl: private`
+- **THEN** the object SHALL be written as without the header
 
 ### Requirement: Client compatibility
 The S3 endpoint SHALL pass the project's selected ceph/s3-tests subset and the rclone, aws-cli and mc smoke suites in CI.
