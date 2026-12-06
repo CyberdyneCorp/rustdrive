@@ -10,10 +10,12 @@ pub mod blob;
 pub mod comment;
 pub mod credential;
 pub mod drive;
+pub mod egress;
 pub mod error;
 pub mod event;
 pub mod file_request;
 pub mod group;
+pub mod hook;
 pub mod ids;
 pub mod label;
 pub mod link;
@@ -29,6 +31,7 @@ pub mod tenant;
 pub mod tree;
 pub mod upload;
 pub mod version;
+pub mod webhook;
 
 pub use access::{Access, Permission, Role, Scope};
 pub use annotation::{Anchor, Annotation, AnnotationBody, Resolution, ensure_annotatable};
@@ -36,13 +39,19 @@ pub use blob::{Blob, BlobState, Locator};
 pub use comment::{Comment, CommentBody, thread_of};
 pub use credential::{Credential, CredentialKind, CredentialSecret, KeyId};
 pub use drive::{BucketAlias, Drive, DriveKind, DriveMember, DriveRole, DriveSlug};
+pub use egress::{BlockClass, EgressAllowlist, HostPattern};
 pub use error::{AnchorError, DomainError};
 pub use event::{Event, EventKind, EventSeq, FeedVisibility, NewEvent};
 pub use file_request::{FileRequest, RequestGone, RequestUpload, UploadLimits, UploadRefused};
 pub use group::{Group, GroupMember, GroupSummary, valid_group_name};
+pub use hook::{
+    HookBinding, HookComponent, HookFilter, HookRun, HookTrigger, RunOutcome, UploadFacts,
+    sanitize_reason,
+};
 pub use ids::{
-    AnnotationId, BlobId, CommentId, DriveId, FileRequestId, GroupId, JobId, LabelId, LinkId,
-    MultipartId, NodeId, OrgId, PermissionId, ReceiptId, SubjectId, TenantId, UploadId, VersionId,
+    AnnotationId, BlobId, CommentId, DeliveryId, DriveId, FileRequestId, GroupId, HookBindingId,
+    HookComponentId, HookRunId, JobId, LabelId, LinkId, MultipartId, NodeId, OrgId, PermissionId,
+    ReceiptId, SubjectId, TenantId, UploadId, VersionId, WebhookId,
 };
 pub use label::{Label, LabelColor, LabelName};
 pub use link::{LinkGone, LinkGrant, LinkRole, ShareLink, TokenHash, within_subtree};
@@ -65,6 +74,10 @@ pub use tenant::{Cipher, KekState, KekVersion, KeyRotation, RotationState, Tenan
 pub use tree::{DepthLimit, Placement};
 pub use upload::{CHUNK_MULTIPLE, Upload, UploadPart, UploadState, UploadTarget};
 pub use version::Version;
+pub use webhook::{
+    AttemptStatus, DeliveryState, DisabledReason, EventFacts, TargetUrl, Webhook, WebhookAttempt,
+    WebhookDelivery, WebhookFilter, WebhookStatus, retry_delay, webhook_id,
+};
 
 /// A point in time, always UTC.
 pub type Timestamp = time::OffsetDateTime;

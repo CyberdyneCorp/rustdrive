@@ -350,7 +350,11 @@ impl From<DomainError> for AppError {
             | DomainError::UnknownField
             | DomainError::InvalidCredential(_)
             | DomainError::InvalidSlug
-            | DomainError::InvalidLockToken => ErrorCode::InvalidRequest,
+            | DomainError::InvalidLockToken
+            | DomainError::InvalidWebhook(_)
+            | DomainError::UndeliverableKind(_)
+            | DomainError::InvalidHookBinding(_)
+            | DomainError::InvalidAllowlist(_) => ErrorCode::InvalidRequest,
         };
         let detail = match &err {
             // The node ID is the caller's own; still, keep details generic.

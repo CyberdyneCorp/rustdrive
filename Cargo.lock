@@ -4199,8 +4199,10 @@ dependencies = [
 name = "rustdrive-domain"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "proptest",
  "serde_json",
+ "sha2",
  "thiserror",
  "time",
  "uuid",
