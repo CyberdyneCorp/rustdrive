@@ -40,18 +40,72 @@ async function listPersonal({ id, secret }: Credential): Promise<{ ok: boolean; 
 	}
 }
 
-/** Everything the page could have persisted: web storage, cookies, IndexedDB and Cache Storage. */
+/**
+ * Everything the page could have persisted, contents included: web storage, cookies, every
+ * record of every IndexedDB object store, and every Cache Storage entry's URL and body.
+ */
 async function browserStorage(page: Page): Promise<string> {
-	const stored = await page.evaluate(async () => ({
-		local: Object.entries(localStorage),
-		session: Object.entries(sessionStorage),
-		cookies: document.cookie,
-		indexedDb: (await indexedDB.databases()).map((db) => db.name),
-		caches: await caches.keys()
-	}));
+	const stored = await page.evaluate(async () => {
+		const request = <T>(req: IDBRequest<T>) =>
+			new Promise<T>((resolve, reject) => {
+				req.onsuccess = () => resolve(req.result);
+				req.onerror = () => reject(req.error);
+			});
+		const indexedDb: unknown[] = [];
+		for (const { name } of await indexedDB.databases()) {
+			if (!name) continue;
+			const db = await request(indexedDB.open(name));
+			for (const store of Array.from(db.objectStoreNames)) {
+				const records = await request(db.transaction(store).objectStore(store).getAll());
+				indexedDb.push({ name, store, records });
+			}
+			db.close();
+		}
+		const cached: string[] = [];
+		for (const name of await caches.keys()) {
+			const cache = await caches.open(name);
+			for (const key of await cache.keys()) {
+				cached.push(key.url, (await (await cache.match(key))?.text()) ?? '');
+			}
+		}
+		return {
+			local: Object.entries(localStorage),
+			session: Object.entries(sessionStorage),
+			cookies: document.cookie,
+			indexedDb,
+			cached
+		};
+	});
 	const cookies = await page.context().cookies();
 	return JSON.stringify({ stored, cookies });
 }
+
+test('the storage reader sees IndexedDB records and cached response bodies', async ({ page }) => {
+	const canary = `canary-${Date.now().toString(36)}`;
+	// A document of the app's origin that runs no script, so nothing navigates away (the app
+	// itself sends a visitor without a session to sign in).
+	await page.goto('/config.json');
+	await page.evaluate(async (value) => {
+		const db = await new Promise<IDBDatabase>((resolve, reject) => {
+			const open = indexedDB.open('storage-reader-check');
+			open.onupgradeneeded = () => open.result.createObjectStore('values');
+			open.onsuccess = () => resolve(open.result);
+			open.onerror = () => reject(open.error);
+		});
+		await new Promise<void>((resolve, reject) => {
+			const tx = db.transaction('values', 'readwrite');
+			tx.objectStore('values').put({ nested: { value: `idb-${value}` } }, 'k');
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+		});
+		db.close();
+		const cache = await caches.open('storage-reader-check');
+		await cache.put('/storage-reader-check', new Response(`cache-${value}`));
+	}, canary);
+	const stored = await browserStorage(page);
+	expect(stored).toContain(`idb-${canary}`);
+	expect(stored).toContain(`cache-${canary}`);
+});
 
 test('an S3 key made in Settings lists a bucket with aws-cli until it is revoked', async ({ page }) => {
 	let credential: Credential = { id: '', secret: '' };
@@ -85,14 +139,20 @@ test('an S3 key made in Settings lists a bucket with aws-cli until it is revoked
 		const row = page.getByTestId('access-key').filter({ hasText: LABEL });
 		await expect(row).toBeVisible();
 		await row.getByRole('button', { name: `Revoke ${LABEL}` }).click();
-		await page.getByRole('alertdialog', { name: 'Revoke credential' }).getByRole('button', { name: 'Revoke' }).click();
+		await page
+			.getByRole('alertdialog', { name: 'Revoke credential' })
+			.getByRole('button', { name: 'Revoke' })
+			.click();
 		await expect(row).toHaveCount(0);
 	});
 
 	await test.step('the next aws-cli call fails', async () => {
 		// Revocation reaches the node's credential cache through the event bus (decision C4).
 		await expect
-			.poll(async () => (await listPersonal(credential)).ok, { timeout: 10_000, intervals: [0, 500, 1_000] })
+			.poll(async () => (await listPersonal(credential)).ok, {
+				timeout: 10_000,
+				intervals: [0, 500, 1_000]
+			})
 			.toBe(false);
 		const refused = await listPersonal(credential);
 		expect(refused.output).toMatch(/InvalidAccessKeyId|AccessDenied|SignatureDoesNotMatch/);
