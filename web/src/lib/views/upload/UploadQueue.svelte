@@ -17,6 +17,8 @@
 		cancelled: 'Cancelled',
 		interrupted: 'Interrupted: choose the file again to resume'
 	};
+
+	const statusText = (entry: UploadEntry) => (entry.rejection === null ? STATUS_TEXT[entry.status] : 'Rejected by an upload hook');
 </script>
 
 {#if queue.entries.length > 0}
@@ -27,8 +29,14 @@
 				<li data-testid="upload-entry">
 					<span class="name">{entry.name}</span>
 					<progress max="100" value={entry.percent} aria-label={`${entry.name} progress`}></progress>
-					<span class="status">{STATUS_TEXT[entry.status]} · {entry.percent}% of {formatSize(entry.size)}</span>
-					{#if entry.error}<span class="error">{entry.error.title}</span>{/if}
+					<span class="outcome" role="status">
+						<span class="status">{statusText(entry)} · {entry.percent}% of {formatSize(entry.size)}</span>
+						{#if entry.rejection !== null}
+							<span class="error" data-testid="upload-rejection">{entry.rejection}</span>
+						{:else if entry.error}
+							<span class="error">{entry.error.title}</span>
+						{/if}
+					</span>
 					{#if entry.status === 'uploading'}
 						<button type="button" onclick={() => void queue.pause(entry)}>Pause</button>
 					{/if}
@@ -64,6 +72,11 @@
 		gap: 0.5rem;
 		align-items: center;
 		margin-bottom: 0.25rem;
+	}
+	.outcome {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.5rem;
 	}
 	.name {
 		font-weight: 600;

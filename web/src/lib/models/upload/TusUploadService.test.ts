@@ -1,8 +1,10 @@
+import type { PreviousUpload } from 'tus-js-client';
 import { describe, expect, it } from 'vitest';
 import type { TokenSource } from '../auth/AuthService';
 import { ApiError } from '../problem';
 import { MemoryStorage } from '$lib/testing/memoryStorage';
 import { blobFileReader, FakeTusServer } from './fakeTusServer';
+import { hookRejectionReason } from './hookRejection';
 import { assertChunkSize, CHUNK_MULTIPLE, DEFAULT_CHUNK_SIZE, TusUploadService } from './TusUploadService';
 import type { UploadEvents } from './UploadService';
 import { UploadUrlStorage } from './uploadStorage';
@@ -68,6 +70,10 @@ function holdPatchAt(server: FakeTusServer, offset: number) {
 		}
 	};
 }
+
+/** The fingerprint part of a stored upload's key: `rustdrive.upload::<fingerprint>::<n>`. */
+const fingerprintOf = (upload: PreviousUpload) =>
+	upload.urlStorageKey.slice('rustdrive.upload::'.length, upload.urlStorageKey.lastIndexOf('::'));
 
 const patches = (server: FakeTusServer) => server.requests.filter((r) => r.method === 'PATCH');
 
@@ -222,6 +228,72 @@ describe('TusUploadService', () => {
 		const error = await ended;
 		expect(error).toBeInstanceOf(ApiError);
 		expect((error as ApiError).problem).toMatchObject({ title: 'Folder not found', code: 'not_found' });
+	});
+
+	it('reports a hook rejection of the completing PATCH with its reason, without retrying, and forgets the upload', async () => {
+		const { service, server, storage } = setup();
+		server.intercept = (req) =>
+			req.method === 'PATCH' && req.headers['Upload-Offset'] === String(10 * MiB)
+				? {
+						status: 422,
+						headers: { 'Content-Type': 'application/problem+json' },
+						body: JSON.stringify({ title: 'Upload rejected', status: 422, code: 'hook_rejected', reason: 'missing invoice number' })
+					}
+				: undefined;
+		const { events, ended } = recorder();
+
+		service.start(file(13 * MiB), { parentId: 'f' }, events);
+
+		const error = await ended;
+		expect(error).toBeInstanceOf(ApiError);
+		expect(hookRejectionReason(error)).toBe('missing invoice number');
+		expect(patches(server).map((r) => r.headers['Upload-Offset'])).toEqual(['0', String(10 * MiB)]);
+		// The server aborted it: nothing is left to resume after a reload.
+		expect(await service.stored()).toEqual([]);
+		expect(storage.length).toBe(0);
+	});
+
+	it('forgets only the rejected upload, not another stored upload of the same file', async () => {
+		const { service, server, storage } = setup();
+		const held = holdPatchAt(server, 0);
+		server.intercept = (req) =>
+			req.method === 'PATCH'
+				? {
+						status: 422,
+						headers: { 'Content-Type': 'application/problem+json' },
+						body: JSON.stringify({ title: 'Upload rejected', status: 422, code: 'hook_rejected', reason: 'no' })
+					}
+				: undefined;
+		const { events, ended } = recorder();
+		const same = file(1024);
+		service.start(same, { parentId: 'f' }, events);
+		await held.held;
+		const [rejected] = await service.stored();
+		const other = { size: 1024, metadata: { name: same.name, parentId: 'f' }, creationTime: 'then', urlStorageKey: '', parallelUploadUrls: null, uploadUrl: `${API}/v1/uploads/other` };
+		const urlStorage = new UploadUrlStorage(storage);
+		const [stored] = await urlStorage.findAllUploads();
+		await urlStorage.addUpload(fingerprintOf(stored!), other);
+
+		await held.release();
+		await ended;
+
+		const left = await service.stored();
+		expect(left.map((u) => u.url)).toEqual([`${API}/v1/uploads/other`]);
+		expect(rejected!.url).not.toBe(`${API}/v1/uploads/other`);
+	});
+
+	it('keeps an upload that failed for another reason, so it can resume', async () => {
+		const { service, server } = setup();
+		server.intercept = (req) =>
+			req.method === 'PATCH'
+				? { status: 422, headers: { 'Content-Type': 'application/problem+json' }, body: JSON.stringify({ title: 'Too deep', status: 422, code: 'depth_limit' }) }
+				: undefined;
+		const { events, ended } = recorder();
+
+		service.start(file(1024), { parentId: 'f' }, events);
+
+		expect(hookRejectionReason(await ended)).toBeNull();
+		expect(await service.stored()).toHaveLength(1);
 	});
 
 	it('never sends the token to another origin', async () => {
