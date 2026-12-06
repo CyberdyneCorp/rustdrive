@@ -26,4 +26,6 @@ wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 
 [dev-dependencies]
+# Builds core modules for the limiter's tests; the version wasmtime already locks.
+wasm-encoder = { version = "=0.258.3", default-features = false, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time", "test-util"] }

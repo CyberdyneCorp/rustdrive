@@ -4655,6 +4655,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "wasm-encoder",
  "wasmtime",
  "wasmtime-wasi",
 ]
