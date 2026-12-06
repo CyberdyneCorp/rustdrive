@@ -9,7 +9,11 @@
 //! - the connection drops or breaks the protocol before `Done` (the hooks role crashed or was
 //!   killed): outcome `crashed`;
 //! - no `Done` within the run's budget plus [`ClientSettings::grace`] (the hooks role hangs):
-//!   outcome `timeout`.
+//!   outcome `timeout`. A pre-commit run, which an upload request waits for, gets at most
+//!   [`PRE_COMMIT_GRACE`] of it.
+//!
+//! The hook's `log` lines reach only the run's report (a test run returns them), never the
+//! caller's own log: they may quote the tenant's decrypted content.
 //!
 //! A run's failure never takes the caller down: the connection is the only shared state.
 
@@ -33,6 +37,9 @@ use rustdrive_hooks_protocol::{
 use tokio::net::TcpStream;
 
 use crate::{fetch, metrics};
+
+/// The most grace a pre-commit run gets beyond its budget: an upload request waits for it.
+pub const PRE_COMMIT_GRACE: Duration = Duration::from_secs(1);
 
 /// How to reach the hooks role.
 #[derive(Clone)]
@@ -95,6 +102,14 @@ impl HooksClient {
         Self {
             settings: Arc::new(settings),
             egress,
+        }
+    }
+
+    /// The time beyond a run's budget the caller waits for `trigger`.
+    fn grace(&self, trigger: HookTrigger) -> Duration {
+        match trigger {
+            HookTrigger::PreCommit => self.settings.grace.min(PRE_COMMIT_GRACE),
+            HookTrigger::PostCommit | HookTrigger::Test => self.settings.grace,
         }
     }
 
@@ -193,10 +208,8 @@ impl HooksClient {
             WorkerMessage::HttpFetch { request } => CallerMessage::Fetched {
                 result: fetch::serve(&*self.egress, &run.allowlist, request).await,
             },
-            WorkerMessage::Log { level, message } => {
-                tracing::debug!(hook = run.hook.as_str(), level, message, "hook log");
-                return Ok(());
-            }
+            // Kept in the report the hooks role sends with `Done`, not in the caller's log.
+            WorkerMessage::Log { .. } => return Ok(()),
             other => {
                 return Err(Ended::Lost(format!(
                     "unexpected message during a run: {other:?}"
@@ -245,7 +258,7 @@ impl HookRunner for HooksClient {
         let mut conn = self.connect().await.inspect_err(|_| {
             metrics::record_unavailable(run.trigger);
         })?;
-        let deadline = run.limits.budget + self.settings.grace;
+        let deadline = run.limits.budget + self.grace(run.trigger);
         let ended = tokio::time::timeout(deadline, self.session(&mut conn, &run, host)).await;
         let report = match ended {
             Ok(Ok(report)) => report,
@@ -341,7 +354,21 @@ fn report_of(report: WireReport) -> RunReport {
 
 #[cfg(test)]
 mod tests {
+    use rustdrive_application::fakes::FakeEgress;
+
     use super::*;
+
+    #[test]
+    fn a_pre_commit_run_gets_at_most_a_second_of_grace() {
+        let settings = ClientSettings::new("127.0.0.1:1", "t".repeat(32));
+        let client = HooksClient::new(settings, Arc::new(FakeEgress::default()));
+        assert_eq!(client.grace(HookTrigger::PreCommit), PRE_COMMIT_GRACE);
+        assert_eq!(
+            client.grace(HookTrigger::PostCommit),
+            Duration::from_secs(5)
+        );
+        assert_eq!(client.grace(HookTrigger::Test), Duration::from_secs(5));
+    }
 
     #[test]
     fn every_wire_outcome_maps_to_its_run_outcome() {

@@ -4573,7 +4573,6 @@ dependencies = [
  "rustdrive-hooks-protocol",
  "serde_json",
  "tokio",
- "tracing",
  "uuid",
 ]
 
