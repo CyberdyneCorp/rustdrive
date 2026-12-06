@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::TryStreamExt;
-use rustdrive_domain::{Access, DriveId, EventKind, MetadataWriter, Node, NodeKind, UploadTarget};
+use rustdrive_domain::{
+    Access, DriveId, DriveRole, EventKind, MetadataWriter, Node, NodeKind, SubjectId, UploadTarget,
+};
 
 use super::*;
 use crate::content::naming::is_staging_key;
@@ -546,6 +548,79 @@ async fn bad_part_numbers_and_read_only_credentials_are_refused() {
     assert_eq!(err.code(), ErrorCode::Forbidden);
     let denials = env.world.uow.events_of(EventKind::AuthzDenied).await.len();
     assert_eq!(denials, 2);
+}
+
+/// A read-only credential is checked as `object_paths::authorize` checks it: when its user can
+/// no longer read where the upload goes, the upload is not in their namespace (`404`), not a
+/// read-only refusal (`403`).
+#[tokio::test]
+async fn a_read_only_credential_of_a_user_who_lost_access_gets_404() {
+    let env = env().await;
+    let s = &env.world.services;
+    let (team, root) = env.world.shared_drive("team", "alice").await;
+    env.world
+        .add_member(team.id, "bob", DriveRole::Member)
+        .await;
+    let bob = env.world.principal("bob", CredentialScope::UNRESTRICTED);
+    let cmd = NewMultipart {
+        root: root.clone(),
+        key: "a.txt".into(),
+        mime_type: None,
+        metadata: ObjectMetadata::default(),
+        expiry: WEEK,
+    };
+    let upload = create_multipart(s, &bob, cmd).await.unwrap();
+    env.world
+        .uow
+        .shared_state()
+        .lock()
+        .await
+        .drives
+        .members
+        .remove(&(team.id, SubjectId::new("bob")));
+    let reader = env.world.principal(
+        "bob",
+        CredentialScope {
+            read_only: true,
+            root: None,
+        },
+    );
+    let cmd = NewPart {
+        upload: UploadRef {
+            upload: upload.id,
+            root: root.id,
+            key: "a.txt".into(),
+        },
+        number: 1,
+        body: body(b"x"),
+    };
+    let err = upload_part(s, &reader, cmd).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotFound);
+    let denials = env.world.uow.events_of(EventKind::AuthzDenied).await.len();
+    assert_eq!(denials, 1);
+}
+
+/// A folder-scoped credential whose upload key no longer resolves (a file took a folder's
+/// place on its path) gets `404 NoSuchUpload`, and the refusal is audited.
+#[tokio::test]
+async fn an_unresolvable_key_is_outside_every_folder_and_audited() {
+    let env = env().await;
+    let s = &env.world.services;
+    let inside = ensure_folder(s, &env.alice, &env.root, "f/", "s3.put_object")
+        .await
+        .unwrap();
+    let upload = create(&env, "x/y.txt", ObjectMetadata::default()).await;
+    put(&env, "x", b"a file now").await;
+    let scoped = scoped_to(&env, &inside);
+    let cmd = NewPart {
+        upload,
+        number: 1,
+        body: body(b"x"),
+    };
+    let err = upload_part(s, &scoped, cmd).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotFound);
+    let denials = env.world.uow.events_of(EventKind::AuthzDenied).await.len();
+    assert_eq!(denials, 1);
 }
 
 async fn put(env: &Env, key: &str, data: &[u8]) -> crate::usecases::upload::Uploaded {
