@@ -16,7 +16,8 @@ pub(crate) fn problem_response(
     problem_with(status, code, detail, None)
 }
 
-/// [`problem_response`] with the code's extra member (`offset`, `violations` or `users`).
+/// [`problem_response`] with the code's extra member (`offset`, `violations`, `users`,
+/// `reason` or `mismatch`).
 pub(crate) fn problem_with(
     status: StatusCode,
     code: ErrorCode,
@@ -33,6 +34,8 @@ pub(crate) fn problem_with(
         offset: None,
         violations: None,
         users: None,
+        reason: None,
+        mismatch: None,
     };
     match extra {
         Some(ProblemExtra::Offset(at)) => problem.offset = u64::try_from(*at).ok(),
@@ -46,6 +49,8 @@ pub(crate) fn problem_with(
         Some(ProblemExtra::Users(users)) => {
             problem.users = Some(users.iter().map(|u| u.as_str().to_owned()).collect());
         }
+        Some(ProblemExtra::Reason(reason)) => problem.reason = Some(reason.clone()),
+        Some(ProblemExtra::Mismatch(mismatch)) => problem.mismatch = Some(mismatch.clone()),
         None => {}
     }
     let body = serde_json::to_vec(&problem).unwrap_or_default();

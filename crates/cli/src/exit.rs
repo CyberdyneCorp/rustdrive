@@ -217,6 +217,8 @@ mod tests {
             offset: None,
             violations: None,
             users: None,
+            reason: None,
+            mismatch: None,
         };
         let err = rustdrive_client::Error::Api(Box::new(rustdrive_client::ApiError {
             problem: problem.clone(),

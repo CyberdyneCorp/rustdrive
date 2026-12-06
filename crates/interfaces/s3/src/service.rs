@@ -173,7 +173,10 @@ pub fn s3_error(err: &AppError) -> S3Error {
     let code = match err.code() {
         C::NotFound | C::Quarantined | C::ContentDestroyed => S3ErrorCode::NoSuchKey,
         C::Unauthenticated | C::PasswordRequired => S3ErrorCode::InvalidAccessKeyId,
-        C::Forbidden | C::InsufficientScope | C::MissingOrg => S3ErrorCode::AccessDenied,
+        // A rejecting upload hook's reason is the message (decision C13 of phase 5).
+        C::Forbidden | C::InsufficientScope | C::MissingOrg | C::HookRejected => {
+            S3ErrorCode::AccessDenied
+        }
         C::PreconditionFailed => S3ErrorCode::PreconditionFailed,
         C::RangeNotSatisfiable => S3ErrorCode::InvalidRange,
         C::PayloadTooLarge => S3ErrorCode::EntityTooLarge,
@@ -194,6 +197,8 @@ pub fn s3_error(err: &AppError) -> S3Error {
         | C::SchemaViolation
         | C::InvalidAnchor
         | C::InvalidMention
+        | C::EgressBlocked
+        | C::InvalidComponent
         | C::CursorExpired
         | C::LinkGone => S3ErrorCode::InvalidArgument,
         C::Internal | C::Integrity => S3ErrorCode::InternalError,
