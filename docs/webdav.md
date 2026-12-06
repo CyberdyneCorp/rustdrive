@@ -1,0 +1,160 @@
+# WebDAV endpoint
+
+The `dav` role serves the drive over WebDAV, so desktop file managers (macOS Finder, Windows Explorer), `davfs2` and `rclone` can mount it without a Rustdrive client. Like the [S3 endpoint](s3.md) it is a protocol layer only: every request runs the REST API's use cases, so writes are encrypted, versioned, evented and audited, and the caller's access is checked by the same authorization (ReBAC). The spec is `webdav-api` (phase 4a, design D-4a.3, decisions C12 to C14 of D-4a.6).
+
+The code:
+
+- `crates/interfaces/webdav/`: the `/dav` router (`handler.rs`), Basic authentication (`auth.rs`), the TLS rule (`tls.rs`), the filesystem over the use cases (`fs/`), dead properties (`props.rs`) and locks (`locks.rs`).
+- `crates/application/src/usecases/object_paths/`: drives and paths to nodes, and the credential-scope checks, shared with S3.
+- `crates/application/src/usecases/dav_locks/`: locks in the shared `dav_locks` table and the `dav.lock_sweep` singleton.
+
+## Endpoint and authentication
+
+`rustdrive serve --role dav` listens on `dav.listen` (default `0.0.0.0:8082`) and serves `/dav/`.
+
+- **HTTPS only.** Rustdrive listeners speak plain HTTP behind a TLS proxy. The dav role accepts a request only when it comes from an `api.trusted_proxies` peer with `X-Forwarded-Proto: https`; anything else is `403` before the credentials are read, so a password never travels in clear text. `dav.allow_insecure_http = true` lifts the rule for development and logs a warning at startup.
+- **HTTP Basic with an [app password](access-keys.md)** (an access key of kind `webdav`): the user name is the key ID (`RDK…`), shown with the password when it is created; the password is the 32-character secret. The Pyloros account password and OAuth tokens are never accepted. A missing, wrong, revoked or expired password is `401` with `WWW-Authenticate: Basic realm="rustdrive"`; too many failures for the key or the client address are `429` with `Retry-After`.
+- Verified passwords are cached per node for `access_keys.cache_seconds`, so a mount does not run Argon2id on every request; a revocation evicts them on every node at once.
+
+## Namespace
+
+| URL | What it is |
+| --- | --- |
+| `/dav/` | The drives the caller can read, as folders |
+| `/dav/personal/…` | The caller's own personal drive |
+| `/dav/<slug>/…` | A shared drive, by its slug (the [S3 bucket name](s3.md#buckets-and-keys)) |
+
+Other users' personal drives and S3 bucket aliases do not appear. Only nodes the caller can read are listed; trashed nodes are hidden. A path to a node the caller cannot read is `404`, the same answer as for a missing one.
+
+An app password rooted at a folder sees **that folder as `/dav/`**: `/dav/plan.md` is the file `plan.md` in the folder, and nothing outside the folder has a URL. The root itself cannot be deleted or moved (`403`).
+
+## Methods
+
+The endpoint implements WebDAV Class 1 and 2 (dav-server advertises `DAV: 1,2,3,sabredav-partialupdate`):
+
+| Method | Behaviour |
+| --- | --- |
+| `OPTIONS`, `PROPFIND` | `Depth: 0` and `1`. `Depth: infinity` is refused with `403` and the `propfind-finite-depth` precondition |
+| `GET`, `HEAD` | The current version's plaintext; one `Range` |
+| `PUT` | A new file, or a new version of the existing file (its ID is kept). Large or unknown-length bodies stream through an internal resumable session |
+| `DELETE` | Moves the file or folder to the trash, restorable from the app or the REST API |
+| `MKCOL` | Creates a folder; a missing parent is `409` |
+| `COPY` | Copies a file, or a folder with its subtree in one step (`Depth: infinity`); a copy reuses the blob. A `Depth: 0` copy of a confidential folder is `403` |
+| `MOVE` | Renames or moves; the node keeps its ID, versions and grants |
+| `PROPPATCH` | Dead properties (outside the `DAV:` namespace) are stored in the node's `dav.props` metadata namespace and returned by `PROPFIND`; live properties are read-only |
+| `LOCK`, `UNLOCK` | Exclusive and shared write locks, depth 0 or infinity, timeouts up to `dav.max_lock_seconds` (default 3600), refresh, `If` header tokens. A `LOCK` on an unmapped URL creates an empty file |
+
+`COPY` and `MOVE` onto an existing destination (`Overwrite: T`) are checked whole first: if anything refuses (another drive, the source's own subtree, a lock, the credential's root), nothing changes; otherwise the destination goes to the trash as one entry.
+
+**Locks are central.** They live in the database (`dav_locks`), so a lock taken through one node is enforced on every node, and by the REST API and MCP too: a write to a node locked by another user is `423 Locked`, and so is adding to, or moving out of, a folder locked by another user. The lock owner's REST and MCP writes pass (they cannot send an `If` header); WebDAV clients must present the token. Expired locks stop applying at once and the `dav.lock_sweep` worker singleton deletes them.
+
+**Metadata.** `dav.props` is readable by everyone who can read the node (REST `GET /v1/files/{id}/metadata/dav.props`, MCP, search), but only the WebDAV endpoint writes it; the REST API and MCP answer `403`.
+
+## Credential scope
+
+| Request | Read-only password | Folder password |
+| --- | --- | --- |
+| `PROPFIND`, `GET`, `HEAD` | Allowed | Inside its folder only (it is `/dav/`) |
+| `PUT`, `DELETE`, `MKCOL`, `COPY`, `MOVE`, `PROPPATCH`, `LOCK` | `403`, written to the audit log as `authz.denied` | Inside its folder only; its root cannot be deleted or moved |
+
+A refused request changes nothing. A password whose owner may only read a folder cannot write it, whatever the password's scope. The matrix of every method against these scopes is `crates/interfaces/webdav/tests/scope_matrix.rs`.
+
+## Mounting
+
+The examples use `https://dav.example.com/dav/`, a key ID `RDKEXAMPLEEXAMPLEEX` and its app password. Create the password in the web app (Settings → Access keys, kind WebDAV) or with `POST /v1/access-keys` and `"kind": "webdav"`.
+
+### macOS Finder
+
+1. Finder → Go → Connect to Server (⌘K).
+2. Server address: `https://dav.example.com/dav/`, then Connect.
+3. Connect as Registered User: the key ID as the name, the app password as the password. Optionally remember it in the keychain.
+
+The drives appear as folders. Finder writes `.DS_Store` and `._*` (AppleDouble) files next to what it copies; they are ordinary files in the drive. To avoid `.DS_Store` on network volumes: `defaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true`.
+
+### Windows Explorer
+
+1. This PC → Map network drive (or Add a network location).
+2. Folder: `https://dav.example.com/dav/` (or `\\dav.example.com@SSL\dav\`).
+3. Enter the key ID and the app password when asked.
+
+The WebClient service must be running (`sc config WebClient start= auto`, then `net start WebClient`). Windows allows Basic authentication over HTTPS only, which is what the endpoint requires. Explorer refuses files above 50 MB by default; raise `FileSizeLimitInBytes` under `HKLM\SYSTEM\CurrentControlSet\Services\WebClient\Parameters` (up to `4294967295`) and restart WebClient.
+
+### Linux (davfs2)
+
+```bash
+sudo apt install davfs2
+sudo mkdir -p /mnt/rustdrive
+echo 'https://dav.example.com/dav/ RDKEXAMPLEEXAMPLEEX <app password>' | sudo tee -a /etc/davfs2/secrets
+sudo chmod 600 /etc/davfs2/secrets
+sudo mount -t davfs https://dav.example.com/dav/ /mnt/rustdrive -o uid=$(id -u),gid=$(id -g)
+```
+
+Or in `/etc/fstab`: `https://dav.example.com/dav/ /mnt/rustdrive davfs user,noauto,uid=1000,gid=1000 0 0`. davfs2 takes WebDAV locks on files it opens for writing (`use_locks 1`, the default), which the endpoint supports; it uploads a file when it is closed.
+
+### rclone
+
+```ini
+# ~/.config/rclone/rclone.conf
+[rustdrive-dav]
+type = webdav
+url = https://dav.example.com/dav/
+vendor = other
+user = RDKEXAMPLEEXAMPLEEX
+# The output of: rclone obscure '<app password>'
+pass = ...
+```
+
+```bash
+rclone lsd rustdrive-dav:
+rclone copy ./notes rustdrive-dav:personal/notes
+rclone mount rustdrive-dav:personal ~/rustdrive --vfs-cache-mode writes   # FUSE (macFUSE on macOS)
+```
+
+- Obscure the password yourself and pass it with `--no-obscure` when scripting `rclone config create`: an app password is base32, which rclone may take for an already obscured value and store garbled (every request is then `401`).
+- The endpoint offers no checksums over WebDAV, so `rclone check` compares sizes (`--size-only`).
+- The endpoint does not keep a client's modification time (`getlastmodified` is the upload time), so rclone compares sizes and times: a changed file of the same size and an older local time is skipped. Use `--ignore-times` (or the S3 remote, which keeps rclone's times in metadata) when that matters.
+- The S3 remote is the other choice for bulk transfers ([s3.md](s3.md#rclone)).
+
+### Against the compose stack
+
+Run a node with the s3 and dav roles next to the dev stack as [s3.md](s3.md#against-the-compose-stack) shows (with `RUSTDRIVE_DAV__ALLOW_INSECURE_HTTP=true`, since there is no TLS proxy), create an app password for the seeded member, and use `url = http://127.0.0.1:8082/dav/` in the rclone remote (an S3 key and `endpoint = http://127.0.0.1:8081` for the S3 remote). Finder, Explorer and davfs2 refuse Basic authentication over plain HTTP or warn about it; put a local TLS proxy in front (for example `caddy reverse-proxy --from localhost:8443 --to 127.0.0.1:8082`, with `api.trusted_proxies = ["127.0.0.1/32"]` and without the insecure flag) and connect to `https://localhost:8443/dav/`.
+
+## Client checklist
+
+Run per release against a node behind TLS (or the compose stack, above), with one app password (read-write, no root) and one read-only password. Record the client version, the date and the result of each step.
+
+| # | Step | Expected |
+| --- | --- | --- |
+| 1 | Mount `/dav/` with the read-write password | The drives appear (`personal` and the shared drives' slugs) |
+| 2 | A wrong password | Refused (`401`), the client asks again |
+| 3 | Browse into `personal`, open a file | Content as uploaded through the web app |
+| 4 | Copy a folder of a few files (one above 100 MB) in | Every file appears in the web app with the same size; a large file arrives whole |
+| 5 | Copy a file over an existing one | The web app shows a second version of the same file |
+| 6 | Rename a file, move it into another folder | Same file ID and versions in the web app |
+| 7 | Create a folder, delete a file and a folder | The folder appears; the deleted items are in the web app's trash |
+| 8 | Open a file for editing in an app that locks (TextEdit, Word, LibreOffice), and edit it through the web app meanwhile | The REST write is refused (`423`) while the lock is held; the desktop save succeeds |
+| 9 | Mount with the read-only password and try to copy a file in | Refused; nothing is created |
+| 10 | Revoke the password in the web app, then browse | The next request is refused (`401`) |
+| 11 | Unmount | Clean; no lock is left (a web-app edit of a file the client had open succeeds) |
+
+### Results
+
+| Client | Version | Date | Steps passed | Notes |
+| --- | --- | --- | --- | --- |
+| macOS Finder | — | — | not yet run | To be run by a person on a Mac |
+| Windows Explorer | — | — | not yet run | To be run by a person on Windows |
+| davfs2 | — | — | not yet run | To be run by a person on Linux |
+| rclone (WebDAV remote) | v1.69.1, macOS arm64 | 2026-12-05 | 1, 3–7, 9 (as transfers, below); 10 checked with the S3 remote | Compose stack, node with `--role api,worker,s3,dav` over plain HTTP (`dav.allow_insecure_http`). `lsd`, `copy` of 3 files (one 120 MB), `ls`, `cat`, `copyto` back (byte-identical), `moveto`, `mkdir`, `rmdirs`, `delete`, `sync`, `check --size-only`, `purge`: all succeeded. Mounting (8, 11) not run: `rclone mount` needs macFUSE and `nfsmount` needs root on macOS |
+| rclone (S3 remote) | v1.69.1, macOS arm64 | 2026-12-05 | 1, 3–7, 9, 10 (as transfers) | Same node. Needs `list_version = 2`. The same commands succeeded; a 120 MB multipart upload (16 MiB parts, 4 in parallel) read back byte-identical; a read-only key's `copyto` was `403 AccessDenied`; after revoking it, the next `ls` was `403 InvalidAccessKeyId` |
+
+## Configuration
+
+The `dav.*` settings in [operations](operations.md#configuration):
+
+| Key | Default |
+| --- | --- |
+| `dav.listen` | `0.0.0.0:8082` |
+| `dav.allow_insecure_http` | `false` |
+| `dav.max_lock_seconds` | `3600` |
+
+Authentication also uses the `access_keys.*` settings and `api.trusted_proxies`.
