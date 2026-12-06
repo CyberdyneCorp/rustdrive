@@ -31,7 +31,7 @@ use rustdrive_domain::webhook::failure_window_elapsed;
 use rustdrive_domain::{
     AttemptStatus, DeliveryId, DeliveryState, DisabledReason, EgressAllowlist, Event, EventKind,
     EventSeq, JobId, NewEvent, Permission, Scope, SubjectId, TenantId, Timestamp, Webhook,
-    WebhookAttempt, WebhookDelivery, WebhookStatus, retry_delay,
+    WebhookAttempt, WebhookDelivery, WebhookId, WebhookStatus, retry_delay,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -102,12 +102,12 @@ impl JobHandler for DeliverJob {
 
     async fn run(&self, job: &Job) -> Result<(), JobError> {
         let attempt = AttemptRef::parse(job)?;
-        let outcome = match self.load(attempt).await? {
+        let (subscription, outcome) = match self.load(attempt).await? {
             Loaded::Nothing => return Ok(()),
-            Loaded::Abandon => Outcome::Abandoned,
-            Loaded::Ready(ready) => self.attempt(&ready).await?,
+            Loaded::Abandon(subscription) => (subscription, Outcome::Abandoned),
+            Loaded::Ready(ready) => (ready.subscription, self.attempt(&ready).await?),
         };
-        self.record(attempt, outcome).await?;
+        self.record(attempt, subscription, outcome).await?;
         Ok(())
     }
 }
@@ -156,13 +156,14 @@ enum Loaded {
     /// The attempt already ran, or the delivery or subscription is gone.
     Nothing,
     /// The subscription is disabled or the event was purged.
-    Abandon,
+    Abandon(WebhookId),
     Ready(Box<Ready>),
 }
 
 /// Everything an attempt needs, read before any network call.
 struct Ready {
     tenant: TenantId,
+    subscription: WebhookId,
     owner: SubjectId,
     target_url: String,
     webhook_id: String,
@@ -254,7 +255,7 @@ impl DeliverJob {
         };
         let event = read_event(tx, at.tenant, delivery.event_seq).await?;
         let (Some(event), WebhookStatus::Active) = (event, subscription.status) else {
-            return Ok(Loaded::Abandon);
+            return Ok(Loaded::Abandon(subscription.id));
         };
         let allowlist = tx.egress_settings().allowlist(at.tenant).await?;
         let sealed = SealedSecret {
@@ -265,6 +266,7 @@ impl DeliverJob {
         let secret = secret::open(&self.ports.keys, tx.tenants(), key, &sealed).await?;
         Ok(Loaded::Ready(Box::new(Ready {
             tenant: at.tenant,
+            subscription: subscription.id,
             owner: subscription.owner,
             target_url: subscription.target_url.as_str().to_owned(),
             webhook_id: delivery.webhook_id,
@@ -313,19 +315,23 @@ impl DeliverJob {
         owner_reads(&self.ports, &ctx, &ready.event).await
     }
 
-    /// Step 3: records the attempt and its consequences in one transaction.
-    async fn record(&self, at: AttemptRef, outcome: Outcome) -> Result<(), AppError> {
+    /// Step 3: records the attempt and its consequences in one transaction. Locks the
+    /// subscription before the delivery, as disabling a subscription does.
+    async fn record(
+        &self,
+        at: AttemptRef,
+        subscription: WebhookId,
+        outcome: Outcome,
+    ) -> Result<(), AppError> {
         let mut tx = self.ports.uow.begin().await?;
+        let subscription = tx.webhooks().get_for_update(at.tenant, subscription);
+        let Some(mut subscription) = subscription.await? else {
+            return tx.rollback().await;
+        };
         let delivery = tx
             .webhook_deliveries()
             .get_for_update(at.tenant, at.delivery);
         let Some(mut delivery) = delivery.await?.filter(|d| at.is_due(d)) else {
-            return tx.rollback().await;
-        };
-        let subscription = tx
-            .webhooks()
-            .get_for_update(at.tenant, delivery.subscription);
-        let Some(mut subscription) = subscription.await? else {
             return tx.rollback().await;
         };
         let now = self.ports.clock.now();
