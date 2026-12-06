@@ -35,11 +35,14 @@ use s3s::{S3Error, S3ErrorCode, S3Request, S3Response, S3Result, s3_error};
 
 use crate::auth;
 use crate::service::{S3Gateway, s3_error};
+use crate::unsupported::{refuse_acl, requested_acl};
 
 /// The MIME type of an object sent without `Content-Type`.
 pub(crate) const DEFAULT_MIME_TYPE: &str = "application/octet-stream";
 /// Tags per object, as S3 allows.
 const MAX_TAGS: usize = 10;
+/// Keys per `DeleteObjects` request, as S3 allows; more is `MalformedXML`.
+const MAX_DELETE_KEYS: usize = 1000;
 
 /// `PutObject`: a new file at the key (with its missing folders) or a new version of the file
 /// there; `x-amz-meta-*` and the tagging header replace the object's `s3.meta` and `s3.tags`.
@@ -49,6 +52,7 @@ pub async fn put_object(
 ) -> S3Result<S3Response<PutObjectOutput>> {
     let principal = auth::principal(gateway, &req).await?;
     let input = req.input;
+    refuse_acl(requested_acl!(input))?;
     let bucket = bucket(gateway, &principal, &input.bucket).await?;
     let len = content_length(input.content_length, input.body.as_ref())?;
     if input.key.ends_with('/') {
@@ -226,8 +230,9 @@ fn is_replace(directive: Option<&str>) -> bool {
 }
 
 /// What `CopyObject` does not do is refused, never ignored: a source version (versions are
-/// read through the REST API) and the copy-source conditions.
+/// read through the REST API), the copy-source conditions and ACLs.
 fn refuse_unsupported_copy(input: &CopyObjectInput) -> S3Result<()> {
+    refuse_acl(requested_acl!(input))?;
     if let CopySource::Bucket {
         version_id: Some(_),
         ..
@@ -300,6 +305,12 @@ pub async fn delete_objects(
 ) -> S3Result<S3Response<DeleteObjectsOutput>> {
     let principal = auth::principal(gateway, &req).await?;
     let input = req.input;
+    if input.delete.objects.len() > MAX_DELETE_KEYS {
+        return Err(s3_error!(
+            MalformedXML,
+            "DeleteObjects takes at most 1000 keys"
+        ));
+    }
     let bucket = bucket(gateway, &principal, &input.bucket).await?;
     let s = gateway.services();
     let mut deleted = Vec::new();

@@ -458,6 +458,57 @@ async fn delete_objects_reports_each_key() {
     assert!(node_named(&h.world, "b.txt").await.is_none());
 }
 
+/// s3-tests `test_multi_object_delete_key_limit`: S3 takes at most 1000 keys per request, and
+/// deleted none of a longer list.
+#[tokio::test]
+async fn delete_objects_refuses_more_than_1000_keys() {
+    let h = harness().await;
+    put(&h, "/personal/key-0", &[], b"a").await;
+    let mut xml = String::from("<Delete>");
+    for i in 0..1001 {
+        xml.push_str("<Object><Key>key-");
+        xml.push_str(&i.to_string());
+        xml.push_str("</Key></Object>");
+    }
+    xml.push_str("</Delete>");
+    let req = signed(
+        ("POST", "/personal", "delete="),
+        &[],
+        xml.as_bytes(),
+        &h.alice,
+    );
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
+    assert!(answer.body.contains("MalformedXML"), "{}", answer.body);
+    assert!(node_named(&h.world, "key-0").await.is_some());
+}
+
+/// s3-tests `test_multipart_copy_invalid_range`: a copy range past the source's end is
+/// `InvalidRange`, not shortened to the object as a `Range` header would be.
+#[tokio::test]
+async fn upload_part_copy_refuses_a_range_outside_the_source() {
+    let h = harness().await;
+    put(&h, "/personal/source", &[], b"12345").await;
+    let id = create_upload(&h, "/personal/dest").await;
+    let query = format!("partNumber=1&uploadId={id}");
+    for (range, status) in [
+        ("bytes=0-21", StatusCode::RANGE_NOT_SATISFIABLE),
+        ("bytes=3-2", StatusCode::RANGE_NOT_SATISFIABLE),
+        ("bytes=0-4", StatusCode::OK),
+    ] {
+        let headers = [
+            ("x-amz-copy-source", "/personal/source"),
+            ("x-amz-copy-source-range", range),
+        ];
+        let req = signed(("PUT", "/personal/dest", &query), &headers, b"", &h.alice);
+        let answer = send(h.app(), req).await;
+        assert_eq!(answer.status, status, "{range}: {}", answer.body);
+        if status != StatusCode::OK {
+            assert!(answer.body.contains("InvalidRange"), "{}", answer.body);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_read_only_key_cannot_write() {
     let h = harness().await;
@@ -691,6 +742,67 @@ async fn bucket_policy_and_object_lock_are_not_implemented() {
             answer.body
         );
     }
+}
+
+/// A canned ACL other than `private`, or an `x-amz-grant-*` header, is `501` on every write
+/// that takes one, and nothing is written; `private` is accepted as a no-op.
+#[tokio::test]
+async fn writes_refuse_acls_other_than_private() {
+    let h = harness().await;
+    put(&h, "/personal/source.txt", &[], b"s").await;
+    let public = ("x-amz-acl", "public-read");
+    let grant = (
+        "x-amz-grant-read",
+        "uri=\"http://acs.amazonaws.com/groups/global/AllUsers\"",
+    );
+    let copy = ("x-amz-copy-source", "/personal/source.txt");
+    for acl in [public, grant] {
+        let answer = put(&h, "/personal/put.txt", &[acl], b"p").await;
+        assert_eq!(answer.status, StatusCode::NOT_IMPLEMENTED, "put {acl:?}");
+        assert!(
+            answer.body.contains("<Code>NotImplemented</Code>"),
+            "{}",
+            answer.body
+        );
+        let answer = put(&h, "/personal/copy.txt", &[copy, acl], b"").await;
+        assert_eq!(answer.status, StatusCode::NOT_IMPLEMENTED, "copy {acl:?}");
+        let req = signed(
+            ("POST", "/personal/mp.bin", "uploads="),
+            &[acl],
+            b"",
+            &h.alice,
+        );
+        let answer = send(h.app(), req).await;
+        assert_eq!(
+            answer.status,
+            StatusCode::NOT_IMPLEMENTED,
+            "multipart {acl:?}"
+        );
+    }
+    for name in ["put.txt", "copy.txt"] {
+        assert!(node_named(&h.world, name).await.is_none(), "{name}");
+    }
+    let req = signed(("GET", "/personal", "uploads="), &[], b"", &h.alice);
+    let listed = send(h.app(), req).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert!(
+        !listed.body.contains("<Upload>"),
+        "no upload was recorded: {}",
+        listed.body
+    );
+
+    let private = ("x-amz-acl", "private");
+    let answer = put(&h, "/personal/put.txt", &[private], b"p").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let answer = put(&h, "/personal/copy.txt", &[copy, private], b"").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let req = signed(
+        ("POST", "/personal/mp.bin", "uploads="),
+        &[private],
+        b"",
+        &h.alice,
+    );
+    assert_eq!(send(h.app(), req).await.status, StatusCode::OK);
 }
 
 #[tokio::test]
