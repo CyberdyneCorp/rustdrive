@@ -1,12 +1,16 @@
 //! What a command needs from the machine it runs on: the token store, the server `login`
-//! remembered, the upload resume cache and the HTTP client, gathered in [`Environment`] so the
-//! end-to-end tests run every command against temporary directories instead of the user's
-//! keychain and home (decision C14).
+//! remembered, the upload resume cache, the change-feed cursors and the HTTP client, gathered in
+//! [`Environment`] so the end-to-end tests run every command against temporary directories
+//! instead of the user's keychain and home (decision C14).
+//!
+//! [`Context::connect`] opens the signed-in [`Connection`] every remote command works with.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rustdrive_client::auth::{TokenSource, TokenStore, default_store, server_key};
 use rustdrive_client::resume::ResumeCache;
 use rustdrive_client::{Client, types::me::Me};
@@ -29,6 +33,9 @@ pub struct Environment {
     pub settings: Option<PathBuf>,
     /// The tus resume cache; `None` disables resuming.
     pub resume: Option<ResumeCache>,
+    /// The directory of change-feed cursor files; `None`: the client's default
+    /// (`$XDG_STATE_HOME/rustdrive`).
+    pub state: Option<PathBuf>,
     pub http: reqwest::Client,
 }
 
@@ -41,6 +48,7 @@ impl Environment {
             store: None,
             settings: config_dir().map(|dir| dir.join(SETTINGS_FILE)),
             resume: ResumeCache::default_location(),
+            state: None,
             http: reqwest::Client::new(),
         }
     }
@@ -53,6 +61,7 @@ impl Environment {
             ))),
             settings: Some(dir.join(SETTINGS_FILE)),
             resume: Some(ResumeCache::new(dir.join("uploads.json"))),
+            state: Some(dir.join("state")),
             http: reqwest::Client::new(),
         }
     }
@@ -148,13 +157,17 @@ impl Context<'_> {
     pub async fn connect(&self) -> Result<Connection, Failure> {
         let server = self.server()?;
         let mut tokens = TokenSource::load(self.env.http.clone(), self.env.store()?, &server)?;
-        let mut client = tokens.client().await?;
-        if let Some(org) = &self.globals.org {
-            client = client.with_tenant(org);
-        }
+        let tenant = self.globals.org.clone();
+        let client = signed_in(&mut tokens, tenant.as_deref()).await?;
+        let org = tenant
+            .clone()
+            .or_else(|| org_claim(&tokens.session().tokens.access_token));
         Ok(Connection {
             client,
             server,
+            tokens,
+            tenant,
+            org,
             me: None,
         })
     }
@@ -166,10 +179,80 @@ pub struct Connection {
     pub client: Client,
     /// The server's base URL, as the token store and resume cache key it.
     pub server: String,
+    /// The session the client's access token comes from.
+    tokens: TokenSource,
+    /// `--org`: the tenant every request names.
+    tenant: Option<String>,
+    /// `--org`, else the `org` claim of the access token when it is a JWT.
+    org: Option<String>,
     me: Option<Me>,
 }
 
+/// An API client with the session's fresh access token, naming `tenant` when given.
+async fn signed_in(tokens: &mut TokenSource, tenant: Option<&str>) -> Result<Client, Failure> {
+    let client = tokens.client().await?;
+    Ok(match tenant {
+        Some(tenant) => client.with_tenant(tenant),
+        None => client,
+    })
+}
+
+/// Exit 3, telling the user to sign in again.
+fn sign_in_again(reason: &str) -> Failure {
+    Failure::new(
+        Exit::Unauthenticated,
+        format!("{reason}; run `rustdrive login` again"),
+    )
+}
+
+/// The `org` claim of a JWT access token, read without verifying it: the server checks the
+/// token, this only names the caller's organization (`share add --everyone`).
+fn org_claim(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    // Pyloros sends `"org": {"id": …, "name": …}`.
+    let org = claims.get("org")?;
+    org.get("id").unwrap_or(org).as_str().map(str::to_owned)
+}
+
 impl Connection {
+    /// After a 401: refreshes the access token, even one that looks valid here (clock skew,
+    /// no known expiry, a rotated signing key), and replaces [`Connection::client`] with one
+    /// using the new token. Exit 3 when the refresh fails, hands back the refused token, or
+    /// the server refuses the new one as well, so a caller retrying after each 401 always
+    /// makes progress or stops.
+    pub async fn reauthenticate(&mut self) -> Result<(), Failure> {
+        let refused = self.tokens.session().tokens.access_token.clone();
+        self.tokens.refresh().await?;
+        if self.tokens.session().tokens.access_token == refused {
+            return Err(sign_in_again(
+                "the server refused the access token and refreshing did not replace it",
+            ));
+        }
+        let client = signed_in(&mut self.tokens, self.tenant.as_deref()).await?;
+        match client.get_me().await {
+            Err(e) if e.status() == Some(401) => {
+                return Err(sign_in_again(
+                    "the server refused the refreshed access token too",
+                ));
+            }
+            other => other?,
+        };
+        self.client = client;
+        Ok(())
+    }
+
+    /// The caller's organization; exit 1 when neither `--org` nor the token names it.
+    pub fn org(&self) -> Result<&str, Failure> {
+        self.org.as_deref().ok_or_else(|| {
+            Failure::new(
+                Exit::Failure,
+                "the access token names no organization; pass --org",
+            )
+        })
+    }
+
     /// The caller (`GET /v1/me`), fetched once.
     pub async fn me(&mut self) -> Result<&Me, Failure> {
         let me = match self.me.take() {
@@ -219,6 +302,20 @@ mod tests {
             ..ctx
         };
         assert_eq!(ctx.server().unwrap(), "https://other");
+    }
+
+    #[test]
+    fn the_org_claim_is_read_from_a_jwt_payload() {
+        let jwt = |claims: &str| format!("h.{}.s", URL_SAFE_NO_PAD.encode(claims));
+        // Pyloros's shape, and a plain string.
+        let pyloros = jwt(r#"{"sub":"alice","org":{"id":"acme","name":"Acme"}}"#);
+        assert_eq!(org_claim(&pyloros).as_deref(), Some("acme"));
+        let plain = jwt(r#"{"sub":"alice","org":"acme"}"#);
+        assert_eq!(org_claim(&plain).as_deref(), Some("acme"));
+        assert_eq!(org_claim(&jwt(r#"{"org":{"name":"Acme"}}"#)), None);
+        for opaque in ["opaque-token", "a.!!!.c", "a.e30.c"] {
+            assert_eq!(org_claim(opaque), None, "{opaque}");
+        }
     }
 
     #[test]

@@ -62,6 +62,11 @@ pub async fn execute_in(
 }
 
 /// Every command, by name, to its handler in `commands/*.rs`.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "clippy counts each arm's expanded `.await`; a flat table of 14 arms, SonarSource \
+              cognitive complexity 1"
+)]
 async fn dispatch(
     command: ClientCommand,
     ctx: session::Context<'_>,
@@ -77,18 +82,19 @@ async fn dispatch(
         ClientCommand::Rm(args) => commands::rm::run(args, ctx, io).await,
         ClientCommand::Meta(command) => commands::meta::run(command, ctx, io).await,
         ClientCommand::Sync(args) => commands::sync::run(args, ctx, io).await,
-        ClientCommand::Share(_)
-        | ClientCommand::Link(_)
-        | ClientCommand::Request(_)
-        | ClientCommand::Changes(_)
-        | ClientCommand::Audit(_) => Err(Failure::not_implemented(command.name())),
+        ClientCommand::Share(command) => commands::share::run(command, ctx, io).await,
+        ClientCommand::Link(command) => commands::link::run(command, ctx, io).await,
+        ClientCommand::Request(command) => commands::request::run(command, ctx, io).await,
+        ClientCommand::Changes(args) => commands::changes::run(args, ctx, io).await,
+        ClientCommand::Audit(command) => commands::audit::run(command, ctx, io).await,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::args::{AuditCommand, AuditVerifyArgs, ChangesArgs};
+    use crate::args::{AuditCommand, AuditVerifyArgs, PathArg, ShareCommand};
+    use crate::paths::RemotePath;
 
     fn run_captured(command: ClientCommand, globals: &ClientGlobals) -> (ExitCode, String) {
         let (mut out, mut err, mut input) = (Vec::new(), Vec::new(), std::io::empty());
@@ -104,21 +110,22 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_commands_exit_1_and_say_so() {
-        let changes = ClientCommand::Changes(ChangesArgs {
-            drive: None,
-            cursor: None,
-            follow: false,
-            resync: false,
-        });
-        let (code, err) = run_captured(changes, &ClientGlobals::default());
-        assert_eq!(code, ExitCode::from(1));
-        assert_eq!(err, "rustdrive: `changes` is not implemented yet\n");
+    fn run_maps_a_failure_to_its_exit_code_and_reports_it() {
+        // Refused before any connection, so the user's own session plays no part.
+        let verify = ClientCommand::Audit(AuditCommand::Verify(AuditVerifyArgs {
+            from: Some(u64::MAX),
+        }));
+        let (code, err) = run_captured(verify, &ClientGlobals::default());
+        assert_eq!(code, ExitCode::from(2));
+        assert_eq!(err, "rustdrive: --from is too large\n");
     }
 
     #[tokio::test]
     async fn execute_reports_json_errors_with_json() {
-        let verify = ClientCommand::Audit(AuditCommand::Verify(AuditVerifyArgs { from: None }));
+        let dir = tempfile::tempdir().unwrap();
+        let list = ClientCommand::Share(ShareCommand::List(PathArg {
+            path: RemotePath::personal_root(),
+        }));
         let globals = ClientGlobals {
             json: true,
             ..ClientGlobals::default()
@@ -130,13 +137,17 @@ mod tests {
             input: &mut input,
             interactive: false,
         };
-        assert_eq!(execute(verify, &globals, &mut io).await, Exit::Failure);
+        let env = Environment::in_dir(dir.path());
+        assert_eq!(
+            execute_in(list, &globals, &env, &mut io).await,
+            Exit::Unauthenticated
+        );
         let printed: serde_json::Value = serde_json::from_slice(&err).unwrap_or_default();
-        assert_eq!(printed["error"]["exitCode"], 1);
+        assert_eq!(printed["error"]["exitCode"], 3);
         assert!(
             printed["error"]["message"]
                 .as_str()
-                .is_some_and(|m| m.contains("audit verify"))
+                .is_some_and(|m| m.contains("--server"))
         );
     }
 }
