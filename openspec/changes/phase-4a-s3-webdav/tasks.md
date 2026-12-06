@@ -19,7 +19,7 @@
 - [x] 2.5 Implement multipart upload on the resumable-session machinery, with an expiry job; verify a test uploading parts through two nodes and an abort test that leaves no node, version or staged object
 - [x] 2.6 Map tagging to `s3.tags` and `x-amz-meta-*` to `s3.meta`; verify round-trip through the REST metadata endpoint
 - [x] 2.7 Return `NotImplemented` for unsupported operations; verify PutBucketPolicy and PutObjectLockConfiguration return `501`
-- [ ] 2.8 Enforce credential scope (read-only, root folder) on every operation; verify a denial matrix test (operation × scope) passes
+- [x] 2.8 Enforce credential scope (read-only, root folder) on every operation; verify a denial matrix test (operation × scope) passes
 - [ ] 2.9 Add the curated ceph/s3-tests subset plus rclone, aws-cli and mc smoke scripts to CI, with `tests/s3/EXCLUDED.md`; verify the CI job is green
 - [ ] 2.10 Document the S3 endpoint, bucket mapping and supported operations in `docs/s3.md`; verify the documented rclone config mounts the compose stack
 
@@ -37,9 +37,9 @@
 - [x] 4.1 Regenerate the API client and add `AccessKeysService`; verify `svelte-check` passes
 - [x] 4.2 Add `AccessKeysVM.svelte.ts` (list, create, one-time secret, revoke); verify Vitest tests with a fake service cover guest mode, secret cleared on close, revoke flow
 - [x] 4.3 Add the Settings → Access keys view and route, with a folder picker limited to readable folders; verify Testing Library tests for create and revoke interactions
-- [ ] 4.4 Add a Playwright flow: create an S3 key, use it with aws-cli to list a bucket, revoke it, see the next aws-cli call fail, and confirm the secret is in no browser storage; verify it passes against compose
+- [x] 4.4 Add a Playwright flow: create an S3 key, use it with aws-cli to list a bucket, revoke it, see the next aws-cli call fail, and confirm the secret is in no browser storage; verify it passes against compose
 
 ## 5. Exit gate
 
 - [ ] 5.1 Re-check the phase-4a exit gate from ROADMAP.md: the ceph/s3-tests subset and litmus pass in CI on the compose stack
-- [ ] 5.2 Run `openspec validate --all --strict`, `cargo clippy -D warnings`, `cargo test` and the web test suite; verify all are green
+- [x] 5.2 Run `openspec validate --all --strict`, `cargo clippy -D warnings`, `cargo test` and the web test suite; verify all are green
