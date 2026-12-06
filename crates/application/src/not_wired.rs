@@ -166,6 +166,36 @@ impl MultipartRepo for NotWired {
     async fn expired(&mut self, _: Timestamp, _: u32) -> Result<Vec<MultipartUpload>, AppError> {
         Ok(Vec::new())
     }
+    async fn claim_completion(
+        &mut self,
+        _: TenantId,
+        _: MultipartId,
+        _: uuid::Uuid,
+        _: Timestamp,
+        _: Timestamp,
+    ) -> Result<bool, AppError> {
+        fail()
+    }
+    async fn release_completion(
+        &mut self,
+        _: TenantId,
+        _: MultipartId,
+        _: uuid::Uuid,
+    ) -> Result<(), AppError> {
+        fail()
+    }
+    async fn orphans(
+        &mut self,
+        _: u32,
+    ) -> Result<Vec<crate::ports::multipart_repo::OrphanedPart>, AppError> {
+        Ok(Vec::new())
+    }
+    async fn forget_orphans(
+        &mut self,
+        _: &[crate::ports::multipart_repo::OrphanedPart],
+    ) -> Result<(), AppError> {
+        fail()
+    }
 }
 
 #[async_trait]

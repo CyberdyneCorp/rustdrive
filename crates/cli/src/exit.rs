@@ -4,7 +4,7 @@
 //! | Code | Meaning |
 //! | --- | --- |
 //! | 0 | Success |
-//! | 1 | Any other failure, including a command not implemented yet |
+//! | 1 | Any other failure |
 //! | 2 | Usage error (clap's own exit code) |
 //! | 3 | Not signed in, or the session or token was refused (HTTP 401) |
 //! | 4 | Permission denied (HTTP 403) |
@@ -85,11 +85,6 @@ impl Failure {
             exit,
             message: message.into(),
         }
-    }
-
-    /// The answer of a command whose handler has not landed yet.
-    pub fn not_implemented(command: &str) -> Self {
-        Self::new(Exit::Failure, format!("`{command}` is not implemented yet"))
     }
 }
 

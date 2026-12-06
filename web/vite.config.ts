@@ -12,7 +12,9 @@ function runtimeConfig(): Plugin {
 		JSON.stringify({
 			issuer: process.env.RUSTDRIVE_IDENTITY__ISSUER ?? 'http://127.0.0.1:28000',
 			clientId: process.env.RUSTDRIVE_PYLOROS_WEB_CLIENT_ID ?? '',
-			apiBaseUrl: process.env.RUSTDRIVE_API_URL ?? 'http://127.0.0.1:8080'
+			apiBaseUrl: process.env.RUSTDRIVE_API_URL ?? 'http://127.0.0.1:8080',
+			s3Url: process.env.RUSTDRIVE_S3_PUBLIC_URL ?? '',
+			davUrl: process.env.RUSTDRIVE_DAV_PUBLIC_URL ?? ''
 		});
 	const serve = (server: { middlewares: { use: (path: string, fn: Handler) => void } }) => {
 		server.middlewares.use('/config.json', (_req, res) => {

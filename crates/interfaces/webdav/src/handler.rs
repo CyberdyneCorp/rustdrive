@@ -2,6 +2,10 @@
 //! dav-server handler for the authenticated principal (decision C17 of D-4a.6). Also the
 //! mappings from use-case errors to HTTP responses and to dav-server's `FsError`.
 //!
+//! dav-server's `FsError` has no `503` and no `423`, so the filesystem records such a failure
+//! in the request's [`fs::Exchange`] and the response is replaced by it afterwards: an
+//! unavailable dependency is never answered as a denial, a `500` or a success.
+//!
 //! Streams fill the modules; this file only changes if the pipeline does.
 
 use std::fmt;
@@ -16,10 +20,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use dav_server::DavHandler;
 use dav_server::fs::FsError;
+use ipnet::IpNet;
 use rustdrive_application::ports::CredentialAuthenticator;
 use rustdrive_application::{AppError, ErrorCode, Services};
 
-use crate::{auth, fs, locks, tls};
+use crate::{auth, fs, locks, props, tls};
 
 /// Where the endpoint is mounted.
 pub const PREFIX: &str = "/dav";
@@ -41,6 +46,8 @@ pub struct DavGateway {
     pub(crate) services: Arc<Services>,
     pub(crate) credentials: Arc<dyn CredentialAuthenticator>,
     pub(crate) settings: DavSettings,
+    /// `api.trusted_proxies`: the proxies whose `X-Forwarded-*` headers are believed.
+    pub(crate) trusted_proxies: Arc<[IpNet]>,
 }
 
 impl fmt::Debug for DavGateway {
@@ -48,6 +55,7 @@ impl fmt::Debug for DavGateway {
         f.debug_struct("DavGateway")
             .field("credentials", &self.credentials)
             .field("settings", &self.settings)
+            .field("trusted_proxies", &self.trusted_proxies)
             .finish_non_exhaustive()
     }
 }
@@ -62,11 +70,24 @@ impl DavGateway {
             services,
             credentials,
             settings,
+            trusted_proxies: Arc::from([]),
         }
+    }
+
+    /// The gateway believing `X-Forwarded-Proto` and `X-Forwarded-For` from `proxies` only
+    /// (`api.trusted_proxies`); without any, every request is plain HTTP (decision C13).
+    #[must_use]
+    pub fn trusting(mut self, proxies: Vec<IpNet>) -> Self {
+        self.trusted_proxies = proxies.into();
+        self
     }
 
     pub fn settings(&self) -> &DavSettings {
         &self.settings
+    }
+
+    pub(crate) fn trusted(&self) -> &[IpNet] {
+        &self.trusted_proxies
     }
 }
 
@@ -79,27 +100,44 @@ pub fn router(gateway: DavGateway) -> Router {
         .with_state(gateway)
 }
 
-async fn handle(State(gateway): State<DavGateway>, req: Request) -> Response {
-    if let Err(refused) = tls::require_tls(&gateway.settings, &req) {
+async fn handle(State(gateway): State<DavGateway>, mut req: Request) -> Response {
+    if let Err(refused) = tls::require_tls(&gateway, &req) {
         return refused;
     }
-    let principal = match auth::authenticate(&gateway, req.headers()).await {
+    let principal = match auth::authenticate(&gateway, &req).await {
         Ok(principal) => principal,
         Err(err) => return error_response(&err),
     };
-    let mut config = DavHandler::builder()
-        .filesystem(Box::new(fs::NodeFs::new(gateway.services.clone())))
+    if let Some(refused) = props::refuse_infinite_depth(&req) {
+        return refused;
+    }
+    fs::prepare(&mut req);
+    let locks = locks::RequestLocks::new(&gateway, &principal);
+    match fs::CopyMove::of(&req) {
+        Some(Ok(copymove)) => {
+            let ls = locks.system();
+            let res =
+                fs::copy_or_move(&gateway.services, &principal, Some(ls.as_ref()), copymove).await;
+            return locks.finish(res);
+        }
+        Some(Err(status)) => return status.into_response(),
+        None => {}
+    }
+    let exchange = fs::Exchange::of(&req);
+    let filesystem = fs::NodeFs::new(gateway.services.clone(), exchange.clone());
+    let config = DavHandler::builder()
+        .filesystem(Box::new(filesystem))
+        .locksystem(locks.system())
         .strip_prefix(PREFIX)
         .allow_infinity_depth(false);
-    if let Some(locks) = locks::lock_system(&gateway, &principal) {
-        config = config.locksystem(locks);
-    }
+    let method = req.method().clone();
     let subject = principal.ctx.subject.to_string();
     let res = config
         .build_handler()
         .handle_guarded(req, subject, principal)
         .await;
-    res.map(Body::new)
+    let res = exchange.finish(&method, res.map(Body::new)).await;
+    locks.finish(res)
 }
 
 /// The HTTP response for a use-case error outside dav-server (authentication, TLS).
@@ -137,16 +175,22 @@ pub fn error_response(err: &AppError) -> Response {
 }
 
 /// dav-server's error for a use-case error inside the filesystem. `FsError` has no `503` or
-/// `423`: an unavailable dependency becomes a `500`, never a denial or a success; lock
-/// conflicts are found by the lock system before the filesystem runs.
+/// `423`: an unavailable dependency becomes a `500` and a lock conflict a `403`, never a
+/// success; [`fs::Exchange`] then replaces the response with the `503` or `423` itself.
+/// Requests the tree refuses (a move across drives or into itself, a drive root, past the depth
+/// limit, a trashed node) are `403`.
 pub fn fs_error(err: &AppError) -> FsError {
     match err.code() {
         ErrorCode::NotFound | ErrorCode::Quarantined | ErrorCode::ContentDestroyed => {
             FsError::NotFound
         }
-        ErrorCode::Forbidden | ErrorCode::InsufficientScope | ErrorCode::Locked => {
-            FsError::Forbidden
-        }
+        ErrorCode::Forbidden
+        | ErrorCode::InsufficientScope
+        | ErrorCode::Locked
+        | ErrorCode::InvalidRequest
+        | ErrorCode::Cycle
+        | ErrorCode::DepthLimit
+        | ErrorCode::Conflict => FsError::Forbidden,
         ErrorCode::NameConflict => FsError::Exists,
         ErrorCode::PayloadTooLarge => FsError::TooLarge,
         ErrorCode::NotImplemented => FsError::NotImplemented,

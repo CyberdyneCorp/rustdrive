@@ -14,7 +14,7 @@ describe('loadServices', () => {
 
 	afterEach(() => vi.unstubAllGlobals());
 
-	it('wires the preview services and a client for every phase-3 area', async () => {
+	it('wires the preview services and a client for every phase-3 area and access keys', async () => {
 		const di = await import('./di');
 		const { SessionExpiredError } = await import('./models/auth/AuthService');
 
@@ -30,7 +30,9 @@ describe('loadServices', () => {
 			() => app.metadata.listDocuments('f'),
 			() => app.metadata.listSchemas(),
 			() => app.annotations.listAnnotations('f'),
-			() => app.comments.listThreads('f')
+			() => app.comments.listThreads('f'),
+			() => app.accessKeys.list(),
+			() => app.accessKeys.caller()
 		];
 		// Every phase-3 area is mapped to the API: without a session each call fails on the
 		// token, before any request.

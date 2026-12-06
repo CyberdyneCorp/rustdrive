@@ -12,11 +12,11 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rustdrive_application::ports::{
-    AnnotationRepo, BlobRepo, CommentRepo, DriveRepo, EventBus, EventReader, EventWriter,
-    FileRequestRepo, GroupRepo, IdempotencyStore, JobQueue, LabelRepo, MemberDirectory,
-    MetadataRepo, MetadataSchemaRepo, PermissionRepo, RebacBackfillRepo, RelationshipOutbox,
-    ShareIndex, ShareLinkRepo, StarRepo, TenantRepo, TreeRepo, UploadRepo, VersionHistory,
-    VersionWriter,
+    AnnotationRepo, BlobRepo, BucketAliasRepo, CommentRepo, DavLockRepo, DriveRepo, EventBus,
+    EventReader, EventWriter, FileRequestRepo, GroupRepo, IdempotencyStore, JobQueue, LabelRepo,
+    MemberDirectory, MetadataRepo, MetadataSchemaRepo, ObjectKeyIndex, PermissionRepo,
+    RebacBackfillRepo, RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo, TenantRepo,
+    TreeRepo, UploadRepo, VersionHistory, VersionWriter,
 };
 use rustdrive_application::{AppError, Tx, UnitOfWork};
 use rustdrive_domain::EventSeq;
@@ -185,6 +185,26 @@ impl Tx for PgTx {
     }
 
     fn comments(&mut self) -> &mut dyn CommentRepo {
+        self
+    }
+
+    fn credentials(&mut self) -> &mut dyn rustdrive_application::ports::CredentialStore {
+        self
+    }
+
+    fn bucket_aliases(&mut self) -> &mut dyn BucketAliasRepo {
+        self
+    }
+
+    fn object_keys(&mut self) -> &mut dyn ObjectKeyIndex {
+        self
+    }
+
+    fn s3_multipart(&mut self) -> &mut dyn rustdrive_application::ports::MultipartRepo {
+        self
+    }
+
+    fn dav_locks(&mut self) -> &mut dyn DavLockRepo {
         self
     }
 

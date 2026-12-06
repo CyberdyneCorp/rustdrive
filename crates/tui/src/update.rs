@@ -5,7 +5,7 @@
 use crate::cmd::Cmd;
 use crate::keys::{self, Action, Key, Resolution};
 use crate::msg::Msg;
-use crate::remote::RemoteError;
+use crate::remote::{Caller, Direction, RemoteError, Transfer};
 use crate::screens::{
     ScreenId, activity, audit, browser, login, palette, preview, queue, search, share,
 };
@@ -30,9 +30,10 @@ fn step(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Key(key) => on_key(state, key),
         Msg::Action(action) => on_action(state, action),
         Msg::Failed { screen, error } => on_failure(state, screen, error),
+        Msg::SignedIn(caller) => signed_in(state, caller),
         Msg::Login(msg) => login::update(&mut state.login, msg),
         Msg::Browser(msg) => browser::update(&mut state.browser, msg),
-        Msg::Queue(msg) => queue::update(&mut state.queue, msg),
+        Msg::Queue(msg) => on_queue(state, msg),
         Msg::Activity(msg) => activity::update(&mut state.activity, msg),
         Msg::Preview(msg) => preview::update(&mut state.preview, msg),
         Msg::Share(msg) => share::update(&mut state.share, msg),
@@ -64,18 +65,107 @@ fn on_action(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::Back => back(state),
         Action::ShowBrowser => show_page(state, ScreenId::Browser),
         Action::ShowQueue => show_page(state, ScreenId::Queue),
-        Action::ShowActivity => show_page(state, ScreenId::Activity),
+        Action::ShowActivity => {
+            show_page(state, ScreenId::Activity);
+            return shown(state, ScreenId::Activity);
+        }
         Action::Search => open_modal(state, ScreenId::Search),
-        Action::Palette => open_modal(state, ScreenId::Palette),
+        Action::Palette => {
+            open_modal(state, ScreenId::Palette);
+            return shown(state, ScreenId::Palette);
+        }
         Action::AuditVerify if state.permits(keys::AUDIT_PERMISSION) => {
             open_modal(state, ScreenId::Audit);
+            return shown(state, ScreenId::Audit);
         }
         Action::AuditVerify => {}
         Action::Preview => return open_on_selection(state, ScreenId::Preview),
         Action::Share => return open_on_selection(state, ScreenId::Share),
+        Action::Copy if state.signed_in() => return copy(state),
+        Action::Refresh if state.active() == ScreenId::Browser => return refresh(state),
         other => return deliver(state, state.active(), Delivery::Action(other)),
     }
     Vec::new()
+}
+
+/// `GET /v1/me` answered: keep the caller's permissions (C8). On the login page that is the
+/// end of a sign-in, so the browser opens on the personal drive and the saved queue loads; a
+/// late answer for a session that has since ended changes nothing.
+fn signed_in(state: &mut State, caller: Caller) -> Vec<Cmd> {
+    if !state.signed_in() && !state.login.identifying() {
+        return Vec::new();
+    }
+    state.permissions = caller.permissions;
+    if state.signed_in() {
+        return Vec::new();
+    }
+    state.page = ScreenId::Browser;
+    state.login = login::State::default();
+    let mut cmds = browser::update(&mut state.browser, browser::Msg::Start);
+    cmds.extend(queue::update(&mut state.queue, queue::Msg::Start));
+    cmds
+}
+
+/// The browser's refresh key also asks `GET /v1/me` again, so permissions a failed first
+/// lookup left out (or that changed since) arrive without a restart.
+fn refresh(state: &mut State) -> Vec<Cmd> {
+    let mut cmds = deliver(state, ScreenId::Browser, Delivery::Action(Action::Refresh));
+    cmds.push(Cmd::Login(login::Cmd::Identify));
+    cmds
+}
+
+/// The browser's copy key: queue the marked files (else the selected one) for the other pane,
+/// or say why not.
+fn copy(state: &mut State) -> Vec<Cmd> {
+    let transfers = match state.browser.copy_request() {
+        Ok(transfers) => transfers,
+        Err(reason) => {
+            state.notice = Some(Notice {
+                level: Level::Info,
+                text: reason,
+            });
+            return Vec::new();
+        }
+    };
+    state.browser.clear_marks();
+    let text = queued_text(&transfers);
+    let mut cmds = Vec::new();
+    for transfer in transfers {
+        cmds.extend(on_queue(state, queue::Msg::Add(transfer)));
+    }
+    state.notice = Some(Notice {
+        level: Level::Info,
+        text,
+    });
+    cmds
+}
+
+/// `Queued the upload of a.txt.` or `Queued 3 uploads.`
+fn queued_text(transfers: &[Transfer]) -> String {
+    let verb = match transfers.first().map(|t| t.direction) {
+        Some(Direction::Download) => "download",
+        _ => "upload",
+    };
+    match transfers {
+        [one] => format!("Queued the {verb} of {}.", one.name),
+        many => format!("Queued {} {verb}s.", many.len()),
+    }
+}
+
+/// Hands `msg` to the queue, then lets the browser refresh the pane a finished transfer
+/// landed in. The saved queue is dropped when it answers after the session ended.
+fn on_queue(state: &mut State, msg: queue::Msg) -> Vec<Cmd> {
+    if matches!(msg, queue::Msg::Loaded(_)) && !state.signed_in() {
+        return Vec::new();
+    }
+    let mut cmds = queue::update(&mut state.queue, msg);
+    if let Some(transfer) = state.queue.landed.take() {
+        cmds.extend(browser::update(
+            &mut state.browser,
+            browser::Msg::Landed(transfer),
+        ));
+    }
+    cmds
 }
 
 /// Esc: close the modal, else return to the browser.
@@ -95,6 +185,23 @@ fn show_page(state: &mut State, page: ScreenId) {
 fn open_modal(state: &mut State, modal: ScreenId) {
     if state.signed_in() {
         state.modal = Some(modal);
+    }
+}
+
+/// Tells a screen that needs it that it is now shown: the palette gets the caller's
+/// permissions, the audit modal starts verifying, the activity feed starts polling (once).
+fn shown(state: &mut State, screen: ScreenId) -> Vec<Cmd> {
+    if state.active() != screen {
+        return Vec::new();
+    }
+    match screen {
+        ScreenId::Palette => {
+            let permissions = state.permissions.clone();
+            palette::update(&mut state.palette, palette::Msg::Open { permissions })
+        }
+        ScreenId::Audit => audit::update(&mut state.audit, audit::Msg::Open),
+        ScreenId::Activity => activity::update(&mut state.activity, activity::Msg::Start),
+        _ => Vec::new(),
     }
 }
 
@@ -139,12 +246,24 @@ fn on_failure(state: &mut State, screen: ScreenId, error: RemoteError) -> Vec<Cm
 }
 
 /// Drops everything of the ended session (permissions, listings, open forms) so the next
-/// sign-in, perhaps as someone else, starts clean, and no reply still in flight lands in it.
+/// sign-in, perhaps as someone else, starts clean, and no reply still in flight lands in it:
+/// every screen that matches replies to requests keeps its counter moving.
 fn sign_out(state: &mut State) {
-    let mut browser = std::mem::take(&mut state.browser);
-    browser.forget();
-    *state = State::new(ScreenId::Login);
-    state.browser = browser;
+    let mut old = std::mem::replace(state, State::new(ScreenId::Login));
+    old.browser.forget();
+    old.queue.forget();
+    old.preview.forget();
+    old.share.forget();
+    old.activity.forget();
+    old.search.forget();
+    old.audit.forget();
+    state.browser = old.browser;
+    state.queue = old.queue;
+    state.preview = old.preview;
+    state.share = old.share;
+    state.activity = old.activity;
+    state.search = old.search;
+    state.audit = old.audit;
 }
 
 enum Delivery {
@@ -202,6 +321,7 @@ mod tests {
             kind,
             size: 10,
             modified: OffsetDateTime::UNIX_EPOCH,
+            version: None,
             shared: false,
         };
         update(
@@ -399,6 +519,7 @@ mod tests {
         press(&mut state, "jp");
         assert_eq!(state.modal, Some(ScreenId::Preview));
         let request = state.browser.request;
+        let preview = state.preview.request;
         update(
             &mut state,
             Msg::Failed {
@@ -409,6 +530,11 @@ mod tests {
         let notice = state.notice.take();
         let mut fresh = State::new(ScreenId::Login);
         fresh.browser.request = request + 1;
+        fresh.browser.local.request = 1;
+        fresh.preview.request = preview + 1;
+        fresh.share.request = 1;
+        fresh.search.request = 1;
+        fresh.audit.request = 1;
         assert_eq!(state, fresh, "nothing of the old session is kept");
         assert!(notice.is_some());
         // The listing asked for before the session ended is stale for the next one.
@@ -436,14 +562,251 @@ mod tests {
         assert_eq!(state.browser.folder, None);
     }
 
+    /// Signs in again after `state`'s session ended: the browser on a fresh listing.
+    fn signed_in_again(state: &mut State) {
+        state.page = ScreenId::Browser;
+        let request = state.browser.request;
+        let listed = with_listing().browser;
+        state.browser = browser::State { request, ..listed };
+    }
+
+    /// Opens search, types `query`, presses Enter and returns the request sent.
+    fn search_for(state: &mut State, query: &str) -> u64 {
+        press(state, "/");
+        press(state, query);
+        let cmds = update(state, Msg::Key(Key::Enter));
+        let [Cmd::Search(search::Cmd::Search { request, .. })] = cmds.as_slice() else {
+            panic!("expected a search, got {cmds:?}");
+        };
+        *request
+    }
+
+    fn search_reply(request: u64, name: &str) -> Msg {
+        Msg::Search(search::Msg::Reply {
+            request,
+            query: "q".into(),
+            result: Ok(crate::remote::SearchPage {
+                hits: vec![crate::remote::SearchHit {
+                    id: Uuid::from_u128(9),
+                    name: name.into(),
+                    kind: EntryKind::File,
+                    size: 1,
+                    modified: OffsetDateTime::UNIX_EPOCH,
+                }],
+                more: false,
+            }),
+        })
+    }
+
+    #[test]
+    fn a_search_of_the_ended_session_never_lands_in_the_next_one() {
+        let mut state = with_listing();
+        let old = search_for(&mut state, "x");
+        let ended = Msg::Failed {
+            screen: ScreenId::Browser,
+            error: RemoteError::Unauthenticated,
+        };
+        update(&mut state, ended);
+        signed_in_again(&mut state);
+        let new = search_for(&mut state, "y");
+        assert_ne!(old, new);
+        // The old user's reply, as results or as an ended session, changes nothing.
+        update(&mut state, search_reply(old, "old-user.pdf"));
+        assert!(state.search.results.hits.is_empty() && state.search.loading);
+        let signed_out = update(
+            &mut state,
+            Msg::Search(search::Msg::Reply {
+                request: old,
+                query: "x".into(),
+                result: Err(RemoteError::Unauthenticated),
+            }),
+        );
+        assert_eq!(signed_out, [] as [Cmd; 0]);
+        assert_eq!(state.page, ScreenId::Browser, "still signed in");
+        update(&mut state, search_reply(new, "mine.pdf"));
+        assert_eq!(state.search.results.hits[0].name, "mine.pdf");
+    }
+
+    #[test]
+    fn an_audit_run_of_the_ended_session_never_lands_in_the_next_one() {
+        let mut state = with_listing();
+        state.permissions.insert(keys::AUDIT_PERMISSION.into());
+        update(&mut state, Msg::Action(Action::AuditVerify));
+        let old = state.audit.request;
+        let ended = Msg::Failed {
+            screen: ScreenId::Audit,
+            error: RemoteError::Unauthenticated,
+        };
+        update(&mut state, ended);
+        signed_in_again(&mut state);
+        state.permissions.insert(keys::AUDIT_PERMISSION.into());
+        update(&mut state, Msg::Action(Action::AuditVerify));
+        assert_ne!(state.audit.request, old);
+        let report = crate::remote::AuditReport {
+            ok: false,
+            first_failed_seq: Some(1),
+            ..crate::remote::AuditReport::default()
+        };
+        update(
+            &mut state,
+            Msg::Audit(audit::Msg::Reply {
+                request: old,
+                result: Ok(report),
+            }),
+        );
+        assert!(state.audit.running && state.audit.report.is_none());
+    }
+
     #[test]
     fn starting_the_browser_asks_for_the_drive_root() {
         let mut state = State::new(ScreenId::Browser);
         let cmds = update(&mut state, Msg::Browser(browser::Msg::Start));
-        assert_eq!(
-            cmds,
-            vec![Cmd::Browser(browser::Cmd::LoadRoot { request: 1 })]
-        );
+        assert_eq!(cmds[0], Cmd::Browser(browser::Cmd::LoadRoot { request: 1 }));
         assert!(state.browser.loading);
+    }
+
+    fn caller(permissions: &[&str]) -> Caller {
+        Caller {
+            subject: "u".into(),
+            permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn an_approved_sign_in_opens_the_browser_and_loads_the_queue() {
+        let mut state = State::new(ScreenId::Login);
+        update(&mut state, Msg::Login(login::Msg::Start));
+        update(
+            &mut state,
+            Msg::Login(login::Msg::Reply {
+                attempt: 1,
+                reply: login::Reply::Approved,
+            }),
+        );
+        let cmds = update(&mut state, Msg::SignedIn(caller(&[keys::AUDIT_PERMISSION])));
+        assert_eq!(state.page, ScreenId::Browser);
+        assert!(state.permits(keys::AUDIT_PERMISSION));
+        assert_eq!(state.login, login::State::default());
+        assert!(cmds.contains(&Cmd::Browser(browser::Cmd::LoadRoot { request: 1 })));
+        assert!(cmds.contains(&Cmd::Queue(queue::Cmd::Load)));
+    }
+
+    #[test]
+    fn a_stored_session_only_gains_its_permissions_and_a_stale_answer_is_ignored() {
+        let mut state = with_listing();
+        assert_eq!(update(&mut state, Msg::SignedIn(caller(&["x"]))), []);
+        assert!(state.permits("x"));
+        // After the session ended, a late `me` answer does not sign anyone in.
+        let mut signed_out = State::new(ScreenId::Login);
+        assert_eq!(update(&mut signed_out, Msg::SignedIn(caller(&["x"]))), []);
+        assert_eq!(signed_out.page, ScreenId::Login);
+        assert!(!signed_out.permits("x"));
+    }
+
+    #[test]
+    fn copy_queues_the_selected_file_or_says_why_not() {
+        let mut state = with_listing();
+        press(&mut state, "c");
+        let notice = state.notice.clone().expect("a notice");
+        assert_eq!(notice.text, "Wait for both panes to load before copying.");
+        update(
+            &mut state,
+            Msg::Browser(browser::Msg::LocalReply {
+                request: 0,
+                reply: browser::LocalReply::Listed(crate::remote::LocalFolder {
+                    path: "/home/me".into(),
+                    entries: Vec::new(),
+                }),
+            }),
+        );
+        let cmds = press(&mut state, "jc");
+        assert_eq!(
+            state.notice.map(|n| n.text),
+            Some("Queued the download of a.md.".to_owned())
+        );
+        assert_eq!(state.queue.items.len(), 1);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::Queue(queue::Cmd::Start { .. })))
+        );
+    }
+
+    #[test]
+    fn refresh_asks_for_the_callers_permissions_again() {
+        let mut state = with_listing();
+        let cmds = press(&mut state, "r");
+        assert!(cmds.contains(&Cmd::Login(login::Cmd::Identify)), "{cmds:?}");
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::Browser(browser::Cmd::List { .. })))
+        );
+    }
+
+    #[test]
+    fn a_saved_queue_arriving_after_sign_out_is_dropped() {
+        let mut state = State::new(ScreenId::Login);
+        let transfer = crate::remote::Transfer {
+            direction: Direction::Upload,
+            name: "a".into(),
+            size: 1,
+            local: "/home/me/a".into(),
+            remote: Uuid::from_u128(1),
+            version: None,
+        };
+        update(&mut state, Msg::Queue(queue::Msg::Loaded(vec![transfer])));
+        assert_eq!(state.queue.items, []);
+    }
+
+    #[test]
+    fn copying_marked_files_queues_them_all_and_clears_the_marks() {
+        let mut state = with_listing();
+        update(
+            &mut state,
+            Msg::Browser(browser::Msg::LocalReply {
+                request: 0,
+                reply: browser::LocalReply::Listed(crate::remote::LocalFolder {
+                    path: "/home/me".into(),
+                    entries: Vec::new(),
+                }),
+            }),
+        );
+        // Space on docs/ (skipped: a folder), a.md and b.md.
+        press(&mut state, "   c");
+        assert_eq!(
+            state.notice.map(|n| n.text),
+            Some("Queued 2 downloads.".to_owned())
+        );
+        assert_eq!(state.queue.items.len(), 2);
+        assert_eq!(state.browser.marked, std::collections::BTreeSet::new());
+    }
+
+    #[test]
+    fn a_finished_upload_refreshes_the_open_remote_folder() {
+        let mut state = with_listing();
+        let transfer = crate::remote::Transfer {
+            direction: Direction::Upload,
+            name: "new.txt".into(),
+            size: 1,
+            local: "/home/me/new.txt".into(),
+            remote: Uuid::from_u128(1),
+            version: None,
+        };
+        update(&mut state, Msg::Queue(queue::Msg::Add(transfer)));
+        let done = queue::Reply::Step(crate::remote::Step {
+            offset: 1,
+            complete: true,
+        });
+        let cmds = update(
+            &mut state,
+            Msg::Queue(queue::Msg::Reply {
+                item: 1,
+                reply: done,
+            }),
+        );
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            Cmd::Browser(browser::Cmd::List { folder, .. }) if folder.name == "My Drive"
+        )));
+        assert_eq!(state.queue.landed, None);
     }
 }

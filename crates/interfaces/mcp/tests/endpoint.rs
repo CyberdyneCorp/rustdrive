@@ -55,7 +55,7 @@ async fn serve() -> String {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let world = FakeWorld::new();
     let auth = FakeAuthenticator::default();
-    auth.insert(MCP_TOKEN, world.ctx("agent-user"));
+    auth.insert(MCP_TOKEN, world.admin_ctx("agent-user"));
     let state = McpState {
         auth: Arc::new(auth),
         services: Arc::new(world.services.clone()),
@@ -135,7 +135,7 @@ async fn an_accepted_token_initializes_statelessly_with_a_json_answer() {
 }
 
 #[tokio::test]
-async fn an_accepted_token_reaches_the_tool_list_and_tools_say_not_implemented() {
+async fn an_accepted_token_reaches_the_tool_list_and_tools_run() {
     let base = serve().await;
     let config =
         StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp")).auth_header(MCP_TOKEN);
@@ -154,7 +154,7 @@ async fn an_accepted_token_reaches_the_tool_list_and_tools_say_not_implemented()
         .unwrap();
     assert_eq!(result.is_error, Some(true));
     let text = serde_json::to_string(&result.content).unwrap();
-    assert!(text.contains("not implemented"), "{text}");
+    assert!(text.contains("no personal drive"), "{text}");
 
     let unknown = client
         .call_tool(CallToolRequestParams::new("pin_to_ipfs"))

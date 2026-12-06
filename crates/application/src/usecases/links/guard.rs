@@ -140,7 +140,7 @@ impl<'a> Guard<'a> {
 
 /// The rate-limit identity of a client address: IPv4 addresses (also IPv4-mapped IPv6 ones)
 /// as they are, IPv6 addresses as their /64 network.
-fn rate_client(ip: IpAddr) -> String {
+pub(crate) fn rate_client(ip: IpAddr) -> String {
     match ip.to_canonical() {
         IpAddr::V4(v4) => v4.to_string(),
         IpAddr::V6(v6) => {

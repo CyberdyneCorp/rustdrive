@@ -2,19 +2,23 @@
 //! server only through `rustdrive-client` and never depends on Termite (D10, C15).
 //!
 //! The binary flattens [`ClientCommand`] into its commands and calls [`run`]; tests call
-//! [`execute`] in process with captured streams (C14). Every outcome maps through the exit-code
-//! table in [`exit`].
+//! [`execute_in`] in process with captured streams and a temporary [`Environment`] (C14).
+//! Every outcome maps through the exit-code table in [`exit`].
 
 pub mod args;
+mod commands;
 pub mod exit;
 pub mod output;
 pub mod paths;
+mod remote;
+pub mod session;
 
 use std::process::ExitCode;
 
 pub use args::{ClientCommand, ClientGlobals};
 pub use exit::{Exit, Failure};
 pub use output::{Io, Output, with_std_io};
+pub use session::Environment;
 
 /// Runs `command` on a current-thread runtime and returns the process exit code.
 pub fn run(command: ClientCommand, globals: &ClientGlobals, io: &mut Io<'_>) -> ExitCode {
@@ -32,48 +36,64 @@ pub fn run(command: ClientCommand, globals: &ClientGlobals, io: &mut Io<'_>) -> 
     runtime.block_on(execute(command, globals, io)).into()
 }
 
-/// Runs `command`, reporting a failure on stderr; returns how it ended.
+/// Runs `command` with the user's own token store, settings and caches, reporting a failure
+/// on stderr; returns how it ended.
 pub async fn execute(command: ClientCommand, globals: &ClientGlobals, io: &mut Io<'_>) -> Exit {
+    execute_in(command, globals, &Environment::from_os(), io).await
+}
+
+/// Like [`execute`], with the local state in `env`.
+pub async fn execute_in(
+    command: ClientCommand,
+    globals: &ClientGlobals,
+    env: &Environment,
+    io: &mut Io<'_>,
+) -> Exit {
     let output = Output { json: globals.json };
-    match dispatch(command, globals, io).await {
+    let ctx = session::Context {
+        globals,
+        env,
+        output,
+    };
+    match dispatch(command, ctx, io).await {
         Ok(()) => Exit::Success,
         Err(failure) => output.fail(io, &failure),
     }
 }
 
-/// Every command, by name; phase-4b wave 2 gives each its own arm calling its handler in
-/// `commands/*.rs`.
-#[allow(
-    clippy::unused_async,
-    reason = "the wave-2 handlers are async; the signature is their contract"
+/// Every command, by name, to its handler in `commands/*.rs`.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "clippy counts each arm's expanded `.await`; a flat table of 14 arms, SonarSource \
+              cognitive complexity 1"
 )]
 async fn dispatch(
     command: ClientCommand,
-    _globals: &ClientGlobals,
-    _io: &mut Io<'_>,
+    ctx: session::Context<'_>,
+    io: &mut Io<'_>,
 ) -> Result<(), Failure> {
     match command {
-        ClientCommand::Login(_)
-        | ClientCommand::Logout
-        | ClientCommand::Whoami
-        | ClientCommand::Ls(_)
-        | ClientCommand::Cp(_)
-        | ClientCommand::Mv(_)
-        | ClientCommand::Rm(_)
-        | ClientCommand::Meta(_)
-        | ClientCommand::Sync(_)
-        | ClientCommand::Share(_)
-        | ClientCommand::Link(_)
-        | ClientCommand::Request(_)
-        | ClientCommand::Changes(_)
-        | ClientCommand::Audit(_) => Err(Failure::not_implemented(command.name())),
+        ClientCommand::Login(args) => commands::auth::login(args, ctx, io).await,
+        ClientCommand::Logout => commands::auth::logout(ctx, io).await,
+        ClientCommand::Whoami => commands::auth::whoami(ctx, io).await,
+        ClientCommand::Ls(args) => commands::ls::run(args, ctx, io).await,
+        ClientCommand::Cp(args) => commands::cp::run(args, ctx, io).await,
+        ClientCommand::Mv(args) => commands::mv::run(args, ctx, io).await,
+        ClientCommand::Rm(args) => commands::rm::run(args, ctx, io).await,
+        ClientCommand::Meta(command) => commands::meta::run(command, ctx, io).await,
+        ClientCommand::Sync(args) => commands::sync::run(args, ctx, io).await,
+        ClientCommand::Share(command) => commands::share::run(command, ctx, io).await,
+        ClientCommand::Link(command) => commands::link::run(command, ctx, io).await,
+        ClientCommand::Request(command) => commands::request::run(command, ctx, io).await,
+        ClientCommand::Changes(args) => commands::changes::run(args, ctx, io).await,
+        ClientCommand::Audit(command) => commands::audit::run(command, ctx, io).await,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::args::{AuditCommand, AuditVerifyArgs, LsArgs};
+    use crate::args::{AuditCommand, AuditVerifyArgs, PathArg, ShareCommand};
     use crate::paths::RemotePath;
 
     fn run_captured(command: ClientCommand, globals: &ClientGlobals) -> (ExitCode, String) {
@@ -90,20 +110,22 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_commands_exit_1_and_say_so() {
-        let ls = ClientCommand::Ls(LsArgs {
-            path: RemotePath::personal_root(),
-            long: false,
-            trashed: false,
-        });
-        let (code, err) = run_captured(ls, &ClientGlobals::default());
-        assert_eq!(code, ExitCode::from(1));
-        assert_eq!(err, "rustdrive: `ls` is not implemented yet\n");
+    fn run_maps_a_failure_to_its_exit_code_and_reports_it() {
+        // Refused before any connection, so the user's own session plays no part.
+        let verify = ClientCommand::Audit(AuditCommand::Verify(AuditVerifyArgs {
+            from: Some(u64::MAX),
+        }));
+        let (code, err) = run_captured(verify, &ClientGlobals::default());
+        assert_eq!(code, ExitCode::from(2));
+        assert_eq!(err, "rustdrive: --from is too large\n");
     }
 
     #[tokio::test]
     async fn execute_reports_json_errors_with_json() {
-        let verify = ClientCommand::Audit(AuditCommand::Verify(AuditVerifyArgs { from: None }));
+        let dir = tempfile::tempdir().unwrap();
+        let list = ClientCommand::Share(ShareCommand::List(PathArg {
+            path: RemotePath::personal_root(),
+        }));
         let globals = ClientGlobals {
             json: true,
             ..ClientGlobals::default()
@@ -115,13 +137,17 @@ mod tests {
             input: &mut input,
             interactive: false,
         };
-        assert_eq!(execute(verify, &globals, &mut io).await, Exit::Failure);
+        let env = Environment::in_dir(dir.path());
+        assert_eq!(
+            execute_in(list, &globals, &env, &mut io).await,
+            Exit::Unauthenticated
+        );
         let printed: serde_json::Value = serde_json::from_slice(&err).unwrap_or_default();
-        assert_eq!(printed["error"]["exitCode"], 1);
+        assert_eq!(printed["error"]["exitCode"], 3);
         assert!(
             printed["error"]["message"]
                 .as_str()
-                .is_some_and(|m| m.contains("audit verify"))
+                .is_some_and(|m| m.contains("--server"))
         );
     }
 }

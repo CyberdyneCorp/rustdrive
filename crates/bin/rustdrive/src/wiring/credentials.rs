@@ -1,76 +1,137 @@
 //! The credential authenticator of the s3 and dav roles (decisions C2, C4 and C5 of D-4a.6):
-//! the `CredentialStore` adapter, the `RoleDirectory` (Pyloros role lookup), the per-node cache
-//! evicted on `access_key.revoked`, and the failure limits.
+//! [`CredentialVerifier`] over the `access_keys` store, the tenant keys, the shared rate
+//! limiter and the role directory, with a background task that evicts revoked credentials
+//! from this node's cache when the event bus reports `access_key.revoked`.
 //!
-//! Placeholder until W2-CREDS: every credential answers 503 `unavailable`, so S3 and WebDAV
-//! requests fail closed instead of being authenticated without a credential store.
+//! Roles come from Pyloros' role read with the service client of `authz.pyloros.{url,
+//! client_id, client_secret}` (it holds `roles:read`), cached 60 s per user. Without those
+//! settings every credential answers 503 `unavailable`: a credential never authenticates
+//! without its user's roles.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_application::AppError;
-use rustdrive_application::credentials::Principal;
-use rustdrive_application::ports::{CredentialAuthenticator, Presented};
-use rustdrive_domain::CredentialSecret;
+use rustdrive_application::credentials::{
+    CachedRoleDirectory, CredentialSettings, CredentialVerifier,
+};
+use rustdrive_application::ports::{CredentialAuthenticator, RoleDirectory, RoleGrant};
+use rustdrive_application::{AppError, Services, UnitOfWork};
+use rustdrive_auth_pyloros::{PylorosRoleDirectory, PylorosRolesConfig};
+use rustdrive_domain::{Rate, SubjectId, TenantId};
 use rustdrive_postgres::Database;
 
-use super::unavailable_in_build;
-use crate::config::Config;
+use crate::config::{AccessKeysConfig, Config, PylorosAuthzConfig};
 
-pub fn authenticator(_config: &Config, _db: &Database) -> Arc<dyn CredentialAuthenticator> {
-    Arc::new(PendingCredentials)
+/// The authenticator of one s3 or dav listener. Needs a Tokio runtime (the revocation
+/// follower).
+pub fn authenticator(
+    config: &Config,
+    db: &Database,
+    services: &Services,
+) -> anyhow::Result<Arc<dyn CredentialAuthenticator>> {
+    let roles = role_directory(&config.authz.pyloros, services.uow.clone())?;
+    let roles = Arc::new(CachedRoleDirectory::new(roles));
+    let verifier = CredentialVerifier::new(services, roles, settings(&config.access_keys));
+    let follower = verifier.revocation_follower();
+    let bus = super::event_bus::event_bus(db);
+    tokio::spawn(follower.run(bus, |err| {
+        tracing::warn!(error = %err, "credential revocation follower failed; cache cleared");
+    }));
+    Ok(Arc::new(verifier))
 }
 
+/// `access_keys.*` as the application's settings.
+pub fn settings(config: &AccessKeysConfig) -> CredentialSettings {
+    CredentialSettings {
+        cache_ttl: Duration::from_secs(config.cache_seconds),
+        failed_auth: Rate {
+            burst: config.failed_auth_per_window,
+            per: Duration::from_secs(config.failed_auth_window_seconds),
+        },
+    }
+}
+
+/// Pyloros' role read when the service client is configured, else a directory answering 503.
+fn role_directory(
+    pyloros: &PylorosAuthzConfig,
+    tenants: Arc<dyn UnitOfWork>,
+) -> anyhow::Result<Arc<dyn RoleDirectory>> {
+    let (Some(url), Some(client_id), Some(secret)) = (
+        pyloros.url.as_deref(),
+        pyloros.client_id.as_deref(),
+        pyloros.client_secret.clone(),
+    ) else {
+        tracing::warn!(
+            "authz.pyloros.url, client_id or client_secret is not set: access keys and app \
+             passwords answer 503 until the service client is configured"
+        );
+        return Ok(Arc::new(NoRoleDirectory));
+    };
+    let mut adapter = PylorosRolesConfig::new(url, client_id, secret);
+    adapter.request_timeout = Duration::from_millis(pyloros.request_timeout_ms);
+    Ok(Arc::new(PylorosRoleDirectory::new(adapter, tenants)?))
+}
+
+/// No service client: no role can be read, so nothing authenticates.
 #[derive(Debug)]
-struct PendingCredentials;
-
-fn pending() -> AppError {
-    unavailable_in_build("access-key authentication")
-}
+struct NoRoleDirectory;
 
 #[async_trait]
-impl CredentialAuthenticator for PendingCredentials {
-    async fn s3_secret(&self, _presented: &Presented) -> Result<CredentialSecret, AppError> {
-        Err(pending())
-    }
-
-    /// Nothing to count: no secret is ever handed out, so no signature can be compared.
-    async fn s3_signature_failed(&self, _presented: &Presented) -> Result<(), AppError> {
-        Ok(())
-    }
-
-    async fn s3_principal(&self, _presented: &Presented) -> Result<Principal, AppError> {
-        Err(pending())
-    }
-
-    async fn basic(
-        &self,
-        _presented: &Presented,
-        _password: &CredentialSecret,
-    ) -> Result<Principal, AppError> {
-        Err(pending())
+impl RoleDirectory for NoRoleDirectory {
+    async fn roles_of(&self, _: TenantId, _: &SubjectId) -> Result<RoleGrant, AppError> {
+        Err(super::unavailable_in_build(
+            "the role directory (authz.pyloros service client)",
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use rustdrive_application::ErrorCode;
+    use rustdrive_application::fakes::FakeWorld;
+    use secrecy::SecretString;
 
     use super::*;
 
-    #[tokio::test]
-    async fn every_credential_fails_closed_until_the_store_lands() {
-        let presented = Presented {
-            key_id: "RDKABCDEFGHIJKLMNOPQ".into(),
-            client_ip: None,
+    #[test]
+    fn settings_follow_the_access_keys_section() {
+        let config = AccessKeysConfig {
+            cache_seconds: 12,
+            failed_auth_per_window: 4,
+            failed_auth_window_seconds: 60,
         };
-        let auth = PendingCredentials;
-        let password = CredentialSecret::presented("x");
-        let codes = [
-            auth.s3_secret(&presented).await.unwrap_err().code(),
-            auth.s3_principal(&presented).await.unwrap_err().code(),
-            auth.basic(&presented, &password).await.unwrap_err().code(),
-        ];
-        assert_eq!(codes, [ErrorCode::Unavailable; 3]);
+        let s = settings(&config);
+        assert_eq!(s.cache_ttl, Duration::from_secs(12));
+        assert_eq!(s.failed_auth.burst, 4);
+        assert_eq!(s.failed_auth.per, Duration::from_mins(1));
+    }
+
+    #[tokio::test]
+    async fn without_a_service_client_roles_are_unavailable() {
+        let world = FakeWorld::new();
+        let directory = role_directory(&PylorosAuthzConfig::default(), world.uow.clone()).unwrap();
+        let err = directory
+            .roles_of(world.tenant(), &SubjectId::new("alice"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn with_a_service_client_roles_come_from_pyloros() {
+        let world = FakeWorld::new();
+        let pyloros = PylorosAuthzConfig {
+            url: Some("http://127.0.0.1:9".into()),
+            client_id: Some("rustdrive-service".into()),
+            client_secret: Some(SecretString::from("s")),
+            request_timeout_ms: 200,
+            ..PylorosAuthzConfig::default()
+        };
+        let directory = role_directory(&pyloros, world.uow.clone()).unwrap();
+        assert!(format!("{directory:?}").contains("PylorosRoleDirectory"));
+        let user = SubjectId::new(uuid::Uuid::from_u128(1).to_string());
+        let err = directory.roles_of(world.tenant(), &user).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Unavailable, "nothing listens there");
     }
 }

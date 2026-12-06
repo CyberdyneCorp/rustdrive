@@ -1145,6 +1145,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "console"
+version = "0.16.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6d7d7104419e9f286686dbf55e39bcd6671b36c3e3d65eab354be7941b0d03e"
+dependencies = [
+ "encode_unicode",
+ "libc",
+ "unicode-width",
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1627,6 +1639,12 @@ checksum = "5ab6bbd053d3cdc62ba3de82aae11530a97bbd5b3a572fbdbcd0f0e545e3ff21"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "encode_unicode"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
 
 [[package]]
 name = "encoding_rs"
@@ -2516,6 +2534,19 @@ dependencies = [
  "hashbrown 0.17.2",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "indicatif"
+version = "0.18.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9433806cd6b4ec1aba79c021c7e4c58fb4c3b9977c085062e611ac929998fb0c"
+dependencies = [
+ "console",
+ "portable-atomic",
+ "unicode-width",
+ "unit-prefix",
+ "web-time",
 ]
 
 [[package]]
@@ -4101,11 +4132,24 @@ dependencies = [
 name = "rustdrive-cli"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
  "clap",
+ "hex",
+ "indicatif",
+ "reqwest",
+ "rustdrive-application",
  "rustdrive-client",
+ "rustdrive-domain",
+ "rustdrive-http",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -4225,15 +4269,21 @@ name = "rustdrive-mcp"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bytes",
+ "futures",
  "http-body-util",
+ "metrics",
+ "metrics-exporter-prometheus",
  "reqwest",
  "rmcp",
  "rustdrive-api-types",
  "rustdrive-application",
  "rustdrive-domain",
+ "rustdrive-http",
  "schemars",
  "serde",
  "serde_json",
+ "time",
  "tokio",
  "tower",
  "tracing",
@@ -4288,16 +4338,21 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "bytes",
+ "futures",
+ "hex",
  "hmac",
  "http-body-util",
  "rustdrive-application",
  "rustdrive-domain",
  "s3s",
+ "serde_json",
  "sha2",
  "time",
  "tokio",
  "tower",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -4306,8 +4361,16 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "clap",
+ "reqwest",
+ "rustdrive-application",
  "rustdrive-client",
+ "rustdrive-http",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
  "termite-tui",
  "time",
  "tokio",
@@ -4320,14 +4383,20 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "bytes",
  "dav-server",
  "futures",
  "http-body-util",
+ "ipnet",
  "rustdrive-application",
  "rustdrive-domain",
+ "serde_json",
+ "time",
  "tokio",
  "tower",
  "tracing",
+ "uuid",
+ "xmltree",
 ]
 
 [[package]]
@@ -5862,6 +5931,12 @@ name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
+name = "unit-prefix"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81e544489bf3d8ef66c953931f56617f423cd4b5494be343d9b9d3dda037b9a3"
 
 [[package]]
 name = "universal-hash"

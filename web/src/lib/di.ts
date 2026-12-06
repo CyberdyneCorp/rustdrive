@@ -1,3 +1,4 @@
+import { httpAccessKeysService, type AccessKeysService } from './models/accessKeys/AccessKeysService';
 import { createPublicApiClient, type PublicApiClient } from './api/public';
 import type { AuthService } from './models/auth/AuthService';
 import { CALLBACK_PATH, SIGNED_OUT_PATH } from './models/auth/guard';
@@ -51,6 +52,8 @@ export interface Services {
 	annotations: AnnotationsApi;
 	comments: CommentsApi;
 	search: SearchApi;
+	/** Phase-4a: the caller's S3 access keys and WebDAV app passwords. */
+	accessKeys: AccessKeysService;
 }
 
 /**
@@ -115,7 +118,8 @@ async function build(): Promise<Services> {
 		labels: httpLabelsApi(api),
 		annotations: httpAnnotationsApi(api),
 		comments: httpCommentsApi(api),
-		search: httpSearchApi(api)
+		search: httpSearchApi(api),
+		accessKeys: httpAccessKeysService(api)
 	};
 	return current;
 }

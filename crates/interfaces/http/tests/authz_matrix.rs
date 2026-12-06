@@ -1443,8 +1443,8 @@ fn product_rows() -> Vec<ProductRow> {
     ]
 }
 
-/// Tenant-wide operations whose rule is the caller's role, not a permission (labels spec,
-/// decision C13): which token roles may call each.
+/// Tenant-wide and caller-scoped operations whose rule is the caller's role, not a permission
+/// (labels spec, decision C13; access-keys spec): which token roles may call each.
 struct CatalogRow {
     op: &'static str,
     allowed_roles: &'static [TokenRole],
@@ -1488,6 +1488,23 @@ fn catalog_rows() -> Vec<CatalogRow> {
         }),
         r("getMetadataSchema", everyone, unknown, || {
             Call::get("/v1/metadata-schemas/legal.contract")
+        }),
+        // Access keys (access-keys spec): guests hold no credential; anyone revokes their own,
+        // and a key nobody issued is 404 to every role.
+        r("listAccessKeys", everyone, Allowed::Success, || {
+            Call::get("/v1/access-keys")
+        }),
+        r(
+            "createAccessKey",
+            &[Admin, Member],
+            Allowed::Success,
+            || {
+                Call::new(Method::POST, "/v1/access-keys")
+                    .json(json!({"kind": "webdav", "label": "laptop"}))
+            },
+        ),
+        r("revokeAccessKey", everyone, unknown, || {
+            Call::new(Method::DELETE, "/v1/access-keys/RDKAAAAAAAAAAAAAAAAA")
         }),
     ]
 }
@@ -1648,12 +1665,8 @@ const TOKEN_ADDRESSED: [&str; 4] = [
 ];
 
 /// Phase-4a contract stubs answering 501 to every authenticated caller (tested in
-/// `protocol_credentials.rs`). W2-CREDS and W2-S3-READ replace each with a row when they
-/// implement it.
-const PHASE_4A_STUBS: [&str; 6] = [
-    "createAccessKey",
-    "listAccessKeys",
-    "revokeAccessKey",
+/// `protocol_credentials.rs`). W2-S3-READ replaces each with a row when it implements it.
+const PHASE_4A_STUBS: [&str; 3] = [
     "listBucketAliases",
     "createBucketAlias",
     "deleteBucketAlias",

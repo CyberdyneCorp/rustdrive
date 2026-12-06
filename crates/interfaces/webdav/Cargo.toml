@@ -13,14 +13,23 @@ workspace = true
 [dependencies]
 axum.workspace = true
 base64.workspace = true
+bytes.workspace = true
 dav-server.workspace = true
 futures.workspace = true
+ipnet.workspace = true
 rustdrive-application.workspace = true
 rustdrive-domain.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+# The `DAV:owner` element of a lock is an `xmltree::Element` in dav-server's lock-system API;
+# it is stored as XML text in `dav_locks.owner_info`. The version dav-server itself uses, so
+# Cargo.lock gains no crate; not a workspace dependency, as only this crate needs it.
+xmltree = "0.12.0"
 
 [dev-dependencies]
 http-body-util.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
+time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tower.workspace = true

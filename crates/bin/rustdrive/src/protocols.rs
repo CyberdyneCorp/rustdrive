@@ -8,6 +8,7 @@ use anyhow::Context;
 use rustdrive_postgres::Database;
 use rustdrive_s3::S3Gateway;
 use rustdrive_webdav::DavGateway;
+use secrecy::ExposeSecret;
 use tokio::net::TcpListener;
 
 use crate::config::Config;
@@ -23,8 +24,9 @@ pub async fn run_s3(
 ) -> anyhow::Result<Serving> {
     let blobs = Arc::new(wiring::blob::blob_store(config)?);
     let services = wiring::app_state(config, db, blobs)?.services;
-    let credentials = wiring::credentials::authenticator(config, db);
+    let credentials = wiring::credentials::authenticator(config, db, &services)?;
     let gateway = S3Gateway::new(services, credentials, config.s3.gateway_settings());
+    let gateway = s3_request_rules(config, gateway)?;
     let addr = config.s3.listen;
     let listener = TcpListener::bind(addr)
         .await
@@ -38,6 +40,21 @@ pub async fn run_s3(
     }))
 }
 
+/// The API's rules for what a request carries: continuation tokens are signed with
+/// `api.signing_key` (validated, and warned about when missing, as for page tokens), and client
+/// addresses resolve through `api.trusted_proxies` with the REST rule.
+fn s3_request_rules(config: &Config, gateway: S3Gateway) -> anyhow::Result<S3Gateway> {
+    wiring::conventions::page_tokens(config)?;
+    let gateway = match &config.api.signing_key {
+        Some(key) => gateway.with_signing_key(key.expose_secret().as_bytes()),
+        None => gateway,
+    };
+    let trusted = config.trusted_proxies()?;
+    Ok(gateway.with_client_ip(Arc::new(move |peer, headers| {
+        rustdrive_http::client_ip::resolve(peer, headers, &trusted)
+    })))
+}
+
 #[allow(
     clippy::cognitive_complexity,
     reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 1"
@@ -49,8 +66,9 @@ pub async fn run_dav(
 ) -> anyhow::Result<Serving> {
     let blobs = Arc::new(wiring::blob::blob_store(config)?);
     let services = wiring::app_state(config, db, blobs)?.services;
-    let credentials = wiring::credentials::authenticator(config, db);
-    let gateway = DavGateway::new(services, credentials, config.dav.gateway_settings());
+    let credentials = wiring::credentials::authenticator(config, db, &services)?;
+    let gateway = DavGateway::new(services, credentials, config.dav.gateway_settings())
+        .trusting(config.trusted_proxies()?);
     if config.dav.allow_insecure_http {
         // Decision C13: development only, and said so at every start.
         tracing::warn!(

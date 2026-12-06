@@ -1329,7 +1329,8 @@ export interface components {
             readOnly?: boolean;
             /**
              * Format: uuid
-             * @description Reach only this folder's subtree. The caller must be able to read it (else 403).
+             * @description Reach only this folder's subtree. The caller must be able to read it (else 404, like
+             *     any unreadable node).
              */
             rootId?: string | null;
         };

@@ -48,12 +48,12 @@ impl PasswordChecks {
     }
 
     /// Whether `password` matches `phc`.
-    pub(super) async fn verify(&self, password: String, phc: String) -> Result<bool, AppError> {
+    pub(crate) async fn verify(&self, password: String, phc: String) -> Result<bool, AppError> {
         self.run(move || Ok(verify_password(&password, &phc))).await
     }
 
     /// The Argon2id PHC string of `password`.
-    pub(super) async fn hash(&self, password: String) -> Result<String, AppError> {
+    pub(crate) async fn hash(&self, password: String) -> Result<String, AppError> {
         self.run(move || hash_password(&password).map_err(AppError::internal))
             .await
     }

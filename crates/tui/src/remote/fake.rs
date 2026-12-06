@@ -5,14 +5,33 @@
 //! [`RemoteError`] (for example `Unavailable`, the answer when the authorization service is
 //! down). Each area extends it in `remote/fake/<area>.rs`.
 
+mod admin;
+mod auth;
+mod content;
+pub mod feed;
+mod files;
+mod search;
+mod sharing;
+mod transfers;
+
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use super::{EntryKind, Remote, RemoteEntry, RemoteError, RemoteFolder, RemoteResult};
+pub use self::auth::{FAKE_TOKEN, FAKE_USER_CODE};
+pub use self::files::LOCAL_HOME;
+pub use self::sharing::FAKE_ORIGIN;
+pub use self::transfers::CHUNK;
+use super::{
+    ActivityBatch, AnnotationRow, AuditReport, Caller, CreatedFileRequest, CreatedLink, DeviceCode,
+    EntryKind, FileDetails, FileRequestRow, Grant, LocalFolder, NewFileRequest, NewGrant, NewLink,
+    Remote, RemoteEntry, RemoteError, RemoteFolder, RemoteResult, SearchPage, ShareLink, Step,
+    Transfer, Upload,
+};
 
 /// 2026-01-01T00:00:00Z: entries are dated from here, one day apart, so frames are stable.
 const EPOCH: i64 = 1_767_225_600;
@@ -22,6 +41,41 @@ const EPOCH: i64 = 1_767_225_600;
 pub enum Call {
     PersonalRoot,
     ListFolder(Uuid),
+    // Files: the local pane (`fake/files.rs`).
+    ListLocal(PathBuf),
+    // Auth (`fake/auth.rs`).
+    StartLogin,
+    FinishLogin,
+    Me,
+    // Transfers (`fake/transfers.rs`).
+    StartUpload { source: PathBuf, folder: Uuid },
+    UploadChunk { source: PathBuf, offset: u64 },
+    CancelUpload(Uuid),
+    StartDownload { file: Uuid, dest: PathBuf },
+    DownloadChunk { file: Uuid, offset: u64 },
+    CancelDownload(PathBuf),
+    LoadQueue,
+    SaveQueue,
+    // Content (`fake/content.rs`).
+    FileDetails(Uuid),
+    ReadText(Uuid),
+    Annotations(Uuid),
+    // Sharing (`fake/sharing.rs`): by node, except removals, revocations and closings, which
+    // name the grant, link or request.
+    ListGrants(Uuid),
+    AddGrant(Uuid),
+    RemoveGrant(Uuid),
+    ListLinks(Uuid),
+    CreateLink(Uuid),
+    RevokeLink(Uuid),
+    ListFileRequests(Uuid),
+    CreateFileRequest(Uuid),
+    CloseFileRequest(Uuid),
+    // Search, feed and admin (`fake/search.rs`, `fake/feed.rs`, `fake/admin.rs`).
+    Search(String),
+    NextActivity,
+    CommitActivity,
+    VerifyAudit,
 }
 
 #[derive(Debug, Default)]
@@ -37,6 +91,14 @@ struct Inner {
     folders: HashMap<Uuid, Vec<(RemoteEntry, bool)>>,
     failures: HashMap<Call, RemoteError>,
     calls: Vec<Call>,
+    local: files::Local,
+    auth: auth::Auth,
+    transfers: transfers::Transfers,
+    content: content::Content,
+    sharing: sharing::Sharing,
+    feed: feed::FakeFeed,
+    /// The report audit verification returns; `None` passes.
+    audit: Option<AuditReport>,
 }
 
 impl FakeRemote {
@@ -63,10 +125,13 @@ impl FakeRemote {
         let root = fake.root_id();
         let projects = fake.add_folder(root, "projects");
         fake.add_folder(root, "photos");
-        fake.add_file(root, "README.md", 2_048);
+        let readme = fake.add_file(root, "README.md", 2_048);
+        fake.add_demo_content(readme);
         fake.add_file(root, "budget.xlsx", 48_213);
         fake.add_file(projects, "plan.md", 5_120);
         fake.add_file(projects, "notes.txt", 312);
+        fake.add_demo_local_files();
+        feed::demo(&fake);
         fake
     }
 
@@ -160,6 +225,7 @@ impl Inner {
             modified: OffsetDateTime::from_unix_timestamp(EPOCH)
                 .unwrap_or(OffsetDateTime::UNIX_EPOCH)
                 + Duration::days(days),
+            version: (kind == EntryKind::File).then(|| Uuid::from_u128(self.next_id + 1_000_000)),
             shared: false,
         }
     }
@@ -189,6 +255,129 @@ impl Remote for FakeRemote {
             .filter(|(_, readable)| *readable)
             .map(|(entry, _)| entry.clone())
             .collect())
+    }
+
+    async fn list_local(&self, dir: Option<PathBuf>) -> RemoteResult<LocalFolder> {
+        self.local_folder(dir)
+    }
+
+    async fn start_login(&self) -> RemoteResult<DeviceCode> {
+        self.device_code()
+    }
+
+    async fn finish_login(&self) -> RemoteResult<()> {
+        self.approve().await
+    }
+
+    async fn me(&self) -> RemoteResult<Caller> {
+        self.caller()
+    }
+
+    async fn start_upload(&self, source: &Path, folder: Uuid, name: &str) -> RemoteResult<Upload> {
+        self.begin_upload(source, folder, name)
+    }
+
+    async fn upload_chunk(&self, source: &Path, upload: Uuid, offset: u64) -> RemoteResult<Step> {
+        self.send_chunk(source, upload, offset)
+    }
+
+    async fn cancel_upload(&self, transfer: &Transfer, upload: Option<Uuid>) -> RemoteResult<()> {
+        self.drop_upload(transfer, upload)
+    }
+
+    async fn start_download(&self, transfer: &Transfer) -> RemoteResult<u64> {
+        self.begin_download(transfer)
+    }
+
+    async fn download_chunk(&self, transfer: &Transfer, offset: u64) -> RemoteResult<Step> {
+        self.fetch_chunk(transfer, offset)
+    }
+
+    async fn cancel_download(&self, transfer: &Transfer) -> RemoteResult<()> {
+        self.drop_download(transfer)
+    }
+
+    async fn load_queue(&self) -> RemoteResult<Vec<Transfer>> {
+        self.saved_queue()
+    }
+
+    async fn save_queue(&self, transfers: Vec<Transfer>) -> RemoteResult<()> {
+        self.keep_queue(transfers)
+    }
+
+    async fn file_details(&self, file: Uuid) -> RemoteResult<FileDetails> {
+        self.details(file)
+    }
+
+    async fn read_text(&self, file: Uuid, limit: u64) -> RemoteResult<Option<String>> {
+        self.text(file, limit)
+    }
+
+    async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {
+        self.annotation_rows(file)
+    }
+
+    async fn list_grants(&self, node: Uuid) -> RemoteResult<Vec<Grant>> {
+        self.grants(node)
+    }
+
+    async fn add_grant(&self, node: Uuid, grant: NewGrant) -> RemoteResult<Grant> {
+        self.add(node, grant)
+    }
+
+    async fn remove_grant(&self, node: Uuid, grant: Uuid) -> RemoteResult<()> {
+        self.remove(node, grant)
+    }
+
+    async fn list_links(&self, node: Uuid) -> RemoteResult<Vec<ShareLink>> {
+        self.links(node)
+    }
+
+    async fn create_link(&self, node: Uuid, link: NewLink) -> RemoteResult<CreatedLink> {
+        self.new_link(node, link)
+    }
+
+    async fn revoke_link(&self, link: Uuid) -> RemoteResult<()> {
+        self.revoke(link)
+    }
+
+    async fn list_file_requests(&self, folder: Uuid) -> RemoteResult<Vec<FileRequestRow>> {
+        self.requests(folder)
+    }
+
+    async fn create_file_request(
+        &self,
+        folder: Uuid,
+        request: NewFileRequest,
+    ) -> RemoteResult<CreatedFileRequest> {
+        self.new_request(folder, request)
+    }
+
+    async fn close_file_request(&self, request: Uuid) -> RemoteResult<()> {
+        self.close(request)
+    }
+
+    async fn search(&self, query: &str) -> RemoteResult<SearchPage> {
+        let inner = self.begin(Call::Search(query.to_owned()))?;
+        Ok(search::search(&inner, query))
+    }
+
+    async fn next_activity(&self) -> RemoteResult<ActivityBatch> {
+        let batch = self.begin(Call::NextActivity)?.feed.next();
+        if batch == ActivityBatch::default() {
+            feed::idle();
+        }
+        Ok(batch)
+    }
+
+    async fn commit_activity(&self) -> RemoteResult<()> {
+        self.begin(Call::CommitActivity)?.feed.commit();
+        Ok(())
+    }
+
+    async fn verify_audit(&self) -> RemoteResult<AuditReport> {
+        let inner = self.begin(Call::VerifyAudit)?;
+        Ok(admin::report(&inner))
     }
 }
 

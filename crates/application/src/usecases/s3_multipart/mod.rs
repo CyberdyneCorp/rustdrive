@@ -1,66 +1,182 @@
-//! S3 multipart uploads (task 2.5, design D-4a.2, decision C9 of D-4a.6).
+//! S3 writes (tasks 2.4 to 2.6, design D-4a.2, decisions C8 to C11 of D-4a.6): object keys as
+//! upload targets, the S3 metadata namespaces, and multipart uploads.
 //!
-//! Filled by W2-S3-WRITE: create, upload part (encrypted on arrival under the upload's random
-//! DEK, staged as one object per part), list parts and uploads, complete (the parts in order
-//! through an internal resumable session, so commit, versions, events and audit are the
-//! normal ones) and abort. [`MultipartExpiry`] is the `s3.multipart_expiry` singleton: until
-//! the stream fills its body, nothing can create an upload, so its work list stays empty.
+//! # Keys as targets ([`write_target`], [`ensure_folder`], [`delete_key`])
+//!
+//! A key below a bucket root names a file: an existing one gets a new version, a missing one
+//! is created together with its missing folders (`tree::ensure_path`). The credential scope
+//! and the user's access are checked on the existing file, or on the deepest existing folder
+//! of the key (`object_paths::authorize`, which records denials). A key ending in `/` is an S3
+//! folder marker and names a folder.
+//!
+//! [`delete_key`] puts the file a key names in the trash (or the empty folder of a folder
+//! marker); a missing key is no error.
+//!
+//! # Metadata ([`ObjectMetadata`], [`apply_metadata`])
+//!
+//! `x-amz-meta-*` headers are the `s3.meta` document and tags the `s3.tags` document, both
+//! written as `MetadataWriter::Protocol(S3)` (C11). An S3 write replaces the object, so a new
+//! version without them deletes the old documents. They are written after the content
+//! commits ([`apply_metadata_after_commit`]); a failure there does not fail the write.
+//!
+//! # Multipart uploads
+//!
+//! Parts arrive in any order, on any node, and can be resent (C9):
+//!
+//! - [`create_multipart`] draws the upload's random DEK, wraps it under the tenant KEK and
+//!   records the upload (`MultipartRepo`), with the metadata to apply at completion and an
+//!   expiry of `s3.multipart_expiry_hours`.
+//! - [`upload_part`] encrypts the part on arrival under that DEK into its own staging object
+//!   and records it; a resent part replaces the record and its object is deleted (and recorded
+//!   as orphaned, so the sweep deletes it if that fails).
+//! - [`complete_multipart`] checks the client's part list, then streams the parts' plaintext in
+//!   order through [`stream_upload`](crate::usecases::upload::stream_upload): an internal
+//!   resumable session for anything above the simple-upload limit, so commit, versions,
+//!   events and audit are an upload's and nothing is buffered whole. It then deletes the
+//!   staged objects and the upload. A completion claims the upload first (renewed as each part
+//!   starts), so a retried or concurrent one cannot commit it twice.
+//! - [`abort_multipart`] deletes the staged objects, then the upload.
+//! - [`MultipartExpiry`] (the `s3.multipart_expiry` singleton) aborts expired uploads. It also
+//!   sweeps orphaned parts: the database records the staging key of every deleted part row
+//!   (migration 0730), so the objects of uploads dropped with a bucket root deleted for good
+//!   (`ON DELETE CASCADE`), or of a part recorded during an abort, are deleted too.
+//!
+//! An upload belongs to whoever created it: anyone else gets `not_found`, as does a request
+//! naming another bucket or key than the upload's, or a credential whose folder root does not
+//! reach the upload's key (`ListMultipartUploads` leaves those out too).
+//!
+//! The `ETag` of an object version is [`object_etag`] (C10).
 
-use std::sync::Arc;
-use std::time::Duration;
+mod abort;
+mod complete;
+mod create;
+mod delete;
+mod etag;
+mod expiry;
+mod metadata;
+mod part;
+mod target;
 
-use async_trait::async_trait;
+#[cfg(test)]
+mod tests;
 
-use crate::error::AppError;
-use crate::jobs::SingletonTask;
-use crate::ports::singleton_lock::SingletonGuard;
-use crate::ports::{BlobStore, Clock};
+pub use abort::{PartList, UploadList, UploadListing, abort_multipart, list_parts, list_uploads};
+pub use complete::{
+    CompleteError, CompleteMultipart, Completed, Completion, PartsError, RequestedPart,
+    complete_multipart, finish_completion, prepare_completion,
+};
+pub use create::{NewMultipart, create_multipart};
+pub use delete::{Deleted, delete_key};
+pub use etag::{folder_etag, object_etag, part_etag};
+pub use expiry::MultipartExpiry;
+pub use metadata::{
+    META_NAMESPACE, ObjectMetadata, TAGS_NAMESPACE, apply_metadata, apply_metadata_after_commit,
+    object_metadata, put_tags,
+};
+pub use part::{MAX_PART_BYTES, MAX_PART_NUMBER, NewPart, upload_part};
+pub use target::{ensure_folder, write_target};
+
+use rustdrive_domain::{MultipartId, Node, NodeId, Scope};
+
+use crate::credentials::Principal;
+use crate::error::{AppError, ErrorCode};
+use crate::ports::blob_store::BlobError;
+use crate::ports::{BlobStore, MultipartUpload};
 use crate::uow::UnitOfWork;
+use crate::usecases::Services;
+use crate::usecases::object_paths::{self, Resolved};
 
-/// Uploads expired per batch.
-const BATCH: u32 = 100;
-/// Pause between two passes.
-const INTERVAL: Duration = Duration::from_mins(15);
-
-/// The `s3.multipart_expiry` singleton: aborts uploads older than `s3.multipart_expiry_hours`
-/// in every tenant, deleting their staged parts.
-#[derive(Debug)]
-pub struct MultipartExpiry {
-    uow: Arc<dyn UnitOfWork>,
-    // Deletes the staged part objects (W2-S3-WRITE).
-    #[allow(dead_code, reason = "used once W2-S3-WRITE fills the expiry body")]
-    blobs: Arc<dyn BlobStore>,
-    clock: Arc<dyn Clock>,
+/// Names an upload in a request: its ID, and the bucket root and key the client sent with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadRef {
+    pub upload: MultipartId,
+    pub root: NodeId,
+    pub key: String,
 }
 
-impl MultipartExpiry {
-    pub const NAME: &'static str = "s3.multipart_expiry";
-
-    pub fn new(uow: Arc<dyn UnitOfWork>, blobs: Arc<dyn BlobStore>, clock: Arc<dyn Clock>) -> Self {
-        Self { uow, blobs, clock }
-    }
-}
-
-#[async_trait]
-impl SingletonTask for MultipartExpiry {
-    fn name(&self) -> &str {
-        Self::NAME
-    }
-
-    fn interval(&self) -> Duration {
-        INTERVAL
-    }
-
-    /// Placeholder until W2-S3-WRITE: an expired upload found here could only come from that
-    /// stream's code, so finding one is reported instead of silently kept.
-    async fn tick(&self, _guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
-        let mut tx = self.uow.begin().await?;
-        let expired = tx.s3_multipart().expired(self.clock.now(), BATCH).await?;
-        drop(tx);
-        if expired.is_empty() {
-            Ok(())
-        } else {
-            Err(AppError::not_implemented("expiring S3 multipart uploads"))
+/// The caller's upload `upload.upload` at `upload.root` and `upload.key`; any other is
+/// `not_found` (S3 `NoSuchUpload`), as is one whose key the credential's folder root does not
+/// reach. Needs `scope`.
+async fn owned(
+    s: &Services,
+    principal: &Principal,
+    upload: &UploadRef,
+    scope: Scope,
+) -> Result<MultipartUpload, AppError> {
+    let ctx = &principal.ctx;
+    ctx.require_scope(scope)?;
+    let mut tx = s.uow.begin().await?;
+    let found = tx.s3_multipart().get(ctx.tenant, upload.upload).await?;
+    drop(tx);
+    let found = found
+        .filter(|u| u.created_by == ctx.subject && u.root == upload.root && u.key == upload.key)
+        .ok_or_else(AppError::not_found)?;
+    if principal.scope.root.is_some() {
+        let root = live_root(s, &found).await?;
+        if !key_reached(s, principal, &root, &found.key).await? {
+            return Err(AppError::not_found());
         }
+    }
+    Ok(found)
+}
+
+/// Whether the credential's folder root reaches `key` below `root`: the node the key names,
+/// else the deepest existing folder on its path (where a completion would create it). A key
+/// that cannot be resolved (through a file, malformed) is not reached.
+async fn key_reached(
+    s: &Services,
+    principal: &Principal,
+    root: &Node,
+    key: &str,
+) -> Result<bool, AppError> {
+    if principal.scope.root.is_none() {
+        return Ok(true);
+    }
+    let node = match object_paths::resolve_path(s, root, key).await {
+        Ok(Resolved::Found(node) | Resolved::Missing { parent: node, .. }) => node,
+        Err(err) if matches!(err.code(), ErrorCode::NotFound | ErrorCode::InvalidRequest) => {
+            return Ok(false);
+        }
+        Err(err) => return Err(err),
+    };
+    object_paths::reaches(s, principal, node.id).await
+}
+
+/// The upload's bucket root, while it is a live folder.
+async fn live_root(s: &Services, upload: &MultipartUpload) -> Result<Node, AppError> {
+    let mut tx = s.uow.begin().await?;
+    let root = tx.tree().get(upload.tenant, upload.root).await?;
+    drop(tx);
+    root.filter(|n| n.is_folder() && !n.is_trashed())
+        .ok_or_else(AppError::not_found)
+}
+
+/// Deletes the upload, then its parts' staged objects; returns whether the upload existed.
+///
+/// The rows go first: deleting them records every part as orphaned (migration 0730), so an
+/// object whose deletion fails here (ignored), or a part recorded meanwhile, is deleted by the
+/// expiry sweep; nothing can be left that no record names. Only the deletion of the rows can
+/// fail this.
+async fn forget_upload(
+    uow: &dyn UnitOfWork,
+    store: &dyn BlobStore,
+    upload: &MultipartUpload,
+) -> Result<bool, AppError> {
+    let mut tx = uow.begin().await?;
+    let parts = tx.s3_multipart().parts(upload.tenant, upload.id).await?;
+    let existed = tx.s3_multipart().delete(upload.tenant, upload.id).await?;
+    tx.commit().await?;
+    for part in &parts {
+        // The sweep retries a failure, through the part's orphan record.
+        let _ = delete_staged(store, &part.staging_key).await;
+    }
+    Ok(existed)
+}
+
+/// Deletes a staged object; one already gone counts as deleted.
+async fn delete_staged(store: &dyn BlobStore, key: &str) -> Result<(), AppError> {
+    match store.delete(key).await {
+        Ok(()) | Err(BlobError::NotFound) => Ok(()),
+        Err(err) => Err(err.into()),
     }
 }

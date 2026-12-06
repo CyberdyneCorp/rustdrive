@@ -1,6 +1,6 @@
 //! The endpoint skeleton (W1-CORE): plain HTTP refused unless allowed, Basic authentication
-//! through the credential authenticator, and the filesystem answering `501 Not Implemented`
-//! until W2-DAV lands.
+//! through the credential authenticator, and no LOCK until W2-DAV-LOCKS lands. The filesystem
+//! is covered by `browse.rs`, `files.rs` and `props.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::sync::Arc;
@@ -85,27 +85,4 @@ async fn missing_or_wrong_credentials_get_a_basic_challenge() {
                 .starts_with("Basic ")
         );
     }
-}
-
-#[tokio::test]
-async fn the_filesystem_answers_not_implemented_until_its_stream_lands() {
-    let h = harness(true);
-    let auth = h.basic.clone();
-    for (method, uri) in [
-        ("PROPFIND", "/dav/"),
-        ("GET", "/dav/personal/a.txt"),
-        ("PUT", "/dav/personal/a.txt"),
-        ("MKCOL", "/dav/personal/new"),
-    ] {
-        let res = send(&h, method, uri, Some(&auth)).await;
-        assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED, "{method} {uri}");
-    }
-}
-
-#[tokio::test]
-async fn locks_are_not_offered_until_their_stream_lands() {
-    let h = harness(true);
-    let auth = h.basic.clone();
-    let res = send(&h, "LOCK", "/dav/personal/a.txt", Some(&auth)).await;
-    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
 }

@@ -4,7 +4,7 @@ Written while phase 3 is being implemented (main `e07efb5`). Phase 4c starts onc
 
 ## 0. Decisions taken before wave 1
 
-W1-CORE writes these into `design.md` (D-4c.7). Every other stream treats them as fixed.
+W1-CORE writes these into `design.md` (D-4c.7). Every other stream treats them as fixed. C12 and C13 are amendments recorded after the W2-SHELL review.
 
 | # | Decision |
 |---|---|
@@ -19,6 +19,8 @@ W1-CORE writes these into `design.md` (D-4c.7). Every other stream treats them a
 | C9 | **Preview limits**: text and Markdown up to 256 KiB (the MCP default), rendered with Termite's Markdown widget; anything else shows metadata (`GET /v1/files/{id}?fields=metadata`) and annotations only. |
 | C10 | **Activity feed** uses 4b's `follow` helper with its own cursor file (`cursor-<tenant>-tui`), so the CLI's `changes --follow` and the TUI never move each other's cursor. |
 | C11 | **The `tui` feature stays, off by default**, only so server and CLI-only builds of the shared binary carry no Termite dependencies. It is not a license gate: release builds may enable it, and the release CLI artifacts do. |
+| C12 | *Wave-2 amendment.* **The compose smoke test starts from a stored session**: the device grant needs a person to approve the code, so `e2e_smoke.rs` seeds the session `rustdrive login` would store and covers upload, restart and resume. The in-UI sign-in (`HttpRemote` device flow, session saved to the store, signed in afterwards) is tested against a mock issuer in `remote/http/auth.rs`. |
+| C13 | *Wave-2 amendment.* **The shared marker waits for the listing**: `GET /v1/files` does not report sharing and a lookup per row is too costly, so the HTTP remote leaves the marker off; the browser and the fake already carry it. |
 
 ## 1. Conventions and file ownership
 
@@ -52,7 +54,7 @@ Only 4c W1-CORE edits these, with append-only hunks, after 4a and 4b W1-CORE per
 | Stream | Branch | Tasks | Owns exclusively | Verify | Risks |
 |---|---|---|---|---|---|
 | **W2-SHELL** | `p4c/w2-shell` | 2.2, 3.1, 3.2 | Shell files of section 1.1; `tests/replay_{login,browser,queue}.rs`, `tests/snapshots/{login,browser,queue}/`; `tests/e2e_smoke.rs` and its step in `tui.yml` | Replay snapshots: logged-in start on the personal drive, login screen with URL and code, no token on screen (2.2); vim navigation, Tab focus, `update` test that unreadable nodes from the fake are absent (3.1); `update` tests for queued, running, paused, failed (write denied), done; compose smoke: log in, upload, restart mid-upload, resume from the server offset through 4b's resume cache (3.2) | The shared resume cache means a CLI run and the TUI can race on one upload; the cache entry is the tus URL, and tus `PATCH` offsets make the loser fail cleanly |
-| **W2-CONTENT** | `p4c/w2-content` | 3.3, 3.4 | Content files of section 1.1; `tests/replay_{preview,share}.rs`, `tests/snapshots/{preview,share}/` | Snapshots for a Markdown file (headings, lists, code) and a binary file (metadata only) (3.3); link form showing URL and copy action, permission-denied shown inline with nothing added (3.4) | — |
+| **W2-CONTENT** | `p4c/w2-content` | 3.3, 3.4 | Content files of section 1.1; `tests/replay_{preview,share}.rs`, `tests/snapshots/{preview,share}/` | Snapshots for a Markdown file (headings, lists, code) and a binary file (metadata and annotations only, C9) (3.3); link form showing URL and copy action, permission-denied shown inline with nothing added (3.4) | — |
 | **W2-PALETTE** | `p4c/w2-palette` | 3.5, 3.6, 3.7, 3.8 | Palette files of section 1.1; `tests/replay_{search,palette,activity,audit}.rs`, `tests/snapshots/{search,palette,activity,audit}/`; `tests/keys_doc.rs` | Palette `:share` opens the share form for the selected node, audit verify absent for a non-admin `me` (3.5); `update` test resuming the feed without gaps, snapshot of a `file_request.upload_received` notification (3.6); audit modal showing a failure at a given sequence (3.7); the bindings table in `docs/tui.md` equals the palette's output (3.8) | Opening the share form from the palette needs W2-CONTENT's form: the palette emits `Msg::Share(Open)` from the skeleton, so the replay test passes on W1's stub and is rerun after W2-CONTENT merges |
 
 ### Wave 3: exit gate (1 stream)

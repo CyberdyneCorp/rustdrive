@@ -18,8 +18,8 @@
 //! compensates it must not assume it was not applied. Any other refusal (400,
 //! 403, 409 without a model, 422) is [`RebacError::Rejected`] with Pyloros' reason.
 
-mod token;
-mod wire;
+pub(crate) mod token;
+pub(crate) mod wire;
 
 use std::ops::RangeInclusive;
 use std::time::Duration;

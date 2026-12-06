@@ -19,6 +19,8 @@ pub struct RemotePath {
     pub drive: String,
     /// The path's segments; empty for the drive's root.
     pub segments: Vec<String>,
+    /// Whether the argument ended in `/` below the root: it names a folder.
+    pub folder: bool,
 }
 
 impl RemotePath {
@@ -27,6 +29,7 @@ impl RemotePath {
         Self {
             drive: PERSONAL_DRIVE.to_owned(),
             segments: Vec::new(),
+            folder: false,
         }
     }
 
@@ -81,9 +84,11 @@ impl FromStr for RemotePath {
                 "`{s}`: `.` and `..` are not allowed in remote paths"
             )));
         }
+        let folder = !segments.is_empty() && path.ends_with('/');
         Ok(Self {
             drive: drive.to_owned(),
             segments,
+            folder,
         })
     }
 }
@@ -140,6 +145,8 @@ mod tests {
         assert_eq!(team.drive, "Team A");
         assert!(team.is_root() && !team.is_personal());
         assert_eq!(remote("drive:/"), RemotePath::personal_root());
+        assert!(!p.folder && !team.folder);
+        assert!(remote("drive:/reports/").folder);
     }
 
     #[test]

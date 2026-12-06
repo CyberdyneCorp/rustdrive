@@ -38,6 +38,13 @@
 //! commit failed is deleted, except a keyed one, which the next upload of that content reuses.
 //! Staging is discarded after the commit.
 //!
+//! # Protocol uploads ([`stream_upload`], [`reuse_content`])
+//!
+//! S3 and WebDAV store a request body with [`stream_upload`]: a simple upload up to the limit,
+//! else an internal resumable session fed the whole body (decision C8 of D-4a.6). S3
+//! `CopyObject` adds a version sharing the source's blob with [`reuse_content`]. Both commit
+//! like any upload.
+//!
 //! # Confidential folders ([`set_confidential`])
 //!
 //! Only a caller with manage access may change a folder's flag; a member who can write gets
@@ -56,8 +63,10 @@ mod expiry;
 mod finish;
 mod lease;
 mod resumable;
+mod reuse;
 mod simple;
 mod state;
+mod stream;
 mod target;
 #[cfg(any(test, feature = "fakes"))]
 pub mod testing;
@@ -69,5 +78,7 @@ pub use expiry::UploadExpiry;
 pub use resumable::{
     Chunk, CreateUpload, Progress, append_chunk, create_upload, terminate_upload, upload_progress,
 };
+pub use reuse::{ReuseContent, reuse_content};
 pub use simple::{SimpleUpload, Uploaded, simple_upload};
+pub use stream::{StreamUpload, stream_upload};
 pub use target::target_from;
