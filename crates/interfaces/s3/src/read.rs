@@ -11,7 +11,8 @@
 //! Conditional headers follow RFC 9110 section 13.2.2: `If-Match`, else
 //! `If-Unmodified-Since` (412 `PreconditionFailed`); then `If-None-Match`, else
 //! `If-Modified-Since` (304 `NotModified`). Dates compare at whole seconds, as HTTP sends them;
-//! `If-Match` compares `ETag`s strongly, `If-None-Match` weakly. `HeadObject` checks a `Range`
+//! `If-Match` compares `ETag`s strongly, `If-None-Match` weakly; a 304 carries the object's
+//! `ETag` and `Last-Modified`. `HeadObject` checks a `Range`
 //! (416 when unsatisfiable) but answers 200 with the whole object's length.
 //!
 //! Owned by W2-S3-READ.
@@ -20,6 +21,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
 
+use axum::http::{HeaderMap, HeaderValue, header};
 use bytes::Bytes;
 use futures::Stream;
 use rustdrive_application::content::{PlainStream, RangeSpec};
@@ -31,7 +33,7 @@ use rustdrive_application::{AppError, ErrorCode, Services};
 use rustdrive_domain::{Access, BlobId, Node, NodeKind, Version, VersionId};
 use s3s::dto::{
     ETag, ETagCondition, GetObjectInput, GetObjectOutput, HeadObjectInput, HeadObjectOutput,
-    Metadata, Range, StreamingBlob, Timestamp,
+    Metadata, Range, StreamingBlob, Timestamp, TimestampFormat,
 };
 use s3s::{S3Error, S3ErrorCode, S3Request, S3Response, S3Result};
 use sha2::{Digest, Sha256};
@@ -257,8 +259,8 @@ fn no_such_key() -> S3Error {
 }
 
 /// RFC 9110 section 13.2.2: 412 before 304, and each date header only without its `ETag` one.
-fn evaluate(c: &Conditions, tag: &ETag, modified: &Timestamp) -> S3Result<()> {
-    let modified = seconds(modified);
+fn evaluate(c: &Conditions, tag: &ETag, last_modified: &Timestamp) -> S3Result<()> {
+    let modified = seconds(last_modified);
     let unmodified_failed = c
         .unmodified_since
         .as_ref()
@@ -279,9 +281,29 @@ fn evaluate(c: &Conditions, tag: &ETag, modified: &Timestamp) -> S3Result<()> {
         None => not_modified_since,
     };
     if not_modified {
-        return Err(S3Error::new(S3ErrorCode::NotModified));
+        return Err(not_modified_error(tag, last_modified));
     }
     Ok(())
+}
+
+/// A 304 carries the validators a 200 would have sent (RFC 9110 section 15.4.5), so a cache
+/// can refresh its copy: `ETag` and `Last-Modified`.
+fn not_modified_error(tag: &ETag, last_modified: &Timestamp) -> S3Error {
+    let mut headers = HeaderMap::new();
+    if let Ok(value) = tag.to_http_header() {
+        headers.insert(header::ETAG, value);
+    }
+    let mut date = Vec::new();
+    if last_modified
+        .format(TimestampFormat::HttpDate, &mut date)
+        .is_ok()
+        && let Ok(value) = HeaderValue::from_bytes(&date)
+    {
+        headers.insert(header::LAST_MODIFIED, value);
+    }
+    let mut err = S3Error::new(S3ErrorCode::NotModified);
+    err.set_headers(headers);
+    err
 }
 
 /// RFC 9110 section 8.8.3.2: `If-Match` compares strongly (a weak validator never matches),
