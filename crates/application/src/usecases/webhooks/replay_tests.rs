@@ -245,6 +245,53 @@ async fn only_the_owner_replays_an_active_subscription() {
     assert_eq!(w.uow.events_of(EventKind::WebhookReplayed).await.len(), 1);
 }
 
+/// Claims and completes the queued replay job, as a worker would.
+async fn finish_replay(world: &FakeWorld) {
+    use crate::ports::job_queue::{Claim, KindLimit};
+    let now = world.clock.now();
+    let kinds = [KindLimit {
+        kind: ReplayJob::KIND.into(),
+        max_running: 2,
+        max_attempts: 5,
+    }];
+    let claim = Claim {
+        worker: "w1",
+        kinds: &kinds,
+        now,
+        lease_until: now + time::Duration::minutes(1),
+    };
+    let mut tx = world.uow.begin().await.unwrap();
+    let job = tx.jobs().claim(&claim).await.unwrap().unwrap();
+    assert!(tx.jobs().succeed(job.key(), "w1", now).await.unwrap());
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_second_replay_while_one_is_unfinished_is_a_conflict() {
+    let s = setup().await;
+    let w = &s.world;
+    let alice = manager(w, "alice");
+    let webhook = create(&s, &alice, WebhookFilter::default()).await;
+    replay_webhook(&w.services, &alice, webhook.id, EventSeq(0))
+        .await
+        .unwrap();
+
+    let err = replay_webhook(&w.services, &alice, webhook.id, EventSeq(0))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
+    let stored = super::super::manage::get_webhook(&w.services, &alice, webhook.id).await;
+    assert_eq!(stored.unwrap().generation, 1, "the generation is unchanged");
+    assert_eq!(jobs_of(w, ReplayJob::KIND).await.len(), 1);
+    assert_eq!(w.uow.events_of(EventKind::WebhookReplayed).await.len(), 1);
+
+    finish_replay(w).await;
+    let replay = replay_webhook(&w.services, &alice, webhook.id, EventSeq(0))
+        .await
+        .unwrap();
+    assert_eq!(replay.generation, 2, "a finished replay frees the slot");
+}
+
 #[tokio::test]
 async fn the_job_stops_for_a_deleted_or_disabled_subscription() {
     let s = setup().await;

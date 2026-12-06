@@ -5,7 +5,9 @@
 //! ownership (or a tenant admin acting with `rustdrive:admin`; anyone else gets 404), and an
 //! active subscription (409 otherwise: a disabled one would abandon every delivery). In one
 //! transaction it raises the subscription's `generation`, enqueues the [`ReplayJob`] and writes
-//! the audited `webhook.replayed`.
+//! the audited `webhook.replayed`. At most one replay per subscription is queued or running:
+//! the job's dedup key names the subscription only, and a request while one is unfinished is
+//! 409 and changes nothing, so a loop of replays cannot flood the job queue.
 //!
 //! The job walks the tenant's events in `(from, up_to]` in batches of [`BATCH`], one
 //! transaction per batch, and inserts a delivery of the new generation for every event the
@@ -75,9 +77,13 @@ pub async fn replay_webhook(
         after: from.0,
         up_to: up_to.0,
     };
-    tx.jobs()
-        .enqueue(&replay_job(s, ctx.tenant, payload))
-        .await?;
+    let job = replay_job(s, ctx.tenant, payload);
+    if tx.jobs().enqueue(&job).await? != job.id {
+        tx.rollback().await?;
+        return Err(AppError::conflict(
+            "a replay of this subscription is still running; try again when it finishes",
+        ));
+    }
     let replayed = event(ctx, EventKind::WebhookReplayed, &webhook)
         .field("generation", webhook.generation)
         .field("from_seq", from.0)
@@ -122,13 +128,10 @@ impl ReplayPayload {
     }
 }
 
+/// The replay job; its dedup key, `webhook.replay:<subscription>`, keeps one unfinished replay
+/// per subscription.
 fn replay_job(s: &Services, tenant: TenantId, payload: ReplayPayload) -> NewJob {
-    let dedup = format!(
-        "{}:{}:{}",
-        ReplayJob::KIND,
-        payload.subscription,
-        payload.generation
-    );
+    let dedup = format!("{}:{}", ReplayJob::KIND, payload.subscription);
     NewJob {
         id: JobId::from_uuid(s.ids.next()),
         tenant,
