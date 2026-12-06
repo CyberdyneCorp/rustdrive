@@ -13,6 +13,9 @@ workspace = true
 [dependencies]
 # `webhook_id` (phase 5 C10) is a SHA-256 in hex; pure, no I/O.
 hex.workspace = true
+# The public suffix list, compiled in: the sites domain must be another registrable domain than
+# every app host (phase 6 C16). Pure data, no I/O.
+psl.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true

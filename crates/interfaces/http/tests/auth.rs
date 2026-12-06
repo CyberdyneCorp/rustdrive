@@ -479,6 +479,7 @@ fn endpoints() -> Vec<Endpoint> {
     .chain(metadata_endpoints())
     .chain(protocol_endpoints())
     .chain(phase_five_endpoints())
+    .chain(phase_six_endpoints())
     .collect()
 }
 
@@ -523,6 +524,50 @@ fn phase_five_endpoints() -> Vec<Endpoint> {
     .into_iter()
     .chain(hook_endpoints())
     .collect()
+}
+
+const FOLDER_SITE: &str = "/v1/folders/0190a5e0-0000-7000-8000-000000000010/site";
+
+/// The phase-6 endpoints (contract stubs until their wave-2 streams land): pins, archives and
+/// publishes need their permission (admins by default, decision C3), the tenant settings the
+/// admin role, anchoring also `drive.admin.audit`.
+fn phase_six_endpoints() -> Vec<Endpoint> {
+    use Method as M;
+    use Permission as P;
+    use Scope::{Admin as SA, Read as SR, Write as SW};
+    let admin_only = [true, false, false];
+    let pin = "/v1/files/0190a5e0-0000-7000-8000-000000000001/ipfs/pin";
+    vec![
+        ep(M::POST, pin, SW).needs(P::PinIpfs, admin_only),
+        ep(M::DELETE, pin, SW).needs(P::PinIpfs, admin_only),
+        ep(
+            M::GET,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/storage",
+            SR,
+        ),
+        ep(
+            M::POST,
+            "/v1/files/0190a5e0-0000-7000-8000-000000000001/arweave",
+            SW,
+        )
+        .json(r#"{"mode":"full"}"#)
+        .needs(P::ArweaveUpload, admin_only),
+        ep(M::POST, FOLDER_SITE, SW)
+            .json(r#"{"target":"rustdrive","slug":"handbook"}"#)
+            .needs(P::PublishSite, admin_only),
+        ep(M::GET, FOLDER_SITE, SR),
+        ep(M::DELETE, FOLDER_SITE, SW).needs(P::PublishSite, admin_only),
+        ep(M::GET, "/v1/sites", SR),
+        ep(M::GET, "/v1/admin/ipfs/remote-pinning", SA).roles(admin_only),
+        ep(M::PUT, "/v1/admin/ipfs/remote-pinning", SA)
+            .json(r#"{"endpoint":"https://pins.example.com","token":"t","enabled":true}"#)
+            .roles(admin_only),
+        ep(M::GET, "/v1/admin/credits", SA).roles(admin_only),
+        ep(M::GET, "/v1/admin/audit/anchoring", SA).needs(P::AdminAudit, admin_only),
+        ep(M::PUT, "/v1/admin/audit/anchoring", SA)
+            .json(r#"{"enabled":true,"intervalMinutes":60}"#)
+            .needs(P::AdminAudit, admin_only),
+    ]
 }
 
 /// The phase-5 hook component and binding endpoints: `drive.admin.hooks`.

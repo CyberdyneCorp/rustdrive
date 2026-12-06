@@ -35,6 +35,7 @@ rustdrive-mcp.workspace = true
 rustdrive-postgres.workspace = true
 rustdrive-rustfs.workspace = true
 rustdrive-s3.workspace = true
+rustdrive-sites.workspace = true
 rustdrive-webdav.workspace = true
 rustdrive-tui = { workspace = true, optional = true }
 secrecy = { workspace = true, features = ["serde"] }

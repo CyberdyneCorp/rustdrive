@@ -115,6 +115,9 @@ pub(crate) fn status_of(code: ErrorCode) -> (StatusCode, WireCode) {
         C::HookRejected => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::HookRejected),
         C::EgressBlocked => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::EgressBlocked),
         C::InvalidComponent => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::InvalidComponent),
+        C::InsufficientCredits => (StatusCode::PAYMENT_REQUIRED, WireCode::InsufficientCredits),
+        C::ConfirmationInvalid => (StatusCode::CONFLICT, WireCode::ConfirmationInvalid),
+        C::SlugTaken => (StatusCode::CONFLICT, WireCode::SlugTaken),
     }
 }
 

@@ -15,6 +15,7 @@
 pub mod admin;
 pub mod backoff;
 pub mod handler;
+pub mod pending;
 pub mod registry;
 pub mod runner;
 pub mod singleton;
@@ -23,6 +24,7 @@ pub mod testing;
 
 pub use backoff::Backoff;
 pub use handler::{JobError, JobHandler};
+pub use pending::{PendingJob, PendingSingleton};
 pub use registry::{DEFAULT_MAX_ATTEMPTS, JobRegistry, KindOverrides};
 pub use runner::{Finished, JobRunner, WorkerSettings};
 pub use singleton::{SingletonRunner, SingletonTask, Step};

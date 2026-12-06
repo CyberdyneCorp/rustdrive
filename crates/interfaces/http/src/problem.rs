@@ -36,6 +36,8 @@ pub(crate) fn problem_with(
         users: None,
         reason: None,
         mismatch: None,
+        balance: None,
+        required: None,
     };
     match extra {
         Some(ProblemExtra::Offset(at)) => problem.offset = u64::try_from(*at).ok(),
@@ -51,6 +53,10 @@ pub(crate) fn problem_with(
         }
         Some(ProblemExtra::Reason(reason)) => problem.reason = Some(reason.clone()),
         Some(ProblemExtra::Mismatch(mismatch)) => problem.mismatch = Some(mismatch.clone()),
+        Some(ProblemExtra::Credits { balance, required }) => {
+            problem.balance = Some(balance.to_string());
+            problem.required = Some(required.to_string());
+        }
         None => {}
     }
     let body = serde_json::to_vec(&problem).unwrap_or_default();

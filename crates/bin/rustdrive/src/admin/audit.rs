@@ -116,6 +116,7 @@ checkpoints checked: 0
             checked_through: Some(733),
             first_failed_seq: Some(734),
             reason: Some("entry hash does not match its content".into()),
+            anchors: None,
         };
         assert_eq!(render("org-acme", &report), TAMPERED);
     }

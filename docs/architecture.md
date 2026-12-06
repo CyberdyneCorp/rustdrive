@@ -604,5 +604,6 @@ Every mitigation is a commitment tied to a phase.
 | Who pays Arweave and pinning costs? | Tenant credits, mapped to Pyloros entitlements |
 | S3 bucket mapping | One bucket per drive, plus optional bucket aliases for folders |
 | Production KMS | Both behind `KmsPort`: Vault Transit by default for self-hosted, AWS KMS when deployed on AWS |
-| Sites domain | A separate registrable domain from the app, so published sites never see app cookies |
+| Sites domain | A separate registrable domain from the app, so published sites never see app cookies. It is configuration, `sites.domain`, with no default: the `sites` role refuses to start without it, and refuses a domain that shares a registrable domain (public suffix list) with an app host. Docs and the production sample use the placeholder `rustdrive-sites.example`; development and CI use `sites.localhost`. Registering the real domain, with wildcard DNS and TLS, is a ROADMAP follow-up that blocks the first production deployment of the `sites` role, not phase 6 (phase 6, decision C16 and open question 1) |
+| Who pays Arweave uploads in phase 6? | One installation wallet funded by the operator (`arweave.wallet_file`); uploads are charged to a local per-tenant credits ledger in winston that operators fill with `rustdrive admin credits grant`, until Pyloros entitlements replace the grant (phase 6, decisions C11 and C12) |
 | Termite license | Resolved: Termite is `MIT OR Apache-2.0`; the TUI may ship in release builds |

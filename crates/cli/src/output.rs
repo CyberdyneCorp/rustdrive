@@ -186,6 +186,8 @@ mod tests {
                 users: None,
                 reason: None,
                 mismatch: None,
+                balance: None,
+                required: None,
             })),
             ..Failure::new(Exit::Gone, "Gone: resync")
         };

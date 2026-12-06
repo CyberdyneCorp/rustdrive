@@ -55,3 +55,15 @@ permission_marker!(
     /// `drive.admin.hooks` (phase 5).
     AdminHooks => Some(Permission::AdminHooks)
 );
+permission_marker!(
+    /// `drive.storage.pin_ipfs` (phase 6).
+    PinIpfs => Some(Permission::PinIpfs)
+);
+permission_marker!(
+    /// `drive.storage.arweave_upload` (phase 6).
+    ArweaveUpload => Some(Permission::ArweaveUpload)
+);
+permission_marker!(
+    /// `drive.site.publish` (phase 6).
+    PublishSite => Some(Permission::PublishSite)
+);

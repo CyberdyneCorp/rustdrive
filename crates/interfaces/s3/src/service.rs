@@ -183,9 +183,15 @@ pub fn s3_error(err: &AppError) -> S3Error {
         C::RateLimited => S3ErrorCode::SlowDown,
         C::Unavailable | C::RoleClaimsMissing => S3ErrorCode::ServiceUnavailable,
         C::NotImplemented => S3ErrorCode::NotImplemented,
-        C::NameConflict | C::Cycle | C::Conflict | C::OffsetMismatch | C::LastOwner => {
-            S3ErrorCode::OperationAborted
-        }
+        C::NameConflict
+        | C::Cycle
+        | C::Conflict
+        | C::OffsetMismatch
+        | C::LastOwner
+        | C::ConfirmationInvalid
+        | C::SlugTaken => S3ErrorCode::OperationAborted,
+        // No phase-6 path reaches S3 (decision C25); mapped for completeness.
+        C::InsufficientCredits => S3ErrorCode::AccessDenied,
         C::Locked => return locked(),
         C::InvalidRequest
         | C::UnsupportedMediaType

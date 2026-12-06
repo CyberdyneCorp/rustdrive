@@ -6,9 +6,12 @@
 
 pub mod access;
 pub mod annotation;
+pub mod arweave;
 pub mod blob;
 pub mod comment;
+pub mod confirmation;
 pub mod credential;
+pub mod credits;
 pub mod drive;
 pub mod egress;
 pub mod error;
@@ -17,6 +20,7 @@ pub mod file_request;
 pub mod group;
 pub mod hook;
 pub mod ids;
+pub mod ipfs;
 pub mod label;
 pub mod link;
 pub mod lock;
@@ -27,6 +31,7 @@ pub mod rate;
 pub mod rebac;
 pub mod search;
 pub mod sharing;
+pub mod site;
 pub mod tenant;
 pub mod tree;
 pub mod upload;
@@ -49,9 +54,10 @@ pub use hook::{
     sanitize_reason,
 };
 pub use ids::{
-    AnnotationId, BlobId, CommentId, DeliveryId, DriveId, FileRequestId, GroupId, HookBindingId,
-    HookComponentId, HookRunId, JobId, LabelId, LinkId, MultipartId, NodeId, OrgId, PermissionId,
-    ReceiptId, SubjectId, TenantId, UploadId, VersionId, WebhookId,
+    AnnotationId, ArchiveId, BlobId, CommentId, DeliveryId, DriveId, FileRequestId, GroupId,
+    HookBindingId, HookComponentId, HookRunId, JobId, LabelId, LinkId, MultipartId, NodeId, OrgId,
+    PermissionId, PinId, ReceiptId, SiteId, SnapshotId, SubjectId, TenantId, UploadId, VersionId,
+    WebhookId,
 };
 pub use label::{Label, LabelColor, LabelName};
 pub use link::{LinkGone, LinkGrant, LinkRole, ShareLink, TokenHash, within_subtree};
@@ -74,6 +80,20 @@ pub use tenant::{Cipher, KekState, KekVersion, KeyRotation, RotationState, Tenan
 pub use tree::{DepthLimit, Placement};
 pub use upload::{CHUNK_MULTIPLE, Upload, UploadPart, UploadState, UploadTarget};
 pub use version::Version;
+// Phase 6 (decentralized storage and publishing).
+pub use arweave::{
+    AnchorState, AnchoringSettings, ArchiveMode, ArchiveState, ArweaveArchive, ArweaveId,
+    AuditAnchor, Winston,
+};
+pub use confirmation::{Confirmation, ConfirmationAction, ConfirmationToken};
+pub use credits::{CreditRef, CreditRefKind, LedgerEntry, LedgerKind};
+pub use ipfs::{
+    Cid, IpfsMode, IpfsPin, IpnsName, PinState, RemotePinState, RemotePinning, WorkerHeartbeat,
+};
+pub use site::{
+    Site, SitePath, SiteSlug, SiteSnapshot, SiteState, SiteTarget, SnapshotFile,
+    registrable_domain, shares_registrable_domain, url_host,
+};
 pub use webhook::{
     AttemptStatus, DeliveryState, DisabledReason, EventFacts, TargetUrl, Webhook, WebhookAttempt,
     WebhookDelivery, WebhookFilter, WebhookStatus, retry_delay, webhook_id,
