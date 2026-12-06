@@ -744,6 +744,67 @@ async fn bucket_policy_and_object_lock_are_not_implemented() {
     }
 }
 
+/// A canned ACL other than `private`, or an `x-amz-grant-*` header, is `501` on every write
+/// that takes one, and nothing is written; `private` is accepted as a no-op.
+#[tokio::test]
+async fn writes_refuse_acls_other_than_private() {
+    let h = harness().await;
+    put(&h, "/personal/source.txt", &[], b"s").await;
+    let public = ("x-amz-acl", "public-read");
+    let grant = (
+        "x-amz-grant-read",
+        "uri=\"http://acs.amazonaws.com/groups/global/AllUsers\"",
+    );
+    let copy = ("x-amz-copy-source", "/personal/source.txt");
+    for acl in [public, grant] {
+        let answer = put(&h, "/personal/put.txt", &[acl], b"p").await;
+        assert_eq!(answer.status, StatusCode::NOT_IMPLEMENTED, "put {acl:?}");
+        assert!(
+            answer.body.contains("<Code>NotImplemented</Code>"),
+            "{}",
+            answer.body
+        );
+        let answer = put(&h, "/personal/copy.txt", &[copy, acl], b"").await;
+        assert_eq!(answer.status, StatusCode::NOT_IMPLEMENTED, "copy {acl:?}");
+        let req = signed(
+            ("POST", "/personal/mp.bin", "uploads="),
+            &[acl],
+            b"",
+            &h.alice,
+        );
+        let answer = send(h.app(), req).await;
+        assert_eq!(
+            answer.status,
+            StatusCode::NOT_IMPLEMENTED,
+            "multipart {acl:?}"
+        );
+    }
+    for name in ["put.txt", "copy.txt"] {
+        assert!(node_named(&h.world, name).await.is_none(), "{name}");
+    }
+    let req = signed(("GET", "/personal", "uploads="), &[], b"", &h.alice);
+    let listed = send(h.app(), req).await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert!(
+        !listed.body.contains("<Upload>"),
+        "no upload was recorded: {}",
+        listed.body
+    );
+
+    let private = ("x-amz-acl", "private");
+    let answer = put(&h, "/personal/put.txt", &[private], b"p").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let answer = put(&h, "/personal/copy.txt", &[copy, private], b"").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let req = signed(
+        ("POST", "/personal/mp.bin", "uploads="),
+        &[private],
+        b"",
+        &h.alice,
+    );
+    assert_eq!(send(h.app(), req).await.status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn copy_object_refuses_what_it_does_not_do() {
     let h = harness().await;

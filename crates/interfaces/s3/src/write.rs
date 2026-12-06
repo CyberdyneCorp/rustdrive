@@ -35,6 +35,7 @@ use s3s::{S3Error, S3ErrorCode, S3Request, S3Response, S3Result, s3_error};
 
 use crate::auth;
 use crate::service::{S3Gateway, s3_error};
+use crate::unsupported::{refuse_acl, requested_acl};
 
 /// The MIME type of an object sent without `Content-Type`.
 pub(crate) const DEFAULT_MIME_TYPE: &str = "application/octet-stream";
@@ -51,6 +52,7 @@ pub async fn put_object(
 ) -> S3Result<S3Response<PutObjectOutput>> {
     let principal = auth::principal(gateway, &req).await?;
     let input = req.input;
+    refuse_acl(requested_acl!(input))?;
     let bucket = bucket(gateway, &principal, &input.bucket).await?;
     let len = content_length(input.content_length, input.body.as_ref())?;
     if input.key.ends_with('/') {
@@ -228,8 +230,9 @@ fn is_replace(directive: Option<&str>) -> bool {
 }
 
 /// What `CopyObject` does not do is refused, never ignored: a source version (versions are
-/// read through the REST API) and the copy-source conditions.
+/// read through the REST API), the copy-source conditions and ACLs.
 fn refuse_unsupported_copy(input: &CopyObjectInput) -> S3Result<()> {
+    refuse_acl(requested_acl!(input))?;
     if let CopySource::Bucket {
         version_id: Some(_),
         ..

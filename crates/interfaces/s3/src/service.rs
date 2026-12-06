@@ -147,11 +147,17 @@ pub fn router(gateway: S3Gateway) -> Router {
     })
 }
 
-/// The s3s settings: signatures must name `s3.region`. Configuration validation refuses a
-/// region s3s cannot parse; one that still gets here leaves the region unchecked, and is
-/// logged.
+/// The longest a presigned URL may stay valid (`X-Amz-Expires`), as S3 allows: seven days. A
+/// presigned URL is checked like a signed header on every request, so revoking or expiring its
+/// key, or narrowing its scope, takes effect on the URL's next use.
+pub const PRESIGNED_URL_MAX_EXPIRES_SECS: u32 = 7 * 24 * 60 * 60;
+
+/// The s3s settings: signatures must name `s3.region`, and presigned URLs may not outlive
+/// [`PRESIGNED_URL_MAX_EXPIRES_SECS`]. Configuration validation refuses a region s3s cannot
+/// parse; one that still gets here leaves the region unchecked, and is logged.
 fn s3s_config(settings: &S3Settings) -> S3Config {
     let mut config = S3Config::default();
+    config.presigned_url_max_expires_secs = PRESIGNED_URL_MAX_EXPIRES_SECS;
     config.expected_region = settings.region.parse().ok();
     if config.expected_region.is_none() {
         tracing::warn!(region = %settings.region, "s3.region is not a valid region name");
