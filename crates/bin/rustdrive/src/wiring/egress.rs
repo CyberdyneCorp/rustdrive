@@ -1,41 +1,60 @@
-//! The `EgressClient` webhooks and hooks send through (phase 5, decision C5).
-//!
-//! Placeholder (W1-CORE): every request fails as unreachable, so nothing leaves the process.
-//! W2-EGRESS replaces [`egress_client`] with the `rustdrive-egress` guard built from
-//! `egress.*`.
+//! The `EgressClient` webhooks and hooks send through (phase 5, decision C5): the
+//! `rustdrive-egress` guard built from `egress.*`, over the system resolver and the platform's
+//! trusted roots. The development overrides are warned about at startup.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use rustdrive_application::ports::{EgressClient, EgressError, EgressRequest, EgressResponse};
 use rustdrive_domain::EgressAllowlist;
+use rustdrive_egress::{EgressGuard, EgressSettings};
 
-use crate::config::Config;
-// Linked now so W2-EGRESS fills its crate without editing the binary's manifest.
-use rustdrive_egress as _;
+use crate::config::{Config, EgressConfig};
 
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "W2-EGRESS and W2-DISPATCH wire it into their jobs"
+        reason = "W2-DISPATCH and W2-HOOK-PIPELINE wire it into their jobs"
     )
 )]
 pub fn egress_client(config: &Config) -> Arc<dyn EgressClient> {
     if config.egress.is_relaxed() {
-        tracing::warn!(
-            "egress.allow_private_targets or egress.allow_http is set: development only"
-        );
+        warn_relaxed();
     }
-    Arc::new(Unwired)
+    match EgressGuard::new(settings(&config.egress)) {
+        Ok(guard) => Arc::new(guard),
+        // Unreachable with these settings (no custom roots); fail closed all the same.
+        Err(err) => refused(&err),
+    }
 }
 
-/// Sends nothing until the egress guard is wired.
+fn warn_relaxed() {
+    tracing::warn!("egress.allow_private_targets or egress.allow_http is set: development only");
+}
+
+fn refused(err: &rustdrive_egress::SetupError) -> Arc<dyn EgressClient> {
+    tracing::error!(error = %err, "egress guard not built: outbound requests refused");
+    Arc::new(Refused)
+}
+
+fn settings(config: &EgressConfig) -> EgressSettings {
+    EgressSettings {
+        timeout: Duration::from_secs(config.timeout_seconds),
+        max_response_bytes: config.max_response_bytes,
+        allow_private_targets: config.allow_private_targets,
+        allow_http: config.allow_http,
+        trust_only_pem: None,
+    }
+}
+
+/// Sends nothing: the client used if the guard cannot be built.
 #[derive(Debug)]
-struct Unwired;
+struct Refused;
 
 #[async_trait]
-impl EgressClient for Unwired {
+impl EgressClient for Refused {
     async fn send(&self, _request: EgressRequest) -> Result<EgressResponse, EgressError> {
         Err(EgressError::Network)
     }
@@ -51,13 +70,50 @@ impl EgressClient for Unwired {
 
 #[cfg(test)]
 mod tests {
+    use rustdrive_domain::BlockClass;
+
     use super::*;
 
+    #[test]
+    fn the_settings_follow_the_configuration() {
+        let config = EgressConfig {
+            timeout_seconds: 3,
+            max_response_bytes: 4096,
+            allow_private_targets: true,
+            allow_http: false,
+        };
+        let s = settings(&config);
+        assert_eq!(s.timeout, Duration::from_secs(3));
+        assert_eq!(s.max_response_bytes, 4096);
+        assert!(s.allow_private_targets && !s.allow_http);
+        assert!(
+            s.trust_only_pem.is_none(),
+            "production trusts the platform roots"
+        );
+    }
+
     #[tokio::test]
-    async fn nothing_leaves_the_process_until_the_guard_is_wired() {
+    async fn the_default_guard_refuses_private_and_plain_http_targets() {
         let client = egress_client(&Config::default());
         let any = EgressAllowlist::any();
-        let refused = client.check_target("https://example.com/", &any).await;
+        let metadata = client.check_target("https://169.254.169.254/", &any).await;
+        assert_eq!(
+            metadata,
+            Err(EgressError::Blocked(BlockClass::PrivateAddress))
+        );
+        let http = client.check_target("http://example.com/", &any).await;
+        assert_eq!(http, Err(EgressError::Blocked(BlockClass::Scheme)));
+        let loopback = client.check_target("https://localhost/", &any).await;
+        assert_eq!(
+            loopback,
+            Err(EgressError::Blocked(BlockClass::PrivateAddress))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_refusing_fallback_sends_nothing() {
+        let any = EgressAllowlist::any();
+        let refused = Refused.check_target("https://example.com/", &any).await;
         assert_eq!(refused, Err(EgressError::Network));
     }
 }
