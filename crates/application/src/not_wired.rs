@@ -110,6 +110,14 @@ impl WebhookDeliveryRepo for NotWired {
     async fn abandon_open(&mut self, _: TenantId, _: WebhookId) -> Result<u64, AppError> {
         fail()
     }
+    async fn has_failing(
+        &mut self,
+        _: TenantId,
+        _: WebhookId,
+        _: DeliveryId,
+    ) -> Result<bool, AppError> {
+        fail()
+    }
     async fn delete_before(&mut self, _: Timestamp, _: u32) -> Result<u64, AppError> {
         Ok(0)
     }

@@ -54,6 +54,15 @@ pub trait WebhookDeliveryRepo: Send {
         subscription: WebhookId,
     ) -> Result<u64, AppError>;
 
+    /// Whether a pending delivery of the subscription other than `except` has failed at least
+    /// once (`attempts > 0`): the subscription's failure run goes on (decision C10).
+    async fn has_failing(
+        &mut self,
+        tenant: TenantId,
+        subscription: WebhookId,
+        except: DeliveryId,
+    ) -> Result<bool, AppError>;
+
     /// Deletes up to `limit` deliveries created before `before`, with their attempts, in any
     /// tenant (the `webhooks.retention` singleton). Returns how many deliveries.
     async fn delete_before(&mut self, before: Timestamp, limit: u32) -> Result<u64, AppError>;

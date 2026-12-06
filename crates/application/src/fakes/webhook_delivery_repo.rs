@@ -125,6 +125,22 @@ impl WebhookDeliveryRepo for FakeTx {
         Ok(abandoned)
     }
 
+    async fn has_failing(
+        &mut self,
+        tenant: TenantId,
+        subscription: WebhookId,
+        except: DeliveryId,
+    ) -> Result<bool, AppError> {
+        let table = &self.state().webhook_deliveries.deliveries;
+        Ok(table.values().any(|d| {
+            d.tenant == tenant
+                && d.subscription == subscription
+                && d.id != except
+                && d.state == DeliveryState::Pending
+                && d.attempts > 0
+        }))
+    }
+
     async fn delete_before(&mut self, before: Timestamp, limit: u32) -> Result<u64, AppError> {
         let table = &mut self.state().webhook_deliveries;
         let old: Vec<(TenantId, DeliveryId)> = table
