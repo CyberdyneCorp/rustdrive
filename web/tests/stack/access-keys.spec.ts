@@ -1,0 +1,106 @@
+/**
+ * Phase-4a task 4.4: an S3 access key made in Settings works with aws-cli until it is revoked,
+ * and its secret never reaches browser storage. Needs the stack of playwright.stack.config.ts with
+ * the `s3` role served too (web/tests/stack/serve-rustdrive.sh serves it on 127.0.0.1:8081), and
+ * aws-cli: `AWS_CLI` names the program (default `aws`), `RUSTDRIVE_S3_URL` the endpoint.
+ */
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { expect, test, type Page } from '@playwright/test';
+import { devUser } from './env.ts';
+import { signIn } from './session.ts';
+
+const S3_URL = process.env.RUSTDRIVE_S3_URL ?? 'http://127.0.0.1:8081';
+const AWS_CLI = process.env.AWS_CLI ?? 'aws';
+const LABEL = `aws-cli ${Date.now().toString(36)}`;
+
+interface Credential {
+	id: string;
+	secret: string;
+}
+
+/** `aws s3api list-objects-v2` on the caller's personal drive: the exit code and output. */
+async function listPersonal({ id, secret }: Credential): Promise<{ ok: boolean; output: string }> {
+	const env = {
+		PATH: process.env.PATH ?? '',
+		AWS_ACCESS_KEY_ID: id,
+		AWS_SECRET_ACCESS_KEY: secret,
+		AWS_DEFAULT_REGION: 'us-east-1',
+		// No local profile or credentials file may apply.
+		AWS_CONFIG_FILE: '/dev/null',
+		AWS_SHARED_CREDENTIALS_FILE: '/dev/null'
+	};
+	const args = ['--endpoint-url', S3_URL, 's3api', 'list-objects-v2', '--bucket', 'personal', '--max-items', '5'];
+	try {
+		const { stdout } = await promisify(execFile)(AWS_CLI, args, { env, timeout: 60_000 });
+		return { ok: true, output: stdout };
+	} catch (error) {
+		const { stderr = '', message } = error as { stderr?: string; message: string };
+		return { ok: false, output: stderr || message };
+	}
+}
+
+/** Everything the page could have persisted: web storage, cookies, IndexedDB and Cache Storage. */
+async function browserStorage(page: Page): Promise<string> {
+	const stored = await page.evaluate(async () => ({
+		local: Object.entries(localStorage),
+		session: Object.entries(sessionStorage),
+		cookies: document.cookie,
+		indexedDb: (await indexedDB.databases()).map((db) => db.name),
+		caches: await caches.keys()
+	}));
+	const cookies = await page.context().cookies();
+	return JSON.stringify({ stored, cookies });
+}
+
+test('an S3 key made in Settings lists a bucket with aws-cli until it is revoked', async ({ page }) => {
+	let credential: Credential = { id: '', secret: '' };
+
+	await test.step('create an S3 key in Settings', async () => {
+		await signIn(page, devUser('member'));
+		await page.goto('/settings/access-keys');
+		await page.getByRole('button', { name: 'New credential' }).click();
+		const form = page.getByRole('form', { name: 'Create a credential' });
+		await form.getByLabel('S3 access key').check();
+		await form.getByLabel('Label').fill(LABEL);
+		await form.getByRole('button', { name: 'Create' }).click();
+		const id = (await page.getByTestId('created-key-id').textContent())?.trim() ?? '';
+		const secret = await page.getByLabel('Secret access key').inputValue();
+		expect(id).toMatch(/^RDK[A-Z2-7]{17}$/);
+		expect(secret).toHaveLength(40);
+		credential = { id, secret };
+	});
+
+	await test.step('the secret is in no browser storage while it is shown', async () => {
+		expect(await browserStorage(page)).not.toContain(credential.secret);
+	});
+
+	await test.step('aws-cli lists the personal drive with it', async () => {
+		const listed = await listPersonal(credential);
+		expect(listed.ok, listed.output).toBe(true);
+	});
+
+	await test.step('revoke it', async () => {
+		await page.getByRole('button', { name: 'Done' }).click();
+		const row = page.getByTestId('access-key').filter({ hasText: LABEL });
+		await expect(row).toBeVisible();
+		await row.getByRole('button', { name: `Revoke ${LABEL}` }).click();
+		await page.getByRole('alertdialog', { name: 'Revoke credential' }).getByRole('button', { name: 'Revoke' }).click();
+		await expect(row).toHaveCount(0);
+	});
+
+	await test.step('the next aws-cli call fails', async () => {
+		// Revocation reaches the node's credential cache through the event bus (decision C4).
+		await expect
+			.poll(async () => (await listPersonal(credential)).ok, { timeout: 10_000, intervals: [0, 500, 1_000] })
+			.toBe(false);
+		const refused = await listPersonal(credential);
+		expect(refused.output).toMatch(/InvalidAccessKeyId|AccessDenied|SignatureDoesNotMatch/);
+	});
+
+	await test.step('the secret never reached browser storage', async () => {
+		await page.reload();
+		await expect(page.getByRole('heading', { name: 'Access keys' })).toBeVisible();
+		expect(await browserStorage(page)).not.toContain(credential.secret);
+	});
+});

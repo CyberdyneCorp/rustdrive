@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Migrates and starts `rustdrive serve --role api,worker` in the background against the compose
+# Migrates and starts `rustdrive serve --role api,worker,s3` in the background against the compose
 # stack, configured from deploy/.env.local (written by deploy/pyloros/seed-dev.sh), with
 # authz.backend = "pyloros" and, unless told otherwise, the fake virus scanner; and waits
 # until /readyz answers 200. Used by the stack job in .github/workflows/web.yml; see web/README.md.
@@ -29,6 +29,11 @@ export RUSTDRIVE_BLOB__ALLOW_HTTP=true
 export RUSTDRIVE_BLOB__ACCESS_KEY_ID=rustdrive
 export RUSTDRIVE_BLOB__SECRET_ACCESS_KEY=rustdrive-dev-secret
 export RUSTDRIVE_API__LISTEN="${RUSTDRIVE_API__LISTEN:-127.0.0.1:8080}"
+# The S3 endpoint, for access-keys.spec.ts (aws-cli with a key made in Settings).
+export RUSTDRIVE_S3__LISTEN="${RUSTDRIVE_S3__LISTEN:-127.0.0.1:8081}"
+# The worker's singletons and the api and s3 roles' LISTEN connections stay checked out
+# (docs/operations.md, "Singletons"); the default pool of 10 would leave none for requests.
+export RUSTDRIVE_DATABASE__MAX_CONNECTIONS="${RUSTDRIVE_DATABASE__MAX_CONNECTIONS:-20}"
 # The web app is served from another origin (compose web profile on 28080, vite dev on 5173).
 export RUSTDRIVE_API__CORS_ALLOWED_ORIGINS="${RUSTDRIVE_API__CORS_ALLOWED_ORIGINS:-[\"http://127.0.0.1:28080\", \"http://127.0.0.1:5173\"]}"
 # Pyloros tokens carry aud rustdrive-api and roles prefixed with the service client's id.
@@ -53,7 +58,7 @@ key="$state/rustdrive-master.key"
 export RUSTDRIVE_KMS__LOCAL_KEY_FILE="$key"
 
 "$bin" migrate
-"$bin" serve --role api,worker > "$state/rustdrive.log" 2>&1 &
+"$bin" serve --role api,worker,s3 > "$state/rustdrive.log" 2>&1 &
 echo $! > "$state/rustdrive.pid"
 echo "rustdrive serve: pid $(cat "$state/rustdrive.pid"), log $state/rustdrive.log"
 
