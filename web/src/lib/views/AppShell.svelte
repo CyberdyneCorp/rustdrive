@@ -2,7 +2,6 @@
 	import type { Snippet } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { ADMIN_HOOKS } from '$lib/models/hooks/types';
-	import { MANAGE_WEBHOOKS } from '$lib/models/webhooks/types';
 	import type { ShellVM } from '$lib/viewmodels/ShellVM.svelte';
 	import ErrorPanel from './ErrorPanel.svelte';
 	import SessionBar from './SessionBar.svelte';
@@ -20,9 +19,7 @@
 	{#if shell.user}
 		<nav aria-label="App">
 			<a href={resolve('/settings/access-keys')}>Settings</a>
-			{#if shell.holds(MANAGE_WEBHOOKS)}
-				<a href={resolve('/settings/webhooks')}>Webhooks</a>
-			{/if}
+			<a href={resolve('/settings/webhooks')}>Webhooks</a>
 			{#if shell.holds(ADMIN_HOOKS)}
 				<a href={resolve('/admin/hooks')}>Hooks</a>
 			{/if}

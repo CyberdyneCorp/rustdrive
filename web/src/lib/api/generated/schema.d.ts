@@ -2575,6 +2575,11 @@ export interface components {
              */
             attempt: number;
             /**
+             * @description A change-feed cursor just before this entry's event: replaying from it delivers this
+             *     event and every later matching one again. Absent once the event left retention.
+             */
+            cursor?: string | null;
+            /**
              * @description The failure class (`timeout`, `network`, `too_large`, `redirect`, a blocked class),
              *     never a resolved address.
              */
