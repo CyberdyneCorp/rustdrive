@@ -10,18 +10,18 @@
 ## 2. App architecture and login
 
 - [x] 2.1 Implement `State`, `Msg`, `update`, the `Cmd` runner on Termite workers and a fake-client trait; verify `update` unit tests for navigation and error states
-- [ ] 2.2 Implement launch with stored tokens and an in-UI device-flow login screen; verify replay snapshots for the logged-in start and the login screen
+- [x] 2.2 Implement launch with stored tokens and an in-UI device-flow login screen; verify replay snapshots for the logged-in start and the login screen
 
 ## 3. Screens
 
-- [ ] 3.1 Two-pane browser with vim keys, Tab focus and readable-only remote listing; verify replay snapshots for navigation and an `update` test that unreadable nodes from the fake client are not shown
-- [ ] 3.2 Transfer queue with progress, pause, resume, cancel and restart resume through the shared tus cache; verify `update` tests for each state and an end-to-end smoke test against compose that restarts mid-upload
-- [ ] 3.3 Preview of text, Markdown, metadata JSON and annotations with a size limit; verify replay snapshots for Markdown and binary files
-- [ ] 3.4 Share, link and file-request modal forms with inline server errors; verify replay snapshots including the permission-denied case
-- [ ] 3.5 Search (`/`) and command palette (`:`) with every action listed with its binding; verify replay tests that the palette opens the share form, and that audit verify is hidden for non-admins
-- [ ] 3.6 Activity feed polling the change feed with a persisted cursor, including file-request notifications; verify an `update` test for resume without gaps and a replay snapshot of a notification
-- [ ] 3.7 Admin audit-verify modal; verify a replay snapshot showing a failure at a given seq
-- [ ] 3.8 Document key bindings and screens in `docs/tui.md`; verify the bindings table matches the command palette output in a test
+- [x] 3.1 Two-pane browser with vim keys, Tab focus and readable-only remote listing; verify replay snapshots for navigation and an `update` test that unreadable nodes from the fake client are not shown
+- [x] 3.2 Transfer queue with progress, pause, resume, cancel and restart resume through the shared tus cache; verify `update` tests for each state and an end-to-end smoke test against compose that restarts mid-upload
+- [x] 3.3 Preview of text, Markdown, metadata JSON and annotations with a size limit; verify replay snapshots for Markdown and binary files
+- [x] 3.4 Share, link and file-request modal forms with inline server errors; verify replay snapshots including the permission-denied case
+- [x] 3.5 Search (`/`) and command palette (`:`) with every action listed with its binding; verify replay tests that the palette opens the share form, and that audit verify is hidden for non-admins
+- [x] 3.6 Activity feed polling the change feed with a persisted cursor, including file-request notifications; verify an `update` test for resume without gaps and a replay snapshot of a notification
+- [x] 3.7 Admin audit-verify modal; verify a replay snapshot showing a failure at a given seq
+- [x] 3.8 Document key bindings and screens in `docs/tui.md`; verify the bindings table matches the command palette output in a test
 
 ## 4. Exit gate
 
