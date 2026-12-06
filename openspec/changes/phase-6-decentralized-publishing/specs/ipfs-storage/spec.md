@@ -1,19 +1,19 @@
 ## ADDED Requirements
 
 ### Requirement: Pin a file's encrypted blob to IPFS
-The system SHALL let a principal with the `storage.pin_ipfs` permission and write access to a file request an IPFS pin through `POST /v1/files/{id}/ipfs/pin`. The pin SHALL contain the file's current version as stored ciphertext, never plaintext. The request SHALL return `202` and the pin SHALL complete in the background.
+The system SHALL let a principal with the `drive.storage.pin_ipfs` permission and write access to a file request an IPFS pin through `POST /v1/files/{id}/ipfs/pin`. The pin SHALL contain the file's current version as stored ciphertext, never plaintext. The request SHALL return `202` and the pin SHALL complete in the background.
 
 #### Scenario: Pin request accepted
-- **WHEN** a user with `storage.pin_ipfs` and write access requests a pin
+- **WHEN** a user with `drive.storage.pin_ipfs` and write access requests a pin
 - **THEN** the system SHALL respond `202`
 - **AND** the file's storage state SHALL show IPFS state `pinning`
 
 #### Scenario: Missing storage permission
-- **WHEN** a user without `storage.pin_ipfs` requests a pin
+- **WHEN** a user without `drive.storage.pin_ipfs` requests a pin
 - **THEN** the system SHALL respond `403` and queue nothing
 
 #### Scenario: No write access
-- **WHEN** a user with `storage.pin_ipfs` but only read access to the file requests a pin
+- **WHEN** a user with `drive.storage.pin_ipfs` but only read access to the file requests a pin
 - **THEN** the system SHALL respond `403` and queue nothing
 
 #### Scenario: Content on IPFS is ciphertext
@@ -21,7 +21,7 @@ The system SHALL let a principal with the `storage.pin_ipfs` permission and writ
 - **THEN** they SHALL equal the stored ciphertext and SHALL NOT contain the plaintext
 
 ### Requirement: CID verification and recording
-The system SHALL add content with CIDv1 and raw leaves, verify that the CID IPFS returns matches the CID computed locally from the ciphertext, and only then pin it and record the CID on the blob. On mismatch the pin SHALL fail and nothing SHALL be recorded as pinned.
+The system SHALL add content with CIDv1 and raw leaves, verify that the CID IPFS returns matches the CID computed locally from the ciphertext, and only then pin it and record the CID on the file version's pin record (a blob is shared by every file with the same content, so the record never lives on the blob). On mismatch the pin SHALL fail and nothing SHALL be recorded as pinned.
 
 #### Scenario: CID matches
 - **WHEN** a pin completes
@@ -43,7 +43,7 @@ When more than one Rustdrive node runs, pins SHALL go through an IPFS Cluster so
 `DELETE /v1/files/{id}/ipfs/pin` SHALL remove Rustdrive's pin and set the state to `unpinned`. It SHALL NOT promise removal from other IPFS nodes that fetched the content.
 
 #### Scenario: Unpin
-- **WHEN** a user with `storage.pin_ipfs` and write access unpins a file
+- **WHEN** a user with `drive.storage.pin_ipfs` and write access unpins a file
 - **THEN** the pin SHALL be removed from the Rustdrive cluster and the state SHALL be `unpinned`
 
 ### Requirement: Optional remote pinning service
