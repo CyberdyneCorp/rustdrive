@@ -25,5 +25,5 @@
 
 ## 4. Exit gate
 
-- [ ] 4.1 Re-check the phase-4c exit gate from ROADMAP.md: replay snapshot tests pass in CI, and `crates/tui/TERMITE_LICENSE.md` and `docs/tui.md` name the tag, commit and license that `Cargo.lock` pins
+- [x] 4.1 Re-check the phase-4c exit gate from ROADMAP.md: replay snapshot tests pass in CI, and `crates/tui/TERMITE_LICENSE.md` and `docs/tui.md` name the tag, commit and license that `Cargo.lock` pins
 - [x] 4.2 Run `openspec validate --all --strict`, `cargo clippy -D warnings --features tui` and `cargo test --features tui`; verify all are green

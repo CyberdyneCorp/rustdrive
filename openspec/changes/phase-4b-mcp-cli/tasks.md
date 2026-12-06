@@ -29,5 +29,5 @@
 
 ## 4. Exit gate
 
-- [ ] 4.1 Re-check the phase-4b exit gate from ROADMAP.md: the MCP tool tests and the CLI end-to-end suite pass in CI against the compose stack
+- [x] 4.1 Re-check the phase-4b exit gate from ROADMAP.md: the MCP tool tests and the CLI end-to-end suite pass in CI against the compose stack
 - [x] 4.2 Run `openspec validate --all --strict`, `cargo clippy -D warnings` and `cargo test`; verify all are green
