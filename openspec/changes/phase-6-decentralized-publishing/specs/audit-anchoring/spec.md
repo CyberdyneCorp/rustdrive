@@ -1,12 +1,12 @@
 ## ADDED Requirements
 
 ### Requirement: Anchor signed checkpoints to Arweave
-When anchoring is enabled for a tenant, the system SHALL upload each signed audit checkpoint to Arweave as a data item that contains only the tenant ID, checkpoint sequence number, head hash, signature and timestamp. It SHALL record the transaction ID on the checkpoint once confirmed. No audit entry content SHALL be uploaded.
+When anchoring is enabled for a tenant, the system SHALL upload each signed audit checkpoint to Arweave as a data item that contains only the tenant ID, checkpoint sequence number, head hash, signature and timestamp. It SHALL record the data item ID in the checkpoint's anchor record once confirmed; checkpoints themselves stay append-only. No audit entry content SHALL be uploaded.
 
 #### Scenario: Checkpoint anchored
 - **WHEN** a checkpoint is created for a tenant with anchoring enabled
 - **THEN** a data item with the head hash and signature SHALL be uploaded
-- **AND** once confirmed, the checkpoint SHALL record the Arweave transaction ID
+- **AND** once confirmed, the checkpoint's anchor record SHALL hold the Arweave data item ID
 
 #### Scenario: No audit content leaves
 - **WHEN** an anchored data item is fetched from Arweave
@@ -20,7 +20,7 @@ Enabling or disabling anchoring and setting its interval SHALL require the `driv
 - **THEN** the system SHALL respond `403` and the setting SHALL remain unchanged
 
 ### Requirement: Verify anchors
-`rustdrive admin audit verify` and `POST /v1/admin/audit/verify` SHALL, in addition to recomputing the chain and checking signatures, fetch each anchored checkpoint from Arweave and check that its head hash and signature match the local checkpoint. A mismatch or a missing anchor SHALL fail verification and name the checkpoint.
+`rustdrive admin audit verify` and `POST /v1/admin/audit/verify` SHALL, in addition to recomputing the chain and checking signatures, find the tenant's anchored checkpoints on Arweave by their tags and the installation wallet, independently of local anchor records, and check that each anchor's head hash and signature match the local checkpoint. A mismatch or a missing anchor SHALL fail verification and name the checkpoint.
 
 #### Scenario: Anchors match
 - **WHEN** verify runs on an untampered log with anchored checkpoints
@@ -32,4 +32,4 @@ Enabling or disabling anchoring and setting its interval SHALL require the `driv
 
 #### Scenario: Arweave unreachable
 - **WHEN** verify cannot reach the Arweave gateway
-- **THEN** it SHALL report anchors as `unchecked`, not as passed, and exit with a distinct non-zero status
+- **THEN** it SHALL report anchors as `unchecked`, not as passed, and the CLI SHALL exit with status 3, distinct from the status 1 of a failed verification

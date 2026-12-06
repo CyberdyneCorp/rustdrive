@@ -20,7 +20,7 @@ Users with `storage.pin_ipfs` SHALL see pin and unpin actions. Users with `stora
 - **THEN** the pin or archive actions they lack SHALL NOT be shown
 
 ### Requirement: Publish dialog
-Users with `site.publish` SHALL be able to publish a folder by choosing a target, slug, optional custom domain and SPA fallback. The dialog SHALL show the server's preview (file count, public URL, public-content notice, and the permanence notice for Arweave) and SHALL require the user to type the slug before confirming an Arweave publish.
+Users with `site.publish` SHALL be able to publish a folder by choosing a target, slug, optional custom domain (IPFS target only) and SPA fallback. The dialog SHALL show the server's preview (file count, public URL, public-content notice, and the permanence notice for Arweave) and SHALL require the user to type the slug before confirming an Arweave publish.
 
 #### Scenario: Confirmation required
 - **WHEN** a user publishes a folder

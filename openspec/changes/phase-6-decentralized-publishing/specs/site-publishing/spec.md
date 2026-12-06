@@ -44,21 +44,21 @@ For target `rustdrive`, the `sites` role SHALL serve the snapshot at `https://<s
 - **THEN** the response SHALL be `404`
 
 ### Requirement: IPFS target
-For target `ipfs`, the system SHALL build a plaintext UnixFS DAG of the snapshot, pin it, and point a per-site IPNS key at the root CID. When a custom domain is set, it SHALL return the DNSLink TXT record to create.
+For target `ipfs`, the system SHALL build a plaintext UnixFS DAG of the snapshot, pin it, point a per-site IPNS key at the root CID and keep republishing that record while the site is published. When a custom domain is set, it SHALL return the DNSLink TXT record to create. Custom domains SHALL be accepted only for this target.
 
 #### Scenario: Published to IPFS
 - **WHEN** a confirmed publish to `ipfs` completes
 - **THEN** the site record SHALL hold the root CID and IPNS name, and the IPNS name SHALL resolve to that CID
 
 ### Requirement: Arweave target
-For target `arweave`, the system SHALL upload each file of the snapshot in plaintext with a path manifest that sets the index and the optional fallback, charge tenant credits, and optionally register an ArNS name.
+For target `arweave`, the system SHALL upload each file of the snapshot in plaintext with a path manifest that sets the index and the optional fallback, and charge tenant credits. An optional ArNS name SHALL be recorded and shown for the tenant to point at the manifest; the system SHALL NOT register ArNS names itself.
 
 #### Scenario: Published to Arweave
 - **WHEN** a confirmed publish to `arweave` is confirmed on the network
 - **THEN** the site record SHALL hold the manifest transaction ID, and fetching `<manifest>/index.html` SHALL return the folder's index file
 
 ### Requirement: Unpublish
-`DELETE /v1/folders/{id}/site` SHALL stop the Rustdrive target from serving the site and remove the IPNS pointer for the IPFS target. For Arweave sites it SHALL remove only Rustdrive's record and SHALL report that the content stays on the network.
+`DELETE /v1/folders/{id}/site` SHALL stop the Rustdrive target from serving the site, and for the IPFS target SHALL point the IPNS name at an empty directory, unpin the site and stop republishing, stating that the old record may resolve until it expires. For Arweave sites it SHALL remove only Rustdrive's record and SHALL report that the content stays on the network.
 
 #### Scenario: Unpublish a Rustdrive site
 - **WHEN** the owner unpublishes a `rustdrive` site

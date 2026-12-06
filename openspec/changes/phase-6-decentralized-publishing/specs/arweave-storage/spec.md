@@ -9,7 +9,7 @@
 - **AND** no data item SHALL be sent to Arweave
 
 ### Requirement: Confirmed archive of ciphertext
-With a valid confirmation token, the system SHALL build an ANS-104 data item of the version's ciphertext with tags `Content-Type`, `App-Name: Rustdrive`, `Encrypted: true`, `Cipher` and `Key-Version`. It SHALL sign the item with the tenant's Arweave key, upload it through the configured bundler, debit tenant credits and return `202`.
+With a valid confirmation token, the system SHALL build an ANS-104 data item of the version's ciphertext with tags `Content-Type`, `App-Name: Rustdrive`, `Encrypted: true`, `Cipher` and `Key-Version`. It SHALL sign the item with the installation's Arweave wallet (tenants never supply a key), upload it through the configured transport, reserve the cost from tenant credits and return `202`.
 
 #### Scenario: Archive confirmed
 - **WHEN** the user repeats the request with the confirmation token
@@ -22,14 +22,14 @@ With a valid confirmation token, the system SHALL build an ANS-104 data item of 
 
 #### Scenario: Insufficient credits
 - **WHEN** the tenant's credits are below the estimated cost
-- **THEN** the system SHALL respond `402` with a problem+json body and upload nothing
+- **THEN** the system SHALL respond `402` with a problem+json body of code `insufficient_credits` and upload nothing
 
 #### Scenario: Reused or expired token
 - **WHEN** a confirmation token is used a second time or after it expired
-- **THEN** the system SHALL respond `409` and upload nothing
+- **THEN** the system SHALL respond `409` with code `confirmation_invalid` and upload nothing
 
 ### Requirement: Anchor-only mode
-With `mode: "anchor"`, the system SHALL upload a data item that contains only the version's SHA-256, size, mime type and timestamp as proof of existence, and no file bytes.
+With `mode: "anchor"`, the system SHALL upload a data item that contains only the SHA-256 of the version's plaintext, its size, mime type and timestamp as proof of existence, and no file bytes.
 
 #### Scenario: Anchor-only upload
 - **WHEN** a user archives a file with `mode: "anchor"`
