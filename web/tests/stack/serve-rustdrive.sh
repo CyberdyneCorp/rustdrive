@@ -2,7 +2,8 @@
 # Migrates and starts `rustdrive serve --role api,worker,s3` in the background against the compose
 # stack, configured from deploy/.env.local (written by deploy/pyloros/seed-dev.sh), with
 # authz.backend = "pyloros" and, unless told otherwise, the fake virus scanner; and waits
-# until /readyz answers 200. Used by the stack job in .github/workflows/web.yml; see web/README.md.
+# until /readyz answers 200. A second process, `rustdrive serve --role hooks` with nothing but
+# its hooks settings, runs the upload hooks the node calls (hooks.spec.ts). Used by the stack job in .github/workflows/web.yml; see web/README.md.
 #
 #   RUSTDRIVE_ENV_FILE  the env file (default deploy/.env.local)
 #   RUSTDRIVE_BIN       the binary (default target/debug/rustdrive; build it with cargo build -p rustdrive)
@@ -56,6 +57,20 @@ fi
 key="$state/rustdrive-master.key"
 [ -s "$key" ] || (umask 077 && openssl rand -hex 32 > "$key")
 export RUSTDRIVE_KMS__LOCAL_KEY_FILE="$key"
+# The hooks role on 127.0.0.1:8082 and the token both processes share.
+hooks_token="$state/hooks.token"
+[ -s "$hooks_token" ] || (umask 077 && openssl rand -hex 32 > "$hooks_token")
+export RUSTDRIVE_HOOKS__ENDPOINT="${RUSTDRIVE_HOOKS__ENDPOINT:-127.0.0.1:8082}"
+export RUSTDRIVE_HOOKS__TOKEN_FILE="$hooks_token"
+# webhooks.spec.ts delivers to a receiver on the loopback over plain HTTP: the egress
+# development overrides, for this local stack only (docs/security/egress.md).
+export RUSTDRIVE_EGRESS__ALLOW_HTTP=true RUSTDRIVE_EGRESS__ALLOW_PRIVATE_TARGETS=true
+
+env -i PATH="$PATH" HOME="$HOME" RUSTDRIVE_HOOKS__LISTEN="$RUSTDRIVE_HOOKS__ENDPOINT" \
+  RUSTDRIVE_HOOKS__TOKEN_FILE="$hooks_token" RUSTDRIVE_OBSERVABILITY__METRICS_ADDR=127.0.0.1:9465 \
+  "$bin" serve --role hooks > "$state/rustdrive-hooks.log" 2>&1 &
+echo $! > "$state/rustdrive-hooks.pid"
+echo "rustdrive serve --role hooks: pid $(cat "$state/rustdrive-hooks.pid"), log $state/rustdrive-hooks.log"
 
 "$bin" migrate
 "$bin" serve --role api,worker,s3 > "$state/rustdrive.log" 2>&1 &

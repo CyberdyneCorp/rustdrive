@@ -9,9 +9,18 @@ import { API_URL, LOGIN_SCRIPT, PYLOROS_URL, type DevUser } from './env.ts';
  * flow, which Pyloros answers without a prompt because `rustdrive-web` is a trusted client.
  */
 export async function signIn(page: Page, user: DevUser): Promise<void> {
-	const login = await page.context().request.post(`${PYLOROS_URL}/api/v1/auth/login`, {
-		data: { email: user.email, password: user.password }
-	});
+	const post = () =>
+		page.context().request.post(`${PYLOROS_URL}/api/v1/auth/login`, {
+			data: { email: user.email, password: user.password }
+		});
+	let login = await post();
+	// Pyloros allows 10 password sign-ins per address per minute and the whole suite needs more:
+	// a refused sign-in waits for the window to pass, once.
+	if (login.status() === 429) {
+		const retryAfter = Number(login.headers()['retry-after'] ?? '60');
+		await page.waitForTimeout((Math.min(Number.isFinite(retryAfter) ? retryAfter : 60, 65) + 1) * 1000);
+		login = await post();
+	}
 	expect(login.status(), await login.text()).toBe(200);
 	await page.goto('/');
 	await expect(page.getByTestId('user-name')).toBeVisible();
