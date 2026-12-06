@@ -384,3 +384,110 @@ async fn every_stream_shares_one_bus_subscription() {
     let subscriptions = bus.subscriptions.load(std::sync::atomic::Ordering::Relaxed);
     assert_eq!(subscriptions, 1);
 }
+
+mod backlog {
+    //! A stream catching up over changes the caller may not see.
+
+    use super::*;
+    use crate::usecases::changes::SCAN_BUDGET;
+
+    /// Renames past [`SCAN_BUDGET`] in one commit, without a wake-up, then a trash: a stream
+    /// that only shows trashes sees nothing but the last change.
+    async fn hidden_backlog(setup: &Setup) -> (EventSeq, EventSeq, EventSeq) {
+        let (_, root) = setup.world.personal_drive("alice").await;
+        let seen = setup.rename(&root, "seen").await;
+        let mut tx = setup.world.uow.begin().await.unwrap();
+        let mut last = seen;
+        for n in 0..SCAN_BUDGET * 2 + 500 {
+            let event = NewEvent::new(setup.world.tenant(), EventKind::FileRenamed, None)
+                .node(&root)
+                .change("name", "old", n.to_string());
+            last = tx.events().append(&event).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        let trashed = setup.trash(&root).await;
+        (seen, last, trashed)
+    }
+
+    async fn trashes_after(setup: &Setup, after: EventSeq) -> WatchStream {
+        let request = WatchRequest {
+            after: Some(after),
+            kinds: Some(BTreeSet::from([EventKind::FileTrashed])),
+            ..WatchRequest::default()
+        };
+        setup.open("alice", request).await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn checkpoints_move_the_resume_point_across_a_hidden_backlog() {
+        let setup = setup();
+        let (seen, last_hidden, trashed) = hidden_backlog(&setup).await;
+        let mut stream = trashes_after(&setup, seen).await;
+        let mut checkpoints = Vec::new();
+        loop {
+            match stream.next().await.unwrap().unwrap() {
+                WatchItem::Checkpoint(position) => checkpoints.push(position.seq),
+                WatchItem::Change(event) => {
+                    assert_eq!(event.seq, trashed);
+                    break;
+                }
+                WatchItem::KeepAlive => panic!("a backlog read sends a checkpoint"),
+            }
+        }
+        assert!(checkpoints.len() >= 2, "{checkpoints:?}");
+        assert!(
+            checkpoints.is_sorted() && checkpoints[0] > seen,
+            "{checkpoints:?}"
+        );
+        assert!(
+            *checkpoints.last().unwrap() <= last_hidden,
+            "never past a change to send"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_catching_up_still_ends_at_its_lifetime() {
+        let settings = WatchSettings {
+            max_duration: Duration::from_secs(45),
+            ..WatchSettings::default()
+        };
+        let setup = setup_with(FakeWorld::new(), settings);
+        let (seen, _, _) = hidden_backlog(&setup).await;
+        let mut stream = trashes_after(&setup, seen).await;
+        tokio::time::advance(Duration::from_secs(46)).await;
+        assert!(stream.next().await.is_none(), "ended inside the backlog");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hidden_tail_is_sent_as_a_checkpoint_instead_of_a_keepalive() {
+        let setup = setup();
+        let (_, root) = setup.world.personal_drive("alice").await;
+        let request = WatchRequest {
+            kinds: Some(BTreeSet::from([EventKind::FileTrashed])),
+            ..WatchRequest::default()
+        };
+        let mut stream = setup.open("alice", request).await.unwrap();
+        let hidden = setup.rename(&root, "hidden").await;
+        let item = stream.next().await.unwrap().unwrap();
+        assert!(
+            matches!(item, WatchItem::Checkpoint(position) if position.seq == hidden),
+            "{item:?}"
+        );
+        let item = stream.next().await.unwrap().unwrap();
+        assert_eq!(item, WatchItem::KeepAlive, "one checkpoint per position");
+    }
+}
+
+#[tokio::test]
+async fn shutdown_drops_changes_read_but_not_yet_sent() {
+    let setup = setup();
+    let (_, root) = setup.world.personal_drive("alice").await;
+    let seen = setup.rename(&root, "seen").await;
+    for n in 0..3 {
+        setup.rename(&root, &format!("missed {n}")).await;
+    }
+    let mut stream = setup.watch("alice", Some(seen)).await;
+    next_change(&mut stream).await;
+    setup.hub.shutdown();
+    assert!(stream.next().await.is_none(), "no change after shutdown");
+}

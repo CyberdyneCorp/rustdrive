@@ -1,6 +1,7 @@
 //! `GET /v1/changes/watch` (owned by W2-SSE; event-streaming spec, decisions C3 and C4 of
 //! phase 5): the change feed as Server-Sent Events. Each message's `id` is a feed cursor and its
-//! `data` a `Change`; `Last-Event-ID` (which wins) or `cursor` resumes, neither starts at the
+//! `data` a `Change`; a message with an `id` and no `data` moves the resume point past changes
+//! the caller may not see. `Last-Event-ID` (which wins) or `cursor` resumes, neither starts at the
 //! end of the feed. The rules live in
 //! `rustdrive_application::usecases::changes::watch`; this file checks the request, opens the
 //! stream on the node's `WatchHub` and writes its messages (`docs/api/changes.md`).
@@ -46,8 +47,11 @@ const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering
     ),
     responses(
         (status = 200, description = "The stream: `retry: 2000`, then one message per change and a `:` comment every `changes.watch_keepalive_seconds`", body = String, content_type = "text/event-stream"),
+        (status = 400, description = "An unknown or hidden kind in `kinds`, or a tampered or foreign cursor", body = Problem, content_type = "application/problem+json"),
+        (status = 404, description = "The caller cannot read the `driveId` drive", body = Problem, content_type = "application/problem+json"),
         (status = 410, description = "The cursor expired; resynchronise", body = Problem, content_type = "application/problem+json"),
         (status = 429, description = "Too many open streams for this principal", body = Problem, content_type = "application/problem+json"),
+        (status = 503, description = "This node does not serve the change stream, or is shutting down", body = Problem, content_type = "application/problem+json"),
         (status = "default", description = "Error", body = Problem, content_type = "application/problem+json"),
     ),
     security(("bearer" = ["rustdrive:read"])),
@@ -118,24 +122,32 @@ struct Signer {
 }
 
 impl Signer {
+    fn cursor(&self, position: FeedPosition) -> Option<String> {
+        Cursors::new(&self.app, self.tokens.clone())
+            .sign(&self.ctx, position)
+            .map_err(|err| tracing::warn!(error = ?err, "change stream: cannot sign a cursor"))
+            .ok()
+    }
+
     fn message(&self, event: Event) -> Option<Message> {
         let position = FeedPosition {
             seq: event.seq,
             at: event.at,
         };
-        let cursor = Cursors::new(&self.app, self.tokens.clone()).sign(&self.ctx, position);
-        let message = cursor
-            .map_err(|err| tracing::warn!(error = ?err, "change stream: cannot sign a cursor"))
-            .ok()?;
         Message::default()
-            .id(message)
+            .id(self.cursor(position)?)
             .json_data(change_dto(event))
             .map_err(|err| tracing::warn!(error = %err, "change stream: cannot encode a change"))
             .ok()
     }
+
+    /// A message with only an `id`: `EventSource` keeps it as `lastEventId` without firing an event.
+    fn checkpoint(&self, position: FeedPosition) -> Option<Message> {
+        Some(Message::default().id(self.cursor(position)?))
+    }
 }
 
-/// `retry`, then one message per change and a comment per keep-alive. The stream ends with the
+/// `retry`, then one message per change or checkpoint and a comment per keep-alive. The stream ends with the
 /// watch stream, or at its first error, which is logged: the status line is long gone, so the
 /// client learns of it by reconnecting.
 fn messages(
@@ -147,6 +159,7 @@ fn messages(
         let message = match item {
             Ok(WatchItem::Change(event)) => signer.message(event),
             Ok(WatchItem::KeepAlive) => Some(Message::default().comment("")),
+            Ok(WatchItem::Checkpoint(position)) => signer.checkpoint(position),
             Err(err) => {
                 tracing::info!(code = ?err.code(), "change stream ended by a failed read");
                 None

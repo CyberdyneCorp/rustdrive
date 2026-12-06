@@ -11,8 +11,13 @@
 //!   inside a backlog.
 //! - **Keep-alives and lifetime.** A stream yields [`WatchItem::KeepAlive`] after
 //!   [`WatchSettings::keepalive`] without a message, and ends after
-//!   [`WatchSettings::max_duration`] or at [`WatchHub::shutdown`]; the client reconnects from
-//!   its last cursor. A read that fails also ends the stream, after yielding the error.
+//!   [`WatchSettings::max_duration`] or at [`WatchHub::shutdown`], also in the middle of a
+//!   backlog or of a read's events; the client reconnects from its last cursor. A read that
+//!   fails also ends the stream, after yielding the error.
+//! - **Checkpoints.** Reads move past changes the caller may not see (other drives, unreadable
+//!   nodes, kinds outside `kinds`). A stream yields [`WatchItem::Checkpoint`] for that position
+//!   after every read while it catches up over a backlog, and instead of a keep-alive otherwise,
+//!   so a reconnecting client never rescans a hidden range it already crossed.
 //! - **Cap.** A `(tenant, subject)` holds at most [`WatchSettings::max_streams_per_principal`]
 //!   streams on one node; one more is 429 with `Retry-After` ([`RETRY_AFTER`]).
 
@@ -28,7 +33,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::{ListChanges, MAX_PAGE_SIZE, list_changes, start_cursor};
+use super::{FeedPosition, ListChanges, MAX_PAGE_SIZE, list_changes, start_cursor};
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::ports::{EventBus, Wakeups};
@@ -81,6 +86,9 @@ pub enum WatchItem {
     Change(Event),
     /// Nothing to send for [`WatchSettings::keepalive`].
     KeepAlive,
+    /// The stream read past changes the caller may not see, up to this position: resuming from
+    /// it skips them. Never earlier than the last [`WatchItem::Change`].
+    Checkpoint(FeedPosition),
 }
 
 /// An open stream. It ends at the stream's lifetime, at shutdown, or after a failed read's
@@ -186,6 +194,7 @@ impl WatchHub {
             ctx,
             signal,
             pending: VecDeque::new(),
+            checkpoint: None,
             behind: false,
             woken: false,
             failed: false,
@@ -284,6 +293,8 @@ struct StreamState {
     signal: watch::Receiver<Signal>,
     /// Read and not yet yielded.
     pending: VecDeque<Event>,
+    /// Where the reads got past the last change yielded or to yield, when that is further.
+    checkpoint: Option<FeedPosition>,
     /// The last read stopped inside a backlog: read again at once.
     behind: bool,
     /// A wake-up arrived since the last read.
@@ -300,9 +311,11 @@ struct StreamState {
 impl StreamState {
     async fn next(&mut self) -> Option<Result<WatchItem, AppError>> {
         loop {
-            if let Some(event) = self.pending.pop_front() {
-                self.last_sent = Instant::now();
-                return Some(Ok(WatchItem::Change(event)));
+            if self.ended() {
+                return None;
+            }
+            if let Some(item) = self.ready() {
+                return Some(Ok(self.sent(item)));
             }
             match self.wait().await {
                 Step::Read => {
@@ -313,25 +326,51 @@ impl StreamState {
                 }
                 Step::Woken => self.woken = true,
                 Step::KeepAlive => {
-                    self.last_sent = Instant::now();
-                    return Some(Ok(WatchItem::KeepAlive));
+                    let item = self
+                        .checkpoint
+                        .take()
+                        .map_or(WatchItem::KeepAlive, WatchItem::Checkpoint);
+                    return Some(Ok(self.sent(item)));
                 }
                 Step::End => return None,
             }
         }
     }
 
+    /// After a failed read, at shutdown or past the lifetime: checked before every item, so
+    /// neither a backlog nor a read's pending events hold the stream open.
+    fn ended(&self) -> bool {
+        self.failed || self.signal.borrow().closed || Instant::now() >= self.deadline
+    }
+
+    /// What can go out without waiting: a pending change, or the checkpoint of a backlog read.
+    fn ready(&mut self) -> Option<WatchItem> {
+        if let Some(event) = self.pending.pop_front() {
+            return Some(WatchItem::Change(event));
+        }
+        if self.behind {
+            return self.checkpoint.take().map(WatchItem::Checkpoint);
+        }
+        None
+    }
+
+    fn sent(&mut self, item: WatchItem) -> WatchItem {
+        self.last_sent = Instant::now();
+        item
+    }
+
     /// Waits for the next thing to do: a read (backlog, coalesced wake-up or poll), a
     /// wake-up, a keep-alive, or the end.
     async fn wait(&mut self) -> Step {
-        if self.failed || self.signal.borrow().closed {
-            return Step::End;
-        }
+        let keepalive_at = self.last_sent + self.keepalive;
         if self.behind {
-            return Step::Read;
+            return if Instant::now() >= keepalive_at {
+                Step::KeepAlive
+            } else {
+                Step::Read
+            };
         }
         let read_at = self.last_read + if self.woken { COALESCE } else { POLL };
-        let keepalive_at = self.last_sent + self.keepalive;
         let timer = read_at.min(keepalive_at).min(self.deadline);
         if self.woken {
             tokio::time::sleep_until(timer).await;
@@ -358,6 +397,12 @@ impl StreamState {
         self.woken = false;
         self.last_read = Instant::now();
         let page = list_changes(&self.services, &self.ctx, &self.cmd).await?;
+        let shown_up_to = page.events.last().map_or(self.cmd.after, |event| event.seq);
+        if page.next.seq > shown_up_to {
+            self.checkpoint = Some(page.next);
+        } else if !page.events.is_empty() {
+            self.checkpoint = None;
+        }
         self.cmd.after = page.next.seq;
         self.behind = !page.up_to_date;
         self.pending.extend(page.events);

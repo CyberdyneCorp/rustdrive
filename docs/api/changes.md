@@ -131,8 +131,9 @@ data: {"kind":"file.renamed","fileId":"0190a5e0-...","driveId":"0190a5e0-...","a
 
 - The first line, `retry: 2000`, asks the client to wait 2 seconds before reconnecting.
 - Each message carries one change as `data` (the same JSON as an entry of `changes` in `GET /v1/changes`) and its cursor as `id`. Messages have no `event:` name. The `id` is a feed cursor: `GET /v1/changes?cursor=<id>` continues right after that change, and a feed cursor works as `Last-Event-ID`.
+- A message with an `id` and no `data` is a checkpoint: the stream read past changes the caller may not see (other drives, nodes the caller cannot read, kinds outside `kinds`), and resuming from that `id` skips them. `EventSource` records it as `lastEventId` without firing an event. A checkpoint follows each read while the stream catches up over a backlog, and replaces the keep-alive comment otherwise.
 - A `:` comment line is sent after `changes.watch_keepalive_seconds` (20 by default) without a message, so proxies and clients can tell an idle stream from a dead one.
-- The server ends a stream after `changes.watch_max_seconds` (900 by default), when the node shuts down, or when a read fails (for example after the caller lost read access to the `driveId` drive). The client reconnects with `Last-Event-ID` set to the last `id` it received, and a fresh access token: the token is only checked when the stream opens.
+- The server ends a stream after `changes.watch_max_seconds` (900 by default), when the node shuts down (both also while it catches up over a backlog or has changes read but not yet sent), or when a read fails (for example after the caller lost read access to the `driveId` drive). The client reconnects with `Last-Event-ID` set to the last `id` it received, and a fresh access token: the token is only checked when the stream opens.
 - Responses carry `Cache-Control: no-store` and `X-Accel-Buffering: no`. Proxies in front of the API must not buffer `text/event-stream` (see [Operating Rustdrive](../operations.md#event-bus)).
 
 **Resume.** Reconnecting with `Last-Event-ID: C` delivers every change after `C` the caller may see, in commit order, before any later change. An expired cursor is **410** `cursor_expired`, answered before the stream opens: discard it, fetch a start cursor and resync, as for `GET /v1/changes` (see [Retention](#retention)). A tampered or foreign cursor is **400**.
@@ -143,9 +144,9 @@ data: {"kind":"file.renamed","fileId":"0190a5e0-...","driveId":"0190a5e0-...","a
 
 **Limits.** One user holds at most `changes.watch_max_streams_per_principal` (10 by default) streams on one API node; one more is **429** `rate_limited` with `Retry-After: 5`. A node that does not serve the stream answers **503** `unavailable`.
 
-**Browsers.** `EventSource` cannot send an `Authorization` header, so the web app reads the stream with `fetch`. Cross-origin, CORS allows `Last-Event-ID`.
+**Browsers.** `EventSource` cannot send an `Authorization` header, so browser clients should read the stream with `fetch`. Cross-origin, CORS allows `Last-Event-ID`.
 
-The CLI, the MCP server and the TUI keep polling `GET /v1/changes` for now; they can switch with no server change, since the cursors are the same.
+The web app, the CLI, the MCP server and the TUI keep polling `GET /v1/changes` for now; they can switch with no server change, since the cursors are the same.
 
 ### Example
 

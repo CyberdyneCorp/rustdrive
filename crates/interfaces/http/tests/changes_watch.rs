@@ -1,6 +1,7 @@
 //! `GET /v1/changes/watch` (phase 5, tasks 1.2–1.4): the SSE framing and headers, resume
 //! from `Last-Event-ID` or `cursor`, message IDs that are feed cursors, the `kinds` filter,
-//! errors before the stream opens (401, 400, 404, 410, 429, 503), keep-alives, and the end of
+//! errors before the stream opens (401, 400, 404, 410, 429, 503), keep-alives, checkpoints
+//! past hidden changes, and the end of
 //! every stream at shutdown.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
@@ -462,6 +463,37 @@ async fn an_idle_stream_gets_keepalive_comments_and_stays_open() {
         keepalives += 1;
     }
     assert!(keepalives >= 2, "{keepalives} keep-alives");
+}
+
+/// Changes outside `kinds` move the resume point: an `id`-only message replaces a keep-alive,
+/// and resuming from it skips them.
+#[tokio::test]
+async fn a_checkpoint_id_resumes_past_changes_the_stream_does_not_show() {
+    let api = api_with(WatchSettings {
+        keepalive: Duration::from_millis(200),
+        ..WatchSettings::default()
+    });
+    let (_, root) = api.world.personal_drive("alice").await;
+    let mut reader = api.watch("kinds=file.trashed", ALICE, None).await;
+    api.rename(&root, "skipped").await;
+    let checkpoint = loop {
+        let message = reader.soon().await;
+        if !message.comment {
+            break message;
+        }
+    };
+    assert_eq!(checkpoint.data, None, "{checkpoint:?}");
+    let id = checkpoint.id.expect("a cursor");
+    let page = api.get_json(&format!("/v1/changes?cursor={id}")).await;
+    assert_eq!(
+        page["changes"],
+        serde_json::json!([]),
+        "the rename is behind it"
+    );
+
+    api.trash(&root).await;
+    let mut resumed = api.watch("kinds=file.trashed", ALICE, Some(&id)).await;
+    assert_eq!(resumed.change().await.change()["kind"], "file.trashed");
 }
 
 #[tokio::test]

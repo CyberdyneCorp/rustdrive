@@ -1299,6 +1299,26 @@
               }
             }
           },
+          "400": {
+            "description": "An unknown or hidden kind in `kinds`, or a tampered or foreign cursor",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The caller cannot read the `driveId` drive",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "410": {
             "description": "The cursor expired; resynchronise",
             "content": {
@@ -1311,6 +1331,16 @@
           },
           "429": {
             "description": "Too many open streams for this principal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This node does not serve the change stream, or is shutting down",
             "content": {
               "application/problem+json": {
                 "schema": {
