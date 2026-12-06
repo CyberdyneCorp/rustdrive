@@ -40,6 +40,8 @@ use crate::service::{S3Gateway, s3_error};
 pub(crate) const DEFAULT_MIME_TYPE: &str = "application/octet-stream";
 /// Tags per object, as S3 allows.
 const MAX_TAGS: usize = 10;
+/// Keys per `DeleteObjects` request, as S3 allows; more is `MalformedXML`.
+const MAX_DELETE_KEYS: usize = 1000;
 
 /// `PutObject`: a new file at the key (with its missing folders) or a new version of the file
 /// there; `x-amz-meta-*` and the tagging header replace the object's `s3.meta` and `s3.tags`.
@@ -300,6 +302,12 @@ pub async fn delete_objects(
 ) -> S3Result<S3Response<DeleteObjectsOutput>> {
     let principal = auth::principal(gateway, &req).await?;
     let input = req.input;
+    if input.delete.objects.len() > MAX_DELETE_KEYS {
+        return Err(s3_error!(
+            MalformedXML,
+            "DeleteObjects takes at most 1000 keys"
+        ));
+    }
     let bucket = bucket(gateway, &principal, &input.bucket).await?;
     let s = gateway.services();
     let mut deleted = Vec::new();

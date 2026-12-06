@@ -458,6 +458,57 @@ async fn delete_objects_reports_each_key() {
     assert!(node_named(&h.world, "b.txt").await.is_none());
 }
 
+/// s3-tests `test_multi_object_delete_key_limit`: S3 takes at most 1000 keys per request, and
+/// deleted none of a longer list.
+#[tokio::test]
+async fn delete_objects_refuses_more_than_1000_keys() {
+    let h = harness().await;
+    put(&h, "/personal/key-0", &[], b"a").await;
+    let mut xml = String::from("<Delete>");
+    for i in 0..1001 {
+        xml.push_str("<Object><Key>key-");
+        xml.push_str(&i.to_string());
+        xml.push_str("</Key></Object>");
+    }
+    xml.push_str("</Delete>");
+    let req = signed(
+        ("POST", "/personal", "delete="),
+        &[],
+        xml.as_bytes(),
+        &h.alice,
+    );
+    let answer = send(h.app(), req).await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
+    assert!(answer.body.contains("MalformedXML"), "{}", answer.body);
+    assert!(node_named(&h.world, "key-0").await.is_some());
+}
+
+/// s3-tests `test_multipart_copy_invalid_range`: a copy range past the source's end is
+/// `InvalidRange`, not shortened to the object as a `Range` header would be.
+#[tokio::test]
+async fn upload_part_copy_refuses_a_range_outside_the_source() {
+    let h = harness().await;
+    put(&h, "/personal/source", &[], b"12345").await;
+    let id = create_upload(&h, "/personal/dest").await;
+    let query = format!("partNumber=1&uploadId={id}");
+    for (range, status) in [
+        ("bytes=0-21", StatusCode::RANGE_NOT_SATISFIABLE),
+        ("bytes=3-2", StatusCode::RANGE_NOT_SATISFIABLE),
+        ("bytes=0-4", StatusCode::OK),
+    ] {
+        let headers = [
+            ("x-amz-copy-source", "/personal/source"),
+            ("x-amz-copy-source-range", range),
+        ];
+        let req = signed(("PUT", "/personal/dest", &query), &headers, b"", &h.alice);
+        let answer = send(h.app(), req).await;
+        assert_eq!(answer.status, status, "{range}: {}", answer.body);
+        if status != StatusCode::OK {
+            assert!(answer.body.contains("InvalidRange"), "{}", answer.body);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_read_only_key_cannot_write() {
     let h = harness().await;
