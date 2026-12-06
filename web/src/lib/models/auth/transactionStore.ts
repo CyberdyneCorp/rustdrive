@@ -7,6 +7,8 @@ export interface SignInTransaction {
 	nonce: string;
 	codeVerifier: string;
 	returnTo: string;
+	/** Whether the request asked for `rustdrive:admin`; absent means no. */
+	admin?: boolean;
 }
 
 export interface TransactionStore {
@@ -20,7 +22,8 @@ const KEY = 'rustdrive.signin';
 function isTransaction(value: unknown): value is SignInTransaction {
 	if (typeof value !== 'object' || value === null) return false;
 	const record = value as Record<string, unknown>;
-	return ['state', 'nonce', 'codeVerifier', 'returnTo'].every((k) => typeof record[k] === 'string');
+	const strings = ['state', 'nonce', 'codeVerifier', 'returnTo'].every((k) => typeof record[k] === 'string');
+	return strings && (record.admin === undefined || typeof record.admin === 'boolean');
 }
 
 /** Survives the full-page redirect; sessionStorage is per tab and cleared when the tab closes. */

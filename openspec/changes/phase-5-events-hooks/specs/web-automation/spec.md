@@ -35,6 +35,19 @@ Admins with `drive.admin.hooks` SHALL be able to upload a component, test it aga
 - **WHEN** a user without `drive.admin.hooks` navigates to the hooks admin route
 - **THEN** the web app SHALL show a not-authorized page and make no hook API calls
 
+### Requirement: Admin scope only on admin routes
+The web app SHALL request the `rustdrive:admin` scope from Pyloros only for its admin routes (`/admin` and below). Entering an admin route without an admin-scoped session SHALL start a new sign-in that adds the scope, and leaving the admin routes with one SHALL start a new sign-in without it, revoking the replaced refresh token. Every other screen, Settings → Webhooks included, SHALL call the API with a token that does not carry `rustdrive:admin`.
+
+#### Scenario: Admin opens the hooks screen
+- **WHEN** a signed-in admin navigates from the drive to Admin → Upload hooks
+- **THEN** the web app SHALL sign in again asking for `rustdrive:admin`
+- **AND** the hook API calls SHALL carry that admin-scoped token
+
+#### Scenario: Admin's webhook settings stay personal
+- **WHEN** an admin opens Settings → Webhooks
+- **THEN** the token sent to `GET /v1/webhooks` SHALL NOT carry `rustdrive:admin`
+- **AND** the screen SHALL list only the admin's own subscriptions
+
 ### Requirement: Upload rejection shown to the uploader
 When a pre-commit hook rejects an upload, the upload queue SHALL mark that item failed and show the hook's reason.
 

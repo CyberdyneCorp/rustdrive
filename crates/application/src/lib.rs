@@ -23,7 +23,6 @@ pub mod credentials;
 pub mod error;
 pub mod jobs;
 pub mod metadata_schemas;
-mod not_wired;
 pub mod outbox;
 pub mod ports;
 #[cfg(any(test, feature = "fakes"))]

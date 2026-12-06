@@ -13,14 +13,29 @@ export function isPublicLinkPath(pathname: string): boolean {
 	return /^\/[sr]\/[^/]+(?:\/|$)/.test(pathname);
 }
 
-export type GuardDecision = { kind: 'allow' } | { kind: 'sign-in'; returnTo: string };
+/** The admin screens (`/admin` and below): the only routes whose token carries `rustdrive:admin`. */
+export function isAdminPath(pathname: string): boolean {
+	return /^\/admin(?:\/|$)/.test(pathname);
+}
 
-/** Decides whether a route may render or needs a sign-in first. */
-export function guardRoute(url: URL, signedIn: boolean): GuardDecision {
-	if (signedIn || PUBLIC_ROUTES.includes(url.pathname) || isPublicLinkPath(url.pathname)) {
-		return { kind: 'allow' };
-	}
-	return { kind: 'sign-in', returnTo: url.pathname + url.search + url.hash };
+/** What the current session is: signed in at all, and whether its token holds `rustdrive:admin`. */
+export interface SessionState {
+	signedIn: boolean;
+	admin: boolean;
+}
+
+export type GuardDecision = { kind: 'allow' } | { kind: 'sign-in'; returnTo: string; admin: boolean };
+
+/**
+ * Decides whether a route may render or needs a sign-in first. Admin routes need an admin-scoped
+ * session and every other route a session without that scope, so the everyday token never holds
+ * `rustdrive:admin` and the admin token is only in memory while an admin screen is open.
+ */
+export function guardRoute(url: URL, session: SessionState): GuardDecision {
+	if (PUBLIC_ROUTES.includes(url.pathname) || isPublicLinkPath(url.pathname)) return { kind: 'allow' };
+	const admin = isAdminPath(url.pathname);
+	if (session.signedIn && session.admin === admin) return { kind: 'allow' };
+	return { kind: 'sign-in', returnTo: url.pathname + url.search + url.hash, admin };
 }
 
 /**

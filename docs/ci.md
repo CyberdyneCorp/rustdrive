@@ -155,3 +155,14 @@ The manual check of [mcp.md](mcp.md) (an MCP Inspector against the dev stack's P
 ## `ssrf.yml` (every pull request and push to `main`)
 
 The SSRF suite (phase 5, tasks 2.1 and 3.7): `cargo test --workspace ssrf_`, with `egress.allow_private_targets` and `egress.allow_http` explicitly `false`. It fails if fewer of the egress guard's own `ssrf_*` tests ran than the workflow expects. A crate adds tests to the suite by naming them `ssrf_*`. The rules and the tests are described in [security/egress.md](security/egress.md#tests).
+
+## `events.yml` (every pull request and push to `main`)
+
+Phase 5's exit gate on served nodes (tasks 1.5 and 7.1), without Pyloros or any secret: Rustdrive runs on the runner against a PostgreSQL service and RustFS, and the `test_issuer` example signs the tokens and answers the role read, as in `compat.yml`. The scripts live in `tests/events/` and run the same way locally (each documents its variables):
+
+| Step | What it proves |
+| --- | --- |
+| `tests/events/two-nodes.sh` | Two `serve --role api` processes on one database: `sse_probe.py` streams `GET /v1/changes/watch` from node A while uploads and renames are committed on node B, five rounds of each, and every change arrives within 2 s (the stream's fallback poll is 5 s, so this is node B's `NOTIFY` waking node A). With three more streams open, each node holds exactly one `LISTEN` backend, counted in `pg_stat_activity` by the node's `application_name` |
+| `tests/events/gate.sh` | `serve --role hooks` as its own process with nothing but its `hooks.*` settings, and an `api,worker,s3,dav` node calling it. The `reject-executables` example is uploaded, tested and bound: an ELF file is rejected with the hook's reason through REST (422 `hook_rejected`), S3 `PutObject` with aws-cli (`AccessDenied`) and WebDAV `PUT` (403, the reason as the body), a text file passes through each, the drive holds only the three text files, and the run history shows three rejections and three acceptances. With a change stream open, the node holds exactly one `LISTEN` backend. A webhook then delivers a `file.created` to `tests/events/receiver.py`, which verifies it with the receiver example of [api/webhooks.md](api/webhooks.md#verifying-a-delivery) and answers 204; the delivery log shows it `succeeded`. This node alone turns the egress development overrides on, for the local receiver |
+
+aws-cli comes from `tests/s3/requirements.txt` (pinned with every dependency by hash) and, like the hook component, is built in `.compat/`, outside the `target/` the Rust cache restores.

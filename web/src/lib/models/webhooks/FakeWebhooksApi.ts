@@ -108,7 +108,8 @@ export class FakeWebhooksApi implements WebhooksApi {
 	}
 
 	#checkTarget(url: string): void {
-		const blocked = !isTargetUrl(url) || this.blockedHosts.has(new URL(url).hostname);
+		// As in production: plain http is refused (the server's egress.allow_http is off).
+		const blocked = !isTargetUrl(url) || new URL(url).protocol !== 'https:' || this.blockedHosts.has(new URL(url).hostname);
 		if (blocked) fail(422, 'egress_blocked', 'The target is not reachable from Rustdrive.');
 	}
 

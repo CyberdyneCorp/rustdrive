@@ -22,7 +22,6 @@ use std::fmt;
 use async_trait::async_trait;
 
 use crate::error::AppError;
-use crate::not_wired::NotWired;
 use crate::ports::{
     AnnotationRepo, BlobRepo, CommentRepo, DriveRepo, EventReader, EventWriter, FileRequestRepo,
     GroupRepo, IdempotencyStore, JobQueue, LabelRepo, MemberDirectory, MetadataRepo,
@@ -93,32 +92,19 @@ pub trait Tx: Send {
     /// Key-order listing for S3.
     fn object_keys(&mut self) -> &mut dyn ObjectKeyIndex;
 
-    // Phase 5. Until a wave-2 stream overrides the accessor on its adapter, the default is
-    // [`NotWired`] (see `crate::not_wired`).
+    // Phase 5.
     /// Webhook subscriptions.
-    fn webhooks(&mut self) -> &mut dyn WebhookRepo {
-        NotWired::get()
-    }
+    fn webhooks(&mut self) -> &mut dyn WebhookRepo;
     /// Webhook deliveries, their attempts and the dispatcher's position.
-    fn webhook_deliveries(&mut self) -> &mut dyn WebhookDeliveryRepo {
-        NotWired::get()
-    }
+    fn webhook_deliveries(&mut self) -> &mut dyn WebhookDeliveryRepo;
     /// Uploaded hook components and their WebAssembly.
-    fn hook_components(&mut self) -> &mut dyn HookComponentRepo {
-        NotWired::get()
-    }
+    fn hook_components(&mut self) -> &mut dyn HookComponentRepo;
     /// Hook bindings.
-    fn hook_bindings(&mut self) -> &mut dyn HookBindingRepo {
-        NotWired::get()
-    }
+    fn hook_bindings(&mut self) -> &mut dyn HookBindingRepo;
     /// The record of hook runs.
-    fn hook_runs(&mut self) -> &mut dyn HookRunRepo {
-        NotWired::get()
-    }
+    fn hook_runs(&mut self) -> &mut dyn HookRunRepo;
     /// Per-tenant egress allowlists.
-    fn egress_settings(&mut self) -> &mut dyn EgressSettingsRepo {
-        NotWired::get()
-    }
+    fn egress_settings(&mut self) -> &mut dyn EgressSettingsRepo;
 
     /// Commits. On error nothing was written.
     async fn commit(self: Box<Self>) -> Result<(), AppError>;
