@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT allowlist FROM tenant_egress WHERE tenant_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "allowlist",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "tenant_egress",
+            "name": "allowlist"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "2b10dafc6af6a68ea1215770348532f8685574b4b347dde2a10e086792e733fa"
+}

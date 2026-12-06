@@ -16,6 +16,7 @@ mod comments;
 mod credentials;
 mod dav_locks;
 mod drives;
+mod egress_settings;
 mod event_bus;
 mod events_read;
 mod events_write;

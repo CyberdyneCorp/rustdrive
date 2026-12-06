@@ -151,3 +151,7 @@ Like the `test` job's, the named steps go through `scripts/run_named_tests.sh`; 
 | The MCP tools on a served node (task 4.1, `mcp`) | `rustdrive` `mcp_tools_served`: on such a node, `upload_file` and `set_metadata` write; `list_folder`, `read_file`, `get_metadata`, `search_files` and the `rustdrive://file/{id}` resource read it back; a read-only token is refused `upload_file` with `insufficient_scope` and nothing is written; another member gets `not_found` and an empty search |
 
 The manual check of [mcp.md](mcp.md) (an MCP Inspector against the dev stack's Pyloros) is not automated; `pyloros.yml` covers Pyloros' side of the MCP flow when its secret exists.
+
+## `ssrf.yml` (every pull request and push to `main`)
+
+The SSRF suite (phase 5, tasks 2.1 and 3.7): `cargo test --workspace ssrf_`, with `egress.allow_private_targets` and `egress.allow_http` explicitly `false`. It fails if fewer of the egress guard's own `ssrf_*` tests ran than the workflow expects. A crate adds tests to the suite by naming them `ssrf_*`. The rules and the tests are described in [security/egress.md](security/egress.md#tests).
