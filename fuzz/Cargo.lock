@@ -1140,11 +1140,13 @@ dependencies = [
 name = "rustdrive-fuzz"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "libfuzzer-sys",
  "rustdrive-domain",
  "rustdrive-hooks-protocol",
  "rustdrive-hooks-wasmtime",
  "serde_json",
+ "tokio-util",
 ]
 
 [[package]]
