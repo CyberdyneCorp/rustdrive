@@ -116,10 +116,26 @@ The domain crate's tests run a property test of the same round trip on random AS
 
 ## `cli.yml` (every pull request and push to `main`)
 
-Phase 4b's workflow (decisions C14, C15 of `openspec/changes/phase-4b-mcp-cli`). It is not a required check yet; the phase-4b exit gate adds named steps that turn skipped tests into failures and makes it required.
+Phase 4b's workflow (decisions C14, C15 of `openspec/changes/phase-4b-mcp-cli`). Its three jobs, `termite-free`, `cli-e2e` and `mcp`, are meant to be required status checks of `main`: the phase-4b exit gate asks a repository admin to add them to the branch protection, which is a repository setting, not a file.
 
 | Job | What it proves |
 | --- | --- |
 | `termite-free` | `cargo tree -p rustdrive-cli -p rustdrive-client -e normal,build --target all` lists no `termite*` package (decision D10). The step first checks its matcher on a sample line of the pinned Termite release. Adding `termite-tui` (git, tag `v0.2.0`) to `crates/cli/Cargo.toml` makes it fail, naming `termite-tui` and `termite-render` |
-| `cli-e2e` | `cargo test -p rustdrive-cli --tests` against a served `api,worker` node started like the smoke job (test issuer, RustFS, PostgreSQL). The tests read `RUSTDRIVE_TEST_SERVER`, `RUSTDRIVE_TEST_ISSUER`, `RUSTDRIVE_TEST_TOKEN` and `RUSTDRIVE_TEST_ADMIN_TOKEN` (a member and an admin of one fresh organization) and skip without `RUSTDRIVE_TEST_SERVER` |
-| `mcp` | `cargo test -p rustdrive-mcp --tests`: rmcp's client against the in-process MCP router on fakes. Until the `rustdrive-mcp` crate exists the job logs a notice and passes |
+| `cli-e2e` | The CLI's end-to-end suite against a served `api,worker` node started like the smoke job (test issuer, RustFS, PostgreSQL). The tests read `RUSTDRIVE_TEST_SERVER`, `RUSTDRIVE_TEST_ISSUER`, `RUSTDRIVE_TEST_TOKEN` and `RUSTDRIVE_TEST_ADMIN_TOKEN` (a member and an admin of one fresh organization); without `RUSTDRIVE_TEST_SERVER` they serve the API router over the in-memory fakes instead. Named steps (below) run the exit gate's tests first, then `cargo test -p rustdrive-cli --tests` runs the whole suite, and once more on the fakes with `RUSTDRIVE_TEST_AUTHZ=rebac` |
+| `mcp` | `cargo test -p rustdrive-mcp --tests`: rmcp's client against the in-process MCP router on fakes, also with `RUSTDRIVE_TEST_AUTHZ=rebac`; then the named step below against a served node |
+
+Like the `test` job's, the named steps go through `scripts/run_named_tests.sh`; each fails if a variable it `--require`s is empty (here the served node's `RUSTDRIVE_TEST_SERVER`, `RUSTDRIVE_TEST_TOKEN` and `RUSTDRIVE_TEST_ADMIN_TOKEN`), or unless every named test ran and passed. A `::served` test is the served-node variant of a scenario the sharing harness also runs on fakes.
+
+| Step (job) | Tests |
+| --- | --- |
+| Sign-in, whoami, sign-out and exit 3 (task 3.1, `cli-e2e`) | `e2e_auth`: login by a scripted device approval then `whoami` and `logout`, a denied or expired code storing nothing, commands without a session exiting 3 |
+| A 2 GiB upload resumed, mv and rm denied with exit 4 (task 3.2) | `e2e_files`: a sparse 2 GiB upload interrupted and resumed from the server's offset, `mv` of a read-only file and a permanent delete without manage access exiting 4, `rm --permanent` needing a confirmation |
+| Share, link with expiry, file request, exit 4 without share rights (task 3.3) | `e2e_sharing`: `share_user`, `link_create`, `request_create` and `no_share_rights`, each `::served` |
+| Metadata round trip (task 3.4) | `e2e_meta`: a document from stdin, an argument and a file, patched and removed |
+| Change feed (task 3.5) | `e2e_changes`: `follow_restart::served` (no gap, no duplicate across a restart), an expired cursor exiting 5 until `--resync`, `--follow --resync` continuing after one |
+| Sync (task 3.6) | `e2e_sync`: a dry run changes nothing and a second run uploads nothing |
+| Audit verify (task 3.7) | `e2e_audit`: `intact::served`, `non_admin::served` (exit 4) and the tampered chain exiting 6 naming the first bad sequence |
+| Documented examples (task 3.8) | `e2e_docs`: every example of [cli.md](cli.md) runs with its documented exit code and `--json` shape, every command has one, and the exit-code table is the CLI's |
+| The mcp role served by a node (tasks 2.1, 4.1, `mcp`) | `rustdrive` `mcp_role`, after RustFS starts: a real `serve --role api,mcp` process on PostgreSQL with the test issuer answers 401 with the metadata URL, refuses an API-audience token and lists the tools for a `rustdrive-mcp` token |
+
+The manual check of [mcp.md](mcp.md) (an MCP Inspector against the dev stack's Pyloros) is not automated; `pyloros.yml` covers Pyloros' side of the MCP flow when its secret exists.
