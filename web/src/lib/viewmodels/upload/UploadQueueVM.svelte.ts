@@ -1,3 +1,4 @@
+import { hookRejectionReason } from '$lib/models/upload/hookRejection';
 import type { StoredUpload, UploadHandle, UploadService } from '$lib/models/upload/UploadService';
 import { presentError, type PresentedError } from '../presentError';
 
@@ -18,6 +19,8 @@ export class UploadEntry {
 	status = $state<UploadStatus>('queued');
 	sent = $state(0);
 	error = $state<PresentedError | null>(null);
+	/** Why an upload hook refused the file, while the entry is `failed` because one did. */
+	rejection = $state<string | null>(null);
 	file: File | null;
 	handle: UploadHandle | null = null;
 	stored: StoredUpload | null = null;
@@ -106,6 +109,7 @@ export class UploadQueueVM {
 		if (entry.status !== 'paused' && entry.status !== 'failed') return;
 		entry.status = 'queued';
 		entry.error = null;
+		entry.rejection = null;
 		this.#pump();
 	}
 
@@ -113,6 +117,7 @@ export class UploadQueueVM {
 		if (FINISHED.has(entry.status)) return;
 		const wasActive = entry.status === 'uploading';
 		entry.status = 'cancelled';
+		entry.rejection = null;
 		try {
 			if (entry.handle) await entry.handle.cancel();
 			else if (entry.stored) await this.#service.discard(entry.stored);
@@ -148,14 +153,15 @@ export class UploadQueueVM {
 				entry.sent = sent;
 			},
 			onSuccess: () => this.#finish(entry, 'done', null),
-			onError: (error) => this.#finish(entry, 'failed', presentError(error))
+			onError: (error) => this.#finish(entry, 'failed', error)
 		});
 	}
 
-	#finish(entry: UploadEntry, status: 'done' | 'failed', error: PresentedError | null): void {
+	#finish(entry: UploadEntry, status: 'done' | 'failed', error: unknown): void {
 		if (entry.status !== 'uploading') return;
 		entry.status = status;
-		entry.error = error;
+		entry.error = error === null ? null : presentError(error);
+		entry.rejection = hookRejectionReason(error);
 		if (status === 'done') {
 			entry.sent = entry.size;
 			for (const listener of this.#uploaded) listener(entry.parentId);

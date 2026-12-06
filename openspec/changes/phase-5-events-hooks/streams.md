@@ -151,6 +151,7 @@ Critical path: W1-CORE → W2-HOOK-RUNTIME and W2-HOOK-PIPELINE (the gate needs 
 17. **The compose stack runs no Rustdrive process**, so "two-node compose test" and "end-to-end gate on the compose stack" mean Rustdrive processes on the runner against the compose services, as 4a's `compat.yml` does. W3-GATE.
 18. **Local webhook receivers are private addresses** and the SSRF rules block them. Resolved by C5's development overrides, off in the SSRF suite and in production.
 19. **4c's design says the TUI switches to `/v1/changes/watch` in phase 5**, but no phase-5 task covers the client crate, CLI, MCP or TUI. Resolved by C24 (they keep polling); open question 3.
+20. **The delivery log gave no point to replay from**: `WebhookDelivery` had no cursor, so the web's "replay from a chosen point" needed a cursor the user cannot see. Resolved (W2-WEB-ADMIN fix): `WebhookDelivery.cursor` (optional), a change-feed cursor just before the entry's event, signed like the feed's own cursors and absent once the event left retention; W2-WEBHOOKS fills it in `GET /v1/webhooks/{id}/deliveries`. The web offers **Replay from here** on entries that have it and keeps a typed cursor as the fallback.
 
 ### Open questions for the product owner
 

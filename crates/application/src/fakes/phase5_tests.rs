@@ -132,8 +132,12 @@ async fn a_delivery_is_inserted_once_per_event_and_generation() {
     let page = PageRequest::first(10);
     let log = tx.webhook_deliveries().log(world.tenant(), sub.id, &page);
     let log = log.await.unwrap().items;
-    assert_eq!(log.len(), 2, "one entry per attempt, or the delivery alone");
-    assert!(log.iter().any(|e| e.attempt == Some(attempt.clone())));
+    assert_eq!(
+        log.len(),
+        1,
+        "one entry per attempt; the queued delivery has none"
+    );
+    assert_eq!(log[0].attempt, Some(attempt.clone()));
 
     let abandoned = tx.webhook_deliveries().abandon_open(world.tenant(), sub.id);
     assert_eq!(abandoned.await.unwrap(), 2);

@@ -1,11 +1,16 @@
 //! Rust bindings of `wit/rustdrive-hooks.wit`, generated at compile time, so the build fails
-//! when the WIT file does not parse. Host functions and exports are async: host calls cross
-//! the connection to the caller.
+//! when the WIT file does not parse. Exports are async. The host calls the caller answers
+//! (`read-chunk`, `get-metadata`, `http-fetch`) are async, since they cross the connection, and
+//! trappable: a lost caller or a passed deadline ends the run. The others are plain functions.
 
 wasmtime::component::bindgen!({
     path: "../../../wit/rustdrive-hooks.wit",
     world: "upload-hook",
-    imports: { default: async },
+    imports: {
+        "rustdrive:hooks/host.read-chunk": async | trappable,
+        "rustdrive:hooks/host.get-metadata": async | trappable,
+        "rustdrive:hooks/host.http-fetch": async | trappable,
+    },
     exports: { default: async },
 });
 

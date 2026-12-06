@@ -1,0 +1,12 @@
+[package]
+name = "fixture-socket-import"
+description = "Implements the upload-hook world but opens a TCP socket, so it imports wasi:sockets."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen.workspace = true

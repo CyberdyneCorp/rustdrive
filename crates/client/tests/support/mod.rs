@@ -7,11 +7,12 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use rustdrive_application::Services;
-use rustdrive_application::fakes::FakeAuthenticator;
+use rustdrive_application::fakes::{FakeAuthenticator, FakeEventBus};
+use rustdrive_http::watch::{WatchHub, WatchSettings};
 use rustdrive_http::{ApiState, AppState, router};
 
-/// Serves the api router over `services`, with `auth`'s tokens, on a loopback port; returns
-/// its base URL.
+/// Serves the api router over `services`, with `auth`'s tokens and a watch hub, on a loopback
+/// port; returns its base URL.
 pub async fn serve(services: Services, auth: FakeAuthenticator) -> String {
     let health = ApiState {
         probes: Vec::new(),
@@ -22,7 +23,9 @@ pub async fn serve(services: Services, auth: FakeAuthenticator) -> String {
         auth: Arc::new(auth),
         services: Arc::new(services),
     };
-    let app = router(health, state);
+    // The change stream needs the api role's watch hub (phase 5, decision C4).
+    let hub = WatchHub::new(Arc::new(FakeEventBus::default()), WatchSettings::default());
+    let app = rustdrive_http::watch::layer(router(health, state), hub);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

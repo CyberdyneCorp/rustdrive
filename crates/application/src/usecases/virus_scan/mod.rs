@@ -9,7 +9,8 @@
 //! 2. streams the decrypted content through the content pipeline into the
 //!    [`VirusScanPort`], holding at most one segment plus one storage read in memory;
 //! 3. on clean, clears the quarantine and writes `file.created`, and for a file-request upload
-//!    `file_request.upload_received`, in one transaction;
+//!    `file_request.upload_received`, in one transaction, which also enqueues the version's
+//!    `hook.post_commit` job when the tenant has a post-commit binding;
 //! 4. on infected, deletes the node with its versions and releases its blob reference, and
 //!    writes an audited `file.infected` (never in the change feed) in one transaction.
 //!
@@ -38,9 +39,11 @@ use crate::outbox::enqueue;
 use crate::outbox::tuples::parent_of;
 use crate::ports::blob_store::BlobError;
 use crate::ports::blob_store::ByteStream;
+use crate::ports::id_gen::UuidV7Ids;
 use crate::ports::job_queue::{Job, NewJob};
-use crate::ports::{BlobStore, ScanVerdict, VirusScanPort};
+use crate::ports::{BlobStore, IdGen, ScanVerdict, VirusScanPort};
 use crate::uow::{Tx, UnitOfWork};
+use crate::usecases::hooks::post_commit;
 use crate::usecases::tree::delete_subtree_rows;
 
 mod sweep;
@@ -192,7 +195,9 @@ async fn release(tx: &mut dyn Tx, node: &Node, version: &Version) -> Result<(), 
     if let Some(upload) = upload {
         tx.events().append(&upload_received(node, &upload)).await?;
     }
-    Ok(())
+    // Due since the commit: post-commit hooks see the file once it is released, never before.
+    let job = (&UuidV7Ids as &dyn IdGen, version.created_at);
+    post_commit::enqueue_job(tx, job, node, version).await
 }
 
 /// The request owner's notice of a released upload (file-requests spec). The uploader's name

@@ -45,10 +45,25 @@ pub fn app_state(
     db: &Database,
     blobs: Arc<dyn BlobStore>,
 ) -> anyhow::Result<AppState> {
+    let services = services(config, db, blobs)?;
+    let tenants = Provisioner::new(&services, KmsKeyId(config.kms.key_id.clone()));
+    Ok(AppState {
+        auth: auth::authenticator(config, Arc::new(tenants)),
+        services: Arc::new(services),
+    })
+}
+
+/// Every port the use cases need: the request roles' state, and job handlers that run use
+/// cases (`hook.post_commit`).
+pub fn services(
+    config: &Config,
+    db: &Database,
+    blobs: Arc<dyn BlobStore>,
+) -> anyhow::Result<Services> {
     let kms = kms::kms(config);
     let uow = postgres::unit_of_work(db);
     let graph = authz::graph(config, db)?;
-    let services = Services {
+    Ok(Services {
         authz: authz::authz(db, uow.clone(), graph.clone()),
         uow,
         blobs,
@@ -63,11 +78,6 @@ pub fn app_state(
         search: postgres::search_index(db),
         schemas: Arc::new(JsonSchemaValidator::new()),
         settings: config.app_settings(),
-    };
-    let tenants = Provisioner::new(&services, KmsKeyId(config.kms.key_id.clone()));
-    Ok(AppState {
-        auth: auth::authenticator(config, Arc::new(tenants)),
-        services: Arc::new(services),
     })
 }
 

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tenant_egress (tenant_id, allowlist, updated_by, updated_at)\n             VALUES ($1, $2::text[], $3, $4)\n             ON CONFLICT (tenant_id) DO UPDATE\n             SET allowlist = EXCLUDED.allowlist,\n                 updated_by = EXCLUDED.updated_by,\n                 updated_at = EXCLUDED.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "249341c4a74dd7aa92abb00da24e028bb1609b70ce8d23cb709e2edf3d9c180b"
+}

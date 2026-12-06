@@ -16,11 +16,15 @@ mod comments;
 mod credentials;
 mod dav_locks;
 mod drives;
+mod egress_settings;
 mod event_bus;
 mod events_read;
 mod events_write;
 mod file_requests;
 mod groups;
+mod hook_bindings;
+mod hook_components;
+mod hook_runs;
 mod idempotency;
 mod jobs;
 mod labels;
@@ -43,6 +47,9 @@ mod tenants;
 mod uploads;
 mod versions_read;
 mod versions_write;
+// Phase 5.
+mod webhook_deliveries;
+mod webhooks;
 
 pub use audit::PgAuditLog;
 mod authz;

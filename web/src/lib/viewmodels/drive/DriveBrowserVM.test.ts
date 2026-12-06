@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ChangeFeed } from '$lib/models/changes/ChangeFeed';
-import { FakeChangesApi } from '$lib/models/changes/FakeChangesApi';
+import { FakeChangesApi, FakeLiveChangesApi } from '$lib/models/changes/FakeChangesApi';
 import { FakeDriveApi } from '$lib/models/drive/FakeDriveApi';
 import { ApiError } from '$lib/models/problem';
 import { FakeTimers } from '$lib/testing/fakeTimers';
@@ -268,5 +268,24 @@ describe('DriveBrowserVM', () => {
 		await vi.waitFor(() => expect(names(vm)).toEqual(['Archive', 'final.pdf', 'q2.pdf']));
 		stop();
 		expect(timers.pending.size).toBe(0);
+	});
+
+	it('shows a rename from another session as soon as the live stream delivers it', async () => {
+		const { api, drive, reports, vm } = setup();
+		const changes = new FakeLiveChangesApi();
+		const timers = new FakeTimers();
+		const stop = vm.follow(new ChangeFeed(changes, timers, 5_000));
+		await vm.open(drive.id, reports.id);
+		await vi.waitFor(() => expect(changes.open).toBe(true));
+
+		const q1 = vm.items.find((i) => i.name === 'q1.pdf')!;
+		await api.updateFile(q1.id, { name: 'final.pdf' });
+		changes.commit({ kind: 'file.renamed', at: 'x', fields: {}, driveId: drive.id, fileId: q1.id });
+
+		// No timer fires: the stream itself brings the change.
+		await vi.waitFor(() => expect(names(vm)).toEqual(['Archive', 'final.pdf', 'q2.pdf']));
+		expect(changes.requests).toEqual(['start']);
+		stop();
+		expect(changes.open).toBe(false);
 	});
 });

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT after_seq FROM webhook_dispatch_state WHERE singleton",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "after_seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "webhook_dispatch_state",
+            "name": "after_seq"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "99ae03df2b163432b512e6255d8bfebcd4f370070f29d698da602dff943c185d"
+}

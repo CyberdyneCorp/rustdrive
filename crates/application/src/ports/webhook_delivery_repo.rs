@@ -10,8 +10,8 @@ use rustdrive_domain::{
 use crate::error::AppError;
 use crate::ports::page::{Page, PageRequest};
 
-/// One line of the delivery log: a delivery and one of its attempts (none yet for a delivery
-/// whose first attempt is still queued).
+/// One line of the delivery log: a delivery and one of its attempts. [`WebhookDeliveryRepo::log`]
+/// always sets `attempt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliveryLogEntry {
     pub delivery: WebhookDelivery,
@@ -37,8 +37,8 @@ pub trait WebhookDeliveryRepo: Send {
 
     async fn record_attempt(&mut self, attempt: &WebhookAttempt) -> Result<(), AppError>;
 
-    /// The subscription's log, newest first: one entry per attempt, and one for each delivery
-    /// with no attempt yet.
+    /// The subscription's log, newest first: one entry per attempt. A delivery whose first
+    /// attempt is still queued has no entry, so a page holds up to `page.limit` entries.
     async fn log(
         &mut self,
         tenant: TenantId,
@@ -53,6 +53,15 @@ pub trait WebhookDeliveryRepo: Send {
         tenant: TenantId,
         subscription: WebhookId,
     ) -> Result<u64, AppError>;
+
+    /// Whether a pending delivery of the subscription other than `except` has failed at least
+    /// once (`attempts > 0`): the subscription's failure run goes on (decision C10).
+    async fn has_failing(
+        &mut self,
+        tenant: TenantId,
+        subscription: WebhookId,
+        except: DeliveryId,
+    ) -> Result<bool, AppError>;
 
     /// Deletes up to `limit` deliveries created before `before`, with their attempts, in any
     /// tenant (the `webhooks.retention` singleton). Returns how many deliveries.

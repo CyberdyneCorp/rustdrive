@@ -53,7 +53,7 @@ pub fn settings(config: &AccessKeysConfig) -> CredentialSettings {
 }
 
 /// Pyloros' role read when the service client is configured, else a directory answering 503.
-fn role_directory(
+pub(super) fn role_directory(
     pyloros: &PylorosAuthzConfig,
     tenants: Arc<dyn UnitOfWork>,
 ) -> anyhow::Result<Arc<dyn RoleDirectory>> {

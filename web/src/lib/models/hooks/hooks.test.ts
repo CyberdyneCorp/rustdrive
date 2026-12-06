@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ApiFetch } from '../http/apiFetch';
 import { FakeHooksApi } from './FakeHooksApi';
-import { httpHooksApi } from './httpHooksApi';
 import { isHookName } from './types';
-
-const unused: ApiFetch = async () => {
-	throw new Error('the stub must not call the API');
-};
 
 const WASM = new Blob([new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00])]);
 
@@ -18,14 +12,6 @@ describe('hook rules', () => {
 		expect(isHookName('exif-extractor')).toBe(false);
 		expect(isHookName('1st')).toBe(false);
 		expect(isHookName('')).toBe(false);
-	});
-});
-
-describe('httpHooksApi (contract stub)', () => {
-	it('rejects every call with 501 without calling the API', async () => {
-		const api = httpHooksApi(unused);
-		await expect(api.components()).rejects.toMatchObject({ status: 501, problem: { code: 'not_implemented' } });
-		await expect(api.upload('a', WASM)).rejects.toMatchObject({ status: 501 });
 	});
 });
 

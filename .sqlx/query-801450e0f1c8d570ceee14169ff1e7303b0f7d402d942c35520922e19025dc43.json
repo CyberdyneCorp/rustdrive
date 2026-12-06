@@ -1,0 +1,173 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tenant_id, id, component_id, trigger, folder_id, mime_types, min_size,\n                    max_size, priority, enabled, fail_open, created_at, updated_at\n             FROM hook_bindings WHERE tenant_id = $1 AND id = $2\n             FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "component_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "component_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "trigger",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "trigger"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "folder_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "folder_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "mime_types",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "mime_types"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "min_size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "min_size"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "max_size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "max_size"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "priority",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "priority"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "fail_open",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "fail_open"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "801450e0f1c8d570ceee14169ff1e7303b0f7d402d942c35520922e19025dc43"
+}

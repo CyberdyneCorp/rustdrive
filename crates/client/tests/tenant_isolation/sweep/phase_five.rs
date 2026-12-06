@@ -3,11 +3,12 @@
 //! (decision C8: an unreadable node is 404), and the listings and the allowlist describe the
 //! outsider's own tenant only.
 //!
-//! Every operation is still a contract-first stub, wrapped in [`stub`], which also accepts 501
-//! `not_implemented`. The stream that implements an operation (W2-SSE, W2-WEBHOOKS,
+//! An operation that is still a contract-first stub is wrapped in [`stub`], which also accepts
+//! 501 `not_implemented`. The stream that implements an operation (W2-SSE, W2-WEBHOOKS,
 //! W2-HOOK-ADMIN, W2-EGRESS) removes its `stub` wrapper here, so the sweep then holds it to the
-//! expectation. Tenant A has no subscription, component or binding yet, so the IDs used are
-//! fresh: they name nothing in either tenant until those streams seed A.
+//! expectation (the webhook operations are implemented). Tenant A has no subscription,
+//! component or binding yet, so the IDs used are fresh: they name nothing in either tenant
+//! until those streams seed A.
 
 use rustdrive_client::types::PageQuery;
 use rustdrive_client::types::changes::WatchChangesQuery;
@@ -66,42 +67,42 @@ impl Attacker {
             ..WatchChangesQuery::default()
         };
         vec![
-            stub(not_found(
+            not_found(
                 "watchChanges",
                 "A's drive",
                 read(c.watch_changes(&watch, None).await).await,
-            )),
-            stub(no_leak("listWebhooks", c.list_webhooks(&page).await)),
-            stub(manage(not_found(
+            ),
+            no_leak("listWebhooks", c.list_webhooks(&page).await),
+            manage(not_found(
                 "createWebhook",
                 "A's folder in the filter",
                 c.create_webhook(&into_a).await,
-            ))),
-            stub(not_found(
+            )),
+            not_found(
                 "getWebhook",
                 "unknown subscription",
                 c.get_webhook(theirs).await,
-            )),
-            stub(manage(not_found(
+            ),
+            manage(not_found(
                 "updateWebhook",
                 "unknown subscription",
                 c.update_webhook(theirs, &retarget).await,
-            ))),
-            stub(manage(not_found(
+            )),
+            manage(not_found(
                 "deleteWebhook",
                 "unknown subscription",
                 c.delete_webhook(theirs).await,
-            ))),
-            stub(not_found(
+            )),
+            not_found(
                 "listWebhookDeliveries",
                 "unknown subscription",
                 c.list_webhook_deliveries(theirs, &page).await,
-            )),
-            stub(manage(not_found(
+            ),
+            manage(not_found(
                 "replayWebhook",
                 "unknown subscription",
                 c.replay_webhook(theirs, &replay).await,
-            ))),
+            )),
         ]
     }
 

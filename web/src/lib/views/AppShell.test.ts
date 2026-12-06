@@ -23,13 +23,13 @@ describe('AppShell', () => {
 		expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings/access-keys');
 	});
 
-	it('links Webhooks and Hooks only for the permissions that allow them', () => {
+	it('links Webhooks for every signed-in user, Hooks only with drive.admin.hooks', () => {
 		render(AppShell, { shell: shell(true), children });
-		expect(screen.queryByRole('link', { name: 'Webhooks' })).toBeNull();
+		expect(screen.getByRole('link', { name: 'Webhooks' })).toHaveAttribute('href', '/settings/webhooks');
 		expect(screen.queryByRole('link', { name: 'Hooks' })).toBeNull();
 	});
 
-	it('links Webhooks for drive.webhooks.manage and Hooks for drive.admin.hooks', () => {
+	it('links Hooks for drive.admin.hooks', () => {
 		render(AppShell, { shell: shell(true, ['drive.webhooks.manage', 'drive.admin.hooks']), children });
 		expect(screen.getByRole('link', { name: 'Webhooks' })).toHaveAttribute('href', '/settings/webhooks');
 		expect(screen.getByRole('link', { name: 'Hooks' })).toHaveAttribute('href', '/admin/hooks');

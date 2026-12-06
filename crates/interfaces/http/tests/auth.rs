@@ -17,12 +17,13 @@ use axum::{Json, Router};
 use http_body_util::BodyExt;
 use rustdrive_api_types::headers;
 use rustdrive_application::auth::Authenticator;
-use rustdrive_application::fakes::{FakeAuthPort, FakeTenantResolver, FakeWorld};
+use rustdrive_application::fakes::{FakeAuthPort, FakeEventBus, FakeTenantResolver, FakeWorld};
 use rustdrive_application::ports::auth::{Grants, Identity};
 use rustdrive_domain::{EventKind, OrgId, Permission, Role, Scope, SubjectId};
 use rustdrive_http::auth::{
     Admin, AdminAudit, Authenticated, CreateSharedDrive, RequireScope, Write,
 };
+use rustdrive_http::watch::{WatchHub, WatchSettings};
 use rustdrive_http::{ApiState, AppState, router};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -110,14 +111,22 @@ impl Harness {
         Self { world, state }
     }
 
-    /// The real `/v1` router.
+    /// The real `/v1` router, with a watch hub whose change streams end right after opening,
+    /// so the tables' calls read whole answers.
     fn api(&self) -> Router {
         let health = ApiState {
             probes: Vec::new(),
             draining: Arc::new(AtomicBool::new(false)),
             probe_timeout: Duration::from_secs(1),
         };
-        router(health, self.state.clone())
+        let egress = Arc::new(rustdrive_application::fakes::FakeEgress::default());
+        let settings = WatchSettings {
+            max_duration: Duration::ZERO,
+            ..WatchSettings::default()
+        };
+        let hub = WatchHub::new(Arc::new(FakeEventBus::default()), settings);
+        let app = rustdrive_http::egress::layer(router(health, self.state.clone()), egress);
+        rustdrive_http::watch::layer(app, hub)
     }
 
     /// Probe routes that echo the context the extractors build.

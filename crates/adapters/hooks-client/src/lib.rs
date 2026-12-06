@@ -3,13 +3,14 @@
 //! `rustdrive-hooks-protocol`. It never links wasmtime: API nodes never parse untrusted
 //! WebAssembly.
 //!
-//! Modules (W2-HOOK-PIPELINE writes them):
-//! - [`client`]: `HooksClient`, the `HookRunner` implementation; a connection that drops
+//! - [`client`]: [`HooksClient`], the `HookRunner` implementation; a connection that drops
 //!   before `Done` is outcome `crashed`, an unreachable hooks role is 503.
 //! - [`fetch`]: `http-fetch` served through the caller's `EgressClient` with the run's
 //!   allowlist.
-//! - [`metrics`]: run counts and durations by outcome.
+//! - [`metrics`]: run counts by outcome, durations and fuel.
 
 pub mod client;
 pub mod fetch;
 pub mod metrics;
+
+pub use client::{ClientSettings, HooksClient};

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                 SELECT 1 FROM webhook_deliveries\n                 WHERE tenant_id = $1 AND subscription_id = $2 AND id <> $3\n                   AND state = 'pending' AND attempts > 0) AS \"failing!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "failing!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e6484551804c54460e5e4a0dd89968376bf64f6c34d30ecf751073d26679fb5c"
+}

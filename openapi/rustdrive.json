@@ -1299,6 +1299,26 @@
               }
             }
           },
+          "400": {
+            "description": "An unknown or hidden kind in `kinds`, or a tampered or foreign cursor",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The caller cannot read the `driveId` drive",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "410": {
             "description": "The cursor expired; resynchronise",
             "content": {
@@ -1311,6 +1331,16 @@
           },
           "429": {
             "description": "Too many open streams for this principal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This node does not serve the change stream, or is shutting down",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7456,6 +7486,9 @@
       "EgressAllowlist": {
         "type": "object",
         "description": "The allowlist, read and written whole.",
+        "required": [
+          "hosts"
+        ],
         "properties": {
           "hosts": {
             "type": [
@@ -7471,7 +7504,8 @@
               "*.example.org"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "ErrorCode": {
         "type": "string",
@@ -9842,6 +9876,13 @@
             "format": "int32",
             "description": "1 for the first attempt.",
             "minimum": 0
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A change-feed cursor just before this entry's event: replaying from it delivers this\nevent and every later matching one again. Absent once the event left retention."
           },
           "error": {
             "type": [

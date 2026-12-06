@@ -1754,7 +1754,7 @@ export interface components {
              *       "*.example.org"
              *     ]
              */
-            hosts?: string[] | null;
+            hosts: string[] | null;
         };
         /**
          * @description Stable error codes. Clients branch on these, never on `title` or `detail`.
@@ -2574,6 +2574,11 @@ export interface components {
              * @description 1 for the first attempt.
              */
             attempt: number;
+            /**
+             * @description A change-feed cursor just before this entry's event: replaying from it delivers this
+             *     event and every later matching one again. Absent once the event left retention.
+             */
+            cursor?: string | null;
             /**
              * @description The failure class (`timeout`, `network`, `too_large`, `redirect`, a blocked class),
              *     never a resolved address.
@@ -3431,6 +3436,24 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
+            /** @description An unknown or hidden kind in `kinds`, or a tampered or foreign cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The caller cannot read the `driveId` drive */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description The cursor expired; resynchronise */
             410: {
                 headers: {
@@ -3442,6 +3465,15 @@ export interface operations {
             };
             /** @description Too many open streams for this principal */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This node does not serve the change stream, or is shutting down */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

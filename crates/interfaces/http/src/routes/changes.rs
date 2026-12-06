@@ -88,14 +88,14 @@ pub(crate) async fn list_changes(
 ///
 /// A cursor is bound to the tenant only, not to `driveId`: positions are global, so a client
 /// may change its drive filter between calls.
-struct Cursors {
+pub(super) struct Cursors {
     tokens: PageTokens,
     retention: Duration,
     now: Timestamp,
 }
 
 impl Cursors {
-    fn new(app: &AppState, tokens: PageTokens) -> Self {
+    pub(super) fn new(app: &AppState, tokens: PageTokens) -> Self {
         let retention = app.services.settings.event_retention;
         Self {
             tokens: tokens.with_ttl(retention),
@@ -108,7 +108,7 @@ impl Cursors {
         QueryBinding::new("changes")
     }
 
-    fn sign(&self, ctx: &RequestContext, position: FeedPosition) -> ApiResult<String> {
+    pub(super) fn sign(&self, ctx: &RequestContext, position: FeedPosition) -> ApiResult<String> {
         let at = position.at.min(self.now);
         let cursor = PageCursor(format!("{}:{}", position.seq.0, at.unix_timestamp()));
         Ok(self
@@ -116,7 +116,7 @@ impl Cursors {
             .sign(ctx.tenant, &Self::binding(), &cursor, at)?)
     }
 
-    fn verify(&self, ctx: &RequestContext, token: &str) -> ApiResult<EventSeq> {
+    pub(super) fn verify(&self, ctx: &RequestContext, token: &str) -> ApiResult<EventSeq> {
         let cursor = self
             .tokens
             .verify(ctx.tenant, &Self::binding(), token, self.now)
@@ -147,7 +147,7 @@ fn expired() -> ApiError {
     )
 }
 
-fn change_dto(event: Event) -> Change {
+pub(super) fn change_dto(event: Event) -> Change {
     Change {
         kind: event.kind.as_str().to_owned(),
         file_id: event.node.map(|n| n.as_uuid()),

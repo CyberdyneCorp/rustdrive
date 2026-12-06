@@ -1,0 +1,257 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT b.tenant_id, b.id, b.component_id, b.trigger, b.folder_id, b.mime_types,\n                    b.min_size, b.max_size, b.priority, b.enabled, b.fail_open, b.created_at,\n                    b.updated_at, c.name, c.version, c.sha256, c.wit_version, c.size,\n                    c.created_by, c.created_at AS component_created_at\n             FROM hook_bindings b\n             JOIN hook_components c ON c.tenant_id = b.tenant_id AND c.id = b.component_id\n             WHERE b.tenant_id = $1 AND b.trigger = $2 AND b.enabled\n             ORDER BY b.priority, b.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "component_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "component_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "trigger",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "trigger"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "folder_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "folder_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "mime_types",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "mime_types"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "min_size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "min_size"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "max_size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "max_size"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "priority",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "priority"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "fail_open",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "fail_open"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "hook_bindings",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hook_components",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "hook_components",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hook_components",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "wit_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hook_components",
+            "name": "wit_version"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "hook_components",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "created_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hook_components",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "component_created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "hook_components",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "62112b2c643079db46f33a7e6f3f71e12b83b258d4daf79e6d96995e4fc1bc42"
+}

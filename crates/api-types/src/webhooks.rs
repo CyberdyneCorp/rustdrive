@@ -149,6 +149,10 @@ pub struct WebhookDelivery {
     pub error: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub at: OffsetDateTime,
+    /// A change-feed cursor just before this entry's event: replaying from it delivers this
+    /// event and every later matching one again. Absent once the event left retention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// `GET /v1/webhooks/{id}/deliveries`, newest first.
