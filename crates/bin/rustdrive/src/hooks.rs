@@ -75,7 +75,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let server = tokio::spawn(served);
+        let task = tokio::spawn(served);
         let mut framed = caller(tokio::net::TcpStream::connect(addr).await.unwrap());
         let hello = CallerMessage::Hello {
             version: PROTOCOL_VERSION,
@@ -83,8 +83,11 @@ mod tests {
         };
         framed.send(hello).await.unwrap();
         let answer = framed.next().await.unwrap().unwrap();
-        assert!(matches!(answer, WorkerMessage::Refused { .. }), "{answer:?}");
+        assert!(
+            matches!(answer, WorkerMessage::Refused { .. }),
+            "{answer:?}"
+        );
         stop_tx.send(()).unwrap();
-        server.await.unwrap().unwrap();
+        task.await.unwrap().unwrap();
     }
 }
