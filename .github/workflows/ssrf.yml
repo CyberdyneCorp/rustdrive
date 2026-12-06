@@ -1,0 +1,51 @@
+name: SSRF
+
+# The SSRF suite (phase 5, tasks 2.1 and 3.7; docs/security/egress.md): every test named
+# `ssrf_*` in the workspace, with the egress development overrides explicitly off. The egress
+# guard's tests run against a local TLS server with a test CA and a scripted resolver, so the
+# job needs no external network. A crate adds rows by naming a test `ssrf_*`; this file does
+# not change.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ssrf-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  # The development overrides stay off: the suite proves the production rules.
+  RUSTDRIVE_EGRESS__ALLOW_PRIVATE_TARGETS: "false"
+  RUSTDRIVE_EGRESS__ALLOW_HTTP: "false"
+  # The egress guard's own suite has this many `ssrf_*` tests; fewer means some stopped running.
+  SSRF_MIN_EGRESS_TESTS: "26"
+
+jobs:
+  ssrf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Run every ssrf_* test
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace --no-fail-fast ssrf_ 2>&1 | tee "$RUNNER_TEMP/ssrf.log"
+      - name: Check that the suite ran
+        run: |
+          total=$(grep -cE '^test .*ssrf_[a-z0-9_]* \.\.\. ok$' "$RUNNER_TEMP/ssrf.log" || true)
+          egress=$(grep -cE '^test (ranges|target|tests::[a-z]+)::.*ssrf_[a-z0-9_]* \.\.\. ok$' "$RUNNER_TEMP/ssrf.log" || true)
+          echo "ssrf_* tests passed: $total (egress guard: $egress)"
+          if [ "$egress" -lt "$SSRF_MIN_EGRESS_TESTS" ]; then
+            echo "::error::only $egress egress ssrf_* tests ran, expected at least $SSRF_MIN_EGRESS_TESTS"
+            exit 1
+          fi
