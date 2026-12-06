@@ -6,12 +6,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use rustdrive_application::usecases::hooks::HookSettings;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 
-use super::redacted;
+use super::{ConfigError, redacted};
 
 const MIB: u64 = 1024 * 1024;
+
+/// The shortest `hooks.token` accepted, in bytes: the token is the listener's only guard.
+pub const MIN_TOKEN_BYTES: usize = 32;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -19,9 +22,10 @@ pub struct HooksConfig {
     /// Address the hooks role listens on. Keep it private: the token is its only guard.
     pub listen: SocketAddr,
     /// Where callers (api, worker, s3, dav, mcp roles) reach the hooks role, `host:port`;
-    /// unset runs no hook (every upload is accepted, `POST /v1/hooks` is 503).
+    /// unset runs no hook (`POST /v1/hooks` is 503 and a bound pre-commit hook fails closed).
     pub endpoint: Option<String>,
-    /// Shared by the hooks role and its callers.
+    /// Shared by the hooks role and its callers; at least [`MIN_TOKEN_BYTES`] long. A blank
+    /// value counts as unset.
     #[serde(serialize_with = "redacted")]
     pub token: Option<SecretString>,
     pub token_file: Option<PathBuf>,
@@ -55,6 +59,27 @@ impl Default for HooksConfig {
 }
 
 impl HooksConfig {
+    /// The token without surrounding whitespace, unless it is unset or blank.
+    fn given_token(&self) -> Option<&str> {
+        let token = self.token.as_ref()?.expose_secret().trim();
+        (!token.is_empty()).then_some(token)
+    }
+
+    /// Whether a non-blank token is set.
+    pub fn has_token(&self) -> bool {
+        self.given_token().is_some()
+    }
+
+    /// Refuses a set token shorter than [`MIN_TOKEN_BYTES`].
+    pub fn ensure_token_strong(&self) -> Result<(), ConfigError> {
+        match self.given_token() {
+            Some(token) if token.len() < MIN_TOKEN_BYTES => Err(ConfigError::Invalid(format!(
+                "hooks.token must be at least {MIN_TOKEN_BYTES} bytes"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
     /// The use-case view of these settings.
     pub fn settings(&self) -> HookSettings {
         HookSettings {

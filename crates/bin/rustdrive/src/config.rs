@@ -902,20 +902,21 @@ impl Config {
         if needs_db {
             self.ensure_safe_backends()?;
         }
+        self.hooks.ensure_token_strong()?;
         self.ensure_limits_in_range()?;
         self.ensure_protocol_limits_in_range()?;
         self.ensure_resource_settings(roles)
     }
 
     /// The `hooks` role needs only `hooks.token` (no database, blob store, KMS or identity);
-    /// a caller that names `hooks.endpoint` needs the same token.
+    /// a caller that names `hooks.endpoint` needs the same token. A blank token is missing.
     fn missing_hook_settings(&self, roles: &RoleSet) -> Option<&'static str> {
         let calls_hooks = self.hooks.endpoint.is_some()
             && [Role::Api, Role::Worker, Role::S3, Role::Dav, Role::Mcp]
                 .into_iter()
                 .any(|role| roles.contains(role));
         let needs_token = roles.contains(Role::Hooks) || calls_hooks;
-        (needs_token && self.hooks.token.is_none()).then_some("hooks.token")
+        (needs_token && !self.hooks.has_token()).then_some("hooks.token")
     }
 
     /// Checks the public URLs published in protected-resource documents and the `/mcp`
@@ -1821,8 +1822,54 @@ mod tests {
         for key in ["database.url", "blob.endpoint", "identity.issuer", "kms."] {
             assert!(!err.contains(key), "{err}");
         }
-        c.hooks.token = Some(SecretString::from("t0ken".to_owned()));
+        c.hooks.token = Some(SecretString::from(HOOKS_TOKEN.to_owned()));
         c.validate_for(&roles).unwrap();
+    }
+
+    /// A token long enough for `hooks.token`.
+    const HOOKS_TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+    /// Regression: a blank token used to start the hooks role, which then accepted an empty
+    /// `Hello` token.
+    #[test]
+    fn a_blank_or_short_hooks_token_is_refused() {
+        jailed(|jail| {
+            let roles: RoleSet = "hooks".parse().unwrap();
+            jail.create_file("empty-token", "\n")?;
+            jail.set_env("RUSTDRIVE_HOOKS__TOKEN_FILE", "empty-token");
+            let err = Config::load(None)
+                .unwrap()
+                .validate_for(&roles)
+                .unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::Missing(keys) if keys == &["hooks.token"]),
+                "{err}"
+            );
+            jail.set_env("RUSTDRIVE_HOOKS__TOKEN", "");
+            let err = Config::load(None)
+                .unwrap()
+                .validate_for(&roles)
+                .unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::Missing(keys) if keys == &["hooks.token"]),
+                "{err}"
+            );
+            jail.set_env("RUSTDRIVE_HOOKS__TOKEN", "   ");
+            let err = Config::load(None)
+                .unwrap()
+                .validate_for(&roles)
+                .unwrap_err();
+            assert!(matches!(err, ConfigError::Missing(_)), "{err}");
+            jail.set_env("RUSTDRIVE_HOOKS__TOKEN", "t0ken");
+            let err = Config::load(None)
+                .unwrap()
+                .validate_for(&roles)
+                .unwrap_err();
+            assert!(err.to_string().contains("at least 32 bytes"), "{err}");
+            jail.set_env("RUSTDRIVE_HOOKS__TOKEN", HOOKS_TOKEN);
+            Config::load(None).unwrap().validate_for(&roles).unwrap();
+            Ok(())
+        });
     }
 
     #[test]
@@ -1861,7 +1908,7 @@ mod tests {
                 ("RUSTDRIVE_CHANGES__WATCH_KEEPALIVE_SECONDS", "0"),
             ] {
                 jail.clear_env();
-                jail.set_env("RUSTDRIVE_HOOKS__TOKEN", "t0ken");
+                jail.set_env("RUSTDRIVE_HOOKS__TOKEN", HOOKS_TOKEN);
                 jail.set_env(key, value);
                 let err = Config::load(None)
                     .unwrap()
