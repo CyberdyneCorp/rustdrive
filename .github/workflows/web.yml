@@ -84,8 +84,10 @@ jobs:
           fi
 
   # Playwright drive and sharing flows (web/tests/stack) against the compose stack with a real
-  # Pyloros, RustFS and Postgres, and rustdrive running on the host (api and worker roles,
-  # authz.backend = "pyloros", the fake virus scanner: serve-rustdrive.sh). See web/README.md.
+  # Pyloros, RustFS and Postgres, and rustdrive running on the host (api, worker and s3 roles,
+  # authz.backend = "pyloros", the fake virus scanner, and a hooks-role process:
+  # serve-rustdrive.sh). The phase-5 flows (webhooks, hooks, live) are among them. See
+  # web/README.md.
   #
   # The app (http://127.0.0.1:28080) calls the API (http://127.0.0.1:8080) cross-origin, allowed
   # by api.cors_allowed_origins in serve-rustdrive.sh. Not a required check until it has run
@@ -127,6 +129,11 @@ jobs:
 
       - name: Build rustdrive
         run: cargo build --locked -p rustdrive --bin rustdrive
+      # The upload hook hooks.spec.ts installs, built outside target/ (the Rust cache restores it).
+      - name: Add the wasm32-wasip2 target
+        run: rustup target add wasm32-wasip2
+      - name: Build the reject-executables hook
+        run: cargo build --locked --release --target wasm32-wasip2 --manifest-path examples/hooks/reject-executables/Cargo.toml --target-dir .compat/hooks-target
       - name: Install the web dependencies
         working-directory: web
         run: npm ci
@@ -150,6 +157,8 @@ jobs:
 
       - name: Playwright flows against the stack
         working-directory: web
+        env:
+          RUSTDRIVE_HOOK_COMPONENT: ${{ github.workspace }}/.compat/hooks-target/wasm32-wasip2/release/reject_executables.wasm
         run: npm run test:stack
 
       - name: Stack logs

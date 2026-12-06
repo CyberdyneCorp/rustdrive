@@ -45,13 +45,14 @@ export function createAuthHarness(options: AuthHarnessOptions = {}) {
 	};
 
 	/** Starts sign-in and follows the redirect to Pyloros; returns the callback URL. */
-	const startSignIn = async (returnTo = '/'): Promise<URL> => {
-		await auth.signIn(returnTo);
+	const startSignIn = async (returnTo = '/', options: { admin?: boolean } = {}): Promise<URL> => {
+		await auth.signIn(returnTo, options);
 		return pyloros.authorize(lastNavigation());
 	};
 
 	/** Runs the whole flow; returns where the app goes back to. */
-	const signIn = async (returnTo = '/'): Promise<string> => auth.completeSignIn(await startSignIn(returnTo));
+	const signIn = async (returnTo = '/', options: { admin?: boolean } = {}): Promise<string> =>
+		auth.completeSignIn(await startSignIn(returnTo, options));
 
 	return {
 		auth,

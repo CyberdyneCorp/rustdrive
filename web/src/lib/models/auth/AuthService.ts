@@ -18,8 +18,13 @@ export interface TokenSource {
 export interface AuthService extends TokenSource {
 	readonly user: User | null;
 	isSignedIn(): boolean;
-	/** Starts the authorization code + PKCE flow; navigates away to Pyloros. */
-	signIn(returnTo: string): Promise<void>;
+	/** Whether the session's token was asked for with `rustdrive:admin` (the admin screens). */
+	hasAdminScope(): boolean;
+	/**
+	 * Starts the authorization code + PKCE flow; navigates away to Pyloros. `admin` adds the
+	 * `rustdrive:admin` scope. A session already held is dropped and its refresh token revoked.
+	 */
+	signIn(returnTo: string, options?: { admin?: boolean }): Promise<void>;
 	/**
 	 * Finishes the flow on the callback URL. Returns the route to go back to.
 	 * Throws SignInError when the user cancelled, the state does not match or the exchange failed.

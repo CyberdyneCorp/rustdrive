@@ -14,7 +14,7 @@ aws_bin=${AWS:-aws}
 export AWS_ACCESS_KEY_ID=$S3_KEY_ID AWS_SECRET_ACCESS_KEY=$S3_SECRET AWS_DEFAULT_REGION=us-east-1
 export AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_CONFIG_FILE=$CLIENT_WORK/aws-config
 printf '[default]\ns3 =\n  multipart_threshold = 5MB\n  multipart_chunksize = 5MB\n' > "$AWS_CONFIG_FILE"
-aws() { "$aws_bin" --endpoint-url "$COMPAT_S3_URL" "$@"; }
+aws() { command "$aws_bin" --endpoint-url "$COMPAT_S3_URL" "$@"; }
 
 base="s3://$S3_BUCKET/aws-cli"
 sample_tree "$CLIENT_WORK/up"

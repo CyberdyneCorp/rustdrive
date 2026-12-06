@@ -15,6 +15,16 @@ describe('storageTransactionStore', () => {
 		expect(store.take()).toBeNull();
 	});
 
+	it('keeps the admin flag and refuses a non-boolean one', () => {
+		const storage = new MemoryStorage();
+		const store = storageTransactionStore(storage);
+		store.save({ ...TX, admin: true });
+		expect(store.take()).toEqual({ ...TX, admin: true });
+
+		storage.setItem('rustdrive.signin', JSON.stringify({ ...TX, admin: 'yes' }));
+		expect(store.take()).toBeNull();
+	});
+
 	it('drops a malformed entry', () => {
 		const storage = new MemoryStorage();
 		const store = storageTransactionStore(storage);

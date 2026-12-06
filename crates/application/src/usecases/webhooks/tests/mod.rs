@@ -5,6 +5,7 @@ mod deliver;
 mod dispatch;
 mod failure_run;
 mod outages;
+mod receiver_doc;
 mod retention;
 
 use std::sync::Arc;

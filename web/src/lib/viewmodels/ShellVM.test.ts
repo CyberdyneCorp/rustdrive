@@ -67,6 +67,44 @@ describe('ShellVM auth guard', () => {
 	});
 });
 
+describe('ShellVM admin scope', () => {
+	const scopes = (h: ReturnType<typeof createAuthHarness>) =>
+		new URL(h.lastNavigation()).searchParams.get('scope')?.split(' ') ?? [];
+
+	it('signs in again with rustdrive:admin on entering an admin route, and without it on leaving', async () => {
+		const { h, shell } = setup();
+		await h.signIn('/settings/webhooks');
+		await shell.open(at('/settings/webhooks'));
+		expect(shell.ready).toBe(true);
+		expect(h.navigations).toHaveLength(1);
+
+		await shell.open(at('/admin/hooks'));
+		expect(shell.ready).toBe(false);
+		expect(scopes(h)).toContain('rustdrive:admin');
+		expect(await h.auth.completeSignIn(await h.pyloros.authorize(h.lastNavigation()))).toBe('/admin/hooks');
+		await shell.open(at('/admin/hooks'));
+		expect(shell.ready).toBe(true);
+
+		await shell.open(at('/settings/webhooks'));
+		expect(shell.ready).toBe(false);
+		expect(scopes(h)).not.toContain('rustdrive:admin');
+		await h.auth.completeSignIn(await h.pyloros.authorize(h.lastNavigation()));
+		expect(h.auth.hasAdminScope()).toBe(false);
+	});
+
+	it('signs in again on an admin route with the admin scope after the session ended', async () => {
+		const { h, shell } = setup();
+		await h.signIn('/admin/hooks', { admin: true });
+		await shell.open(at('/admin/hooks'));
+		h.pyloros.revokeAllRefreshTokens();
+		h.advance(600_000);
+		await shell.errors.run(() => h.auth.accessToken());
+
+		await shell.signInAgain();
+		expect(scopes(h)).toContain('rustdrive:admin');
+	});
+});
+
 describe('ShellVM session', () => {
 	it('returns to sign-in when the refresh token was revoked', async () => {
 		const { h, shell } = setup();

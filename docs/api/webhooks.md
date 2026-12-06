@@ -49,6 +49,67 @@ A subscription is `active` or `disabled`, with `disabledReason` `owner` (disable
 
 Each delivery is an HTTPS POST of `{"type": <kind>, "timestamp": <event time>, "data": <the change-feed entry>}` signed per the [Standard Webhooks](https://www.standardwebhooks.com/) specification: `webhook-id` (`msg_` and the hex SHA-256 of the subscription ID and the event's sequence number), `webhook-timestamp` (the attempt's Unix time) and `webhook-signature` (`v1,` and the base64 HMAC-SHA256, keyed with the secret's bytes after `whsec_`, of `webhook-id.webhook-timestamp.body`). Bodies carry IDs and changed fields, never file content. Before every attempt the server checks that the subscription is active and that its owner still holds `drive.webhooks.manage` and can read the event's file; otherwise nothing is sent and the attempt is logged `skipped_unauthorized`. A 2xx answer succeeds; anything else, including a redirect, which is never followed, is retried after 30 s, 2 min, 10 min, 30 min, 1 h and then hourly, until the failure window disables the subscription. A target the egress guard refuses at delivery time is logged `blocked_egress` and not retried.
 
+## Verifying a delivery
+
+A receiver checks every delivery before trusting it: recompute the signature over the raw body with the secret, compare it in constant time with each `v1,` entry of `webhook-signature` (the header may carry several, separated by spaces, while a secret is being rotated), and refuse a `webhook-timestamp` more than five minutes away from its own clock, so a captured request cannot be replayed later. Then deduplicate on `webhook-id`: retries and replays of one event carry the same one. Answer 2xx quickly and do the work afterwards; a slow answer is a timeout (10 s), which the server retries.
+
+The example below uses only the Python standard library. `verify` is the whole check; the `__main__` part serves it on a port for trying it out (`WEBHOOK_SECRET=whsec_… python3 receiver.py 9000`). A test (`the_documented_receiver_verifies_a_captured_delivery` in `crates/application/src/usecases/webhooks/tests/receiver_doc.rs`) runs this block against a delivery signed by the delivery job, and the end-to-end gate's receiver (`tests/events/receiver.py`) imports it, so the example cannot drift from the server.
+
+```python
+import base64
+import hashlib
+import hmac
+import time
+
+TOLERANCE_SECONDS = 5 * 60
+
+
+def verify(secret, headers, body, now=None):
+    """True when `body` (bytes) was signed with `secret` (the `whsec_…` string) and is recent.
+
+    `headers` maps lower-case header names to values.
+    """
+    msg_id = headers.get("webhook-id", "")
+    timestamp = headers.get("webhook-timestamp", "")
+    if not msg_id or not timestamp.isdigit():
+        return False
+    now = time.time() if now is None else now
+    if abs(now - int(timestamp)) > TOLERANCE_SECONDS:
+        return False
+    key = base64.b64decode(secret.removeprefix("whsec_"))
+    signed = f"{msg_id}.{timestamp}.".encode() + body
+    expected = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode()
+    return any(
+        hmac.compare_digest(expected, entry.removeprefix("v1,"))
+        for entry in headers.get("webhook-signature", "").split()
+        if entry.startswith("v1,")
+    )
+
+
+if __name__ == "__main__":
+    import json
+    import os
+    import sys
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    SECRET = os.environ["WEBHOOK_SECRET"]
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("content-length", 0)))
+            headers = {name.lower(): value for name, value in self.headers.items()}
+            if not verify(SECRET, headers, body):
+                self.send_response(401)
+                self.end_headers()
+                return
+            event = json.loads(body)
+            print(headers["webhook-id"], event["type"], event["data"].get("fileId"), flush=True)
+            self.send_response(204)
+            self.end_headers()
+
+    HTTPServer(("127.0.0.1", int(sys.argv[1])), Receiver).serve_forever()
+```
+
 ## Events
 
 Creating, updating, disabling, deleting and replaying a subscription write the audited `webhook.created`, `webhook.updated` (with `changes`: the changed fields), `webhook.disabled` (with `reason`), `webhook.deleted` and `webhook.replayed` (with `generation`, `from_seq` and `up_to_seq`) events. Each names the actor, the `subscription_id`, the `owner` and the target's host, never its path, its query or the secret. They are audit-only and never in the change feed.

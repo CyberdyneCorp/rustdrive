@@ -105,6 +105,13 @@ Wave-2 streams build against these shapes; changing one is a wave-1 decision.
 - The tenant-isolation sweep gained a `permission` flag. With it, a stranger's `403` from a permission check counts as isolation for permission-gated writes.
 - `rustdrive-hooks-wasmtime` carries the `bindgen!` bindings for the world. `scripts/check_dependency_direction.py` refuses `wasmtime` in any other crate.
 
+**Found by the exit gate (W3-GATE):**
+
+- The web app never asked Pyloros for `rustdrive:admin`, so Admin → Upload hooks was refused (403 `insufficient_scope`) even for tenant admins. It now asks for the scope only on the admin routes (`/admin/*`): entering one signs in again with `rustdrive:admin` added, and leaving it signs in again without it (Pyloros answers both without a prompt; the replaced refresh token is revoked). The everyday token therefore never carries the scope: it does not sit in memory for the whole session, and screens outside `/admin` keep their non-admin view, so Settings → Webhooks lists only the caller's own subscriptions even for an admin (`GET /v1/webhooks` lists the tenant's only for the admin role with the admin scope). Every admin route still also needs the admin role or the route's permission.
+- The webhook form accepts `http://` targets and leaves the scheme to the server's egress guard (422 `egress_blocked` unless `egress.allow_http`, C5). Before, the form refused them, so a local receiver could not be used even with the development overrides on.
+- The Playwright flows of task 7.3 run against the compose stack, so they live in `web/tests/stack/{webhooks,hooks,live}.spec.ts`; `web/tests/e2e/` runs against a fake API. `web/tests/stack/serve-rustdrive.sh` also starts a `serve --role hooks` process and turns the egress development overrides on for the loopback receiver, and web.yml's stack job builds the `reject-executables` hook.
+- Tasks 1.5 and 7.1 run as `tests/events/{two-nodes,gate}.sh` in `events.yml`. Rustdrive runs on the runner with the in-repo test issuer (design delta 17), so no `PYLOROS_READ_TOKEN` is needed. The gate's webhook receiver (`tests/events/receiver.py`) verifies deliveries with the receiver example of `docs/api/webhooks.md` (task 3.8).
+
 ## Risks / Trade-offs
 
 | Risk (register) | Mitigation in this change |

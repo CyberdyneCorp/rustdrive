@@ -15,6 +15,12 @@ import type { TransactionStore } from './transactionStore';
 export const DEFAULT_SCOPE =
 	'openid profile email roles offline_access rustdrive:read rustdrive:write rustdrive:share';
 
+/**
+ * Added only for the admin screens (`/admin/*`, see guard.ts): the everyday token never carries
+ * it, so it neither widens what non-admin screens see nor sits in memory for the whole session.
+ */
+export const ADMIN_SCOPE = 'rustdrive:admin';
+
 /** Refresh this long before the access token expires, so a request never carries a stale one. */
 const EXPIRY_MARGIN_MS = 30_000;
 /** Used when the token response has no `expires_in`. */
@@ -35,6 +41,8 @@ export interface PylorosAuthOptions {
 /** Tokens live only in this object, in memory; nothing here is ever written to storage. */
 interface Session {
 	accessToken: string;
+	/** Asked for with `rustdrive:admin`; kept across refreshes, which keep the granted scope. */
+	admin: boolean;
 	refreshToken?: string;
 	idToken?: string;
 	expiresAt: number;
@@ -89,21 +97,29 @@ export class PylorosAuthService implements AuthService {
 		return this.#session !== null;
 	}
 
-	async signIn(returnTo: string): Promise<void> {
+	hasAdminScope(): boolean {
+		return this.#session?.admin ?? false;
+	}
+
+	async signIn(returnTo: string, options: { admin?: boolean } = {}): Promise<void> {
 		const server = await this.#discover();
 		if (!server.authorization_endpoint) throw new Error('Pyloros has no authorization endpoint');
+		await this.#dropSession(server);
+		const admin = options.admin ?? false;
 		const transaction = {
 			state: oauth.generateRandomState(),
 			nonce: oauth.generateRandomNonce(),
 			codeVerifier: oauth.generateRandomCodeVerifier(),
-			returnTo: safeReturnTo(returnTo)
+			returnTo: safeReturnTo(returnTo),
+			admin
 		};
+		const scope = this.#options.scope ?? DEFAULT_SCOPE;
 		const url = new URL(server.authorization_endpoint);
 		url.search = new URLSearchParams({
 			client_id: this.#options.clientId,
 			redirect_uri: this.#options.redirectUri,
 			response_type: 'code',
-			scope: this.#options.scope ?? DEFAULT_SCOPE,
+			scope: admin ? `${scope} ${ADMIN_SCOPE}` : scope,
 			state: transaction.state,
 			nonce: transaction.nonce,
 			code_challenge: await oauth.calculatePKCECodeChallenge(transaction.codeVerifier),
@@ -134,7 +150,7 @@ export class PylorosAuthService implements AuthService {
 				expectedNonce: transaction.nonce,
 				requireIdToken: true
 			});
-			this.#session = this.#sessionFrom(result);
+			this.#session = this.#sessionFrom(result, { admin: transaction.admin ?? false });
 		} catch (error) {
 			throw new SignInError('failed', { cause: error });
 		}
@@ -152,6 +168,13 @@ export class PylorosAuthService implements AuthService {
 			this.#refreshing = null;
 		});
 		return this.#refreshing;
+	}
+
+	/** Switching scope: the session in memory is replaced, so its refresh token is revoked first. */
+	async #dropSession(server: oauth.AuthorizationServer): Promise<void> {
+		const session = this.#session;
+		this.#session = null;
+		if (session?.refreshToken) await this.#revoke(server, session.refreshToken);
 	}
 
 	async signOut(): Promise<void> {
@@ -215,15 +238,16 @@ export class PylorosAuthService implements AuthService {
 		throw new SessionExpiredError({ cause });
 	}
 
-	#sessionFrom(result: oauth.TokenEndpointResponse, previous?: Session): Session {
+	#sessionFrom(result: oauth.TokenEndpointResponse, previous: Pick<Session, 'admin'> & Partial<Session>): Session {
 		const claims = oauth.getValidatedIdTokenClaims(result);
-		const user = claims ? userFromClaims(claims) : previous?.user;
+		const user = claims ? userFromClaims(claims) : previous.user;
 		if (!user) throw new Error('token response has no ID token');
 		return {
 			accessToken: result.access_token,
+			admin: previous.admin,
 			// Pyloros rotates refresh tokens: always keep the newest one.
-			refreshToken: result.refresh_token ?? previous?.refreshToken,
-			idToken: result.id_token ?? previous?.idToken,
+			refreshToken: result.refresh_token ?? previous.refreshToken,
+			idToken: result.id_token ?? previous.idToken,
 			expiresAt: this.#now() + (result.expires_in ?? DEFAULT_LIFETIME_S) * 1000,
 			user
 		};
