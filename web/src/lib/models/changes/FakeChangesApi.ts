@@ -1,6 +1,12 @@
 import { ApiError } from '../problem';
 import type { Change, ChangeList, ChangesApi } from './ChangesApi';
 
+const encoder = new TextEncoder();
+
+function expired(): ApiError {
+	return new ApiError({ status: 410, code: 'cursor_expired', title: 'Cursor expired' });
+}
+
 /** A feed of numbered events; cursor `cN` means "after event N". */
 export class FakeChangesApi implements ChangesApi {
 	readonly events: Change[] = [];
@@ -17,13 +23,62 @@ export class FakeChangesApi implements ChangesApi {
 		this.requests.push(cursor);
 		if (this.failWith) throw this.failWith;
 		const after = Number(cursor.slice(1));
-		if (after < this.expiredBefore) {
-			throw new ApiError({ status: 410, code: 'cursor_expired', title: 'Cursor expired' });
-		}
+		if (after < this.expiredBefore) throw expired();
 		return {
 			changes: this.events.slice(after),
 			nextCursor: `c${this.events.length}`,
 			upToDate: true
 		};
+	}
+}
+
+/**
+ * The same feed with the live stream: each `watch` opens one stream, `commit` appends an event
+ * and sends it on the open stream as `id: cN`, and `refuse` scripts connections that fail.
+ */
+export class FakeLiveChangesApi extends FakeChangesApi {
+	/** The cursor of every `watch` call, in order. */
+	readonly watches: string[] = [];
+	/** Errors the next `watch` calls reject with, one per call. */
+	refuse: unknown[] = [];
+	#stream: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+	/** Whether a stream is open. */
+	get open(): boolean {
+		return this.#stream !== null;
+	}
+
+	async watch(cursor: string, signal: AbortSignal): Promise<ReadableStream<Uint8Array>> {
+		this.watches.push(cursor);
+		const refusal = this.refuse.shift();
+		if (refusal !== undefined) throw refusal;
+		if (Number(cursor.slice(1)) < this.expiredBefore) throw expired();
+		return new ReadableStream<Uint8Array>({
+			start: (controller) => {
+				this.#stream = controller;
+				controller.enqueue(encoder.encode('retry: 2000\n\n'));
+				signal.addEventListener('abort', () => {
+					if (this.#stream === controller) this.#stream = null;
+					controller.error(new DOMException('The stream was aborted.', 'AbortError'));
+				});
+			}
+		});
+	}
+
+	/** Appends an event and sends it on the open stream, if any. */
+	commit(change: Change): void {
+		this.events.push(change);
+		this.send(`id: c${this.events.length}\ndata: ${JSON.stringify(change)}\n\n`);
+	}
+
+	/** Sends raw `text/event-stream` text on the open stream, if any. */
+	send(text: string): void {
+		this.#stream?.enqueue(encoder.encode(text));
+	}
+
+	/** The server closes the open stream, as it does after `changes.watch_max_seconds`. */
+	end(): void {
+		this.#stream?.close();
+		this.#stream = null;
 	}
 }

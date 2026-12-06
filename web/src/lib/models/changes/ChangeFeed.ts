@@ -1,5 +1,6 @@
 import { ApiError } from '../problem';
 import type { Change, ChangesApi } from './ChangesApi';
+import { readEventStream, SseParser, type SseMessage } from './ChangeStream';
 
 /** What a subscriber gets after each poll that found something. */
 export interface ChangeBatch {
@@ -26,6 +27,13 @@ export interface Scheduler {
 
 export const DEFAULT_POLL_INTERVAL_MS = 10_000;
 export const CHANGE_PAGE_SIZE = 500;
+/** Wait before reconnecting the stream until the server sends its own `retry`. */
+export const DEFAULT_RETRY_MS = 2_000;
+/** Connections in a row that fail to open before the feed falls back to polling. */
+export const MAX_FAILED_CONNECTIONS = 3;
+
+/** How one stream connection ended: it was open, its cursor had expired, or it never opened. */
+type ConnectionOutcome = 'ended' | 'expired' | 'failed';
 
 const browserScheduler: Scheduler = {
 	setTimeout: (callback, ms) => globalThis.setTimeout(callback, ms),
@@ -37,11 +45,17 @@ function isExpiredCursor(error: unknown): boolean {
 }
 
 /**
- * Polls the change feed while anything is subscribed and hands every batch to all subscribers.
- * The first poll only fetches a start cursor, so subscribers see changes made after they opened.
- * A failed poll is retried at the next interval; an expired cursor (410) starts over from a new
- * cursor and then tells the subscribers to resync, so nothing between the reload and the new
- * cursor is missed. Live push over SSE replaces this in phase 5.
+ * Follows the change feed while anything is subscribed and hands every batch to all subscribers.
+ * It first takes a start cursor, so subscribers see changes made after they opened.
+ *
+ * When the API offers the live stream (`ChangesApi.watch`) the feed reads it, each chunk of
+ * messages one batch, and moves its cursor with every message `id`. A stream the server closes is
+ * reopened from the last cursor after the server's `retry` delay; after three connections in a row
+ * that fail to open it falls back to polling from the same cursor until the last subscriber leaves.
+ * Polling fetches a page per interval and retries a failed poll at the next one.
+ *
+ * Either way an expired cursor (410) starts over from a new cursor and then tells the subscribers
+ * to resync, so nothing between the reload and the new cursor is missed.
  */
 export class ChangeFeed implements ChangeSource {
 	readonly #api: ChangesApi;
@@ -52,18 +66,28 @@ export class ChangeFeed implements ChangeSource {
 	#timer: unknown = null;
 	#polling: Promise<void> | null = null;
 	#resyncDue = false;
-	/** Counts stops, so at most one polling loop runs. */
+	/** Counts stops, so at most one polling or streaming loop runs. */
 	#run = 0;
+	#streaming: boolean;
+	#failedConnections = 0;
+	#retryMs = DEFAULT_RETRY_MS;
+	#connection: AbortController | null = null;
 
 	constructor(api: ChangesApi, scheduler: Scheduler = browserScheduler, intervalMs = DEFAULT_POLL_INTERVAL_MS) {
 		this.#api = api;
 		this.#scheduler = scheduler;
 		this.#intervalMs = intervalMs;
+		this.#streaming = api.watch !== undefined;
+	}
+
+	/** `stream` while reading the live stream (or about to), `poll` once polling. */
+	get transport(): 'stream' | 'poll' {
+		return this.#streaming ? 'stream' : 'poll';
 	}
 
 	subscribe(listener: ChangeListener): () => void {
 		this.#listeners.add(listener);
-		if (this.#listeners.size === 1) void this.#tick();
+		if (this.#listeners.size === 1) this.#begin();
 		return () => {
 			this.#listeners.delete(listener);
 			if (this.#listeners.size === 0) this.#stop();
@@ -76,6 +100,54 @@ export class ChangeFeed implements ChangeSource {
 			this.#polling = null;
 		});
 		return this.#polling;
+	}
+
+	#begin(): void {
+		if (this.#streaming) void this.#connect(this.#run);
+		else void this.#tick();
+	}
+
+	/** One connection of the streaming loop, then the next one or the fallback to polling. */
+	async #connect(run: number): Promise<void> {
+		const outcome = await this.#readStream(run);
+		if (run !== this.#run) return;
+		if (outcome === 'failed' && ++this.#failedConnections >= MAX_FAILED_CONNECTIONS) {
+			this.#streaming = false;
+			void this.#tick();
+			return;
+		}
+		const delay = outcome === 'expired' ? 0 : this.#retryMs;
+		this.#timer = this.#scheduler.setTimeout(() => void this.#connect(run), delay);
+	}
+
+	async #readStream(run: number): Promise<ConnectionOutcome> {
+		const connection = new AbortController();
+		this.#connection = connection;
+		let opened = false;
+		try {
+			if (this.#cursor === null) await this.#start();
+			const body = await this.#api.watch!(this.#cursor!, connection.signal);
+			opened = true;
+			this.#failedConnections = 0;
+			const parser = new SseParser();
+			await readEventStream(body, parser, (messages) => this.#receive(run, parser, messages));
+			return 'ended';
+		} catch (error) {
+			if (opened) return 'ended';
+			if (!isExpiredCursor(error)) return 'failed';
+			this.#cursor = null;
+			this.#resyncDue = true;
+			return 'expired';
+		}
+	}
+
+	#receive(run: number, parser: SseParser, messages: SseMessage[]): void {
+		if (run !== this.#run) return;
+		this.#retryMs = parser.retryMs ?? this.#retryMs;
+		if (messages.length === 0) return;
+		const changes = messages.map((message) => JSON.parse(message.data) as Change);
+		this.#cursor = messages.at(-1)!.id ?? this.#cursor;
+		this.#emit({ changes, resync: false });
 	}
 
 	/** One step of the polling loop; a loop from before the last stop ends here. */
@@ -118,6 +190,10 @@ export class ChangeFeed implements ChangeSource {
 
 	#stop(): void {
 		this.#run += 1;
+		this.#connection?.abort();
+		this.#connection = null;
+		this.#streaming = this.#api.watch !== undefined;
+		this.#failedConnections = 0;
 		if (this.#timer !== null) this.#scheduler.clearTimeout(this.#timer);
 		this.#timer = null;
 	}
