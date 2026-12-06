@@ -1,8 +1,8 @@
 //! WebDAV locks across nodes (task 3.4, decision C14 of D-4a.6, webdav-api spec): two
 //! in-process nodes over one store, a lock taken through node 1's lock system enforced on
 //! node 2's endpoint, expiry, UNLOCK by another user `403`, and the statuses for locks a caller
-//! may not take. The filesystem is still W2-DAV's stub here, so a write that passes the lock
-//! check reaches it and answers `501`; one that does not is `423` before it.
+//! may not take. A write that passes the lock check reaches the filesystem and replaces the file
+//! (`204`); one that does not is `423` before it.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::sync::Arc;
@@ -49,6 +49,7 @@ async fn cluster() -> Cluster {
         world.add_member(drive.id, member, DriveRole::Member).await;
     }
     add_file(&world, &root, "a.txt").await;
+    provision_keys(&world).await;
     let principals = vec![
         world.principal("alice", CredentialScope::UNRESTRICTED),
         world.principal("bob", CredentialScope::UNRESTRICTED),
@@ -178,8 +179,8 @@ async fn a_lock_taken_on_node_1_is_423_on_node_2() {
     );
     assert_eq!(
         c.put(1, ALICE, Some(&token)).await,
-        StatusCode::NOT_IMPLEMENTED,
-        "the owner with the token reaches the filesystem"
+        StatusCode::NO_CONTENT,
+        "the owner with the token writes the file"
     );
     assert!(c.lock(1, BOB, FILE, false).await.is_none(), "a second lock");
 }
@@ -190,7 +191,7 @@ async fn an_expired_lock_stops_blocking() {
     c.lock(0, ALICE, FILE, false).await.unwrap();
     assert_eq!(c.put(1, BOB, None).await, StatusCode::LOCKED);
     c.world.clock.advance(Duration::from_secs(61));
-    assert_eq!(c.put(1, BOB, None).await, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(c.put(1, BOB, None).await, StatusCode::NO_CONTENT);
     assert!(c.lock(1, BOB, FILE, false).await.is_some());
 }
 
@@ -232,8 +233,8 @@ async fn shared_locks_from_two_nodes_coexist() {
     assert_eq!(c.unlock(0, ALICE, &first).await, StatusCode::NO_CONTENT);
     assert_eq!(
         c.put(0, BOB, Some(&second)).await,
-        StatusCode::NOT_IMPLEMENTED,
-        "the last holder with its token reaches the filesystem"
+        StatusCode::NO_CONTENT,
+        "the last holder with its token writes the file"
     );
 }
 
@@ -283,15 +284,18 @@ async fn a_lock_on_an_unmapped_url_needs_the_folders_token() {
     let held = [("If", format!("(<{folder}>)"))];
     assert_eq!(
         c.lock_request(ALICE, new, &held).await,
-        StatusCode::NOT_IMPLEMENTED,
-        "the lock is taken; the stub filesystem then fails to open the file"
+        StatusCode::CREATED,
+        "with the folder's token the lock is taken on a new, empty file"
     );
+    let mut after = before.clone();
+    after.push("new.txt".to_owned());
+    after.sort();
+    assert_eq!(c.names().await, after, "the lock-null URL became a file");
     assert_eq!(
-        c.names().await,
-        before,
-        "dav-server unlocks after the failed open, and the empty file goes too"
+        c.locks_held().await,
+        2,
+        "the folder's lock and the new file's"
     );
-    assert_eq!(c.locks_held().await, 1, "only the folder's lock");
 }
 
 #[tokio::test]
