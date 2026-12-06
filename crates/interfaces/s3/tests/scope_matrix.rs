@@ -581,7 +581,7 @@ fn expect_text(answer: &Answer, text: &str) -> Result<(), String> {
 /// `in/m.bin` and at `out/m.bin`, all made with her unrestricted key.
 struct Fixture {
     folder: NodeId,
-    /// Upload ID and part 1's ETag, inside then outside.
+    /// Upload ID and the `ETag` of part 1, inside then outside.
     uploads: [(String, String); 2],
 }
 
@@ -834,7 +834,10 @@ impl Call {
         headers.insert("host".into(), HOST.into());
         headers.insert("x-amz-content-sha256".into(), payload.clone());
         headers.insert("x-amz-date".into(), stamp.clone());
-        let canonical_headers: String = headers.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
+        let canonical_headers = headers.iter().fold(String::new(), |mut out, (k, v)| {
+            let _ = writeln!(out, "{k}:{v}");
+            out
+        });
         let names = headers.keys().cloned().collect::<Vec<_>>().join(";");
         let canonical = format!(
             "{}\n{}\n{}\n{canonical_headers}\n{names}\n{payload}",
