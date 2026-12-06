@@ -3,6 +3,8 @@
 
 mod deliver;
 mod dispatch;
+mod failure_run;
+mod outages;
 mod retention;
 
 use std::sync::Arc;
@@ -19,6 +21,7 @@ use super::dispatch::Dispatcher;
 use crate::context::RequestContext;
 use crate::fakes::{FakeEgress, FakeRoleDirectory, FakeWorld};
 use crate::jobs::{JobError, JobHandler};
+use crate::ports::AuthzPort;
 use crate::ports::job_queue::{Job, JobState};
 use crate::usecases::tree::{CreateFolder, UpdateNode, create_folder, update_node};
 use crate::usecases::upload::testing::provision_keys;
@@ -63,10 +66,15 @@ impl Env {
     }
 
     pub fn deliverer(&self) -> DeliverJob {
+        self.deliverer_with(self.world.services.authz.clone())
+    }
+
+    /// [`Self::deliverer`] asking `authz` for read access.
+    pub fn deliverer_with(&self, authz: Arc<dyn AuthzPort>) -> DeliverJob {
         let s = &self.world.services;
         DeliverJob::new(DeliveryPorts {
             uow: s.uow.clone(),
-            authz: s.authz.clone(),
+            authz,
             keys: s.keys.clone(),
             clock: s.clock.clone(),
             ids: s.ids.clone(),

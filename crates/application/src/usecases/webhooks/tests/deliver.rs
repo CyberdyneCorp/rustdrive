@@ -228,8 +228,12 @@ async fn failures_for_24_hours_disable_the_subscription() {
     assert_eq!(disabled.len(), 1);
     assert!(disabled[0].audited);
     assert_eq!(disabled[0].actor, None);
-    assert_eq!(disabled[0].payload["webhook_id"], json!(sub.id.to_string()));
-    assert_eq!(disabled[0].payload["reason"], "delivery_failures");
+    let payload = &disabled[0].payload;
+    assert_eq!(payload["subscription_id"], json!(sub.id.to_string()));
+    assert_eq!(payload["owner"], "alice");
+    assert_eq!(payload["target_host"], "hooks.example.com");
+    assert_eq!(payload["reason"], "delivery_failures");
+    assert!(payload.get("webhook_id").is_none(), "{payload:?}");
 
     // Nothing more is attempted: the other delivery's job abandons nothing twice and sends
     // nothing.

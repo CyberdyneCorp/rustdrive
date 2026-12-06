@@ -239,6 +239,8 @@ impl NodeFacts {
         let nodes: BTreeSet<NodeId> = events.iter().filter_map(|e| e.node).collect();
         let mut facts = Self::default();
         if subscriptions.iter().any(|s| !s.filter.folders.is_empty()) {
+            // One `ancestors` query per distinct node: `TreeRepo` has no batched lineage
+            // lookup yet (a follow-up), and only tenants with a folder filter pay for it.
             for node in &nodes {
                 let mut lineage = vec![*node];
                 lineage.extend(tx.tree().ancestors(tenant, *node).await?.into_iter().rev());

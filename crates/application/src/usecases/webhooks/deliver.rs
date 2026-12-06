@@ -5,26 +5,35 @@
 //! no transaction stays open across a network call:
 //!
 //! 1. **Load** (read-only transaction): the delivery, if it is still pending and waiting for
-//!    exactly this attempt (so a job that runs twice sends once); the subscription, the event,
-//!    the tenant's egress allowlist and the opened secret. A disabled subscription or a purged
-//!    event abandons the delivery.
+//!    exactly this attempt (so a job that runs twice sends once); the subscription, the event
+//!    and the tenant's egress allowlist. A disabled subscription or a purged event abandons the
+//!    delivery.
 //! 2. **Attempt**: the owner's roles from the `RoleDirectory`; an owner without
 //!    `drive.webhooks.manage` or who cannot read the event now (as the change feed decides) is
-//!    `skipped_unauthorized` and nothing is sent. Otherwise one signed POST through the
-//!    `EgressClient`. An unreachable directory or graph fails the job, so the job queue
-//!    retries it: authorization never fails open, nor shut on an outage.
+//!    `skipped_unauthorized` and nothing is sent. Otherwise the secret is opened (its own
+//!    read-only transaction, so no row stays locked across a KMS call) and one signed POST goes
+//!    through the `EgressClient`. An unreachable directory or graph fails the job, so the job
+//!    queue retries it: authorization never fails open, nor shut on an outage.
 //! 3. **Record** (one transaction): the attempt, the delivery's new state and, after a
 //!    failure, either the next attempt's job (30 s, 2 min, 10 min, 30 min, 1 h, then hourly)
 //!    or, once the subscription has failed for `webhooks.failure_window_hours`, its disabling:
 //!    status `disabled`, reason `delivery_failures`, open deliveries abandoned and a
-//!    `webhook.disabled` audit event. A 2xx clears `failing_since`. An egress refusal is
-//!    `blocked_egress` and is never retried.
+//!    `webhook.disabled` audit event. An egress refusal is `blocked_egress` and is never
+//!    retried.
 //!
-//! The handler succeeds its own job after a failed attempt: the job queue's backoff and
-//! `jobs.max_attempts` cover only infrastructure errors.
+//! The failure run (`failing_since`): a 2xx ends it. A delivery that ends otherwise
+//! (skipped, blocked, abandoned) ends it too when no other delivery of the subscription is
+//! still failing, and a delivery's first failure starts a new run when none is, so a run that
+//! ended without a success never disables the subscription days later.
+//!
+//! The handler succeeds its own job after a failed attempt: the job queue's backoff covers only
+//! infrastructure errors. The kind gets [`infra_attempts`] tries, enough to ride out an outage
+//! as long as the failure window; on the last one an infrastructure error abandons the delivery
+//! and dead-letters the job with the cause, so no delivery stays pending without a job.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use rustdrive_domain::webhook::failure_window_elapsed;
@@ -41,7 +50,7 @@ use super::sign;
 use crate::content::ContentKeys;
 use crate::context::RequestContext;
 use crate::error::AppError;
-use crate::jobs::{JobError, JobHandler};
+use crate::jobs::{Backoff, JobError, JobHandler};
 use crate::ports::egress_client::{EgressError, EgressMethod, EgressRequest, EgressResponse};
 use crate::ports::event_reader::EventQuery;
 use crate::ports::job_queue::{Job, NewJob};
@@ -102,14 +111,33 @@ impl JobHandler for DeliverJob {
 
     async fn run(&self, job: &Job) -> Result<(), JobError> {
         let attempt = AttemptRef::parse(job)?;
-        let (subscription, outcome) = match self.load(attempt).await? {
-            Loaded::Nothing => return Ok(()),
-            Loaded::Abandon(subscription) => (subscription, Outcome::Abandoned),
-            Loaded::Ready(ready) => (ready.subscription, self.attempt(&ready).await?),
-        };
-        self.record(attempt, subscription, outcome).await?;
-        Ok(())
+        match self.deliver(attempt).await {
+            Ok(()) => Ok(()),
+            Err(err) if job.attempts >= job.max_attempts => {
+                self.give_up(attempt).await?;
+                Err(JobError::permanent(format!(
+                    "delivery abandoned after {} tries: {}: {}",
+                    job.attempts,
+                    err.code().as_str(),
+                    err.detail()
+                )))
+            }
+            Err(err) => Err(err.into()),
+        }
     }
+}
+
+/// Tries the `webhook.deliver` kind gets: enough for the job queue's `backoff` between them to
+/// span `window`, so an outage of the role directory, the graph, the KMS or the database as
+/// long as the failure window loses no delivery.
+pub fn infra_attempts(window: Duration, backoff: Backoff) -> u32 {
+    let mut waited = Duration::ZERO;
+    let mut tries: u32 = 1;
+    while waited < window && tries < u32::MAX {
+        waited += backoff.delay(tries);
+        tries += 1;
+    }
+    tries
 }
 
 /// The delivery and attempt one job is for.
@@ -168,7 +196,7 @@ struct Ready {
     target_url: String,
     webhook_id: String,
     event: Event,
-    secret: WebhookSecret,
+    sealed: SealedSecret,
     allowlist: EgressAllowlist,
 }
 
@@ -235,6 +263,30 @@ impl Outcome {
 }
 
 impl DeliverJob {
+    /// The three steps of one attempt.
+    async fn deliver(&self, at: AttemptRef) -> Result<(), AppError> {
+        let (subscription, outcome) = match self.load(at).await? {
+            Loaded::Nothing => return Ok(()),
+            Loaded::Abandon(subscription) => (subscription, Outcome::Abandoned),
+            Loaded::Ready(ready) => (ready.subscription, self.attempt(&ready).await?),
+        };
+        self.record(at, subscription, outcome).await
+    }
+
+    /// Abandons the delivery once its job's tries are used up by infrastructure errors.
+    async fn give_up(&self, at: AttemptRef) -> Result<(), AppError> {
+        let mut tx = self.ports.uow.begin().await?;
+        let delivery = tx
+            .webhook_deliveries()
+            .get_for_update(at.tenant, at.delivery);
+        let subscription = delivery.await?.map(|d| d.subscription);
+        tx.rollback().await?;
+        match subscription {
+            Some(subscription) => self.record(at, subscription, Outcome::Abandoned).await,
+            None => Ok(()),
+        }
+    }
+
     /// Step 1: reads what the attempt needs in a read-only transaction.
     async fn load(&self, at: AttemptRef) -> Result<Loaded, AppError> {
         let mut tx = self.ports.uow.begin().await?;
@@ -243,6 +295,8 @@ impl DeliverJob {
         loaded
     }
 
+    /// The port reads a delivery only with its row lock: held for these plain reads alone,
+    /// never across the KMS call that opens the secret.
     async fn load_in(&self, tx: &mut dyn Tx, at: AttemptRef) -> Result<Loaded, AppError> {
         let delivery = tx
             .webhook_deliveries()
@@ -258,12 +312,6 @@ impl DeliverJob {
             return Ok(Loaded::Abandon(subscription.id));
         };
         let allowlist = tx.egress_settings().allowlist(at.tenant).await?;
-        let sealed = SealedSecret {
-            ciphertext: subscription.sealed_secret.clone(),
-            kek_version: subscription.kek_version,
-        };
-        let key = (at.tenant, subscription.id);
-        let secret = secret::open(&self.ports.keys, tx.tenants(), key, &sealed).await?;
         Ok(Loaded::Ready(Box::new(Ready {
             tenant: at.tenant,
             subscription: subscription.id,
@@ -271,7 +319,10 @@ impl DeliverJob {
             target_url: subscription.target_url.as_str().to_owned(),
             webhook_id: delivery.webhook_id,
             event,
-            secret,
+            sealed: SealedSecret {
+                ciphertext: subscription.sealed_secret,
+                kek_version: subscription.kek_version,
+            },
             allowlist,
         })))
     }
@@ -281,9 +332,10 @@ impl DeliverJob {
         if !self.owner_may_receive(ready).await? {
             return Ok(Outcome::Skipped);
         }
+        let secret = self.open_secret(ready).await?;
         let body = sign::body(&ready.event)?;
         let now = self.ports.clock.now();
-        let headers = sign::headers(&ready.secret.key()?, &ready.webhook_id, now, &body);
+        let headers = sign::headers(&secret.key()?, &ready.webhook_id, now, &body);
         let request = EgressRequest {
             allowlist: ready.allowlist.clone(),
             method: EgressMethod::Post,
@@ -292,6 +344,15 @@ impl DeliverJob {
             body,
         };
         Ok(Outcome::from_send(self.ports.egress.send(request).await))
+    }
+
+    /// The subscription's secret, unwrapped with the tenant KEK in a read-only transaction.
+    async fn open_secret(&self, ready: &Ready) -> Result<WebhookSecret, AppError> {
+        let mut tx = self.ports.uow.begin().await?;
+        let key = (ready.tenant, ready.subscription);
+        let opened = secret::open(&self.ports.keys, tx.tenants(), key, &ready.sealed).await;
+        tx.rollback().await?;
+        opened
     }
 
     /// Whether the owner still holds `drive.webhooks.manage` and can read the event now.
@@ -344,9 +405,7 @@ impl DeliverJob {
                 delivery.state = state;
                 delivery.next_attempt_at = None;
                 tx.webhook_deliveries().update(&delivery).await?;
-                if state == DeliveryState::Delivered {
-                    clear_failing(tx.as_mut(), &mut subscription, now).await?;
-                }
+                end_run(tx.as_mut(), &mut subscription, &delivery, now).await?;
             }
             None => {
                 self.after_failure(tx.as_mut(), &mut subscription, &mut delivery, now)
@@ -365,14 +424,9 @@ impl DeliverJob {
         delivery: &mut WebhookDelivery,
         now: Timestamp,
     ) -> Result<(), AppError> {
-        let first_failure = subscription.failing_since.is_none();
-        let since = *subscription.failing_since.get_or_insert(now);
+        let since = failure_run_start(tx, subscription, delivery, now).await?;
         if failure_window_elapsed(since, now, self.ports.settings.failure_window) {
             return disable(tx, subscription, delivery, now).await;
-        }
-        if first_failure {
-            subscription.updated_at = now;
-            tx.webhooks().update(subscription).await?;
         }
         let next = now + retry_delay(delivery.attempts);
         delivery.next_attempt_at = Some(next);
@@ -435,17 +489,66 @@ async fn owner_reads(
     Ok(readable.first().copied().unwrap_or(false))
 }
 
-/// A success ends the subscription's failure run.
-async fn clear_failing(
+/// Whether another delivery of the subscription is still failing.
+async fn others_failing(
+    tx: &mut dyn Tx,
+    subscription: &Webhook,
+    delivery: &WebhookDelivery,
+) -> Result<bool, AppError> {
+    tx.webhook_deliveries()
+        .has_failing(subscription.tenant, subscription.id, delivery.id)
+        .await
+}
+
+/// Sets the subscription's `failing_since`.
+async fn set_failing_since(
     tx: &mut dyn Tx,
     subscription: &mut Webhook,
+    since: Option<Timestamp>,
     now: Timestamp,
 ) -> Result<(), AppError> {
-    if subscription.failing_since.take().is_some() {
-        subscription.updated_at = now;
-        tx.webhooks().update(subscription).await?;
+    subscription.failing_since = since;
+    subscription.updated_at = now;
+    tx.webhooks().update(subscription).await?;
+    Ok(())
+}
+
+/// After `delivery` ended: a success ends the subscription's failure run, and so does any other
+/// end once no other delivery is still failing.
+async fn end_run(
+    tx: &mut dyn Tx,
+    subscription: &mut Webhook,
+    delivery: &WebhookDelivery,
+    now: Timestamp,
+) -> Result<(), AppError> {
+    if subscription.failing_since.is_none() {
+        return Ok(());
+    }
+    if delivery.state == DeliveryState::Delivered
+        || !others_failing(tx, subscription, delivery).await?
+    {
+        set_failing_since(tx, subscription, None, now).await?;
     }
     Ok(())
+}
+
+/// When the failure run that `delivery`'s failure at `now` belongs to started. A delivery that
+/// failed before is part of the current run; a first failure joins it only while another
+/// delivery is still failing, and otherwise starts a new one (the old run ended without a
+/// success: a skip, a refusal, an abandoned or dead-lettered delivery).
+async fn failure_run_start(
+    tx: &mut dyn Tx,
+    subscription: &mut Webhook,
+    delivery: &WebhookDelivery,
+    now: Timestamp,
+) -> Result<Timestamp, AppError> {
+    if let Some(since) = subscription.failing_since
+        && (delivery.attempts > 1 || others_failing(tx, subscription, delivery).await?)
+    {
+        return Ok(since);
+    }
+    set_failing_since(tx, subscription, Some(now), now).await?;
+    Ok(now)
 }
 
 /// Disables `subscription` after sustained failures: abandons `delivery` and every other open
@@ -466,9 +569,12 @@ async fn disable(
     tx.webhook_deliveries()
         .abandon_open(subscription.tenant, subscription.id)
         .await?;
+    // The fields of every subscription event (as the API's own `webhook.disabled` writes them),
+    // with no actor: the system disabled it.
     let event = NewEvent::new(subscription.tenant, EventKind::WebhookDisabled, None)
-        .field("webhook_id", subscription.id.to_string())
+        .field("subscription_id", subscription.id.to_string())
         .field("owner", subscription.owner.as_str())
+        .field("target_host", subscription.target_url.host())
         .field("reason", DisabledReason::DeliveryFailures.as_str());
     tx.events().append(&event).await?;
     Ok(())
