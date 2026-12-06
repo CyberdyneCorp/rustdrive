@@ -36,8 +36,31 @@ describe('WebhookDeliveriesVM', () => {
 		vm.replayFrom = '  cursor-7 ';
 		expect(await vm.replay()).toBe(true);
 		expect(api.replays).toEqual([[vm.webhook.id, 'cursor-7']]);
-		expect(vm.replayedFrom).toBe('cursor-7');
+		expect(vm.replayedFrom).toBe('cursor cursor-7');
 		expect(vm.replayFrom).toBe('');
+	});
+
+	it('replays from a log entry with the cursor the server listed for it', async () => {
+		const { api, vm } = await setup(2);
+		api.logs.get(vm.webhook.id)![0]!.cursor = 'cursor-41';
+		await vm.open();
+		const [withCursor, withoutCursor] = vm.deliveries;
+		expect(vm.canReplayFrom(withCursor!)).toBe(true);
+		expect(vm.canReplayFrom(withoutCursor!)).toBe(false);
+
+		expect(await vm.replayFromDelivery(withoutCursor!)).toBe(false);
+		expect(await vm.replayFromDelivery(withCursor!)).toBe(true);
+		expect(api.replays).toEqual([[vm.webhook.id, 'cursor-41']]);
+		expect(vm.replayedFrom).toBe('file.created msg_1');
+	});
+
+	it('offers no replay from an entry without the permission', async () => {
+		const { api, vm } = await setup(1, false);
+		api.logs.get(vm.webhook.id)![0]!.cursor = 'cursor-41';
+		await vm.open();
+		expect(vm.canReplayFrom(vm.deliveries[0]!)).toBe(false);
+		expect(await vm.replayFromDelivery(vm.deliveries[0]!)).toBe(false);
+		expect(api.replays).toEqual([]);
 	});
 
 	it('shows an expired cursor as the error', async () => {

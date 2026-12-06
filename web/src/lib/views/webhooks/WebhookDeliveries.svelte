@@ -26,16 +26,19 @@
 	<ErrorPanel presenter={log.errors} />
 
 	{#if log.canReplay}
-		<form onsubmit={submit} aria-label="Replay deliveries">
-			<label>
-				Replay every matching event after cursor
-				<input type="text" autocomplete="off" spellcheck="false" bind:value={log.replayFrom} />
-			</label>
-			<button type="submit" disabled={log.errors.busy || log.replayFrom.trim() === ''}>Replay</button>
-		</form>
 		{#if log.replayedFrom}
 			<p role="status">Replay from {log.replayedFrom} queued.</p>
 		{/if}
+		<details>
+			<summary>Replay from a change-feed cursor</summary>
+			<form onsubmit={submit} aria-label="Replay deliveries">
+				<label>
+					Replay every matching event after cursor
+					<input type="text" autocomplete="off" spellcheck="false" bind:value={log.replayFrom} />
+				</label>
+				<button type="submit" disabled={log.errors.busy || log.replayFrom.trim() === ''}>Replay</button>
+			</form>
+		</details>
 	{/if}
 
 	{#if log.loaded && log.deliveries.length === 0}
@@ -49,6 +52,9 @@
 					<th>Attempt</th>
 					<th>Result</th>
 					<th>Message ID</th>
+					{#if log.canReplay}
+						<th aria-label="Actions"></th>
+					{/if}
 				</tr>
 			</thead>
 			<tbody>
@@ -59,6 +65,18 @@
 						<td>{delivery.attempt}</td>
 						<td>{deliveryResultText(delivery)}</td>
 						<td><code>{delivery.webhookId}</code></td>
+						{#if log.canReplay}
+							<td>
+								{#if log.canReplayFrom(delivery)}
+									<button
+										type="button"
+										aria-label={`Replay from ${delivery.kind} ${delivery.webhookId}`}
+										disabled={log.errors.busy}
+										onclick={() => void log.replayFromDelivery(delivery)}>Replay from here</button
+									>
+								{/if}
+							</td>
+						{/if}
 					</tr>
 				{/each}
 			</tbody>

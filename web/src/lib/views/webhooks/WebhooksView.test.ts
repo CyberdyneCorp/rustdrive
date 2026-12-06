@@ -54,6 +54,35 @@ describe('WebhooksView', () => {
 		expect(document.body.innerHTML).not.toContain(secret);
 	});
 
+	async function createAndShowSecret(api: FakeWebhooksApi, user: ReturnType<typeof userEvent.setup>) {
+		await user.click(screen.getByRole('button', { name: 'New webhook' }));
+		const dialog = screen.getByRole('dialog', { name: 'New webhook' });
+		await user.type(within(dialog).getByLabelText('Target URL'), 'https://hooks.example.com/rd');
+		await user.click(within(dialog).getByRole('button', { name: 'Create' }));
+		const secret = api.secrets.at(-1)!;
+		expect(within(screen.getByRole('dialog', { name: 'Webhook created' })).getByLabelText('Signing secret')).toHaveValue(secret);
+		return secret;
+	}
+
+	it.each([
+		['the Close button', async (user: ReturnType<typeof userEvent.setup>) => {
+			await user.click(within(screen.getByRole('dialog', { name: 'Webhook created' })).getByRole('button', { name: 'Close' }));
+		}],
+		['Escape', async (user: ReturnType<typeof userEvent.setup>) => {
+			await user.keyboard('{Escape}');
+		}]
+	])('forgets the secret when the dialog is closed with %s', async (_, close) => {
+		const { api, vm, user } = setup();
+		await renderOpened(vm);
+		const secret = await createAndShowSecret(api, user);
+
+		await close(user);
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(document.body.innerHTML).not.toContain(secret);
+		await user.click(screen.getByRole('button', { name: 'New webhook' }));
+		expect(document.body.innerHTML).not.toContain(secret);
+	});
+
 	it('hides the create action and every write without drive.webhooks.manage', async () => {
 		const { api, vm } = setup([]);
 		await api.create({ targetUrl: 'https://a.example/', filter: {} });
@@ -111,11 +140,11 @@ describe('WebhooksView', () => {
 		expect(screen.getByText('You have no webhooks.')).toBeInTheDocument();
 	});
 
-	it('shows the delivery log and replays from a cursor', async () => {
+	it('shows the delivery log and replays from an entry or a typed cursor', async () => {
 		const { api, vm, user } = setup();
 		const { id } = await api.create({ targetUrl: 'https://a.example/', filter: {} });
 		api.logs.set(id, [
-			{ webhookId: 'msg_2', kind: 'file.renamed', attempt: 2, status: 'failed', responseCode: 503, at: api.now() },
+			{ webhookId: 'msg_2', kind: 'file.renamed', attempt: 2, status: 'failed', responseCode: 503, at: api.now(), cursor: 'cursor-2' },
 			{ webhookId: 'msg_1', kind: 'file.created', attempt: 1, status: 'blocked_egress', error: 'private_address', at: api.now() }
 		]);
 		await renderOpened(vm);
@@ -126,11 +155,18 @@ describe('WebhooksView', () => {
 		expect(rows[0]).toHaveTextContent('file.renamed');
 		expect(rows[0]).toHaveTextContent('HTTP 503');
 		expect(rows[1]).toHaveTextContent('Blocked');
+		expect(within(rows[1]!).queryByRole('button', { name: /Replay from/ })).toBeNull();
 
+		await user.click(within(rows[0]!).getByRole('button', { name: 'Replay from file.renamed msg_2' }));
+		expect(api.replays).toEqual([[id, 'cursor-2']]);
+		expect(within(log).getByRole('status')).toHaveTextContent('Replay from file.renamed msg_2 queued.');
+		api.replays.length = 0;
+
+		await user.click(within(log).getByText('Replay from a change-feed cursor'));
 		await user.type(within(log).getByLabelText('Replay every matching event after cursor'), 'cursor-9');
 		await user.click(within(log).getByRole('button', { name: 'Replay' }));
 		expect(api.replays).toEqual([[id, 'cursor-9']]);
-		expect(within(log).getByRole('status')).toHaveTextContent('Replay from cursor-9 queued.');
+		expect(within(log).getByRole('status')).toHaveTextContent('Replay from cursor cursor-9 queued.');
 
 		await user.type(within(log).getByLabelText('Replay every matching event after cursor'), 'expired');
 		await user.click(within(log).getByRole('button', { name: 'Replay' }));
@@ -139,11 +175,14 @@ describe('WebhooksView', () => {
 
 	it('offers no replay without drive.webhooks.manage', async () => {
 		const { api, vm, user } = setup([]);
-		await api.create({ targetUrl: 'https://a.example/', filter: {} });
+		const { id } = await api.create({ targetUrl: 'https://a.example/', filter: {} });
+		api.logs.set(id, [{ webhookId: 'msg_1', kind: 'file.created', attempt: 1, status: 'succeeded', responseCode: 200, at: api.now(), cursor: 'c-1' }]);
 		await renderOpened(vm);
 
 		await user.click(screen.getByRole('button', { name: 'Deliveries of https://a.example/' }));
-		expect(screen.getByText('Nothing delivered yet.')).toBeInTheDocument();
+		expect(screen.getByTestId('delivery')).toHaveTextContent('file.created');
 		expect(screen.queryByRole('button', { name: 'Replay' })).toBeNull();
+		expect(screen.queryByRole('button', { name: /Replay from/ })).toBeNull();
+		expect(screen.queryByText('Replay from a change-feed cursor')).toBeNull();
 	});
 });
