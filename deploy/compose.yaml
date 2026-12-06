@@ -237,6 +237,53 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  # IPFS Cluster in front of the kubo service (`--profile ipfs-cluster`, phase 6 C7 and C21): the
+  # replicated pin set multi-node installs require (`ipfs.mode = "cluster"`). One peer here; the
+  # REST API is the operator's, never public. Version-matched to Kubo 0.43.
+  ipfs-cluster:
+    image: ipfs/ipfs-cluster:v1.1.6@sha256:a83266c524f1c0bc81d14fe3c8b46c5b83a7b2d8432fb8a50300f27d3c863dcd
+    profiles: [ipfs-cluster]
+    depends_on:
+      kubo:
+        condition: service_healthy
+    environment:
+      CLUSTER_PEERNAME: cluster0
+      # Development secret: a cluster's peers share it. Production sets its own.
+      CLUSTER_SECRET: "7275737464726976652d6465762d636c75737465722d7365637265742d303030"
+      CLUSTER_IPFSHTTP_NODEMULTIADDRESS: /dns4/kubo/tcp/5001
+      CLUSTER_CRDT_TRUSTEDPEERS: "*"
+      CLUSTER_RESTAPI_HTTPLISTENMULTIADDRESS: /ip4/0.0.0.0/tcp/9094
+      CLUSTER_MONITORPINGINTERVAL: 2s
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_CLUSTER_API_PORT:-29094}:9094"
+    volumes:
+      - ipfs-cluster:/data/ipfs-cluster
+    healthcheck:
+      test: ["CMD-SHELL", "ipfs-cluster-ctl --host /ip4/127.0.0.1/tcp/9094 id > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  # arlocal, the Arweave gateway emulator (`--profile arweave`, phase 6 C10 and C21): layer-1
+  # transactions, chunks, `/mine`, `/mint` and GraphQL for the `direct` transport. The published
+  # textury/arlocal image of the same release CI installs from tests/arweave/package-lock.json,
+  # pinned by digest (the image-pin check allows no local builds). State is in memory: a restart
+  # starts an empty chain.
+  arlocal:
+    image: textury/arlocal:v1.1.66@sha256:eab6469c7a5fef7ea30a7eb302e1dc564c4fab5b790d42ee89cecc87005bae39
+    profiles: [arweave]
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_ARLOCAL_PORT:-21984}:1984"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:1984/info > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
   clamav:
     image: clamav/clamav:1.5.5-debian@sha256:5d5e5c417136d53eb326985c8cb7b39427e8cd70f1d8d1ab039622d80322e7cf
     # Accept and scan whole files up to virus_scan.max_stream_bytes (1 GiB, the file-request
@@ -328,5 +375,6 @@ volumes:
   rustfs-single:
   pyloros-keys:
   kubo:
+  ipfs-cluster:
   clamav:
   minio:

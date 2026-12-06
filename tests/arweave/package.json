@@ -1,0 +1,8 @@
+{
+  "name": "rustdrive-arlocal",
+  "private": true,
+  "description": "arlocal, the Arweave gateway emulator the arlocal_* tests run against (phase 6, decision C21).",
+  "dependencies": {
+    "arlocal": "1.1.66"
+  }
+}
