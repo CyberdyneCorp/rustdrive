@@ -149,7 +149,12 @@ async fn an_expired_cursor_is_exit_5_until_resync() {
     assert_eq!(out, "");
     let json = h.run(&h.owner, &["--json", "changes"]).await;
     let error: serde_json::Value = serde_json::from_str(&json.err).unwrap();
-    assert_eq!(error["error"]["exitCode"], 5);
+    assert_eq!(error["exitCode"], 5);
+    assert_eq!(error["title"], "Gone");
+    assert!(
+        error["detail"].as_str().unwrap().contains("--resync"),
+        "{error}"
+    );
 
     let resynced = h.run(&h.owner, &["changes", "--resync"]).await;
     assert_eq!(resynced.exit, Exit::Success, "{resynced:?}");
