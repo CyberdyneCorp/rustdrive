@@ -5,9 +5,12 @@
 //! [`RemoteError`] (for example `Unavailable`, the answer when the authorization service is
 //! down). Each area extends it in `remote/fake/<area>.rs`.
 
+mod admin;
 mod auth;
 mod content;
+pub mod feed;
 mod files;
+mod search;
 mod sharing;
 mod transfers;
 
@@ -24,9 +27,10 @@ pub use self::files::LOCAL_HOME;
 pub use self::sharing::FAKE_ORIGIN;
 pub use self::transfers::CHUNK;
 use super::{
-    AnnotationRow, Caller, CreatedFileRequest, CreatedLink, DeviceCode, EntryKind, FileDetails,
-    FileRequestRow, Grant, LocalFolder, NewFileRequest, NewGrant, NewLink, Remote, RemoteEntry,
-    RemoteError, RemoteFolder, RemoteResult, ShareLink, Step, Transfer, Upload,
+    ActivityBatch, AnnotationRow, AuditReport, Caller, CreatedFileRequest, CreatedLink, DeviceCode,
+    EntryKind, FileDetails, FileRequestRow, Grant, LocalFolder, NewFileRequest, NewGrant, NewLink,
+    Remote, RemoteEntry, RemoteError, RemoteFolder, RemoteResult, SearchPage, ShareLink, Step,
+    Transfer, Upload,
 };
 
 /// 2026-01-01T00:00:00Z: entries are dated from here, one day apart, so frames are stable.
@@ -67,6 +71,11 @@ pub enum Call {
     ListFileRequests(Uuid),
     CreateFileRequest(Uuid),
     CloseFileRequest(Uuid),
+    // Search, feed and admin (`fake/search.rs`, `fake/feed.rs`, `fake/admin.rs`).
+    Search(String),
+    NextActivity,
+    CommitActivity,
+    VerifyAudit,
 }
 
 #[derive(Debug, Default)]
@@ -87,6 +96,9 @@ struct Inner {
     transfers: transfers::Transfers,
     content: content::Content,
     sharing: sharing::Sharing,
+    feed: feed::FakeFeed,
+    /// The report audit verification returns; `None` passes.
+    audit: Option<AuditReport>,
 }
 
 impl FakeRemote {
@@ -119,6 +131,7 @@ impl FakeRemote {
         fake.add_file(projects, "plan.md", 5_120);
         fake.add_file(projects, "notes.txt", 312);
         fake.add_demo_local_files();
+        feed::demo(&fake);
         fake
     }
 
@@ -342,6 +355,29 @@ impl Remote for FakeRemote {
 
     async fn close_file_request(&self, request: Uuid) -> RemoteResult<()> {
         self.close(request)
+    }
+
+    async fn search(&self, query: &str) -> RemoteResult<SearchPage> {
+        let inner = self.begin(Call::Search(query.to_owned()))?;
+        Ok(search::search(&inner, query))
+    }
+
+    async fn next_activity(&self) -> RemoteResult<ActivityBatch> {
+        let batch = self.begin(Call::NextActivity)?.feed.next();
+        if batch == ActivityBatch::default() {
+            feed::idle();
+        }
+        Ok(batch)
+    }
+
+    async fn commit_activity(&self) -> RemoteResult<()> {
+        self.begin(Call::CommitActivity)?.feed.commit();
+        Ok(())
+    }
+
+    async fn verify_audit(&self) -> RemoteResult<AuditReport> {
+        let inner = self.begin(Call::VerifyAudit)?;
+        Ok(admin::report(&inner))
     }
 }
 

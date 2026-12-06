@@ -10,7 +10,9 @@ use std::time::Duration;
 use rustdrive_tui::app;
 use rustdrive_tui::keys::Key;
 use rustdrive_tui::remote::fake::{Call, FakeRemote};
-use rustdrive_tui::remote::{RemoteEntry, RemoteError, RemoteFolder};
+use rustdrive_tui::remote::{
+    ActivityBatch, AuditReport, RemoteEntry, RemoteError, RemoteFolder, SearchPage,
+};
 use rustdrive_tui::runtime::Runtime;
 use rustdrive_tui::screens::ScreenId;
 use rustdrive_tui::state::Level;
@@ -133,7 +135,9 @@ fn q_quits_and_the_loop_stops() {
     let fake = Arc::new(FakeRemote::demo());
     let mut runtime = start(&fake, &tokio);
     runtime.press(Key::Char(':')).unwrap();
-    let hints = runtime.screen_text().unwrap();
+    // The key hints are the last line; the palette above lists every binding in full.
+    let text = runtime.screen_text().unwrap();
+    let hints = text.lines().last().unwrap_or_default();
     assert!(hints.contains("Down Move down"), "{hints}");
     assert!(
         !hints.contains("j, Down"),
@@ -166,7 +170,7 @@ impl rustdrive_tui::remote::Remote for PanickingRemote {
         panic!("the listing broke");
     }
 
-    // Content and sharing: the fake's answers.
+    // Content, sharing, search, feed and admin: the fake's answers.
 
     async fn file_details(&self, file: uuid::Uuid) -> remote::RemoteResult<remote::FileDetails> {
         self.0.file_details(file).await
@@ -236,6 +240,22 @@ impl rustdrive_tui::remote::Remote for PanickingRemote {
 
     async fn close_file_request(&self, request: uuid::Uuid) -> remote::RemoteResult<()> {
         self.0.close_file_request(request).await
+    }
+
+    async fn search(&self, query: &str) -> rustdrive_tui::remote::RemoteResult<SearchPage> {
+        self.0.search(query).await
+    }
+
+    async fn next_activity(&self) -> rustdrive_tui::remote::RemoteResult<ActivityBatch> {
+        self.0.next_activity().await
+    }
+
+    async fn commit_activity(&self) -> rustdrive_tui::remote::RemoteResult<()> {
+        self.0.commit_activity().await
+    }
+
+    async fn verify_audit(&self) -> rustdrive_tui::remote::RemoteResult<AuditReport> {
+        self.0.verify_audit().await
     }
 }
 

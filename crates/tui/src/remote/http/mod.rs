@@ -1,8 +1,9 @@
 //! [`Remote`] over the REST API with `rustdrive_client::Client` (decision D-4c.7 C3), one file
 //! per area: `auth.rs` (stored session, device flow, `GET /v1/me`), `files.rs` (the remote and
 //! local panes), `transfers.rs` (resumable uploads, ranged downloads, the saved queue),
-//! `content.rs` (preview) and `sharing.rs` (share modal). The content and sharing functions take
-//! a client that already carries the session's token and organization.
+//! `content.rs` (preview), `sharing.rs` (share modal), `search.rs`, `feed.rs` (the activity
+//! feed) and `admin.rs` (audit verify). The functions of the last five take a client that already
+//! carries the session's token and organization.
 //!
 //! The session is the one `rustdrive login` stores (4b's token store); access tokens are
 //! refreshed and rotated there and never leave this module.
@@ -11,9 +12,12 @@
 //! implements its calls in its own file and adds one-line forwards in its own section of the
 //! impl below (the sections are kept apart so streams adding areas never touch the same lines).
 
+mod admin;
 mod auth;
 mod content;
+mod feed;
 mod files;
+mod search;
 mod sharing;
 mod transfers;
 
@@ -27,10 +31,12 @@ use rustdrive_client::auth::{TokenSource, TokenStore};
 use rustdrive_client::resume::{ResumeCache, ResumeKey};
 use uuid::Uuid;
 
+use self::feed::Feed;
 use super::{
-    AnnotationRow, Caller, CreatedFileRequest, CreatedLink, DeviceCode, FileDetails,
-    FileRequestRow, Grant, LocalFolder, NewFileRequest, NewGrant, NewLink, Remote, RemoteEntry,
-    RemoteError, RemoteFolder, RemoteResult, ShareLink, Step, Transfer, Upload,
+    ActivityBatch, AnnotationRow, AuditReport, Caller, CreatedFileRequest, CreatedLink, DeviceCode,
+    FileDetails, FileRequestRow, Grant, LocalFolder, NewFileRequest, NewGrant, NewLink, Remote,
+    RemoteEntry, RemoteError, RemoteFolder, RemoteResult, SearchPage, ShareLink, Step, Transfer,
+    Upload,
 };
 
 /// The saved transfer queue's file name, beside the resume cache.
@@ -50,6 +56,9 @@ pub struct HttpConfig {
     pub queue_file: PathBuf,
     /// The directory the local pane opens on.
     pub start_dir: PathBuf,
+    /// The directory of the activity feed's cursor file; `None`: the client's default
+    /// (`$XDG_STATE_HOME/rustdrive`).
+    pub state_dir: Option<PathBuf>,
 }
 
 impl HttpConfig {
@@ -67,6 +76,7 @@ impl HttpConfig {
             queue_file: resume.path().with_file_name(QUEUE_FILE),
             resume,
             start_dir: std::env::current_dir()?,
+            state_dir: None,
         })
     }
 }
@@ -86,6 +96,8 @@ pub struct HttpRemote {
     queue: Mutex<()>,
     /// Upload chunk size: the server's chunk multiple, asked once.
     chunk: tokio::sync::OnceCell<u64>,
+    /// The activity feed, with the access token its client carries. Held across a poll.
+    feed: tokio::sync::Mutex<Option<(String, Feed)>>,
 }
 
 impl HttpRemote {
@@ -102,6 +114,7 @@ impl HttpRemote {
             uploads: Mutex::new(HashMap::new()),
             queue: Mutex::new(()),
             chunk: tokio::sync::OnceCell::new(),
+            feed: tokio::sync::Mutex::new(None),
         })
     }
 
@@ -113,13 +126,50 @@ impl HttpRemote {
 
     /// An API client with a fresh access token and the selected organization.
     async fn client(&self) -> RemoteResult<Client> {
+        Ok(self.session_client().await?.0)
+    }
+
+    /// [`HttpRemote::client`], and the access token it carries.
+    async fn session_client(&self) -> RemoteResult<(Client, String)> {
         let mut tokens = self.tokens.lock().await;
         let source = tokens.as_mut().ok_or(RemoteError::Unauthenticated)?;
         let client = source.client().await.map_err(auth::remote_error)?;
-        Ok(match &self.config.org {
+        let token = source.session().tokens.access_token.clone();
+        let client = match &self.config.org {
             Some(org) => client.with_tenant(org.clone()),
             None => client,
+        };
+        Ok((client, token))
+    }
+
+    /// The next batch of the activity feed. The feed's follower keeps the client it started
+    /// with, so a new access token (refreshed, or another sign-in) starts a new feed, for the
+    /// caller's tenant, from the cursor file: the TUI commits a batch before asking for the
+    /// next, so nothing is lost or repeated.
+    async fn next_activity_batch(&self) -> RemoteResult<ActivityBatch> {
+        let (client, token) = self.session_client().await?;
+        let mut feed = self.feed.lock().await;
+        let current = match feed.take() {
+            Some((started_with, current)) if started_with == token => current,
+            _ => self.new_feed(client).await?,
+        };
+        feed.insert((token, current)).1.next().await
+    }
+
+    async fn new_feed(&self, client: Client) -> RemoteResult<Feed> {
+        let tenant = client.get_me().await?.tenant_id.to_string();
+        Feed::for_tenant(client, &tenant, self.config.state_dir.as_deref()).ok_or_else(|| {
+            RemoteError::Local {
+                message: "no home directory for the activity feed's cursor".into(),
+            }
         })
+    }
+
+    async fn commit_activity_batch(&self) -> RemoteResult<()> {
+        match &*self.feed.lock().await {
+            Some((_, feed)) => feed.commit().await,
+            None => Ok(()),
+        }
     }
 }
 
@@ -252,7 +302,68 @@ impl Remote for HttpRemote {
         sharing::close_file_request(&self.client().await?, request).await
     }
 
-    // Search, feed and admin (W2-PALETTE: `search.rs`, `feed.rs`, `admin.rs`) forward here.
+    // Search, feed and admin (`search.rs`, `feed.rs`, `admin.rs`).
+
+    async fn search(&self, query: &str) -> RemoteResult<SearchPage> {
+        search::search(&self.client().await?, query).await
+    }
+
+    async fn next_activity(&self) -> RemoteResult<ActivityBatch> {
+        self.next_activity_batch().await
+    }
+
+    async fn commit_activity(&self) -> RemoteResult<()> {
+        self.commit_activity_batch().await
+    }
+
+    async fn verify_audit(&self) -> RemoteResult<AuditReport> {
+        admin::verify_audit(&self.client().await?).await
+    }
+}
+
+/// Serves the real `/v1` router over the application's fakes on a loopback port, for the area
+/// modules' tests.
+#[cfg(test)]
+pub(crate) mod test_server {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+    use rustdrive_client::Client;
+    use rustdrive_http::{ApiState, AppState, router};
+
+    pub const MEMBER: &str = "member-token";
+    pub const BOB: &str = "bob-token";
+    pub const ADMIN: &str = "admin-token";
+
+    /// A world with alice and bob as members and root as an admin, served; returns it with the
+    /// base URL.
+    pub async fn serve() -> (FakeWorld, String) {
+        let world = FakeWorld::new();
+        let auth = FakeAuthenticator::default();
+        auth.insert(MEMBER, world.ctx("alice"));
+        auth.insert(BOB, world.ctx("bob"));
+        auth.insert(ADMIN, world.admin_ctx("root"));
+        let health = ApiState {
+            probes: Vec::new(),
+            draining: Arc::new(AtomicBool::new(false)),
+            probe_timeout: Duration::from_secs(1),
+        };
+        let state = AppState {
+            auth: Arc::new(auth),
+            services: Arc::new(world.services.clone()),
+        };
+        let app = router(health, state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (world, format!("http://{addr}"))
+    }
+
+    pub fn client(base: &str, token: &str) -> Client {
+        Client::new(base).unwrap().with_token(token)
+    }
 }
 
 #[cfg(test)]
@@ -271,6 +382,35 @@ mod tests {
             .get(name)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned)
+    }
+
+    /// An [`HttpRemote`] for `base` with a stored session holding `token`, its local state in
+    /// `dir`.
+    fn signed_in(base: &str, token: &str, org: Option<&str>, dir: &Path) -> Arc<dyn Remote> {
+        let store = FileTokenStore::new(dir.join("tokens.json"));
+        store
+            .save(&Session {
+                server: base.to_owned(),
+                issuer: base.to_owned(),
+                client_id: "rustdrive-cli".into(),
+                tokens: TokenSet {
+                    access_token: token.into(),
+                    refresh_token: None,
+                    expires_at: None,
+                    scope: None,
+                },
+            })
+            .unwrap();
+        let config = HttpConfig {
+            server: base.to_owned(),
+            org: org.map(str::to_owned),
+            store: Arc::new(store),
+            resume: ResumeCache::new(dir.join("uploads.json")),
+            queue_file: dir.join(QUEUE_FILE),
+            start_dir: dir.to_owned(),
+            state_dir: Some(dir.join("state")),
+        };
+        Arc::new(HttpRemote::new(config).unwrap())
     }
 
     /// A content or sharing call made through the `Remote` trait reaches the server with the
@@ -299,31 +439,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
         let dir = tempfile::tempdir().unwrap();
-        let store = FileTokenStore::new(dir.path().join("tokens.json"));
-        store
-            .save(&Session {
-                server: base.clone(),
-                issuer: base.clone(),
-                client_id: "rustdrive-cli".into(),
-                tokens: TokenSet {
-                    access_token: "t".into(),
-                    refresh_token: None,
-                    expires_at: None,
-                    scope: None,
-                },
-            })
-            .unwrap();
-        let remote: Arc<dyn Remote> = Arc::new(
-            HttpRemote::new(HttpConfig {
-                server: base,
-                org: Some("acme".into()),
-                store: Arc::new(store),
-                resume: ResumeCache::new(dir.path().join("uploads.json")),
-                queue_file: dir.path().join(QUEUE_FILE),
-                start_dir: dir.path().to_owned(),
-            })
-            .unwrap(),
-        );
+        let remote = signed_in(&base, "t", Some("acme"), dir.path());
 
         let link = Uuid::from_u128(5);
         remote.revoke_link(link).await.unwrap();
@@ -337,5 +453,41 @@ mod tests {
             matches!(closed, Err(RemoteError::Rejected { status: 404, .. })),
             "{closed:?}"
         );
+    }
+
+    /// The activity feed through the `Remote` trait: the caller's tenant from `GET /v1/me`, the
+    /// TUI's own cursor file in the state directory, moved only by a commit.
+    #[tokio::test]
+    async fn the_activity_feed_follows_the_callers_tenant_from_its_own_cursor() {
+        use rustdrive_client::types::files::{CreateFileRequest, CreateKind};
+
+        let (world, base) = test_server::serve().await;
+        let (_, root) = world.personal_drive("alice").await;
+        let alice = test_server::client(&base, test_server::MEMBER);
+        let dir = tempfile::tempdir().unwrap();
+        let tenant = alice.get_me().await.unwrap().tenant_id;
+        let cursor = dir
+            .path()
+            .join("state")
+            .join(format!("cursor-{tenant}-tui"));
+        let start = alice.start_cursor().await.unwrap().cursor;
+        std::fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+        std::fs::write(&cursor, &start).unwrap();
+        let remote = signed_in(&base, test_server::MEMBER, None, dir.path());
+
+        let request = CreateFileRequest {
+            name: "one".into(),
+            parent_id: root.id.as_uuid(),
+            kind: CreateKind::Folder,
+            shortcut_target_id: None,
+            description: None,
+        };
+        alice.create_file(&request, None).await.unwrap();
+        let batch = remote.next_activity().await.unwrap();
+        let names: Vec<_> = batch.events.iter().filter_map(|e| e.name.clone()).collect();
+        assert_eq!(names, ["one"]);
+        assert_eq!(std::fs::read_to_string(&cursor).unwrap().trim(), start);
+        remote.commit_activity().await.unwrap();
+        assert_ne!(std::fs::read_to_string(&cursor).unwrap().trim(), start);
     }
 }

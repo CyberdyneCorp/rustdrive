@@ -225,6 +225,7 @@ mod tests {
             resume: ResumeCache::new(dir.join("uploads.json")),
             queue_file: dir.join("tui-queue.json"),
             start_dir: dir.to_owned(),
+            state_dir: Some(dir.join("state")),
         };
         Arc::new(HttpRemote::new(config).unwrap())
     }

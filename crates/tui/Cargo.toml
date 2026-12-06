@@ -19,7 +19,8 @@ reqwest.workspace = true
 rustdrive-client.workspace = true
 # The saved transfer queue (`remote/http/transfers.rs`).
 serde.workspace = true
-# Metadata documents in the preview (`remote/http/content.rs`).
+# Metadata documents in the preview (`remote/http/content.rs`); the fields of change-feed events
+# (`Change::fields` is a JSON object).
 serde_json.workspace = true
 # Pinned by tag here and by commit in Cargo.lock (decision D-4c.2). Not a workspace dependency,
 # so no other crate picks it up by accident. License record: TERMITE_LICENSE.md.
@@ -29,8 +30,12 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 uuid.workspace = true
 
 [dev-dependencies]
-# Mock OIDC and content endpoints for the HTTP remote's sign-in and download tests.
+# Mock OIDC and content endpoints for the HTTP remote's sign-in and download tests; the search,
+# feed and admin calls are tested against the real `/v1` router over the application's fakes,
+# served in process.
 axum.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
+rustdrive-http.workspace = true
 # The compose smoke test (`tests/e2e_smoke.rs`) checks the uploaded bytes.
 sha2.workspace = true
 tempfile.workspace = true

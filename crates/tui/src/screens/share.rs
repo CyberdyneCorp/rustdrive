@@ -44,6 +44,17 @@ pub struct State {
 /// Numbers the modal's requests, so a late reply is recognised.
 pub type Request = u64;
 
+impl State {
+    /// Clears the modal for a new session. The request counter moves on, so a reply to the
+    /// old session's request never matches a request of the next one.
+    pub fn forget(&mut self) {
+        *self = Self {
+            request: self.request + 1,
+            ..Self::default()
+        };
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Created {
     /// `Link` or `File request`.

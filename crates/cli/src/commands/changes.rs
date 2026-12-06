@@ -69,15 +69,14 @@ fn cursor_file(
     drive_id: Option<Uuid>,
 ) -> Result<CursorFile, Failure> {
     let label = drive_id.map(|id| id.to_string());
-    let default = CursorFile::default_for(tenant, label.as_deref()).ok_or_else(|| {
+    if let Some(dir) = &env.state {
+        return Ok(CursorFile::in_dir(dir, tenant, label.as_deref()));
+    }
+    CursorFile::default_for(tenant, label.as_deref()).ok_or_else(|| {
         Failure::new(
             Exit::Failure,
             "no home directory to keep the change-feed cursor in",
         )
-    })?;
-    Ok(match (&env.state, default.path().file_name()) {
-        (Some(dir), Some(name)) => CursorFile::new(dir.join(name)),
-        _ => default,
     })
 }
 

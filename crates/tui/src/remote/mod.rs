@@ -32,8 +32,8 @@ pub trait Remote: Send + Sync + fmt::Debug {
     /// The children of a folder the caller can read.
     async fn list_folder(&self, folder: Uuid) -> RemoteResult<Vec<RemoteEntry>>;
 
-    // Content and sharing have no default answers: an implementation that leaves one out
-    // (such as `HttpRemote` missing a forward to `http::content` or `http::sharing`) does not
+    // Content, sharing, search, feed and admin have no default answers: an implementation that
+    // leaves one out (such as `HttpRemote` missing a forward to `http::content`) does not
     // compile, instead of answering "not supported" at run time.
 
     // Content (preview).
@@ -77,9 +77,28 @@ pub trait Remote: Send + Sync + fmt::Debug {
     /// Closes a file request: its link stops accepting uploads; uploaded files stay.
     async fn close_file_request(&self, request: Uuid) -> RemoteResult<()>;
 
+    // Search, feed and admin (the palette stream): search, activity and audit verify.
+
+    /// The first page of files and folders matching a filter-language query, from every drive
+    /// and share the caller reads (`GET /v1/files?q=`).
+    async fn search(&self, query: &str) -> RemoteResult<SearchPage>;
+
+    /// The next change-feed events after the activity feed's persisted cursor (decision
+    /// D-4c.7 C10), waiting while the feed is quiet. The same events come back until
+    /// [`Remote::commit_activity`], so a restart in between loses nothing. An empty batch
+    /// means nothing arrived for a while: ask again.
+    async fn next_activity(&self) -> RemoteResult<ActivityBatch>;
+
+    /// Persists the cursor after the batch [`Remote::next_activity`] handed out last.
+    async fn commit_activity(&self) -> RemoteResult<()>;
+
+    /// Runs server-side audit-log verification (`POST /v1/admin/audit/verify`); needs
+    /// `drive.admin.audit`, which the server enforces.
+    async fn verify_audit(&self) -> RemoteResult<AuditReport>;
+
     // The calls below have default answers ([`unsupported`]), so a test double that covers one
     // area (such as a remote that panics on listings) implements only that area and the
-    // required content and sharing calls above.
+    // required calls above.
 
     // Files (browser): the local pane. The local disk is reached through the remote too, so
     // the tests replace both with the fake.
@@ -285,6 +304,73 @@ pub struct Step {
     pub offset: u64,
     /// The transfer is complete: the file exists at its destination.
     pub complete: bool,
+}
+
+/// One page of search results.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchPage {
+    pub hits: Vec<SearchHit>,
+    /// More results exist after this page.
+    pub more: bool,
+}
+
+/// One search result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: EntryKind,
+    /// Bytes of the current version; 0 for folders and shortcuts.
+    pub size: u64,
+    pub modified: OffsetDateTime,
+}
+
+/// What [`Remote::next_activity`] hands out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActivityBatch {
+    /// In commit order.
+    pub events: Vec<FeedEvent>,
+    /// The persisted cursor had expired, so the feed restarted at its end and the changes in
+    /// between are not delivered.
+    pub missed: bool,
+}
+
+/// One change-feed event on a node the caller can read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedEvent {
+    /// The event kind, such as `file.renamed` or `file_request.upload_received`.
+    pub kind: String,
+    pub at: OffsetDateTime,
+    /// The subject who made the change; `None` for system changes.
+    pub actor: Option<String>,
+    pub file_id: Option<Uuid>,
+    /// The node's name (the new one for a rename), when the event carries it.
+    pub name: Option<String>,
+    /// Set for `file_request.upload_received`: a notification for the request's owner.
+    pub upload: Option<UploadReceived>,
+}
+
+/// A file arrived through one of the caller's file requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadReceived {
+    /// The name the uploader gave, shown as given.
+    pub uploader: String,
+    /// The uploader was signed in; `false` for anonymous uploads.
+    pub verified: bool,
+    pub size: u64,
+}
+
+/// The outcome of audit-log verification.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditReport {
+    pub ok: bool,
+    pub entries_checked: u64,
+    pub checkpoints_checked: u64,
+    /// The last sequence number verified.
+    pub checked_through: Option<i64>,
+    /// The first sequence number whose hash or checkpoint signature fails.
+    pub first_failed_seq: Option<i64>,
+    pub reason: Option<String>,
 }
 
 /// A failed remote call, classified the way the UI reacts to it.

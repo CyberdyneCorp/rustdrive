@@ -717,6 +717,7 @@ mod tests {
             resume: resume.clone(),
             queue_file: dir.path().join("tui-queue.json"),
             start_dir: dir.path().to_owned(),
+            state_dir: Some(dir.path().join("state")),
         })
         .unwrap();
 

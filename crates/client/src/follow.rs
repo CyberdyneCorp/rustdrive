@@ -91,6 +91,12 @@ impl CursorFile {
         local_files::rustdrive_path(BaseDir::State, &cursor_file_name(tenant, label)).map(Self::new)
     }
 
+    /// [`CursorFile::default_for`]'s file name in `dir` instead of the default state directory
+    /// (tests, and callers that keep their state elsewhere).
+    pub fn in_dir(dir: &Path, tenant: &str, label: Option<&str>) -> Self {
+        Self::new(dir.join(cursor_file_name(tenant, label)))
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -258,6 +264,8 @@ mod tests {
         assert_eq!(cursor_file_name("t-1", None), "cursor-t-1");
         assert_eq!(cursor_file_name("t-1", Some("tui")), "cursor-t-1-tui");
         assert_eq!(cursor_file_name("../etc", Some("a/b")), "cursor-___etc-a_b");
+        let file = CursorFile::in_dir(Path::new("/state"), "t-1", Some("tui"));
+        assert_eq!(file.path(), Path::new("/state/cursor-t-1-tui"));
     }
 
     #[test]

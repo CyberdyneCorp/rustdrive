@@ -73,6 +73,7 @@ fn config(dir: &Path, env: &Env, store: &Arc<dyn TokenStore>) -> HttpConfig {
         resume: ResumeCache::new(cache.join("uploads.json")),
         queue_file: cache.join("tui-queue.json"),
         start_dir: dir.join("local"),
+        state_dir: Some(dir.join("state")),
     }
 }
 
