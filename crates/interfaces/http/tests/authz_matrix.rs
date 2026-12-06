@@ -1441,6 +1441,65 @@ fn product_rows() -> Vec<ProductRow> {
             },
         ),
     ]
+    .into_iter()
+    .chain(hook_product_rows())
+    .collect()
+}
+
+/// Phase 5 hook administration (`drive.admin.hooks`): unknown IDs reach the use case and are
+/// 404.
+fn hook_product_rows() -> Vec<ProductRow> {
+    let r = |op, allowed, call| ProductRow {
+        op,
+        permission: Permission::AdminHooks,
+        allowed,
+        call,
+    };
+    let strict = Allowed::Success;
+    let unknown = Allowed::Or(&[404]);
+    vec![
+        r("uploadHookComponent", strict, || {
+            Call::new(Method::POST, "/v1/hooks?name=probe")
+                .header("content-type", "application/wasm")
+                .bytes(b"\0asm")
+        }),
+        r("listHookComponents", strict, || Call::get("/v1/hooks")),
+        r("getHookComponent", unknown, || {
+            Call::get("/v1/hooks/00000000-0000-0000-0000-00000000beef")
+        }),
+        r("testHookComponent", unknown, || {
+            Call::new(
+                Method::POST,
+                "/v1/hooks/00000000-0000-0000-0000-00000000beef/test?name=a.txt",
+            )
+            .bytes(b"sample")
+        }),
+        r("listHookRuns", unknown, || {
+            Call::get("/v1/hooks/00000000-0000-0000-0000-00000000beef/runs")
+        }),
+        r("listHookBindings", strict, || {
+            Call::get("/v1/hook-bindings")
+        }),
+        r("createHookBinding", unknown, || {
+            Call::new(Method::POST, "/v1/hook-bindings").json(json!({
+                "componentId": "00000000-0000-0000-0000-00000000beef",
+                "trigger": "pre_commit"
+            }))
+        }),
+        r("updateHookBinding", unknown, || {
+            Call::new(
+                Method::PATCH,
+                "/v1/hook-bindings/00000000-0000-0000-0000-00000000beef",
+            )
+            .json(json!({"enabled": true}))
+        }),
+        r("deleteHookBinding", unknown, || {
+            Call::new(
+                Method::DELETE,
+                "/v1/hook-bindings/00000000-0000-0000-0000-00000000beef",
+            )
+        }),
+    ]
 }
 
 /// Tenant-wide and caller-scoped operations whose rule is the caller's role, not a permission
@@ -1673,9 +1732,9 @@ const PHASE_4A_STUBS: [&str; 3] = [
 ];
 
 /// Phase-5 contract stubs answering 501 once the caller passes its scope and permission
-/// (tested in `phase5_stubs.rs`). W2-SSE, W2-WEBHOOKS, W2-HOOK-ADMIN and W2-EGRESS each replace
+/// (tested in `phase5_stubs.rs`). W2-SSE, W2-WEBHOOKS and W2-EGRESS each replace
 /// their operations with rows when they implement them.
-const PHASE_5_STUBS: [&str; 19] = [
+const PHASE_5_STUBS: [&str; 10] = [
     "watchChanges",
     "listWebhooks",
     "createWebhook",
@@ -1684,15 +1743,6 @@ const PHASE_5_STUBS: [&str; 19] = [
     "deleteWebhook",
     "listWebhookDeliveries",
     "replayWebhook",
-    "uploadHookComponent",
-    "listHookComponents",
-    "getHookComponent",
-    "testHookComponent",
-    "listHookRuns",
-    "listHookBindings",
-    "createHookBinding",
-    "updateHookBinding",
-    "deleteHookBinding",
     "getEgressAllowlist",
     "putEgressAllowlist",
 ];

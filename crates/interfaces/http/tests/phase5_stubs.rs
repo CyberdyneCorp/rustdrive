@@ -50,8 +50,6 @@ enum Needs {
     Read,
     /// `rustdrive:write` and `drive.webhooks.manage`.
     ManageWebhooks,
-    /// `rustdrive:admin` and `drive.admin.hooks`.
-    AdminHooks,
     /// `rustdrive:admin` (the admin role is checked by the use case).
     Admin,
 }
@@ -79,10 +77,9 @@ fn with_body(mut op: Op, body: Value) -> Op {
     op
 }
 
+/// The hook components and bindings are implemented (W2-HOOK-ADMIN, `hooks.rs`).
 fn operations() -> Vec<Op> {
-    let mut ops = webhook_operations();
-    ops.extend(hook_operations());
-    ops
+    webhook_operations()
 }
 
 /// The change stream, the webhooks and the egress allowlist.
@@ -147,69 +144,6 @@ fn webhook_operations() -> Vec<Op> {
     ]
 }
 
-/// The hook components and bindings.
-fn hook_operations() -> Vec<Op> {
-    use Needs::AdminHooks;
-    let binding = json!({"componentId": ID, "trigger": "pre_commit"});
-    vec![
-        op(
-            "uploadHookComponent",
-            Method::POST,
-            "/v1/hooks?name=exif_extractor",
-            AdminHooks,
-        ),
-        op("listHookComponents", Method::GET, "/v1/hooks", AdminHooks),
-        op(
-            "getHookComponent",
-            Method::GET,
-            "/v1/hooks/{id}",
-            AdminHooks,
-        ),
-        op(
-            "testHookComponent",
-            Method::POST,
-            "/v1/hooks/{id}/test?name=a.pdf",
-            AdminHooks,
-        ),
-        op(
-            "listHookRuns",
-            Method::GET,
-            "/v1/hooks/{id}/runs",
-            AdminHooks,
-        ),
-        op(
-            "listHookBindings",
-            Method::GET,
-            "/v1/hook-bindings",
-            AdminHooks,
-        ),
-        with_body(
-            op(
-                "createHookBinding",
-                Method::POST,
-                "/v1/hook-bindings",
-                AdminHooks,
-            ),
-            binding,
-        ),
-        with_body(
-            op(
-                "updateHookBinding",
-                Method::PATCH,
-                "/v1/hook-bindings/{id}",
-                AdminHooks,
-            ),
-            json!({"enabled": true}),
-        ),
-        op(
-            "deleteHookBinding",
-            Method::DELETE,
-            "/v1/hook-bindings/{id}",
-            AdminHooks,
-        ),
-    ]
-}
-
 async fn call(op: &Op, bearer: Option<&str>) -> (StatusCode, Value) {
     let mut builder = Request::builder()
         .method(op.method.clone())
@@ -241,14 +175,9 @@ fn the_table_covers_every_phase_five_operation() {
         .unwrap()
         .iter()
         .filter(|(path, _)| {
-            [
-                "/v1/changes/watch",
-                "/v1/webhooks",
-                "/v1/hook",
-                "/v1/admin/egress",
-            ]
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
+            ["/v1/changes/watch", "/v1/webhooks", "/v1/admin/egress"]
+                .iter()
+                .any(|prefix| path.starts_with(prefix))
         })
         .flat_map(|(_, item)| item.as_object().unwrap().values())
         .map(|op| op["operationId"].as_str().unwrap())
@@ -285,7 +214,7 @@ async fn scopes_and_permissions_are_checked_before_the_stub() {
         let (member_code, reader_code) = match op.needs {
             Needs::Read => ("not_implemented", "not_implemented"),
             Needs::ManageWebhooks => ("forbidden", "insufficient_scope"),
-            Needs::AdminHooks | Needs::Admin => ("insufficient_scope", "insufficient_scope"),
+            Needs::Admin => ("insufficient_scope", "insufficient_scope"),
         };
         assert_eq!(member_body["code"], member_code, "{} as member", op.id);
         assert_eq!(reader_body["code"], reader_code, "{} as reader", op.id);
