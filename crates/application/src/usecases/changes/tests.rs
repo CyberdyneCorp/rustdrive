@@ -34,6 +34,7 @@ async fn list(world: &FakeWorld, who: &str, after: EventSeq) -> ChangePage {
         after,
         drive: None,
         limit: DEFAULT_PAGE_SIZE,
+        kinds: None,
     };
     list_changes(&world.services, &world.ctx(who), &cmd)
         .await
@@ -67,6 +68,34 @@ async fn resume_after_disconnect_returns_the_changes_in_commit_order() {
     let caught_up = list(&world, "alice", page.next.seq).await;
     assert_eq!(caught_up.events, []);
     assert_eq!(caught_up.next, page.next);
+}
+
+#[tokio::test]
+async fn a_kinds_filter_skips_other_kinds_and_still_advances() {
+    let world = FakeWorld::new();
+    let (_, root) = world.personal_drive("alice").await;
+    let renamed = rename(&world, &root, "alice", "a").await;
+    let trashed = NewEvent::new(
+        world.tenant(),
+        EventKind::FileTrashed,
+        Some(SubjectId::new("alice")),
+    )
+    .node(&root);
+    let last = append(&world, trashed).await;
+    let cmd = ListChanges {
+        after: EventSeq(0),
+        drive: None,
+        limit: DEFAULT_PAGE_SIZE,
+        kinds: Some(BTreeSet::from([EventKind::FileRenamed])),
+    };
+
+    let page = list_changes(&world.services, &world.ctx("alice"), &cmd)
+        .await
+        .unwrap();
+
+    assert_eq!(seqs(&page), [renamed]);
+    assert_eq!(page.next.seq, last, "the skipped kind is passed over");
+    assert!(page.up_to_date);
 }
 
 #[tokio::test]
@@ -154,6 +183,7 @@ async fn pages_resume_where_the_previous_one_stopped() {
         after: EventSeq(0),
         drive: None,
         limit: 2,
+        kinds: None,
     };
     let mut seen = Vec::new();
     let mut sizes = Vec::new();
@@ -189,6 +219,7 @@ async fn the_drive_filter_returns_one_drive_and_needs_read_access() {
         after: EventSeq(0),
         drive: Some(drive),
         limit: 10,
+        kinds: None,
     };
     let page = list_changes(&world.services, &ctx, &cmd(team.id))
         .await
@@ -229,6 +260,7 @@ async fn page_sizes_are_clamped() {
         after: EventSeq(0),
         drive: None,
         limit: 0,
+        kinds: None,
     };
     let page = list_changes(&world.services, &world.ctx("alice"), &cmd)
         .await
@@ -285,6 +317,7 @@ async fn a_position_is_as_old_as_the_backlog_it_points_into() {
         after: EventSeq(0),
         drive: None,
         limit: 1,
+        kinds: None,
     };
     let full = list_changes(&world.services, &ctx, &cmd).await.unwrap();
     assert_eq!(
@@ -328,6 +361,7 @@ mod shared_access {
             after,
             drive: None,
             limit,
+            kinds: None,
         };
         list_changes(&world.services, &world.ctx(who), &cmd)
             .await

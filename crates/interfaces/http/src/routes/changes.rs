@@ -68,6 +68,7 @@ pub(crate) async fn list_changes(
         after: cursors.verify(&ctx, &query.cursor)?,
         drive: query.drive_id.map(DriveId::from_uuid),
         limit: query.page_size.unwrap_or(DEFAULT_PAGE_SIZE),
+        kinds: None,
     };
     let page = uc::list_changes(&app.services, &ctx, &cmd).await?;
     Ok(Json(ChangeList {
