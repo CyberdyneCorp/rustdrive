@@ -169,6 +169,43 @@ async fn a_commit_publishes_its_highest_seq_and_a_rollback_nothing() {
     assert!(quiet.is_err(), "nothing for the rollback: {quiet:?}");
 }
 
+/// Task 1.1 of phase 5: a commit on one node's connection wakes a listener on another node
+/// within a second, and one listener connection serves every subscriber of a process.
+#[tokio::test]
+async fn a_commit_wakes_another_node_within_a_second_over_one_listener() {
+    let Some(test) = fresh_db().await else {
+        return;
+    };
+    let db = &test.db;
+    let tenant = seed_tenant(db, 1).await;
+    let uow = PgUnitOfWork::new(db).with_bus(Arc::new(PgEventBus::new(db)));
+    let node = PgEventBus::new(&connect(&test.url));
+    let mut subscribers = Vec::new();
+    for _ in 0..3 {
+        subscribers.push(node.subscribe().await.unwrap());
+    }
+
+    let mut admin = sqlx::PgConnection::connect(&test.url).await.unwrap();
+    let listeners: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity
+         WHERE datname = current_database() AND pid <> pg_backend_pid()
+           AND query LIKE '%LISTEN%rustdrive_events%'",
+    )
+    .fetch_one(&mut admin)
+    .await
+    .unwrap();
+    assert_eq!(listeners, 1, "three subscribers, one listener connection");
+
+    let (tx, seq) = append(&uow, tenant, EventKind::FileRenamed).await;
+    let committed = std::time::Instant::now();
+    tx.commit().await.unwrap();
+    for wakeups in &mut subscribers {
+        let wake = tokio::time::timeout(Duration::from_secs(1), wakeups.next()).await;
+        assert_eq!(wake.expect("woken within 1 s"), Some(Wake::Committed(seq)));
+    }
+    assert!(committed.elapsed() < Duration::from_secs(1));
+}
+
 #[tokio::test]
 async fn a_dropped_listener_reconnects_and_asks_for_a_resync() {
     let Some(test) = fresh_db().await else {
