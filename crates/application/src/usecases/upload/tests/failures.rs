@@ -282,6 +282,9 @@ async fn a_refused_resumable_commit_copies_nothing_however_often_it_is_retried()
     assert_eq!(stored.state, UploadState::Committing);
 }
 
+/// Pins the interim behaviour: a rejected upload stays committing with its staging, so a
+/// retry re-runs the hooks. TODO(W2-HOOK-PIPELINE): decision C17 aborts a rejected upload
+/// through the terminate path; rewrite this test then.
 #[tokio::test]
 async fn a_rejected_resumable_commit_copies_nothing_and_commits_on_retry() {
     let env = env().await;

@@ -35,6 +35,8 @@ pub(crate) async fn enqueue(
         kind: PostCommitJob::KIND.to_owned(),
         payload: json!({ "node": node.id.to_string(), "version": version.id.to_string() }),
         run_at: s.clock.now(),
+        // The kind's limit alone (`jobs.max_attempts` unless the kind overrides it): the first
+        // claim lowers this to it, then the job is dead-lettered.
         max_attempts: u32::MAX,
         dedup_key: Some(version.id.to_string()),
     };
@@ -42,8 +44,9 @@ pub(crate) async fn enqueue(
     Ok(())
 }
 
-/// The `hook.post_commit` job handler. Placeholder until W2-HOOK-PIPELINE writes it: every job is retried, so
-/// nothing enqueued before then is dropped silently (nothing enqueues one yet).
+/// The `hook.post_commit` job handler. Placeholder until W2-HOOK-PIPELINE writes it: every job
+/// is retried up to the kind's attempt limit, then dead-lettered (an admin can requeue it),
+/// so nothing enqueued before then is dropped silently.
 #[derive(Debug, Default)]
 pub struct PostCommitJob;
 

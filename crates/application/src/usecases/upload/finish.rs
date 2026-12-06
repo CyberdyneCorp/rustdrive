@@ -86,7 +86,8 @@ async fn clean_up(s: &Services, ready: &Ready, unused_copy: bool) {
 }
 
 /// The pre-commit hooks over the staged content, with no transaction open. A rejection
-/// leaves the upload committing with its staged content (W2-HOOK-PIPELINE aborts it).
+/// leaves the upload committing with its staged content, so a retry runs the hooks again.
+/// TODO(W2-HOOK-PIPELINE): abort a rejected upload through the terminate path (C17).
 async fn run_hooks(
     s: &Services,
     ctx: &RequestContext,

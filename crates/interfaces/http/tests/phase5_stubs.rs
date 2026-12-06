@@ -300,7 +300,7 @@ async fn scopes_and_permissions_are_checked_before_the_stub() {
 }
 
 #[tokio::test]
-async fn the_change_stream_resumes_from_last_event_id_across_origins() {
+async fn cors_allows_last_event_id_on_the_change_stream() {
     let origin = rustdrive_http::cors::parse_origin("https://app.example.com").unwrap();
     let cors = rustdrive_http::cors::layer(&[origin]).unwrap();
     let app = app().layer(cors);
