@@ -28,6 +28,9 @@ Every query of the `AuthzPort` and of every repository is scoped to the caller's
 | `drive.admin.metadata_schemas` | Register metadata schemas (`POST /v1/metadata-schemas`, phase 3) | yes | no | no |
 | `drive.webhooks.manage` | Create, update, delete and replay webhook subscriptions (`/v1/webhooks`, phase 5) | yes | no | no |
 | `drive.admin.hooks` | Upload, bind and test upload hooks (`/v1/hooks`, `/v1/hook-bindings`, phase 5) | yes | no | no |
+| `drive.storage.pin_ipfs` | Pin and unpin a file's encrypted blob on IPFS (`/v1/files/{fileId}/ipfs/pin`, phase 6); also needs `write` access to the file | yes | no | no |
+| `drive.storage.arweave_upload` | Archive a file's encrypted blob, or an anchor-only proof, to Arweave, charged to tenant credits (`/v1/files/{fileId}/arweave`, phase 6); also needs `write` access to the file | yes | no | no |
+| `drive.site.publish` | Publish, republish and unpublish a folder as a public website, the one way plaintext leaves Rustdrive (`/v1/folders/{folderId}/site`, phase 6); also needs `manage` access to the folder | yes | no | no |
 
 A token's `org_permissions` can grant any of them on top of the table. A caller without the permission gets **403** `forbidden` and an `authz.denied` event (below).
 

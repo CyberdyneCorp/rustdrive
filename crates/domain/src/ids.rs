@@ -139,6 +139,22 @@ uuid_id!(
     /// One recorded run of a hook (phase 5).
     HookRunId
 );
+uuid_id!(
+    /// One file version's IPFS pin record (phase 6, decision C2).
+    PinId
+);
+uuid_id!(
+    /// One file version's Arweave archive record (phase 6, decisions C2 and C10).
+    ArchiveId
+);
+uuid_id!(
+    /// A published site: one per folder at a time (phase 6, decision C15).
+    SiteId
+);
+uuid_id!(
+    /// One immutable snapshot of a site's folder (phase 6, decision C15).
+    SnapshotId
+);
 
 macro_rules! text_id {
     ($(#[$doc:meta])* $name:ident) => {

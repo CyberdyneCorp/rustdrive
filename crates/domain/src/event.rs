@@ -34,7 +34,7 @@ pub enum FeedVisibility {
 
 macro_rules! event_kinds {
     ($($variant:ident => $name:literal, $visibility:ident, $audited:literal;)*) => {
-        /// Every event kind phases 1 to 5 write. The wire name is stable.
+        /// Every event kind phases 1 to 6 write. The wire name is stable.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum EventKind {
             $($variant,)*
@@ -164,6 +164,22 @@ event_kinds! {
     HookBindingDeleted => "hook_binding.deleted", Hidden, true;
     HookCompleted => "hook.completed", Readers, false;
     HookFailed => "hook.failed", Readers, false;
+    // Phase 6 (C4): pins and archives are in the feed for readers of the file, site changes for
+    // readers of the folder; settings and credit grants are audited and hidden. Events never
+    // carry file content, plaintext hashes or wallet data. Checkpoint anchors write no event.
+    IpfsPinRequested => "ipfs.pin_requested", Readers, true;
+    IpfsPinned => "ipfs.pinned", Readers, true;
+    IpfsPinFailed => "ipfs.pin_failed", Readers, false;
+    IpfsUnpinned => "ipfs.unpinned", Readers, true;
+    ArweaveArchiveRequested => "arweave.archive_requested", Readers, true;
+    ArweaveConfirmed => "arweave.confirmed", Readers, true;
+    ArweaveFailed => "arweave.failed", Readers, true;
+    SitePublished => "site.published", Readers, true;
+    SiteUnpublished => "site.unpublished", Readers, true;
+    SitePublishFailed => "site.publish_failed", Readers, true;
+    TenantRemotePinningUpdated => "tenant.remote_pinning_updated", Hidden, true;
+    AuditAnchoringUpdated => "audit.anchoring_updated", Hidden, true;
+    CreditsGranted => "credits.granted", Hidden, true;
 }
 
 impl fmt::Display for EventKind {
@@ -437,6 +453,36 @@ mod tests {
             let kind = EventKind::parse(name).unwrap();
             assert_eq!(kind.feed_visibility(), FeedVisibility::Readers, "{name}");
             assert!(!kind.always_audited(), "{name}");
+        }
+    }
+
+    #[test]
+    fn phase_six_kinds_follow_decision_c4() {
+        let feed = [
+            ("ipfs.pin_requested", true),
+            ("ipfs.pinned", true),
+            ("ipfs.pin_failed", false),
+            ("ipfs.unpinned", true),
+            ("arweave.archive_requested", true),
+            ("arweave.confirmed", true),
+            ("arweave.failed", true),
+            ("site.published", true),
+            ("site.unpublished", true),
+            ("site.publish_failed", true),
+        ];
+        for (name, audited) in feed {
+            let kind = EventKind::parse(name).unwrap();
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Readers, "{name}");
+            assert_eq!(kind.always_audited(), audited, "{name}");
+        }
+        for name in [
+            "tenant.remote_pinning_updated",
+            "audit.anchoring_updated",
+            "credits.granted",
+        ] {
+            let kind = EventKind::parse(name).unwrap();
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden, "{name}");
+            assert!(kind.always_audited(), "{name}");
         }
     }
 
