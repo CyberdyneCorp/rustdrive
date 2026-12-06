@@ -36,6 +36,12 @@ pub mod s3_multipart;
 pub mod egress;
 pub mod hooks;
 pub mod webhooks;
+// Phase 6 (decentralized storage and publishing).
+pub mod anchoring;
+pub mod arweave;
+pub mod credits;
+pub mod ipfs;
+pub mod sites;
 
 use std::sync::Arc;
 use std::time::Duration;

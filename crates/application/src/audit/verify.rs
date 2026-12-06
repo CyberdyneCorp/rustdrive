@@ -80,6 +80,8 @@ pub struct VerifyReport {
     /// First sequence whose hash, link or checkpoint fails; `None` when the chain is intact.
     pub first_failed_seq: Option<i64>,
     pub reason: Option<String>,
+    /// The anchor step (phase 6, decision C14); `None` when it did not run.
+    pub anchors: Option<super::anchors::AnchorReport>,
 }
 
 impl VerifyReport {
