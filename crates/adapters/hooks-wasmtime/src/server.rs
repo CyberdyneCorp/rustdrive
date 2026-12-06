@@ -25,8 +25,9 @@ use crate::run::RunInput;
 use crate::runtime::{Runtime, is_sha256, sha256_hex};
 use crate::validate::HookPre;
 
-/// How long a new connection may stay silent before its `Hello`.
-pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a caller may stay silent before its run starts: before its `Hello`, its request,
+/// the `Component` answer and each `ComponentPart`. Once the run starts, its budget bounds it.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The pause after a failed accept, so a lasting failure (out of file descriptors) does not
 /// spin.
@@ -52,8 +53,9 @@ pub const DEFAULT_CACHE_ENTRIES: usize = 64;
 pub struct ServerSettings {
     /// `hooks.token`: a caller must present it in `Hello`. An empty token accepts no one.
     pub token: String,
-    /// A connection without a `Hello` after this long is refused and closed.
-    pub hello_timeout: Duration,
+    /// A caller silent this long before its run starts is refused and the connection closed
+    /// (see [`IDLE_TIMEOUT`]).
+    pub idle_timeout: Duration,
     /// The largest component accepted, for validation or a run.
     pub max_component_bytes: u64,
     /// How many compiled components stay cached.
@@ -65,7 +67,7 @@ pub struct ServerSettings {
 impl fmt::Debug for ServerSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerSettings")
-            .field("hello_timeout", &self.hello_timeout)
+            .field("idle_timeout", &self.idle_timeout)
             .field("max_component_bytes", &self.max_component_bytes)
             .field("compiled_cache_entries", &self.compiled_cache_entries)
             .field("ceilings", &self.ceilings)
@@ -78,7 +80,7 @@ impl ServerSettings {
     pub fn new(token: impl Into<String>) -> Self {
         Self {
             token: token.into(),
-            hello_timeout: HELLO_TIMEOUT,
+            idle_timeout: IDLE_TIMEOUT,
             max_component_bytes: DEFAULT_MAX_COMPONENT_BYTES,
             compiled_cache_entries: DEFAULT_CACHE_ENTRIES,
             ceilings: DEFAULT_CEILINGS,
@@ -150,7 +152,7 @@ where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut link: BoxLink = Box::new(worker(io));
-    let Ok(first) = tokio::time::timeout(settings.hello_timeout, link.recv()).await else {
+    let Some(first) = within(&mut link, settings.idle_timeout).await else {
         return refuse(&mut link, "no hello in time").await;
     };
     let refusal = match first? {
@@ -161,7 +163,10 @@ where
     if let Some(reason) = refusal {
         return refuse(&mut link, reason).await;
     }
-    match link.recv().await? {
+    let Some(request) = within(&mut link, settings.idle_timeout).await else {
+        return refuse(&mut link, "no request in time").await;
+    };
+    match request? {
         Some(CallerMessage::Validate { size }) => validate(link, settings, runtime, size).await,
         Some(CallerMessage::Run {
             sha256,
@@ -182,6 +187,14 @@ where
     }
 }
 
+/// The caller's next message, waited for at most `wait`; `None` when the caller stays silent.
+async fn within(
+    link: &mut BoxLink,
+    wait: Duration,
+) -> Option<Result<Option<CallerMessage>, CodecError>> {
+    tokio::time::timeout(wait, link.recv()).await.ok()
+}
+
 /// Why a hello is refused, if it is.
 fn hello(settings: &ServerSettings, version: u32, token: &str) -> Option<&'static str> {
     if version != PROTOCOL_VERSION {
@@ -196,7 +209,7 @@ async fn validate(
     runtime: &Runtime,
     size: u64,
 ) -> Result<(), CodecError> {
-    let wasm = match receive_component(&mut link, size, settings.max_component_bytes).await? {
+    let wasm = match receive_component(&mut link, settings, size).await? {
         Ok(wasm) => wasm,
         Err(reason) => return refuse(&mut link, &reason).await,
     };
@@ -248,10 +261,15 @@ async fn fetch_component(
     sha256: &str,
 ) -> Result<Loaded, CodecError> {
     link.send(WorkerMessage::NeedComponent).await?;
-    let Some(CallerMessage::Component { size }) = link.recv().await? else {
+    let Some(answer) = within(link, settings.idle_timeout).await else {
+        return Ok(Loaded::Refuse(
+            "the component did not arrive in time".into(),
+        ));
+    };
+    let Some(CallerMessage::Component { size }) = answer? else {
         return Ok(Loaded::Refuse("expected the component".into()));
     };
-    let wasm = match receive_component(link, size, settings.max_component_bytes).await? {
+    let wasm = match receive_component(link, settings, size).await? {
         Ok(wasm) => wasm,
         Err(reason) => return Ok(Loaded::Refuse(reason)),
     };
@@ -269,14 +287,14 @@ async fn fetch_component(
     })
 }
 
-/// A component announced with `size`, from its `ComponentPart`s; `Err` with the reason to
-/// refuse the caller.
+/// A component announced with `size`, from its `ComponentPart`s, each within the idle timeout;
+/// `Err` with the reason to refuse the caller.
 async fn receive_component(
     link: &mut BoxLink,
+    settings: &ServerSettings,
     size: u64,
-    max: u64,
 ) -> Result<Result<Bytes, String>, CodecError> {
-    let mut assembler = match Assembler::new(size, max) {
+    let mut assembler = match Assembler::new(size, settings.max_component_bytes) {
         Ok(assembler) => assembler,
         Err(err) => return Ok(Err(err.to_string())),
     };
@@ -284,7 +302,10 @@ async fn receive_component(
         return Ok(Ok(Bytes::new()));
     }
     loop {
-        let Some(CallerMessage::ComponentPart { data }) = link.recv().await? else {
+        let Some(next) = within(link, settings.idle_timeout).await else {
+            return Ok(Err("the component did not arrive in time".into()));
+        };
+        let Some(CallerMessage::ComponentPart { data }) = next? else {
             return Ok(Err("expected a component part".into()));
         };
         match assembler.push(&data) {
@@ -315,7 +336,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let settings = Arc::new(ServerSettings {
-            hello_timeout: Duration::from_millis(200),
+            idle_timeout: Duration::from_millis(200),
             ..ServerSettings::new("s3cret")
         });
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
@@ -435,11 +456,74 @@ mod tests {
         );
     }
 
+    /// Sends `messages`, then stays silent: the server's answers until it closes.
+    async fn go_silent(
+        addr: std::net::SocketAddr,
+        messages: Vec<CallerMessage>,
+    ) -> Vec<WorkerMessage> {
+        let mut framed = caller(TcpStream::connect(addr).await.unwrap());
+        for message in messages {
+            framed.send(message).await.unwrap();
+        }
+        let mut answers = Vec::new();
+        let read_all = async {
+            while let Some(Ok(answer)) = framed.next().await {
+                answers.push(answer);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), read_all)
+            .await
+            .expect("the server gives up on a silent caller");
+        answers
+    }
+
+    fn refused(reason: &str) -> WorkerMessage {
+        WorkerMessage::Refused {
+            reason: reason.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_caller_silent_before_its_run_is_refused_at_every_step() {
+        let (addr, _stop) = start().await;
+        let after_hello = go_silent(addr, vec![hello("s3cret")]).await;
+        assert_eq!(after_hello, [refused("no request in time")]);
+
+        let validate = CallerMessage::Validate { size: 8 };
+        let mid_component = go_silent(addr, vec![hello("s3cret"), validate, part(b"half")]).await;
+        assert_eq!(
+            mid_component,
+            [refused("the component did not arrive in time")]
+        );
+
+        let run = CallerMessage::Run {
+            sha256: "0".repeat(64),
+            trigger: WireTrigger::PreCommit,
+            file: WireFile {
+                node_id: "n".into(),
+                version_id: "v".into(),
+                name: "a".into(),
+                mime: "text/plain".into(),
+                size: 1,
+                path: "/a".into(),
+            },
+            limits: DEFAULT_CEILINGS,
+        };
+        let no_component = go_silent(addr, vec![hello("s3cret"), run]).await;
+        assert_eq!(
+            no_component,
+            [
+                WorkerMessage::NeedComponent,
+                refused("the component did not arrive in time")
+            ]
+        );
+    }
+
     #[test]
     fn an_empty_token_accepts_no_one() {
         let settings = ServerSettings::new("");
         assert!(!settings.accepts(""));
-        assert_eq!(settings.hello_timeout, HELLO_TIMEOUT);
+        assert_eq!(settings.idle_timeout, IDLE_TIMEOUT);
         assert_eq!(settings.ceilings, DEFAULT_CEILINGS);
         assert!(ServerSettings::new("s3cret").accepts("s3cret"));
     }
