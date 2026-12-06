@@ -317,6 +317,35 @@ async fn someone_elses_subscription_is_not_found() {
 }
 
 #[tokio::test]
+async fn an_admin_cannot_retarget_or_refilter_someone_elses_subscription() {
+    let api = api().await;
+    let id = api
+        .subscribe(json!({"folderIds": [api.folder.id.to_string()]}))
+        .await;
+    let path = format!("/v1/webhooks/{id}");
+    let (_, before) = api.call(Method::GET, &path, ALICE, None).await;
+    let patches = [
+        json!({"targetUrl": "https://attacker.example.net/steal"}),
+        json!({"filter": {}}),
+        json!({"targetUrl": "https://attacker.example.net/steal", "active": false}),
+    ];
+    for patch in patches {
+        let (status, body) = api.call(Method::PATCH, &path, ADMIN, Some(patch)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["code"], "not_found");
+    }
+    let (_, after) = api.call(Method::GET, &path, ALICE, None).await;
+    assert_eq!(after, before, "nothing changed");
+    let updated = api.audited(EventKind::WebhookUpdated).await;
+    assert_eq!(updated.len(), 0, "no webhook.updated");
+
+    let disable = Some(json!({"active": false}));
+    let (status, body) = api.call(Method::PATCH, &path, ADMIN, disable).await;
+    assert_eq!(status, StatusCode::OK, "an admin may disable: {body}");
+    assert_eq!(body["status"], "disabled");
+}
+
+#[tokio::test]
 async fn every_change_is_audited_with_the_actor_and_the_subscription() {
     let api = api().await;
     let id = api.subscribe(json!({})).await;
@@ -410,6 +439,8 @@ async fn a_replay_redelivers_every_matching_event_after_the_cursor() {
     let path = format!("/v1/webhooks/{id}/replay?from={cursor}");
     let (status, body) = api.call(Method::POST, &path, ALICE, None).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let (status, body) = api.call(Method::POST, &path, ALICE, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "one replay at a time: {body}");
     run_replay_jobs(&api).await;
     let state = api.world.uow.state().await;
     let replayed: Vec<EventSeq> = state
@@ -488,13 +519,18 @@ async fn the_delivery_log_lists_attempts_newest_first_in_pages() {
     let api = api().await;
     let id = api.subscribe(json!({})).await;
     seed_delivery(&api, &id, 5, &[(1, false), (2, false), (3, true)]).await;
-    // Queued, not attempted yet: no line.
-    seed_delivery(&api, &id, 6, &[]).await;
+    // Queued, not attempted yet (as after a replay, the newest rows): no line, and they take
+    // no room on a page.
+    for seq in 6..9 {
+        seed_delivery(&api, &id, seq, &[]).await;
+    }
     let mut seen = Vec::new();
+    let mut page_sizes = Vec::new();
     let mut path = format!("/v1/webhooks/{id}/deliveries?pageSize=2");
     loop {
         let (status, body) = api.call(Method::GET, &path, ALICE, None).await;
         assert_eq!(status, StatusCode::OK, "{body}");
+        page_sizes.push(body["deliveries"].as_array().unwrap().len());
         for line in body["deliveries"].as_array().unwrap() {
             assert_eq!(line["kind"], "file.created");
             assert_eq!(line["fileId"], api.folder.id.to_string());
@@ -525,6 +561,7 @@ async fn the_delivery_log_lists_attempts_newest_first_in_pages() {
             (1, "failed".to_owned(), 503),
         ]
     );
+    assert_eq!(page_sizes, [2, 1], "full pages, no empty page");
     let (_, body) = api
         .call(
             Method::GET,
