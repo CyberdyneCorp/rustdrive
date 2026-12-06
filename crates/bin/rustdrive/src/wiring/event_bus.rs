@@ -88,11 +88,9 @@ mod tests {
         let url = "postgres://bus@127.0.0.1:1/dropped_bus_test";
         drop(event_bus(&lazy(url)));
         let key = DatabaseKey::of(&lazy(url));
-        let entry = buses().lock().unwrap().get(&key).cloned();
-        assert!(
-            entry.is_some_and(|weak| weak.upgrade().is_none()),
-            "the registry does not keep a bus alive"
-        );
+        // Another test's call may already have pruned the dead entry.
+        let entry = buses().lock().unwrap().get(&key).and_then(Weak::upgrade);
+        assert!(entry.is_none(), "the registry does not keep a bus alive");
 
         let second = event_bus(&lazy(url));
         let entry = buses().lock().unwrap().get(&key).and_then(Weak::upgrade);
