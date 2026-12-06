@@ -3,7 +3,9 @@
 //! outside the key's folder, each cell on a fresh world:
 //!
 //! - outside a folder-scoped key's folder, the object does not exist for the key: `404`
-//!   (`NoSuchKey`, `NoSuchUpload`), absent from listings, a delete that trashes nothing;
+//!   (`NoSuchKey`, `NoSuchUpload`), absent from listings, a delete that trashes nothing; a
+//!   `ListObjectsV2` whose prefix lies wholly outside the folder is `403 AccessDenied`
+//!   (access-keys spec, "Folder-scoped key reaches only its subtree");
 //! - a write through a read-only key is `403 AccessDenied`;
 //! - anything else succeeds, as for the unrestricted key.
 //!
@@ -184,7 +186,8 @@ impl Op {
 const NO_SUCH_KEY: Hidden = Hidden::Refused(404, Some("NoSuchKey"));
 const NO_SUCH_UPLOAD: Hidden = Hidden::Refused(404, Some("NoSuchUpload"));
 /// `GetObject` and `HeadObject` answer an unreadable key `403` whether or not it exists
-/// (s3-api spec, "Read without permission").
+/// (s3-api spec, "Read without permission"); so does a listing below a prefix outside the
+/// key's folder.
 const READ_DENIED: Hidden = Hidden::Refused(403, Some("AccessDenied"));
 
 fn bucket_ops() -> Vec<Op> {
@@ -212,7 +215,7 @@ fn read_ops() -> Vec<Op> {
         Op::read(
             "ListObjectsV2 (prefix)",
             |_, p| Call::get("/personal", &format!("list-type=2&prefix={}%2F", p.dir())),
-            Hidden::Unlisted,
+            READ_DENIED,
         )
         .marked(listed_key),
         Op::read(
@@ -577,8 +580,9 @@ fn expect_text(answer: &Answer, text: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------------------------
 // The world each cell runs in.
 
-/// Alice's personal drive with `in/a.txt` and `out/a.txt`, and an upload with one part at
-/// `in/m.bin` and at `out/m.bin`, all made with her unrestricted key.
+/// Alice's personal drive with `in/a.txt` and `out/a.txt` (each tagged and with user
+/// metadata), and an upload with one part at `in/m.bin` and at `out/m.bin`, all made with her
+/// unrestricted key.
 struct Fixture {
     folder: NodeId,
     /// Upload ID and the `ETag` of part 1, inside then outside.
@@ -610,7 +614,8 @@ struct Harness {
 struct State {
     nodes: Vec<rustdrive_domain::Node>,
     versions: usize,
-    metadata: usize,
+    /// Every metadata document, as sorted `Debug` strings (content, not only the count).
+    metadata: Vec<String>,
     uploads: usize,
     parts: Vec<String>,
     events: usize,
@@ -656,8 +661,16 @@ impl Harness {
         let full = self.issue(CredentialScope::UNRESTRICTED, 1);
         let mut uploads: [(String, String); 2] = Default::default();
         for (slot, place) in [Place::In, Place::Out].into_iter().enumerate() {
-            let put = Call::new("PUT", &object(place), "").body(place.dir().as_bytes());
+            // Tagged and with user metadata, so a refused tagging call that changed the
+            // documents would show in the snapshot.
+            let put = Call::new("PUT", &object(place), "")
+                .header("x-amz-meta-color", "blue")
+                .body(place.dir().as_bytes());
             assert_eq!(self.send(&put, &full).await.status, 200);
+            let tags = "<Tagging><TagSet><Tag><Key>seed</Key><Value>1</Value></Tag></TagSet>\
+                        </Tagging>";
+            let tag = Call::new("PUT", &object(place), "tagging=").body(tags.as_bytes());
+            assert_eq!(self.send(&tag, &full).await.status, 200);
             let create = Call::new("POST", &upload_path(place), "uploads=");
             let created = self.send(&create, &full).await;
             let id = element(&created.body, "UploadId");
@@ -731,11 +744,14 @@ impl Harness {
             .map(|p| format!("{p:?}"))
             .collect();
         parts.sort();
+        let mut metadata: Vec<String> =
+            s.metadata.docs.values().map(|d| format!("{d:?}")).collect();
+        metadata.sort();
         Snapshot {
             state: State {
                 nodes: s.tree.nodes.values().cloned().collect(),
                 versions: s.versions.versions.len(),
-                metadata: s.metadata.docs.len(),
+                metadata,
                 uploads: s.s3_multipart.uploads.len(),
                 parts,
                 events,
