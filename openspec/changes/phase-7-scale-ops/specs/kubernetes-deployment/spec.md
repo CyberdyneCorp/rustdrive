@@ -33,7 +33,7 @@ Database migrations SHALL run as a pre-upgrade job that holds a migration lock. 
 - **THEN** the migration job SHALL complete before new pods start, and no request SHALL fail with a 5xx caused by the upgrade
 
 ### Requirement: Isolation of the hooks role
-The chart SHALL run the `hooks` role with a non-root user, a read-only root filesystem, no service-account token, and a network policy that allows egress only to the egress proxy.
+The chart SHALL run the `hooks` role with a non-root user, a read-only root filesystem, no service-account token, and a network policy that allows no egress and allows ingress only from the roles that call hooks.
 
 #### Scenario: Hook pod network policy
 - **WHEN** a process in a hooks pod tries to connect directly to the Postgres service

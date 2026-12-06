@@ -39,8 +39,8 @@ None. Earlier capabilities are not archived yet; this change only adds capabilit
 ## Impact
 
 - `bin/rustdrive`: role readiness checks, leader-election runtime, graceful shutdown (drain SSE and uploads).
-- `adapters/postgres`: replica pool, LSN tokens, advisory-lock leader election, dead-letter queue.
-- New job kinds: `blob.gc.mark`, `blob.gc.sweep`.
-- `deploy/helm/rustdrive/`, `deploy/dashboards/`, `deploy/alerts/`; `loadtest/` with k6 or goose scripts; a chaos test harness.
-- REST: `GET /v1/admin/jobs` (dead letters) and `POST /v1/admin/jobs/{id}/requeue`.
+- `adapters/postgres`: replica pool, LSN tokens, faster takeover for the existing advisory-lock singletons, blob GC states and holds (the dead-letter queue and admin requeue already ship).
+- New singleton tasks: `blob.gc`, `blob.reconcile`, `audit.verify`.
+- `deploy/image/` (container image), `deploy/helm/rustdrive/`, `deploy/kind/`, `deploy/dashboards/`, `deploy/alerts/`; `loadtest/` with k6 scripts; a chaos test harness.
+- REST: no new routes (`GET /v1/admin/jobs` and `POST /v1/admin/jobs/{jobId}/requeue` already ship); the `X-Rustdrive-Consistency` header on writes and listings.
 - CI: a nightly multi-node load and chaos job.

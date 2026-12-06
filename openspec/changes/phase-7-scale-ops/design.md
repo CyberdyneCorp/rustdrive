@@ -17,7 +17,7 @@ All roles were designed stateless from phase 0 (D4): upload state is in Postgres
 ## Decisions
 
 ### Leader election through Postgres advisory locks (D6)
-A `LeaderElection` port with a Postgres adapter: each singleton task holds a session-level `pg_try_advisory_lock(hash(task, tenant?))` on a dedicated connection and renews a `leases` row with a heartbeat every 5 s. If the connection drops, Postgres releases the lock, and a follower polling every 10 s takes over within 30 s. The audit writer additionally re-reads the chain head inside its append transaction (`SELECT … FOR UPDATE` on the tenant head row), so even a split-brain moment cannot fork the chain: a second writer would fail the head check.
+Superseded in part by S2–S4 below. A `LeaderElection` port with a Postgres adapter: each singleton task holds a session-level `pg_try_advisory_lock(hash(task, tenant?))` on a dedicated connection and renews a `leases` row with a heartbeat every 5 s. If the connection drops, Postgres releases the lock, and a follower polling every 10 s takes over within 30 s. The audit writer additionally re-reads the chain head inside its append transaction (`SELECT … FOR UPDATE` on the tenant head row), so even a split-brain moment cannot fork the chain: a second writer would fail the head check.
 
 ### Job leases, heartbeats and dead letters (D6)
 Jobs are claimed with `FOR UPDATE SKIP LOCKED` and set `locked_until = now() + lease`; long jobs heartbeat. Expired leases are reclaimable. Handlers are idempotent by job ID: side effects record the job ID, for example `webhook-id` or `blob` state transitions. Per-kind concurrency is a semaphore per node from config. Exhausted retries move to `state = 'dead'`, exposed via `/v1/admin/jobs`.
@@ -29,7 +29,7 @@ The Postgres adapter keeps a primary pool and a replica pool behind PgBouncer. W
 The phase-5 `EventBus` wake-up also drives a per-node invalidator: `permission.*` events drop decision-cache entries for the node subtree, and `metadata.updated` drops metadata cache entries. The decision cache TTL stays at a few seconds as a backstop, so a lost notification is bounded.
 
 ### Two-phase blob GC (D3)
-Version deletion decrements `refcount` in the same transaction; when it reaches zero, it sets `gc_candidate_at = now()`. `blob.gc.mark` (leader) lists candidates older than the grace period. `blob.gc.sweep` claims each with `SELECT … FOR UPDATE` and re-checks `refcount = 0` and the absence of references from uploads in progress, site snapshots and pending IPFS/Arweave jobs; only then does it delete the RustFS object and the row. The upload dedup path takes the same row lock and increments the refcount, clearing `gc_candidate_at`, so the two serialize. Reconciliation lists RustFS keys by prefix and compares them with `blobs`. Ports: `BlobStore`, `BlobRepo`, `LeaderElection`.
+Refined by S8, S9 and S11 below. Version deletion decrements `refcount` in the same transaction; when it reaches zero, it sets `gc_candidate_at = now()`. `blob.gc.mark` (leader) lists candidates older than the grace period. `blob.gc.sweep` claims each with `SELECT … FOR UPDATE` and re-checks `refcount = 0` and the absence of references from uploads in progress, site snapshots and pending IPFS/Arweave jobs; only then does it delete the RustFS object and the row. The upload dedup path takes the same row lock and increments the refcount, clearing `gc_candidate_at`, so the two serialize. Reconciliation lists RustFS keys by prefix and compares them with `blobs`. Ports: `BlobStore`, `BlobRepo`, `LeaderElection`.
 
 ### Observability stack
 `tracing` with an OpenTelemetry OTLP exporter, `metrics` with a Prometheus exporter on a separate port, JSON logs, and Sentry with PII scrubbing. A redaction layer drops span and log fields named in a deny list (authorization, secret, token, dek, password) and never records body bytes. Throughput is counted in the streaming encrypt/decrypt adapters, so the numbers reflect real bytes per node. Dashboards ship as Grafana JSON and alerts as Prometheus rules under `deploy/`.
@@ -39,6 +39,27 @@ One chart, one Deployment per role, the same image, with `--role` set per worklo
 
 ### Load and chaos testing
 k6 for HTTP scenarios (listing p99, download throughput) and a Rust goose or custom client for the 5 GB tus upload with a forced node restart. The chaos harness (on kind or a cloud test cluster) kills random API and worker pods, the leader pod and a RustFS node during load. It then asserts zero lost uploads, the exactly-once effects of jobs, `audit verify` success and no 5xx beyond the retry budget.
+
+### Decisions taken before wave 1 (S1–S20)
+
+Phases 1–6 shipped or planned code the decisions above did not assume. Phase 1 already elects leaders with `SingletonLock` (session advisory locks) and hardened the job queue (heartbeats, reclaim, cluster-wide per-kind caps, dead letters, admin requeue). The audit chain is fork-proof through its primary key and link trigger. Graceful shutdown and the decision-cache invalidator ship, and no metadata cache exists. Convergent object keys make a naive sweep unsafe. Phase 6 keeps `blob_id` in pins, archives and snapshots without counting references. There is no container image. The decisions in [streams.md](streams.md) section 0 settle the differences; every stream treats them as fixed, and where they refine a decision above, they win. In short:
+
+| # | Decision |
+| --- | --- |
+| S1 | Migrations 1000–1099, split per stream; no phase-7 migration references a phase-6 table except the GC hold indexes |
+| S2–S3 | No `LeaderElection` port or `leases` table: the existing `SingletonLock` with 10 s standby polling, per-session TCP keepalives, a dedicated lock pool and a `rustdrive_singleton_held` gauge gives a takeover within 30 s |
+| S4 | No head-row lock: a two-writer test and the multi-node chaos run prove the chain cannot fork |
+| S5–S6 | The job queue and the cache invalidator keep their shipped semantics; phase 7 adds metrics and multi-node tests |
+| S7 | Optional replica pool, `begin_read`, `X-Rustdrive-Consistency` LSN tokens for listings and metadata reads; no PgBouncer in the reference topology |
+| S8–S9 | GC marks through a refcount trigger and runs as the `blob.gc` and `blob.reconcile` singletons (not job kinds). Claim to `collecting`, then delete under an object-key advisory lock that every new-blob path also takes; orphans are deleted after being seen across a grace period; shredded blobs are collected too; `gc.mode` off, dry run or enforce |
+| S10 | `/healthz` and `/readyz` for every role on the observability listener |
+| S11 | Holds: every site snapshot row, pins in `pinning`, archives in `pending`, sites in `building` |
+| S12 | A metrics contract (`deploy/observability/metrics.yaml`) that dashboards, alerts and a scrape test check; throughput counts plaintext bytes through the encryption pipeline per interface |
+| S13 | OTLP over HTTP, `traceparent` through trusted proxies, `jobs.traceparent` and the hooks protocol, none to webhook receivers; Sentry optional; a redaction deny list |
+| S14 | Singleton `audit.verify` verifies chains incrementally and feeds the alert |
+| S15–S16 | Distroless image; chart with one Deployment per role, env-rendered configuration with `_FILE` secrets, a render-time registrable-domain check; the hooks pod has no egress |
+| S17–S18 | kind test environment with `test_issuer`; the targets are proven on a documented reference cluster, and nightly kind runs scaled thresholds |
+| S19–S20 | Operator guides in `docs/ops/`; tools pinned by version and SHA-256, fetched into `.compat/` |
 
 ## Risks / Trade-offs
 

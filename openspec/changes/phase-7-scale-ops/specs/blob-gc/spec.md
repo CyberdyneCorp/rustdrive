@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Two-phase deletion of unreferenced blobs
-When a blob's reference count drops to zero, the system SHALL mark it as a GC candidate with a timestamp. It SHALL delete the blob's object from the blob store only after a configurable grace period (default 7 days) has passed with the count still at zero, and SHALL then remove the blob row.
+When a blob's reference count drops to zero, the system SHALL mark it as a GC candidate with a timestamp. Crypto-shredded blobs SHALL be collected the same way once unreferenced. It SHALL delete the blob's object from the blob store only after a configurable grace period (default 7 days) has passed with the count still at zero, and SHALL then remove the blob row.
 
 #### Scenario: Blob deleted after the grace period
 - **WHEN** the last version referencing a blob is permanently deleted
@@ -20,11 +20,15 @@ If a blob marked as a GC candidate gains a reference again before deletion (for 
 - **THEN** the upload SHALL reuse the blob, the candidate mark SHALL be cleared, and the object SHALL NOT be deleted
 
 ### Requirement: No deletion of referenced data
-GC SHALL re-check the reference count in the same transaction that claims a blob for deletion. It SHALL NOT delete a blob that is referenced by any version, an in-progress upload, a site snapshot, or a pending IPFS or Arweave job.
+GC SHALL re-check the reference count in the same transaction that claims a blob for deletion. It SHALL NOT delete a blob that is referenced by any version, a site snapshot, an IPFS pin still being made, an Arweave archive still pending, or a site still being built. It SHALL NOT delete an object that an active blob or an upload in progress still uses, even when the blob row being collected names the same object.
 
 #### Scenario: Concurrent reference
 - **WHEN** a new version references a blob while GC is sweeping it
 - **THEN** exactly one of the two SHALL win: either the version commit fails and retries with a new blob, or GC skips the blob; no committed version SHALL point at a deleted object
+
+#### Scenario: Same content uploaded during a sweep
+- **WHEN** a user uploads content identical to a blob that GC is collecting
+- **THEN** the upload SHALL either reuse a live object or write its own, and its committed version SHALL point at an object that exists
 
 #### Scenario: Site snapshot holds a blob
 - **WHEN** a file is deleted but a published site snapshot still references its version

@@ -18,7 +18,7 @@ The system SHALL serve folder listings and metadata reads from read replicas whe
 - **THEN** the listing SHALL include the new file even when replica lag is 2 seconds
 
 ### Requirement: Leader election for singleton tasks
-Trash purge, blob GC, the audit chain writer, checkpoint signing and per-tenant webhook dispatchers SHALL each run on at most one node at a time. If the leader stops, another node SHALL take over within 30 seconds.
+Every singleton task, including trash purge, blob GC, the audit chain writer (which also signs checkpoints) and the cluster-wide webhook dispatcher, SHALL run on at most one node at a time. If the leader stops or loses its database session, another node SHALL take over within 30 seconds, whatever the task's interval.
 
 #### Scenario: Single audit writer
 - **WHEN** three nodes run the worker role
@@ -30,7 +30,7 @@ Trash purge, blob GC, the audit chain writer, checkpoint signing and per-tenant 
 - **THEN** another node SHALL acquire the lease and resume GC within 30 seconds
 
 ### Requirement: Multi-worker job processing
-Workers SHALL claim jobs with leases and heartbeats so that a job runs on one worker at a time. A job whose lease expires SHALL become claimable again. Each job kind SHALL have a configurable per-node concurrency limit. A job that exhausts its retries SHALL move to a dead-letter state, visible and requeueable by tenant admins and blocked for everyone else.
+Workers SHALL claim jobs with leases and heartbeats so that a job runs on one worker at a time. A job whose lease expires SHALL become claimable again. Each job kind SHALL have a configurable cluster-wide concurrency cap, and each node a configurable number of job slots. A job that exhausts its retries SHALL move to a dead-letter state, visible and requeueable by holders of the `drive.admin.jobs` permission (tenant admins by default) and blocked for everyone else.
 
 #### Scenario: Worker dies mid-job
 - **WHEN** a worker is killed while running a job
@@ -45,7 +45,7 @@ Workers SHALL claim jobs with leases and heartbeats so that a job runs on one wo
 - **THEN** the system SHALL respond `403`
 
 ### Requirement: Cross-node cache invalidation
-Each node's metadata caches SHALL drop entries affected by an event committed on any node within 2 seconds. The authorization cache invalidation introduced in phase 2 SHALL keep the same 2-second bound on the reference deployment under load.
+Each node's caches SHALL drop entries affected by an event committed on any node within 2 seconds. The authorization cache invalidation introduced in phase 2 SHALL keep the same 2-second bound on the reference deployment under load.
 
 #### Scenario: Permission removed on another node
 - **WHEN** a permission is removed through node B
