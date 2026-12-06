@@ -23,6 +23,10 @@ pub mod versions;
 // Phase 4a.
 pub mod access_keys;
 pub mod bucket_aliases;
+// Phase 5.
+pub mod egress;
+pub mod hooks;
+pub mod webhooks;
 
 pub use problem::{ErrorCode, Problem, SchemaViolation};
 

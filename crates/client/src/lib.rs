@@ -38,6 +38,9 @@ mod uploads;
 mod versions;
 // Phase 4a.
 mod access_keys;
+// Phase 5.
+mod hooks;
+mod webhooks;
 
 pub use client::Client;
 pub use content::{ByteRange, ByteStream, DownloadOptions, UploadTarget};

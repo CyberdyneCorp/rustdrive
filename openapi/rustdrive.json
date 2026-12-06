@@ -488,6 +488,90 @@
         ]
       }
     },
+    "/v1/admin/egress-allowlist": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The hosts webhooks and hook `http-fetch` calls may reach.",
+        "operationId": "getEgressAllowlist",
+        "responses": {
+          "200": {
+            "description": "The allowlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressAllowlist"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Replace the allowlist (`hosts: null` allows every public host, `[]` none).",
+        "operationId": "putEgressAllowlist",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EgressAllowlist"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The stored allowlist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressAllowlist"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/admin/groups": {
       "get": {
         "tags": [
@@ -1131,6 +1215,106 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StartCursor"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/changes/watch": {
+      "get": {
+        "tags": [
+          "changes"
+        ],
+        "summary": "Stream changes as they are committed (`text/event-stream`).",
+        "operationId": "watchChanges",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "A change-feed cursor; every message's `id` is one too.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "driveId",
+            "in": "query",
+            "description": "Only changes in this drive.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kinds",
+            "in": "query",
+            "description": "Comma-separated event kinds of the feed, e.g. `file.created,version.created`; another\nkind is 400.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "description": "The `id` of the last message received; wins over `cursor`",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stream: `retry: 2000`, then one message per change and a `:` comment every `changes.watch_keepalive_seconds`",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The cursor expired; resynchronise",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many open streams for this principal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -3966,6 +4150,546 @@
         ]
       }
     },
+    "/v1/hook-bindings": {
+      "get": {
+        "tags": [
+          "hooks"
+        ],
+        "summary": "The tenant's bindings, by trigger, priority, then ID.",
+        "operationId": "listHookBindings",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of bindings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookBindingList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "hooks"
+        ],
+        "summary": "Bind a component version to a trigger.",
+        "operationId": "createHookBinding",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateHookBindingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookBinding"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/hook-bindings/{id}": {
+      "delete": {
+        "tags": [
+          "hooks"
+        ],
+        "summary": "Remove a binding; the component version stays.",
+        "operationId": "deleteHookBinding",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The binding's ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "hooks"
+        ],
+        "summary": "Enable, disable, refilter, reorder or rebind (another version of the same name).",
+        "operationId": "updateHookBinding",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The binding's ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateHookBindingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The updated binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookBinding"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/hooks": {
+      "get": {
+        "tags": [
+          "hooks"
+        ],
+        "summary": "The tenant's component versions, by name then version.",
+        "operationId": "listHookComponents",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of components",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookComponentList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "hooks"
+        ],
+        "summary": "Upload the next version of a component; the hooks role validates it first.",
+        "operationId": "uploadHookComponent",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "description": "A lowercase letter, then lowercase letters, digits or `_`: the component writes\nmetadata in `hook.<name>`. Each upload under a name is its next version.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "exif_extractor"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/wasm": {
+              "schema": {
+                "$ref": "#/components/schemas/Binary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The stored, staged component version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookComponent"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not a component of a supported world (`invalid_component`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No hooks role is configured or reachable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/hooks/{id}": {
+      "get": {
+        "tags": [
+          "hooks"
+        ],
+        "summary": "One component version.",
+        "operationId": "getHookComponent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The component version's ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The component version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookComponent"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/hooks/{id}/runs": {
+      "get": {
+        "tags": [
+          "hooks"
+        ],
+        "summary": "The component version's runs, newest first.",
+        "operationId": "listHookRuns",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The component version's ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookRunList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/hooks/{id}/test": {
+      "post": {
+        "tags": [
+          "hooks"
+        ],
+        "summary": "Run the component on a sample file; nothing is committed.",
+        "operationId": "testHookComponent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The component version's ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "The sample's file name, as the hook sees it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mimeType",
+            "in": "query",
+            "description": "The sample's MIME type; absent: `application/octet-stream`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "$ref": "#/components/schemas/Binary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the runs decided and would write",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookTestResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:admin"
+            ]
+          }
+        ]
+      }
+    },
     "/v1/labels": {
       "get": {
         "tags": [
@@ -5177,6 +5901,391 @@
           }
         ]
       }
+    },
+    "/v1/webhooks": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "The caller's subscriptions (a tenant admin's: every one), newest first.",
+        "operationId": "listWebhooks",
+        "parameters": [
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of subscriptions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Subscribe a receiver; the signing secret is in this answer only.",
+        "operationId": "createWebhook",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWebhookRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The subscription and its secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedWebhook"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/{id}": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "One subscription, without its secret.",
+        "operationId": "getWebhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The subscription's ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The subscription",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Delete a subscription and its delivery log.",
+        "operationId": "deleteWebhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The subscription's ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Change the target, the filter, or disable and re-enable a subscription.",
+        "operationId": "updateWebhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The subscription's ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWebhookRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The updated subscription",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/{id}/deliveries": {
+      "get": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "The subscription's delivery attempts, newest first.",
+        "operationId": "listWebhookDeliveries",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The subscription's ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "pageToken",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of attempts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookDeliveryList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:read"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/webhooks/{id}/replay": {
+      "post": {
+        "tags": [
+          "webhooks"
+        ],
+        "summary": "Deliver every matching event after a feed cursor again, still within retention.",
+        "operationId": "replayWebhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The subscription's ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "A change-feed cursor: every matching event after it is delivered again (an expired\ncursor is 410 `cursor_expired`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The replay is queued"
+          },
+          "410": {
+            "description": "The cursor expired",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [
+              "rustdrive:write"
+            ]
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -6017,6 +7126,38 @@
           }
         }
       },
+      "CreateHookBindingRequest": {
+        "type": "object",
+        "description": "`POST /v1/hook-bindings`.",
+        "required": [
+          "componentId",
+          "trigger"
+        ],
+        "properties": {
+          "componentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "failOpen": {
+            "type": "boolean",
+            "description": "A failed run accepts the upload instead of rejecting it (pre-commit only)."
+          },
+          "filter": {
+            "$ref": "#/components/schemas/HookBindingFilter"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Lower runs first; ties by binding ID."
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/HookBindingTrigger"
+          }
+        }
+      },
       "CreateKind": {
         "type": "string",
         "description": "What `POST /v1/files` with a JSON body creates.",
@@ -6091,6 +7232,23 @@
           }
         }
       },
+      "CreateWebhookRequest": {
+        "type": "object",
+        "description": "`POST /v1/webhooks` (`rustdrive:write` and `drive.webhooks.manage`).",
+        "required": [
+          "targetUrl"
+        ],
+        "properties": {
+          "filter": {
+            "$ref": "#/components/schemas/WebhookFilter"
+          },
+          "targetUrl": {
+            "type": "string",
+            "description": "An `https` URL of at most 2,048 characters that the egress guard accepts (a private\naddress or a host outside the tenant allowlist is 422 `egress_blocked`).",
+            "example": "https://hooks.example.com/rustdrive"
+          }
+        }
+      },
       "CreatedAccessKey": {
         "type": "object",
         "description": "The answer to creating a credential: the only time its secret is returned.",
@@ -6151,6 +7309,27 @@
             "description": "`<links.public_base_url>/s/<token>`, or `/s/<token>` without a base URL."
           }
         }
+      },
+      "CreatedWebhook": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Webhook"
+          },
+          {
+            "type": "object",
+            "required": [
+              "secret"
+            ],
+            "properties": {
+              "secret": {
+                "type": "string",
+                "description": "`whsec_` and the base64 of 32 random bytes (Standard Webhooks).",
+                "example": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+              }
+            }
+          }
+        ],
+        "description": "`POST /v1/webhooks`: the subscription and its signing secret, shown this once."
       },
       "Drive": {
         "type": "object",
@@ -6274,6 +7453,26 @@
           "organizer"
         ]
       },
+      "EgressAllowlist": {
+        "type": "object",
+        "description": "The allowlist, read and written whole.",
+        "properties": {
+          "hosts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Exact host names or `*.suffix` patterns, lowercase. `null`: every public host; `[]`:\nnone. Private and internal addresses are refused whatever it says.",
+            "example": [
+              "hooks.example.com",
+              "*.example.org"
+            ]
+          }
+        }
+      },
       "ErrorCode": {
         "type": "string",
         "description": "Stable error codes. Clients branch on these, never on `title` or `detail`.",
@@ -6311,7 +7510,10 @@
           "schema_violation",
           "invalid_anchor",
           "invalid_mention",
-          "locked"
+          "locked",
+          "hook_rejected",
+          "egress_blocked",
+          "invalid_component"
         ]
       },
       "File": {
@@ -6685,6 +7887,441 @@
             ]
           }
         }
+      },
+      "HookAnnotation": {
+        "type": "object",
+        "description": "An annotation a hook adds on the run's version.",
+        "required": [
+          "anchor",
+          "body"
+        ],
+        "properties": {
+          "anchor": {
+            "type": "object"
+          },
+          "body": {
+            "type": "object"
+          }
+        }
+      },
+      "HookBinding": {
+        "type": "object",
+        "required": [
+          "id",
+          "componentId",
+          "trigger",
+          "filter",
+          "priority",
+          "enabled",
+          "failOpen",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "componentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "failOpen": {
+            "type": "boolean"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/HookBindingFilter"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/HookBindingTrigger"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "HookBindingFilter": {
+        "type": "object",
+        "description": "Which uploads a binding runs for; absent fields do not restrict.",
+        "properties": {
+          "folderId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Only uploads into this folder's subtree."
+          },
+          "maxSize": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "mimeTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only these MIME types (at most 50)."
+          },
+          "minSize": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "HookBindingList": {
+        "type": "object",
+        "description": "`GET /v1/hook-bindings`: by trigger, priority, then ID.",
+        "required": [
+          "bindings"
+        ],
+        "properties": {
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HookBinding"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "HookBindingTrigger": {
+        "type": "string",
+        "description": "The triggers a binding can use.",
+        "enum": [
+          "pre_commit",
+          "post_commit"
+        ]
+      },
+      "HookComponent": {
+        "type": "object",
+        "description": "A stored component version.",
+        "required": [
+          "id",
+          "name",
+          "version",
+          "sha256",
+          "witVersion",
+          "size",
+          "state",
+          "createdBy",
+          "createdAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "createdBy": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "description": "Hex SHA-256 of the component bytes."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/HookComponentState",
+            "description": "`staged` until a binding uses it, then `bound`."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 for the first upload under the name.",
+            "minimum": 0
+          },
+          "witVersion": {
+            "type": "string",
+            "description": "The WIT package version it implements, e.g. `0.1.0`."
+          }
+        }
+      },
+      "HookComponentList": {
+        "type": "object",
+        "description": "`GET /v1/hooks`: by name, then version.",
+        "required": [
+          "components"
+        ],
+        "properties": {
+          "components": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HookComponent"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "HookComponentState": {
+        "type": "string",
+        "enum": [
+          "staged",
+          "bound"
+        ]
+      },
+      "HookLogLine": {
+        "type": "object",
+        "description": "One line a component logged (its own `log` calls and its stdout and stderr).",
+        "required": [
+          "level",
+          "message"
+        ],
+        "properties": {
+          "level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0 trace, 1 debug, 2 info, 3 warn, 4 error.",
+            "minimum": 0
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "HookOutcome": {
+        "type": "string",
+        "description": "How a run ended.",
+        "enum": [
+          "accepted",
+          "rejected",
+          "completed",
+          "failed",
+          "trapped",
+          "timeout",
+          "limit_exceeded",
+          "crashed"
+        ]
+      },
+      "HookRun": {
+        "type": "object",
+        "description": "One recorded run.",
+        "required": [
+          "id",
+          "trigger",
+          "outcome",
+          "fuel",
+          "durationMs",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "bindingId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Absent for a test run."
+          },
+          "durationMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fileId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "fuel": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/HookOutcome"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/HookTrigger"
+          },
+          "versionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "HookRunList": {
+        "type": "object",
+        "description": "`GET /v1/hooks/{id}/runs`, newest first.",
+        "required": [
+          "runs"
+        ],
+        "properties": {
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HookRun"
+            }
+          }
+        }
+      },
+      "HookRunResult": {
+        "type": "object",
+        "description": "What one run decided and would write.",
+        "required": [
+          "outcome",
+          "labels",
+          "annotations",
+          "logs",
+          "fuel",
+          "durationMs"
+        ],
+        "properties": {
+          "annotations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HookAnnotation"
+            }
+          },
+          "durationMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What failed, for a failed, trapped or crashed run."
+          },
+          "fuel": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "logs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HookLogLine"
+            }
+          },
+          "metadata": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The document for `hook.<name>`."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/HookOutcome"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A rejection's reason."
+          }
+        }
+      },
+      "HookTestResult": {
+        "type": "object",
+        "description": "`POST /v1/hooks/{id}/test`: the pre-commit run, then the post-commit run when the first\naccepted. Nothing is committed.",
+        "required": [
+          "preCommit"
+        ],
+        "properties": {
+          "postCommit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HookRunResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preCommit": {
+            "$ref": "#/components/schemas/HookRunResult"
+          }
+        }
+      },
+      "HookTrigger": {
+        "type": "string",
+        "description": "`pre_commit`, `post_commit`, or `test` for a run of the test endpoint.",
+        "enum": [
+          "pre_commit",
+          "post_commit",
+          "test"
+        ]
       },
       "Job": {
         "type": "object",
@@ -7140,6 +8777,13 @@
             ],
             "description": "The request ID, for support."
           },
+          "mismatch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`invalid_component`: how the component differs from the supported world."
+          },
           "offset": {
             "type": [
               "integer",
@@ -7148,6 +8792,13 @@
             "format": "int64",
             "description": "`invalid_query`: the character offset in `q` where the error starts.",
             "minimum": 0
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`hook_rejected`: the rejecting hook's reason, control characters removed."
           },
           "status": {
             "type": "integer",
@@ -7815,6 +9466,48 @@
           }
         }
       },
+      "UpdateHookBindingRequest": {
+        "type": "object",
+        "description": "`PATCH /v1/hook-bindings/{id}`: only the fields present change. A `componentId` must be\nanother version of the same component name (rebinding, the rollback path).",
+        "properties": {
+          "componentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "failOpen": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "filter": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HookBindingFilter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
       "UpdateLabelRequest": {
         "type": "object",
         "description": "`PATCH /v1/labels/{labelId}` (admins). Absent properties stay unchanged.",
@@ -7861,6 +9554,35 @@
               "null"
             ],
             "description": "An empty string clears the label."
+          }
+        }
+      },
+      "UpdateWebhookRequest": {
+        "type": "object",
+        "description": "`PATCH /v1/webhooks/{id}`: only the fields present change.",
+        "properties": {
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`false` disables the subscription (`disabledReason: owner`); `true` re-enables it and\nclears its failure window."
+          },
+          "filter": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WebhookFilter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "targetUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -8031,6 +9753,225 @@
             }
           }
         }
+      },
+      "Webhook": {
+        "type": "object",
+        "description": "A subscription; its secret is never returned after creation.",
+        "required": [
+          "id",
+          "owner",
+          "targetUrl",
+          "filter",
+          "status",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "disabledReason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WebhookDisabledReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failingSince": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Since when every delivery has failed, if one has."
+          },
+          "filter": {
+            "$ref": "#/components/schemas/WebhookFilter"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "owner": {
+            "type": "string",
+            "description": "Subject of the owner, whose access every delivery is checked against."
+          },
+          "status": {
+            "$ref": "#/components/schemas/WebhookStatus"
+          },
+          "targetUrl": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "WebhookAttemptStatus": {
+        "type": "string",
+        "description": "How one delivery attempt ended.",
+        "enum": [
+          "succeeded",
+          "failed",
+          "skipped_unauthorized",
+          "blocked_egress"
+        ]
+      },
+      "WebhookDelivery": {
+        "type": "object",
+        "description": "One entry of the delivery log.",
+        "required": [
+          "webhookId",
+          "kind",
+          "attempt",
+          "status",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 for the first attempt.",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The failure class (`timeout`, `network`, `too_large`, `redirect`, a blocked class),\nnever a resolved address."
+          },
+          "fileId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Event kind, e.g. `file.created`."
+          },
+          "responseCode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The receiver's HTTP status, when it answered.",
+            "minimum": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/WebhookAttemptStatus"
+          },
+          "webhookId": {
+            "type": "string",
+            "description": "The `webhook-id` header: the same for every attempt and replay of one event."
+          }
+        }
+      },
+      "WebhookDeliveryList": {
+        "type": "object",
+        "description": "`GET /v1/webhooks/{id}/deliveries`, newest first.",
+        "required": [
+          "deliveries"
+        ],
+        "properties": {
+          "deliveries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebhookDelivery"
+            }
+          },
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "WebhookDisabledReason": {
+        "type": "string",
+        "description": "Why a subscription is disabled.",
+        "enum": [
+          "owner",
+          "delivery_failures"
+        ]
+      },
+      "WebhookFilter": {
+        "type": "object",
+        "description": "Which events a subscription receives. Every list is optional (absent or empty: no\nrestriction) and holds at most 50 entries.",
+        "properties": {
+          "driveIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Only events in these drives; a drive the owner cannot read is 404."
+          },
+          "folderIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Only events in these folders' subtrees; a folder the owner cannot read is 404."
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only these kinds of the change feed, e.g. `file.created`; another kind is 400."
+          },
+          "mimeTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only files of these MIME types."
+          }
+        }
+      },
+      "WebhookList": {
+        "type": "object",
+        "description": "`GET /v1/webhooks`: the caller's subscriptions (a tenant admin's: every one), newest first.",
+        "required": [
+          "webhooks"
+        ],
+        "properties": {
+          "nextPageToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "webhooks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Webhook"
+            }
+          }
+        }
+      },
+      "WebhookStatus": {
+        "type": "string",
+        "description": "`active` or `disabled`.",
+        "enum": [
+          "active",
+          "disabled"
+        ]
       }
     },
     "securitySchemes": {
@@ -8105,6 +10046,14 @@
     {
       "name": "account",
       "description": "The caller"
+    },
+    {
+      "name": "webhooks",
+      "description": "Signed webhook subscriptions and their delivery log"
+    },
+    {
+      "name": "hooks",
+      "description": "WebAssembly upload hook components and bindings"
     }
   ],
   "x-filter-fields": {

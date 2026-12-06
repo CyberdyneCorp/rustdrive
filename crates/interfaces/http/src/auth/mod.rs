@@ -7,7 +7,7 @@ pub mod public_token;
 
 pub use extractor::{Admin, Authenticated, Read, RequireScope, ScopeMarker, Write};
 pub use permissions::{
-    AdminAudit, AdminGroups, AdminJobs, AdminKeys, AdminMetadataSchemas, CreateSharedDrive,
-    NoPermission, PermissionMarker,
+    AdminAudit, AdminGroups, AdminHooks, AdminJobs, AdminKeys, AdminMetadataSchemas,
+    CreateSharedDrive, ManageWebhooks, NoPermission, PermissionMarker,
 };
 pub use public_token::PublicToken;
