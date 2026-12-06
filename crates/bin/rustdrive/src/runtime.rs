@@ -223,6 +223,14 @@ async fn run_api(
     let app = wiring::app_state(config, &db, blob.clone())?;
     let bus = wiring::event_bus::event_bus(&db);
     let hub = WatchHub::new(bus, config.changes.watch_settings());
+    // Change streams end when the listener stops accepting, so they never hold the drain.
+    tokio::spawn({
+        let (hub, stopped) = (hub.clone(), lifecycle.clone().stopped());
+        async move {
+            stopped.await;
+            hub.shutdown();
+        }
+    });
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(db), blob, Arc::new(identity)];
     let health = ApiState {
         probes,

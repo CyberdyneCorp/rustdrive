@@ -1,5 +1,5 @@
-//! The phase-5 REST contract (W1-CORE): the change stream, webhook, hook, binding and egress
-//! routes authenticate first (401), check the scope (403 `insufficient_scope`) and the product
+//! The phase-5 REST contract (W1-CORE): the webhook, hook, binding and egress routes
+//! authenticate first (401), check the scope (403 `insufficient_scope`) and the product
 //! permission (403 `forbidden`), and answer 501 `not_implemented` until their wave-2 streams
 //! land. Each stream replaces its rows with real tests.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
@@ -85,12 +85,11 @@ fn operations() -> Vec<Op> {
     ops
 }
 
-/// The change stream, the webhooks and the egress allowlist.
+/// The webhooks and the egress allowlist (the change stream: `changes_watch.rs`).
 fn webhook_operations() -> Vec<Op> {
     use Needs::{Admin, ManageWebhooks, Read};
     let webhook = json!({"targetUrl": "https://hooks.example.com/rd"});
     vec![
-        op("watchChanges", Method::GET, "/v1/changes/watch", Read),
         op("listWebhooks", Method::GET, "/v1/webhooks", Read),
         with_body(
             op(
@@ -241,14 +240,9 @@ fn the_table_covers_every_phase_five_operation() {
         .unwrap()
         .iter()
         .filter(|(path, _)| {
-            [
-                "/v1/changes/watch",
-                "/v1/webhooks",
-                "/v1/hook",
-                "/v1/admin/egress",
-            ]
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
+            ["/v1/webhooks", "/v1/hook", "/v1/admin/egress"]
+                .iter()
+                .any(|prefix| path.starts_with(prefix))
         })
         .flat_map(|(_, item)| item.as_object().unwrap().values())
         .map(|op| op["operationId"].as_str().unwrap())

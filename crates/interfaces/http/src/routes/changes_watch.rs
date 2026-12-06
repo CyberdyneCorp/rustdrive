@@ -1,16 +1,38 @@
 //! `GET /v1/changes/watch` (owned by W2-SSE; event-streaming spec, decisions C3 and C4 of
 //! phase 5): the change feed as Server-Sent Events. Each message's `id` is a feed cursor and its
 //! `data` a `Change`; `Last-Event-ID` (which wins) or `cursor` resumes, neither starts at the
-//! end of the feed. Until W2-SSE lands the handler answers 501.
-#![allow(
-    clippy::unused_async,
-    reason = "contract stubs: the bodies land with their wave-2 streams"
-)]
+//! end of the feed. The rules live in
+//! `rustdrive_application::usecases::changes::watch`; this file checks the request, opens the
+//! stream on the node's `WatchHub` and writes its messages (`docs/api/changes.md`).
 
+use std::collections::BTreeSet;
+use std::convert::Infallible;
+use std::time::Duration;
+
+use axum::Extension;
+use axum::extract::State;
+use axum::http::header::CACHE_CONTROL;
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
+use axum::response::sse::{Event as Message, Sse};
+use axum::response::{IntoResponse, Response};
+use futures::{Stream, StreamExt};
 use rustdrive_api_types::changes::WatchChangesQuery;
-use rustdrive_application::AppError;
+use rustdrive_application::usecases::changes::FeedPosition;
+use rustdrive_application::usecases::changes::watch::{
+    WatchHub, WatchItem, WatchRequest, WatchStream,
+};
+use rustdrive_application::{AppError, RequestContext};
+use rustdrive_domain::{DriveId, Event, EventKind, FeedVisibility};
 
+use super::changes::{Cursors, change_dto};
 use super::prelude::*;
+use crate::conventions::PageTokens;
+use crate::state::AppState;
+
+/// The SSE `retry` field: how long a client waits before reconnecting.
+const RETRY: Duration = Duration::from_millis(2000);
+/// Tells nginx-style proxies not to buffer the stream.
+const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
 
 /// Stream changes as they are committed (`text/event-stream`).
 #[utoipa::path(
@@ -31,8 +53,106 @@ use super::prelude::*;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn watch_changes(
-    _caller: RequireScope<Read>,
-    ApiQuery(_query): ApiQuery<WatchChangesQuery>,
-) -> ApiResult<StatusCode> {
-    Err(AppError::not_implemented("changes.watch").into())
+    State(app): State<AppState>,
+    RequireScope { ctx, .. }: RequireScope<Read>,
+    hub: Option<Extension<WatchHub>>,
+    tokens: PageTokens,
+    headers: HeaderMap,
+    ApiQuery(query): ApiQuery<WatchChangesQuery>,
+) -> ApiResult<Response> {
+    let Some(Extension(hub)) = hub else {
+        return Err(AppError::unavailable("this node does not serve the change stream").into());
+    };
+    let kinds = query.kinds.as_deref().map(parse_kinds).transpose()?;
+    let cursor = last_event_id(&headers)?.or(query.cursor);
+    let after = match cursor {
+        Some(cursor) => Some(Cursors::new(&app, tokens.clone()).verify(&ctx, &cursor)?),
+        None => None,
+    };
+    let request = WatchRequest {
+        after,
+        drive: query.drive_id.map(DriveId::from_uuid),
+        kinds,
+    };
+    let stream = hub.open(app.services.clone(), ctx.clone(), request).await?;
+    let headers = [
+        (CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        (X_ACCEL_BUFFERING, HeaderValue::from_static("no")),
+    ];
+    Ok((
+        headers,
+        Sse::new(messages(stream, Signer { app, tokens, ctx })),
+    )
+        .into_response())
+}
+
+/// `Last-Event-ID`, which a reconnecting `EventSource` sends; blank counts as absent.
+fn last_event_id(headers: &HeaderMap) -> ApiResult<Option<String>> {
+    let Some(value) = headers.get("last-event-id") else {
+        return Ok(None);
+    };
+    let value = value
+        .to_str()
+        .map_err(|_| ApiError::from(AppError::invalid("Last-Event-ID is not a cursor")))?;
+    Ok(Some(value.trim())
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned))
+}
+
+/// `kinds=a,b`: kinds of the change feed. An unknown kind, or one the feed never shows, is 400.
+fn parse_kinds(list: &str) -> ApiResult<BTreeSet<EventKind>> {
+    list.split(',')
+        .map(str::trim)
+        .map(|name| match EventKind::parse(name) {
+            Some(kind) if kind.feed_visibility() != FeedVisibility::Hidden => Ok(kind),
+            _ => Err(AppError::invalid(format!("`{name}` is not a change-feed kind")).into()),
+        })
+        .collect()
+}
+
+/// Signs each message's position into a feed cursor, at the time it is sent.
+struct Signer {
+    app: AppState,
+    tokens: PageTokens,
+    ctx: RequestContext,
+}
+
+impl Signer {
+    fn message(&self, event: Event) -> Option<Message> {
+        let position = FeedPosition {
+            seq: event.seq,
+            at: event.at,
+        };
+        let cursor = Cursors::new(&self.app, self.tokens.clone()).sign(&self.ctx, position);
+        let message = cursor
+            .map_err(|err| tracing::warn!(error = ?err, "change stream: cannot sign a cursor"))
+            .ok()?;
+        Message::default()
+            .id(message)
+            .json_data(change_dto(event))
+            .map_err(|err| tracing::warn!(error = %err, "change stream: cannot encode a change"))
+            .ok()
+    }
+}
+
+/// `retry`, then one message per change and a comment per keep-alive. The stream ends with the
+/// watch stream, or at its first error, which is logged: the status line is long gone, so the
+/// client learns of it by reconnecting.
+fn messages(
+    stream: WatchStream,
+    signer: Signer,
+) -> impl Stream<Item = Result<Message, Infallible>> {
+    let retry = futures::stream::iter([Message::default().retry(RETRY)]);
+    let rest = stream.scan(signer, |signer, item| {
+        let message = match item {
+            Ok(WatchItem::Change(event)) => signer.message(event),
+            Ok(WatchItem::KeepAlive) => Some(Message::default().comment("")),
+            Err(err) => {
+                tracing::info!(code = ?err.code(), "change stream ended by a failed read");
+                None
+            }
+        };
+        futures::future::ready(message)
+    });
+    retry.chain(rest).map(Ok)
 }
