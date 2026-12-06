@@ -1,4 +1,5 @@
 import type { Schema } from '$lib/api/generated';
+import { allPages } from '../drive/allPages';
 import { jsonBody, requestEmpty, requestJson, segment, withQuery } from '../drive/request';
 import type { ApiFetch } from '../http/apiFetch';
 import type { Webhook } from './types';
@@ -14,17 +15,7 @@ export function httpWebhooksApi(api: ApiFetch): WebhooksApi {
 	const webhook = (webhookId: string) => `/v1/webhooks/${segment(webhookId)}`;
 
 	return {
-		async list() {
-			const webhooks: Webhook[] = [];
-			let pageToken: string | undefined;
-			do {
-				const path = withQuery('/v1/webhooks', { pageSize: WEBHOOK_PAGE_SIZE, pageToken });
-				const page = await requestJson<Schema<'WebhookList'>>(api, path);
-				webhooks.push(...page.webhooks);
-				pageToken = page.nextPageToken ?? undefined;
-			} while (pageToken);
-			return webhooks;
-		},
+		list: () => allPages<'webhooks', Webhook>(api, '/v1/webhooks', 'webhooks', WEBHOOK_PAGE_SIZE),
 		create: (input) => requestJson(api, '/v1/webhooks', jsonBody('POST', input)),
 		get: (webhookId) => requestJson(api, webhook(webhookId)),
 		update: (webhookId, patch) => requestJson(api, webhook(webhookId), jsonBody('PATCH', patch)),

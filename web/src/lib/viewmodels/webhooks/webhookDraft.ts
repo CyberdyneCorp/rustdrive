@@ -1,6 +1,6 @@
 import { isTargetUrl, MAX_TARGET_URL_LENGTH, type Webhook, type WebhookFilter } from '$lib/models/webhooks/types';
 import type { PickedFolder } from '../accessKeys/RootFolderPickerVM.svelte';
-import { listText, MAX_FILTER_ENTRIES, parseList } from './listText';
+import { listText, MAX_FILTER_ENTRIES, parseList } from '../filters/listText';
 
 /**
  * The create and edit form. `kinds` and `mimeTypes` are comma-separated text; `folders` are

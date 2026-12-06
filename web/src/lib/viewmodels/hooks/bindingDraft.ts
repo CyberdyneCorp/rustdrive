@@ -1,6 +1,6 @@
 import type { HookBinding, HookBindingFilter, HookBindingTrigger } from '$lib/models/hooks/types';
 import type { PickedFolder } from '../accessKeys/RootFolderPickerVM.svelte';
-import { listText, MAX_FILTER_ENTRIES, parseList } from '../webhooks/listText';
+import { listText, MAX_FILTER_ENTRIES, parseList } from '../filters/listText';
 
 /**
  * The binding form. `mimeTypes` is comma-separated text; a cleared size reads as no bound; no

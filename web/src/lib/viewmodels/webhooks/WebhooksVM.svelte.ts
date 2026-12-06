@@ -4,7 +4,7 @@ import { ApiError } from '$lib/models/problem';
 import { ErrorPresenterVM, type Timers } from '../ErrorPresenterVM.svelte';
 import { RootFolderPickerVM, type PickerDriveApi } from '../accessKeys/RootFolderPickerVM.svelte';
 import type { Clipboard } from '../share/shareSupport';
-import { lookUpFolderNames } from './folderNames';
+import { lookUpFolderNames } from '../filters/folderNames';
 import { draftFromWebhook, EMPTY_WEBHOOK_DRAFT, filterFromDraft, webhookDraftProblem, type WebhookDraft } from './webhookDraft';
 import { WebhookDeliveriesVM } from './WebhookDeliveriesVM.svelte';
 

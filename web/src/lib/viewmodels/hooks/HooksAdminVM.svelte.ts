@@ -2,7 +2,7 @@ import type { HooksApi } from '$lib/models/hooks/HooksApi';
 import { ADMIN_HOOKS, isHookName, type HookBinding, type HookComponent, type HookRun, type HookTestResult } from '$lib/models/hooks/types';
 import { ErrorPresenterVM, type Timers } from '../ErrorPresenterVM.svelte';
 import type { PickerDriveApi } from '../accessKeys/RootFolderPickerVM.svelte';
-import { lookUpFolderNames } from '../webhooks/folderNames';
+import { lookUpFolderNames } from '../filters/folderNames';
 import { emptyBindingDraft, filterFromDraft, numberField } from './bindingDraft';
 import { BindingFormVM } from './BindingFormVM.svelte';
 import { HookBindingVM } from './HookBindingVM.svelte';
