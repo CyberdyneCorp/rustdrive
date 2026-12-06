@@ -128,9 +128,13 @@ runs=$(curl -fsS "${admin[@]}" "$api/v1/hooks/$component_id/runs")
 expect_json "three rejected and three accepted pre-commit runs" \
   '[.runs[] | select(.trigger == "pre_commit") | .outcome] | (map(select(. == "rejected")) | length) == 3
    and (map(select(. == "accepted")) | length) == 3' "$runs"
+# A change stream makes sure the node's one listener is open, then exactly one must exist.
+curl -sN -m 60 "${member[@]}" "$api/v1/changes/watch" > "$events_work/stream.txt" 2> /dev/null &
+events_pids+=($!)
+events_wait 30 "the change stream" grep -q '^retry:' "$events_work/stream.txt"
 listeners=$(psql "$EVENTS_DATABASE_URL" -XAtq -c "SELECT count(*) FROM pg_stat_activity
   WHERE application_name = 'events-gate' AND query ILIKE 'LISTEN%'")
-[ "$listeners" -le 1 ] || events_fail "the node holds $listeners LISTEN backends"
+[ "$listeners" = 1 ] || events_fail "the node holds $listeners LISTEN backends, expected 1"
 
 echo "=== webhook delivery to the documented receiver"
 created=$(curl -fsS "${admin[@]}" -H 'Content-Type: application/json' \
