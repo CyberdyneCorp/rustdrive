@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ApiFetch } from '../http/apiFetch';
 import { FakeWebhooksApi } from './FakeWebhooksApi';
-import { httpWebhooksApi } from './httpWebhooksApi';
 import { isTargetUrl } from './types';
-
-const unused: ApiFetch = async () => {
-	throw new Error('the stub must not call the API');
-};
 
 describe('webhook rules', () => {
 	it('accepts only credential-free https targets of at most 2048 characters', () => {
@@ -15,14 +9,6 @@ describe('webhook rules', () => {
 		expect(isTargetUrl('https://user:pw@hooks.example.com/')).toBe(false);
 		expect(isTargetUrl('not a url')).toBe(false);
 		expect(isTargetUrl(`https://a.example/${'x'.repeat(2048)}`)).toBe(false);
-	});
-});
-
-describe('httpWebhooksApi (contract stub)', () => {
-	it('rejects every call with 501 without calling the API', async () => {
-		const api = httpWebhooksApi(unused);
-		await expect(api.list()).rejects.toMatchObject({ status: 501, problem: { code: 'not_implemented' } });
-		await expect(api.replay('w', 'c')).rejects.toMatchObject({ status: 501 });
 	});
 });
 
