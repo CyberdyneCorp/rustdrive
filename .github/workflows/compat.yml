@@ -57,11 +57,11 @@ jobs:
           --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
     env:
       S3TESTS_DIR: ${{ github.workspace }}/target/s3-tests
-      S3TESTS_PYTHON: ${{ github.workspace }}/target/compat-venv/bin/python
+      S3TESTS_PYTHON: ${{ github.workspace }}/.compat/venv/bin/python
       S3TESTS_REPORT: ${{ github.workspace }}/target/s3-tests.xml
-      AWS: ${{ github.workspace }}/target/compat-venv/bin/aws
-      RCLONE: ${{ github.workspace }}/target/tools/rclone
-      MC: ${{ github.workspace }}/target/tools/mcli
+      AWS: ${{ github.workspace }}/.compat/venv/bin/aws
+      RCLONE: ${{ github.workspace }}/.compat/tools/rclone
+      MC: ${{ github.workspace }}/.compat/tools/mcli
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,11 +87,12 @@ jobs:
           exit 1
       - name: Install s3-tests' requirements and aws-cli
         run: |
-          python -m venv target/compat-venv
-          target/compat-venv/bin/pip install --quiet --require-hashes -r tests/s3/requirements.txt
+          # Outside target/: the Rust cache restores target/, and a restored venv has lost its pip.
+          python -m venv --clear ".compat/venv"
+          ".compat/venv/bin/pip" install --quiet --require-hashes -r tests/s3/requirements.txt
       - name: Install rclone and mc
         run: |
-          mkdir -p target/tools && cd target/tools
+          mkdir -p .compat/tools && cd .compat/tools
           zip="rclone-$COMPAT_RCLONE_RELEASE-linux-amd64.zip"
           curl -fsSLO "https://github.com/rclone/rclone/releases/download/$COMPAT_RCLONE_RELEASE/$zip"
           echo "$COMPAT_RCLONE_SHA256  $zip" | sha256sum -c -
