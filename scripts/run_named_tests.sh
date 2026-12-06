@@ -10,7 +10,7 @@
 #
 # Tests that need a service return early when its environment variable is unset, and an early
 # return counts as a pass. `--require VAR` fails the run up front unless VAR is non-empty, and
-# any test output line starting with "skipping" fails it afterwards. (A service that is
+# any test output line starting with "skipping" or "skipped" fails it afterwards. (A service that is
 # configured but unreachable makes the tests panic, which fails them anyway.)
 set -euo pipefail
 
@@ -34,7 +34,7 @@ shift 2
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 cargo test --locked -p "$package" --test "$target" -- --exact --nocapture "$@" 2>&1 | tee "$log"
-if grep -q '^skipping' "$log"; then
+if grep -Eq '^skip(ping|ped)' "$log"; then
   echo "::error::a test of $package/$target skipped instead of running" >&2
   exit 1
 fi
