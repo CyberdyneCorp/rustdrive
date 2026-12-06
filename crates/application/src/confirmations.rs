@@ -10,7 +10,11 @@
 //! unknown or bound to another tenant, actor, action, target or parameters is 409
 //! `confirmation_invalid`, and nothing is marked or done.
 
+use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
+
+use async_trait::async_trait;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -20,7 +24,10 @@ use uuid::Uuid;
 
 use crate::context::RequestContext;
 use crate::error::AppError;
-use crate::uow::Tx;
+use crate::jobs::SingletonTask;
+use crate::ports::Clock;
+use crate::ports::singleton_lock::SingletonGuard;
+use crate::uow::{Tx, UnitOfWork};
 use crate::usecases::Services;
 
 /// Bytes of randomness in a token.
@@ -135,19 +142,60 @@ impl Confirmations {
         }
         Ok(())
     }
+}
 
-    /// Deletes up to `limit` tokens that expired more than a day ago (the
-    /// `confirmations.purge` singleton); returns how many.
-    pub async fn purge(services: &Services, limit: u32) -> Result<u64, AppError> {
+/// The `confirmations.purge` singleton: deletes tokens a day past their expiry, in batches.
+pub struct ConfirmationPurge {
+    uow: Arc<dyn UnitOfWork>,
+    clock: Arc<dyn Clock>,
+}
+
+impl fmt::Debug for ConfirmationPurge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfirmationPurge").finish_non_exhaustive()
+    }
+}
+
+impl ConfirmationPurge {
+    pub const NAME: &'static str = "confirmations.purge";
+    /// Tokens deleted per transaction.
+    pub const BATCH: u32 = 1000;
+
+    pub fn new(uow: Arc<dyn UnitOfWork>, clock: Arc<dyn Clock>) -> Self {
+        Self { uow, clock }
+    }
+
+    /// One batch; returns how many tokens it deleted.
+    pub async fn purge_batch(&self) -> Result<u64, AppError> {
         let keep = time::Duration::try_from(PURGE_AFTER).map_err(AppError::internal)?;
-        let before = services.clock.now() - keep;
-        let mut tx = services.uow.begin().await?;
+        let before = self.clock.now() - keep;
+        let mut tx = self.uow.begin().await?;
         let purged = tx
             .confirmation_tokens()
-            .purge_expired(before, limit)
+            .purge_expired(before, Self::BATCH)
             .await?;
         tx.commit().await?;
         Ok(purged)
+    }
+}
+
+#[async_trait]
+impl SingletonTask for ConfirmationPurge {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn interval(&self) -> Duration {
+        Duration::from_hours(1)
+    }
+
+    async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
+        while self.purge_batch().await? == u64::from(Self::BATCH) {
+            if !guard.still_held().await {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 

@@ -14,6 +14,7 @@ use rustdrive_application::AppError;
 
 use super::prelude::*;
 use crate::auth::PinIpfs;
+use crate::publishing::PublishingPorts;
 
 /// Pin the file's current version (its ciphertext) on IPFS; the pin completes in the
 /// background (`ipfs.pinned` in the change feed).
@@ -31,6 +32,7 @@ use crate::auth::PinIpfs;
 )]
 pub(crate) async fn pin_file(
     _caller: RequireScope<Write, PinIpfs>,
+    _ports: PublishingPorts,
     ApiPath(_file_id): ApiPath<Uuid>,
 ) -> ApiResult<(StatusCode, Json<IpfsPin>)> {
     Err(AppError::not_implemented("ipfs.pin").into())

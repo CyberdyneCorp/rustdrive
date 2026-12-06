@@ -4462,6 +4462,7 @@ dependencies = [
  "rustdrive-postgres",
  "rustdrive-rustfs",
  "rustdrive-s3",
+ "rustdrive-sites",
  "rustdrive-tui",
  "rustdrive-webdav",
  "secrecy",

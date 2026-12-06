@@ -95,7 +95,10 @@ impl Attacker {
                 "A's folder",
                 c.unpublish_site(a.folder).await,
             ))),
-            stub(no_leak("listSites", c.list_sites(&PageQuery::default()).await)),
+            stub(no_leak(
+                "listSites",
+                c.list_sites(&PageQuery::default()).await,
+            )),
         ]
     }
 

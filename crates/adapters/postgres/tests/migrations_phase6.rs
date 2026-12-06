@@ -311,8 +311,12 @@ async fn phase_6_constraints_reject_invalid_rows() {
         assert!(result.is_err(), "accepted: {sql}");
     }
     let reference = Uuid::now_v7();
-    for (kind, ok) in [("reserve", true), ("reserve", false), ("settle", true), ("refund", false)]
-    {
+    for (kind, ok) in [
+        ("reserve", true),
+        ("reserve", false),
+        ("settle", true),
+        ("refund", false),
+    ] {
         let result = sqlx::query(
             "INSERT INTO credit_ledger (tenant_id, kind, amount, ref_kind, ref_id)
              VALUES ($1, $2, 5, 'arweave_archive', $3)",
@@ -403,21 +407,41 @@ async fn confirmation_tokens_round_trip_are_used_once_and_purged() {
     tx.commit().await.unwrap();
 
     let mut tx = uow.begin().await.unwrap();
-    let found = tx.confirmation_tokens().get_for_update(&live.token_hash).await;
+    let found = tx
+        .confirmation_tokens()
+        .get_for_update(&live.token_hash)
+        .await;
     let found = found.unwrap().expect("stored");
     assert_eq!(found.params_hash, live.params_hash);
     assert_eq!(found.action, live.action);
     assert_eq!(found.actor, live.actor);
     let at = time::OffsetDateTime::now_utc();
-    assert!(tx.confirmation_tokens().mark_used(&live.token_hash, at).await.unwrap());
-    assert!(!tx.confirmation_tokens().mark_used(&live.token_hash, at).await.unwrap());
+    assert!(
+        tx.confirmation_tokens()
+            .mark_used(&live.token_hash, at)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !tx.confirmation_tokens()
+            .mark_used(&live.token_hash, at)
+            .await
+            .unwrap()
+    );
     tx.commit().await.unwrap();
 
     let mut tx = uow.begin().await.unwrap();
-    let unknown = tx.confirmation_tokens().get_for_update(&TokenHash([9; 32])).await;
+    let unknown = tx
+        .confirmation_tokens()
+        .get_for_update(&TokenHash([9; 32]))
+        .await;
     assert!(unknown.unwrap().is_none());
     let before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
-    let purged = tx.confirmation_tokens().purge_expired(before, 10).await.unwrap();
+    let purged = tx
+        .confirmation_tokens()
+        .purge_expired(before, 10)
+        .await
+        .unwrap();
     assert_eq!(purged, 1, "only the token expired more than a day ago");
     tx.commit().await.unwrap();
     assert_eq!(count_rows(&test.db, "confirmation_tokens").await, 1);

@@ -41,12 +41,18 @@ fn empty_role_list_fails() {
     assert!(stderr(&out).contains("no role given"), "{}", stderr(&out));
 }
 
+/// Task 1.1: the sites role refuses to start without `sites.domain` (it has no default), and
+/// needs the database and blob storage but no identity settings.
 #[test]
-fn later_phase_role_is_unavailable() {
+fn the_sites_role_needs_its_domain() {
     let out = run(&["serve", "--role", "sites"], &[]);
     assert!(!out.status.success());
     let err = stderr(&out);
-    assert!(err.contains("sites") && err.contains("phase 6"), "{err}");
+    assert!(
+        err.contains("sites.domain") && err.contains("database.url"),
+        "{err}"
+    );
+    assert!(!err.contains("identity.issuer"), "{err}");
 }
 
 #[test]
@@ -394,6 +400,50 @@ fn check_metrics_and_api_contract(env: &[(String, String)], port: u16) {
         let body: serde_json::Value = res.json().await.unwrap();
         assert_eq!(body["code"], "unauthenticated");
     });
+}
+
+/// Task 1.1: with `sites.domain` set the sites role starts on `sites.listen`, reports ready
+/// and answers 404 to site requests until the role's lookups land (W2-SITES-ROLE).
+#[test]
+fn the_sites_role_starts_with_its_domain() {
+    let Some((db, s3)) = services() else { return };
+    let issuer = stub_issuer(Arc::default());
+    let api_port = free_port();
+    let mut env = service_env(&db, &s3, &issuer, api_port);
+    let env_ref: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert!(run(&["migrate"], &env_ref).status.success());
+    let port = free_port();
+    env.push(("RUSTDRIVE_SITES__DOMAIN".into(), "sites.localhost".into()));
+    env.push((
+        "RUSTDRIVE_SITES__LISTEN".into(),
+        format!("127.0.0.1:{port}"),
+    ));
+    let child = spawn(&["serve", "--role", "sites"], &env);
+    let body = wait_for(port, 200, Duration::from_secs(15));
+    assert!(body.contains("\"ready\""), "{body}");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (status, cookie) = rt.block_on(async {
+        let res = http()
+            .get(format!("http://127.0.0.1:{port}/index.html"))
+            .header("host", "blog.sites.localhost")
+            .send()
+            .await
+            .unwrap();
+        (
+            res.status().as_u16(),
+            res.headers().contains_key("set-cookie"),
+        )
+    });
+    assert_eq!(status, 404);
+    assert!(!cookie, "the sites role never sets cookies");
+    Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(child.wait().success());
 }
 
 #[test]

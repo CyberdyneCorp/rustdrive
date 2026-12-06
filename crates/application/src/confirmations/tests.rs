@@ -10,7 +10,6 @@ use super::*;
 use crate::error::ErrorCode;
 use crate::fakes::FakeWorld;
 use crate::ports::Clock;
-use crate::uow::UnitOfWork;
 
 fn archive(target: Uuid, params: &serde_json::Value) -> ConfirmRequest<'_> {
     ConfirmRequest {
@@ -180,10 +179,12 @@ async fn the_purge_keeps_tokens_for_a_day_past_expiry() {
         .issue(&world.services, &alice, &request)
         .await
         .unwrap();
+    let purge = ConfirmationPurge::new(world.uow.clone(), world.clock.clone());
     world
         .clock
         .advance(Duration::from_secs(600 + 24 * 3600 - 1));
-    assert_eq!(Confirmations::purge(&world.services, 100).await.unwrap(), 0);
+    assert_eq!(purge.purge_batch().await.unwrap(), 0);
     world.clock.advance(Duration::from_secs(2));
-    assert_eq!(Confirmations::purge(&world.services, 100).await.unwrap(), 1);
+    assert_eq!(purge.purge_batch().await.unwrap(), 1);
+    assert_eq!(purge.name(), "confirmations.purge");
 }

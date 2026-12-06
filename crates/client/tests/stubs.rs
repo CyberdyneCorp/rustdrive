@@ -13,6 +13,7 @@ use rustdrive_client::types::access_keys::{AccessKeyKind, CreateAccessKeyRequest
 use rustdrive_client::types::admin::{
     AuditQuery, ListJobsQuery, ShredRequest, ShredTarget, VerifyAuditRequest,
 };
+use rustdrive_client::types::anchoring::PutAnchoring;
 use rustdrive_client::types::annotations::{
     CreateAnnotationRequest, ListAnnotationsQuery, UpdateAnnotationRequest,
 };
@@ -45,13 +46,12 @@ use rustdrive_client::types::sharing::{
     CreateGroupRequest, CreatePermissionRequest, ShareRole, Subject, SubjectType,
     TransferOwnershipRequest, UpdatePermissionRequest,
 };
+use rustdrive_client::types::sites::{PublishSiteRequest, SiteTarget};
+use rustdrive_client::types::storage::{ArchiveRequest, PutRemotePinning};
 use rustdrive_client::types::versions::{ListVersionsQuery, UpdateVersionRequest};
 use rustdrive_client::types::webhooks::{
     CreateWebhookRequest, ReplayWebhookQuery, UpdateWebhookRequest, WebhookFilter,
 };
-use rustdrive_client::types::anchoring::PutAnchoring;
-use rustdrive_client::types::sites::{PublishSiteRequest, SiteTarget};
-use rustdrive_client::types::storage::{ArchiveRequest, PutRemotePinning};
 use rustdrive_client::types::{ErrorCode, PageQuery};
 use rustdrive_client::{Client, DownloadOptions, Error, NewUpload, Result, UploadTarget};
 use rustdrive_domain::Scope;
@@ -703,7 +703,10 @@ async fn phase_six_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
     vec![
         ("pinFile", admin.pin_file(id(15)).await.map(drop)),
         ("unpinFile", admin.unpin_file(id(15)).await.map(drop)),
-        ("getFileStorage", admin.get_file_storage(id(15)).await.map(drop)),
+        (
+            "getFileStorage",
+            admin.get_file_storage(id(15)).await.map(drop),
+        ),
         (
             "archiveFile",
             admin
@@ -715,10 +718,19 @@ async fn phase_six_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
             "publishSite",
             admin.publish_site(id(16), &publish).await.map(drop),
         ),
-        ("getFolderSite", admin.get_folder_site(id(16)).await.map(drop)),
-        ("unpublishSite", admin.unpublish_site(id(16)).await.map(drop)),
+        (
+            "getFolderSite",
+            admin.get_folder_site(id(16)).await.map(drop),
+        ),
+        (
+            "unpublishSite",
+            admin.unpublish_site(id(16)).await.map(drop),
+        ),
         ("listSites", admin.list_sites(&page).await.map(drop)),
-        ("getRemotePinning", admin.get_remote_pinning().await.map(drop)),
+        (
+            "getRemotePinning",
+            admin.get_remote_pinning().await.map(drop),
+        ),
         (
             "putRemotePinning",
             admin.put_remote_pinning(&remote).await.map(drop),

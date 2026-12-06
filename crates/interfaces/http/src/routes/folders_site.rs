@@ -16,6 +16,7 @@ use rustdrive_application::AppError;
 
 use super::prelude::*;
 use crate::auth::PublishSite;
+use crate::publishing::PublishingPorts;
 
 /// Preview, then (with the preview's token) publish the folder's current files as an
 /// immutable snapshot. The files become public in plaintext (permanently on Arweave).
@@ -35,6 +36,7 @@ use crate::auth::PublishSite;
 )]
 pub(crate) async fn publish_site(
     _caller: RequireScope<Write, PublishSite>,
+    _ports: PublishingPorts,
     ApiPath(_folder_id): ApiPath<Uuid>,
     ApiJson(_body): ApiJson<PublishSiteRequest>,
 ) -> ApiResult<Response> {

@@ -115,7 +115,12 @@ fn storage_operations() -> Vec<Op> {
             "/v1/files/{id}/ipfs/pin",
             Write(Permission::PinIpfs),
         ),
-        op("getFileStorage", Method::GET, "/v1/files/{id}/storage", Read),
+        op(
+            "getFileStorage",
+            Method::GET,
+            "/v1/files/{id}/storage",
+            Read,
+        ),
         with_body(
             op(
                 "archiveFile",

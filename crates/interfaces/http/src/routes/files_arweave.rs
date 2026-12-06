@@ -16,6 +16,7 @@ use rustdrive_application::AppError;
 
 use super::prelude::*;
 use crate::auth::ArweaveUpload;
+use crate::publishing::PublishingPorts;
 
 /// Estimate, then (with the estimate's token) archive the file's current version to Arweave:
 /// its ciphertext (`full`) or a proof of existence (`anchor`). Permanent.
@@ -35,6 +36,7 @@ use crate::auth::ArweaveUpload;
 )]
 pub(crate) async fn archive_file(
     _caller: RequireScope<Write, ArweaveUpload>,
+    _ports: PublishingPorts,
     ApiPath(_file_id): ApiPath<Uuid>,
     ApiJson(_body): ApiJson<ArchiveRequest>,
 ) -> ApiResult<Response> {

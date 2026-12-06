@@ -16,6 +16,7 @@ pub mod metrics;
 mod middleware;
 mod openapi;
 mod problem;
+pub mod publishing;
 pub mod range;
 mod routes;
 mod state;
