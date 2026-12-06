@@ -1,20 +1,29 @@
 //! Periodic tasks that run on exactly one worker node at a time (task 9.2): trash purge,
 //! upload expiry, the audit chain writer, checkpoints.
 //!
-//! Every worker node runs a [`SingletonRunner`] per registered task and calls
-//! [`SingletonRunner::step`] every [`SingletonTask::interval`]. The node that wins the task's
-//! [`SingletonLock`] keeps it and runs a tick per step; the others stay on standby and take
-//! over at their next step once the holder releases the lock or its session dies.
+//! Every worker node runs a [`SingletonRunner`] per registered task, calls
+//! [`SingletonRunner::step`] and then waits [`SingletonRunner::pause`] before the next step.
+//! The node that wins the task's [`SingletonLock`] keeps it and runs a tick every
+//! [`SingletonTask::interval`]; the others stay on standby.
+//!
+//! Takeover within 30 s whatever the interval (phase 7, S3a): a standby node retries the lock
+//! every [`SINGLETON_STANDBY_POLL`], and the holder re-checks that it still holds the lock at
+//! the same pace between ticks. A 15-minute task is therefore taken over at most one poll
+//! after its holder releases the lock or loses its database session.
 
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tokio::time::Instant;
 
 use crate::error::AppError;
 use crate::ports::SingletonLock;
 use crate::ports::singleton_lock::SingletonGuard;
+
+/// How often a standby node retries the lock and the holder re-checks it between ticks.
+pub const SINGLETON_STANDBY_POLL: Duration = Duration::from_secs(10);
 
 #[async_trait]
 pub trait SingletonTask: Send + Sync + fmt::Debug {
@@ -34,6 +43,8 @@ pub trait SingletonTask: Send + Sync + fmt::Debug {
 pub enum Step {
     /// This node holds the lock and ran a tick.
     Ran,
+    /// This node still holds the lock; its next tick is not due yet.
+    Held,
     /// Another node holds the lock.
     Standby,
 }
@@ -44,6 +55,9 @@ pub struct SingletonRunner {
     lock: Arc<dyn SingletonLock>,
     task: Arc<dyn SingletonTask>,
     guard: Option<Box<dyn SingletonGuard>>,
+    poll: Duration,
+    /// When the holder's next tick is due; `None` until the first tick after taking the lock.
+    next_tick: Option<Instant>,
 }
 
 impl SingletonRunner {
@@ -52,7 +66,16 @@ impl SingletonRunner {
             lock,
             task,
             guard: None,
+            poll: SINGLETON_STANDBY_POLL,
+            next_tick: None,
         }
+    }
+
+    /// Replaces [`SINGLETON_STANDBY_POLL`] (tests).
+    #[must_use]
+    pub fn with_standby_poll(mut self, poll: Duration) -> Self {
+        self.poll = poll;
+        self
     }
 
     pub fn task(&self) -> &Arc<dyn SingletonTask> {
@@ -64,32 +87,48 @@ impl SingletonRunner {
         self.guard.is_some()
     }
 
-    /// Takes or keeps the lock and, if held, runs one tick. A failed tick keeps the lock: the
-    /// next step retries on this node.
+    /// Takes or keeps the lock and, if held and the tick is due, runs one tick. A node runs
+    /// its first tick as soon as it takes the lock. A failed tick keeps the lock: the next
+    /// tick retries on this node after the interval.
     pub async fn step(&mut self) -> Result<Step, AppError> {
-        let task = self.task.clone();
-        let Some(guard) = self.held().await? else {
+        self.refresh().await?;
+        let Some(guard) = self.guard.as_mut() else {
             return Ok(Step::Standby);
         };
-        task.tick(guard.as_mut()).await?;
-        Ok(Step::Ran)
+        if self.next_tick.is_some_and(|due| Instant::now() < due) {
+            return Ok(Step::Held);
+        }
+        let ticked = self.task.tick(guard.as_mut()).await;
+        self.next_tick = Some(Instant::now() + self.task.interval());
+        ticked.map(|()| Step::Ran)
     }
 
-    /// The guard, after checking it is still valid or trying to take the lock.
-    async fn held(&mut self) -> Result<Option<&mut Box<dyn SingletonGuard>>, AppError> {
+    /// How long to wait before the next step: one standby poll, or less when this node holds
+    /// the lock and its next tick is due sooner.
+    pub fn pause(&self) -> Duration {
+        match (&self.guard, self.next_tick) {
+            (Some(_), Some(due)) => due.saturating_duration_since(Instant::now()).min(self.poll),
+            _ => self.poll,
+        }
+    }
+
+    /// Drops a guard that is no longer valid, then tries to take the lock if none is held.
+    async fn refresh(&mut self) -> Result<(), AppError> {
         if let Some(guard) = self.guard.as_mut()
             && !guard.still_held().await
         {
             self.guard = None;
         }
         if self.guard.is_none() {
+            self.next_tick = None;
             self.guard = self.lock.try_acquire(self.task.name()).await?;
         }
-        Ok(self.guard.as_mut())
+        Ok(())
     }
 
     /// Gives the lock up, so another node can take over at once (on shutdown).
     pub async fn release(&mut self) -> Result<(), AppError> {
+        self.next_tick = None;
         match self.guard.take() {
             Some(guard) => guard.release().await,
             None => Ok(()),
@@ -102,8 +141,11 @@ mod tests {
     use super::*;
     use crate::fakes::FakeSingletonLock;
     use crate::jobs::testing::CountingTask;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[tokio::test]
+    const TICK: Duration = Duration::from_millis(10);
+
+    #[tokio::test(start_paused = true)]
     async fn two_nodes_run_the_task_on_one_only_until_it_hands_over() {
         let lock = Arc::new(FakeSingletonLock::default());
         let task = Arc::new(CountingTask::new("trash.purge"));
@@ -113,6 +155,7 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(a.step().await.unwrap(), Step::Ran);
             assert_eq!(b.step().await.unwrap(), Step::Standby);
+            tokio::time::advance(TICK).await;
         }
         assert_eq!(task.ticks(), 3);
         assert!(a.is_active() && !b.is_active());
@@ -133,5 +176,153 @@ mod tests {
         assert!(a.step().await.is_err());
         assert!(a.is_active());
         assert_eq!(b.step().await.unwrap(), Step::Standby);
+    }
+
+    /// A 15-minute task that counts its ticks.
+    #[derive(Debug, Default)]
+    struct Slow(AtomicUsize);
+
+    #[async_trait]
+    impl SingletonTask for Slow {
+        fn name(&self) -> &'static str {
+            "trash.purge"
+        }
+
+        fn interval(&self) -> Duration {
+            Duration::from_mins(15)
+        }
+
+        async fn tick(&self, _guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_standby_polls_every_ten_seconds_whatever_the_interval() {
+        let lock = Arc::new(FakeSingletonLock::default());
+        let task = Arc::new(Slow::default());
+        let mut a = SingletonRunner::new(lock.clone(), task.clone());
+        let mut b = SingletonRunner::new(lock, task.clone());
+
+        assert_eq!(a.step().await.unwrap(), Step::Ran);
+        assert_eq!(b.step().await.unwrap(), Step::Standby);
+        assert_eq!(a.pause(), SINGLETON_STANDBY_POLL, "the holder re-checks");
+        assert_eq!(b.pause(), SINGLETON_STANDBY_POLL, "the standby retries");
+
+        tokio::time::advance(SINGLETON_STANDBY_POLL).await;
+        assert_eq!(a.step().await.unwrap(), Step::Held, "no tick before 15 min");
+        a.release().await.unwrap();
+        tokio::time::advance(b.pause()).await;
+        assert_eq!(
+            b.step().await.unwrap(),
+            Step::Ran,
+            "taken over one poll later"
+        );
+        assert_eq!(task.0.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_holder_ticks_once_per_interval_and_waits_less_when_a_tick_is_due() {
+        let lock = Arc::new(FakeSingletonLock::default());
+        let task = Arc::new(Slow::default());
+        let mut a = SingletonRunner::new(lock, task.clone());
+
+        assert_eq!(a.step().await.unwrap(), Step::Ran);
+        tokio::time::advance(Duration::from_mins(15) - Duration::from_secs(3)).await;
+        assert_eq!(a.step().await.unwrap(), Step::Held);
+        assert_eq!(a.pause(), Duration::from_secs(3));
+        tokio::time::advance(a.pause()).await;
+        assert_eq!(a.step().await.unwrap(), Step::Ran);
+        assert_eq!(task.0.load(Ordering::SeqCst), 2);
+    }
+
+    /// A lock whose guards report the lock lost once `lost` is set, counting the checks.
+    #[derive(Debug, Default)]
+    struct Losable {
+        inner: FakeSingletonLock,
+        lost: Arc<std::sync::atomic::AtomicBool>,
+        checks: Arc<AtomicUsize>,
+    }
+
+    #[derive(Debug)]
+    struct LosableGuard {
+        inner: Box<dyn SingletonGuard>,
+        lost: Arc<std::sync::atomic::AtomicBool>,
+        checks: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl SingletonGuard for LosableGuard {
+        async fn still_held(&mut self) -> bool {
+            self.checks.fetch_add(1, Ordering::SeqCst);
+            !self.lost.load(Ordering::SeqCst) && self.inner.still_held().await
+        }
+
+        async fn release(self: Box<Self>) -> Result<(), AppError> {
+            self.inner.release().await
+        }
+    }
+
+    #[async_trait]
+    impl SingletonLock for Losable {
+        async fn try_acquire(
+            &self,
+            name: &str,
+        ) -> Result<Option<Box<dyn SingletonGuard>>, AppError> {
+            if self.lost.swap(false, Ordering::SeqCst) {
+                return Ok(None);
+            }
+            let guard = self.inner.try_acquire(name).await?;
+            Ok(guard.map(|inner| {
+                Box::new(LosableGuard {
+                    inner,
+                    lost: self.lost.clone(),
+                    checks: self.checks.clone(),
+                }) as Box<dyn SingletonGuard>
+            }))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_holder_notices_a_lost_lock_at_its_next_check_and_ticks_at_once_on_retaking_it() {
+        let lock = Arc::new(Losable::default());
+        let task = Arc::new(Slow::default());
+        let mut a = SingletonRunner::new(lock.clone(), task.clone());
+
+        assert_eq!(a.step().await.unwrap(), Step::Ran);
+        tokio::time::advance(a.pause()).await;
+        assert_eq!(a.step().await.unwrap(), Step::Held);
+        assert_eq!(
+            lock.checks.load(Ordering::SeqCst),
+            1,
+            "re-checked between ticks"
+        );
+
+        lock.lost.store(true, Ordering::SeqCst);
+        tokio::time::advance(a.pause()).await;
+        assert_eq!(
+            a.step().await.unwrap(),
+            Step::Standby,
+            "fenced within one poll"
+        );
+        assert!(!a.is_active());
+        assert_eq!(a.pause(), SINGLETON_STANDBY_POLL);
+
+        tokio::time::advance(a.pause()).await;
+        assert_eq!(
+            a.step().await.unwrap(),
+            Step::Ran,
+            "a retaken lock ticks without waiting out the interval"
+        );
+        assert_eq!(task.0.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn the_standby_poll_can_be_shortened() {
+        let lock = Arc::new(FakeSingletonLock::default());
+        let runner = SingletonRunner::new(lock, Arc::new(Slow::default()))
+            .with_standby_poll(Duration::from_millis(20));
+        assert_eq!(runner.pause(), Duration::from_millis(20));
     }
 }
