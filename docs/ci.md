@@ -75,6 +75,17 @@ The project limits are 15 per function for the backend and 12 for the frontend (
 - Web: `web/eslint.config.js` sets `sonarjs/cognitive-complexity` to an error at 12, enforced by `npm run lint`.
 - `scripts/check_complexity_gate.py` keeps both in force: it fails if a threshold rises above its limit, a crate stops inheriting the workspace lints, any setting of the eslint rule (including a later block or per-file override) is not `['error', n]` with `n <= 12`, or an exemption has no reason (a Rust `allow` or `expect`, also inside `cfg_attr`) or description (eslint). Its unit tests (`python3 -m unittest discover -s scripts`) run in the same job.
 
+## `compat.yml` (every pull request and push to `main`)
+
+Third-party clients against a real `serve --role api,worker,s3,dav` node on PostgreSQL and RustFS (phase-4a tasks 2.9 and 3.5). `tests/s3/serve.sh` starts it like the smoke job, with the `test_issuer` example in place of Pyloros, so no secret is needed: the issuer also answers the client-credentials token request and the role read (`GET /api/v1/users/{id}/roles`) that access-key authentication makes, with the organization role of each token it wrote.
+
+| Job | What it proves |
+| --- | --- |
+| `s3` | `tests/s3/run.sh`: the curated ceph/s3-tests subset (`tests/s3/s3-tests.txt`; every other test is in `tests/s3/EXCLUDED.md` with its reason), then aws-cli, rclone and mc (`tests/s3/clients/`): recursive upload with multipart, listing, ranged and whole downloads compared with the source, sync or mirror, move and delete, in the member's personal drive |
+| `webdav` | `tests/webdav/run.sh`: litmus `basic`, `copymove`, `props` and `locks`, none failed or skipped ([tests/webdav/README.md](../tests/webdav/README.md)) |
+
+ceph/s3-tests is pinned by commit, its Python dependencies (and aws-cli) by `tests/s3/requirements.txt`; rclone and mc are release binaries checked against a SHA-256, and litmus is built from a release tarball checked the same way. ceph/s3-tests creates and deletes buckets, which are drives and aliases here: the pytest plugin `tests/s3/s3tests_rustdrive.py` backs CreateBucket and DeleteBucket with a folder and a bucket alias made through the REST API. Run both locally as the scripts' headers describe.
+
 ## `nightly.yml` (daily, and on demand)
 
 `resumable-upload` runs `crates/bin/rustdrive/tests/resumable_5gb.rs` (task 14.1) in release mode: two API nodes on one PostgreSQL and one RustFS; a 5 GiB upload starts through node 1 with the Rust client's tus support; node 1 is killed with SIGKILL while a chunk is streaming into it; node 2 reports the offset, waits out node 1's chunk lease (60 s; `409 conflict` until then) and finishes the upload; the download from node 2 must have the source's size and SHA-256. The content is generated from its position, so nothing is kept on disk but what RustFS stores.

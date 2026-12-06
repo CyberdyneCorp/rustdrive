@@ -1,0 +1,16 @@
+# The Python side of tests/s3/run.sh: ceph/s3-tests' requirements at the pinned commit (see
+# .github/workflows/compat.yml), pinned, plus aws-cli (version 1, from PyPI, so one pin covers
+# every platform). Upgrade together and rerun the subset.
+awscli==1.46.3
+boto3==1.44.19
+botocore==1.44.19
+gevent==26.9.0
+httplib2==0.32.1
+isodate==0.7.2
+lxml==6.2.1
+munch==4.0.0
+pytest==9.2.0
+pytz==2026.6
+PyYAML==6.0.4
+requests==2.34.2
+s3transfer==0.19.3
