@@ -208,6 +208,14 @@ impl Tx for PgTx {
         self
     }
 
+    fn webhooks(&mut self) -> &mut dyn rustdrive_application::ports::WebhookRepo {
+        self
+    }
+
+    fn webhook_deliveries(&mut self) -> &mut dyn rustdrive_application::ports::WebhookDeliveryRepo {
+        self
+    }
+
     async fn commit(self: Box<Self>) -> Result<(), AppError> {
         self.tx.commit().await.map_err(db_err)?;
         if let (Some(bus), Some(seq)) = (self.bus, self.last_event)

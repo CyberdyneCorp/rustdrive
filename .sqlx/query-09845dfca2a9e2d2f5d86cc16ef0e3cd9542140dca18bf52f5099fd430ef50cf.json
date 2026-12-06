@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE webhook_subscriptions\n             SET target_url = $3, filter = $4, secret_sealed = $5, kek_version = $6,\n                 status = $7, disabled_reason = $8, failing_since = $9, generation = $10,\n                 updated_at = $11\n             WHERE tenant_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Bytea",
+        "Int4",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "09845dfca2a9e2d2f5d86cc16ef0e3cd9542140dca18bf52f5099fd430ef50cf"
+}

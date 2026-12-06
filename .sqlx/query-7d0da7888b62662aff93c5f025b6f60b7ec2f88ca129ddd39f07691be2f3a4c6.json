@@ -1,0 +1,225 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.tenant_id, d.id, d.subscription_id, d.event_seq, d.event_kind, d.node_id,\n                      d.generation, d.webhook_id, d.state, d.attempts, d.next_attempt_at,\n                      d.created_at,\n                      a.attempt AS \"attempt?\", a.attempted_at AS \"attempted_at?\",\n                      a.status AS \"attempt_status?\", a.response_code AS \"response_code?\",\n                      a.error_class AS \"error_class?\"\n               FROM webhook_deliveries d\n               LEFT JOIN webhook_attempts a\n                 ON a.tenant_id = d.tenant_id AND a.delivery_id = d.id\n               WHERE d.tenant_id = $1 AND d.subscription_id = $2\n                 AND ($3::timestamptz IS NULL\n                      OR (COALESCE(a.attempted_at, d.created_at), d.id, COALESCE(a.attempt, 0))\n                         < ($3, $4::uuid, $5::int))\n               ORDER BY COALESCE(a.attempted_at, d.created_at) DESC, d.id DESC,\n                        COALESCE(a.attempt, 0) DESC\n               LIMIT $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "subscription_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "subscription_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "event_seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "event_seq"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "event_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "event_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "node_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "node_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "generation",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "generation"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "webhook_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "webhook_id"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "next_attempt_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "next_attempt_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "attempt?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "webhook_attempts",
+            "name": "attempt"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "attempted_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "webhook_attempts",
+            "name": "attempted_at"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "attempt_status?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_attempts",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "response_code?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "webhook_attempts",
+            "name": "response_code"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "error_class?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_attempts",
+            "name": "error_class"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Uuid",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "7d0da7888b62662aff93c5f025b6f60b7ec2f88ca129ddd39f07691be2f3a4c6"
+}
