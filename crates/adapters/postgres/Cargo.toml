@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
+bytes.workspace = true
 futures.workspace = true
 rustdrive-application.workspace = true
 rustdrive-domain.workspace = true

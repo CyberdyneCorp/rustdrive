@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM hook_runs\n                   WHERE tenant_id = $1 AND version_id = $2 AND binding_id = $3\n                     AND outcome = 'completed'\n               ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "acd9e227b9a2f62b6c2da8bc8f867a3ade6098c19c86bbd46e0972b23f0ce0b9"
+}

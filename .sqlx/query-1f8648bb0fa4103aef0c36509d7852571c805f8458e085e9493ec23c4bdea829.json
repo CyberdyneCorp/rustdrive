@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM hook_runs\n             WHERE (tenant_id, id) IN (\n                 SELECT tenant_id, id FROM hook_runs\n                 WHERE created_at < $1\n                 ORDER BY created_at\n                 LIMIT $2\n                 FOR UPDATE SKIP LOCKED\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1f8648bb0fa4103aef0c36509d7852571c805f8458e085e9493ec23c4bdea829"
+}
