@@ -119,15 +119,43 @@ pub async fn pre_commit(
     rejection.map_or(Ok(accepted), Err)
 }
 
-/// Runs `run`; a run that could not start (503) is reported as `crashed`, with why.
+/// Runs `run`; a run that could not start (503) is reported as `crashed`, with why, and one
+/// whose outcome does not belong to its trigger as `failed`.
 pub(crate) async fn run_hook(s: &Services, run: &HookRun, host: &dyn HookHost) -> RunReport {
-    s.hooks
+    let report = s
+        .hooks
         .run(run.clone(), host)
         .await
         .unwrap_or_else(|err| RunReport {
             error: Some(format!("no run: {}", err.detail())),
             ..RunReport::ended(RunOutcome::Crashed)
-        })
+        });
+    fit_trigger(run.trigger, report)
+}
+
+/// `report`, or a `failed` run writing nothing when its outcome is not one of `trigger`'s
+/// (`accepted`/`rejected` before the commit, `completed` after), so a confused hooks role
+/// fails closed.
+fn fit_trigger(trigger: HookTrigger, report: RunReport) -> RunReport {
+    let fits = match report.outcome {
+        RunOutcome::Accepted | RunOutcome::Rejected => trigger != HookTrigger::PostCommit,
+        RunOutcome::Completed => trigger != HookTrigger::PreCommit,
+        _ => true,
+    };
+    if fits {
+        return report;
+    }
+    RunReport {
+        error: Some(format!(
+            "unexpected outcome {} for trigger {}",
+            report.outcome.as_str(),
+            trigger.as_str()
+        )),
+        fuel: report.fuel,
+        duration: report.duration,
+        logs: report.logs,
+        ..RunReport::ended(RunOutcome::Failed)
+    }
 }
 
 /// The hooks to run and what they are told, or `None` when no binding matches the upload.
@@ -323,6 +351,10 @@ fn decide(hook: &BoundHook, report: &RunReport) -> Result<Option<HookWrites>, Ap
 /// Records `runs` of pre-commit hooks about `file` (node and version, when they exist after
 /// the upload) in one transaction: a row each, and `hook.failed` for each that rejected or
 /// failed.
+///
+/// The rows are written before the commit, so an accepted upload whose commit then fails
+/// (a name conflict, the depth limit, a database error) leaves rows naming a node and version
+/// that never existed; `hook_runs` has no foreign keys to them by design.
 async fn record_runs(
     s: &Services,
     anchor: &Anchor,

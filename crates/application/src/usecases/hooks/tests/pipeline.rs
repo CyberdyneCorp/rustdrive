@@ -253,7 +253,7 @@ async fn a_fail_open_binding_lets_a_failed_run_through_but_records_it() {
 }
 
 #[tokio::test]
-async fn accepted_runs_are_recorded_against_the_committed_file_without_an_event() {
+async fn accepted_runs_name_the_pre_allocated_file_ids_without_an_event() {
     let env = env().await;
     env.world.bind_hook("first", HookTrigger::PreCommit).await;
     env.world.bind_hook("second", HookTrigger::PreCommit).await;
@@ -290,6 +290,63 @@ async fn priority_decides_which_hooks_run_and_get_records() {
     let runs = env.world.uow.state().await.hook_runs.runs;
     assert_eq!(runs.len(), 1, "the later hook never ran");
     assert_eq!(runs[0].binding, Some(early.id));
+}
+
+#[tokio::test]
+async fn a_binding_scoped_to_a_folder_skips_uploads_into_a_sibling_folder() {
+    let env = env().await;
+    let folder = |name: &str| crate::usecases::tree::CreateFolder {
+        parent: env.root.id,
+        name: name.into(),
+    };
+    let tree = |cmd| crate::usecases::tree::create_folder(&env.world.services, &env.ctx, cmd);
+    let a = tree(folder("a")).await.unwrap();
+    let b = tree(folder("b")).await.unwrap();
+    let nested = crate::usecases::tree::CreateFolder {
+        parent: a.id,
+        name: "deep".into(),
+    };
+    let deep = tree(nested).await.unwrap();
+    let mut binding = env.world.bind_hook("only_a", HookTrigger::PreCommit).await;
+    binding.filter.folder = Some(a.id);
+    env.world.store_binding(binding).await;
+
+    upload_bytes(&env.world, &env.ctx, b.id, "x.txt", b"x").await;
+    assert!(
+        env.world.hooks.runs().is_empty(),
+        "b is outside a's subtree"
+    );
+
+    upload_bytes(&env.world, &env.ctx, deep.id, "y.txt", b"y").await;
+    let runs = env.world.hooks.runs();
+    assert_eq!(runs.len(), 1, "a's subtree, through the folder's ancestors");
+    assert_eq!(runs[0].file.path, "/a/deep/y.txt");
+}
+
+#[tokio::test]
+async fn a_post_commit_outcome_does_not_accept_an_upload() {
+    let env = env().await;
+    env.world
+        .bind_hook("confused", HookTrigger::PreCommit)
+        .await;
+    env.world
+        .hooks
+        .script(Ok(RunReport::no_op(HookTrigger::PostCommit)));
+
+    let err = simple_upload(
+        &env.world.services,
+        &env.ctx,
+        upload(env.root.id, "a.txt", b"x"),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(err.code(), ErrorCode::HookRejected);
+    assert_eq!(err.detail(), GENERIC_REJECTION);
+    let runs = env.world.uow.state().await.hook_runs.runs;
+    assert_eq!(runs[0].outcome, RunOutcome::Failed);
+    let failed = env.world.uow.events_of(EventKind::HookFailed).await;
+    assert_eq!(failed[0].payload["outcome"], "failed");
 }
 
 #[tokio::test]
