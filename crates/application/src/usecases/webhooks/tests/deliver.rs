@@ -386,6 +386,21 @@ async fn a_malformed_payload_is_dead_lettered() {
 }
 
 #[tokio::test]
+async fn a_payload_without_an_attempt_number_is_the_first_attempt() {
+    let env = Env::new().await;
+    let sub = one_delivery(&env).await;
+    let mut job = only_job(&env).await;
+    job.payload = json!({ "delivery": job.payload["delivery"] });
+    env.run(&job).await.unwrap();
+    env.run(&job).await.unwrap();
+    assert_eq!(env.egress.requests().len(), 1);
+    assert_eq!(
+        env.deliveries(&sub).await[0].state,
+        DeliveryState::Delivered
+    );
+}
+
+#[tokio::test]
 async fn retries_wait_the_scheduled_time_after_each_failure() {
     let env = Env::new().await;
     one_delivery(&env).await;

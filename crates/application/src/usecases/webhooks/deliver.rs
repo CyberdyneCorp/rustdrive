@@ -1,8 +1,8 @@
 //! One delivery attempt per `webhook.deliver` job: the owner's authorization, the signed
 //! request through the egress guard, the retry schedule and the failure window (decision C10).
 //!
-//! A job names a delivery and an attempt number. It runs in three steps, and no transaction
-//! stays open across a network call:
+//! A job names a delivery and an attempt number (1 when omitted). It runs in three steps, and
+//! no transaction stays open across a network call:
 //!
 //! 1. **Load** (read-only transaction): the delivery, if it is still pending and waiting for
 //!    exactly this attempt (so a job that runs twice sends once); the subscription, the event,
@@ -126,10 +126,12 @@ impl AttemptRef {
             .as_str()
             .and_then(|s| Uuid::parse_str(s).ok())
             .map(DeliveryId::from_uuid);
-        let number = job.payload["attempt"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .filter(|n| *n >= 1);
+        // A first attempt may omit its number (`{"delivery": ..}`, as replays enqueue it).
+        let number = match &job.payload["attempt"] {
+            serde_json::Value::Null => Some(1),
+            n => n.as_u64().and_then(|n| u32::try_from(n).ok()),
+        }
+        .filter(|n| *n >= 1);
         match (delivery, number) {
             (Some(delivery), Some(number)) => Ok(Self {
                 tenant: job.tenant,
