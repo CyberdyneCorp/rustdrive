@@ -1,6 +1,6 @@
 # Change feed
 
-`GET /v1/changes` tells a client what changed since it last looked, so it can keep a local copy in sync without listing everything again. The code lives in `crates/application/src/usecases/changes/` and `crates/interfaces/http/src/routes/changes.rs`; the spec is `change-feed`.
+`GET /v1/changes` tells a client what changed since it last looked, so it can keep a local copy in sync without listing everything again. The code lives in `crates/application/src/usecases/changes/` and `crates/interfaces/http/src/routes/changes.rs` (the live stream in `changes/watch.rs` and `routes/changes_watch.rs`); the specs are `change-feed` and `event-streaming`.
 
 ## Endpoints
 
@@ -8,6 +8,7 @@
 |---|---|---|
 | `GET /v1/changes/start-cursor` | `rustdrive:read` | `{"cursor": "..."}`: the current end of the feed |
 | `GET /v1/changes?cursor=...&driveId=...&pageSize=...` | `rustdrive:read` | `{"changes": [...], "nextCursor": "...", "upToDate": true}` |
+| `GET /v1/changes/watch?cursor=...&driveId=...&kinds=...` | `rustdrive:read` | A Server-Sent Events stream of the same changes, pushed as they commit; see [Live stream](#live-stream) |
 
 `cursor` is required. `driveId` limits the answer to one drive; `pageSize` is 1 to 1000 (default 100).
 
@@ -104,3 +105,51 @@ A cursor is opaque. The server signs it with `api.signing_key` and binds it to t
 A cursor is valid for `changes.retention_days` (30 by default) after the time of the position it points to, not after it was issued. A page with `upToDate: true` (or a start cursor) points to the end of the feed, so its `nextCursor` is valid for the full window. A page with `upToDate: false` points into a backlog, so its `nextCursor` is only as fresh as the last change the server read for it: a client that falls far behind and pages slowly through old changes can still get a 410. The window in force when the cursor comes back applies, so lowering `changes.retention_days` also expires cursors issued under the longer one. An expired cursor answers **410** `cursor_expired`: the client discards its cursor, fetches a new start cursor and does a full resync.
 
 The `changes.purge` singleton on worker nodes deletes events older than the retention window plus one day (`GRACE`), so a cursor that has not expired never resumes past a deleted event. Events flagged for the audit log stay until the audit writer has chained them.
+
+## Live stream
+
+`GET /v1/changes/watch` pushes the feed as [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html) instead of making the client poll. It shows exactly what `GET /v1/changes` would, in the same order, authorized the same way, so a client can switch between the two at any time.
+
+| Parameter | Meaning |
+|---|---|
+| `Last-Event-ID` header | Resume after this cursor. Wins over `cursor`. |
+| `cursor` | Resume after this cursor (a feed cursor or a message `id`). |
+| `driveId` | Only changes in this drive. A drive the caller cannot read is **404**. |
+| `kinds` | Comma-separated kinds, for example `file.created,file.trashed`. A kind the feed does not have, or one it never shows (such as `authz.denied`), is **400**. |
+
+Without `Last-Event-ID` or `cursor` the stream starts at the current end of the feed. The stream looks like this:
+
+```text
+retry: 2000
+
+id: <cursor>
+data: {"kind":"file.renamed","fileId":"0190a5e0-...","driveId":"0190a5e0-...","actor":"user-123","at":"2026-12-04T12:00:00Z","fields":{"name":{"old":"draft.txt","new":"final.txt"}}}
+
+:
+
+```
+
+- The first line, `retry: 2000`, asks the client to wait 2 seconds before reconnecting.
+- Each message carries one change as `data` (the same JSON as an entry of `changes` in `GET /v1/changes`) and its cursor as `id`. Messages have no `event:` name. The `id` is a feed cursor: `GET /v1/changes?cursor=<id>` continues right after that change, and a feed cursor works as `Last-Event-ID`.
+- A `:` comment line is sent after `changes.watch_keepalive_seconds` (20 by default) without a message, so proxies and clients can tell an idle stream from a dead one.
+- The server ends a stream after `changes.watch_max_seconds` (900 by default), when the node shuts down, or when a read fails (for example after the caller lost read access to the `driveId` drive). The client reconnects with `Last-Event-ID` set to the last `id` it received, and a fresh access token: the token is only checked when the stream opens.
+- Responses carry `Cache-Control: no-store` and `X-Accel-Buffering: no`. Proxies in front of the API must not buffer `text/event-stream` (see [Operating Rustdrive](../operations.md#event-bus)).
+
+**Resume.** Reconnecting with `Last-Event-ID: C` delivers every change after `C` the caller may see, in commit order, before any later change. An expired cursor is **410** `cursor_expired`, answered before the stream opens: discard it, fetch a start cursor and resync, as for `GET /v1/changes` (see [Retention](#retention)). A tampered or foreign cursor is **400**.
+
+**Authorization at send time.** Each read recomputes what the caller may read, as `GET /v1/changes` does. A change to a node the caller cannot read is never sent; once a share is revoked or a member leaves a drive, later changes there stop at the next read. Only IDs and changed fields are sent, never file content.
+
+**Delivery.** A commit on any API node wakes every node through the [event bus](../operations.md#event-bus); a woken stream reads at most every 250 ms, so a burst of commits arrives together. Without a wake-up a stream still reads every 5 seconds, so a lost notification only delays a change.
+
+**Limits.** One user holds at most `changes.watch_max_streams_per_principal` (10 by default) streams on one API node; one more is **429** `rate_limited` with `Retry-After: 5`. A node that does not serve the stream answers **503** `unavailable`.
+
+**Browsers.** `EventSource` cannot send an `Authorization` header, so the web app reads the stream with `fetch`. Cross-origin, CORS allows `Last-Event-ID`.
+
+The CLI, the MCP server and the TUI keep polling `GET /v1/changes` for now; they can switch with no server change, since the cursors are the same.
+
+### Example
+
+```bash
+API=${RUSTDRIVE_URL:-http://127.0.0.1:8080}
+curl -N -H "Authorization: Bearer $RUSTDRIVE_TOKEN" "$API/v1/changes/watch?kinds=file.created,file.renamed"
+```
