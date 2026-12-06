@@ -18,6 +18,7 @@ mod problem;
 pub mod range;
 mod routes;
 mod state;
+pub mod watch;
 
 use std::future::Future;
 use std::net::SocketAddr;

@@ -47,3 +47,11 @@ permission_marker!(
     /// `drive.admin.metadata_schemas`.
     AdminMetadataSchemas => Some(Permission::AdminMetadataSchemas)
 );
+permission_marker!(
+    /// `drive.webhooks.manage` (phase 5).
+    ManageWebhooks => Some(Permission::ManageWebhooks)
+);
+permission_marker!(
+    /// `drive.admin.hooks` (phase 5).
+    AdminHooks => Some(Permission::AdminHooks)
+);

@@ -38,6 +38,12 @@ pub(crate) mod versions;
 // Phase 4a.
 pub(crate) mod access_keys;
 pub(crate) mod bucket_aliases;
+// Phase 5.
+pub(crate) mod admin_egress;
+pub(crate) mod changes_watch;
+pub(crate) mod hook_bindings;
+pub(crate) mod hooks;
+pub(crate) mod webhooks;
 
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -66,7 +72,47 @@ pub(crate) fn api() -> Api {
     let api = admin(drives_and_changes(uploads_and_versions(files(api))));
     let api = groups(public_links_and_requests(sharing(api)));
     let api = annotations_and_comments(metadata_and_labels(api));
-    caller(protocol_credentials(api))
+    events_and_hooks(caller(protocol_credentials(api)))
+}
+
+/// Phase 5: the change stream (W2-SSE), webhooks (W2-WEBHOOKS), hooks (W2-HOOK-ADMIN) and the
+/// egress allowlist (W2-EGRESS).
+fn events_and_hooks(api: Api) -> Api {
+    hook_routes(webhook_routes(api))
+        .routes(routes!(changes_watch::watch_changes))
+        .routes(routes!(
+            admin_egress::get_egress_allowlist,
+            admin_egress::put_egress_allowlist
+        ))
+}
+
+fn webhook_routes(api: Api) -> Api {
+    api.routes(routes!(webhooks::list_webhooks, webhooks::create_webhook))
+        .routes(routes!(
+            webhooks::get_webhook,
+            webhooks::update_webhook,
+            webhooks::delete_webhook
+        ))
+        .routes(routes!(webhooks::list_webhook_deliveries))
+        .routes(routes!(webhooks::replay_webhook))
+}
+
+fn hook_routes(api: Api) -> Api {
+    api.routes(routes!(
+        hooks::upload_hook_component,
+        hooks::list_hook_components
+    ))
+    .routes(routes!(hooks::get_hook_component))
+    .routes(routes!(hooks::test_hook_component))
+    .routes(routes!(hooks::list_hook_runs))
+    .routes(routes!(
+        hook_bindings::list_hook_bindings,
+        hook_bindings::create_hook_binding
+    ))
+    .routes(routes!(
+        hook_bindings::update_hook_binding,
+        hook_bindings::delete_hook_binding
+    ))
 }
 
 /// Phase-4b `GET /v1/me` (4b C9).

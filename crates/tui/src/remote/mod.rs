@@ -671,6 +671,8 @@ mod tests {
                 offset: None,
                 violations: None,
                 users: None,
+                reason: None,
+                mismatch: None,
             },
             retry_after: Some(Duration::from_secs(3)),
         }))

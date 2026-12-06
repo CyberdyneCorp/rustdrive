@@ -1,15 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: Webhook subscription management
-The system SHALL let a principal with the `webhooks.manage` permission create, list, update, disable and delete webhook subscriptions through `/v1/webhooks`. A subscription SHALL have a `target_url` and a filter on drives, folder subtrees, event kinds and mime types. On creation the system SHALL return a signing secret exactly once and store it sealed.
+The system SHALL let a principal with the `drive.webhooks.manage` permission (held by tenant admins; granted to others by the organization) create, list, update, disable and delete webhook subscriptions through `/v1/webhooks`. A subscription SHALL have a `targetUrl` and a filter on drives, folder subtrees, event kinds and mime types. On creation the system SHALL return a signing secret exactly once and store it sealed.
 
 #### Scenario: Create a subscription
-- **WHEN** a user with `webhooks.manage` posts `{target_url: "https://hooks.example.com/rd", filter: {folders: [F], kinds: ["file.created"]}}`
+- **WHEN** a user with `drive.webhooks.manage` posts `{targetUrl: "https://hooks.example.com/rd", filter: {folderIds: [F], kinds: ["file.created"]}}`
 - **THEN** the system SHALL respond `201` with the subscription ID and a signing secret
 - **AND** later reads of the subscription SHALL NOT return the secret
 
 #### Scenario: Missing permission
-- **WHEN** a user without `webhooks.manage` posts to `/v1/webhooks`
+- **WHEN** a user without `drive.webhooks.manage` posts to `/v1/webhooks`
 - **THEN** the system SHALL respond `403` with a problem+json body and create nothing
 
 #### Scenario: Filter on a folder the owner cannot read
@@ -60,8 +60,8 @@ The system SHALL expose each subscription's delivery attempts at `GET /v1/webhoo
 Webhook requests SHALL use HTTPS only. The system SHALL resolve the target host, refuse to connect if any resolved address is loopback, private, link-local, unique-local or a cloud metadata address, and connect only to the address it checked. When a tenant egress allowlist is set, only listed hosts SHALL be reachable. Each request SHALL time out after 10 seconds, read at most 1 MiB of response, and not follow redirects.
 
 #### Scenario: Private address rejected at creation
-- **WHEN** a user creates a subscription with `target_url: "http://10.0.0.5/hook"` or `https://169.254.169.254/`
-- **THEN** the system SHALL respond `422` and create nothing
+- **WHEN** a user creates a subscription with `targetUrl: "http://10.0.0.5/hook"` or `https://169.254.169.254/`
+- **THEN** the system SHALL respond `422` with code `egress_blocked` and create nothing
 
 #### Scenario: DNS rebinding blocked at delivery
 - **WHEN** a target host resolved to a public address at creation but resolves to `127.0.0.1` at delivery time

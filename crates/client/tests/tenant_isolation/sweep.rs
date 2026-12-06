@@ -25,6 +25,7 @@ use crate::tenant_a::{FOLDER, IDEMPOTENCY_KEY, Markers, TenantA, children, folde
 mod links;
 mod metadata;
 mod pending;
+mod phase_five;
 mod protocols;
 mod requests;
 
@@ -53,6 +54,9 @@ pub(crate) struct Case {
     admin: bool,
     /// The route may still be a contract-first stub: 501 `not_implemented` is accepted too.
     stub: bool,
+    /// Needs a product permission members do not hold by default (`drive.webhooks.manage`):
+    /// 403 `forbidden`, answered before any lookup, is accepted too.
+    permission: bool,
     outcome: Result<String>,
 }
 
@@ -62,6 +66,11 @@ impl Case {
         if self.stub && self.is_stubbed() {
             return None;
         }
+        if self.permission && self.is_forbidden() {
+            return self
+                .leak(markers)
+                .map(|why| format!("{} [{}]: {why}", self.operation, self.label));
+        }
         let problem = if self.admin && !admin_scope {
             self.expect_scope_denial()
         } else {
@@ -70,6 +79,10 @@ impl Case {
         problem
             .or_else(|| self.leak(markers))
             .map(|why| format!("{} [{}]: {why}", self.operation, self.label))
+    }
+
+    fn is_forbidden(&self) -> bool {
+        matches!(&self.outcome, Err(e) if e.code() == Some(ErrorCode::Forbidden))
     }
 
     fn is_stubbed(&self) -> bool {
@@ -150,6 +163,7 @@ fn case<T: Debug>(
         expect,
         admin: false,
         stub: false,
+        permission: false,
         outcome: result.map(|v| format!("{v:?}")),
     }
 }
@@ -314,10 +328,17 @@ impl Attacker {
         cases.extend(self.admin(a).await);
         cases.extend(self.requests(a).await);
         cases.extend(self.raw_reads().await);
-        cases.extend(self.links(a).await);
+        cases.extend(self.later_phases(a).await);
+        cases
+    }
+
+    /// The operations of phases 2 to 5.
+    async fn later_phases(&self, a: &TenantA) -> Vec<Case> {
+        let mut cases = self.links(a).await;
         cases.extend(self.pending(a).await);
         cases.extend(self.phase_three(a).await);
         cases.extend(self.protocols(a).await);
+        cases.extend(self.phase_five(a).await);
         cases
     }
 

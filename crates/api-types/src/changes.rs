@@ -53,3 +53,18 @@ pub struct ListChangesQuery {
     pub drive_id: Option<Uuid>,
     pub page_size: Option<u16>,
 }
+
+/// `GET /v1/changes/watch` (Server-Sent Events). The cursor comes from `Last-Event-ID`
+/// (which wins) or `cursor`; with neither the stream starts at the end of the feed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query, rename_all = "camelCase")]
+pub struct WatchChangesQuery {
+    /// A change-feed cursor; every message's `id` is one too.
+    pub cursor: Option<String>,
+    /// Only changes in this drive.
+    pub drive_id: Option<Uuid>,
+    /// Comma-separated event kinds of the feed, e.g. `file.created,version.created`; another
+    /// kind is 400.
+    pub kinds: Option<String>,
+}

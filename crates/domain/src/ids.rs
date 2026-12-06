@@ -119,6 +119,26 @@ uuid_id!(
     /// An S3 multipart upload (its `UploadId`, phase 4a).
     MultipartId
 );
+uuid_id!(
+    /// A webhook subscription (phase 5).
+    WebhookId
+);
+uuid_id!(
+    /// One delivery of one event to one subscription, in one generation (phase 5).
+    DeliveryId
+);
+uuid_id!(
+    /// One stored version of an upload-hook component (phase 5).
+    HookComponentId
+);
+uuid_id!(
+    /// A binding of a hook component to a trigger (phase 5).
+    HookBindingId
+);
+uuid_id!(
+    /// One recorded run of a hook (phase 5).
+    HookRunId
+);
 
 macro_rules! text_id {
     ($(#[$doc:meta])* $name:ident) => {

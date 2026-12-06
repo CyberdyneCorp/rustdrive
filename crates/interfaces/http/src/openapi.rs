@@ -47,6 +47,8 @@ use crate::routes;
         (name = "comments", description = "Threaded comments with mentions"),
         (name = "access-keys", description = "S3 access keys and WebDAV app passwords"),
         (name = "account", description = "The caller"),
+        (name = "webhooks", description = "Signed webhook subscriptions and their delivery log"),
+        (name = "hooks", description = "WebAssembly upload hook components and bindings"),
     ),
 )]
 pub(crate) struct ApiDoc;

@@ -125,6 +125,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/egress-allowlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The hosts webhooks and hook `http-fetch` calls may reach. */
+        get: operations["getEgressAllowlist"];
+        /** Replace the allowlist (`hosts: null` allows every public host, `[]` none). */
+        put: operations["putEgressAllowlist"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/groups": {
         parameters: {
             query?: never;
@@ -310,6 +328,23 @@ export interface paths {
         };
         /** A cursor at the current end of the feed; changes after it are returned by `GET /v1/changes`. */
         get: operations["startCursor"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/changes/watch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream changes as they are committed (`text/event-stream`). */
+        get: operations["watchChanges"];
         put?: never;
         post?: never;
         delete?: never;
@@ -818,6 +853,111 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/hook-bindings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The tenant's bindings, by trigger, priority, then ID. */
+        get: operations["listHookBindings"];
+        put?: never;
+        /** Bind a component version to a trigger. */
+        post: operations["createHookBinding"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/hook-bindings/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a binding; the component version stays. */
+        delete: operations["deleteHookBinding"];
+        options?: never;
+        head?: never;
+        /** Enable, disable, refilter, reorder or rebind (another version of the same name). */
+        patch: operations["updateHookBinding"];
+        trace?: never;
+    };
+    "/v1/hooks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The tenant's component versions, by name then version. */
+        get: operations["listHookComponents"];
+        put?: never;
+        /** Upload the next version of a component; the hooks role validates it first. */
+        post: operations["uploadHookComponent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/hooks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One component version. */
+        get: operations["getHookComponent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/hooks/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The component version's runs, newest first. */
+        get: operations["listHookRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/hooks/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run the component on a sample file; nothing is committed. */
+        post: operations["testHookComponent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/labels": {
         parameters: {
             query?: never;
@@ -1100,6 +1240,77 @@ export interface paths {
          *     commits the file and returns `Rustdrive-File-Id`.
          */
         patch: operations["appendChunk"];
+        trace?: never;
+    };
+    "/v1/webhooks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's subscriptions (a tenant admin's: every one), newest first. */
+        get: operations["listWebhooks"];
+        put?: never;
+        /** Subscribe a receiver; the signing secret is in this answer only. */
+        post: operations["createWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/webhooks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One subscription, without its secret. */
+        get: operations["getWebhook"];
+        put?: never;
+        post?: never;
+        /** Delete a subscription and its delivery log. */
+        delete: operations["deleteWebhook"];
+        options?: never;
+        head?: never;
+        /** Change the target, the filter, or disable and re-enable a subscription. */
+        patch: operations["updateWebhook"];
+        trace?: never;
+    };
+    "/v1/webhooks/{id}/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The subscription's delivery attempts, newest first. */
+        get: operations["listWebhookDeliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/webhooks/{id}/replay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Deliver every matching event after a feed cursor again, still within retention. */
+        post: operations["replayWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
 }
@@ -1412,6 +1623,21 @@ export interface components {
         CreateGroupRequest: {
             name: string;
         };
+        /** @description `POST /v1/hook-bindings`. */
+        CreateHookBindingRequest: {
+            /** Format: uuid */
+            componentId: string;
+            enabled?: boolean;
+            /** @description A failed run accepts the upload instead of rejecting it (pre-commit only). */
+            failOpen?: boolean;
+            filter?: components["schemas"]["HookBindingFilter"];
+            /**
+             * Format: int32
+             * @description Lower runs first; ties by binding ID.
+             */
+            priority?: number;
+            trigger: components["schemas"]["HookBindingTrigger"];
+        };
         /**
          * @description What `POST /v1/files` with a JSON body creates.
          * @enum {string}
@@ -1441,6 +1667,16 @@ export interface components {
             role: components["schemas"]["ShareRole"];
             subject: components["schemas"]["Subject"];
         };
+        /** @description `POST /v1/webhooks` (`rustdrive:write` and `drive.webhooks.manage`). */
+        CreateWebhookRequest: {
+            filter?: components["schemas"]["WebhookFilter"];
+            /**
+             * @description An `https` URL of at most 2,048 characters that the egress guard accepts (a private
+             *     address or a host outside the tenant allowlist is 422 `egress_blocked`).
+             * @example https://hooks.example.com/rustdrive
+             */
+            targetUrl: string;
+        };
         /** @description The answer to creating a credential: the only time its secret is returned. */
         CreatedAccessKey: {
             key: components["schemas"]["AccessKey"];
@@ -1462,6 +1698,14 @@ export interface components {
             token: string;
             /** @description `<links.public_base_url>/s/<token>`, or `/s/<token>` without a base URL. */
             url: string;
+        };
+        /** @description `POST /v1/webhooks`: the subscription and its signing secret, shown this once. */
+        CreatedWebhook: components["schemas"]["Webhook"] & {
+            /**
+             * @description `whsec_` and the base64 of 32 random bytes (Standard Webhooks).
+             * @example whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw
+             */
+            secret: string;
         };
         Drive: {
             /** @description The caller's access. */
@@ -1500,11 +1744,23 @@ export interface components {
         };
         /** @enum {string} */
         DriveRole: "member" | "organizer";
+        /** @description The allowlist, read and written whole. */
+        EgressAllowlist: {
+            /**
+             * @description Exact host names or `*.suffix` patterns, lowercase. `null`: every public host; `[]`:
+             *     none. Private and internal addresses are refused whatever it says.
+             * @example [
+             *       "hooks.example.com",
+             *       "*.example.org"
+             *     ]
+             */
+            hosts?: string[] | null;
+        };
         /**
          * @description Stable error codes. Clients branch on these, never on `title` or `detail`.
          * @enum {string}
          */
-        ErrorCode: "invalid_request" | "unauthenticated" | "insufficient_scope" | "forbidden" | "missing_org" | "not_found" | "name_conflict" | "cycle" | "offset_mismatch" | "conflict" | "content_destroyed" | "cursor_expired" | "precondition_failed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "depth_limit" | "idempotency_mismatch" | "internal" | "integrity" | "not_implemented" | "role_claims_missing" | "unavailable" | "last_owner" | "invalid_role_for_subject" | "invalid_subject" | "link_gone" | "rate_limited" | "password_required" | "invalid_query" | "schema_violation" | "invalid_anchor" | "invalid_mention" | "locked";
+        ErrorCode: "invalid_request" | "unauthenticated" | "insufficient_scope" | "forbidden" | "missing_org" | "not_found" | "name_conflict" | "cycle" | "offset_mismatch" | "conflict" | "content_destroyed" | "cursor_expired" | "precondition_failed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "depth_limit" | "idempotency_mismatch" | "internal" | "integrity" | "not_implemented" | "role_claims_missing" | "unavailable" | "last_owner" | "invalid_role_for_subject" | "invalid_subject" | "link_gone" | "rate_limited" | "password_required" | "invalid_query" | "schema_violation" | "invalid_anchor" | "invalid_mention" | "locked" | "hook_rejected" | "egress_blocked" | "invalid_component";
         /** @description A file, folder or shortcut. With `fields=`, only the requested properties are present. */
         File: {
             /** @description Folders only: uploads below it use random keys and never dedup. */
@@ -1624,6 +1880,153 @@ export interface components {
             members: components["schemas"]["GroupMember"][];
             nextPageToken?: string | null;
         };
+        /** @description An annotation a hook adds on the run's version. */
+        HookAnnotation: {
+            anchor: Record<string, never>;
+            body: Record<string, never>;
+        };
+        HookBinding: {
+            /** Format: uuid */
+            componentId: string;
+            /** Format: date-time */
+            createdAt: string;
+            enabled: boolean;
+            failOpen: boolean;
+            filter: components["schemas"]["HookBindingFilter"];
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            priority: number;
+            trigger: components["schemas"]["HookBindingTrigger"];
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        /** @description Which uploads a binding runs for; absent fields do not restrict. */
+        HookBindingFilter: {
+            /**
+             * Format: uuid
+             * @description Only uploads into this folder's subtree.
+             */
+            folderId?: string | null;
+            /** Format: int64 */
+            maxSize?: number | null;
+            /** @description Only these MIME types (at most 50). */
+            mimeTypes?: string[];
+            /** Format: int64 */
+            minSize?: number | null;
+        };
+        /** @description `GET /v1/hook-bindings`: by trigger, priority, then ID. */
+        HookBindingList: {
+            bindings: components["schemas"]["HookBinding"][];
+            nextPageToken?: string | null;
+        };
+        /**
+         * @description The triggers a binding can use.
+         * @enum {string}
+         */
+        HookBindingTrigger: "pre_commit" | "post_commit";
+        /** @description A stored component version. */
+        HookComponent: {
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** @description Hex SHA-256 of the component bytes. */
+            sha256: string;
+            /** Format: int64 */
+            size: number;
+            /** @description `staged` until a binding uses it, then `bound`. */
+            state: components["schemas"]["HookComponentState"];
+            /**
+             * Format: int32
+             * @description 1 for the first upload under the name.
+             */
+            version: number;
+            /** @description The WIT package version it implements, e.g. `0.1.0`. */
+            witVersion: string;
+        };
+        /** @description `GET /v1/hooks`: by name, then version. */
+        HookComponentList: {
+            components: components["schemas"]["HookComponent"][];
+            nextPageToken?: string | null;
+        };
+        /** @enum {string} */
+        HookComponentState: "staged" | "bound";
+        /** @description One line a component logged (its own `log` calls and its stdout and stderr). */
+        HookLogLine: {
+            /**
+             * Format: int32
+             * @description 0 trace, 1 debug, 2 info, 3 warn, 4 error.
+             */
+            level: number;
+            message: string;
+        };
+        /**
+         * @description How a run ended.
+         * @enum {string}
+         */
+        HookOutcome: "accepted" | "rejected" | "completed" | "failed" | "trapped" | "timeout" | "limit_exceeded" | "crashed";
+        /** @description One recorded run. */
+        HookRun: {
+            /** Format: date-time */
+            at: string;
+            /**
+             * Format: uuid
+             * @description Absent for a test run.
+             */
+            bindingId?: string | null;
+            /** Format: int64 */
+            durationMs: number;
+            error?: string | null;
+            /** Format: uuid */
+            fileId?: string | null;
+            /** Format: int64 */
+            fuel: number;
+            /** Format: uuid */
+            id: string;
+            outcome: components["schemas"]["HookOutcome"];
+            reason?: string | null;
+            trigger: components["schemas"]["HookTrigger"];
+            /** Format: uuid */
+            versionId?: string | null;
+        };
+        /** @description `GET /v1/hooks/{id}/runs`, newest first. */
+        HookRunList: {
+            nextPageToken?: string | null;
+            runs: components["schemas"]["HookRun"][];
+        };
+        /** @description What one run decided and would write. */
+        HookRunResult: {
+            annotations: components["schemas"]["HookAnnotation"][];
+            /** Format: int64 */
+            durationMs: number;
+            /** @description What failed, for a failed, trapped or crashed run. */
+            error?: string | null;
+            /** Format: int64 */
+            fuel: number;
+            labels: string[];
+            logs: components["schemas"]["HookLogLine"][];
+            /** @description The document for `hook.<name>`. */
+            metadata?: Record<string, never> | null;
+            outcome: components["schemas"]["HookOutcome"];
+            /** @description A rejection's reason. */
+            reason?: string | null;
+        };
+        /**
+         * @description `POST /v1/hooks/{id}/test`: the pre-commit run, then the post-commit run when the first
+         *     accepted. Nothing is committed.
+         */
+        HookTestResult: {
+            postCommit?: components["schemas"]["HookRunResult"] | null;
+            preCommit: components["schemas"]["HookRunResult"];
+        };
+        /**
+         * @description `pre_commit`, `post_commit`, or `test` for a run of the test endpoint.
+         * @enum {string}
+         */
+        HookTrigger: "pre_commit" | "post_commit" | "test";
         Job: {
             /** Format: int32 */
             attempts: number;
@@ -1794,11 +2197,15 @@ export interface components {
             detail?: string | null;
             /** @description The request ID, for support. */
             instance?: string | null;
+            /** @description `invalid_component`: how the component differs from the supported world. */
+            mismatch?: string | null;
             /**
              * Format: int64
              * @description `invalid_query`: the character offset in `q` where the error starts.
              */
             offset?: number | null;
+            /** @description `hook_rejected`: the rejecting hook's reason, control characters removed. */
+            reason?: string | null;
             /** Format: int32 */
             status: number;
             title: string;
@@ -2032,6 +2439,19 @@ export interface components {
             requireSignIn?: boolean | null;
             title?: string | null;
         };
+        /**
+         * @description `PATCH /v1/hook-bindings/{id}`: only the fields present change. A `componentId` must be
+         *     another version of the same component name (rebinding, the rollback path).
+         */
+        UpdateHookBindingRequest: {
+            /** Format: uuid */
+            componentId?: string | null;
+            enabled?: boolean | null;
+            failOpen?: boolean | null;
+            filter?: components["schemas"]["HookBindingFilter"] | null;
+            /** Format: int32 */
+            priority?: number | null;
+        };
         /** @description `PATCH /v1/labels/{labelId}` (admins). Absent properties stay unchanged. */
         UpdateLabelRequest: {
             color?: string | null;
@@ -2046,6 +2466,16 @@ export interface components {
             keepForever?: boolean | null;
             /** @description An empty string clears the label. */
             label?: string | null;
+        };
+        /** @description `PATCH /v1/webhooks/{id}`: only the fields present change. */
+        UpdateWebhookRequest: {
+            /**
+             * @description `false` disables the subscription (`disabledReason: owner`); `true` re-enables it and
+             *     clears its failure window.
+             */
+            active?: boolean | null;
+            filter?: components["schemas"]["WebhookFilter"] | null;
+            targetUrl?: string | null;
         };
         /** @description All an uploader learns about an accepted upload. */
         UploadReceipt: {
@@ -2110,6 +2540,92 @@ export interface components {
             nextPageToken?: string | null;
             versions: components["schemas"]["Version"][];
         };
+        /** @description A subscription; its secret is never returned after creation. */
+        Webhook: {
+            /** Format: date-time */
+            createdAt: string;
+            disabledReason?: components["schemas"]["WebhookDisabledReason"] | null;
+            /**
+             * Format: date-time
+             * @description Since when every delivery has failed, if one has.
+             */
+            failingSince?: string | null;
+            filter: components["schemas"]["WebhookFilter"];
+            /** Format: uuid */
+            id: string;
+            /** @description Subject of the owner, whose access every delivery is checked against. */
+            owner: string;
+            status: components["schemas"]["WebhookStatus"];
+            targetUrl: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        /**
+         * @description How one delivery attempt ended.
+         * @enum {string}
+         */
+        WebhookAttemptStatus: "succeeded" | "failed" | "skipped_unauthorized" | "blocked_egress";
+        /** @description One entry of the delivery log. */
+        WebhookDelivery: {
+            /** Format: date-time */
+            at: string;
+            /**
+             * Format: int32
+             * @description 1 for the first attempt.
+             */
+            attempt: number;
+            /**
+             * @description The failure class (`timeout`, `network`, `too_large`, `redirect`, a blocked class),
+             *     never a resolved address.
+             */
+            error?: string | null;
+            /** Format: uuid */
+            fileId?: string | null;
+            /** @description Event kind, e.g. `file.created`. */
+            kind: string;
+            /**
+             * Format: int32
+             * @description The receiver's HTTP status, when it answered.
+             */
+            responseCode?: number | null;
+            status: components["schemas"]["WebhookAttemptStatus"];
+            /** @description The `webhook-id` header: the same for every attempt and replay of one event. */
+            webhookId: string;
+        };
+        /** @description `GET /v1/webhooks/{id}/deliveries`, newest first. */
+        WebhookDeliveryList: {
+            deliveries: components["schemas"]["WebhookDelivery"][];
+            nextPageToken?: string | null;
+        };
+        /**
+         * @description Why a subscription is disabled.
+         * @enum {string}
+         */
+        WebhookDisabledReason: "owner" | "delivery_failures";
+        /**
+         * @description Which events a subscription receives. Every list is optional (absent or empty: no
+         *     restriction) and holds at most 50 entries.
+         */
+        WebhookFilter: {
+            /** @description Only events in these drives; a drive the owner cannot read is 404. */
+            driveIds?: string[];
+            /** @description Only events in these folders' subtrees; a folder the owner cannot read is 404. */
+            folderIds?: string[];
+            /** @description Only these kinds of the change feed, e.g. `file.created`; another kind is 400. */
+            kinds?: string[];
+            /** @description Only files of these MIME types. */
+            mimeTypes?: string[];
+        };
+        /** @description `GET /v1/webhooks`: the caller's subscriptions (a tenant admin's: every one), newest first. */
+        WebhookList: {
+            nextPageToken?: string | null;
+            webhooks: components["schemas"]["Webhook"][];
+        };
+        /**
+         * @description `active` or `disabled`.
+         * @enum {string}
+         */
+        WebhookStatus: "active" | "disabled";
     };
     responses: never;
     parameters: never;
@@ -2400,6 +2916,68 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getEgressAllowlist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The allowlist */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EgressAllowlist"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putEgressAllowlist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EgressAllowlist"];
+            };
+        };
+        responses: {
+            /** @description The stored allowlist */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EgressAllowlist"];
+                };
             };
             /** @description Error */
             default: {
@@ -2809,6 +3387,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StartCursor"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    watchChanges: {
+        parameters: {
+            query?: {
+                /** @description A change-feed cursor; every message's `id` is one too. */
+                cursor?: string;
+                /** @description Only changes in this drive. */
+                driveId?: string;
+                /**
+                 * @description Comma-separated event kinds of the feed, e.g. `file.created,version.created`; another
+                 *     kind is 400.
+                 */
+                kinds?: string;
+            };
+            header?: {
+                /** @description The `id` of the last message received; wins over `cursor` */
+                "Last-Event-ID"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stream: `retry: 2000`, then one message per change and a `:` comment every `changes.watch_keepalive_seconds` */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description The cursor expired; resynchronise */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many open streams for this principal */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
             /** @description Error */
@@ -4410,6 +5048,338 @@ export interface operations {
             };
         };
     };
+    listHookBindings: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of bindings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookBindingList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createHookBinding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateHookBindingRequest"];
+            };
+        };
+        responses: {
+            /** @description The binding */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookBinding"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteHookBinding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The binding's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateHookBinding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The binding's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateHookBindingRequest"];
+            };
+        };
+        responses: {
+            /** @description The updated binding */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookBinding"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listHookComponents: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of components */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookComponentList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    uploadHookComponent: {
+        parameters: {
+            query: {
+                /**
+                 * @description A lowercase letter, then lowercase letters, digits or `_`: the component writes
+                 *     metadata in `hook.<name>`. Each upload under a name is its next version.
+                 * @example exif_extractor
+                 */
+                name: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/wasm": components["schemas"]["Binary"];
+            };
+        };
+        responses: {
+            /** @description The stored, staged component version */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookComponent"];
+                };
+            };
+            /** @description Not a component of a supported world (`invalid_component`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No hooks role is configured or reachable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getHookComponent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The component version's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The component version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookComponent"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listHookRuns: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The component version's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of runs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookRunList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    testHookComponent: {
+        parameters: {
+            query: {
+                /** @description The sample's file name, as the hook sees it. */
+                name: string;
+                /** @description The sample's MIME type; absent: `application/octet-stream`. */
+                mimeType?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The component version's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": components["schemas"]["Binary"];
+            };
+        };
+        responses: {
+            /** @description What the runs decided and would write */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HookTestResult"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listLabels: {
         parameters: {
             query?: {
@@ -5163,6 +6133,251 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listWebhooks: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of subscriptions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateWebhookRequest"];
+            };
+        };
+        responses: {
+            /** @description The subscription and its secret */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedWebhook"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The subscription's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The subscription */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Webhook"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The subscription's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    updateWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The subscription's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateWebhookRequest"];
+            };
+        };
+        responses: {
+            /** @description The updated subscription */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Webhook"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listWebhookDeliveries: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The subscription's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of attempts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookDeliveryList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replayWebhook: {
+        parameters: {
+            query: {
+                /**
+                 * @description A change-feed cursor: every matching event after it is delivered again (an expired
+                 *     cursor is 410 `cursor_expired`).
+                 */
+                from: string;
+            };
+            header?: never;
+            path: {
+                /** @description The subscription's ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The replay is queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The cursor expired */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
             };
             /** @description Error */
             default: {

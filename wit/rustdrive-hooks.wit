@@ -1,0 +1,83 @@
+// The upload-hook world tenants build components against (docs/architecture.md, decisions
+// C14-C16 of phase 5). Components target wasm32-wasip2; besides `host` they may import only
+// wasi:cli, wasi:io, wasi:clocks and wasi:random (no filesystem, environment or sockets).
+// A change to this file is a new version of the package.
+package rustdrive:hooks@0.1.0;
+
+interface types {
+    /// The file a run judges or processes. `path` is the file's path in its drive, from the
+    /// drive root (`/Folder/name.pdf`). The IDs are the ones the commit uses.
+    record file-info {
+        node-id: string,
+        version-id: string,
+        name: string,
+        mime: string,
+        size: u64,
+        path: string,
+    }
+
+    /// A pre-commit decision. The reason of a rejection is shown to the uploader (at most
+    /// 1 KiB, control characters removed).
+    variant verdict {
+        accept,
+        reject(string),
+    }
+
+    enum method {
+        get,
+        head,
+        post,
+        put,
+        patch,
+        delete,
+    }
+
+    record header {
+        name: string,
+        value: string,
+    }
+
+    /// An outbound HTTPS request, sent through the egress guard with the tenant's allowlist.
+    record request {
+        method: method,
+        url: string,
+        headers: list<header>,
+        body: option<list<u8>>,
+    }
+
+    /// The response; redirects are never followed and at most 1 MiB of body is read.
+    record response {
+        status: u16,
+        headers: list<header>,
+        body: list<u8>,
+    }
+}
+
+interface host {
+    use types.{request, response};
+
+    /// Decrypted bytes of the file from `offset`, at most `len`; a run's reads are capped.
+    read-chunk: func(offset: u64, len: u32) -> result<list<u8>, string>;
+    /// The file's metadata document in `namespace`, as JSON, if it has one.
+    get-metadata: func(namespace: string) -> option<string>;
+    /// Replaces the document in the hook's own namespace (`hook.<name>`) with `doc-json`.
+    set-metadata: func(doc-json: string) -> result<_, string>;
+    /// Attaches an existing label of the tenant.
+    add-label: func(name: string) -> result<_, string>;
+    /// Adds an annotation on the run's version.
+    add-annotation: func(anchor-json: string, body-json: string) -> result<_, string>;
+    /// Sends `req` through the egress guard; a refusal returns only its class.
+    http-fetch: func(req: request) -> result<response, string>;
+    /// 0 trace, 1 debug, 2 info, 3 warn, 4 error; at most 64 KiB of logs per run.
+    log: func(level: u8, msg: string);
+}
+
+world upload-hook {
+    import host;
+    use types.{file-info, verdict};
+
+    /// Runs before the version becomes visible, within the pre-commit budget.
+    export pre-commit: func(file: file-info) -> verdict;
+    /// Runs in a background job after the commit; an error is recorded and retried.
+    export post-commit: func(file: file-info) -> result<_, string>;
+}

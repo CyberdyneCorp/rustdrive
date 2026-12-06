@@ -70,6 +70,9 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
         super::postgres::unit_of_work(db),
         Arc::new(SystemClock),
     )))?;
+    // Phase 5: each stream fills its own wiring file.
+    super::webhooks::register(registry, config, db)?;
+    super::hooks::register(registry, config, db)?;
     Ok(())
 }
 
@@ -181,6 +184,29 @@ mod tests {
         for name in [MultipartExpiry::NAME, LockSweep::NAME] {
             assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
         }
+    }
+
+    /// A leading singleton keeps its connection, so a default pool smaller than the singletons
+    /// plus the job slots starves the worker (and `/readyz`) at startup.
+    #[tokio::test]
+    async fn the_default_pool_fits_every_singleton_and_the_job_slots() {
+        let config = worker_config();
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://localhost/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&config, &db).unwrap();
+        let singletons = u32::try_from(registry.singletons().len()).unwrap();
+        // The `LISTEN` connection, the audit writer's tick and a request or two.
+        let headroom = 4;
+        let needed = singletons + config.jobs.concurrency + headroom;
+        assert!(
+            config.database.max_connections >= needed,
+            "{singletons} singletons + {} job slots + {headroom} > {}",
+            config.jobs.concurrency,
+            config.database.max_connections
+        );
     }
 
     #[test]

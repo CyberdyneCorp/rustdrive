@@ -56,9 +56,9 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
     env:
-      S3TESTS_DIR: ${{ github.workspace }}/target/s3-tests
+      S3TESTS_DIR: ${{ github.workspace }}/.compat/s3-tests
       S3TESTS_PYTHON: ${{ github.workspace }}/.compat/venv/bin/python
-      S3TESTS_REPORT: ${{ github.workspace }}/target/s3-tests.xml
+      S3TESTS_REPORT: ${{ github.workspace }}/.compat/s3-tests.xml
       AWS: ${{ github.workspace }}/.compat/venv/bin/aws
       RCLONE: ${{ github.workspace }}/.compat/tools/rclone
       MC: ${{ github.workspace }}/.compat/tools/mcli
@@ -68,7 +68,7 @@ jobs:
         with:
           repository: ceph/s3-tests
           ref: ${{ env.S3TESTS_COMMIT }}
-          path: target/s3-tests
+          path: .compat/s3-tests
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -87,7 +87,8 @@ jobs:
           exit 1
       - name: Install s3-tests' requirements and aws-cli
         run: |
-          # Outside target/: the Rust cache restores target/, and a restored venv has lost its pip.
+          # Everything the job downloads or builds lives in .compat/, outside target/: the Rust cache
+          # restores target/ after the checkouts, which emptied the s3-tests checkout and broke the venv.
           python -m venv --clear ".compat/venv"
           ".compat/venv/bin/pip" install --quiet --require-hashes -r tests/s3/requirements.txt
       - name: Install rclone and mc
@@ -109,7 +110,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: s3-tests-report
-          path: target/s3-tests.xml
+          path: .compat/s3-tests.xml
           retention-days: 7
           if-no-files-found: ignore
       - name: RustFS logs
@@ -130,7 +131,7 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
     env:
-      LITMUS: ${{ github.workspace }}/target/litmus/bin/litmus
+      LITMUS: ${{ github.workspace }}/.compat/litmus/bin/litmus
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -149,12 +150,12 @@ jobs:
       - name: Build litmus
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libexpat1-dev
-          mkdir -p target/litmus-src && cd target/litmus-src
+          mkdir -p .compat/litmus-src && cd .compat/litmus-src
           tarball="litmus-$LITMUS_VERSION.tar.gz"
           curl -fsSLO "https://notroj.github.io/litmus/$tarball"
           echo "$LITMUS_SHA256  $tarball" | sha256sum -c -
           tar xzf "$tarball" && cd "litmus-$LITMUS_VERSION"
-          ./configure --prefix="$GITHUB_WORKSPACE/target/litmus" --without-ssl --with-expat > /dev/null
+          ./configure --prefix="$GITHUB_WORKSPACE/.compat/litmus" --without-ssl --with-expat > /dev/null
           make -j"$(nproc)" > /dev/null && make install > /dev/null
       - run: cargo build --locked -p rustdrive --bin rustdrive --example test_issuer
       - name: litmus basic, copymove, props, locks

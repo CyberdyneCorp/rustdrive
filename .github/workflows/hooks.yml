@@ -1,0 +1,63 @@
+name: Hooks
+
+# WebAssembly upload hooks (phase 5, decision C25): builds every hook component crate by glob
+# (examples/hooks/*/ and the runtime's test fixtures) for wasm32-wasip2, then runs the runtime
+# and client suites with RUSTDRIVE_HOOK_FIXTURES set, so a missing fixture fails its test
+# instead of skipping it. A new example or fixture needs no edit here.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hooks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  HOOKS_TOOL_WASM_TOOLS_VERSION: "1.264.0"
+  HOOKS_TOOL_WASM_TOOLS_SHA256: cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1
+  HOOKS_TOOL_WIT_BINDGEN_VERSION: "0.64.0"
+  HOOKS_TOOL_WIT_BINDGEN_SHA256: ae58fb92f6ceecff1d602105f18ef6e7c4f2f9f4e27125467057e8b9fe6c22d4
+
+jobs:
+  hooks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Add the wasm32-wasip2 target
+        run: rustup target add wasm32-wasip2
+      # Release tarballs pinned by version and SHA-256, unpacked outside the workspace.
+      - name: Install wasm-tools and wit-bindgen
+        run: |
+          tools="$RUNNER_TEMP/hook-tools"
+          mkdir -p "$tools/bin"
+          fetch() {
+            local repo=$1 name=$2 version=$3 sha=$4
+            local archive="$name-$version-x86_64-linux"
+            curl -fsSL -o "$tools/$archive.tar.gz" \
+              "https://github.com/bytecodealliance/$repo/releases/download/v$version/$archive.tar.gz"
+            echo "$sha  $tools/$archive.tar.gz" | sha256sum -c -
+            tar -xzf "$tools/$archive.tar.gz" -C "$tools"
+            install -m 0755 "$tools/$archive/$name" "$tools/bin/$name"
+          }
+          fetch wasm-tools wasm-tools "$HOOKS_TOOL_WASM_TOOLS_VERSION" "$HOOKS_TOOL_WASM_TOOLS_SHA256"
+          fetch wit-bindgen wit-bindgen "$HOOKS_TOOL_WIT_BINDGEN_VERSION" "$HOOKS_TOOL_WIT_BINDGEN_SHA256"
+          echo "$tools/bin" >> "$GITHUB_PATH"
+      - name: Check the WIT package
+        run: wasm-tools component wit wit/rustdrive-hooks.wit > /dev/null
+      - name: Build the hook components
+        run: scripts/build_hooks.sh "$RUNNER_TEMP/hook-components"
+      - name: Runtime and client suites
+        run: cargo test --locked -p rustdrive-hooks-wasmtime -p rustdrive-hooks-client
+        env:
+          RUSTDRIVE_HOOK_FIXTURES: ${{ runner.temp }}/hook-components

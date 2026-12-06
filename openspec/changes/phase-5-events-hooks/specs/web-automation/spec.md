@@ -13,7 +13,7 @@ The web app SHALL keep the drive browser, upload queue and activity feed current
 - **THEN** the web app SHALL reload the current folder and resume from a fresh cursor
 
 ### Requirement: Webhook management screen
-Settings SHALL list the user's webhook subscriptions and let users with `webhooks.manage` create, edit, disable and delete them. The signing secret SHALL be shown once at creation with a copy action. Each subscription SHALL show its delivery log and a replay action from a chosen point.
+Settings SHALL list the user's webhook subscriptions and let users with `drive.webhooks.manage` create, edit, disable and delete them. The signing secret SHALL be shown once at creation with a copy action. Each subscription SHALL show its delivery log and a replay action from a chosen point.
 
 #### Scenario: Create and copy secret
 - **WHEN** a user creates a webhook in settings
@@ -21,18 +21,18 @@ Settings SHALL list the user's webhook subscriptions and let users with `webhook
 - **AND** it SHALL NOT be shown again after the dialog closes
 
 #### Scenario: Hidden without permission
-- **WHEN** a user without `webhooks.manage` opens settings
+- **WHEN** a user without `drive.webhooks.manage` opens settings
 - **THEN** the webhook create action SHALL NOT be shown
 
 ### Requirement: Hooks admin screen
-Admins with `hooks.manage` SHALL be able to upload a component, test it against a sample file and see the verdict and outputs, create and edit bindings (trigger, filter, priority, enabled), roll back to a previous version, and view run history.
+Admins with `drive.admin.hooks` SHALL be able to upload a component, test it against a sample file and see the verdict and outputs, create and edit bindings (trigger, filter, priority, enabled), roll back to a previous version, and view run history.
 
 #### Scenario: Test before enabling
 - **WHEN** an admin uploads a component and tests it with a sample file
 - **THEN** the screen SHALL show the verdict, would-be metadata, logs, fuel used and duration
 
 #### Scenario: Not an admin
-- **WHEN** a user without `hooks.manage` navigates to the hooks admin route
+- **WHEN** a user without `drive.admin.hooks` navigates to the hooks admin route
 - **THEN** the web app SHALL show a not-authorized page and make no hook API calls
 
 ### Requirement: Upload rejection shown to the uploader

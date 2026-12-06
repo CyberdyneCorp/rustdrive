@@ -81,6 +81,13 @@ pub enum ErrorCode {
     /// 423: a WebDAV lock held by someone else covers the resource; retry once it is unlocked
     /// or expires.
     Locked,
+    /// 422: an upload hook rejected the upload; `reason` says why (at most 1 KiB).
+    HookRejected,
+    /// 422: the egress guard refused the target URL (`detail` names the class only).
+    EgressBlocked,
+    /// 422: the WebAssembly component does not implement the supported hook world; `mismatch`
+    /// says how.
+    InvalidComponent,
 }
 
 /// One place a document breaks its schema.
@@ -116,6 +123,12 @@ pub struct Problem {
     /// `invalid_mention`: the mentioned users who cannot read the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub users: Option<Vec<String>>,
+    /// `hook_rejected`: the rejecting hook's reason, control characters removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// `invalid_component`: how the component differs from the supported world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mismatch: Option<String>,
 }
 
 #[cfg(test)]
@@ -140,11 +153,20 @@ mod tests {
             offset: None,
             violations: None,
             users: None,
+            reason: None,
+            mismatch: None,
         };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["type"], "about:blank");
         assert_eq!(v["code"], "not_found");
-        for absent in ["detail", "offset", "violations", "users"] {
+        for absent in [
+            "detail",
+            "offset",
+            "violations",
+            "users",
+            "reason",
+            "mismatch",
+        ] {
             assert!(v.get(absent).is_none(), "{absent}");
         }
     }
@@ -164,12 +186,16 @@ mod tests {
                 message: "is required".into(),
             }]),
             users: Some(vec!["bob".into()]),
+            reason: Some("no executables".into()),
+            mismatch: Some("missing export".into()),
         };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["code"], "schema_violation");
         assert_eq!(v["offset"], 4);
         assert_eq!(v["violations"][0]["pointer"], "/status");
         assert_eq!(v["users"][0], "bob");
+        assert_eq!(v["reason"], "no executables");
+        assert_eq!(v["mismatch"], "missing export");
         assert_eq!(serde_json::from_value::<Problem>(v).unwrap(), p);
     }
 }

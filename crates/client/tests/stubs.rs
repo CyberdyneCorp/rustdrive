@@ -18,17 +18,23 @@ use rustdrive_client::types::annotations::{
 };
 use rustdrive_client::types::bucket_aliases::CreateBucketAliasRequest;
 use rustdrive_client::types::changes::ListChangesQuery;
+use rustdrive_client::types::changes::WatchChangesQuery;
 use rustdrive_client::types::comments::{
     CreateCommentRequest, ListCommentsQuery, UpdateCommentRequest,
 };
 use rustdrive_client::types::drives::{
     CreateDriveRequest, DriveRole, PutDriveMemberRequest, UpdateDriveRequest,
 };
+use rustdrive_client::types::egress::EgressAllowlist;
 use rustdrive_client::types::file_requests::{
     CreateFileRequestRequest, RequestUploadQuery, UpdateFileRequestRequest,
 };
 use rustdrive_client::types::files::{
     CopyFileRequest, CreateFileRequest, CreateKind, ListFilesQuery, TrashQuery, UpdateFileRequest,
+};
+use rustdrive_client::types::hooks::{
+    CreateHookBindingRequest, HookBindingFilter, HookBindingTrigger, TestHookQuery,
+    UpdateHookBindingRequest, UploadHookQuery,
 };
 use rustdrive_client::types::labels::{CreateLabelRequest, UpdateLabelRequest};
 use rustdrive_client::types::links::{
@@ -40,6 +46,9 @@ use rustdrive_client::types::sharing::{
     TransferOwnershipRequest, UpdatePermissionRequest,
 };
 use rustdrive_client::types::versions::{ListVersionsQuery, UpdateVersionRequest};
+use rustdrive_client::types::webhooks::{
+    CreateWebhookRequest, ReplayWebhookQuery, UpdateWebhookRequest, WebhookFilter,
+};
 use rustdrive_client::types::{ErrorCode, PageQuery};
 use rustdrive_client::{Client, DownloadOptions, Error, NewUpload, Result, UploadTarget};
 use rustdrive_domain::Scope;
@@ -549,6 +558,122 @@ async fn protocol_calls(c: &Client, admin: &Client) -> Vec<(&'static str, Result
     ]
 }
 
+/// Calls the phase-5 change stream and webhook operations (contract stubs until their wave-2
+/// streams land).
+async fn phase_five_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
+    let page = PageQuery::default();
+    let webhook = CreateWebhookRequest {
+        target_url: "https://hooks.example.com/rd".into(),
+        filter: WebhookFilter::default(),
+    };
+    let disable = UpdateWebhookRequest {
+        active: Some(false),
+        ..UpdateWebhookRequest::default()
+    };
+    let replay = ReplayWebhookQuery { from: "c".into() };
+    let mut calls = vec![
+        (
+            "watchChanges",
+            admin
+                .watch_changes(&WatchChangesQuery::default(), None)
+                .await
+                .map(drop),
+        ),
+        ("listWebhooks", admin.list_webhooks(&page).await.map(drop)),
+        (
+            "createWebhook",
+            admin.create_webhook(&webhook).await.map(drop),
+        ),
+        ("getWebhook", admin.get_webhook(id(12)).await.map(drop)),
+        (
+            "updateWebhook",
+            admin.update_webhook(id(12), &disable).await.map(drop),
+        ),
+        ("deleteWebhook", admin.delete_webhook(id(12)).await),
+        (
+            "listWebhookDeliveries",
+            admin.list_webhook_deliveries(id(12), &page).await.map(drop),
+        ),
+        ("replayWebhook", admin.replay_webhook(id(12), &replay).await),
+    ];
+    calls.extend(hook_calls(admin).await);
+    calls
+}
+
+/// Calls the phase-5 hook, binding and egress operations.
+async fn hook_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
+    let page = PageQuery::default();
+    let upload = UploadHookQuery {
+        name: "exif_extractor".into(),
+    };
+    let test = TestHookQuery {
+        name: "a.jpg".into(),
+        mime_type: Some("image/jpeg".into()),
+    };
+    let binding = CreateHookBindingRequest {
+        component_id: id(13),
+        trigger: HookBindingTrigger::PostCommit,
+        filter: HookBindingFilter::default(),
+        priority: 0,
+        enabled: true,
+        fail_open: false,
+    };
+    let enable = UpdateHookBindingRequest {
+        enabled: Some(true),
+        ..UpdateHookBindingRequest::default()
+    };
+    let allowlist = EgressAllowlist { hosts: None };
+    vec![
+        (
+            "uploadHookComponent",
+            admin
+                .upload_hook_component(&upload, &b"\0asm"[..])
+                .await
+                .map(drop),
+        ),
+        (
+            "listHookComponents",
+            admin.list_hook_components(&page).await.map(drop),
+        ),
+        (
+            "getHookComponent",
+            admin.get_hook_component(id(13)).await.map(drop),
+        ),
+        (
+            "testHookComponent",
+            admin
+                .test_hook_component(id(13), &test, "sample")
+                .await
+                .map(drop),
+        ),
+        (
+            "listHookRuns",
+            admin.list_hook_runs(id(13), &page).await.map(drop),
+        ),
+        (
+            "listHookBindings",
+            admin.list_hook_bindings(&page).await.map(drop),
+        ),
+        (
+            "createHookBinding",
+            admin.create_hook_binding(&binding).await.map(drop),
+        ),
+        (
+            "updateHookBinding",
+            admin.update_hook_binding(id(14), &enable).await.map(drop),
+        ),
+        ("deleteHookBinding", admin.delete_hook_binding(id(14)).await),
+        (
+            "getEgressAllowlist",
+            admin.get_egress_allowlist().await.map(drop),
+        ),
+        (
+            "putEgressAllowlist",
+            admin.put_egress_allowlist(&allowlist).await.map(drop),
+        ),
+    ]
+}
+
 /// The call reached its route and the route accepted the request. Routes answer for real, which
 /// on these placeholder IDs is often a domain error such as `not_found`; 501 `not_implemented`
 /// (a bare 501 for `HEAD`) is tolerated only for future contract-first stubs. What must not happen is
@@ -596,6 +721,7 @@ async fn every_documented_operation_reaches_its_route() {
     calls.extend(metadata_calls(&member, &admin).await);
     calls.extend(annotation_calls(&member).await);
     calls.extend(protocol_calls(&member, &admin).await);
+    calls.extend(phase_five_calls(&admin).await);
     calls.push(("getMe", member.get_me().await.map(drop)));
 
     for (operation, result) in &calls {
