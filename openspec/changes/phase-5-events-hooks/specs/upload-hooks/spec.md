@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Hook component upload and validation
-The system SHALL let a principal with the `hooks.manage` permission upload a WebAssembly component through `POST /v1/hooks`. It SHALL reject a component that does not implement a supported version of the `rustdrive:hooks` upload-hook world. Accepted components SHALL be stored versioned, staged (not bound), with their SHA-256.
+The system SHALL let a principal with the `drive.admin.hooks` permission (held by tenant admins) and the `rustdrive:admin` scope upload a WebAssembly component through `POST /v1/hooks`. It SHALL reject a component that does not implement a supported version of the `rustdrive:hooks` upload-hook world. Accepted components SHALL be stored versioned, staged (not bound), with their SHA-256.
 
 #### Scenario: Valid component
 - **WHEN** a tenant admin uploads a component that targets `rustdrive:hooks@0.1`
@@ -9,10 +9,10 @@ The system SHALL let a principal with the `hooks.manage` permission upload a Web
 
 #### Scenario: Wrong WIT world
 - **WHEN** a tenant admin uploads a component that does not export `pre-commit` and `post-commit` with the expected signatures
-- **THEN** the system SHALL respond `422` naming the mismatch, and store nothing
+- **THEN** the system SHALL respond `422` with code `invalid_component` naming the mismatch in `mismatch`, and store nothing
 
 #### Scenario: Non-admin upload
-- **WHEN** a user without `hooks.manage` uploads a component
+- **WHEN** a user without `drive.admin.hooks` uploads a component
 - **THEN** the system SHALL respond `403` and store nothing
 
 ### Requirement: Test against a sample file
@@ -35,23 +35,36 @@ The system SHALL let an admin bind a component version to a trigger (`pre_commit
 - **THEN** later uploads SHALL run version 2
 
 ### Requirement: Pre-commit verdict
-Matching pre-commit hooks SHALL run after the upload is staged and before the new version becomes visible, within a 2-second total budget per hook. A `reject(reason)` verdict SHALL abort the commit: no version, node change or event SHALL be written, the staged blob SHALL be discarded, and the uploader SHALL receive `422` with the reason. A hook that traps, exceeds a limit or times out SHALL fail closed, rejecting the upload with a generic reason, unless its binding is marked fail-open.
+Matching pre-commit hooks SHALL run after the upload is staged and before the new version becomes visible, within a 2-second total budget per hook. A `reject(reason)` verdict SHALL abort the commit: no version, node change or event SHALL be written, the staged blob SHALL be discarded, and the uploader SHALL receive `422` with code `hook_rejected` and the reason. A hook that traps, exceeds a limit or times out SHALL fail closed with a generic reason unless its binding is fail-open.
 
 #### Scenario: Hook blocks a commit
 - **WHEN** a pre-commit hook returns `reject("executables are not allowed")` for an upload
-- **THEN** the uploader SHALL receive `422` with that reason
+- **THEN** the uploader SHALL receive `422` with code `hook_rejected` and that reason in `reason`, cut to 1 KiB with control characters removed
 - **AND** the folder listing SHALL NOT show the file
 - **AND** no `file.created` or `version.created` event SHALL be written
 - **AND** a `hook.failed` event and a hook run record with outcome `rejected` SHALL be written
 
 #### Scenario: Hook exceeds its budget
 - **WHEN** a pre-commit hook runs longer than 2 seconds on a fail-closed binding
-- **THEN** the hook SHALL be interrupted and the upload SHALL be rejected
+- **THEN** the hook SHALL be interrupted and the upload SHALL be rejected with the reason "the upload was rejected by an upload hook"
 - **AND** the run record SHALL show outcome `timeout`
 
 #### Scenario: Accept with metadata
 - **WHEN** a pre-commit hook accepts and sets metadata in its own namespace
 - **THEN** the new version and that metadata SHALL be committed in the same transaction
+
+### Requirement: Pre-commit hook point
+Pre-commit hooks SHALL run with no database transaction open and before any event of the upload is appended, on every upload path: REST simple and resumable uploads, S3, WebDAV, MCP and anonymous file-request uploads. Each run SHALL see the file's name, path, MIME type and size, and the node and version IDs the commit then uses.
+
+#### Scenario: A slow hook does not hold the change feed
+- **WHEN** a pre-commit hook is running for an upload
+- **THEN** no event of that upload SHALL exist and no transaction of that upload SHALL be open
+- **AND** the change feed of every tenant SHALL keep answering
+
+#### Scenario: Anonymous file-request upload
+- **WHEN** an anonymous uploader sends a file to a file request whose folder is covered by a rejecting pre-commit binding
+- **THEN** the uploader SHALL receive `422` with code `hook_rejected`
+- **AND** nothing SHALL be created in the request's folder
 
 ### Requirement: Post-commit processing
 Matching post-commit hooks SHALL run as background jobs after the commit. They SHALL be able to write metadata in their own `hook.<name>` namespace, add labels and annotations, and emit `hook.completed` or `hook.failed`. Failures SHALL be retried with the job queue's backoff and SHALL NOT change the committed version.
