@@ -344,7 +344,43 @@ async fn an_unknown_node_reads_as_none() {
     assert_eq!(node, None);
 }
 
-async fn fresh_db() -> Option<Database> {
+/// A fresh database, dropped again when the test ends (pass or fail).
+struct TestDb {
+    db: Database,
+    admin_url: String,
+    name: String,
+}
+
+impl std::ops::Deref for TestDb {
+    type Target = Database;
+    fn deref(&self) -> &Database {
+        &self.db
+    }
+}
+
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        let (url, name) = (self.admin_url.clone(), self.name.clone());
+        // Drop runs inside the test's runtime, so the cleanup gets a runtime of its own.
+        let cleanup = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+                let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut admin)
+                    .await
+                    .unwrap();
+            });
+        });
+        let _ = cleanup.join();
+    }
+}
+
+async fn fresh_db() -> Option<TestDb> {
     // The clock alone collides when tests start in the same microsecond (macOS clock
     // resolution); the process id and a counter make the name unique.
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -370,6 +406,11 @@ async fn fresh_db() -> Option<Database> {
         max_connections: 2,
     })
     .unwrap();
+    let db = TestDb {
+        db,
+        admin_url,
+        name,
+    };
     Some(db)
 }
 

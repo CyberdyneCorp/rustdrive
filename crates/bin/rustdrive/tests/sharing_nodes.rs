@@ -30,7 +30,7 @@ use rustdrive_client::types::{ErrorCode, PageQuery};
 use uuid::Uuid;
 
 use support::issuer::TestIssuer;
-use support::node::{Cluster, fresh_database};
+use support::node::{Cluster, TestDatabase};
 
 /// How soon another node must refuse a revoked grant (task 2.5).
 const DEADLINE: Duration = Duration::from_secs(2);
@@ -109,7 +109,8 @@ async fn an_unanswering_pyloros_is_503_never_a_denial_or_an_allow() {
     };
     let dir = tempfile::tempdir().unwrap();
     let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
-    let mut cluster = Cluster::new(&fresh_database(&admin_url), &s3, &issuer.url, dir.path()).await;
+    let mut cluster =
+        Cluster::new(TestDatabase::new(&admin_url), &s3, &issuer.url, dir.path()).await;
     let token = |who: &str| issuer.member_token(who, "org-stalled", Duration::from_secs(600));
     // Pyloros names users by account UUID.
     let (alice, bob) = (Uuid::now_v7().to_string(), Uuid::now_v7().to_string());
@@ -242,7 +243,8 @@ async fn a_revocation_on_one_node_is_refused_by_another_within_two_seconds() {
     };
     let dir = tempfile::tempdir().unwrap();
     let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
-    let mut cluster = Cluster::new(&fresh_database(&admin_url), &s3, &issuer.url, dir.path()).await;
+    let mut cluster =
+        Cluster::new(TestDatabase::new(&admin_url), &s3, &issuer.url, dir.path()).await;
     pyloros.configure(&mut cluster);
     let first = cluster.start("api").await;
     let second = cluster.start("api").await;

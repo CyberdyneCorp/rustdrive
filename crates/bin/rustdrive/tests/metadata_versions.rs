@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use support::issuer::TestIssuer;
-use support::node::{Cluster, fresh_database};
+use support::node::{Cluster, TestDatabase};
 
 const ORG: &str = "org-metadata-versions";
 const CONTRACT: &str = "legal.contract";
@@ -203,7 +203,7 @@ async fn three_versions_and_a_restore_keep_metadata_labels_and_annotations() {
     };
     let dir = tempfile::tempdir().unwrap();
     let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
-    let cluster = Cluster::new(&fresh_database(&admin_url), &s3, &issuer.url, dir.path()).await;
+    let cluster = Cluster::new(TestDatabase::new(&admin_url), &s3, &issuer.url, dir.path()).await;
     let node = cluster.start("api").await;
     let lifetime = Duration::from_secs(600);
     let admin = Client::new(&node.url())

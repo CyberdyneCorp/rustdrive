@@ -16,7 +16,7 @@ use rustdrive_client::types::PageQuery;
 use rustdrive_client::types::drives::DriveKind;
 
 use support::issuer::TestIssuer;
-use support::node::{Cluster, fresh_database};
+use support::node::{Cluster, TestDatabase};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_request_provisions_the_tenant_and_a_personal_drive() {
@@ -29,7 +29,7 @@ async fn the_first_request_provisions_the_tenant_and_a_personal_drive() {
     };
     let dir = tempfile::tempdir().unwrap();
     let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
-    let cluster = Cluster::new(&fresh_database(&admin_url), &s3, &issuer.url, dir.path()).await;
+    let cluster = Cluster::new(TestDatabase::new(&admin_url), &s3, &issuer.url, dir.path()).await;
     let node = cluster.start("api").await;
     let token = issuer.member_token("user-1", "org-wiring", Duration::from_secs(600));
     let client = Client::new(&node.url()).unwrap().with_token(token);

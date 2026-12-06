@@ -16,7 +16,43 @@ use rustdrive_postgres::{Database, DbSettings, PgUnitOfWork};
 use sqlx::Connection;
 use uuid::Uuid;
 
-async fn fresh_db(max_connections: u32) -> Option<Database> {
+/// A fresh database, dropped again when the test ends (pass or fail).
+struct TestDb {
+    db: Database,
+    admin_url: String,
+    name: String,
+}
+
+impl std::ops::Deref for TestDb {
+    type Target = Database;
+    fn deref(&self) -> &Database {
+        &self.db
+    }
+}
+
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        let (url, name) = (self.admin_url.clone(), self.name.clone());
+        // Drop runs inside the test's runtime, so the cleanup gets a runtime of its own.
+        let cleanup = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+                let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut admin)
+                    .await
+                    .unwrap();
+            });
+        });
+        let _ = cleanup.join();
+    }
+}
+
+async fn fresh_db(max_connections: u32) -> Option<TestDb> {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
     let name = format!(
@@ -40,6 +76,11 @@ async fn fresh_db(max_connections: u32) -> Option<Database> {
         max_connections,
     })
     .unwrap();
+    let db = TestDb {
+        db,
+        admin_url,
+        name,
+    };
     db.migrate().await.unwrap();
     Some(db)
 }
