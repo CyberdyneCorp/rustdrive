@@ -10,6 +10,24 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# W2-IPFS-NODE adds its dependencies (`rustdrive-application`, `rustdrive-domain`, the HTTP
-# client). Wave 1 is the skeleton.
 [dependencies]
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+ed25519-dalek.workspace = true
+futures.workspace = true
+# Its own client for operator infrastructure (decision C9a): streamed multipart bodies,
+# streamed answers, query strings.
+reqwest = { workspace = true, features = ["multipart", "query", "stream"] }
+rustdrive-application.workspace = true
+rustdrive-domain.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+# The real guard, for the SSRF rows of the Pinning Service client.
+rustdrive-egress.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
+sha2.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
