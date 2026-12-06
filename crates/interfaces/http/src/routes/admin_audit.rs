@@ -143,6 +143,7 @@ fn report_dto(report: &VerifyReport) -> VerifyAuditReport {
         checked_through: report.checked_through,
         first_failed_seq: report.first_failed_seq,
         reason: report.reason.clone(),
+        anchors: None,
     }
 }
 

@@ -1746,6 +1746,25 @@ const PHASE_5_OWN_SUITES: [&str; 10] = [
     "putEgressAllowlist",
 ];
 
+/// Phase-6 contract stubs (tested in `phase6_stubs.rs`). Each wave-2 stream covers its
+/// operations' authorization in its own suite (`ipfs.rs`, `storage.rs`, `arweave.rs`,
+/// `sites.rs`, the anchoring and credits tests) and removes them here.
+const PHASE_6_STUBS: [&str; 13] = [
+    "pinFile",
+    "unpinFile",
+    "getFileStorage",
+    "archiveFile",
+    "publishSite",
+    "getFolderSite",
+    "unpublishSite",
+    "listSites",
+    "getRemotePinning",
+    "putRemotePinning",
+    "getCredits",
+    "getAuditAnchoring",
+    "putAuditAnchoring",
+];
+
 /// Every operation of the OpenAPI document is in a table above, token-addressed or a stub.
 #[test]
 fn every_operation_has_a_row() {
@@ -1769,6 +1788,7 @@ fn every_operation_has_a_row() {
     covered.extend(TOKEN_ADDRESSED);
     covered.extend(PHASE_4A_STUBS);
     covered.extend(PHASE_5_OWN_SUITES);
+    covered.extend(PHASE_6_STUBS);
     let mut missing = Vec::new();
     for item in doc["paths"].as_object().unwrap().values() {
         for op in item.as_object().unwrap().values() {

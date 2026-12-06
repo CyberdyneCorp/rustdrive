@@ -44,6 +44,15 @@ pub(crate) mod changes_watch;
 pub(crate) mod hook_bindings;
 pub(crate) mod hooks;
 pub(crate) mod webhooks;
+// Phase 6.
+pub(crate) mod admin_anchoring;
+pub(crate) mod admin_credits;
+pub(crate) mod admin_remote_pinning;
+pub(crate) mod files_arweave;
+pub(crate) mod files_ipfs;
+pub(crate) mod files_storage;
+pub(crate) mod folders_site;
+pub(crate) mod sites;
 
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -72,7 +81,30 @@ pub(crate) fn api() -> Api {
     let api = admin(drives_and_changes(uploads_and_versions(files(api))));
     let api = groups(public_links_and_requests(sharing(api)));
     let api = annotations_and_comments(metadata_and_labels(api));
-    events_and_hooks(caller(protocol_credentials(api)))
+    publishing(events_and_hooks(caller(protocol_credentials(api))))
+}
+
+/// Phase 6: IPFS pins and storage state (W2-IPFS-PIN), Arweave archives and credits
+/// (W2-ARCHIVE), checkpoint anchoring (W2-ANCHOR) and sites (W2-SITES-CORE).
+fn publishing(api: Api) -> Api {
+    api.routes(routes!(files_ipfs::pin_file, files_ipfs::unpin_file))
+        .routes(routes!(files_storage::get_file_storage))
+        .routes(routes!(files_arweave::archive_file))
+        .routes(routes!(
+            folders_site::publish_site,
+            folders_site::get_folder_site,
+            folders_site::unpublish_site
+        ))
+        .routes(routes!(sites::list_sites))
+        .routes(routes!(
+            admin_remote_pinning::get_remote_pinning,
+            admin_remote_pinning::put_remote_pinning
+        ))
+        .routes(routes!(admin_credits::get_credits))
+        .routes(routes!(
+            admin_anchoring::get_audit_anchoring,
+            admin_anchoring::put_audit_anchoring
+        ))
 }
 
 /// Phase 5: the change stream (W2-SSE), webhooks (W2-WEBHOOKS), hooks (W2-HOOK-ADMIN) and the

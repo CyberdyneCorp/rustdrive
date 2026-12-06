@@ -49,6 +49,9 @@ use rustdrive_client::types::versions::{ListVersionsQuery, UpdateVersionRequest}
 use rustdrive_client::types::webhooks::{
     CreateWebhookRequest, ReplayWebhookQuery, UpdateWebhookRequest, WebhookFilter,
 };
+use rustdrive_client::types::anchoring::PutAnchoring;
+use rustdrive_client::types::sites::{PublishSiteRequest, SiteTarget};
+use rustdrive_client::types::storage::{ArchiveRequest, PutRemotePinning};
 use rustdrive_client::types::{ErrorCode, PageQuery};
 use rustdrive_client::{Client, DownloadOptions, Error, NewUpload, Result, UploadTarget};
 use rustdrive_domain::Scope;
@@ -674,6 +677,64 @@ async fn hook_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
     ]
 }
 
+/// Calls the phase-6 storage, publishing and settings operations (contract stubs until their
+/// wave-2 streams land).
+async fn phase_six_calls(admin: &Client) -> Vec<(&'static str, Result<()>)> {
+    let page = PageQuery::default();
+    let publish = PublishSiteRequest {
+        target: SiteTarget::Rustdrive,
+        slug: "handbook".into(),
+        custom_domain: None,
+        spa_fallback: false,
+        listings: false,
+        csp: None,
+        arns_name: None,
+        confirmation_token: None,
+    };
+    let remote = PutRemotePinning {
+        endpoint: "https://pins.example.com".into(),
+        token: Some("t".into()),
+        enabled: true,
+    };
+    let anchoring = PutAnchoring {
+        enabled: true,
+        interval_minutes: 60,
+    };
+    vec![
+        ("pinFile", admin.pin_file(id(15)).await.map(drop)),
+        ("unpinFile", admin.unpin_file(id(15)).await.map(drop)),
+        ("getFileStorage", admin.get_file_storage(id(15)).await.map(drop)),
+        (
+            "archiveFile",
+            admin
+                .archive_file(id(15), &ArchiveRequest::default())
+                .await
+                .map(drop),
+        ),
+        (
+            "publishSite",
+            admin.publish_site(id(16), &publish).await.map(drop),
+        ),
+        ("getFolderSite", admin.get_folder_site(id(16)).await.map(drop)),
+        ("unpublishSite", admin.unpublish_site(id(16)).await.map(drop)),
+        ("listSites", admin.list_sites(&page).await.map(drop)),
+        ("getRemotePinning", admin.get_remote_pinning().await.map(drop)),
+        (
+            "putRemotePinning",
+            admin.put_remote_pinning(&remote).await.map(drop),
+        ),
+        ("getCredits", admin.get_credits(&page).await.map(drop)),
+        (
+            "getAuditAnchoring",
+            admin.get_audit_anchoring(&page).await.map(drop),
+        ),
+        (
+            "putAuditAnchoring",
+            admin.put_audit_anchoring(&anchoring).await.map(drop),
+        ),
+    ]
+}
+
 /// The call reached its route and the route accepted the request. Routes answer for real, which
 /// on these placeholder IDs is often a domain error such as `not_found`; 501 `not_implemented`
 /// (a bare 501 for `HEAD`) is tolerated only for future contract-first stubs. What must not happen is
@@ -722,6 +783,7 @@ async fn every_documented_operation_reaches_its_route() {
     calls.extend(annotation_calls(&member).await);
     calls.extend(protocol_calls(&member, &admin).await);
     calls.extend(phase_five_calls(&admin).await);
+    calls.extend(phase_six_calls(&admin).await);
     calls.push(("getMe", member.get_me().await.map(drop)));
 
     for (operation, result) in &calls {
