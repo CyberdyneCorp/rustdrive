@@ -1,7 +1,8 @@
 //! `ListObjectsV2` (task 2.2, decision C7 of D-4a.6): prefix, `delimiter=/`, `max-keys`,
 //! `continuation-token` and `start-after` over `ObjectKeyIndex`, in key order, with each page
 //! filtered through `AuthzPort::readable_nodes` and trashed nodes hidden
-//! (`usecases::object_paths::list_objects`).
+//! (`usecases::object_paths::list_objects`). `ListObjects` (version 1) is the same listing
+//! paged by `marker`.
 //!
 //! A continuation token is the last listed key, signed with `api.signing_key` and bound to the
 //! tenant, bucket, prefix and delimiter, so a token only continues the listing that issued it.
@@ -19,7 +20,8 @@ use rustdrive_application::usecases::object_paths::{
 };
 use rustdrive_domain::TenantId;
 use s3s::dto::{
-    CommonPrefix, EncodingType, ListObjectsV2Input, ListObjectsV2Output, Object, ObjectStorageClass,
+    CommonPrefix, EncodingType, ListObjectsInput, ListObjectsOutput, ListObjectsV2Input,
+    ListObjectsV2Output, Object, ObjectStorageClass,
 };
 use s3s::{S3Error, S3ErrorCode, S3Request, S3Response, S3Result, s3_error};
 use sha2::Sha256;
@@ -123,7 +125,11 @@ pub async fn list_objects_v2(
         prefix: &prefix,
         delimiter,
     };
-    let after = match input.continuation_token.as_deref() {
+    let after = match input
+        .continuation_token
+        .as_deref()
+        .filter(|t| !t.is_empty())
+    {
         Some(token) => Some(
             gateway
                 .tokens
@@ -154,6 +160,64 @@ pub async fn list_objects_v2(
     Ok(S3Response::new(output.build(&listing, next)))
 }
 
+/// `ListObjects` (version 1), which rclone, s3fs and the s3-tests suite still send: the same
+/// listing as `ListObjectsV2` with the plain key `marker` in place of a continuation token.
+/// `NextMarker` is always set on a truncated page (S3 sets it only with a delimiter; clients
+/// then fall back to the last key, which is the same value). With `encoding-type=url` the keys,
+/// prefixes, markers and delimiter are encoded but `Prefix` is echoed as sent, as S3 does
+/// (botocore decodes only the others in a version-1 answer).
+pub async fn list_objects(
+    gateway: &S3Gateway,
+    req: S3Request<ListObjectsInput>,
+) -> S3Result<S3Response<ListObjectsOutput>> {
+    let principal = principal(gateway, &req).await?;
+    let input = req.input;
+    let query = ListObjects {
+        prefix: input.prefix.clone().unwrap_or_default(),
+        delimiter: delimiter(input.delimiter.as_deref())?,
+        after: input.marker.clone().filter(|s| !s.is_empty()),
+        max_keys: max_keys(input.max_keys)?,
+    };
+    let services = gateway.services();
+    let bucket = resolve(services, &principal, &input.bucket).await?;
+    let max_keys = query.max_keys;
+    let listing = object_paths::list_objects(services, &principal, &bucket, query)
+        .await
+        .map_err(|err| s3_error(&err))?;
+    let url = is_url(input.encoding_type.as_ref());
+    let encode = |s: &str| encode_if(url, s);
+    Ok(S3Response::new(ListObjectsOutput {
+        name: Some(bucket.name.to_string()),
+        prefix: Some(input.prefix.clone().unwrap_or_default()),
+        delimiter: echoed_delimiter(input.delimiter.as_deref(), url),
+        marker: Some(encode(input.marker.as_deref().unwrap_or_default())),
+        next_marker: listing.next_after.as_deref().map(encode),
+        is_truncated: Some(listing.next_after.is_some()),
+        encoding_type: input.encoding_type.clone(),
+        max_keys: Some(i32::from(max_keys)),
+        contents: Some(listing.objects.iter().map(|o| object(o, url)).collect()),
+        common_prefixes: Some(common_prefixes(&listing, url)),
+        ..ListObjectsOutput::default()
+    }))
+}
+
+/// The request's delimiter for the answer; an empty one is no delimiter and is not echoed.
+fn echoed_delimiter(delimiter: Option<&str>, url: bool) -> Option<String> {
+    delimiter
+        .filter(|d| !d.is_empty())
+        .map(|d| encode_if(url, d))
+}
+
+fn common_prefixes(listing: &ObjectListing, url: bool) -> Vec<CommonPrefix> {
+    listing
+        .common_prefixes
+        .iter()
+        .map(|p| CommonPrefix {
+            prefix: Some(encode_if(url, p)),
+        })
+        .collect()
+}
+
 /// The answer's fields besides the listing itself.
 struct Output<'a> {
     bucket: &'a Bucket,
@@ -169,7 +233,7 @@ impl Output<'_> {
         ListObjectsV2Output {
             name: Some(self.bucket.name.to_string()),
             prefix: Some(encode(self.input.prefix.as_deref().unwrap_or_default())),
-            delimiter: self.input.delimiter.as_deref().map(encode),
+            delimiter: echoed_delimiter(self.input.delimiter.as_deref(), self.url),
             start_after: self.input.start_after.as_deref().map(encode),
             encoding_type: self.input.encoding_type.clone(),
             max_keys: Some(i32::from(self.max_keys)),
@@ -184,15 +248,7 @@ impl Output<'_> {
                     .map(|o| object(o, self.url))
                     .collect(),
             ),
-            common_prefixes: Some(
-                listing
-                    .common_prefixes
-                    .iter()
-                    .map(|p| CommonPrefix {
-                        prefix: Some(encode(p)),
-                    })
-                    .collect(),
-            ),
+            common_prefixes: Some(common_prefixes(listing, self.url)),
             ..ListObjectsV2Output::default()
         }
     }

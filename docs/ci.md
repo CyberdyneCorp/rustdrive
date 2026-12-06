@@ -75,6 +75,17 @@ The project limits are 15 per function for the backend and 12 for the frontend (
 - Web: `web/eslint.config.js` sets `sonarjs/cognitive-complexity` to an error at 12, enforced by `npm run lint`.
 - `scripts/check_complexity_gate.py` keeps both in force: it fails if a threshold rises above its limit, a crate stops inheriting the workspace lints, any setting of the eslint rule (including a later block or per-file override) is not `['error', n]` with `n <= 12`, or an exemption has no reason (a Rust `allow` or `expect`, also inside `cfg_attr`) or description (eslint). Its unit tests (`python3 -m unittest discover -s scripts`) run in the same job.
 
+## `compat.yml` (every pull request and push to `main`)
+
+Third-party clients against a real `serve --role api,worker,s3,dav` node on PostgreSQL and RustFS (phase-4a tasks 2.9 and 3.5). `tests/s3/serve.sh` starts it like the smoke job, with the `test_issuer` example in place of Pyloros, so no secret is needed: the issuer also answers the client-credentials token request and the role read (`GET /api/v1/users/{id}/roles`) that access-key authentication makes, with the organization role of each token it wrote.
+
+| Job | What it proves |
+| --- | --- |
+| `s3` | `tests/s3/run.sh`: the curated ceph/s3-tests subset (`tests/s3/s3-tests.txt`; every other test is in `tests/s3/EXCLUDED.md` with its reason), then aws-cli, rclone and mc (`tests/s3/clients/`): recursive upload with multipart, listing, ranged and whole downloads compared with the source, sync or mirror, move and delete, in the member's personal drive |
+| `webdav` | `tests/webdav/run.sh`: litmus `basic`, `copymove`, `props` and `locks`, none failed or skipped ([tests/webdav/README.md](../tests/webdav/README.md)) |
+
+ceph/s3-tests is pinned by commit; its Python dependencies (and aws-cli) are listed in `tests/s3/requirements.in` and locked, every transitive dependency included, with hashes in `tests/s3/requirements.txt`, which the job installs with `pip install --require-hashes` (the file's header has the `uv pip compile` command that regenerates it); rclone and mc are release binaries checked against a SHA-256, and litmus is built from a release tarball checked the same way. ceph/s3-tests creates and deletes buckets, which are drives and aliases here: the pytest plugin `tests/s3/s3tests_rustdrive.py` backs CreateBucket and DeleteBucket with a folder and a bucket alias made through the REST API; it refuses a CreateBucket asking for an ACL other than `private` with 501, as the endpoint refuses such an object write, so a test needing a public bucket fails instead of passing on a private one. `tests/s3/s3-tests.sh` reads the JUnit report and fails unless every listed test ran and passed: pytest alone would pass a skipped test. Run both locally as the scripts' headers describe.
+
 ## `nightly.yml` (daily, and on demand)
 
 `resumable-upload` runs `crates/bin/rustdrive/tests/resumable_5gb.rs` (task 14.1) in release mode: two API nodes on one PostgreSQL and one RustFS; a 5 GiB upload starts through node 1 with the Rust client's tus support; node 1 is killed with SIGKILL while a chunk is streaming into it; node 2 reports the offset, waits out node 1's chunk lease (60 s; `409 conflict` until then) and finishes the upload; the download from node 2 must have the source's size and SHA-256. The content is generated from its position, so nothing is kept on disk but what RustFS stores.
@@ -116,10 +127,27 @@ The domain crate's tests run a property test of the same round trip on random AS
 
 ## `cli.yml` (every pull request and push to `main`)
 
-Phase 4b's workflow (decisions C14, C15 of `openspec/changes/phase-4b-mcp-cli`). It is not a required check yet; the phase-4b exit gate adds named steps that turn skipped tests into failures and makes it required.
+Phase 4b's workflow (decisions C14, C15 of `openspec/changes/phase-4b-mcp-cli`). Its three jobs, `termite-free`, `cli-e2e` and `mcp`, are meant to be required status checks of `main`: the phase-4b exit gate asks a repository admin to add them to the branch protection, which is a repository setting, not a file.
 
 | Job | What it proves |
 | --- | --- |
 | `termite-free` | `cargo tree -p rustdrive-cli -p rustdrive-client -e normal,build --target all` lists no `termite*` package (decision D10). The step first checks its matcher on a sample line of the pinned Termite release. Adding `termite-tui` (git, tag `v0.2.0`) to `crates/cli/Cargo.toml` makes it fail, naming `termite-tui` and `termite-render` |
-| `cli-e2e` | `cargo test -p rustdrive-cli --tests` against a served `api,worker` node started like the smoke job (test issuer, RustFS, PostgreSQL). The tests read `RUSTDRIVE_TEST_SERVER`, `RUSTDRIVE_TEST_ISSUER`, `RUSTDRIVE_TEST_TOKEN` and `RUSTDRIVE_TEST_ADMIN_TOKEN` (a member and an admin of one fresh organization) and skip without `RUSTDRIVE_TEST_SERVER` |
-| `mcp` | `cargo test -p rustdrive-mcp --tests`: rmcp's client against the in-process MCP router on fakes. Until the `rustdrive-mcp` crate exists the job logs a notice and passes |
+| `cli-e2e` | The CLI's end-to-end suite against a served `api,worker` node started like the smoke job (test issuer, RustFS, PostgreSQL). The tests read `RUSTDRIVE_TEST_SERVER`, `RUSTDRIVE_TEST_ISSUER`, `RUSTDRIVE_TEST_TOKEN` and `RUSTDRIVE_TEST_ADMIN_TOKEN` (a member and an admin of one fresh organization); without `RUSTDRIVE_TEST_SERVER` they serve the API router over the in-memory fakes instead. Named steps (below) run the exit gate's tests first, then `cargo test -p rustdrive-cli --tests` runs the whole suite, and once more on the fakes with `RUSTDRIVE_TEST_AUTHZ=rebac`; these two full runs skip the 2 GiB resume test its named step already ran |
+| `mcp` | `cargo test -p rustdrive-mcp --tests`: rmcp's client against the in-process MCP router on fakes, also with `RUSTDRIVE_TEST_AUTHZ=rebac`; then the named steps below against a served node: its authentication, and one call of each tool kind through the real adapters (the tool suites themselves seed state through the fakes, so they run in process only) |
+
+Like the `test` job's, the named steps go through `scripts/run_named_tests.sh`; each fails if a variable it `--require`s is empty (here the served node's `RUSTDRIVE_TEST_SERVER`, `RUSTDRIVE_TEST_TOKEN` and `RUSTDRIVE_TEST_ADMIN_TOKEN`), or unless every named test ran and passed. A `::served` test is the served-node variant of a scenario the sharing harness also runs on fakes.
+
+| Step (job) | Tests |
+| --- | --- |
+| Sign-in, whoami, sign-out and exit 3 (task 3.1, `cli-e2e`) | `e2e_auth`: login by a scripted device approval then `whoami` and `logout`, a denied or expired code storing nothing, commands without a session exiting 3 |
+| A 2 GiB upload resumed, mv and rm denied with exit 4 (task 3.2) | `e2e_files`: a sparse 2 GiB upload interrupted and resumed from the server's offset, `mv` of a read-only file and a permanent delete without manage access exiting 4, `rm --permanent` needing a confirmation |
+| Share, link with expiry, file request, exit 4 without share rights (task 3.3) | `e2e_sharing`: `share_user`, `link_create`, `request_create` and `no_share_rights`, each `::served` |
+| Metadata round trip (task 3.4) | `e2e_meta`: a document from stdin, an argument and a file, patched and removed |
+| Change feed (task 3.5) | `e2e_changes`: `follow_restart::served` (no gap, no duplicate across a restart), an expired cursor exiting 5 until `--resync`, `--follow --resync` continuing after one |
+| Sync (task 3.6) | `e2e_sync`: a dry run changes nothing and a second run uploads nothing |
+| Audit verify (task 3.7) | `e2e_audit`: `intact::served`, `non_admin::served` (exit 4) and the tampered chain exiting 6 naming the first bad sequence |
+| Documented examples (task 3.8) | `e2e_docs`: every example of [cli.md](cli.md) runs with its documented exit code and `--json` shape, every command has one, and the exit-code table is the CLI's |
+| The mcp role served by a node (tasks 2.1, 4.1, `mcp`) | `rustdrive` `mcp_role`, after RustFS starts: a real `serve --role api,mcp` process on PostgreSQL with the test issuer answers 401 with the metadata URL, refuses an API-audience token and lists the tools for a `rustdrive-mcp` token |
+| The MCP tools on a served node (task 4.1, `mcp`) | `rustdrive` `mcp_tools_served`: on such a node, `upload_file` and `set_metadata` write; `list_folder`, `read_file`, `get_metadata`, `search_files` and the `rustdrive://file/{id}` resource read it back; a read-only token is refused `upload_file` with `insufficient_scope` and nothing is written; another member gets `not_found` and an empty search |
+
+The manual check of [mcp.md](mcp.md) (an MCP Inspector against the dev stack's Pyloros) is not automated; `pyloros.yml` covers Pyloros' side of the MCP flow when its secret exists.

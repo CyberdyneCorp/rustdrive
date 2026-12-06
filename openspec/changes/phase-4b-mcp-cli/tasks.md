@@ -14,7 +14,7 @@
 - [x] 2.5 Implement write and share tools (`upload_file`, `move`, `set_metadata`, `annotate`, `share`, `create_share_link`, `create_file_request`), with reserved-namespace refusal; verify the events and audit rows match the equivalent REST calls, and a ReBAC-denied `move` changes nothing
 - [x] 2.6 Add tool annotations and the `rustdrive://file|folder` resources; verify a test reading the tool list annotations and an unreadable-resource not-found test
 - [ ] 2.7 Extend the Pyloros contract tests to the `/mcp` resource and dynamic client registration; verify the contract job passes against the pinned Pyloros image
-- [ ] 2.8 Write `docs/mcp.md` (connecting Claude and other MCP clients, scopes, recommended read-only default); verify by connecting an MCP inspector to compose by following the doc
+- [x] 2.8 Write `docs/mcp.md` (connecting Claude and other MCP clients, scopes, recommended read-only default); verify by connecting an MCP inspector to compose by following the doc
 
 ## 3. CLI
 
@@ -25,9 +25,9 @@
 - [x] 3.5 Implement `changes` and `changes --follow` with a persisted cursor, backoff and `--resync`; verify a restart test with no gaps or duplicates and an expired-cursor exit 5
 - [x] 3.6 Implement `sync` with plan, `--dry-run` and `--delete`; verify tests that dry run changes nothing and a second run uploads nothing
 - [x] 3.7 Implement `audit verify`; verify the CI tamper fixture makes it exit 6 naming the bad seq, and a non-admin gets exit 4
-- [ ] 3.8 Write `docs/cli.md` with every command, the `--json` shapes and the exit-code table; verify the documented examples run in the end-to-end suite
+- [x] 3.8 Write `docs/cli.md` with every command, the `--json` shapes and the exit-code table; verify the documented examples run in the end-to-end suite
 
 ## 4. Exit gate
 
-- [ ] 4.1 Re-check the phase-4b exit gate from ROADMAP.md: the MCP tool tests and the CLI end-to-end suite pass in CI against the compose stack
-- [ ] 4.2 Run `openspec validate --all --strict`, `cargo clippy -D warnings` and `cargo test`; verify all are green
+- [x] 4.1 Re-check the phase-4b exit gate from ROADMAP.md: the MCP tool tests and the CLI end-to-end suite pass in CI against the compose stack
+- [x] 4.2 Run `openspec validate --all --strict`, `cargo clippy -D warnings` and `cargo test`; verify all are green

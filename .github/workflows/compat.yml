@@ -1,0 +1,164 @@
+name: S3 and WebDAV compatibility
+
+# Phase 4a's client compatibility and exit gate (openspec/changes/phase-4a-s3-webdav, tasks 2.9,
+# 3.5 and 5.1). Each job serves one `api,worker,s3,dav` node with tests/s3/serve.sh: the
+# `test_issuer` example signs the tokens and answers the role read in place of Pyloros, so no
+# secret is needed and nothing in the product is bypassed.
+# - `s3`: the curated ceph/s3-tests subset (tests/s3/s3-tests.txt; exclusions and their reasons
+#   in tests/s3/EXCLUDED.md), then the aws-cli, rclone and mc smoke scripts (tests/s3/clients).
+# - `webdav`: litmus' basic, copymove, props and locks suites (tests/webdav/run.sh).
+# Every third-party tool is pinned: s3-tests by commit, its Python requirements and aws-cli
+# (with every transitive dependency, by hash) in tests/s3/requirements.txt, rclone, mc and the
+# litmus tarball by version and SHA-256.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compat-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  COMPAT_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+  COMPAT_BLOB_ENDPOINT: http://127.0.0.1:9000
+  S3TESTS_COMMIT: 5b3987116eca0b4b8fa57d6b10f3db57bab196b6
+  # rclone reads every RCLONE_* variable as a flag (RCLONE_VERSION is --version), so the pins carry a COMPAT_ prefix.
+  COMPAT_RCLONE_RELEASE: v1.76.0
+  COMPAT_RCLONE_SHA256: b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7
+  # The community build of the MinIO client (MinIO no longer publishes binaries), as `mcli`.
+  MC_RELEASE: RELEASE.2026-11-12T00-00-00Z
+  MC_TARBALL: mcli_20261112000000.0.0_linux_amd64.tar.gz
+  MC_SHA256: 68875c7fdd06a76af12b74753506df65226d1bec65a405d2617d76448c229ba2
+  LITMUS_VERSION: "0.18"
+  LITMUS_SHA256: efb3a1b91472760f66f2fcb4ca2b58af19c024fb0263ca725f1f1b44182fd8ca
+
+jobs:
+  s3:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      S3TESTS_DIR: ${{ github.workspace }}/target/s3-tests
+      S3TESTS_PYTHON: ${{ github.workspace }}/.compat/venv/bin/python
+      S3TESTS_REPORT: ${{ github.workspace }}/target/s3-tests.xml
+      AWS: ${{ github.workspace }}/.compat/venv/bin/aws
+      RCLONE: ${{ github.workspace }}/.compat/tools/rclone
+      MC: ${{ github.workspace }}/.compat/tools/mcli
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ceph/s3-tests
+          ref: ${{ env.S3TESTS_COMMIT }}
+          path: target/s3-tests
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: ./.github/actions/setup-rust
+      - name: Start RustFS
+        run: |
+          docker run -d --name blob -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      - name: Install s3-tests' requirements and aws-cli
+        run: |
+          # Outside target/: the Rust cache restores target/, and a restored venv has lost its pip.
+          python -m venv --clear ".compat/venv"
+          ".compat/venv/bin/pip" install --quiet --require-hashes -r tests/s3/requirements.txt
+      - name: Install rclone and mc
+        run: |
+          mkdir -p .compat/tools && cd .compat/tools
+          zip="rclone-$COMPAT_RCLONE_RELEASE-linux-amd64.zip"
+          curl -fsSLO "https://github.com/rclone/rclone/releases/download/$COMPAT_RCLONE_RELEASE/$zip"
+          echo "$COMPAT_RCLONE_SHA256  $zip" | sha256sum -c -
+          unzip -q -j "$zip" "rclone-$COMPAT_RCLONE_RELEASE-linux-amd64/rclone"
+          curl -fsSLO "https://github.com/pgsty/mc/releases/download/$MC_RELEASE/$MC_TARBALL"
+          echo "$MC_SHA256  $MC_TARBALL" | sha256sum -c -
+          tar xzf "$MC_TARBALL" mcli
+          ./rclone version | head -1 && ./mcli --version | head -1
+      - run: cargo build --locked -p rustdrive --bin rustdrive --example test_issuer
+      - name: s3-tests subset, aws-cli, rclone and mc
+        run: tests/s3/run.sh s3-tests aws-cli rclone mc
+      - name: s3-tests report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: s3-tests-report
+          path: target/s3-tests.xml
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: RustFS logs
+        if: failure()
+        run: docker logs blob
+
+  webdav:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      LITMUS: ${{ github.workspace }}/target/litmus/bin/litmus
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Start RustFS
+        run: |
+          docker run -d --name blob -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      # litmus bundles neon; it needs an XML parser and no TLS (the node speaks plain HTTP).
+      - name: Build litmus
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libexpat1-dev
+          mkdir -p target/litmus-src && cd target/litmus-src
+          tarball="litmus-$LITMUS_VERSION.tar.gz"
+          curl -fsSLO "https://notroj.github.io/litmus/$tarball"
+          echo "$LITMUS_SHA256  $tarball" | sha256sum -c -
+          tar xzf "$tarball" && cd "litmus-$LITMUS_VERSION"
+          ./configure --prefix="$GITHUB_WORKSPACE/target/litmus" --without-ssl --with-expat > /dev/null
+          make -j"$(nproc)" > /dev/null && make install > /dev/null
+      - run: cargo build --locked -p rustdrive --bin rustdrive --example test_issuer
+      - name: litmus basic, copymove, props, locks
+        run: tests/webdav/run.sh
+      - name: RustFS logs
+        if: failure()
+        run: docker logs blob

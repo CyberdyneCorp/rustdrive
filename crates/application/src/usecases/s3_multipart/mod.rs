@@ -76,15 +76,15 @@ pub use metadata::{
 pub use part::{MAX_PART_BYTES, MAX_PART_NUMBER, NewPart, upload_part};
 pub use target::{ensure_folder, write_target};
 
-use rustdrive_domain::{MultipartId, Node, NodeId, Scope};
+use rustdrive_domain::{Access, MultipartId, Node, NodeId, Scope};
 
 use crate::credentials::Principal;
 use crate::error::{AppError, ErrorCode};
 use crate::ports::blob_store::BlobError;
 use crate::ports::{BlobStore, MultipartUpload};
 use crate::uow::UnitOfWork;
-use crate::usecases::Services;
 use crate::usecases::object_paths::{self, Resolved};
+use crate::usecases::{Services, access};
 
 /// Names an upload in a request: its ID, and the bucket root and key the client sent with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,34 +95,90 @@ pub struct UploadRef {
 }
 
 /// The caller's upload `upload.upload` at `upload.root` and `upload.key`; any other is
-/// `not_found` (S3 `NoSuchUpload`), as is one whose key the credential's folder root does not
-/// reach. Needs `scope`.
+/// `not_found` (S3 `NoSuchUpload`). The credential's scope is checked as
+/// `object_paths::authorize` checks it, and its denials are recorded as `operation`: a key the
+/// folder root does not reach is `not_found`, and needing `Scope::Write` through a read-only
+/// credential is `forbidden`.
 async fn owned(
     s: &Services,
     principal: &Principal,
     upload: &UploadRef,
-    scope: Scope,
+    (scope, operation): (Scope, &'static str),
 ) -> Result<MultipartUpload, AppError> {
     let ctx = &principal.ctx;
-    ctx.require_scope(scope)?;
     let mut tx = s.uow.begin().await?;
     let found = tx.s3_multipart().get(ctx.tenant, upload.upload).await?;
     drop(tx);
     let found = found
         .filter(|u| u.created_by == ctx.subject && u.root == upload.root && u.key == upload.key)
         .ok_or_else(AppError::not_found)?;
-    if principal.scope.root.is_some() {
-        let root = live_root(s, &found).await?;
-        if !key_reached(s, principal, &root, &found.key).await? {
-            return Err(AppError::not_found());
-        }
-    }
+    check_credential_scope(s, principal, &found, (scope, operation)).await?;
+    ctx.require_scope(scope)?;
     Ok(found)
 }
 
-/// Whether the credential's folder root reaches `key` below `root`: the node the key names,
-/// else the deepest existing folder on its path (where a completion would create it). A key
-/// that cannot be resolved (through a file, malformed) is not reached.
+/// The credential-scope part of [`owned`]: the folder root first (outside it, the upload is
+/// not in the credential's namespace), then the read-only flag.
+async fn check_credential_scope(
+    s: &Services,
+    principal: &Principal,
+    upload: &MultipartUpload,
+    (scope, operation): (Scope, &'static str),
+) -> Result<(), AppError> {
+    let read_only = scope == Scope::Write && !principal.scope.allows_write();
+    let rooted = principal.scope.root.is_some();
+    if !rooted && !read_only {
+        return Ok(());
+    }
+    let ctx = &principal.ctx;
+    let needed = if scope == Scope::Write {
+        Access::Write
+    } else {
+        Access::Read
+    };
+    let node = key_node(s, upload).await?;
+    if rooted {
+        // A key that names nothing is outside every folder: denied on the bucket root.
+        let target = node.unwrap_or(upload.root);
+        if node.is_none() || !object_paths::reaches(s, principal, target).await? {
+            return Err(access::deny_node_for(s, ctx, target, false, needed, operation).await);
+        }
+    }
+    if read_only {
+        // As `object_paths::authorize`: 404 when the user cannot read the node any more.
+        let node = node.unwrap_or(upload.root);
+        access::authorize_node_for(s, ctx, node, Access::Read, Some(operation)).await?;
+        let detail = "this credential is read-only";
+        return Err(access::deny_node_operation(s, ctx, node, needed, operation, detail).await);
+    }
+    Ok(())
+}
+
+/// The node the upload's key names, else the deepest existing folder on its path; `None` when
+/// the bucket root is gone or the key cannot be resolved (through a file, malformed).
+async fn key_node(s: &Services, upload: &MultipartUpload) -> Result<Option<NodeId>, AppError> {
+    match live_root(s, upload).await {
+        Ok(root) => resolved_node(s, &root, &upload.key).await,
+        Err(err) if err.code() == ErrorCode::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// The node `key` names below `root`, else the deepest existing folder on its path (where a
+/// completion would create it); `None` when the key cannot be resolved (through a file,
+/// malformed).
+async fn resolved_node(s: &Services, root: &Node, key: &str) -> Result<Option<NodeId>, AppError> {
+    match object_paths::resolve_path(s, root, key).await {
+        Ok(Resolved::Found(node) | Resolved::Missing { parent: node, .. }) => Ok(Some(node.id)),
+        Err(err) if matches!(err.code(), ErrorCode::NotFound | ErrorCode::InvalidRequest) => {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Whether the credential's folder root reaches `key` below `root` (see [`resolved_node`]); a
+/// key that cannot be resolved is not reached.
 async fn key_reached(
     s: &Services,
     principal: &Principal,
@@ -132,14 +188,10 @@ async fn key_reached(
     if principal.scope.root.is_none() {
         return Ok(true);
     }
-    let node = match object_paths::resolve_path(s, root, key).await {
-        Ok(Resolved::Found(node) | Resolved::Missing { parent: node, .. }) => node,
-        Err(err) if matches!(err.code(), ErrorCode::NotFound | ErrorCode::InvalidRequest) => {
-            return Ok(false);
-        }
-        Err(err) => return Err(err),
-    };
-    object_paths::reaches(s, principal, node.id).await
+    match resolved_node(s, root, key).await? {
+        Some(node) => object_paths::reaches(s, principal, node).await,
+        None => Ok(false),
+    }
 }
 
 /// The upload's bucket root, while it is a live folder.

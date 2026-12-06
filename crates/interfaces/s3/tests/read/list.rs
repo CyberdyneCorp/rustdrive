@@ -111,6 +111,48 @@ async fn continuation_tokens_walk_every_key_once() {
     assert_eq!(keys(&after).0, ["a/b", "a/c/d"]);
 }
 
+/// `ListObjects` version 1 (no `list-type`), which s3-tests and rclone send: it answered
+/// `NotImplemented` before the exit gate.
+#[tokio::test]
+async fn version_one_listings_page_by_marker() {
+    let h = Harness::new().await;
+    sample(&h).await;
+    let v1 = |params: Vec<(&'static str, String)>| {
+        let h = &h;
+        async move {
+            let query: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let reply = h.get(&h.alice, "/personal", &query).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+            reply
+        }
+    };
+    let mut seen = Vec::new();
+    let mut marker = String::new();
+    for _ in 0..10 {
+        let reply = v1(vec![("max-keys", "1".into()), ("marker", marker.clone())]).await;
+        assert_eq!(reply.one("Marker").as_deref(), Some(marker.as_str()));
+        seen.extend(keys(&reply).0);
+        match reply.one("NextMarker") {
+            Some(next) => {
+                assert_eq!(reply.one("IsTruncated").as_deref(), Some("true"));
+                marker = next;
+            }
+            None => break,
+        }
+    }
+    assert_eq!(seen, ["a-z", "a.txt", "a/b", "a/c/d"]);
+    let top = v1(vec![("delimiter", "/".into())]).await;
+    assert_eq!(
+        keys(&top),
+        (
+            vec!["a-z".into(), "a.txt".into()],
+            vec!["a/".into(), "empty/".into()]
+        )
+    );
+    let after_prefix = v1(vec![("delimiter", "/".into()), ("marker", "a/".into())]).await;
+    assert_eq!(keys(&after_prefix), (vec![], vec!["empty/".into()]));
+}
+
 #[tokio::test]
 async fn a_forged_or_foreign_continuation_token_is_refused() {
     let h = Harness::new().await;
@@ -189,6 +231,36 @@ async fn url_encoding_is_applied_when_asked() {
     let encoded = list(&h, &h.alice, "personal", &[("encoding-type", "url")]).await;
     assert_eq!(keys(&encoded).0, ["a%20b%2Bc.txt"]);
     assert_eq!(encoded.one("EncodingType").as_deref(), Some("url"));
+}
+
+/// s3-tests `test_bucket_list_delimiter_empty`, `test_bucket_listv2_continuationtoken_empty`
+/// and `test_bucket_list_prefix_unreadable`: an empty delimiter is not echoed, an empty
+/// continuation token starts from the beginning, and a version-1 answer echoes `Prefix` as sent
+/// even with `encoding-type=url` (botocore does not decode it there).
+#[tokio::test]
+async fn empty_parameters_and_version_one_prefixes_answer_like_s3() {
+    let h = Harness::new().await;
+    sample(&h).await;
+    let v2 = list(
+        &h,
+        &h.alice,
+        "personal",
+        &[("delimiter", ""), ("continuation-token", "")],
+    )
+    .await;
+    assert_eq!(keys(&v2).0, ["a-z", "a.txt", "a/b", "a/c/d"]);
+    assert_eq!(v2.one("Delimiter"), None);
+    assert_eq!(v2.one("ContinuationToken").as_deref(), Some(""));
+
+    let query = [
+        ("delimiter", ""),
+        ("prefix", "a "),
+        ("encoding-type", "url"),
+    ];
+    let v1 = h.get(&h.alice, "/personal", &query).await;
+    assert_eq!(v1.status, StatusCode::OK, "{}", v1.text());
+    assert_eq!(v1.one("Delimiter"), None);
+    assert_eq!(v1.one("Prefix").as_deref(), Some("a "));
 }
 
 #[tokio::test]

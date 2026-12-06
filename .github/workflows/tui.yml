@@ -2,8 +2,9 @@ name: TUI
 
 # Phase 4c (decision D-4c.7 C5). `ci.yml` already runs the TUI's update and replay tests, since
 # crates/tui is a workspace member. This workflow holds what it cannot: release builds of the
-# binary without and with the `tui` feature, each checked for the presence of the subcommand,
-# and the end-to-end smoke test against a served node.
+# binary without and with the `tui` feature, each checked for the presence of the subcommand and
+# linted by clippy (ci.yml lints default features only), and the end-to-end smoke test against
+# a served node.
 
 on:
   pull_request:
@@ -58,6 +59,8 @@ jobs:
             echo "::error::rustdrive --help lists tui: $listed, expected $EXPECT_TUI (features: '$FEATURES')"
             exit 1
           fi
+      - name: Clippy on the binary with these features
+        run: cargo clippy --locked -p rustdrive --all-targets --features "$FEATURES" -- -D warnings
       - name: The binary's tui_feature test
         run: cargo test --locked --release -p rustdrive --features "$FEATURES" --test tui_feature
 

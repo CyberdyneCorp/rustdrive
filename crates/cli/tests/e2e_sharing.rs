@@ -128,9 +128,10 @@ async fn sharing_without_share_rights_is_exit_4(h: &Harness) {
         .await
         .expect(Exit::Forbidden);
     let json = h.run(&h.member, &["--json", "link", "list", &path]).await;
+    let problem = json.expect(Exit::Forbidden).json_error();
     assert_eq!(
-        json.expect(Exit::Forbidden).json_error()["error"]["exitCode"],
-        4
+        (&problem["exitCode"], &problem["status"]),
+        (&4.into(), &403.into())
     );
 
     // The organizer may.

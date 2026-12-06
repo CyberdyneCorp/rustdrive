@@ -122,6 +122,12 @@ async fn conditional_headers_answer_304_and_412() {
                 .request(method, "/personal/big.bin", &[], &[(name, value)]);
             let reply = h.send(req).await;
             assert_eq!(reply.status, status, "{method} {name}: {value}");
+            // s3-tests `test_get_object_ifnonematch_good`: a 304 without its ETag left caches
+            // nothing to refresh.
+            if status == StatusCode::NOT_MODIFIED {
+                assert_eq!(reply.header("etag"), Some(etag.as_str()), "{method} {name}");
+                assert!(reply.header("last-modified").is_some(), "{method} {name}");
+            }
         }
     }
 }

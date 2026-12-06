@@ -32,6 +32,7 @@ use s3s::{S3Error, S3ErrorCode, S3Request, S3Response, S3Result, s3_error};
 
 use crate::auth;
 use crate::service::{S3Gateway, s3_error};
+use crate::unsupported::{refuse_acl, requested_acl};
 use crate::write::{
     bucket, content_length, copy_source, log_metadata_failure, object_etag, parse_tagging,
     plaintext_body, request_body, user_metadata,
@@ -48,6 +49,7 @@ pub async fn create_multipart_upload(
 ) -> S3Result<S3Response<CreateMultipartUploadOutput>> {
     let principal = auth::principal(gateway, &req).await?;
     let input = req.input;
+    refuse_acl(requested_acl!(input))?;
     let bucket = bucket(gateway, &principal, &input.bucket).await?;
     let cmd = NewMultipart {
         root: bucket.root,
@@ -129,6 +131,9 @@ pub async fn upload_part_copy(
     let content = download::locate(s, &principal.ctx, source.id, None)
         .await
         .map_err(|e| s3_error(&e))?;
+    if let Some(range) = &range {
+        within_source(range, content.version.size)?;
+    }
     let opened = download::open(s, &content, range)
         .await
         .map_err(|e| s3_error(&e))?;
@@ -347,6 +352,21 @@ fn copy_range(header: &str) -> S3Result<RangeSpec> {
         start,
         end_inclusive,
     })
+}
+
+/// A copy range must lie inside the source: unlike a `Range` header, S3 does not shorten it
+/// to the object, it answers `InvalidRange` (s3-tests `test_multipart_copy_invalid_range`).
+fn within_source(range: &RangeSpec, size: u64) -> S3Result<()> {
+    match *range {
+        RangeSpec::FromTo {
+            start,
+            end_inclusive,
+        } if start <= end_inclusive && end_inclusive < size => Ok(()),
+        _ => Err(s3_error!(
+            InvalidRange,
+            "x-amz-copy-source-range must lie within the source object"
+        )),
+    }
 }
 
 /// The client's part list; none is `MalformedXML`.

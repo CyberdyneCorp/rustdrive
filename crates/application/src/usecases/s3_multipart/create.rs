@@ -37,7 +37,8 @@ pub async fn create_multipart(
     cmd: NewMultipart,
 ) -> Result<MultipartUpload, AppError> {
     let ctx = &principal.ctx;
-    ctx.require_scope(Scope::Write)?;
+    // The credential scope first, so its denials are recorded (a read-only credential is 403,
+    // a key outside its folder 404); the token scope then stays a backstop.
     authorize_key(
         s,
         principal,
@@ -46,6 +47,7 @@ pub async fn create_multipart(
         "s3.create_multipart_upload",
     )
     .await?;
+    ctx.require_scope(Scope::Write)?;
     let mut tx = s.uow.begin().await?;
     let write = s.keys.for_writing(tx.tenants(), ctx.tenant).await?;
     let now = s.clock.now();
