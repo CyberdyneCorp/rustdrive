@@ -56,7 +56,7 @@
 - [ ] 6.3 Add `WebhooksVM` and `WebhookDeliveriesVM` with views (create with one-time secret, edit, disable, delete, delivery log, replay); verify with Vitest and Testing Library tests, including the hidden create action without `webhooks.manage`
 - [ ] 6.4 Add `HooksAdminVM` and `HookBindingVM` with views (upload, test with sample file, bind, enable, rollback, runs); verify with Vitest and a not-authorized route test
 - [ ] 6.5 Show the hook rejection reason in the upload queue; verify with a view-model test
-- [ ] 6.6 Regenerate the OpenAPI client and run `svelte-check`; verify CI passes
+- [x] 6.6 Regenerate the OpenAPI client and run `svelte-check`; verify CI passes
 
 ## 7. Exit gate
 
