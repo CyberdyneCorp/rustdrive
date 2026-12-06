@@ -105,6 +105,37 @@ async fn dispatch_all(dispatcher: &Dispatcher) {
     while !dispatcher.dispatch_batch().await.unwrap() {}
 }
 
+/// Starts a batch, waits until it has inserted its deliveries and jobs and blocks on the
+/// position row (held locked by another transaction), then kills it: its transaction never
+/// commits.
+async fn kill_mid_batch(db: &Database, uow: &Arc<PgUnitOfWork>) {
+    let mut holder = db.pool().begin().await.unwrap();
+    sqlx::query("SELECT after_seq FROM webhook_dispatch_state FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let killed = dispatcher(uow);
+    let task = tokio::spawn(async move { killed.dispatch_batch().await });
+    let mut waited = Duration::ZERO;
+    while count(
+        db,
+        "SELECT count(*) FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event_type = 'Lock'
+           AND query LIKE '%webhook_dispatch_state%'",
+    )
+    .await
+        == 0
+    {
+        assert!(!task.is_finished(), "the batch ended before it blocked");
+        assert!(waited < Duration::from_secs(10), "the batch never blocked");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        waited += Duration::from_millis(10);
+    }
+    task.abort();
+    let _ = task.await;
+    holder.rollback().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_killed_or_rewound_dispatcher_enqueues_each_job_once() {
     let Some((db, name, admin_url)) = fresh_db().await else {
@@ -112,6 +143,7 @@ async fn a_killed_or_rewound_dispatcher_enqueues_each_job_once() {
     };
     let uow = Arc::new(PgUnitOfWork::new(&db));
     let first = dispatcher(&uow).dispatch_batch().await;
+    // Remove this guard when merging after W2-WEBHOOKS: from then on a 501 is a regression.
     if first
         .as_ref()
         .is_err_and(|e| e.code() == ErrorCode::NotImplemented)
@@ -135,14 +167,18 @@ async fn a_killed_or_rewound_dispatcher_enqueues_each_job_once() {
     }
     tx.commit().await.unwrap();
 
-    // Killed mid-batch: the batch's transaction never commits.
-    for delay_ms in [0, 1, 2, 5] {
-        let killed = dispatcher(&uow);
-        let task = tokio::spawn(async move { killed.dispatch_batch().await });
-        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-        task.abort();
-        let _ = task.await;
-    }
+    let position = "SELECT after_seq FROM webhook_dispatch_state";
+    let before = count(&db, position).await;
+    kill_mid_batch(&db, &uow).await;
+    assert_eq!(
+        count(&db, position).await,
+        before,
+        "the killed batch did not advance the position"
+    );
+    assert_eq!(
+        count(&db, "SELECT count(*) FROM webhook_deliveries").await,
+        0
+    );
     // Restarted.
     dispatch_all(&dispatcher(&uow)).await;
     // Rewound, as by a second leader that read an older position.
