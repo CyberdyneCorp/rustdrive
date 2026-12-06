@@ -7456,6 +7456,9 @@
       "EgressAllowlist": {
         "type": "object",
         "description": "The allowlist, read and written whole.",
+        "required": [
+          "hosts"
+        ],
         "properties": {
           "hosts": {
             "type": [
@@ -7471,7 +7474,8 @@
               "*.example.org"
             ]
           }
-        }
+        },
+        "additionalProperties": false
       },
       "ErrorCode": {
         "type": "string",

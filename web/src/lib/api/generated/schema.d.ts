@@ -1754,7 +1754,7 @@ export interface components {
              *       "*.example.org"
              *     ]
              */
-            hosts?: string[] | null;
+            hosts: string[] | null;
         };
         /**
          * @description Stable error codes. Clients branch on these, never on `title` or `detail`.

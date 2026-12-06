@@ -163,6 +163,30 @@ async fn invalid_entries_are_400_and_change_nothing() {
     assert_eq!(events.len(), 0);
 }
 
+/// A missing or misspelled `hosts` is not read as `null` (every public host): it is 400 and
+/// the stored list stays as it was.
+#[tokio::test]
+async fn a_missing_or_misspelled_hosts_field_is_400_and_changes_nothing() {
+    let api = api();
+    let narrow = json!({"hosts": ["hooks.example.com"]});
+    assert_eq!(api.put(ADMIN, narrow.clone()).await.0, StatusCode::OK);
+    for body in [
+        json!({}),
+        json!({"host": ["a.example.com"]}),
+        json!({"hosts": ["a.example.com"], "extra": true}),
+    ] {
+        let (status, problem) = api.put(ADMIN, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {problem}");
+    }
+    assert_eq!(api.get(ADMIN).await.1, narrow);
+    let events = api
+        .world
+        .uow
+        .events_of(EventKind::TenantEgressUpdated)
+        .await;
+    assert_eq!(events.len(), 1, "only the first PUT is audited");
+}
+
 #[tokio::test]
 async fn non_admins_are_403() {
     let api = api();

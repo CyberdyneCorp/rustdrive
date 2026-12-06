@@ -5,11 +5,14 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 /// The allowlist, read and written whole.
+// `hosts` is required even though it is nullable, and unknown fields are refused: a missing or
+// misspelled field must be a 400, not a silent `null` that opens egress to every public host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EgressAllowlist {
     /// Exact host names or `*.suffix` patterns, lowercase. `null`: every public host; `[]`:
     /// none. Private and internal addresses are refused whatever it says.
-    #[schema(example = json!(["hooks.example.com", "*.example.org"]))]
+    #[schema(required = true, example = json!(["hooks.example.com", "*.example.org"]))]
+    #[serde(deserialize_with = "Option::deserialize")]
     pub hosts: Option<Vec<String>>,
 }
