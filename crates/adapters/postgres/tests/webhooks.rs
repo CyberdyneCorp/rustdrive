@@ -369,6 +369,20 @@ async fn a_delivery_is_inserted_once_per_event_and_generation_and_logged_newest_
     assert_eq!(log.items[1].attempt.as_ref(), Some(&failed));
     assert_eq!(log.items[0].delivery, done);
 
+    // A failure run goes on while another pending delivery has an attempt behind it.
+    assert!(
+        !repo.has_failing(tenant, sub.id, replayed.id).await.unwrap(),
+        "a delivered delivery does not count"
+    );
+    let mut retrying = queued.clone();
+    retrying.attempts = 1;
+    repo.update(&retrying).await.unwrap();
+    assert!(repo.has_failing(tenant, sub.id, replayed.id).await.unwrap());
+    assert!(
+        !repo.has_failing(tenant, sub.id, queued.id).await.unwrap(),
+        "the delivery asking is left out"
+    );
+
     assert_eq!(repo.abandon_open(tenant, sub.id).await.unwrap(), 2);
     let abandoned = repo
         .get_for_update(tenant, queued.id)

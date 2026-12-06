@@ -292,6 +292,27 @@ impl WebhookDeliveryRepo for PgTx {
         Ok(abandoned.rows_affected())
     }
 
+    async fn has_failing(
+        &mut self,
+        tenant: TenantId,
+        subscription: WebhookId,
+        except: DeliveryId,
+    ) -> Result<bool, AppError> {
+        let failing = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                 SELECT 1 FROM webhook_deliveries
+                 WHERE tenant_id = $1 AND subscription_id = $2 AND id <> $3
+                   AND state = 'pending' AND attempts > 0) AS "failing!""#,
+            tenant.as_uuid(),
+            subscription.as_uuid(),
+            except.as_uuid(),
+        )
+        .fetch_one(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(failing)
+    }
+
     async fn delete_before(&mut self, before: Timestamp, limit: u32) -> Result<u64, AppError> {
         // Attempts go with their delivery (`ON DELETE CASCADE`).
         let deleted = sqlx::query!(
