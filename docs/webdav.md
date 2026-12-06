@@ -26,7 +26,7 @@ The code:
 
 Other users' personal drives and S3 bucket aliases do not appear. Only nodes the caller can read are listed; trashed nodes are hidden. A path to a node the caller cannot read is `404`, the same answer as for a missing one.
 
-An app password rooted at a folder sees **that folder as `/dav/`**: `/dav/plan.md` is the file `plan.md` in the folder, and nothing outside the folder has a URL. The root itself cannot be deleted or moved (`403`).
+An app password rooted at a folder sees **that folder as `/dav/`**: `/dav/plan.md` is the file `plan.md` in the folder, and nothing outside the folder has a URL. The root itself cannot be deleted or moved (`403`; a namespace rule, not an authorization decision, so it is not audited). A Request-URI whose dot segments (raw or percent-encoded) climb above `/dav/` is `400`; a `COPY` or `MOVE` `Destination` that does is `502` (another namespace, RFC 4918 section 9.8.5). Neither reaches anything outside the folder.
 
 ## Methods
 
@@ -139,13 +139,15 @@ Run per release against a node behind TLS (or the compose stack, above), with on
 
 ### Results
 
-| Client | Version | Date | Steps passed | Notes |
+"Observed" lists only what was seen happen; a step is not counted as passed when its check (a mount, a web-app view) was not made.
+
+| Client | Version | Date | Observed | Not run |
 | --- | --- | --- | --- | --- |
-| macOS Finder | — | — | not yet run | To be run by a person on a Mac |
-| Windows Explorer | — | — | not yet run | To be run by a person on Windows |
-| davfs2 | — | — | not yet run | To be run by a person on Linux |
-| rclone (WebDAV remote) | v1.69.1, macOS arm64 | 2026-12-05 | 1, 3–7, 9 (as transfers, below); 10 checked with the S3 remote | Compose stack, node with `--role api,worker,s3,dav` over plain HTTP (`dav.allow_insecure_http`). `lsd`, `copy` of 3 files (one 120 MB), `ls`, `cat`, `copyto` back (byte-identical), `moveto`, `mkdir`, `rmdirs`, `delete`, `sync`, `check --size-only`, `purge`: all succeeded. Mounting (8, 11) not run: `rclone mount` needs macFUSE and `nfsmount` needs root on macOS |
-| rclone (S3 remote) | v1.69.1, macOS arm64 | 2026-12-05 | 1, 3–7, 9, 10 (as transfers) | Same node. Needs `list_version = 2`. The same commands succeeded; a 120 MB multipart upload (16 MiB parts, 4 in parallel) read back byte-identical; a read-only key's `copyto` was `403 AccessDenied`; after revoking it, the next `ls` was `403 InvalidAccessKeyId` |
+| macOS Finder | — | — | — | Every step: to be run by a person on a Mac |
+| Windows Explorer | — | — | — | Every step: to be run by a person on Windows |
+| davfs2 | — | — | — | Every step: to be run by a person on Linux |
+| rclone (WebDAV remote) | v1.69.1, macOS arm64 | 2026-12-05 | Compose stack, node with `--role api,worker,s3,dav` over plain HTTP (`dav.allow_insecure_http`), read-write password only. `lsd` listed the drives; `copy` of 3 files (one 120 MB), `ls`, `cat`, `copyto` back (byte-identical), `moveto`, `mkdir`, `rmdirs`, `delete`, `sync`, `check --size-only` and `purge` succeeded. These cover the transfer half of steps 3, 4 and 7 | 1 (no mount: `rclone mount` needs macFUSE, `nfsmount` needs root on macOS), 2, 5 and 6 (the web-app checks), 7's trash check, 8, 9 and 10 (no read-only or revoked password was tried over WebDAV), 11 |
+| rclone (S3 remote) | v1.69.1, macOS arm64 | 2026-12-05 | Same node; needs `list_version = 2`. The same commands succeeded; a 120 MB multipart upload (16 MiB parts, 4 in parallel) read back byte-identical (transfer half of 3, 4 and 7); a read-only key's `copyto` was `403 AccessDenied` (9); after revoking the key, the next `ls` was `403 InvalidAccessKeyId` (10) | 1 (no mount, as above), 2, 5 and 6 (the web-app checks), 7's trash check, 8, 11 |
 
 ## Configuration
 
