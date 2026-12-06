@@ -9843,6 +9843,13 @@
             "description": "1 for the first attempt.",
             "minimum": 0
           },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A change-feed cursor just before this entry's event: replaying from it delivers this\nevent and every later matching one again. Absent once the event left retention."
+          },
           "error": {
             "type": [
               "string",

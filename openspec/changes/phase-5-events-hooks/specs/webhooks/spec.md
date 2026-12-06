@@ -46,7 +46,7 @@ The system SHALL retry failed deliveries (network error, timeout or non-2xx resp
 - **THEN** the subscription SHALL be marked inactive and no further deliveries SHALL be attempted until it is re-enabled
 
 ### Requirement: Delivery log and replay
-The system SHALL expose each subscription's delivery attempts at `GET /v1/webhooks/{id}/deliveries`: event, attempt number, status, response code and time. `POST /v1/webhooks/{id}/replay?from=<cursor>` SHALL re-deliver every matching event after that cursor that is still within retention.
+The system SHALL expose each subscription's delivery attempts at `GET /v1/webhooks/{id}/deliveries`: event, attempt number, status, response code and time. `POST /v1/webhooks/{id}/replay?from=<cursor>` SHALL re-deliver every matching event after that cursor that is still within retention. Each delivery-log entry whose event is still within retention SHALL carry a change-feed cursor just before its event, so a client can replay from that entry without knowing a cursor.
 
 #### Scenario: Replay after an outage
 - **WHEN** a receiver was down and the owner calls replay from cursor C
