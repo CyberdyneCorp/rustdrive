@@ -32,7 +32,7 @@ export function draftFromWebhook(webhook: Webhook, folderNames: Readonly<Record<
 /** Why the draft cannot be sent, or null. */
 export function webhookDraftProblem(draft: WebhookDraft): string | null {
 	if (!isTargetUrl(draft.targetUrl.trim())) {
-		return `The target must be an https URL without a user name or password, at most ${MAX_TARGET_URL_LENGTH} characters.`;
+		return `The target must be an https URL (or http where the server allows it) without a user name or password, at most ${MAX_TARGET_URL_LENGTH} characters.`;
 	}
 	const lists = [parseList(draft.kinds), parseList(draft.mimeTypes), draft.folders];
 	if (lists.some((list) => list.length > MAX_FILTER_ENTRIES)) return `Each filter takes at most ${MAX_FILTER_ENTRIES} entries.`;

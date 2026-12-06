@@ -3,9 +3,10 @@ import { FakeWebhooksApi } from './FakeWebhooksApi';
 import { isTargetUrl } from './types';
 
 describe('webhook rules', () => {
-	it('accepts only credential-free https targets of at most 2048 characters', () => {
+	it('accepts credential-free http(s) targets of at most 2048 characters; the server judges the scheme', () => {
 		expect(isTargetUrl('https://hooks.example.com/rd')).toBe(true);
-		expect(isTargetUrl('http://hooks.example.com/rd')).toBe(false);
+		expect(isTargetUrl('http://127.0.0.1:18425/rd')).toBe(true);
+		expect(isTargetUrl('ftp://hooks.example.com/rd')).toBe(false);
 		expect(isTargetUrl('https://user:pw@hooks.example.com/')).toBe(false);
 		expect(isTargetUrl('not a url')).toBe(false);
 		expect(isTargetUrl(`https://a.example/${'x'.repeat(2048)}`)).toBe(false);

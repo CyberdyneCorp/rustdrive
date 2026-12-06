@@ -109,10 +109,16 @@ describe('WebhooksVM', () => {
 		const { api, vm } = setup();
 		await vm.open();
 		vm.openCreate();
-		vm.draft.targetUrl = 'http://hooks.example.com/';
+		vm.draft.targetUrl = 'https://user:pw@hooks.example.com/';
 		expect(await vm.save()).toBe(false);
 		expect(vm.formError).toMatch(/https/);
 		expect(api.webhooks).toHaveLength(0);
+
+		// Plain http goes to the server, whose egress guard refuses it unless allowed.
+		vm.draft.targetUrl = 'http://hooks.example.com/';
+		expect(await vm.save()).toBe(false);
+		expect(vm.formError).toBeNull();
+		expect(vm.errors.error).toMatchObject({ status: 422, code: 'egress_blocked' });
 
 		vm.draft.targetUrl = 'https://169.254.169.254/latest';
 		expect(await vm.save()).toBe(false);
