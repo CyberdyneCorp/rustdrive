@@ -653,6 +653,15 @@ impl FakeWorld {
         binding
     }
 
+    /// Stores `binding` as changed (filter, priority, `fail_open`).
+    pub async fn store_binding(&self, binding: rustdrive_domain::HookBinding) {
+        let mut state = self.uow.state.lock().await;
+        state
+            .hook_bindings
+            .bindings
+            .insert((binding.tenant, binding.id), binding);
+    }
+
     /// Seeds `owner`'s personal drive and its root folder.
     pub async fn personal_drive(&self, owner: &str) -> (Drive, Node) {
         let kind = DriveKind::Personal {

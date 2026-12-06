@@ -93,8 +93,8 @@ pub use file_request_repo::FileRequestRepo;
 pub use group_repo::GroupRepo;
 pub use health::HealthProbe;
 pub use hook_runner::{
-    AcceptAll, AnnotationWrite, ComponentInfo, ComponentSource, FileInfo, HookHost, HookLimits,
-    HookRun, HookRunner, LogLine, RunReport,
+    AnnotationWrite, ComponentInfo, ComponentSource, FileInfo, HookHost, HookLimits, HookRun,
+    HookRunner, LogLine, NoHooksRole, RunReport,
 };
 pub use id_gen::IdGen;
 pub use idempotency_store::IdempotencyStore;

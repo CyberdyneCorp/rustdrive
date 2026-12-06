@@ -79,4 +79,4 @@ impl Default for HookSettings {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

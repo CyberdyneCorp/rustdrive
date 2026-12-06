@@ -2,19 +2,19 @@
 //! access checks and before its commit transaction, so no transaction (and no event, which
 //! would hold the feed's safe watermark) is open while a hook runs.
 //!
-//! W1-CORE body: the tenant's enabled `pre_commit` bindings, in priority order then ID, each
-//! run once with the pre-commit budget; the first rejection wins; a run that fails (an error
-//! outcome or no run at all) rejects with the generic reason unless its binding fails open.
-//! Bindings' filters, `hook_runs` rows, `hook.failed` events and the writes of accepted runs
-//! arrive with W2-HOOK-PIPELINE.
+//! What runs: the tenant's enabled `pre_commit` bindings whose filter matches the upload (its
+//! folder's subtree, MIME type and size), in priority order then ID, each run once with the
+//! pre-commit budget; the first rejection wins; a run that fails (an error outcome, or no run
+//! at all such as without a hooks role) rejects with the generic reason unless its binding
+//! fails open. `hook_runs` rows and `hook.failed` events arrive with W2-HOOK-PIPELINE.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use rustdrive_domain::hook::GENERIC_REJECTION;
 use rustdrive_domain::{
-    EgressAllowlist, HookName, HookTrigger, NodeId, RunOutcome, UploadTarget, VersionId,
-    sanitize_reason,
+    EgressAllowlist, HookName, HookTrigger, NodeId, RunOutcome, UploadFacts, UploadTarget,
+    VersionId, sanitize_reason,
 };
 use serde_json::{Map, Value};
 
@@ -106,7 +106,7 @@ pub async fn pre_commit(
     Ok(accepted)
 }
 
-/// The hooks to run and what they are told, or `None` when the tenant binds none.
+/// The hooks to run and what they are told, or `None` when no binding matches the upload.
 struct Plan {
     hooks: Vec<BoundHook>,
     file: FileInfo,
@@ -120,23 +120,32 @@ async fn plan(
     ids: &Accepted,
 ) -> Result<Option<Plan>, AppError> {
     let mut tx = s.uow.begin().await?;
-    let hooks = tx
+    let mut hooks = tx
         .hook_bindings()
         .enabled(ctx.tenant, HookTrigger::PreCommit)
         .await?;
     if hooks.is_empty() {
         return Ok(None);
     }
+    let place = placement(tx.as_mut(), ctx, input.target).await?;
+    let facts = UploadFacts {
+        folder_lineage: &place.lineage,
+        mime_type: input.mime_type,
+        size: input.content.size(),
+    };
+    hooks.retain(|hook| hook.binding.filter.matches(&facts));
+    if hooks.is_empty() {
+        return Ok(None);
+    }
     let allowlist = tx.egress_settings().allowlist(ctx.tenant).await?;
-    let (name, path) = name_and_path(tx.as_mut(), ctx, input.target).await?;
     drop(tx);
     let file = FileInfo {
         node_id: ids.node_id,
         version_id: ids.version_id,
-        name,
+        name: place.name,
         mime: input.mime_type.to_owned(),
         size: input.content.size(),
-        path,
+        path: place.path,
     };
     Ok(Some(Plan {
         hooks,
@@ -145,13 +154,21 @@ async fn plan(
     }))
 }
 
-/// The file's name and its `/`-separated path from the drive root (the root's own name
-/// left out). Not found if the target is gone; the commit would refuse it anyway.
-async fn name_and_path(
+/// Where an upload lands.
+struct Placement {
+    name: String,
+    /// The `/`-separated path from the drive root (the root's own name left out).
+    path: String,
+    /// The target folder followed by its ancestors, for binding filters.
+    lineage: Vec<NodeId>,
+}
+
+/// Where `target` lands. Not found if the target is gone; the commit would refuse it anyway.
+async fn placement(
     tx: &mut dyn Tx,
     ctx: &RequestContext,
     target: &UploadTarget,
-) -> Result<(String, String), AppError> {
+) -> Result<Placement, AppError> {
     let (folder, name) = match target {
         UploadTarget::NewFile { parent, name } => (*parent, name.as_str().to_owned()),
         UploadTarget::NewVersion { file } => {
@@ -175,7 +192,12 @@ async fn name_and_path(
     }
     path.push('/');
     path.push_str(&name);
-    Ok((name, path))
+    chain.reverse();
+    Ok(Placement {
+        name,
+        path,
+        lineage: chain,
+    })
 }
 
 /// What one run's report means for the upload: its writes if it accepted, a rejection

@@ -49,6 +49,11 @@ Matching pre-commit hooks SHALL run after the upload is staged and before the ne
 - **THEN** the hook SHALL be interrupted and the upload SHALL be rejected with the reason "the upload was rejected by an upload hook"
 - **AND** the run record SHALL show outcome `timeout`
 
+#### Scenario: No hooks role is reachable
+- **WHEN** a fail-closed pre-commit binding matches an upload and no hooks role is configured or reachable
+- **THEN** the upload SHALL be rejected with `422` `hook_rejected` and the generic reason
+- **AND** with a fail-open binding the upload SHALL be accepted
+
 #### Scenario: Accept with metadata
 - **WHEN** a pre-commit hook accepts and sets metadata in its own namespace
 - **THEN** the new version and that metadata SHALL be committed in the same transaction

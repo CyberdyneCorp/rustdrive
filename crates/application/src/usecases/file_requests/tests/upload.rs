@@ -503,3 +503,24 @@ async fn pre_commit_hooks_judge_anonymous_uploads_and_a_rejection_keeps_nothing(
         "the stored object is removed"
     );
 }
+
+#[tokio::test]
+async fn a_request_upload_runs_its_hook_before_any_transaction_or_event() {
+    use crate::usecases::hooks::tests::{Observer, event_count};
+
+    let mut env = env().await;
+    let created = env.create("bob", pdfs(None)).await;
+    env.world
+        .bind_hook("observer", rustdrive_domain::HookTrigger::PreCommit)
+        .await;
+    let observer = Observer::new(&env.world);
+    env.world.services.hooks = observer.clone();
+    let before = event_count(&env.world).await;
+
+    env.upload(&created.token, None, "report.pdf", PDF)
+        .await
+        .unwrap();
+
+    assert_eq!(observer.events(), [before]);
+    assert!(event_count(&env.world).await > before);
+}

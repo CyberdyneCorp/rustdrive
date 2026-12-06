@@ -8,8 +8,9 @@
 //! run's allowlist. Writes (`set-metadata`, `add-label`, `add-annotation`) come back in the
 //! [`RunReport`]; the hooks role never writes anything.
 //!
-//! [`AcceptAll`] is the adapter when no hooks role is configured: every run accepts and
-//! validation is 503, so `POST /v1/hooks` answers 503.
+//! [`NoHooksRole`] is the adapter when no hooks role is configured: validation and every run
+//! are 503, so `POST /v1/hooks` answers 503 and a bound pre-commit hook fails closed (unless
+//! its binding fails open). Uploads without bindings never call the runner.
 
 use std::fmt;
 use std::sync::Arc;
@@ -175,21 +176,22 @@ pub trait HookRunner: Send + Sync + fmt::Debug {
     async fn run(&self, run: HookRun, host: &dyn HookHost) -> Result<RunReport, AppError>;
 }
 
-/// The adapter without a hooks role: every run decides nothing ([`RunReport::no_op`]) and
-/// validation is 503, so no component can be uploaded.
+/// The adapter without a hooks role: validation and runs are 503. No run is possible, so the
+/// answer is undetermined and never an acceptance: the caller fails closed unless the binding
+/// fails open.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct AcceptAll;
+pub struct NoHooksRole;
+
+const NO_HOOKS_ROLE: &str = "no hooks role is configured; set hooks.endpoint";
 
 #[async_trait]
-impl HookRunner for AcceptAll {
+impl HookRunner for NoHooksRole {
     async fn validate(&self, _wasm: &[u8]) -> Result<ComponentInfo, AppError> {
-        Err(AppError::unavailable(
-            "no hooks role is configured; set hooks.endpoint",
-        ))
+        Err(AppError::unavailable(NO_HOOKS_ROLE))
     }
 
-    async fn run(&self, run: HookRun, _host: &dyn HookHost) -> Result<RunReport, AppError> {
-        Ok(RunReport::no_op(run.trigger))
+    async fn run(&self, _run: HookRun, _host: &dyn HookHost) -> Result<RunReport, AppError> {
+        Err(AppError::unavailable(NO_HOOKS_ROLE))
     }
 }
 
@@ -221,8 +223,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_a_hooks_role_uploads_pass_and_components_are_refused() {
-        let err = AcceptAll.validate(b"\0asm").await.unwrap_err();
+    async fn without_a_hooks_role_components_are_refused() {
+        let err = NoHooksRole.validate(b"\0asm").await.unwrap_err();
         assert_eq!(err.code(), ErrorCode::Unavailable);
         assert_eq!(supported_component().world, "upload-hook");
     }
