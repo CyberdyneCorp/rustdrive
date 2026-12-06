@@ -22,6 +22,10 @@ pub const MAX_TARGET_URL_LEN: usize = 2048;
 pub const MAX_FILTER_ENTRIES: usize = 50;
 
 /// A subscription's target: an absolute `http(s)://` URL without user information or fragment.
+/// No `\` anywhere (WHATWG parsers read it as `/`, which would move the host), and the
+/// authority holds only ASCII letters, digits and `.-_:[]` (no percent-encoding; an
+/// internationalized host is written in punycode), so [`TargetUrl::host`] is the host every
+/// HTTP client connects to.
 ///
 /// Only the shape is checked here. Whether the scheme must be HTTPS and whether the host may be
 /// reached is the egress client's decision (`check_target`), which also knows the development
@@ -40,9 +44,9 @@ impl TargetUrl {
         if url.chars().count() > MAX_TARGET_URL_LEN {
             return Err(invalid("the target URL is longer than 2048 characters"));
         }
-        if url.chars().any(|c| c.is_control() || c.is_whitespace()) || url.contains('#') {
+        if url.chars().any(|c| c.is_control() || c.is_whitespace()) || url.contains(['#', '\\']) {
             return Err(invalid(
-                "the target URL may not hold spaces, control characters or a fragment",
+                "the target URL may not hold spaces, control characters, backslashes or a fragment",
             ));
         }
         let rest =
@@ -52,6 +56,11 @@ impl TargetUrl {
         let authority = &rest[..authority_len];
         if authority.contains('@') {
             return Err(invalid("the target URL may not carry user information"));
+        }
+        if !authority.chars().all(is_authority_char) {
+            return Err(invalid(
+                "the target URL's host may hold only ASCII letters, digits and .-_:[]",
+            ));
         }
         let host_len = host_len(authority);
         if host_len == 0 {
@@ -85,6 +94,10 @@ fn scheme_rest(url: &str) -> Option<&str> {
         head.eq_ignore_ascii_case(scheme)
             .then(|| &url[scheme.len()..])
     })
+}
+
+fn is_authority_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']')
 }
 
 /// The length of the host in `authority`: up to the port, keeping an IPv6 literal whole.
@@ -420,6 +433,13 @@ mod tests {
             "https://example.com/a b",
             "https://example.com/#frag",
             "example.com",
+            // Regression: `\` is a path separator to WHATWG parsers, so the request would go
+            // to `evil.com` while `host()` named an allowed host.
+            "https://evil.com\\.allowed.com/",
+            "https://evil.com\\@allowed.com/",
+            "https://allowed.com/a\\b",
+            "https://evil%2ecom/",
+            "https://exämple.com/",
         ] {
             assert!(TargetUrl::parse(bad).is_err(), "{bad}");
         }
