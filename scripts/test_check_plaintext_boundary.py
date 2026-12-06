@@ -59,6 +59,20 @@ class PlaintextBoundary(unittest.TestCase):
         self.write(f"{USECASES}/ipfs/pin.rs", "//! Never calls `read_range`.\nfn pin() {}\n")
         self.assertEqual(violations(self.root), [])
 
+    def test_block_comments_are_ignored(self) -> None:
+        self.write(f"{USECASES}/ipfs/pin.rs", "/* uses no `PlainStream` */ fn pin() {}\n")
+        self.assertEqual(violations(self.root), [])
+
+    def test_a_url_does_not_hide_the_rest_of_its_line(self) -> None:
+        line = 'let u = "http://gw"; let s = read_range(&tx, id);\n'
+        self.write("crates/adapters/ipfs-kubo/src/rpc.rs", line)
+        self.write(f"{USECASES}/arweave/upload.rs", 'let u = r#"https://gw"#; let d: Dek = k;\n')
+        self.assertEqual(len(violations(self.root)), 2)
+
+    def test_a_quote_char_does_not_open_a_string(self) -> None:
+        self.write(f"{USECASES}/ipfs/pin.rs", "let q = '\"'; let s = PlainStream::new();\n")
+        self.assertEqual(len(violations(self.root)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

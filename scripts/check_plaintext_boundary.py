@@ -52,9 +52,18 @@ READER = re.compile(
 CARRIER = re.compile(r"\bimpl\b[^{;]*\bPlaintextSource\b|ItemData::Plaintext\b|\bDirectoryEntry\b")
 
 
+# Literals come first so a `//` inside one (a URL) is not taken for a comment.
+TOKEN = re.compile(
+    r'\bb?r(#*)"[\s\S]*?"\1'  # raw string
+    r'|b?"(?:\\.|[^"\\])*"'  # string
+    r"|b?'(?:\\.|[^\\'\n])'"  # char, so '"' does not open a string
+    r"|//[^\n]*|/\*[\s\S]*?\*/"  # comments
+)
+
+
 def code_only(text: str) -> str:
-    """The source without `//` comments (doc comments included)."""
-    return "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+    """The source without comments (doc comments included); literals are kept."""
+    return TOKEN.sub(lambda m: "" if m.group(0).startswith("/") else m.group(0), text)
 
 
 def rust_files(root: Path, scopes: list[str]):
