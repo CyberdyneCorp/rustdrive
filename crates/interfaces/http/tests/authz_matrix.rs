@@ -1731,10 +1731,9 @@ const PHASE_4A_STUBS: [&str; 3] = [
     "deleteBucketAlias",
 ];
 
-/// Phase-5 contract stubs answering 501 once the caller passes its scope and permission
-/// (tested in `phase5_stubs.rs`). W2-SSE, W2-WEBHOOKS and W2-EGRESS each replace
-/// their operations with rows when they implement them.
-const PHASE_5_STUBS: [&str; 10] = [
+/// Phase-5 operations whose authorization is covered by their own suites rather than this
+/// matrix: `changes_watch.rs`, `webhooks.rs` and `admin_egress.rs`.
+const PHASE_5_OWN_SUITES: [&str; 10] = [
     "watchChanges",
     "listWebhooks",
     "createWebhook",
@@ -1769,7 +1768,7 @@ fn every_operation_has_a_row() {
     ]);
     covered.extend(TOKEN_ADDRESSED);
     covered.extend(PHASE_4A_STUBS);
-    covered.extend(PHASE_5_STUBS);
+    covered.extend(PHASE_5_OWN_SUITES);
     let mut missing = Vec::new();
     for item in doc["paths"].as_object().unwrap().values() {
         for op in item.as_object().unwrap().values() {
