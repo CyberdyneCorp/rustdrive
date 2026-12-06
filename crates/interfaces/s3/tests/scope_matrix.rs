@@ -20,10 +20,16 @@ use axum::body::Body;
 use axum::http::{Request, Response};
 use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
+use rustdrive_application::UnitOfWork;
 use rustdrive_application::credentials::CredentialScope;
-use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
+use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld, TestAuthz};
+use rustdrive_application::ports::Clock;
+use rustdrive_application::usecases::sharing::grants::{self, NewGrant};
 use rustdrive_application::usecases::upload::testing::provision_keys;
-use rustdrive_domain::{CredentialSecret, EventKind, KeyId, NodeId};
+use rustdrive_domain::{
+    BucketAlias, CredentialSecret, DriveSlug, EventKind, KeyId, NodeId, ShareRole, Subject,
+    SubjectId,
+};
 use rustdrive_s3::{S3Gateway, S3Settings, router};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
@@ -396,6 +402,44 @@ async fn multipart_writes_need_a_writable_key_inside_the_folder() {
     run(&multipart_ops()).await;
 }
 
+/// A scope narrows and never widens (access-keys spec, "Scope cannot exceed the user's own
+/// access"): Bob, who can only read the folder `in` (a viewer grant, reached through the
+/// bucket alias `shared-in`), cannot write it with a key of any scope, and each refusal is
+/// audited and changes nothing.
+#[tokio::test]
+async fn no_scope_lets_a_viewer_write() {
+    // Viewer grants exist in the `ReBAC` model only; the phase-1 rule knows drives.
+    let h = Harness::over(FakeWorld::with_authz(TestAuthz::Rebac)).await;
+    h.world.join("bob").await;
+    let alice = h.world.ctx("alice");
+    let grant = NewGrant {
+        node: h.fixture.folder,
+        subject: Subject::User(SubjectId::new("bob")),
+        role: ShareRole::Viewer,
+    };
+    grants::grant(&h.world.services, &alice, grant)
+        .await
+        .unwrap();
+    h.alias("shared-in").await;
+    for (seed, root) in [(3, None), (4, Some(h.fixture.folder))] {
+        let scope = CredentialScope {
+            read_only: false,
+            root,
+        };
+        let key = h.issue_for("bob", scope, seed);
+        let read = h.send(&Call::get("/shared-in/a.txt", ""), &key).await;
+        assert_eq!(read.status, 200, "{root:?}: {}", read.body);
+        let before = h.snapshot().await;
+        let write = Call::new("PUT", "/shared-in/a.txt", "").body(b"mine");
+        let answer = h.send(&write, &key).await;
+        assert_eq!(answer.status, 403, "{root:?}: {}", answer.body);
+        assert!(answer.body.contains("AccessDenied"), "{}", answer.body);
+        let after = h.snapshot().await;
+        assert_eq!(after.state, before.state, "{root:?}");
+        assert_eq!(after.denials, before.denials + 1, "{root:?}");
+    }
+}
+
 /// A folder key cannot tell whether a key outside its folder exists: every operation naming
 /// one answers `out/a.txt` (which exists) exactly as `out/none.txt` (which does not).
 #[tokio::test]
@@ -579,7 +623,10 @@ struct Snapshot {
 
 impl Harness {
     async fn new() -> Self {
-        let world = FakeWorld::new();
+        Self::over(FakeWorld::new()).await
+    }
+
+    async fn over(world: FakeWorld) -> Self {
         provision_keys(&world).await;
         world.personal_drive("alice").await;
         let authenticator = Arc::new(FakeCredentialAuthenticator::default());
@@ -643,7 +690,11 @@ impl Harness {
     }
 
     fn issue(&self, scope: CredentialScope, seed: u8) -> Key {
-        let mut principal = self.world.principal("alice", scope);
+        self.issue_for("alice", scope, seed)
+    }
+
+    fn issue_for(&self, subject: &str, scope: CredentialScope, seed: u8) -> Key {
+        let mut principal = self.world.principal(subject, scope);
         principal.key_id = KeyId::generate(&[seed; KeyId::RANDOM_BYTES]);
         let secret = CredentialSecret::s3(&[seed; CredentialSecret::S3_BYTES]);
         let key = Key {
@@ -652,6 +703,20 @@ impl Harness {
         };
         self.authenticator.issue(principal, secret);
         key
+    }
+
+    /// The bucket alias `name` for the folder `in`.
+    async fn alias(&self, name: &str) {
+        let alias = BucketAlias {
+            tenant: self.world.tenant(),
+            name: DriveSlug::parse(name).unwrap(),
+            node: self.fixture.folder,
+            created_by: SubjectId::new("root"),
+            created_at: self.world.clock.now(),
+        };
+        let mut tx = self.world.uow.begin().await.unwrap();
+        assert!(tx.bucket_aliases().insert(&alias).await.unwrap());
+        tx.commit().await.unwrap();
     }
 
     async fn snapshot(&self) -> Snapshot {
