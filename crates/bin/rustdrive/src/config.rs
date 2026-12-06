@@ -145,7 +145,9 @@ impl Default for DatabaseConfig {
             url_file: None,
             audit_url: None,
             audit_url_file: None,
-            max_connections: 10,
+            // A leading singleton keeps its connection, and a worker runs fourteen with
+            // phase 5; `wiring::jobs` tests the sizing.
+            max_connections: 24,
         }
     }
 }
