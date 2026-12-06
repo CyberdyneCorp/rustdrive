@@ -7,6 +7,7 @@
 - [ ] 1.3 Add per-event authz filtering at send time via `AuthzPort::readable_nodes` and the decision cache; verify that a revoked user stops receiving events for that folder and never receives events for unreadable nodes
 - [ ] 1.4 Add 20 s keep-alives and the per-principal stream cap with `429` + `Retry-After`; verify with tests for idle streams and the cap
 - [ ] 1.5 Add a two-node compose test showing a client on node A receives an event committed on node B within 2 s
+  - Also assert there that a served node holds a single `LISTEN` backend for all its callers (W2-SSE proves it per part only: the registry hands out one bus per database, and one `PgEventBus` opens one listener)
 - [ ] 1.6 Document `/v1/changes/watch` in the OpenAPI spec and `docs/api/changes.md`; verify the OpenAPI CI check passes
 
 ## 2. Egress client
