@@ -2,9 +2,9 @@
 
 ## 1. Event fan-out and SSE stream
 
-- [ ] 1.1 Add the `NOTIFY` call to the events outbox write and an `EventBus` Postgres adapter with one listening connection per node; verify with an integration test that a commit on one connection wakes a listener on another within 1 s
+- [ ] 1.1 Share one `PgEventBus` (the post-commit `NOTIFY` of decision B4) per process, so each node holds one listening connection; verify with an integration test that a commit on one connection wakes a listener on another within 1 s and that the process opens one listener connection
 - [ ] 1.2 Implement `GET /v1/changes/watch` on the `ListChanges` use case with `Last-Event-ID`/`cursor` resume, `drive` and `kinds` filters and `410` for expired cursors; verify with tests for resume-without-gaps, kind filter and expired cursor
-- [ ] 1.3 Add per-event authz filtering at send time via `check_bulk` and the decision cache; verify that a revoked user stops receiving events for that folder and never receives events for unreadable nodes
+- [ ] 1.3 Add per-event authz filtering at send time via `AuthzPort::readable_nodes` and the decision cache; verify that a revoked user stops receiving events for that folder and never receives events for unreadable nodes
 - [ ] 1.4 Add 20 s keep-alives and the per-principal stream cap with `429` + `Retry-After`; verify with tests for idle streams and the cap
 - [ ] 1.5 Add a two-node compose test showing a client on node A receives an event committed on node B within 2 s
 - [ ] 1.6 Document `/v1/changes/watch` in the OpenAPI spec and `docs/api/changes.md`; verify the OpenAPI CI check passes
@@ -18,13 +18,14 @@
 ## 3. Webhooks
 
 - [ ] 3.1 Add `webhook_subscriptions` and `webhook_deliveries` migrations and repos; verify with sqlx tests
-- [ ] 3.2 Implement the subscription CRUD use cases and `/v1/webhooks` endpoints with `webhooks.manage`, filter-folder read checks, a one-time secret sealed via `Kms`, and URL validation at creation; verify with tests for 201, 403 (no permission, unreadable folder) and 422 (private URL)
+- [ ] 3.2 Implement the subscription CRUD use cases and `/v1/webhooks` endpoints with `webhooks.manage`, filter-folder read checks, a one-time secret sealed via `Kms`, and URL validation at creation; verify with tests for 201, 403 (no permission), 404 (unreadable folder) and 422 (private URL)
 - [ ] 3.3 Implement the per-tenant dispatcher (advisory-lock singleton) that matches events to subscriptions and enqueues `webhook.deliver` jobs with a deterministic `webhook-id`; verify each matching event yields exactly one job per subscription, including after a dispatcher restart
 - [ ] 3.4 Implement the delivery job: authz re-check, Standard Webhooks signing, backoff schedule, `skipped_unauthorized` and `blocked_egress` outcomes, auto-disable after 24 h with an owner event; verify against the Standard Webhooks reference verifier and with tests for retries, same `webhook-id` and auto-disable (clock injected)
 - [ ] 3.5 Implement `GET /v1/webhooks/{id}/deliveries` and `POST /v1/webhooks/{id}/replay?from=`; verify replay re-delivers after cursor C, and a non-owner gets 404
 - [ ] 3.6 Write audit entries for create/update/disable/delete/replay; verify with audit log assertions
 - [ ] 3.7 Add the SSRF test suite (private IPs, metadata IPs, rebinding, redirects, non-HTTPS, oversized responses) as a CI job; verify it passes
 - [ ] 3.8 Document webhooks, signature verification and retry behavior in `docs/api/webhooks.md` with a receiver example; verify the example verifies a captured delivery
+- [ ] 3.9 Add the `webhooks.retention` singleton deleting deliveries and attempts older than the event retention window; verify old records are deleted and recent ones kept
 
 ## 4. Hook runtime and WIT
 
@@ -45,11 +46,13 @@
 - [ ] 5.5 Write audit entries for upload/bind/enable/disable/rebind; verify with audit log assertions
 - [ ] 5.6 Add metrics: hook runs by outcome, p95 duration, fuel used; verify they are exported on `/metrics`
 - [ ] 5.7 Document hook administration in `docs/admin/hooks.md`
+- [ ] 5.8 Run pre-commit hooks on file-request uploads, which commit through their own path; verify a rejected file-request upload leaves no node, version or quarantine entry and returns the reason
+- [ ] 5.9 Add the `hooks.run_retention` singleton deleting hook runs older than `hooks.run_retention_days`; verify old runs are deleted and recent ones kept
 
 ## 6. Web app
 
 - [ ] 6.1 Add the SSE mode to the `ChangeFeed` service (fetch-based reader, Authorization header, cursor resume, 410 → reload); verify with Vitest against a fake stream
-- [ ] 6.2 Wire `DriveBrowserVM`, the upload queue and the activity feed to `ChangeFeed`; verify with view-model tests that a rename event updates the listing
+- [ ] 6.2 Switch every `ChangeSource` subscriber (`DriveBrowserVM` and the other view models already on `ChangeFeed`) to the SSE mode; verify with view-model tests that a rename event updates the listing
 - [ ] 6.3 Add `WebhooksVM` and `WebhookDeliveriesVM` with views (create with one-time secret, edit, disable, delete, delivery log, replay); verify with Vitest and Testing Library tests, including the hidden create action without `webhooks.manage`
 - [ ] 6.4 Add `HooksAdminVM` and `HookBindingVM` with views (upload, test with sample file, bind, enable, rollback, runs); verify with Vitest and a not-authorized route test
 - [ ] 6.5 Show the hook rejection reason in the upload queue; verify with a view-model test

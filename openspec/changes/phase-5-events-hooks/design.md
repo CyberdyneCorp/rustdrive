@@ -42,6 +42,24 @@ Each binding's component writes only to `hook.<component-name>`. The host enforc
 ### Web: ChangeFeed service gains SSE mode (D11)
 `ChangeFeed` uses a fetch-based SSE reader (EventSource cannot send `Authorization`). View models subscribe through an injected `ChangeFeed` interface. New view models: `WebhooksVM`, `WebhookDeliveriesVM`, `HooksAdminVM`, `HookBindingVM`, all unit-tested with fake services.
 
+### Decisions taken before wave 1 (C1–C25)
+
+Phases 1–4 shipped code the decisions above did not assume: the post-commit `NOTIFY` of decision B4 (one bus per caller today), a pre-commit hook point inside the commit transaction after the events are appended, `AuthzPort::readable_nodes` instead of `check_bulk`, static singleton names, one global job backoff, `HookName` without `-`, the phase-2 404 rule for unreadable nodes, 4a's `RoleDirectory`, and a single role-based binary. The decisions in [streams.md](streams.md) section 0 settle the differences; every stream treats them as fixed, and where they refine a decision above, they win. In short:
+
+| # | Decision |
+| --- | --- |
+| C1 | Migrations 0800–0899; 0800–0819 create every phase-5 table (`tenant_id`-keyed); streams use reserved sub-ranges |
+| C2 | Task 1.1 shares one `PgEventBus` per process; the post-commit `NOTIFY` (B4) already exists |
+| C3–C4 | `/v1/changes/watch` reuses `list_changes` (new `kinds` filter) and the feed's signed cursors; a per-node `WatchHub` caps streams per principal and reaches the route through an axum layer; streams close after `changes.watch_max_seconds` |
+| C5–C6 | `EgressClient` in `crates/adapters/egress`: HTTPS only, resolve then pin, blocked ranges incl. IPv4-mapped and NAT64, no redirects, 10 s, 1 MiB; the tenant allowlist lives in `tenant_egress` |
+| C7 | Permissions `drive.webhooks.manage` and `drive.admin.hooks`; admins hold both by default |
+| C8–C11 | Secrets sealed under the tenant KEK; one cluster-wide dispatcher with an idempotent delivery insert; one job per attempt on the webhook schedule; owner context through `RoleDirectory`; auto-disable shown as subscription status; replay by generation |
+| C12–C13 | New hidden, audited lifecycle events; `hook.completed` and `hook.failed` are `Readers` kinds; error codes `hook_rejected` (422), `egress_blocked`, `invalid_component` |
+| C14–C16 | The `hooks` role of the one binary, holding no database or key access, reached over a length-delimited JSON protocol (one connection per run); it also validates components; wasmtime limits and a WASI subset without filesystem or sockets; `HookRunner` reworked to `validate` and `run` with a caller-side host |
+| C17–C18 | Pre-commit hooks run before the commit transaction on every upload path, file-request uploads included; accepted writes are committed with the version; post-commit is the `hook.post_commit` job |
+| C19–C20 | Lifecycle REST with component bytes in `hook_components`; hook names use `_`; retention singletons for delivery records and hook runs |
+| C21–C25 | `NotWired` accessor defaults until task 7.4; configuration in `config/{hooks,webhooks,egress}.rs`; the web `ChangeFeed` gains SSE behind `ChangeSource`; other clients keep polling; `hooks.yml` and `ssrf.yml` workflows |
+
 ## Risks / Trade-offs
 
 | Risk (register) | Mitigation in this change |

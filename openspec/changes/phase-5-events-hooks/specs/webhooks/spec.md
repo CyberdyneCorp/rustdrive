@@ -14,7 +14,7 @@ The system SHALL let a principal with the `webhooks.manage` permission create, l
 
 #### Scenario: Filter on a folder the owner cannot read
 - **WHEN** a user creates a subscription whose filter names a folder they cannot read
-- **THEN** the system SHALL respond `403` and create nothing
+- **THEN** the system SHALL respond `404`, as for any node the caller cannot read, and create nothing
 
 ### Requirement: Signed deliveries
 The system SHALL deliver each matching event as an HTTP POST signed per the Standard Webhooks specification, with `webhook-id`, `webhook-timestamp` and `webhook-signature` (HMAC-SHA256) headers. The body SHALL contain event IDs and changed fields, never file content.

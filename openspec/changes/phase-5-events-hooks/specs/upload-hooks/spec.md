@@ -58,7 +58,7 @@ Matching post-commit hooks SHALL run as background jobs after the commit. They S
 
 #### Scenario: EXIF extraction
 - **WHEN** a JPEG is uploaded into a folder bound to the `exif-extractor` example
-- **THEN** after the job runs, the file SHALL have metadata in the `hook.exif-extractor` namespace
+- **THEN** after the job runs, the file SHALL have metadata in the `hook.exif_extractor` namespace (hook names, like metadata namespaces, use `_`, not `-`)
 - **AND** a `hook.completed` event SHALL be written
 
 #### Scenario: Write outside its namespace
