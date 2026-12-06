@@ -22,9 +22,7 @@ pub async fn run_hooks(
         .token
         .as_ref()
         .context("hooks.token is required by the hooks role")?;
-    let settings = Arc::new(ServerSettings {
-        token: token.expose_secret().to_owned(),
-    });
+    let settings = Arc::new(ServerSettings::new(token.expose_secret()));
     let addr = config.hooks.listen;
     let listener = tokio::net::TcpListener::bind(addr)
         .await

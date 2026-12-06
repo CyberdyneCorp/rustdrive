@@ -5,7 +5,9 @@
 
 use std::fmt;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
 use rustdrive_hooks_protocol::{
@@ -13,12 +15,21 @@ use rustdrive_hooks_protocol::{
 };
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+
+/// How long a new connection may stay silent before its `Hello`.
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The pause after a failed accept, so a lasting failure (out of file descriptors) does not
+/// spin.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
 /// What the server needs.
 pub struct ServerSettings {
-    /// `hooks.token`: a caller must present it in `Hello`.
+    /// `hooks.token`: a caller must present it in `Hello`. An empty token accepts no one.
     pub token: String,
+    /// A connection without a `Hello` after this long is refused and closed.
+    pub hello_timeout: Duration,
 }
 
 impl fmt::Debug for ServerSettings {
@@ -28,9 +39,17 @@ impl fmt::Debug for ServerSettings {
 }
 
 impl ServerSettings {
-    /// Constant-time comparison with the configured token.
+    /// The settings for `token` with the default [`HELLO_TIMEOUT`].
+    pub fn new(token: impl Into<String>) -> Self {
+        Self {
+            token: token.into(),
+            hello_timeout: HELLO_TIMEOUT,
+        }
+    }
+
+    /// Constant-time comparison with the configured token; an empty token matches nothing.
     fn accepts(&self, presented: &str) -> bool {
-        bool::from(self.token.as_bytes().ct_eq(presented.as_bytes()))
+        !self.token.is_empty() && bool::from(self.token.as_bytes().ct_eq(presented.as_bytes()))
     }
 }
 
@@ -38,7 +57,8 @@ impl ServerSettings {
 pub const NOT_IN_BUILD: &str = "the hooks role cannot run components in this build";
 
 /// Accepts connections on `listener` until `stop` completes; each connection is served on
-/// its own task.
+/// its own task. A failed accept (an aborted connection, no file descriptor left) is logged
+/// and the loop goes on after a short pause.
 pub async fn serve(
     listener: TcpListener,
     settings: Arc<ServerSettings>,
@@ -48,17 +68,23 @@ pub async fn serve(
     loop {
         tokio::select! {
             () = &mut stop => return Ok(()),
-            accepted = listener.accept() => {
-                let (stream, peer) = accepted?;
-                let settings = settings.clone();
-                tokio::spawn(async move {
-                    if let Err(err) = connection(stream, &settings).await {
-                        tracing::debug!(%peer, error = %err, "hook connection failed");
-                    }
-                });
-            }
+            accepted = listener.accept() => match accepted {
+                Ok((stream, peer)) => spawn_connection(stream, peer, settings.clone()),
+                Err(err) => {
+                    tracing::warn!(error = %err, "accepting a hook connection failed");
+                    tokio::time::sleep(ACCEPT_BACKOFF).await;
+                }
+            },
         }
     }
+}
+
+fn spawn_connection(stream: TcpStream, peer: SocketAddr, settings: Arc<ServerSettings>) {
+    tokio::spawn(async move {
+        if let Err(err) = connection(stream, &settings).await {
+            tracing::debug!(%peer, error = %err, "hook connection failed");
+        }
+    });
 }
 
 /// Serves one connection.
@@ -67,7 +93,10 @@ async fn connection<T: AsyncRead + AsyncWrite + Unpin>(
     settings: &ServerSettings,
 ) -> Result<(), CodecError> {
     let mut framed = worker(io);
-    let refusal = match framed.next().await.transpose()? {
+    let Ok(first) = tokio::time::timeout(settings.hello_timeout, framed.next()).await else {
+        return refuse(&mut framed, "no hello in time").await;
+    };
+    let refusal = match first.transpose()? {
         Some(CallerMessage::Hello { version, token }) => hello(settings, version, &token),
         Some(_) => Some("the first message must be hello"),
         None => return Ok(()),
@@ -112,6 +141,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let settings = Arc::new(ServerSettings {
             token: "s3cret".into(),
+            hello_timeout: Duration::from_millis(200),
         });
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         tokio::spawn(serve(listener, settings, async move {
@@ -169,11 +199,37 @@ mod tests {
         assert_eq!(answer, expected);
     }
 
+    #[tokio::test]
+    async fn a_silent_connection_is_closed_and_the_server_keeps_accepting() {
+        let (addr, _stop) = start().await;
+        let mut silent = caller(TcpStream::connect(addr).await.unwrap());
+        let answer = tokio::time::timeout(Duration::from_secs(5), silent.next())
+            .await
+            .expect("the server gives up on a silent peer");
+        let expected = WorkerMessage::Refused {
+            reason: "no hello in time".into(),
+        };
+        assert_eq!(answer.unwrap().unwrap(), expected);
+        assert!(silent.next().await.is_none(), "and closes the connection");
+        let answer = ask(
+            addr,
+            vec![hello("s3cret"), CallerMessage::Validate { size: 4 }],
+        )
+        .await;
+        assert!(matches!(answer, WorkerMessage::Refused { reason } if reason == NOT_IN_BUILD));
+    }
+
+    #[test]
+    fn an_empty_token_accepts_no_one() {
+        let settings = ServerSettings::new("");
+        assert!(!settings.accepts(""));
+        assert_eq!(settings.hello_timeout, HELLO_TIMEOUT);
+        assert!(ServerSettings::new("s3cret").accepts("s3cret"));
+    }
+
     #[test]
     fn the_token_never_shows_in_debug_output() {
-        let settings = ServerSettings {
-            token: "s3cret".into(),
-        };
+        let settings = ServerSettings::new("s3cret");
         assert!(!format!("{settings:?}").contains("s3cret"));
     }
 }
