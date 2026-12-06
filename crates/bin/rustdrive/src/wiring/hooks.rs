@@ -26,12 +26,12 @@ pub fn hook_runner(_config: &Config) -> Arc<dyn HookRunner> {
 }
 
 /// Registers `hook.post_commit` and `hooks.run_retention`.
-pub fn register(
-    registry: &mut JobRegistry,
-    _config: &Config,
-    _db: &Database,
-) -> anyhow::Result<()> {
+pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyhow::Result<()> {
     registry.register(Arc::new(PostCommitJob), MAX_RUNNING_POST_COMMIT)?;
-    registry.register_singleton(Arc::new(RunRetention))?;
+    registry.register_singleton(Arc::new(RunRetention::new(
+        super::postgres::unit_of_work(db),
+        Arc::new(rustdrive_application::ports::clock::SystemClock),
+        config.app_settings().hooks.run_retention,
+    )))?;
     Ok(())
 }
