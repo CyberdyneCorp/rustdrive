@@ -13,6 +13,8 @@ use crate::outbox::undo::RemoveCreated;
 use crate::ports::blob_store::ByteStream;
 use crate::uow::Tx;
 use crate::usecases::Services;
+use crate::usecases::hooks::content::HookContent;
+use crate::usecases::hooks::pre_commit::{Accepted, PreCommitInput, pre_commit};
 
 /// A simple upload: the file's bytes, its MIME type and where it goes.
 pub struct SimpleUpload {
@@ -58,8 +60,15 @@ pub async fn simple_upload(
     } = cmd;
     target::authorize(s, ctx, &target).await?;
     let data = read_limited(body, s.settings.simple_upload_max_bytes).await?;
+    let input = PreCommitInput {
+        target: &target,
+        mime_type: &mime_type,
+        content: HookContent::Memory(data.clone()),
+    };
+    let accepted = pre_commit(s, ctx, input).await?;
     let mut written = Written::default();
-    let outcome = commit(s, ctx, (&target, &mime_type), data, &mut written).await;
+    let upload = (&target, mime_type.as_str(), &accepted);
+    let outcome = commit(s, ctx, upload, data, &mut written).await;
     // Committed content was copied to its blob key; the staged copy is never needed again.
     if let Some(key) = written.staging {
         discard(&*s.blobs, &key).await;
@@ -84,7 +93,7 @@ struct Written {
 async fn commit(
     s: &Services,
     ctx: &RequestContext,
-    (target, mime_type): (&UploadTarget, &str),
+    (target, mime_type, accepted): (&UploadTarget, &str, &Accepted),
     data: Bytes,
     written: &mut Written,
 ) -> Result<Uploaded, AppError> {
@@ -106,6 +115,7 @@ async fn commit(
         placement,
         blob: &blob,
         mime_type,
+        accepted,
     };
     let (node, version, pending) = record_version(s, ctx, tx.as_mut(), content).await?;
     // Last before the commit: every check that can refuse the upload has passed.

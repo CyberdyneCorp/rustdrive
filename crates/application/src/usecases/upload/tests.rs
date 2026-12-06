@@ -105,6 +105,9 @@ async fn subfolder(env: &Env, parent: NodeId, name: &str) -> Node {
 #[tokio::test]
 async fn a_simple_upload_round_trips_and_stores_only_ciphertext() {
     let env = env().await;
+    env.world
+        .bind_hook("audit", rustdrive_domain::HookTrigger::PreCommit)
+        .await;
     let data = b"quarterly report: revenue up. ".repeat(40_000); // ~1.2 MiB
     let cmd = SimpleUpload {
         target: target_from(Some(env.root.id), Some("report.txt".into()), None).unwrap(),
@@ -144,9 +147,15 @@ async fn a_simple_upload_round_trips_and_stores_only_ciphertext() {
     assert_eq!(events[0].node, Some(up.node.id));
     assert_eq!(events[0].payload["size"], data.len());
     assert_eq!(events[0].payload["version"], up.version.id.to_string());
-    let hooks = env.world.hooks.calls();
-    assert_eq!(hooks.len(), 1);
-    assert_eq!(hooks[0].name, "report.txt");
+    let runs = env.world.hooks.runs();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].file.name, "report.txt");
+    assert_eq!(runs[0].file.path, "/report.txt");
+    assert_eq!(
+        (runs[0].file.node_id, runs[0].file.version_id),
+        (up.node.id, up.version.id),
+        "the hook saw the IDs the commit used"
+    );
 }
 
 #[tokio::test]
@@ -361,7 +370,10 @@ async fn a_failed_commit_leaves_no_file_no_event_and_can_be_retried() {
 #[tokio::test]
 async fn a_rejecting_pre_commit_hook_makes_nothing_visible() {
     let env = env().await;
-    env.world.hooks.reject_with("infected");
+    env.world
+        .bind_hook("scanner", rustdrive_domain::HookTrigger::PreCommit)
+        .await;
+    env.world.hooks.reject_with("infected\u{7}");
     let cmd = SimpleUpload {
         target: target_from(Some(env.root.id), Some("a".into()), None).unwrap(),
         mime_type: "text/plain".into(),
@@ -372,8 +384,12 @@ async fn a_rejecting_pre_commit_hook_makes_nothing_visible() {
         .await
         .unwrap_err();
 
-    assert_eq!(err.code(), ErrorCode::InvalidRequest);
-    assert!(err.detail().contains("infected"));
+    assert_eq!(err.code(), ErrorCode::HookRejected);
+    assert_eq!(
+        err.extra(),
+        Some(&crate::error::ProblemExtra::Reason("infected".into())),
+        "control characters are removed"
+    );
     let state = env.world.uow.state().await;
     assert!(state.versions.versions.is_empty());
     assert_eq!(

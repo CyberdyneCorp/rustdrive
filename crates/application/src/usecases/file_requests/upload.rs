@@ -5,8 +5,8 @@ use std::net::IpAddr;
 
 use async_trait::async_trait;
 use rustdrive_domain::{
-    Blob, BlobId, FileRequest, JobId, LinkGone, NewNode, Node, NodeId, NodeKind, NodeName, Rate,
-    ReceiptId, RequestUpload, Timestamp, UploadRefused, Version, VersionId,
+    Blob, BlobId, FileRequest, JobId, LinkGone, NewNode, Node, NodeKind, NodeName, Rate, ReceiptId,
+    RequestUpload, Timestamp, UploadRefused, UploadTarget, Version,
 };
 
 use super::TOKEN_BYTES;
@@ -22,6 +22,9 @@ use crate::ports::blob_store::ByteStream;
 use crate::ports::{OutboxId, RateKey};
 use crate::uow::Tx;
 use crate::usecases::Services;
+use crate::usecases::hooks::apply;
+use crate::usecases::hooks::content::HookContent;
+use crate::usecases::hooks::pre_commit::{Accepted, PreCommitInput, pre_commit};
 use crate::usecases::tree::{self, EnsurePath, delete_subtree_rows};
 use crate::usecases::virus_scan::scan_job;
 
@@ -193,15 +196,18 @@ async fn forget(s: &Services, blob: &Blob) {
     }
 }
 
-/// Places the stored file in the uploader's subfolder and delivers its `parent` relationship.
+/// Runs the pre-commit hooks as the request's creator (anonymous uploads included), then
+/// places the stored file in the uploader's subfolder and delivers its `parent` relationship.
+/// A rejection creates no subfolder.
 async fn receive(
     s: &Services,
     request: &FileRequest,
     uploader: &Uploader,
     file: &Incoming,
 ) -> Result<RequestUpload, AppError> {
+    let accepted = run_hooks(s, request, file).await?;
     let folder = subfolder(s, request, uploader).await?;
-    let committed = commit(s, request, &folder, uploader, file).await?;
+    let committed = commit(s, request, &folder, uploader, (file, &accepted)).await?;
     let undo = RemoveUpload {
         node: committed.node,
         upload: committed.upload.clone(),
@@ -210,6 +216,25 @@ async fn receive(
         .deliver(request.tenant, &committed.pending, &undo)
         .await?;
     Ok(committed.upload)
+}
+
+/// The pre-commit hooks over the stored file, as if it landed in the request's folder (its
+/// dated subfolder may not exist yet) under the name the uploader gave.
+async fn run_hooks(
+    s: &Services,
+    request: &FileRequest,
+    file: &Incoming,
+) -> Result<Accepted, AppError> {
+    let target = UploadTarget::NewFile {
+        parent: request.folder,
+        name: file.name.clone(),
+    };
+    let input = PreCommitInput {
+        target: &target,
+        mime_type: &file.mime,
+        content: HookContent::Blob(file.blob.clone()),
+    };
+    pre_commit(s, &creator_ctx(request), input).await
 }
 
 /// The uploader's subfolder of today, created by the request's creator if missing. A
@@ -247,7 +272,7 @@ async fn commit(
     request: &FileRequest,
     folder: &Node,
     uploader: &Uploader,
-    file: &Incoming,
+    file: (&Incoming, &Accepted),
 ) -> Result<Committed, AppError> {
     let mut taken = BTreeSet::new();
     for _ in 0..MAX_NAME_ATTEMPTS {
@@ -266,7 +291,7 @@ async fn try_commit(
     request: &FileRequest,
     folder: &Node,
     uploader: &Uploader,
-    file: &Incoming,
+    (file, accepted): (&Incoming, &Accepted),
     taken: &mut BTreeSet<NodeName>,
 ) -> Result<Committed, AppError> {
     let now = s.clock.now();
@@ -278,7 +303,7 @@ async fn try_commit(
         .await?
         .ok_or_else(|| AppError::link_gone(LinkGone::NodeGone))?;
     let name = free_name(tx.as_mut(), &parent, &file.name, taken).await?;
-    let (node, version) = new_file(s, request, &parent, name.clone(), file, now)?;
+    let (node, version) = new_file(s, request, &parent, name.clone(), (file, accepted), now)?;
     let stored = tx.blobs().insert_or_get(&file.blob).await?;
     tx.blobs().add_refs(request.tenant, stored.id, 1).await?;
     if let Err(e) = tx.tree().insert(&node).await {
@@ -288,9 +313,8 @@ async fn try_commit(
         return Err(e);
     }
     tx.versions().insert(&version).await?;
-    tx.tree().quarantine(request.tenant, node.id).await?;
-    let job = scan_job(JobId::from_uuid(s.ids.next()), &node, now);
-    tx.jobs().enqueue(&job).await?;
+    apply::apply(tx.as_mut(), &node, &version, &accepted.writes).await?;
+    quarantine(s, tx.as_mut(), &node, now).await?;
     let upload = RequestUpload {
         id: ReceiptId::from_uuid(s.ids.next()),
         tenant: request.tenant,
@@ -309,6 +333,19 @@ async fn try_commit(
         upload,
         pending,
     })
+}
+
+/// Hides the new file until its scan job clears it.
+async fn quarantine(
+    s: &Services,
+    tx: &mut dyn Tx,
+    node: &Node,
+    now: Timestamp,
+) -> Result<(), AppError> {
+    tx.tree().quarantine(node.tenant, node.id).await?;
+    let job = scan_job(JobId::from_uuid(s.ids.next()), node, now);
+    tx.jobs().enqueue(&job).await?;
+    Ok(())
 }
 
 /// Locks the request and checks it still takes this file: open, and within its count and
@@ -349,17 +386,18 @@ async fn free_name(
     }
 }
 
-/// The new file and its first version, created by the request's creator.
+/// The new file and its first version, created by the request's creator, with the IDs the
+/// pre-commit hooks saw.
 fn new_file(
     s: &Services,
     request: &FileRequest,
     parent: &Node,
     name: NodeName,
-    file: &Incoming,
+    (file, accepted): (&Incoming, &Accepted),
     at: Timestamp,
 ) -> Result<(Node, Version), AppError> {
     let new = NewNode {
-        id: NodeId::from_uuid(s.ids.next()),
+        id: accepted.node_id,
         kind: NodeKind::File,
         name,
         created_by: request.created_by.clone(),
@@ -367,7 +405,7 @@ fn new_file(
     };
     let mut node = Node::child_of(parent, new, s.settings.max_depth)?;
     let version = Version {
-        id: VersionId::from_uuid(s.ids.next()),
+        id: accepted.version_id,
         tenant: request.tenant,
         node: node.id,
         number: 1,

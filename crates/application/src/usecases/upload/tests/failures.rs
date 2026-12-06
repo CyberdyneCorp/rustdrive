@@ -178,6 +178,9 @@ async fn a_simple_upload_past_the_depth_limit_stores_nothing() {
 #[tokio::test]
 async fn a_rejected_simple_upload_leaves_no_object() {
     let env = env().await;
+    env.world
+        .bind_hook("scanner", rustdrive_domain::HookTrigger::PreCommit)
+        .await;
     env.world.hooks.reject_with("infected");
     let secret = subfolder(&env, env.root.id, "Secret").await;
     set_confidential(&env.world.services, &env.ctx, secret.id, true)
@@ -189,7 +192,7 @@ async fn a_rejected_simple_upload_leaves_no_object() {
         let err = simple_upload(&env.world.services, &env.ctx, cmd)
             .await
             .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::InvalidRequest);
+        assert_eq!(err.code(), ErrorCode::HookRejected);
     }
 
     assert_eq!(env.world.blobs.keys(), Vec::<String>::new());
@@ -280,9 +283,12 @@ async fn a_refused_resumable_commit_copies_nothing_however_often_it_is_retried()
 }
 
 #[tokio::test]
-async fn a_rejected_resumable_commit_deletes_its_copy_and_commits_on_retry() {
+async fn a_rejected_resumable_commit_copies_nothing_and_commits_on_retry() {
     let env = env().await;
     let data = pattern(CHUNK + 10, 21);
+    env.world
+        .bind_hook("scanner", rustdrive_domain::HookTrigger::PreCommit)
+        .await;
     env.world.hooks.reject_with("infected");
     let s = &env.world.services;
     let up = create_upload(s, &env.ctx, create(new_file(env.root.id, "a"), data.len()))
@@ -293,11 +299,13 @@ async fn a_rejected_resumable_commit_deletes_its_copy_and_commits_on_retry() {
     let err = append(s, &env.ctx, up.id, &data, CHUNK..data.len())
         .await
         .unwrap_err();
-    assert_eq!(err.code(), ErrorCode::InvalidRequest);
+    assert_eq!(err.code(), ErrorCode::HookRejected);
     for _ in 0..2 {
-        upload_progress(s, &env.ctx, up.id).await.unwrap_err();
+        let err = upload_progress(s, &env.ctx, up.id).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::HookRejected);
     }
     assert_eq!(blob_objects(&env.world), Vec::<String>::new());
+    assert_eq!(env.world.blobs.calls().copies, 0, "refused before the copy");
 
     let done = upload_progress(&accepting(&env.world), &env.ctx, up.id)
         .await

@@ -363,6 +363,7 @@ async fn an_eicar_upload_never_appears_and_a_clean_one_appears_with_an_event() {
         after: feed.seq,
         drive: None,
         limit: 100,
+        kinds: None,
     };
     let page = changes::list_changes(&env.world.services, &env.ctx("bob"), &cmd)
         .await
@@ -470,5 +471,35 @@ async fn an_undeliverable_parent_relationship_is_503_and_keeps_nothing() {
             .nodes
             .values()
             .all(|n| n.name.as_str() != "second.txt")
+    );
+}
+
+#[tokio::test]
+async fn pre_commit_hooks_judge_anonymous_uploads_and_a_rejection_keeps_nothing() {
+    let env = env().await;
+    let created = env.create("bob", pdfs(None)).await;
+    env.world
+        .bind_hook("scanner", rustdrive_domain::HookTrigger::PreCommit)
+        .await;
+    env.world.hooks.reject_with("no reports today");
+
+    let err = env
+        .upload(&created.token, None, "report.pdf", PDF)
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.code(), ErrorCode::HookRejected);
+    assert!(env.listed(&env.inbox).await.is_empty(), "no subfolder");
+    let runs = env.world.hooks.runs();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].file.name, "report.pdf");
+    assert_eq!(runs[0].file.mime, "application/pdf");
+    let state = env.world.uow.state().await;
+    assert!(state.versions.versions.is_empty());
+    assert!(state.blobs.blobs.is_empty());
+    drop(state);
+    assert!(
+        env.world.blobs.keys().is_empty(),
+        "the stored object is removed"
     );
 }

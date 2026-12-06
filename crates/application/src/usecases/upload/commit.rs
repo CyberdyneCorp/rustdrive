@@ -1,8 +1,10 @@
 //! The commit shared by simple and resumable uploads: blob, version, node and event in the
-//! caller's transaction, after the pre-commit hook accepted the version.
+//! caller's transaction, after the pre-commit hooks accepted the version
+//! ([`crate::usecases::hooks::pre_commit`], which each upload path calls before it begins the
+//! transaction).
 
 use rustdrive_domain::{
-    Blob, EventKind, NewEvent, NewNode, Node, NodeId, NodeKind, Timestamp, Version, VersionId,
+    Blob, EventKind, NewEvent, NewNode, Node, NodeKind, NodeName, Timestamp, Version,
 };
 
 use super::target::Placement;
@@ -11,8 +13,9 @@ use crate::error::AppError;
 use crate::outbox::tuples::enqueue_parents;
 use crate::ports::BlobStore;
 use crate::ports::OutboxId;
-use crate::ports::hook_runner::{PreCommit, Verdict};
 use crate::uow::Tx;
+use crate::usecases::hooks::pre_commit::Accepted;
+use crate::usecases::hooks::{apply, post_commit};
 use crate::usecases::{Services, locks};
 
 /// What a commit adds.
@@ -20,12 +23,15 @@ pub(super) struct NewContent<'a> {
     pub placement: Placement,
     pub blob: &'a Blob,
     pub mime_type: &'a str,
+    /// What the pre-commit hooks accepted: the IDs they saw and their writes.
+    pub accepted: &'a Accepted,
 }
 
 /// Adds a version referencing `content.blob` (one more reference), makes it the current
-/// version of a new or existing file, appends the event and asks the pre-commit hook. A WebDAV
-/// lock of someone else on the file (or, for a new file, its folder) is 423 `locked`. A new
-/// file's `parent` relationship is enqueued; the caller commits and delivers it.
+/// version of a new or existing file with the IDs the pre-commit hooks saw, applies the hooks'
+/// writes, appends the event and enqueues the post-commit hooks. A WebDAV lock of someone else
+/// on the file (or, for a new file, its folder) is 423 `locked`. A new file's `parent`
+/// relationship is enqueued; the caller commits and delivers it.
 pub(super) async fn record_version(
     s: &Services,
     ctx: &RequestContext,
@@ -36,6 +42,7 @@ pub(super) async fn record_version(
         placement,
         blob,
         mime_type,
+        accepted,
     } = content;
     let at = s.clock.now();
     let target = match &placement {
@@ -44,51 +51,81 @@ pub(super) async fn record_version(
     };
     locks::ensure_writable(tx, ctx, target, at).await?;
     tx.blobs().add_refs(ctx.tenant, blob.id, 1).await?;
+    let content = (blob, mime_type, accepted);
     let (node, version, pending) = match placement {
         Placement::NewFile { parent, name } => {
-            let new = NewNode {
-                id: NodeId::from_uuid(s.ids.next()),
-                kind: NodeKind::File,
-                name,
-                created_by: ctx.subject.clone(),
-                at,
-            };
-            let mut node = Node::child_of(&parent, new, s.settings.max_depth)?;
-            let version = current_version(s, ctx, &mut node, (blob, mime_type), (1, at));
-            tx.tree().insert(&node).await?;
-            tx.versions().insert(&version).await?;
-            let event = created_event(ctx, &node, &version).field("parent", parent.id.to_string());
-            tx.events().append(&event).await?;
-            let pending = enqueue_parents(tx, std::slice::from_ref(&node)).await?;
-            (node, version, pending)
+            insert_file(s, ctx, tx, (parent, name), content, at).await?
         }
         Placement::NewVersion { file } => {
-            let mut node = file;
-            let number = tx.versions().next_number(ctx.tenant, node.id).await?;
-            let version = current_version(s, ctx, &mut node, (blob, mime_type), (number, at));
-            node.touch(at);
-            tx.versions().insert(&version).await?;
-            tx.tree().update(&node).await?;
-            tx.events()
-                .append(&version_event(ctx, &node, &version))
-                .await?;
+            let (node, version) = insert_version(ctx, tx, file, content, at).await?;
             (node, version, Vec::new())
         }
     };
-    pre_commit(s, &node, &version).await?;
+    post_commit::enqueue(s, tx, &node, &version).await?;
     Ok((node, version, pending))
 }
 
-/// Version `number` of `node`, created `at`, made the node's current version.
-fn current_version(
+/// A blob and its type, with what the pre-commit hooks accepted.
+type Accepting<'a> = (&'a Blob, &'a str, &'a Accepted);
+
+/// Inserts the new file `name` in `parent` with its first version.
+async fn insert_file(
     s: &Services,
+    ctx: &RequestContext,
+    tx: &mut dyn Tx,
+    (parent, name): (Node, NodeName),
+    (blob, mime_type, accepted): Accepting<'_>,
+    at: Timestamp,
+) -> Result<(Node, Version, Vec<OutboxId>), AppError> {
+    let new = NewNode {
+        id: accepted.node_id,
+        kind: NodeKind::File,
+        name,
+        created_by: ctx.subject.clone(),
+        at,
+    };
+    let mut node = Node::child_of(&parent, new, s.settings.max_depth)?;
+    let version = current_version(ctx, &mut node, (blob, mime_type), (accepted, 1, at));
+    tx.tree().insert(&node).await?;
+    tx.versions().insert(&version).await?;
+    apply::apply(tx, &node, &version, &accepted.writes).await?;
+    let event = created_event(ctx, &node, &version).field("parent", parent.id.to_string());
+    tx.events().append(&event).await?;
+    let pending = enqueue_parents(tx, std::slice::from_ref(&node)).await?;
+    Ok((node, version, pending))
+}
+
+/// Adds the next version of `file` and makes it current.
+async fn insert_version(
+    ctx: &RequestContext,
+    tx: &mut dyn Tx,
+    file: Node,
+    (blob, mime_type, accepted): Accepting<'_>,
+    at: Timestamp,
+) -> Result<(Node, Version), AppError> {
+    let mut node = file;
+    let number = tx.versions().next_number(ctx.tenant, node.id).await?;
+    let version = current_version(ctx, &mut node, (blob, mime_type), (accepted, number, at));
+    node.touch(at);
+    tx.versions().insert(&version).await?;
+    tx.tree().update(&node).await?;
+    apply::apply(tx, &node, &version, &accepted.writes).await?;
+    tx.events()
+        .append(&version_event(ctx, &node, &version))
+        .await?;
+    Ok((node, version))
+}
+
+/// Version `number` of `node`, with the ID the hooks saw, created `at`, made the node's
+/// current version.
+fn current_version(
     ctx: &RequestContext,
     node: &mut Node,
     (blob, mime_type): (&Blob, &str),
-    (number, at): (u32, Timestamp),
+    (accepted, number, at): (&Accepted, u32, Timestamp),
 ) -> Version {
     let version = Version {
-        id: VersionId::from_uuid(s.ids.next()),
+        id: accepted.version_id,
         tenant: ctx.tenant,
         node: node.id,
         number,
@@ -131,25 +168,6 @@ fn version_event(ctx: &RequestContext, node: &Node, version: &Version) -> NewEve
     .field("number", version.number)
     .field("size", version.size)
     .field("mime_type", version.mime_type.as_str())
-}
-
-/// The pre-commit extension point: phase 1 accepts every upload; a rejection rolls the commit
-/// back and its reason is shown to the uploader.
-async fn pre_commit(s: &Services, node: &Node, version: &Version) -> Result<(), AppError> {
-    let check = PreCommit {
-        tenant: node.tenant,
-        node: node.id,
-        version: version.id,
-        name: node.name.as_str().to_owned(),
-        mime_type: version.mime_type.clone(),
-        size: version.size,
-    };
-    match s.hooks.pre_commit(&check).await? {
-        Verdict::Accept => Ok(()),
-        Verdict::Reject(reason) => Err(AppError::invalid(format!(
-            "the upload was rejected: {reason}"
-        ))),
-    }
 }
 
 /// Removes a staging object or an uncommitted copy once it is no longer needed. Best effort:
