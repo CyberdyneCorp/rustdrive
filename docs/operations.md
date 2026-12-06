@@ -215,7 +215,7 @@ On SIGTERM or SIGINT:
 
 1. `/readyz` answers 503 at once.
 2. Listeners keep serving for `shutdown.readiness_grace_seconds`, so load balancers stop sending traffic.
-3. Listeners stop accepting; in-flight requests get up to `shutdown.drain_seconds` to finish.
+3. Listeners stop accepting; in-flight requests get up to `shutdown.drain_seconds` to finish. Open change streams (`GET /v1/changes/watch`) end at this point instead of holding the drain; clients reconnect to another node with `Last-Event-ID`.
 4. The process exits with status 0, or 1 if the drain period ran out.
 
 ## Logs
@@ -275,7 +275,9 @@ Worker nodes (`--role worker`) run durable jobs from the `jobs` table and the pe
 
 ## Event bus
 
-A transaction that appends events sends a Postgres `NOTIFY` on the `rustdrive_events` channel after it commits, carrying only the highest event `seq` it wrote; a failed `NOTIFY` is logged and loses only that wake-up. A process that follows the bus (the API's ReBAC decision cache, see [authz.md](authz.md#decision-cache)) holds one `LISTEN` connection from its pool for its lifetime, so count it in `database.max_connections`. When that connection drops, the process reconnects with a backoff of 100 ms doubling to 5 s and re-reads the event log from the last position it read, so no change is missed. A connection pooler in front of PostgreSQL must run in session mode for `LISTEN` to work.
+A transaction that appends events sends a Postgres `NOTIFY` on the `rustdrive_events` channel after it commits, carrying only the highest event `seq` it wrote; a failed `NOTIFY` is logged and loses only that wake-up. A process that follows the bus (the API's ReBAC decision cache, see [authz.md](authz.md#decision-cache), the access-key revocation follower and the change streams) holds one `LISTEN` connection from its pool for its lifetime, shared by all of them, so count it in `database.max_connections`. When that connection drops, the process reconnects with a backoff of 100 ms doubling to 5 s and re-reads the event log from the last position it read, so no change is missed. A connection pooler in front of PostgreSQL must run in session mode for `LISTEN` to work.
+
+The change stream (`GET /v1/changes/watch`, [docs/api/changes.md](api/changes.md#live-stream)) is `text/event-stream` held open for up to `changes.watch_max_seconds`. A proxy in front of the api role must not buffer it (the response carries `X-Accel-Buffering: no`; elsewhere disable response buffering for that path) and its read timeout must exceed `changes.watch_keepalive_seconds`.
 
 ## Uploads
 

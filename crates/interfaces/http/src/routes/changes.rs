@@ -108,7 +108,7 @@ impl Cursors {
         QueryBinding::new("changes")
     }
 
-    fn sign(&self, ctx: &RequestContext, position: FeedPosition) -> ApiResult<String> {
+    pub(super) fn sign(&self, ctx: &RequestContext, position: FeedPosition) -> ApiResult<String> {
         let at = position.at.min(self.now);
         let cursor = PageCursor(format!("{}:{}", position.seq.0, at.unix_timestamp()));
         Ok(self
@@ -147,7 +147,7 @@ fn expired() -> ApiError {
     )
 }
 
-fn change_dto(event: Event) -> Change {
+pub(super) fn change_dto(event: Event) -> Change {
     Change {
         kind: event.kind.as_str().to_owned(),
         file_id: event.node.map(|n| n.as_uuid()),

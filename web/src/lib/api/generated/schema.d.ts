@@ -3431,6 +3431,24 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
+            /** @description An unknown or hidden kind in `kinds`, or a tampered or foreign cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The caller cannot read the `driveId` drive */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description The cursor expired; resynchronise */
             410: {
                 headers: {
@@ -3442,6 +3460,15 @@ export interface operations {
             };
             /** @description Too many open streams for this principal */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This node does not serve the change stream, or is shutting down */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
