@@ -79,19 +79,21 @@ src/lib/
                 share/ (ShareDialogVM), links/, fileRequests/, sharedWithMe/, public/ (PublicLinkVM, PublicUploadVM),
                 preview/ (PreviewVM), metadata/ (MetadataPanelVM, SchemaFormVM), annotations/ (AnnotationLayerVM),
                 comments/ (CommentsVM), labels/ (FileLabelsVM), search/ (SearchVM),
-                accessKeys/ (AccessKeysVM, RootFolderPickerVM)
+                accessKeys/ (AccessKeysVM, RootFolderPickerVM), webhooks/ (WebhooksVM, WebhookDeliveriesVM),
+                hooks/ (HooksAdminVM, HookBindingVM, BindingFormVM)
   views/        .svelte components that only render and bind; drive/DriveBrowserPage wires a screen;
                 share/, links/, fileRequests/, sharedWithMe/ (the sharing screens);
                 public/ (layout, loading/failure frame and pages of the share-link and file-request routes),
                 preview/ (PreviewPage wires the file preview), metadata/ (panel, schema form, JSON editor),
                 annotations/ (a surface per tool, the list), comments/ (panel, composer), labels/ (chips, labels panel),
-                search/ (box, results), accessKeys/ (AccessKeysPage wires Settings → Access keys)
+                search/ (box, results), accessKeys/ (AccessKeysPage wires Settings → Access keys),
+                webhooks/ (WebhooksPage wires Settings → Webhooks), hooks/ (HooksPage wires Admin → Upload hooks)
   api/          generated/ (OpenAPI types), public.ts (PublicApiClient), publicErrors.ts
   testing/      fakes for tests: FakePyloros, MemoryStorage, FakeTimers
   di.ts         wires the services once per page load
 src/routes/     thin pages: /, /drives/[driveId], /drives/[driveId]/folders/[folderId], /drives/[driveId]/trash,
                 /drives/[driveId]/files/[fileId] (preview),
-                /shared-with-me, /settings/access-keys, and the public /s/[token] and /r/[token]
+                /shared-with-me, /settings/access-keys, /settings/webhooks, /admin/hooks, and the public /s/[token] and /r/[token]
 tests/e2e/      Playwright specs with a fake issuer (FakePyloros) and a fake API (drive listing, tus uploads,
                 preview files)
 tests/stack/    Playwright drive, sharing and metadata flows against the compose stack and a real Pyloros
@@ -188,6 +190,25 @@ Step by step, as `tests/stack/metadata.spec.ts` drives it:
 - **Revoke.** **Revoke** on a row asks for confirmation (focus moves to its **Cancel** button; Escape cancels); the row leaves the list once the API confirms, or answers 404 because the credential was already revoked elsewhere. Any other failure keeps both the row and the confirmation so it can be retried.
 
 `FakeAccessKeysService` applies the API's rules (guest 403, label 400, unreadable root 404, a root that is not a folder 400, unknown key 404), so the view-model and Testing Library tests run without the server.
+
+## Settings: webhooks
+
+**Webhooks** in the header (shown when `GET /v1/me` lists `drive.webhooks.manage`) opens `/settings/webhooks` (`WebhooksVM`, `views/webhooks/`, phase-5 decisions C7, C8, C11): the caller's subscriptions (a tenant admin's: every one, `GET /v1/webhooks`, every page) with target, what they receive (event kinds, drives, folders named by looking them up, MIME types), status and creation. A disabled subscription says why: **Disabled by its owner** or **Disabled after 24 hours of failed deliveries**; a failing one shows since when.
+
+- **Create and edit.** **New webhook** opens a dialog: target URL (`https`, no user name or password, at most 2,048 characters, checked before sending), event kinds and MIME types (comma-separated; empty: all), and folders added with the folder picker of the access-keys screen (a drive's root stands for the whole drive). Drive IDs set through the API are kept on edit. A target the egress guard refuses is 422 `egress_blocked`, shown in the dialog. After **Create** the dialog shows the signing secret with **Copy secret**, once: it lives only in the view model's `created` state, **Done**, **Close** or Escape clears it, and a create that completes after the dialog closed drops it unseen.
+- **Disable, enable, delete.** **Disable** sends `PATCH {active: false}`; **Enable** re-enables and clears the failure window. **Delete** asks for confirmation; a 404 (already deleted elsewhere) also removes the row.
+- **Delivery log and replay.** **Deliveries** shows the subscription's log (`WebhookDeliveriesVM`), newest first, 100 per page with **Older deliveries**: time, event kind, attempt, result (delivered, failed, skipped because the owner can no longer read the file, blocked by the egress guard; the receiver's HTTP status and the failure class) and the `webhook-id`. **Replay** takes a change-feed cursor and asks the server to deliver every matching event after it again; an expired cursor is 410, shown in the log.
+- **Without `drive.webhooks.manage`** the screen still lists the caller's subscriptions and their logs, but shows no create, edit, disable, delete or replay action (also while the permissions are unknown or `/v1/me` failed); the API answers a direct attempt with 403.
+
+## Admin: upload hooks
+
+**Hooks** in the header (shown with `drive.admin.hooks`) opens `/admin/hooks` (`HooksAdminVM`, `views/hooks/`, decision C19). The view model loads the caller's permissions first and calls the hooks API only when they include `drive.admin.hooks`; without it the route shows **Not authorized** and makes no hook call, and when `/v1/me` fails it shows the error (with **Retry**) and makes none either.
+
+- **Upload.** A name (a lowercase letter, then lowercase letters, digits or `_`) and a `.wasm` file; each upload under a name is its next version (`POST /v1/hooks?name=`, `application/wasm`). An invalid component is 422 `invalid_component`, with no hooks role 503, both shown in the error panel. The new version is selected for a test.
+- **Test and runs.** **Test and runs** on a component version opens its panel: a sample file runs through the pre-commit and, when it accepts, the post-commit entry point (`POST /v1/hooks/{id}/test`); nothing is committed. Each result shows the verdict, a rejection's reason or the error, fuel, duration, labels, the annotation count, the would-be `hook.<name>` metadata and the logs. Below, the version's newest 100 runs (bound and test runs): time, trigger, outcome, reason or error, fuel and duration.
+- **Bindings.** **New binding**: component version, trigger (before commit, which can reject, or after commit), priority (lower runs first), a filter (a folder subtree from the picker, MIME types, smallest and largest size), fail-open and whether it starts enabled. Each binding (`HookBindingVM`) offers **Enable**/**Disable**, **Edit** (filter, priority, fail-open), a rollback (another version of the same component, then **Use this version**: a `PATCH` of `componentId`; versions of other components are not offered) and **Remove** after a confirmation.
+
+`FakeWebhooksApi` and `FakeHooksApi` apply the API's rules, so the view-model, Testing Library and route tests run without the server.
 
 ## Tests against the compose stack
 
