@@ -43,6 +43,24 @@ describe('UploadQueue', () => {
 		expect(row.textContent).toContain('Rejected by an upload hook');
 		expect(within(row).getByTestId('upload-rejection').textContent).toBe('executables are not allowed');
 		expect(row.textContent).not.toContain('Upload rejected');
+		expect(within(row).getByRole('status').textContent).toContain('executables are not allowed');
+	});
+
+	it('shows a cancelled hook-rejected upload as cancelled', async () => {
+		const service = new FakeUploadService();
+		const queue = new UploadQueueVM(service);
+		queue.add([new File([new Uint8Array(10)], 'setup.exe')], 'f');
+		service.started[0]!.events.onError(
+			new ApiError({ status: 422, title: 'Upload rejected', code: 'hook_rejected' }, undefined, { reason: 'executables are not allowed' })
+		);
+		render(UploadQueue, { queue });
+		const row = screen.getByTestId('upload-entry');
+
+		await userEvent.click(within(row).getByRole('button', { name: 'Cancel' }));
+
+		expect(row.textContent).toContain('Cancelled');
+		expect(row.textContent).not.toContain('Rejected by an upload hook');
+		expect(within(row).queryByTestId('upload-rejection')).toBeNull();
 	});
 
 	it('shows the title of any other failure', async () => {

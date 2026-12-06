@@ -153,6 +153,22 @@ describe('UploadQueueVM', () => {
 			expect(entry!.rejection).toBeNull();
 		});
 
+		it('drops the reason when the rejected entry is cancelled', async () => {
+			const { service, queue } = setup();
+			queue.add([file('setup.exe')], 'f');
+			const [entry] = queue.entries;
+			const response = new Response(rejection('executables are not allowed'), {
+				status: 422,
+				headers: { 'content-type': 'application/problem+json' }
+			});
+			service.started[0]!.events.onError(await apiErrorFromResponse(response));
+
+			await queue.cancel(entry!);
+
+			expect(entry!.status).toBe('cancelled');
+			expect(entry!.rejection).toBeNull();
+		});
+
 		it('is marked failed with the reason from the completing tus PATCH', async () => {
 			const server = new FakeTusServer();
 			server.intercept = (req) =>

@@ -79,7 +79,7 @@ export class TusUploadService implements UploadService {
 			removeFingerprintOnSuccess: true,
 			onProgress: (sent, total) => events.onProgress(sent, total),
 			onSuccess: () => events.onSuccess(),
-			onError: (error) => void this.#failed(error, file, target).then((e) => events.onError(e))
+			onError: (error) => void this.#failed(error, upload, fingerprint(file, target)).then((e) => events.onError(e))
 		});
 		return new TusHandle(upload, events);
 	}
@@ -107,15 +107,16 @@ export class TusUploadService implements UploadService {
 	 * The error to report. A hook rejection aborted the upload on the server, so this tab forgets
 	 * it rather than offering to resume it after a reload.
 	 */
-	async #failed(error: Error, file: File, target: UploadTarget): Promise<unknown> {
+	async #failed(error: Error, upload: tus.Upload, key: string): Promise<unknown> {
 		const reported = await uploadError(error);
-		if (hookRejectionReason(reported) !== null) await this.#forget(fingerprint(file, target)).catch(() => undefined);
+		if (hookRejectionReason(reported) !== null) await this.#forget(key, upload.url).catch(() => undefined);
 		return reported;
 	}
 
-	async #forget(fingerprint: string): Promise<void> {
-		for (const upload of await this.#urlStorage.findUploadsByFingerprint(fingerprint)) {
-			await this.#urlStorage.removeUpload(upload.urlStorageKey);
+	/** Forgets the stored entry of the upload at `url`; other uploads of the same file stay. */
+	async #forget(fingerprint: string, url: string | null): Promise<void> {
+		for (const stored of await this.#urlStorage.findUploadsByFingerprint(fingerprint)) {
+			if (stored.uploadUrl === url) await this.#urlStorage.removeUpload(stored.urlStorageKey);
 		}
 	}
 

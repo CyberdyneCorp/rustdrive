@@ -19,7 +19,7 @@ export class UploadEntry {
 	status = $state<UploadStatus>('queued');
 	sent = $state(0);
 	error = $state<PresentedError | null>(null);
-	/** Why an upload hook refused the file, when one did; the entry is `failed` then. */
+	/** Why an upload hook refused the file, while the entry is `failed` because one did. */
 	rejection = $state<string | null>(null);
 	file: File | null;
 	handle: UploadHandle | null = null;
@@ -117,6 +117,7 @@ export class UploadQueueVM {
 		if (FINISHED.has(entry.status)) return;
 		const wasActive = entry.status === 'uploading';
 		entry.status = 'cancelled';
+		entry.rejection = null;
 		try {
 			if (entry.handle) await entry.handle.cancel();
 			else if (entry.stored) await this.#service.discard(entry.stored);
