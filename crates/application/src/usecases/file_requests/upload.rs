@@ -313,7 +313,7 @@ async fn try_commit(
         return Err(e);
     }
     tx.versions().insert(&version).await?;
-    apply::apply(tx.as_mut(), &node, &version, &accepted.writes).await?;
+    apply::apply(s, tx.as_mut(), &node, &version, &accepted.writes).await?;
     quarantine(s, tx.as_mut(), &node, now).await?;
     let upload = RequestUpload {
         id: ReceiptId::from_uuid(s.ids.next()),

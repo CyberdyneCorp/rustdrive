@@ -47,6 +47,7 @@
 mod keys;
 pub mod naming;
 mod read;
+mod staged_read;
 mod staging;
 
 #[cfg(test)]
@@ -54,6 +55,7 @@ mod tests;
 
 pub use keys::{ContentKeys, DEFAULT_KEY_TTL, WriteKeys, cipher_kind};
 pub use read::{PlainStream, RangeSpec, read_plan, read_range};
+pub use staged_read::staged_blob;
 pub use staging::{
     MAX_SINGLE_COPY, MIN_PART_SIZE, StagedBlob, StagedParts, StagingCheckpoint, StagingWriter,
     complete_parts, copy_staged, discard_staged, encrypt_to_staging, promote_staged,

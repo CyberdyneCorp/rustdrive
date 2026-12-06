@@ -4648,6 +4648,19 @@ dependencies = [
 [[package]]
 name = "rustdrive-hooks-client"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "rustdrive-application",
+ "rustdrive-domain",
+ "rustdrive-hooks-protocol",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "rustdrive-hooks-protocol"

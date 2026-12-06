@@ -1,6 +1,7 @@
 //! File requests over the fakes. Every suite here also runs over `RebacAuthz`
 //! (`RUSTDRIVE_TEST_AUTHZ=rebac`).
 
+mod hooks;
 mod manage;
 mod public;
 mod upload;

@@ -11,7 +11,7 @@
 use rustdrive_domain::{Blob, BlobId, Locator, UploadState, UploadTarget};
 
 use super::commit::{NewContent, discard, record_version};
-use super::resumable::{Progress, completed_parts, current, locked, progress};
+use super::resumable::{Progress, completed_parts, current, locked, progress, terminate_upload};
 use super::state::{self, Saved};
 use super::target::{self, Placement};
 use crate::content::naming::upload_blob_key;
@@ -19,7 +19,7 @@ use crate::content::{
     ContentHash, StagedBlob, StagedParts, WriteKeys, complete_parts, copy_staged,
 };
 use crate::context::RequestContext;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 use crate::outbox::undo::RemoveCreated;
 use crate::ports::OutboxId;
 use crate::ports::blob_store::UploadId as MultipartId;
@@ -85,9 +85,9 @@ async fn clean_up(s: &Services, ready: &Ready, unused_copy: bool) {
     }
 }
 
-/// The pre-commit hooks over the staged content, with no transaction open. A rejection
-/// leaves the upload committing with its staged content, so a retry runs the hooks again.
-/// TODO(W2-HOOK-PIPELINE): abort a rejected upload through the terminate path (C17).
+/// The pre-commit hooks over the staged content, with no transaction open. A rejected upload
+/// is ended through the terminate path, which deletes what it staged (C17); any other failure
+/// leaves it committing with its staged content, so a retry runs the hooks again.
 async fn run_hooks(
     s: &Services,
     ctx: &RequestContext,
@@ -103,7 +103,15 @@ async fn run_hooks(
             kek_version: upload.kek_version,
         },
     };
-    pre_commit(s, ctx, input).await
+    let accepted = pre_commit(s, ctx, input).await;
+    if let Err(err) = &accepted
+        && err.code() == ErrorCode::HookRejected
+    {
+        // Best effort: the rejection is what the client needs to see, and the expiry job
+        // releases an upload left behind.
+        let _ = terminate_upload(s, ctx, upload.id).await;
+    }
+    accepted
 }
 
 /// Reads the upload and checks its target in a short transaction. `Err` with its progress if

@@ -11,3 +11,18 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+futures.workspace = true
+metrics.workspace = true
+rustdrive-application.workspace = true
+rustdrive-domain.workspace = true
+rustdrive-hooks-protocol.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "time"] }
+
+[dev-dependencies]
+metrics-exporter-prometheus.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time"] }
+uuid.workspace = true

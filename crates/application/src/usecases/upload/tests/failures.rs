@@ -10,7 +10,7 @@ use rustdrive_domain::DepthLimit;
 
 use super::*;
 use crate::content::naming::upload_blob_key;
-use crate::fakes::{FakeBlobStore, FakeHooks, FakeUnitOfWork};
+use crate::fakes::{FakeBlobStore, FakeUnitOfWork};
 use crate::ports::BlobStore;
 use crate::ports::blob_store::{
     BlobError, ByteRange, CompletedPart, ListPage, ObjectInfo, UploadId as MultipartId,
@@ -116,13 +116,6 @@ impl BlobStore for TrapStore {
 fn with_store(world: &FakeWorld, store: Arc<TrapStore>) -> crate::Services {
     let mut services = world.services.clone();
     services.blobs = store;
-    services
-}
-
-/// `world`'s services with a pre-commit hook that accepts again.
-fn accepting(world: &FakeWorld) -> crate::Services {
-    let mut services = world.services.clone();
-    services.hooks = Arc::new(FakeHooks::default());
     services
 }
 
@@ -282,11 +275,10 @@ async fn a_refused_resumable_commit_copies_nothing_however_often_it_is_retried()
     assert_eq!(stored.state, UploadState::Committing);
 }
 
-/// Pins the interim behaviour: a rejected upload stays committing with its staging, so a
-/// retry re-runs the hooks. TODO(W2-HOOK-PIPELINE): decision C17 aborts a rejected upload
-/// through the terminate path; rewrite this test then.
+/// Decision C17: a rejected resumable upload is ended through the terminate path, so its
+/// staging is deleted, nothing was copied, and the upload is gone.
 #[tokio::test]
-async fn a_rejected_resumable_commit_copies_nothing_and_commits_on_retry() {
+async fn a_rejected_resumable_commit_copies_nothing_and_ends_the_upload() {
     let env = env().await;
     let data = pattern(CHUNK + 10, 21);
     env.world
@@ -302,30 +294,19 @@ async fn a_rejected_resumable_commit_copies_nothing_and_commits_on_retry() {
     let err = append(s, &env.ctx, up.id, &data, CHUNK..data.len())
         .await
         .unwrap_err();
+
     assert_eq!(err.code(), ErrorCode::HookRejected);
-    for _ in 0..2 {
-        let err = upload_progress(s, &env.ctx, up.id).await.unwrap_err();
-        assert_eq!(err.code(), ErrorCode::HookRejected);
-    }
+    assert_eq!(err.detail(), "infected");
+    let gone = upload_progress(s, &env.ctx, up.id).await.unwrap_err();
+    assert_eq!(gone.code(), ErrorCode::NotFound);
     assert_eq!(blob_objects(&env.world), Vec::<String>::new());
     assert_eq!(env.world.blobs.calls().copies, 0, "refused before the copy");
-
-    let done = upload_progress(&accepting(&env.world), &env.ctx, up.id)
-        .await
-        .unwrap();
-    let node = file_node(&env.world, done.file.unwrap()).await;
-    assert_eq!(read_file(&env.world, &node).await, data);
-    let blob = blob_of(&env.world, &node).await;
-    let upload = stored_upload(&env.world, up.id).await;
-    assert_eq!(
-        Some(blob.object_key.clone()),
-        upload_blob_key(&upload.staging_key)
-    );
     assert_eq!(
         env.world.blobs.keys(),
-        vec![blob.object_key],
+        Vec::<String>::new(),
         "staging is gone"
     );
+    assert!(env.world.uow.state().await.versions.versions.is_empty());
 }
 
 #[tokio::test]
