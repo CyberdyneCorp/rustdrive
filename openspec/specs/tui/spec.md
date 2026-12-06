@@ -1,7 +1,7 @@
 # tui Specification
 
 ## Purpose
-TBD - created by archiving change phase-4c-tui. Update Purpose after archive.
+The `rustdrive tui` terminal client, built on Termite: browsing, transfers, content, sharing, search, the activity feed and admin screens over the same API session as the CLI, with keyboard-only navigation and replay-snapshot tests.
 
 ## Requirements
 
