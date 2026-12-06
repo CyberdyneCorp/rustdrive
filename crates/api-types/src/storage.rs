@@ -193,7 +193,7 @@ pub struct RemotePinning {
 /// `PUT /v1/admin/ipfs/remote-pinning`: configure the tenant's Pinning Service API. The
 /// endpoint must be `https` and pass the egress guard with the tenant allowlist (422
 /// `egress_blocked` otherwise).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PutRemotePinning {
     #[schema(example = "https://api.pinata.cloud/psa")]
@@ -202,6 +202,17 @@ pub struct PutRemotePinning {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     pub enabled: bool,
+}
+
+/// Leaves the token out, so a logged request body never carries it.
+impl std::fmt::Debug for PutRemotePinning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PutRemotePinning")
+            .field("endpoint", &self.endpoint)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("enabled", &self.enabled)
+            .finish()
+    }
 }
 
 #[cfg(test)]
@@ -230,5 +241,17 @@ mod tests {
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(json["tokenSet"], true);
         assert!(json.get("token").is_none());
+    }
+
+    #[test]
+    fn the_remote_pinning_token_stays_out_of_debug() {
+        let put = PutRemotePinning {
+            endpoint: "https://pins.example.com".into(),
+            token: Some("psa-secret-token".into()),
+            enabled: true,
+        };
+        let printed = format!("{put:?}");
+        assert!(!printed.contains("psa-secret-token"), "{printed}");
+        assert!(printed.contains("<redacted>") && printed.contains("pins.example.com"));
     }
 }
