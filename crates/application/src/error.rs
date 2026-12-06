@@ -12,7 +12,7 @@ use rustdrive_domain::{DomainError, LinkGone, QueryError, RequestGone, SubjectId
 
 use crate::ports::blob_store::BlobError;
 
-/// Every error code of phases 1 to 4a. The wire names are stable. [`ErrorCode::Quarantined`]
+/// Every error code of phases 1 to 5. The wire names are stable. [`ErrorCode::Quarantined`]
 /// is internal: it never reaches a client, which sees `not_found` instead (decision B9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
@@ -52,10 +52,16 @@ pub enum ErrorCode {
     InvalidMention,
     /// A WebDAV lock held by someone else blocks the write (423, decision C14 of D-4a.6).
     Locked,
+    /// An upload hook rejected the upload (422, decision C13 of phase 5), with its reason.
+    HookRejected,
+    /// The egress guard refused an outbound target (422): only the block class is shown.
+    EgressBlocked,
+    /// An uploaded hook component does not implement the supported world (422).
+    InvalidComponent,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 35] = [
+    pub const ALL: [ErrorCode; 38] = [
         ErrorCode::InvalidRequest,
         ErrorCode::Unauthenticated,
         ErrorCode::InsufficientScope,
@@ -91,6 +97,9 @@ impl ErrorCode {
         ErrorCode::InvalidAnchor,
         ErrorCode::InvalidMention,
         ErrorCode::Locked,
+        ErrorCode::HookRejected,
+        ErrorCode::EgressBlocked,
+        ErrorCode::InvalidComponent,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -130,6 +139,9 @@ impl ErrorCode {
             ErrorCode::InvalidAnchor => "invalid_anchor",
             ErrorCode::InvalidMention => "invalid_mention",
             ErrorCode::Locked => "locked",
+            ErrorCode::HookRejected => "hook_rejected",
+            ErrorCode::EgressBlocked => "egress_blocked",
+            ErrorCode::InvalidComponent => "invalid_component",
         }
     }
 }
@@ -160,6 +172,10 @@ pub enum ProblemExtra {
     Violations(Vec<SchemaViolation>),
     /// `invalid_mention`: the mentioned users who are not members or cannot read the file.
     Users(Vec<SubjectId>),
+    /// `hook_rejected`: the hook's sanitized reason (at most 1 KiB).
+    Reason(String),
+    /// `invalid_component`: how the component differs from the supported world.
+    Mismatch(String),
 }
 
 /// A failed use case or port call.
@@ -276,6 +292,35 @@ impl AppError {
             "mentioned users must be members of the tenant who can read the file",
         );
         e.extra = Some(ProblemExtra::Users(users));
+        e
+    }
+
+    /// 422 `hook_rejected`: an upload hook refused the upload. `reason` must already be
+    /// sanitized ([`rustdrive_domain::sanitize_reason`]); it is shown to the uploader.
+    pub fn hook_rejected(reason: impl Into<String>) -> Self {
+        let reason = reason.into();
+        let mut e = Self::new(ErrorCode::HookRejected, reason.clone());
+        e.extra = Some(ProblemExtra::Reason(reason));
+        e
+    }
+
+    /// 422 `egress_blocked`: the egress guard refused a target. Only the block class is
+    /// named, never the resolved address.
+    pub fn egress_blocked(class: rustdrive_domain::BlockClass) -> Self {
+        Self::new(
+            ErrorCode::EgressBlocked,
+            format!("the target is not allowed: {class}"),
+        )
+    }
+
+    /// 422 `invalid_component`: the WebAssembly component does not match the supported
+    /// world; `mismatch` says how.
+    pub fn invalid_component(mismatch: impl Into<String>) -> Self {
+        let mut e = Self::new(
+            ErrorCode::InvalidComponent,
+            "the component does not implement the supported hook world",
+        );
+        e.extra = Some(ProblemExtra::Mismatch(mismatch.into()));
         e
     }
 
@@ -536,6 +581,31 @@ mod tests {
             let e: AppError = err.into();
             assert_eq!(e.code(), code, "{e}");
         }
+    }
+
+    #[test]
+    fn phase_five_codes_carry_their_problem_members() {
+        for name in ["hook_rejected", "egress_blocked", "invalid_component"] {
+            assert!(ErrorCode::ALL.iter().any(|c| c.as_str() == name), "{name}");
+        }
+        let e = AppError::hook_rejected("missing invoice number");
+        assert_eq!(e.code(), ErrorCode::HookRejected);
+        assert_eq!(e.detail(), "missing invoice number");
+        assert_eq!(
+            e.extra(),
+            Some(&ProblemExtra::Reason("missing invoice number".into()))
+        );
+        let e = AppError::egress_blocked(rustdrive_domain::BlockClass::PrivateAddress);
+        assert_eq!(e.code(), ErrorCode::EgressBlocked);
+        assert!(e.detail().contains("private_address"), "{e}");
+        let e = AppError::invalid_component("missing export rustdrive:hooks/upload-hook");
+        assert_eq!(e.code(), ErrorCode::InvalidComponent);
+        assert_eq!(
+            e.extra(),
+            Some(&ProblemExtra::Mismatch(
+                "missing export rustdrive:hooks/upload-hook".into()
+            ))
+        );
     }
 
     #[test]

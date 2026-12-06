@@ -4,12 +4,12 @@
 //! - **Transactional repositories** (`*_repo`, `version_*`, `event_*`, `job_queue`,
 //!   `idempotency_store`, `relationship_outbox`, `rebac_backfill`, `share_index`,
 //!   `group_repo`, `member_directory`, `metadata_*`, `label_repo`, `annotation_repo`,
-//!   `comment_repo`): methods take `&mut self` and
+//!   `comment_repo`, `webhook_*`, `hook_*_repo`, `egress_settings_repo`): methods take `&mut self` and
 //!   run inside one database transaction, reached through [`crate::uow::Tx`]. Every method
 //!   takes the [`TenantId`] it acts on, except the few cross-tenant work lists of singletons
 //!   and the token lookups of public links, which say so.
 //! - **Services** (`blob_store`, `kms`, `auth`, `authz`, `rebac`, `event_bus`, `rate_limiter`,
-//!   `virus_scan`, `audit_log`, `singleton_lock`, `hook_runner`, `clock`, `id_gen`, `health`,
+//!   `virus_scan`, `audit_log`, `singleton_lock`, `hook_runner`, `egress_client`, `clock`, `id_gen`, `health`,
 //!   `search_index`, `schema_validator`):
 //!   shared `Arc<dyn ..>` objects outside any transaction.
 //!
@@ -68,6 +68,14 @@ pub mod dav_lock_repo;
 pub mod multipart_repo;
 pub mod object_key_index;
 pub mod role_directory;
+// Phase 5 (events, webhooks and upload hooks).
+pub mod egress_client;
+pub mod egress_settings_repo;
+pub mod hook_binding_repo;
+pub mod hook_component_repo;
+pub mod hook_run_repo;
+pub mod webhook_delivery_repo;
+pub mod webhook_repo;
 
 pub use annotation_repo::{AnnotationFilter, AnnotationRepo};
 pub use audit_log::AuditLog;
@@ -84,7 +92,10 @@ pub use event_writer::EventWriter;
 pub use file_request_repo::FileRequestRepo;
 pub use group_repo::GroupRepo;
 pub use health::HealthProbe;
-pub use hook_runner::HookRunner;
+pub use hook_runner::{
+    AcceptAll, AnnotationWrite, ComponentInfo, ComponentSource, FileInfo, HookHost, HookLimits,
+    HookRun, HookRunner, LogLine, RunReport,
+};
 pub use id_gen::IdGen;
 pub use idempotency_store::IdempotencyStore;
 pub use job_queue::JobQueue;
@@ -123,3 +134,11 @@ pub use dav_lock_repo::DavLockRepo;
 pub use multipart_repo::{MultipartPart, MultipartRepo, MultipartUpload};
 pub use object_key_index::{KeyEntry, KeyQuery, ObjectKeyIndex};
 pub use role_directory::{RoleDirectory, RoleGrant};
+// Phase 5.
+pub use egress_client::{EgressClient, EgressError, EgressMethod, EgressRequest, EgressResponse};
+pub use egress_settings_repo::EgressSettingsRepo;
+pub use hook_binding_repo::{BoundHook, HookBindingRepo};
+pub use hook_component_repo::HookComponentRepo;
+pub use hook_run_repo::HookRunRepo;
+pub use webhook_delivery_repo::{DeliveryLogEntry, WebhookDeliveryRepo};
+pub use webhook_repo::WebhookRepo;

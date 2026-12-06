@@ -58,6 +58,16 @@ mod dav_lock_repo;
 mod multipart_repo;
 mod object_key_index;
 mod role_directory;
+// Phase 5.
+mod egress_client;
+mod egress_settings_repo;
+mod hook_binding_repo;
+mod hook_component_repo;
+mod hook_run_repo;
+#[cfg(test)]
+mod phase5_tests;
+mod webhook_delivery_repo;
+mod webhook_repo;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -85,7 +95,7 @@ pub use event_bus::FakeEventBus;
 pub use event_writer::EventTable;
 pub use file_request_repo::FileRequestTable;
 pub use group_repo::GroupTable;
-pub use hook_runner::FakeHooks;
+pub use hook_runner::{FakeHooks, RecordedRun};
 pub use id_gen::FakeIds;
 pub use idempotency_store::IdempotencyTable;
 pub use job_queue::JobTable;
@@ -118,6 +128,14 @@ pub use credential_store::CredentialTable;
 pub use dav_lock_repo::DavLockTable;
 pub use multipart_repo::MultipartTable;
 pub use role_directory::FakeRoleDirectory;
+// Phase 5.
+pub use egress_client::{FakeEgress, response};
+pub use egress_settings_repo::EgressSettingsTable;
+pub use hook_binding_repo::HookBindingTable;
+pub use hook_component_repo::HookComponentTable;
+pub use hook_run_repo::HookRunTable;
+pub use webhook_delivery_repo::WebhookDeliveryTable;
+pub use webhook_repo::WebhookTable;
 
 use crate::context::RequestContext;
 use crate::error::AppError;
@@ -164,6 +182,13 @@ pub struct FakeState {
     pub bucket_aliases: BucketAliasTable,
     pub dav_locks: DavLockTable,
     pub s3_multipart: MultipartTable,
+    // Phase 5.
+    pub webhooks: WebhookTable,
+    pub webhook_deliveries: WebhookDeliveryTable,
+    pub hook_components: HookComponentTable,
+    pub hook_bindings: HookBindingTable,
+    pub hook_runs: HookRunTable,
+    pub egress_settings: EgressSettingsTable,
 }
 
 /// The fake database.
@@ -354,6 +379,24 @@ impl Tx for FakeTx {
         self
     }
     fn object_keys(&mut self) -> &mut dyn crate::ports::ObjectKeyIndex {
+        self
+    }
+    fn webhooks(&mut self) -> &mut dyn crate::ports::WebhookRepo {
+        self
+    }
+    fn webhook_deliveries(&mut self) -> &mut dyn crate::ports::WebhookDeliveryRepo {
+        self
+    }
+    fn hook_components(&mut self) -> &mut dyn crate::ports::HookComponentRepo {
+        self
+    }
+    fn hook_bindings(&mut self) -> &mut dyn crate::ports::HookBindingRepo {
+        self
+    }
+    fn hook_runs(&mut self) -> &mut dyn crate::ports::HookRunRepo {
+        self
+    }
+    fn egress_settings(&mut self) -> &mut dyn crate::ports::EgressSettingsRepo {
         self
     }
 
@@ -562,6 +605,52 @@ impl FakeWorld {
         let mut state = self.uow.state.lock().await;
         let key = (self.tenant, SubjectId::new(subject));
         state.members.users.insert(key, self.clock.now());
+    }
+
+    /// Seeds version 1 of hook component `name` (empty bytes) and an enabled binding of it
+    /// to `trigger` with no filter, priority 0 and failing closed (phase 5). The runs go to
+    /// [`FakeHooks`].
+    pub async fn bind_hook(
+        &self,
+        name: &str,
+        trigger: rustdrive_domain::HookTrigger,
+    ) -> rustdrive_domain::HookBinding {
+        use rustdrive_domain::{HookBinding, HookBindingId, HookComponent, HookComponentId};
+        let at = self.clock.now();
+        let component = HookComponent {
+            id: HookComponentId::from_uuid(crate::ports::IdGen::next(&*self.ids)),
+            tenant: self.tenant,
+            name: rustdrive_domain::HookName::parse(name).expect("a valid hook name"),
+            version: 1,
+            sha256: "0".repeat(64),
+            wit_version: rustdrive_domain::hook::WIT_VERSION.to_owned(),
+            size: 0,
+            created_by: SubjectId::new("admin"),
+            created_at: at,
+        };
+        let binding = HookBinding {
+            id: HookBindingId::from_uuid(crate::ports::IdGen::next(&*self.ids)),
+            tenant: self.tenant,
+            component: component.id,
+            trigger,
+            filter: rustdrive_domain::HookFilter::default(),
+            priority: 0,
+            enabled: true,
+            fail_open: false,
+            created_at: at,
+            updated_at: at,
+        };
+        let mut state = self.uow.state.lock().await;
+        let row = (component.clone(), bytes::Bytes::new());
+        state
+            .hook_components
+            .components
+            .insert((self.tenant, component.id), row);
+        state
+            .hook_bindings
+            .bindings
+            .insert((self.tenant, binding.id), binding.clone());
+        binding
     }
 
     /// Seeds `owner`'s personal drive and its root folder.
