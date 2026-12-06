@@ -125,7 +125,13 @@ pub async fn prepare_completion(
     principal: &Principal,
     cmd: CompleteMultipart,
 ) -> Result<Completion, CompleteError> {
-    let upload = owned(s, principal, &cmd.upload, Scope::Write).await?;
+    let upload = owned(
+        s,
+        principal,
+        &cmd.upload,
+        (Scope::Write, "s3.complete_multipart_upload"),
+    )
+    .await?;
     let (stored, dek) = parts_and_key(s, &upload).await?;
     let parts = select_parts(&cmd.parts, &stored).map_err(CompleteError::Parts)?;
     let root = live_root(s, &upload).await?;

@@ -530,8 +530,11 @@ async fn bad_part_numbers_and_read_only_credentials_are_refused() {
         number: 1,
         body: body(b"x"),
     };
+    // The credential scope refuses, as `object_paths::authorize` does: 403 and audited.
     let err = upload_part(s, &reader, cmd).await.unwrap_err();
-    assert_eq!(err.code(), ErrorCode::InsufficientScope);
+    assert_eq!(err.code(), ErrorCode::Forbidden);
+    let denials = env.world.uow.events_of(EventKind::AuthzDenied).await.len();
+    assert_eq!(denials, 1);
     let cmd = NewMultipart {
         root: env.root.clone(),
         key: "b.txt".into(),
@@ -540,7 +543,9 @@ async fn bad_part_numbers_and_read_only_credentials_are_refused() {
         expiry: WEEK,
     };
     let err = create_multipart(s, &reader, cmd).await.unwrap_err();
-    assert_eq!(err.code(), ErrorCode::InsufficientScope);
+    assert_eq!(err.code(), ErrorCode::Forbidden);
+    let denials = env.world.uow.events_of(EventKind::AuthzDenied).await.len();
+    assert_eq!(denials, 2);
 }
 
 async fn put(env: &Env, key: &str, data: &[u8]) -> crate::usecases::upload::Uploaded {
