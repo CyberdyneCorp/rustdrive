@@ -61,3 +61,10 @@ jobs:
         run: cargo test --locked -p rustdrive-hooks-wasmtime -p rustdrive-hooks-client
         env:
           RUSTDRIVE_HOOK_FIXTURES: ${{ runner.temp }}/hook-components
+      # examples/hooks is its own workspace: the examples run in its harness (docs/hooks.md).
+      - name: Examples harness
+        run: |
+          cargo fmt --all --check --manifest-path examples/hooks/Cargo.toml
+          cargo test --locked --manifest-path examples/hooks/Cargo.toml
+        env:
+          RUSTDRIVE_HOOK_FIXTURES: ${{ runner.temp }}/hook-components
