@@ -16,6 +16,23 @@ pub fn pe() -> Vec<u8> {
     bytes
 }
 
+/// The start of a universal (fat) Mach-O, as `/bin/ls` on macOS begins: the magic, then two
+/// architectures.
+pub fn mach_o_fat() -> Vec<u8> {
+    let mut bytes = b"\xca\xfe\xba\xbe".to_vec();
+    bytes.extend_from_slice(&2u32.to_be_bytes());
+    bytes.resize(64, 0);
+    bytes
+}
+
+/// The start of a Java class file: the fat Mach-O magic followed by a class version (52).
+pub fn java_class() -> Vec<u8> {
+    let mut bytes = b"\xca\xfe\xba\xbe".to_vec();
+    bytes.extend_from_slice(&[0, 0, 0, 52]);
+    bytes.resize(64, 0);
+    bytes
+}
+
 /// The start of a 64-bit Mach-O executable.
 pub fn mach_o() -> Vec<u8> {
     let mut bytes = b"\xcf\xfa\xed\xfe".to_vec();
@@ -126,43 +143,89 @@ pub fn pdf(text: &str) -> Vec<u8> {
 
 /// [`pdf`] with a comment of `padding` bytes after the header, to make the file larger.
 pub fn pdf_with_padding(text: &str, padding: usize) -> Vec<u8> {
+    let mut objects = pdf_objects(text);
+    objects.push((3, PAGE.as_bytes().to_vec()));
+    build_pdf(objects, padding)
+}
+
+/// [`pdf`] with its page object inside a compressed object stream (`/Type /ObjStm`) whose
+/// content, padded with spaces, inflates to `inflated` bytes. A reader decodes object
+/// streams while it loads the document: past its decompression limit it drops the stream,
+/// and with it the page, so the text is found only when `inflated` is within the limit.
+pub fn pdf_with_page_in_object_stream(text: &str, inflated: usize) -> Vec<u8> {
+    use std::io::Write;
+
+    let header = "3 0 ";
+    let mut plain = format!("{header}{PAGE}").into_bytes();
+    plain.resize(inflated.max(plain.len()), b' ');
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(&plain).expect("in-memory write");
+    let compressed = encoder.finish().expect("in-memory write");
+    let mut stream = format!(
+        "<< /Type /ObjStm /N 1 /First {} /Filter /FlateDecode /Length {} >>\nstream\n",
+        header.len(),
+        compressed.len()
+    )
+    .into_bytes();
+    stream.extend_from_slice(&compressed);
+    stream.extend_from_slice(b"\nendstream");
+    let mut objects = pdf_objects(text);
+    objects.push((6, stream));
+    build_pdf(objects, 0)
+}
+
+/// The page object of [`pdf`], number 3.
+const PAGE: &str = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+                    /Resources << /Font << /F1 5 0 R >> >> >>";
+
+/// The objects of [`pdf`] but its page: catalog, page tree, content stream and font.
+fn pdf_objects(text: &str) -> Vec<(u32, Vec<u8>)> {
     let content = format!("BT /F1 24 Tf 72 700 Td ({text}) Tj ET");
-    let objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
-         /Resources << /Font << /F1 5 0 R >> >> >>"
-            .to_string(),
-        format!(
-            "<< /Length {} >>\nstream\n{content}\nendstream",
-            content.len()
+    let stream = format!(
+        "<< /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    );
+    vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (4, stream.into_bytes()),
+        (
+            5,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
         ),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
-    ];
+    ]
+}
+
+/// A PDF of `objects` (by number; a number left out is a free entry) after a comment of
+/// `padding` bytes, with a correct cross-reference table.
+fn build_pdf(mut objects: Vec<(u32, Vec<u8>)>, padding: usize) -> Vec<u8> {
+    objects.sort_by_key(|(number, _)| *number);
     let mut out = b"%PDF-1.4\n".to_vec();
     if padding > 0 {
         out.push(b'%');
         out.resize(out.len() + padding, b'x');
         out.push(b'\n');
     }
-    let mut offsets = Vec::new();
-    for (index, object) in objects.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
+    let size = objects.last().map_or(0, |(number, _)| number + 1);
+    let mut offsets = vec![None; size as usize];
+    for (number, object) in &objects {
+        offsets[*number as usize] = Some(out.len());
+        out.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+        out.extend_from_slice(object);
+        out.extend_from_slice(b"\nendobj\n");
     }
     let xref_at = out.len();
-    out.extend_from_slice(
-        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
-    );
+    out.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
     for offset in offsets {
-        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        let entry = match offset {
+            Some(offset) => format!("{offset:010} 00000 n \n"),
+            None => "0000000000 65535 f \n".to_string(),
+        };
+        out.extend_from_slice(entry.as_bytes());
     }
     out.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
-            objects.len() + 1
-        )
-        .as_bytes(),
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n")
+            .as_bytes(),
     );
     out
 }

@@ -19,6 +19,8 @@ workspace = true
 
 [dependencies]
 anyhow = "1"
+# Compresses the decompression-bomb sample.
+flate2 = "1"
 serde_json.workspace = true
 # The runtime's wasmtime (the main workspace pins it); the harness moves to
 # rustdrive-hooks-wasmtime's runner once that crate runs components.

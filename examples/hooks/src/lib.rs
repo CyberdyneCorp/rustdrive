@@ -1,6 +1,8 @@
 //! The examples harness: runs a hook component built from `examples/hooks/*/` against an
 //! in-memory `host`, with the hooks role's default limits (fuel, 64 MiB of memory, 16 MiB of
-//! reads, 64 KiB of logs) and its WASI subset, and reports what the run would have written.
+//! reads, 64 KiB of logs, the 2 s pre-commit and 30 s post-commit budgets on a 10 ms epoch
+//! ticker) and its WASI subset, stdout and stderr going to the log, and reports what the run
+//! would have written, with the fuel and memory it used. A run that ends on a limit or a trap is an `Err` of the harness.
 //!
 //! It links wasmtime directly, like `rustdrive-hooks-wasmtime` does; once that crate runs
 //! components, the harness can move onto its runner. The host here never reaches a network:
@@ -10,11 +12,14 @@ pub mod samples;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use serde_json::Value;
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Config, Engine, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 wasmtime::component::bindgen!({
@@ -34,6 +39,14 @@ pub const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 /// The most one `read-chunk` answers (`rustdrive_hooks_protocol::MAX_CHUNK_BYTES`): a hook
 /// asking for more gets a shorter chunk and reads on.
 pub const MAX_CHUNK_BYTES: u32 = 768 * 1024;
+/// `hooks.pre_commit_budget_ms`.
+pub const PRE_COMMIT_BUDGET: Duration = Duration::from_secs(2);
+/// `hooks.post_commit_budget_ms`.
+pub const POST_COMMIT_BUDGET: Duration = Duration::from_secs(30);
+/// How often the epoch ticker advances the engine's epoch, as in the hooks role.
+pub const EPOCH_TICK: Duration = Duration::from_millis(10);
+/// What stdout and stderr may hold before a write traps; the log keeps [`MAX_LOG_BYTES`].
+const OUTPUT_PIPE_BYTES: usize = 1024 * 1024;
 /// Logs kept per run.
 pub const MAX_LOG_BYTES: usize = 64 * 1024;
 /// The largest metadata document (`metadata.max_doc_bytes`).
@@ -62,6 +75,50 @@ pub struct Report {
     pub logs: Vec<(u8, String)>,
     pub bytes_read: u64,
     pub fuel_used: u64,
+    /// The largest linear memory the run grew to, in bytes.
+    pub memory_peak: usize,
+}
+
+/// The store's limits, recording how far linear memory grew.
+struct Limits {
+    inner: StoreLimits,
+    memory_peak: usize,
+}
+
+impl ResourceLimiter for Limits {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let allowed = self.inner.memory_growing(current, desired, maximum)?;
+        if allowed {
+            self.memory_peak = self.memory_peak.max(desired);
+        }
+        Ok(allowed)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.inner.table_growing(current, desired, maximum)
+    }
+
+    fn instances(&self) -> usize {
+        self.inner.instances()
+    }
+
+    fn tables(&self) -> usize {
+        self.inner.tables()
+    }
+
+    fn memories(&self) -> usize {
+        self.inner.memories()
+    }
 }
 
 /// The file a run sees: its description, its bytes and its other metadata documents.
@@ -69,6 +126,9 @@ pub struct Upload {
     pub file: FileInfo,
     pub content: Vec<u8>,
     pub metadata: HashMap<String, String>,
+    /// The most one `read-chunk` answers, [`MAX_CHUNK_BYTES`] by default; a smaller cap
+    /// checks that a hook reads on after a short chunk.
+    pub chunk_cap: u32,
 }
 
 impl Upload {
@@ -86,16 +146,26 @@ impl Upload {
             file,
             content,
             metadata: HashMap::new(),
+            chunk_cap: MAX_CHUNK_BYTES,
         }
+    }
+
+    /// The same upload, with `read-chunk` answering at most `cap` bytes per call.
+    pub fn with_chunk_cap(mut self, cap: u32) -> Self {
+        self.chunk_cap = cap;
+        self
     }
 }
 
 struct RunState {
     wasi: WasiCtx,
     table: ResourceTable,
-    limits: StoreLimits,
+    limits: Limits,
     content: Vec<u8>,
     metadata: HashMap<String, String>,
+    chunk_cap: u32,
+    stdout: MemoryOutputPipe,
+    stderr: MemoryOutputPipe,
     log_bytes: usize,
     report: Report,
 }
@@ -118,7 +188,7 @@ impl rustdrive::hooks::host::Host for RunState {
             return Err("the read limit of the run is reached".into());
         }
         let start = offset.min(self.content.len() as u64) as usize;
-        let len = u64::from(len.min(MAX_CHUNK_BYTES)).min(allowed) as usize;
+        let len = u64::from(len.min(self.chunk_cap)).min(allowed) as usize;
         let end = start.saturating_add(len).min(self.content.len());
         self.report.bytes_read += (end - start) as u64;
         Ok(self.content[start..end].to_vec())
@@ -172,7 +242,10 @@ pub struct Harness {
 impl Harness {
     pub fn new() -> anyhow::Result<Self> {
         let mut config = Config::new();
-        config.wasm_component_model(true).consume_fuel(true);
+        config
+            .wasm_component_model(true)
+            .consume_fuel(true)
+            .epoch_interruption(true);
         let engine = Engine::new(&config)?;
         let mut linker = Linker::new(&engine);
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
@@ -194,15 +267,26 @@ impl Harness {
         Ok(component)
     }
 
+    /// The names of the interfaces `component` imports.
+    pub fn imports(&self, component: &Component) -> Vec<String> {
+        component
+            .component_type()
+            .imports(&self.engine)
+            .map(|(name, _)| name.to_string())
+            .collect()
+    }
+
     /// Runs the component's `pre-commit` on `upload`.
     pub fn pre_commit(
         &self,
         component: &Component,
         upload: &Upload,
     ) -> anyhow::Result<(Verdict, Report)> {
-        let mut store = self.store(upload)?;
-        let hook = UploadHook::instantiate(&mut store, component, &self.linker)?;
-        let verdict = hook.call_pre_commit(&mut store, &upload.file)?;
+        let mut store = self.store(upload, PRE_COMMIT_BUDGET)?;
+        let verdict = self.with_ticker(|| {
+            let hook = UploadHook::instantiate(&mut store, component, &self.linker)?;
+            hook.call_pre_commit(&mut store, &upload.file)
+        })?;
         Ok((verdict, finish(store)?))
     }
 
@@ -212,38 +296,82 @@ impl Harness {
         component: &Component,
         upload: &Upload,
     ) -> anyhow::Result<(Result<(), String>, Report)> {
-        let mut store = self.store(upload)?;
-        let hook = UploadHook::instantiate(&mut store, component, &self.linker)?;
-        let outcome = hook.call_post_commit(&mut store, &upload.file)?;
+        let mut store = self.store(upload, POST_COMMIT_BUDGET)?;
+        let outcome = self.with_ticker(|| {
+            let hook = UploadHook::instantiate(&mut store, component, &self.linker)?;
+            hook.call_post_commit(&mut store, &upload.file)
+        })?;
         Ok((outcome, finish(store)?))
     }
 
-    /// A fresh store per run: no preopened directory, no environment, no arguments.
-    fn store(&self, upload: &Upload) -> anyhow::Result<Store<RunState>> {
+    /// Runs `run` while a thread advances the engine's epoch every [`EPOCH_TICK`].
+    fn with_ticker<T>(&self, run: impl FnOnce() -> T) -> T {
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    std::thread::sleep(EPOCH_TICK);
+                    self.engine.increment_epoch();
+                }
+            });
+            let result = run();
+            done.store(true, Ordering::Relaxed);
+            result
+        })
+    }
+
+    /// A fresh store per run, its deadline `budget` away: no preopened directory, no
+    /// environment, no arguments, empty stdin, stdout and stderr kept for the log.
+    fn store(&self, upload: &Upload, budget: Duration) -> anyhow::Result<Store<RunState>> {
+        let stdout = MemoryOutputPipe::new(OUTPUT_PIPE_BYTES);
+        let stderr = MemoryOutputPipe::new(OUTPUT_PIPE_BYTES);
         let state = RunState {
-            wasi: WasiCtx::builder().build(),
-            table: ResourceTable::new(),
-            limits: StoreLimitsBuilder::new()
-                .memory_size(MEMORY_BYTES)
-                .table_elements(10_000)
-                .instances(10)
+            wasi: WasiCtx::builder()
+                .stdout(stdout.clone())
+                .stderr(stderr.clone())
                 .build(),
+            table: ResourceTable::new(),
+            limits: Limits {
+                inner: StoreLimitsBuilder::new()
+                    .memory_size(MEMORY_BYTES)
+                    .table_elements(10_000)
+                    .instances(10)
+                    .build(),
+                memory_peak: 0,
+            },
             content: upload.content.clone(),
             metadata: upload.metadata.clone(),
+            chunk_cap: upload.chunk_cap,
+            stdout,
+            stderr,
             log_bytes: 0,
             report: Report::default(),
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.limits);
         store.set_fuel(FUEL_PER_RUN)?;
+        let ticks = budget.as_millis() / EPOCH_TICK.as_millis();
+        store.set_epoch_deadline(u64::try_from(ticks)?);
+        store.epoch_deadline_trap();
         Ok(store)
     }
 }
 
+/// The run's report, with its stdout lines logged at level 2 and stderr lines at level 3.
 fn finish(store: Store<RunState>) -> anyhow::Result<Report> {
+    use rustdrive::hooks::host::Host;
+
     let fuel_used = FUEL_PER_RUN - store.get_fuel()?;
-    let mut report = store.into_data().report;
+    let mut state = store.into_data();
+    for (level, pipe) in [(2, state.stdout.clone()), (3, state.stderr.clone())] {
+        let output = pipe.contents();
+        for line in String::from_utf8_lossy(&output).lines() {
+            state.log(level, line.to_string());
+        }
+    }
+    let mut report = state.report;
     report.fuel_used = fuel_used;
+    report.memory_peak = state.limits.memory_peak;
     Ok(report)
 }
 
@@ -296,10 +424,60 @@ mod tests {
     }
 
     #[test]
+    fn a_run_past_its_budget_is_interrupted() {
+        let harness = Harness::new().unwrap();
+        let wat = r#"(component
+            (core module $m (func (export "spin") (loop $l (br $l))))
+            (core instance $i (instantiate $m))
+            (func (export "spin") (canon lift (core func $i "spin"))))"#;
+        let component = harness.load(wat.as_bytes()).unwrap();
+        let upload = Upload::new("a", "text/plain", Vec::new());
+        let mut store = harness.store(&upload, Duration::from_millis(50)).unwrap();
+        let error = harness
+            .with_ticker(|| {
+                let instance = harness.linker.instantiate(&mut store, &component)?;
+                let spin = instance.get_typed_func::<(), ()>(&mut store, "spin")?;
+                spin.call(&mut store, ())
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<wasmtime::Trap>(),
+            Some(&wasmtime::Trap::Interrupt)
+        );
+    }
+
+    #[test]
+    fn stdout_and_stderr_go_to_the_log() {
+        use wasmtime_wasi::p2::OutputStream;
+
+        let harness = Harness::new().unwrap();
+        let upload = Upload::new("a", "text/plain", Vec::new());
+        let mut store = harness.store(&upload, PRE_COMMIT_BUDGET).unwrap();
+        let state = store.data_mut();
+        state.stdout.write("one\ntwo\n".into()).unwrap();
+        state.stderr.write("oops\n".into()).unwrap();
+        let logs = finish(store).unwrap().logs;
+        assert_eq!(
+            logs,
+            [(2, "one".into()), (2, "two".into()), (3, "oops".into())]
+        );
+    }
+
+    #[test]
+    fn the_chunk_cap_shortens_each_read() {
+        let harness = Harness::new().unwrap();
+        let upload = Upload::new("a", "text/plain", b"hello".to_vec()).with_chunk_cap(2);
+        let mut store = harness.store(&upload, PRE_COMMIT_BUDGET).unwrap();
+        let state = store.data_mut();
+        assert_eq!(state.read_chunk(0, 10).unwrap(), b"he");
+        assert_eq!(state.read_chunk(4, 10).unwrap(), b"o");
+    }
+
+    #[test]
     fn the_host_reads_within_the_file_and_refuses_fetches() {
         let harness = Harness::new().unwrap();
         let upload = Upload::new("a", "text/plain", b"hello".to_vec());
-        let mut store = harness.store(&upload).unwrap();
+        let mut store = harness.store(&upload, PRE_COMMIT_BUDGET).unwrap();
         let state = store.data_mut();
         assert_eq!(state.read_chunk(3, 10).unwrap(), b"lo");
         assert_eq!(state.read_chunk(99, 10).unwrap(), b"");
