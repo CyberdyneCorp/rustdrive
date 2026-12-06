@@ -22,6 +22,7 @@ use std::fmt;
 use async_trait::async_trait;
 
 use crate::error::AppError;
+use crate::not_wired::NotWired;
 use crate::ports::{
     AnnotationRepo, BlobRepo, CommentRepo, DriveRepo, EventReader, EventWriter, FileRequestRepo,
     GroupRepo, IdempotencyStore, JobQueue, LabelRepo, MemberDirectory, MetadataRepo,
@@ -29,6 +30,10 @@ use crate::ports::{
     ShareLinkRepo, StarRepo, TenantRepo, TreeRepo, UploadRepo, VersionHistory, VersionWriter,
 };
 use crate::ports::{BucketAliasRepo, CredentialStore, DavLockRepo, MultipartRepo, ObjectKeyIndex};
+use crate::ports::{
+    EgressSettingsRepo, HookBindingRepo, HookComponentRepo, HookRunRepo, WebhookDeliveryRepo,
+    WebhookRepo,
+};
 
 #[async_trait]
 pub trait UnitOfWork: Send + Sync + fmt::Debug {
@@ -87,6 +92,33 @@ pub trait Tx: Send {
     fn s3_multipart(&mut self) -> &mut dyn MultipartRepo;
     /// Key-order listing for S3.
     fn object_keys(&mut self) -> &mut dyn ObjectKeyIndex;
+
+    // Phase 5. Until a wave-2 stream overrides the accessor on its adapter, the default is
+    // [`NotWired`] (see `crate::not_wired`).
+    /// Webhook subscriptions.
+    fn webhooks(&mut self) -> &mut dyn WebhookRepo {
+        NotWired::get()
+    }
+    /// Webhook deliveries, their attempts and the dispatcher's position.
+    fn webhook_deliveries(&mut self) -> &mut dyn WebhookDeliveryRepo {
+        NotWired::get()
+    }
+    /// Uploaded hook components and their WebAssembly.
+    fn hook_components(&mut self) -> &mut dyn HookComponentRepo {
+        NotWired::get()
+    }
+    /// Hook bindings.
+    fn hook_bindings(&mut self) -> &mut dyn HookBindingRepo {
+        NotWired::get()
+    }
+    /// The record of hook runs.
+    fn hook_runs(&mut self) -> &mut dyn HookRunRepo {
+        NotWired::get()
+    }
+    /// Per-tenant egress allowlists.
+    fn egress_settings(&mut self) -> &mut dyn EgressSettingsRepo {
+        NotWired::get()
+    }
 
     /// Commits. On error nothing was written.
     async fn commit(self: Box<Self>) -> Result<(), AppError>;

@@ -1672,6 +1672,31 @@ const PHASE_4A_STUBS: [&str; 3] = [
     "deleteBucketAlias",
 ];
 
+/// Phase-5 contract stubs answering 501 once the caller passes its scope and permission
+/// (tested in `phase5_stubs.rs`). W2-SSE, W2-WEBHOOKS, W2-HOOK-ADMIN and W2-EGRESS each replace
+/// their operations with rows when they implement them.
+const PHASE_5_STUBS: [&str; 19] = [
+    "watchChanges",
+    "listWebhooks",
+    "createWebhook",
+    "getWebhook",
+    "updateWebhook",
+    "deleteWebhook",
+    "listWebhookDeliveries",
+    "replayWebhook",
+    "uploadHookComponent",
+    "listHookComponents",
+    "getHookComponent",
+    "testHookComponent",
+    "listHookRuns",
+    "listHookBindings",
+    "createHookBinding",
+    "updateHookBinding",
+    "deleteHookBinding",
+    "getEgressAllowlist",
+    "putEgressAllowlist",
+];
+
 /// Every operation of the OpenAPI document is in a table above, token-addressed or a stub.
 #[test]
 fn every_operation_has_a_row() {
@@ -1694,6 +1719,7 @@ fn every_operation_has_a_row() {
     ]);
     covered.extend(TOKEN_ADDRESSED);
     covered.extend(PHASE_4A_STUBS);
+    covered.extend(PHASE_5_STUBS);
     let mut missing = Vec::new();
     for item in doc["paths"].as_object().unwrap().values() {
         for op in item.as_object().unwrap().values() {

@@ -12,6 +12,7 @@
 //! - `fakes` (feature `fakes`): in-memory implementations of every port.
 //! - `rebac_contract` (feature `fakes`): the contract suite every `RebacPort` adapter passes.
 //! - [`credentials`]: who an S3 or WebDAV credential acts as (phase 4a).
+//! - [`webhooks`]: webhook signing secrets (phase 5).
 
 pub mod audit;
 pub mod auth;
@@ -22,12 +23,14 @@ pub mod credentials;
 pub mod error;
 pub mod jobs;
 pub mod metadata_schemas;
+mod not_wired;
 pub mod outbox;
 pub mod ports;
 #[cfg(any(test, feature = "fakes"))]
 pub mod rebac_contract;
 pub mod uow;
 pub mod usecases;
+pub mod webhooks;
 
 #[cfg(any(test, feature = "fakes"))]
 pub mod fakes;

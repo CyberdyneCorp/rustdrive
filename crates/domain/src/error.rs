@@ -94,6 +94,18 @@ pub enum DomainError {
     /// A query names a field the filter language does not have.
     #[error("unknown field")]
     UnknownField,
+    /// A webhook target URL or filter breaks its rules (400, phase 5 C8).
+    #[error("invalid webhook: {0}")]
+    InvalidWebhook(&'static str),
+    /// A webhook filter names a kind the change feed does not show to readers (400, C8).
+    #[error("webhooks cannot deliver `{0}` events")]
+    UndeliverableKind(&'static str),
+    /// A hook binding filter or priority breaks its rules (400, phase 5 C19).
+    #[error("invalid hook binding: {0}")]
+    InvalidHookBinding(&'static str),
+    /// An egress allowlist entry that is not a host name or `*.suffix` (400, C6).
+    #[error("invalid egress allowlist: {0}")]
+    InvalidAllowlist(&'static str),
 }
 
 /// Why an anchor is invalid (annotations spec): each is 422 `invalid_anchor`.

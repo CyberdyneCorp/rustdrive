@@ -14,7 +14,7 @@ describe('loadServices', () => {
 
 	afterEach(() => vi.unstubAllGlobals());
 
-	it('wires the preview services and a client for every phase-3 area and access keys', async () => {
+	it('wires the preview services and a client for every phase-3 area, access keys, webhooks and hooks', async () => {
 		const di = await import('./di');
 		const { SessionExpiredError } = await import('./models/auth/AuthService');
 
@@ -37,6 +37,9 @@ describe('loadServices', () => {
 		// Every phase-3 area is mapped to the API: without a session each call fails on the
 		// token, before any request.
 		for (const call of calls) await expect(call()).rejects.toBeInstanceOf(SessionExpiredError);
+		// Phase 5: contract stubs until their HTTP calls land.
+		await expect(app.webhooks.list()).rejects.toMatchObject({ status: 501 });
+		await expect(app.hooks.bindings()).rejects.toMatchObject({ status: 501 });
 		// The only fetch was the runtime config.
 		expect(fetch).toHaveBeenCalledOnce();
 	});

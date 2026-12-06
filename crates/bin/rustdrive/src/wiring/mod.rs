@@ -19,6 +19,10 @@ pub mod rate_limiter;
 pub mod virus_scan;
 // Phase 4a.
 pub mod credentials;
+// Phase 5.
+pub mod egress;
+pub mod hooks;
+pub mod webhooks;
 
 use std::sync::Arc;
 
@@ -27,7 +31,6 @@ use rustdrive_application::content::ContentKeys;
 use rustdrive_application::metadata_schemas::JsonSchemaValidator;
 use rustdrive_application::ports::BlobStore;
 use rustdrive_application::ports::clock::SystemClock;
-use rustdrive_application::ports::hook_runner::AcceptAll;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::usecases::tenancy::Provisioner;
@@ -52,7 +55,7 @@ pub fn app_state(
         keys: ContentKeys::new(kms.clone()),
         kms,
         audit: audit::audit_log(config),
-        hooks: Arc::new(AcceptAll),
+        hooks: hooks::hook_runner(config),
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
         relationships: outbox::relationships(config, db, graph),

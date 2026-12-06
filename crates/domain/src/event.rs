@@ -34,8 +34,8 @@ pub enum FeedVisibility {
 
 macro_rules! event_kinds {
     ($($variant:ident => $name:literal, $visibility:ident, $audited:literal;)*) => {
-        /// Every event kind phases 1 to 3 write. The wire name is stable.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        /// Every event kind phases 1 to 5 write. The wire name is stable.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum EventKind {
             $($variant,)*
         }
@@ -148,6 +148,22 @@ event_kinds! {
     // Phase 4b (C5): an MCP tool call outside the token's scopes. Names the tool, the scope it
     // needs and the reason; nothing else ran.
     McpToolDenied => "mcp.tool_denied", Hidden, true;
+    // Phase 5 (C12): webhook, egress and hook administration is audited and never in the
+    // feed; an update carries `changes` of what it changed. Hook runs are in the feed for
+    // readers of the file (or, for a rejected new file, of its target folder, with `name`)
+    // and name binding, component, version, trigger, outcome and reason, never hook output.
+    WebhookCreated => "webhook.created", Hidden, true;
+    WebhookUpdated => "webhook.updated", Hidden, true;
+    WebhookDeleted => "webhook.deleted", Hidden, true;
+    WebhookDisabled => "webhook.disabled", Hidden, true;
+    WebhookReplayed => "webhook.replayed", Hidden, true;
+    TenantEgressUpdated => "tenant.egress_updated", Hidden, true;
+    HookUploaded => "hook.uploaded", Hidden, true;
+    HookBindingCreated => "hook_binding.created", Hidden, true;
+    HookBindingUpdated => "hook_binding.updated", Hidden, true;
+    HookBindingDeleted => "hook_binding.deleted", Hidden, true;
+    HookCompleted => "hook.completed", Readers, false;
+    HookFailed => "hook.failed", Readers, false;
 }
 
 impl fmt::Display for EventKind {
@@ -397,6 +413,31 @@ mod tests {
         assert_eq!(EventKind::parse("mcp.tool_denied"), Some(k));
         assert!(k.always_audited());
         assert_eq!(k.feed_visibility(), FeedVisibility::Hidden);
+    }
+
+    #[test]
+    fn phase_five_kinds_follow_decision_c12() {
+        for name in [
+            "webhook.created",
+            "webhook.updated",
+            "webhook.deleted",
+            "webhook.disabled",
+            "webhook.replayed",
+            "tenant.egress_updated",
+            "hook.uploaded",
+            "hook_binding.created",
+            "hook_binding.updated",
+            "hook_binding.deleted",
+        ] {
+            let kind = EventKind::parse(name).unwrap();
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden, "{name}");
+            assert!(kind.always_audited(), "{name}");
+        }
+        for name in ["hook.completed", "hook.failed"] {
+            let kind = EventKind::parse(name).unwrap();
+            assert_eq!(kind.feed_visibility(), FeedVisibility::Readers, "{name}");
+            assert!(!kind.always_audited(), "{name}");
+        }
     }
 
     #[test]

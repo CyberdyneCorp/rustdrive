@@ -19,7 +19,13 @@ members = [
     "crates/interfaces/s3",
     "crates/interfaces/webdav",
     "crates/interfaces/mcp",
+    "crates/adapters/hooks-protocol",
+    "crates/adapters/hooks-wasmtime",
+    "crates/adapters/hooks-client",
+    "crates/adapters/egress",
 ]
+# WebAssembly hook components (wasm32-wasip2), built one by one by scripts/build_hooks.sh.
+exclude = ["examples/hooks", "crates/adapters/hooks-wasmtime/tests/fixtures"]
 
 [workspace.package]
 version = "0.1.0"
@@ -123,6 +129,20 @@ dav-server = { version = "0.12.0", default-features = false, features = ["proppa
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-streamable-http-server"] }
 schemars = { version = "1.2.3", features = ["uuid1"] }
 indicatif = "0.18.6"
+# Phase 5 (events and hooks). wasmtime 49 is the newest release whose rust-version (1.96.0)
+# matches the workspace's; 50 and later need 1.97. Only the features the sandbox uses: the
+# component model, cranelift, async host calls, fuel and epochs (always built in); no GC
+# proposals, no pooling allocator, no on-disk cache. The hooks role links `wasi:cli`,
+# `wasi:io`, `wasi:clocks` and `wasi:random` from wasmtime-wasi's preview 2 only.
+rustdrive-hooks-protocol = { version = "0.1.0", path = "crates/adapters/hooks-protocol" }
+rustdrive-hooks-wasmtime = { version = "0.1.0", path = "crates/adapters/hooks-wasmtime" }
+rustdrive-hooks-client = { version = "0.1.0", path = "crates/adapters/hooks-client" }
+rustdrive-egress = { version = "0.1.0", path = "crates/adapters/egress" }
+wasmtime = { version = "=49.0.7", default-features = false, features = ["anyhow", "async", "cranelift", "component-model", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "=49.0.7", default-features = false, features = ["p2"] }
+tokio-util = { version = "0.7.20", features = ["codec"] }
+# Dev-only: checks the webhook signatures against the reference implementation.
+standardwebhooks = "1.4.2"
 
 [workspace.lints.cargo]
 # Phase-1 dependencies are declared up front so parallel streams never edit this file; crates

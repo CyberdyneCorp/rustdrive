@@ -15,10 +15,11 @@
 //! - **Retention**: [`purge::EventPurge`] deletes events past the window.
 
 pub mod purge;
+pub mod watch;
 
 use std::collections::BTreeSet;
 
-use rustdrive_domain::{Access, DriveId, Event, EventSeq, NodeId, Timestamp};
+use rustdrive_domain::{Access, DriveId, Event, EventKind, EventSeq, NodeId, Timestamp};
 
 use crate::context::RequestContext;
 use crate::error::AppError;
@@ -40,6 +41,9 @@ pub struct ListChanges {
     pub drive: Option<DriveId>,
     /// Clamped to `1..=MAX_PAGE_SIZE`.
     pub limit: u16,
+    /// Only these kinds (phase 5, `GET /v1/changes/watch?kinds=`); `None` for every kind.
+    /// Other kinds are skipped like hidden events: the position still advances past them.
+    pub kinds: Option<BTreeSet<EventKind>>,
 }
 
 /// A place in the feed and how old it is.
@@ -98,10 +102,20 @@ pub async fn list_changes(
     }
     while let Some(after) = page.resume_from() {
         let batch = read_batch(s, ctx, &visibility, after, up_to).await?;
-        let shown = visibility.filter(s, ctx, &batch).await?;
+        let mut shown = visibility.filter(s, ctx, &batch).await?;
+        if let Some(kinds) = &cmd.kinds {
+            keep_kinds(kinds, &batch, &mut shown);
+        }
         page.add(batch, &shown);
     }
     Ok(page.finish())
+}
+
+/// Hides the events of `batch` whose kind is not in `kinds`.
+fn keep_kinds(kinds: &BTreeSet<EventKind>, batch: &[Event], shown: &mut [bool]) {
+    for (event, shown) in batch.iter().zip(shown.iter_mut()) {
+        *shown &= kinds.contains(&event.kind);
+    }
 }
 
 /// Events read per round, whatever the page size, so a small page over a hidden backlog does

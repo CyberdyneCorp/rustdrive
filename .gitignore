@@ -10,3 +10,7 @@ __pycache__/
 *.pyc
 /deploy/.env*.tmp
 /.compat
+# Hook components (scripts/build_hooks.sh): each crate's target directory and the output.
+/build
+/examples/hooks/*/target
+/crates/adapters/hooks-wasmtime/tests/fixtures/*/target

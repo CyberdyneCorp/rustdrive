@@ -32,6 +32,10 @@ pub mod dav_locks;
 pub mod locks;
 pub mod object_paths;
 pub mod s3_multipart;
+// Phase 5 (events, webhooks and upload hooks).
+pub mod egress;
+pub mod hooks;
+pub mod webhooks;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,7 +55,7 @@ use metadata::MetadataSettings;
 use search::SearchSettings;
 
 /// Behavior settings the use cases need (from the `drive`, `upload`, `changes`, `api`, `audit`,
-/// `kms`, `file_requests`, `metadata` and `search` config sections).
+/// `kms`, `file_requests`, `metadata`, `search`, `hooks` and `webhooks` config sections).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// Folder levels allowed below a drive root.
@@ -78,6 +82,10 @@ pub struct Settings {
     pub metadata: MetadataSettings,
     /// Search batches, batch cap and scope size.
     pub search: SearchSettings,
+    /// Upload hook limits (phase 5).
+    pub hooks: hooks::HookSettings,
+    /// Webhook dispatch and failure window (phase 5).
+    pub webhooks: webhooks::WebhookSettings,
 }
 
 impl Default for Settings {
@@ -96,6 +104,8 @@ impl Default for Settings {
             file_requests: FileRequestSettings::default(),
             metadata: MetadataSettings::default(),
             search: SearchSettings::default(),
+            hooks: hooks::HookSettings::default(),
+            webhooks: webhooks::WebhookSettings::default(),
         }
     }
 }

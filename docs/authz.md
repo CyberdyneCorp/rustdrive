@@ -26,6 +26,8 @@ Every query of the `AuthzPort` and of every repository is scoped to the caller's
 | `drive.admin.jobs` | List and requeue background jobs | yes | no | no |
 | `drive.admin.groups` | Create and delete groups and change their members (`/v1/admin/groups`, phase 2) | yes | no | no |
 | `drive.admin.metadata_schemas` | Register metadata schemas (`POST /v1/metadata-schemas`, phase 3) | yes | no | no |
+| `drive.webhooks.manage` | Create, update, delete and replay webhook subscriptions (`/v1/webhooks`, phase 5) | yes | no | no |
+| `drive.admin.hooks` | Upload, bind and test upload hooks (`/v1/hooks`, `/v1/hook-bindings`, phase 5) | yes | no | no |
 
 A token's `org_permissions` can grant any of them on top of the table. A caller without the permission gets **403** `forbidden` and an `authz.denied` event (below).
 

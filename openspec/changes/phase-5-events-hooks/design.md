@@ -60,6 +60,51 @@ Phases 1–4 shipped code the decisions above did not assume: the post-commit `N
 | C19–C20 | Lifecycle REST with component bytes in `hook_components`; hook names use `_`; retention singletons for delivery records and hook runs |
 | C21–C25 | `NotWired` accessor defaults until task 7.4; configuration in `config/{hooks,webhooks,egress}.rs`; the web `ChangeFeed` gains SSE behind `ChangeSource`; other clients keep polling; `hooks.yml` and `ssrf.yml` workflows |
 
+### Contracts fixed by W1-CORE
+
+Wave-2 streams build against these shapes; changing one is a wave-1 decision.
+
+**`HookRunner`** (`crates/application/src/ports/hook_runner.rs`):
+
+- `validate(&self, wasm: &[u8]) -> Result<ComponentInfo { world, wit_version }, AppError>`.
+- `run(&self, run: HookRun, host: &dyn HookHost) -> Result<RunReport, AppError>`.
+- `HookRun { tenant, component, hook: HookName, sha256, source: Arc<dyn ComponentSource>, trigger, file: FileInfo { node_id, version_id, name, mime, size, path }, limits: HookLimits { fuel, memory_bytes, budget, max_read_bytes }, allowlist }`. `ComponentSource::wasm()` loads the bytes only when the worker does not have them cached.
+- `HookHost` is caller-side: `read_chunk(offset, len) -> Result<Bytes, String>` and `get_metadata(namespace) -> Result<Option<String>, String>`.
+- `RunReport { outcome, reason, metadata, labels, annotations: Vec<AnnotationWrite { anchor, body }>, logs: Vec<LogLine { level, message }>, fuel, duration, error }`.
+- `NoHooksRole` is the default until task 7.4 wires the hooks client, and stays the adapter on nodes without `hooks.endpoint`. Both `validate` and `run` return `503`: no run is possible, so the answer is undetermined and never an acceptance. A bound pre-commit hook then rejects the upload with the generic reason unless its binding fails open. Uploads without bindings never call the runner.
+
+**Protocol** (`crates/adapters/hooks-protocol`):
+
+- Frames are length-delimited JSON. `PROTOCOL_VERSION` is 1. `MAX_FRAME` is 1 MiB + 64 KiB, and a byte chunk carries at most 768 KiB as base64. Each connection carries one run or one validation.
+- Caller messages: `Hello { version, token }`, `Validate { size }`, `Run { sha256, trigger, file, limits }`, `Component { size }`, `ComponentPart { data }`, `Chunk { data }`, `ChunkError`, `Metadata { doc }`, `MetadataError`, `Fetched { result }`.
+- Worker messages: `Refused { reason }`, `NeedComponent`, `ReadChunk { offset, len }`, `GetMetadata { namespace }`, `HttpFetch { request }`, `Log`, `Done { report }`, `Validated { world, version }`, `Invalid { mismatch }`.
+- The worker never fetches anything itself: the caller performs `HttpFetch` through the egress guard. The worker checks the caller's `Hello` token with a constant-time comparison.
+- `hooks.token` must be at least 32 bytes; a blank value counts as unset, and an empty server token accepts no one. A connection without a `Hello` within 5 s (`ServerSettings::hello_timeout`) is refused and closed. A failed accept is logged and the listener keeps serving.
+
+**WIT** (`wit/rustdrive-hooks.wit`, `rustdrive:hooks@0.1.0`):
+
+- World `upload-hook` imports `host` and exports `pre-commit(file-info) -> verdict` and `post-commit(file-info) -> result<_, string>`.
+- `host` provides `read-chunk`, `get-metadata`, `set-metadata`, `add-label`, `add-annotation`, `http-fetch` and `log`.
+
+**Upload hook point** (`crates/application/src/usecases/hooks`):
+
+- `pre_commit(s, ctx, PreCommitInput { target: &UploadTarget, mime_type, content: HookContent }) -> Result<Accepted { node_id, version_id, writes: Vec<HookWrites { hook, metadata, labels, annotations }> }, AppError>`.
+- `HookContent` is one of `Memory(Bytes)`, `Staged { staged, wrapped_dek, kek_version }` or `Blob(Blob)`.
+- `pre_commit` runs the enabled `pre_commit` bindings whose `HookFilter` matches the upload (target folder lineage, MIME type, size), in priority order then binding ID. A run that fails, or cannot start (`503`, such as without a hooks role), rejects with the generic reason unless the binding fails open.
+- Every upload path calls `pre_commit` after staging and before the commit transaction. That covers simple, streamed and resumable uploads (WebDAV and S3 included), content reuse (S3 `CopyObject`) and file requests. The resulting `Accepted` travels in `NewContent::accepted`. The commit uses its pre-allocated IDs, since the hooks have already seen them.
+- `apply` writes the accepted writes in the commit transaction. Until W2-HOOK-PIPELINE lands, a non-empty write set is `501`. `post_commit::enqueue` adds the `hook.post_commit` job in `record_version`, keyed by version ID.
+
+**Deviations and refinements:**
+
+- File-request uploads run hooks as the request's creator, before the subfolder is created.
+- A content reuse whose source changed while its hooks ran is `409`.
+- WebDAV answers `hook_rejected` with `403`, carrying the reason as `text/plain`; a lock or an outage outranks it in `fs::Exchange`. MCP answers it with a tool error.
+- A webhook `TargetUrl` refuses `\` anywhere and allows only ASCII letters, digits and `.-_:[]` in its authority (no percent-encoding; internationalized hosts in punycode). Its `host()` is then the host every HTTP client connects to.
+- Hook names allow up to 123 characters (`^[a-z][a-z0-9_]{0,122}$`), so that `hook.<name>` fits a metadata namespace.
+- The Rust client gained the phase-5 methods because the operation-coverage tests require one per documented operation. CLI, MCP and TUI still poll (C24).
+- The tenant-isolation sweep gained a `permission` flag. With it, a stranger's `403` from a permission check counts as isolation for permission-gated writes.
+- `rustdrive-hooks-wasmtime` carries the `bindgen!` bindings for the world. `scripts/check_dependency_direction.py` refuses `wasmtime` in any other crate.
+
 ## Risks / Trade-offs
 
 | Risk (register) | Mitigation in this change |

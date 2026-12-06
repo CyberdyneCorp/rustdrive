@@ -1,0 +1,13 @@
+[package]
+name = "rustdrive-egress"
+description = "The egress guard: outbound HTTPS for webhooks and hooks, with SSRF protection and tenant allowlists."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use rustdrive_application::HealthProbe;
+use rustdrive_application::usecases::changes::watch::WatchHub;
 use rustdrive_auth_pyloros::DiscoveryProbe;
 use rustdrive_http::ApiState;
 use rustdrive_postgres::Database;
@@ -67,8 +68,7 @@ type RoleTasks = JoinSet<anyhow::Result<()>>;
 pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> anyhow::Result<()> {
     roles.ensure_available()?;
     config.validate_for(&roles)?;
-    let db = wiring::postgres::database(&config)?;
-    check_schema(&db, migrate_on_start).await?;
+    let db = open_database(&config, &roles, migrate_on_start).await?;
 
     let (stop_tx, stop_rx) = watch::channel(false);
     let lifecycle = Lifecycle {
@@ -77,10 +77,47 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
     };
     // Metrics first, so the endpoint is up by the time the roles report ready.
     let metrics = run_metrics(&config, lifecycle.clone()).await?;
-    let mut tasks = start_roles(&config, &roles, &db, &lifecycle).await?;
+    let mut tasks = match &db {
+        Some(db) => start_roles(&config, &roles, db, &lifecycle).await?,
+        None => JoinSet::new(),
+    };
+    if roles.contains(Role::Hooks) {
+        start_hooks(&config, &lifecycle, &mut tasks).await?;
+    }
     tasks.spawn(metrics.instrument(tracing::info_span!("metrics")));
     wait_for_stop(&mut tasks).await?;
     shut_down(&config, &lifecycle, &stop_tx, tasks).await
+}
+
+/// The database, checked or migrated. The hooks role alone holds none (decision C14 of
+/// phase 5).
+async fn open_database(
+    config: &Config,
+    roles: &RoleSet,
+    migrate_on_start: bool,
+) -> anyhow::Result<Option<Database>> {
+    if roles.iter().all(|role| role == Role::Hooks) {
+        return Ok(None);
+    }
+    let db = wiring::postgres::database(config)?;
+    check_schema(&db, migrate_on_start).await?;
+    Ok(Some(db))
+}
+
+/// Starts the hooks role, which needs no database.
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 0"
+)]
+async fn start_hooks(
+    config: &Config,
+    lifecycle: &Lifecycle,
+    tasks: &mut RoleTasks,
+) -> anyhow::Result<()> {
+    let fut = crate::hooks::run_hooks(config, lifecycle.clone().stopped()).await?;
+    tasks.spawn(fut.instrument(tracing::info_span!("role", role = "hooks")));
+    tracing::info!(role = "hooks", "role started");
+    Ok(())
 }
 
 #[allow(
@@ -121,7 +158,9 @@ async fn start_roles(
                 let fut = crate::mcp::run_mcp(config, db.clone(), draining, stop).await?;
                 tasks.spawn(fut.instrument(span));
             }
-            other => bail!("role `{other}` has no runner"),
+            // Started by `serve`, with or without a database.
+            Role::Hooks => continue,
+            other @ Role::Sites => bail!("role `{other}` has no runner"),
         }
         tracing::info!(role = role.name(), "role started");
     }
@@ -182,6 +221,8 @@ async fn run_api(
     let issuer = config.identity.issuer.as_deref().unwrap_or_default();
     let identity = DiscoveryProbe::new(issuer).context("identity probe")?;
     let app = wiring::app_state(config, &db, blob.clone())?;
+    let bus = wiring::event_bus::event_bus(&db);
+    let hub = WatchHub::new(bus, config.changes.watch_settings());
     let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(db), blob, Arc::new(identity)];
     let health = ApiState {
         probes,
@@ -207,6 +248,7 @@ async fn run_api(
         _ => app,
     };
     let app = rustdrive_http::client_ip::layer(app, trusted_proxies);
+    let app = rustdrive_http::watch::layer(app, hub);
     let app = match cors {
         Some(cors) => app.layer(cors),
         None => app,

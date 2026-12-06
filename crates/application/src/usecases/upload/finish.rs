@@ -25,6 +25,8 @@ use crate::ports::OutboxId;
 use crate::ports::blob_store::UploadId as MultipartId;
 use crate::uow::Tx;
 use crate::usecases::Services;
+use crate::usecases::hooks::content::HookContent;
+use crate::usecases::hooks::pre_commit::{Accepted, PreCommitInput, pre_commit};
 use rustdrive_domain::Upload;
 
 /// A committing upload, read and checked before the blob store work.
@@ -50,22 +52,19 @@ pub(super) async fn complete(
         Err(progress) => return Ok(progress),
     };
     finish_staging(s, &ready).await?;
+    let accepted = run_hooks(s, ctx, &ready).await?;
     let copied = !ready.known;
     if copied {
         copy_staged(&*s.blobs, &ready.staged, &ready.object_key).await?;
     }
-    match commit(s, ctx, &ready, copied).await {
+    match commit(s, ctx, (&ready, &accepted), copied).await {
         Ok((progress, copy_used, delivery)) => {
             if let Some((pending, undo)) = delivery {
                 // On failure the upload is committing again and keeps what it staged, so the
                 // client's retry commits it anew.
                 s.relationships.deliver(ctx.tenant, &pending, &undo).await?;
             }
-            discard(&*s.blobs, &ready.staged.key).await;
-            if copied && !copy_used {
-                // A blob of the same content won; the copy is this upload's alone.
-                discard(&*s.blobs, &ready.object_key).await;
-            }
+            clean_up(s, &ready, copied && !copy_used).await;
             Ok(progress)
         }
         Err(err) => {
@@ -75,6 +74,36 @@ pub(super) async fn complete(
             Err(err)
         }
     }
+}
+
+/// Discards the staged content after a commit, and the copy when a blob of the same content
+/// won (the copy is then this upload's alone).
+async fn clean_up(s: &Services, ready: &Ready, unused_copy: bool) {
+    discard(&*s.blobs, &ready.staged.key).await;
+    if unused_copy {
+        discard(&*s.blobs, &ready.object_key).await;
+    }
+}
+
+/// The pre-commit hooks over the staged content, with no transaction open. A rejection
+/// leaves the upload committing with its staged content, so a retry runs the hooks again.
+/// TODO(W2-HOOK-PIPELINE): abort a rejected upload through the terminate path (C17).
+async fn run_hooks(
+    s: &Services,
+    ctx: &RequestContext,
+    ready: &Ready,
+) -> Result<Accepted, AppError> {
+    let upload = &ready.upload;
+    let input = PreCommitInput {
+        target: &upload.target,
+        mime_type: &upload.mime_type,
+        content: HookContent::Staged {
+            staged: ready.staged.clone(),
+            wrapped_dek: upload.wrapped_dek.clone(),
+            kek_version: upload.kek_version,
+        },
+    };
+    pre_commit(s, ctx, input).await
 }
 
 /// Reads the upload and checks its target in a short transaction. `Err` with its progress if
@@ -158,7 +187,7 @@ type Delivery = (Vec<OutboxId>, RemoveCreated);
 async fn commit(
     s: &Services,
     ctx: &RequestContext,
-    ready: &Ready,
+    (ready, accepted): (&Ready, &Accepted),
     copied: bool,
 ) -> Result<(Progress, bool, Option<Delivery>), AppError> {
     let mut tx = s.uow.begin().await?;
@@ -175,6 +204,7 @@ async fn commit(
         placement,
         blob: &blob,
         mime_type: &upload.mime_type,
+        accepted,
     };
     let (node, _, pending) = record_version(s, ctx, tx.as_mut(), content).await?;
     upload.state = UploadState::Completed;

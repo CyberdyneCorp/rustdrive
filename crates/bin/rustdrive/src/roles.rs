@@ -41,8 +41,7 @@ impl Role {
     /// `None` when this build implements the role; otherwise the roadmap phase that ships it.
     pub fn ships_in(self) -> Option<&'static str> {
         match self {
-            Role::Api | Role::Worker | Role::S3 | Role::Dav | Role::Mcp => None,
-            Role::Hooks => Some("phase 5"),
+            Role::Api | Role::Worker | Role::S3 | Role::Dav | Role::Mcp | Role::Hooks => None,
             Role::Sites => Some("phase 6"),
         }
     }
@@ -151,11 +150,15 @@ mod tests {
     }
 
     #[test]
+    fn the_hooks_role_is_available() {
+        let set: RoleSet = "hooks".parse().unwrap();
+        assert!(set.ensure_available().is_ok());
+    }
+
+    #[test]
     fn later_phase_roles_are_unavailable() {
-        for (input, phase) in [("hooks", "5"), ("sites", "6")] {
-            let set: RoleSet = format!("api,{input}").parse().unwrap();
-            let err = set.ensure_available().unwrap_err().to_string();
-            assert!(err.contains(input) && err.contains(phase), "{err}");
-        }
+        let set: RoleSet = "api,sites".parse().unwrap();
+        let err = set.ensure_available().unwrap_err().to_string();
+        assert!(err.contains("sites") && err.contains('6'), "{err}");
     }
 }

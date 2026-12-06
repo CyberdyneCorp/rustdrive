@@ -43,10 +43,10 @@ fn empty_role_list_fails() {
 
 #[test]
 fn later_phase_role_is_unavailable() {
-    let out = run(&["serve", "--role", "hooks"], &[]);
+    let out = run(&["serve", "--role", "sites"], &[]);
     assert!(!out.status.success());
     let err = stderr(&out);
-    assert!(err.contains("hooks") && err.contains("phase 5"), "{err}");
+    assert!(err.contains("sites") && err.contains("phase 6"), "{err}");
 }
 
 #[test]

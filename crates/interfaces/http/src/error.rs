@@ -112,6 +112,9 @@ pub(crate) fn status_of(code: ErrorCode) -> (StatusCode, WireCode) {
         C::InvalidAnchor => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::InvalidAnchor),
         C::InvalidMention => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::InvalidMention),
         C::Locked => (StatusCode::LOCKED, WireCode::Locked),
+        C::HookRejected => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::HookRejected),
+        C::EgressBlocked => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::EgressBlocked),
+        C::InvalidComponent => (StatusCode::UNPROCESSABLE_ENTITY, WireCode::InvalidComponent),
     }
 }
 

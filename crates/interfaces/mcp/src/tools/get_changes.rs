@@ -52,6 +52,7 @@ pub(super) async fn run(
         after,
         drive: input.drive_id.map(DriveId::from_uuid),
         limit: input.page_size.unwrap_or(DEFAULT_PAGE_SIZE),
+        kinds: None,
     };
     let page = uc::list_changes(&state.services, ctx, &cmd)
         .await

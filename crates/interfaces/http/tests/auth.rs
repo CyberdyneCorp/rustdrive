@@ -469,7 +469,86 @@ fn endpoints() -> Vec<Endpoint> {
     .chain(sharing_endpoints())
     .chain(metadata_endpoints())
     .chain(protocol_endpoints())
+    .chain(phase_five_endpoints())
     .collect()
+}
+
+const WEBHOOK: &str = "/v1/webhooks/0190a5e0-0000-7000-8000-00000000000d";
+const HOOK: &str = "/v1/hooks/0190a5e0-0000-7000-8000-00000000000e";
+const BINDING: &str = "/v1/hook-bindings/0190a5e0-0000-7000-8000-00000000000f";
+
+/// The phase-5 endpoints (contract stubs until their wave-2 streams land): webhook writes need
+/// `drive.webhooks.manage`, the egress allowlist the admin role.
+fn phase_five_endpoints() -> Vec<Endpoint> {
+    use Method as M;
+    use Permission as P;
+    use Scope::{Admin as SA, Read as SR, Write as SW};
+    let admin_only = [true, false, false];
+    vec![
+        ep(M::GET, "/v1/changes/watch", SR),
+        ep(M::GET, "/v1/webhooks", SR),
+        ep(M::POST, "/v1/webhooks", SW)
+            .json(r#"{"targetUrl":"https://hooks.example.com/rd"}"#)
+            .needs(P::ManageWebhooks, admin_only),
+        ep(M::GET, WEBHOOK, SR),
+        ep(M::PATCH, WEBHOOK, SW)
+            .json(r#"{"active":false}"#)
+            .needs(P::ManageWebhooks, admin_only),
+        ep(M::DELETE, WEBHOOK, SW).needs(P::ManageWebhooks, admin_only),
+        ep(
+            M::GET,
+            "/v1/webhooks/0190a5e0-0000-7000-8000-00000000000d/deliveries",
+            SR,
+        ),
+        ep(
+            M::POST,
+            "/v1/webhooks/0190a5e0-0000-7000-8000-00000000000d/replay?from=abc",
+            SW,
+        )
+        .needs(P::ManageWebhooks, admin_only),
+        ep(M::GET, "/v1/admin/egress-allowlist", SA).roles(admin_only),
+        ep(M::PUT, "/v1/admin/egress-allowlist", SA)
+            .json(r#"{"hosts":null}"#)
+            .roles(admin_only),
+    ]
+    .into_iter()
+    .chain(hook_endpoints())
+    .collect()
+}
+
+/// The phase-5 hook component and binding endpoints: `drive.admin.hooks`.
+fn hook_endpoints() -> Vec<Endpoint> {
+    use Method as M;
+    use Permission as P;
+    use Scope::Admin as SA;
+    let admin_only = [true, false, false];
+    vec![
+        ep(M::POST, "/v1/hooks?name=invoice_check", SA).needs(P::AdminHooks, admin_only),
+        ep(M::GET, "/v1/hooks", SA).needs(P::AdminHooks, admin_only),
+        ep(M::GET, HOOK, SA).needs(P::AdminHooks, admin_only),
+        ep(
+            M::POST,
+            "/v1/hooks/0190a5e0-0000-7000-8000-00000000000e/test?name=a.pdf",
+            SA,
+        )
+        .needs(P::AdminHooks, admin_only),
+        ep(
+            M::GET,
+            "/v1/hooks/0190a5e0-0000-7000-8000-00000000000e/runs",
+            SA,
+        )
+        .needs(P::AdminHooks, admin_only),
+        ep(M::GET, "/v1/hook-bindings", SA).needs(P::AdminHooks, admin_only),
+        ep(M::POST, "/v1/hook-bindings", SA)
+            .json(
+                r#"{"componentId":"0190a5e0-0000-7000-8000-00000000000e","trigger":"pre_commit"}"#,
+            )
+            .needs(P::AdminHooks, admin_only),
+        ep(M::PATCH, BINDING, SA)
+            .json(r#"{"enabled":true}"#)
+            .needs(P::AdminHooks, admin_only),
+        ep(M::DELETE, BINDING, SA).needs(P::AdminHooks, admin_only),
+    ]
 }
 
 /// The authenticated phase-4a endpoints: access keys and bucket aliases. Guests create no

@@ -1,0 +1,13 @@
+[package]
+name = "rustdrive-hooks-client"
+description = "The HookRunner adapter: runs upload hooks on the hooks role over the hooks protocol."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

@@ -75,5 +75,57 @@ class McpStaysOnTheCore(unittest.TestCase):
         )
 
 
+class HooksKeepWasmtimeOffTheApiNodes(unittest.TestCase):
+    KINDS = {
+        "rustdrive-hooks-protocol": "adapter",
+        "rustdrive-hooks-wasmtime": "adapter",
+        "rustdrive-hooks-client": "adapter",
+        "rustdrive-egress": "adapter",
+    }
+
+    def test_both_ends_may_share_the_protocol(self) -> None:
+        graph = {
+            "rustdrive-hooks-protocol": (set(), {"serde", "tokio-util"}),
+            "rustdrive-hooks-wasmtime": ({"rustdrive-hooks-protocol"}, {"wasmtime"}),
+            "rustdrive-hooks-client": (
+                {"rustdrive-application", "rustdrive-hooks-protocol"},
+                {"rustdrive-application", "rustdrive-hooks-protocol"},
+            ),
+        }
+        self.assertEqual(violations(graph, self.KINDS), [])
+
+    def test_the_hooks_role_may_not_reach_the_use_cases(self) -> None:
+        graph = {"rustdrive-hooks-wasmtime": ({"rustdrive-application"}, {"wasmtime"})}
+        found = violations(graph, self.KINDS)
+        self.assertEqual(
+            found, ["rustdrive-hooks-wasmtime must not depend on ['rustdrive-application']"]
+        )
+
+    def test_only_the_hooks_role_links_wasmtime(self) -> None:
+        graph = {
+            "rustdrive-hooks-client": ({"rustdrive-application"}, {"wasmtime"}),
+            "rustdrive-http": (set(), {"wasmtime-wasi"}),
+        }
+        found = violations(graph, self.KINDS)
+        self.assertEqual(
+            found,
+            [
+                "rustdrive-hooks-client must not depend on wasmtime",
+                "rustdrive-http must not depend on wasmtime",
+            ],
+        )
+
+    def test_the_egress_guard_may_not_use_another_adapter(self) -> None:
+        graph = {"rustdrive-egress": ({"rustdrive-application", "rustdrive-hooks-client"}, set())}
+        found = violations(graph, self.KINDS)
+        self.assertEqual(
+            found,
+            [
+                "rustdrive-egress must not depend on ['rustdrive-hooks-client']",
+                "rustdrive-egress must not depend on adapters ['rustdrive-hooks-client']",
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

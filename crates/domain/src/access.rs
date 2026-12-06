@@ -71,16 +71,23 @@ pub enum Permission {
     AdminGroups,
     /// Register metadata JSON Schemas (decision C13).
     AdminMetadataSchemas,
+    /// Create, change, delete and replay webhook subscriptions (phase 5 C7). Admins hold it;
+    /// organizations grant it to members through `org_permissions`.
+    ManageWebhooks,
+    /// Upload, test and bind upload hooks (phase 5 C7).
+    AdminHooks,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 6] = [
+    pub const ALL: [Permission; 8] = [
         Permission::CreateSharedDrive,
         Permission::AdminAudit,
         Permission::AdminKeys,
         Permission::AdminJobs,
         Permission::AdminGroups,
         Permission::AdminMetadataSchemas,
+        Permission::ManageWebhooks,
+        Permission::AdminHooks,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -91,6 +98,8 @@ impl Permission {
             Permission::AdminJobs => "drive.admin.jobs",
             Permission::AdminGroups => "drive.admin.groups",
             Permission::AdminMetadataSchemas => "drive.admin.metadata_schemas",
+            Permission::ManageWebhooks => "drive.webhooks.manage",
+            Permission::AdminHooks => "drive.admin.hooks",
         }
     }
 }
@@ -178,6 +187,14 @@ mod tests {
             assert_eq!(p.to_string().parse::<Permission>().unwrap(), p);
         }
         assert!("drive.unknown".parse::<Permission>().is_err());
+        assert_eq!(
+            "drive.webhooks.manage".parse::<Permission>(),
+            Ok(Permission::ManageWebhooks)
+        );
+        assert_eq!(
+            "drive.admin.hooks".parse::<Permission>(),
+            Ok(Permission::AdminHooks)
+        );
     }
 
     #[test]

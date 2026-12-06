@@ -233,6 +233,15 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_rejection_is_a_tool_error_with_the_hooks_reason() {
+        let result = app_error(&AppError::hook_rejected("missing invoice number"));
+        assert_eq!(result.is_error, Some(true));
+        let body = result.structured_content.unwrap_or_default();
+        assert_eq!(body["code"], "hook_rejected");
+        assert_eq!(body["detail"], "missing invoice number");
+    }
+
+    #[test]
     fn arguments_of_the_wrong_shape_are_a_tool_error() {
         let parsed = parse::<crate::inputs::ReadFileInput>(JsonObject::new());
         let result = parsed.err().map(|r| text_of(&r)).unwrap_or_default();
