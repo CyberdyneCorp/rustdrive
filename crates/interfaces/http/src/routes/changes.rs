@@ -88,14 +88,14 @@ pub(crate) async fn list_changes(
 ///
 /// A cursor is bound to the tenant only, not to `driveId`: positions are global, so a client
 /// may change its drive filter between calls.
-struct Cursors {
+pub(super) struct Cursors {
     tokens: PageTokens,
     retention: Duration,
     now: Timestamp,
 }
 
 impl Cursors {
-    fn new(app: &AppState, tokens: PageTokens) -> Self {
+    pub(super) fn new(app: &AppState, tokens: PageTokens) -> Self {
         let retention = app.services.settings.event_retention;
         Self {
             tokens: tokens.with_ttl(retention),
@@ -116,7 +116,7 @@ impl Cursors {
             .sign(ctx.tenant, &Self::binding(), &cursor, at)?)
     }
 
-    fn verify(&self, ctx: &RequestContext, token: &str) -> ApiResult<EventSeq> {
+    pub(super) fn verify(&self, ctx: &RequestContext, token: &str) -> ApiResult<EventSeq> {
         let cursor = self
             .tokens
             .verify(ctx.tenant, &Self::binding(), token, self.now)

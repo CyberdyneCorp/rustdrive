@@ -117,7 +117,8 @@ impl Harness {
             draining: Arc::new(AtomicBool::new(false)),
             probe_timeout: Duration::from_secs(1),
         };
-        router(health, self.state.clone())
+        let egress = Arc::new(rustdrive_application::fakes::FakeEgress::default());
+        rustdrive_http::egress::layer(router(health, self.state.clone()), egress)
     }
 
     /// Probe routes that echo the context the extractors build.
