@@ -24,6 +24,8 @@ members = [
     "crates/adapters/hooks-client",
     "crates/adapters/egress",
 ]
+# WebAssembly hook components (wasm32-wasip2), built one by one by scripts/build_hooks.sh.
+exclude = ["examples/hooks", "crates/adapters/hooks-wasmtime/tests/fixtures"]
 
 [workspace.package]
 version = "0.1.0"

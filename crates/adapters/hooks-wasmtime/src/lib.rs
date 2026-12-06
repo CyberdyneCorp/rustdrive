@@ -4,6 +4,7 @@
 //! store, KMS or identity settings and never writes anything.
 //!
 //! Modules (W2-HOOK-RUNTIME fills those marked as skeletons):
+//! - [`bindings`]: the generated bindings of the WIT world.
 //! - [`engine`]: the shared wasmtime `Engine` (component model, cranelift, fuel, epochs).
 //! - [`limits`]: the per-run `ResourceLimiter` and epoch deadline (skeleton).
 //! - [`wasi`]: the WASI preview-2 subset linked into every run (skeleton).
@@ -12,6 +13,7 @@
 //! - [`cache`]: compiled components by SHA-256 (skeleton).
 //! - [`server`]: the listener and the `Hello` token check.
 
+pub mod bindings;
 pub mod cache;
 pub mod engine;
 pub mod host;

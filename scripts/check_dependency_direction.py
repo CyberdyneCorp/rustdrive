@@ -18,6 +18,12 @@ Rules, read from `cargo metadata`:
   the protocols reach storage through the use cases, never an adapter (phase 4a).
 - rustdrive-cli depends on no workspace crate but rustdrive-client, and rustdrive-mcp (an
   interface) only on rustdrive-application, rustdrive-domain and rustdrive-api-types (phase 4b).
+- Phase 5 (decisions C5, C14, C16): rustdrive-hooks-protocol (the hooks wire format) depends on
+  no workspace crate and is the one adapter other adapters may use. rustdrive-hooks-wasmtime
+  (the hooks role) uses only the protocol and rustdrive-domain: it never reaches the use cases,
+  storage or keys. rustdrive-hooks-client and rustdrive-egress use only rustdrive-application,
+  rustdrive-domain and (the client) the protocol. Only rustdrive-hooks-wasmtime depends on
+  wasmtime, so API nodes never parse untrusted WebAssembly.
 
 Usage: scripts/check_dependency_direction.py [--manifest-path Cargo.toml]
 """
@@ -28,6 +34,10 @@ import sys
 from pathlib import Path
 
 MAY_USE_ADAPTERS = {"rustdrive"}
+# Adapters every crate may use: a wire format shared by both ends of a connection.
+SHARED_ADAPTERS = {"rustdrive-hooks-protocol"}
+# The only crate that may link wasmtime (besides the binary, through it).
+MAY_USE_WASMTIME = {"rustdrive-hooks-wasmtime"}
 ALLOWED_CORE = {
     "rustdrive-domain": set(),
     "rustdrive-application": {"rustdrive-domain", "rustdrive-crypto"},
@@ -37,6 +47,14 @@ ALLOWED_CORE = {
     "rustdrive-webdav": {"rustdrive-domain", "rustdrive-application"},
     "rustdrive-cli": {"rustdrive-client"},
     "rustdrive-mcp": {"rustdrive-application", "rustdrive-domain", "rustdrive-api-types"},
+    "rustdrive-hooks-protocol": set(),
+    "rustdrive-hooks-wasmtime": {"rustdrive-hooks-protocol", "rustdrive-domain"},
+    "rustdrive-hooks-client": {
+        "rustdrive-application",
+        "rustdrive-domain",
+        "rustdrive-hooks-protocol",
+    },
+    "rustdrive-egress": {"rustdrive-application", "rustdrive-domain"},
 }
 
 
@@ -75,7 +93,7 @@ def violations(graph, kinds):
             extra = normal - ALLOWED_CORE[crate]
             if extra:
                 found.append(f"{crate} must not depend on {sorted(extra)}")
-        uses_adapters = normal & adapters
+        uses_adapters = (normal & adapters) - SHARED_ADAPTERS
         if uses_adapters and crate not in MAY_USE_ADAPTERS:
             found.append(f"{crate} must not depend on adapters {sorted(uses_adapters)}")
         uses_interfaces = normal & interfaces
@@ -83,6 +101,8 @@ def violations(graph, kinds):
             found.append(f"{crate} must not depend on interfaces {sorted(uses_interfaces)}")
         if crate == "rustdrive-cli" and pulls_in_termite(every):
             found.append("rustdrive-cli must not depend on Termite")
+        if crate not in MAY_USE_WASMTIME and any(n.startswith("wasmtime") for n in every):
+            found.append(f"{crate} must not depend on wasmtime")
     return found
 
 
