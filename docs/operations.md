@@ -32,7 +32,7 @@ One binary runs every role. Each node is stateless, so roles scale independently
 | `s3` | Available, in progress (phase 4a) | S3-compatible API on `s3.listen`. Anonymous requests get `403 AccessDenied`. Until access keys land (`/v1/access-keys` answers `501`), every signed request gets `503 ServiceUnavailable`: no credential can be verified |
 | `dav` | Available, in progress (phase 4a) | WebDAV under `/dav` on `dav.listen`, HTTP Basic with an app password (Class 1: browse, GET with `Range`, PUT as a new version, DELETE to the trash, MKCOL, COPY, MOVE, dead properties in `dav.props`; `Depth: infinity` refused). MOVE and COPY are checked whole before an existing destination is replaced (it goes to the trash as one entry), so a refused request changes nothing; COPY of a folder copies its subtree in one step and keeps its confidential flag (a `Depth: 0` COPY of a confidential folder is `403`). The request ID follows the API rule: a plain client `X-Request-Id` of up to 64 characters, else a generated one. A request must arrive through an `api.trusted_proxies` peer with `X-Forwarded-Proto: https`, else `403`, unless `dav.allow_insecure_http` is set. Until app passwords land, a request with Basic credentials gets `503`; LOCK is not offered until WebDAV locks land |
 | `mcp` | Available | MCP at `/mcp` (streamable HTTP, stateless) and its protected-resource document, `/healthz`, `/readyz`, on `mcp.listen` (see [MCP](#mcp)) |
-| `hooks` | Phase 5 | WebAssembly upload hooks |
+| `hooks` | Available, in progress (phase 5) | The WebAssembly sandbox for upload hooks on `hooks.listen`. It needs only `hooks.*` (no database, blob store, KMS or identity) and refuses to start without `hooks.token`. Until the runtime lands every request is refused, so with `hooks.endpoint` unset every upload is accepted |
 | `sites` | Phase 6 | Published static sites |
 
 An unknown role, an empty list, or a role from a later phase stops the process before it binds any port.
@@ -104,6 +104,9 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `upload.max_bytes` | `1099511627776` | | Largest resumable upload (1 TiB), advertised as `Tus-Max-Size` |
 | `upload.expiry_hours` | `24` | | Hours an unfinished resumable upload lives before it is removed |
 | `changes.retention_days` | `30` | | Days a change-feed cursor stays valid (older ones get 410); the `changes.purge` singleton deletes events a day after that ([change feed](api/changes.md#retention)) |
+| `changes.watch_keepalive_seconds` | `20` | | Seconds between keepalive comments on an idle `GET /v1/changes/watch` stream. From `1` to `300`; a value outside stops startup |
+| `changes.watch_max_streams_per_principal` | `10` | | Change streams one principal may hold open on one api node; one more answers 429 `rate_limited`. From `1` to `1000` |
+| `changes.watch_max_seconds` | `900` | | Longest a change stream stays open before the server ends it; the client reconnects with `Last-Event-ID`. From `10` to `86400` |
 | `jobs.concurrency` | `4` | | Jobs one worker process runs at once |
 | `jobs.lease_seconds` | `60` | | How long a claimed job is leased before another worker may take it |
 | `jobs.poll_interval_ms` | `1000` | | Pause between polls of an empty queue |
@@ -160,6 +163,24 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `mcp.resource_url` | | mcp | Public URL of `/mcp`, such as `https://drive.example.com/mcp`: the `resource` of the role's protected-resource document, whose URL every 401 names. Its path must be `/mcp`, the path the role serves; another path stops startup |
 | `mcp.read_chunk_bytes` | `262144` | | Most bytes `read_file` returns per call (cut back to a UTF-8 boundary). From `1` to `4194304`; a value outside stops startup |
 | `mcp.read_max_file_bytes` | `10485760` | | Largest file `read_file` reads without an explicit range; at least `mcp.read_chunk_bytes` |
+| `webhooks.dispatch_interval_ms` | `1000` | | Pause between runs of the `webhooks.dispatch` singleton, which turns new events into webhook deliveries. From `10` to `60000` |
+| `webhooks.failure_window_hours` | `24` | | A subscription whose deliveries all failed for this long is disabled (`disabledReason: failing`). From `1` to `720` |
+| `egress.timeout_seconds` | `10` | | Total deadline of one outbound request (webhook delivery or hook `http-fetch`): connect, send and read. From `1` to `120` |
+| `egress.max_response_bytes` | `1048576` | | Largest response body an outbound request reads; a longer one fails. From `1` to `67108864` |
+| `egress.allow_private_targets` | `false` | | Lets outbound requests reach private, loopback and link-local addresses. Development only: it opens an SSRF path; the roles log a warning at startup while it is set |
+| `egress.allow_http` | `false` | | Lets outbound requests use plain `http`. Development only, warned at startup like `egress.allow_private_targets` |
+| `hooks.listen` | `127.0.0.1:7070` | | Address the hooks role listens on. Keep it on a private network: `hooks.token` is its only guard |
+| `hooks.endpoint` | | | `host:port` where the other roles reach the hooks role. Unset, no hook runs: every upload is accepted and registering a component answers 503 |
+| `hooks.token` | | hooks; any role with `hooks.endpoint` | Shared secret callers present to the hooks role (secret). The hooks role refuses to start without it |
+| `hooks.token_file` | | | File holding `hooks.token` |
+| `hooks.fuel_per_run` | `5000000000` | | WebAssembly fuel one run may burn before it ends as `fuel_exhausted` |
+| `hooks.memory_bytes` | `67108864` | | Linear memory one run may grow to (64 MiB). From 1 MiB to 4 GiB |
+| `hooks.pre_commit_budget_ms` | `2000` | | Wall-clock budget of one pre-commit run, which the upload waits for; past it the run ends as `timeout`. From `1` to `60000` |
+| `hooks.post_commit_budget_ms` | `30000` | | Wall-clock budget of one post-commit run. From `1` to `600000` |
+| `hooks.max_read_bytes` | `16777216` | | Most bytes of the file one run may read (16 MiB) |
+| `hooks.max_component_bytes` | `16777216` | | Largest component a tenant may register (16 MiB); a larger one is 413. From `1` to 256 MiB |
+| `hooks.compiled_cache_entries` | `64` | | Compiled components the hooks role keeps in memory |
+| `hooks.run_retention_days` | `30` | | Days a hook run record is kept before the `hooks.run_retention` singleton deletes it. From `1` to `3650` |
 
 ## Health and readiness
 

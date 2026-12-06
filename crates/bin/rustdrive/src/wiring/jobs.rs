@@ -70,6 +70,9 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
         super::postgres::unit_of_work(db),
         Arc::new(SystemClock),
     )))?;
+    // Phase 5: each stream fills its own wiring file.
+    super::webhooks::register(registry, config, db)?;
+    super::hooks::register(registry, config, db)?;
     Ok(())
 }
 

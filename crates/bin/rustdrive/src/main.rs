@@ -2,6 +2,7 @@
 
 mod admin;
 mod config;
+mod hooks;
 mod logging;
 mod mcp;
 mod protocols;

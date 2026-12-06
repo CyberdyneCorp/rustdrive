@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use rustdrive_application::Settings;
 use rustdrive_application::audit::{CheckpointPolicy, DEFAULT_BATCH, VerifyPolicy};
+use rustdrive_application::usecases::changes::watch::WatchSettings;
 use rustdrive_application::usecases::file_requests::FileRequestSettings;
 use rustdrive_application::usecases::links::{LinkSettings, PasswordChecks};
 use rustdrive_application::usecases::metadata::MetadataSettings;
@@ -35,6 +36,15 @@ pub use dav::DavConfig;
 pub use s3::S3Config;
 pub mod mcp;
 
+// Phase 5: upload hooks, webhooks and the egress guard (decision C22).
+mod egress;
+mod hooks;
+mod webhooks;
+
+pub use egress::EgressConfig;
+pub use hooks::HooksConfig;
+pub use webhooks::WebhooksConfig;
+
 use mcp::McpConfig;
 
 /// Settings that hold secrets. They may not appear in the TOML file.
@@ -46,6 +56,7 @@ const SECRET_KEYS: &[&str] = &[
     "identity.introspection_client_secret",
     "kms.vault_token",
     "authz.pyloros.client_secret",
+    "hooks.token",
 ];
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -74,6 +85,9 @@ pub struct Config {
     pub dav: DavConfig,
     pub access_keys: AccessKeysConfig,
     pub mcp: McpConfig,
+    pub hooks: HooksConfig,
+    pub webhooks: WebhooksConfig,
+    pub egress: EgressConfig,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -296,11 +310,33 @@ impl Default for UploadConfig {
 pub struct ChangesConfig {
     /// Days events stay readable through the change feed; older cursors get 410.
     pub retention_days: u64,
+    /// Seconds between keep-alive comments on an idle `GET /v1/changes/watch` stream.
+    pub watch_keepalive_seconds: u64,
+    /// Open watch streams per user on one api node; more get 429.
+    pub watch_max_streams_per_principal: u32,
+    /// Seconds before a watch stream closes and the client reconnects.
+    pub watch_max_seconds: u64,
 }
 
 impl Default for ChangesConfig {
     fn default() -> Self {
-        Self { retention_days: 30 }
+        Self {
+            retention_days: 30,
+            watch_keepalive_seconds: 20,
+            watch_max_streams_per_principal: 10,
+            watch_max_seconds: 900,
+        }
+    }
+}
+
+impl ChangesConfig {
+    /// The `GET /v1/changes/watch` settings.
+    pub fn watch_settings(&self) -> WatchSettings {
+        WatchSettings {
+            keepalive: Duration::from_secs(self.watch_keepalive_seconds),
+            max_streams_per_principal: self.watch_max_streams_per_principal,
+            max_duration: Duration::from_secs(self.watch_max_seconds),
+        }
     }
 }
 
@@ -704,7 +740,10 @@ impl Config {
         let pyloros = &mut self.authz.pyloros;
         let file = pyloros.client_secret_file.as_deref();
         let key = "authz.pyloros.client_secret";
-        fill_secret(key, &mut pyloros.client_secret, file)
+        fill_secret(key, &mut pyloros.client_secret, file)?;
+        let hooks = &mut self.hooks;
+        let file = hooks.token_file.as_deref();
+        fill_secret("hooks.token", &mut hooks.token, file)
     }
 
     /// The use-case settings derived from this configuration.
@@ -724,6 +763,8 @@ impl Config {
             file_requests: self.file_request_settings(),
             metadata: self.metadata_settings(),
             search: self.search_settings(),
+            hooks: self.hooks.settings(),
+            webhooks: self.webhooks.settings(),
         }
     }
 
@@ -852,6 +893,7 @@ impl Config {
         if needs_db {
             missing.extend(self.missing_authz_settings());
         }
+        missing.extend(self.missing_hook_settings(roles));
         if !missing.is_empty() {
             return Err(ConfigError::Missing(missing));
         }
@@ -861,6 +903,17 @@ impl Config {
         self.ensure_limits_in_range()?;
         self.ensure_protocol_limits_in_range()?;
         self.ensure_resource_settings(roles)
+    }
+
+    /// The `hooks` role needs only `hooks.token` (no database, blob store, KMS or identity);
+    /// a caller that names `hooks.endpoint` needs the same token.
+    fn missing_hook_settings(&self, roles: &RoleSet) -> Option<&'static str> {
+        let calls_hooks = self.hooks.endpoint.is_some()
+            && [Role::Api, Role::Worker, Role::S3, Role::Dav, Role::Mcp]
+                .into_iter()
+                .any(|role| roles.contains(role));
+        let needs_token = roles.contains(Role::Hooks) || calls_hooks;
+        (needs_token && self.hooks.token.is_none()).then_some("hooks.token")
     }
 
     /// Checks the public URLs published in protected-resource documents and the `/mcp`
@@ -913,7 +966,14 @@ impl Config {
                 24 * 60 * 60,
             ),
         ];
-        for (key, value, min, max) in limits {
+        let phase5 = self
+            .hooks
+            .limits()
+            .into_iter()
+            .chain(self.webhooks.limits())
+            .chain(self.egress.limits())
+            .chain(self.watch_limits());
+        for (key, value, min, max) in limits.into_iter().chain(phase5) {
             if !(min..=max).contains(&value) {
                 return Err(ConfigError::Invalid(format!(
                     "{key} must be between {min} and {max}, not {value}"
@@ -921,6 +981,26 @@ impl Config {
             }
         }
         self.s3.ensure_valid_region().map_err(ConfigError::Invalid)
+    }
+
+    /// The `changes.watch_*` bounds, as `(key, value, min, max)`.
+    fn watch_limits(&self) -> [(&'static str, u64, u64, u64); 3] {
+        let c = &self.changes;
+        [
+            (
+                "changes.watch_keepalive_seconds",
+                c.watch_keepalive_seconds,
+                1,
+                300,
+            ),
+            (
+                "changes.watch_max_streams_per_principal",
+                c.watch_max_streams_per_principal.into(),
+                1,
+                1000,
+            ),
+            ("changes.watch_max_seconds", c.watch_max_seconds, 10, 86_400),
+        ]
     }
 
     /// The numeric limits whose out-of-range value would silently change what the API
@@ -1728,6 +1808,69 @@ mod tests {
         c.blob.access_key_id = Some("k".into());
         c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
         c.validate_for(&roles).unwrap();
+    }
+
+    #[test]
+    fn the_hooks_role_needs_only_its_token() {
+        let roles: RoleSet = "hooks".parse().unwrap();
+        let mut c = Config::default();
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        assert!(err.contains("hooks.token"), "{err}");
+        for key in ["database.url", "blob.endpoint", "identity.issuer", "kms."] {
+            assert!(!err.contains(key), "{err}");
+        }
+        c.hooks.token = Some(SecretString::from("t0ken".to_owned()));
+        c.validate_for(&roles).unwrap();
+    }
+
+    #[test]
+    fn a_role_calling_the_hooks_role_needs_the_token() {
+        jailed(|jail| {
+            jail.set_env("RUSTDRIVE_HOOKS__ENDPOINT", "hooks:7070");
+            let c = Config::load(None).unwrap();
+            let roles: RoleSet = "api".parse().unwrap();
+            let err = c.validate_for(&roles).unwrap_err().to_string();
+            assert!(err.contains("hooks.token"), "{err}");
+            jail.create_file("hooks-token", "t0ken\n")?;
+            jail.set_env("RUSTDRIVE_HOOKS__TOKEN_FILE", "hooks-token");
+            let c = Config::load(None).unwrap();
+            assert_eq!(c.hooks.token.as_ref().unwrap().expose_secret(), "t0ken");
+            let shown = format!("{c:?} {}", serde_json::to_string(&c).unwrap());
+            assert!(!shown.contains("t0ken"), "{shown}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn phase_five_settings_have_their_defaults_and_bounds() {
+        jailed(|jail| {
+            let c = Config::load(None).unwrap();
+            assert_eq!(c.hooks.listen.port(), 7070);
+            assert_eq!(c.hooks.pre_commit_budget_ms, 2000);
+            assert_eq!(c.webhooks.failure_window_hours, 24);
+            assert_eq!(c.egress.timeout_seconds, 10);
+            assert!(!c.egress.is_relaxed());
+            assert_eq!(c.changes.watch_settings().max_streams_per_principal, 10);
+            let roles: RoleSet = "hooks".parse().unwrap();
+            for (key, value) in [
+                ("RUSTDRIVE_HOOKS__MAX_COMPONENT_BYTES", "0"),
+                ("RUSTDRIVE_WEBHOOKS__DISPATCH_INTERVAL_MS", "1"),
+                ("RUSTDRIVE_EGRESS__TIMEOUT_SECONDS", "121"),
+                ("RUSTDRIVE_CHANGES__WATCH_KEEPALIVE_SECONDS", "0"),
+            ] {
+                jail.clear_env();
+                jail.set_env("RUSTDRIVE_HOOKS__TOKEN", "t0ken");
+                jail.set_env(key, value);
+                let err = Config::load(None)
+                    .unwrap()
+                    .validate_for(&roles)
+                    .unwrap_err()
+                    .to_string();
+                let setting = key["RUSTDRIVE_".len()..].to_lowercase().replace("__", ".");
+                assert!(err.contains(&setting), "{key}: {err}");
+            }
+            Ok(())
+        });
     }
 
     #[test]

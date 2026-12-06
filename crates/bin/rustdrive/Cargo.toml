@@ -25,6 +25,10 @@ rustdrive-auth-pyloros.workspace = true
 rustdrive-clamav.workspace = true
 rustdrive-cli.workspace = true
 rustdrive-domain.workspace = true
+rustdrive-egress.workspace = true
+rustdrive-hooks-client.workspace = true
+rustdrive-hooks-protocol.workspace = true
+rustdrive-hooks-wasmtime.workspace = true
 rustdrive-http.workspace = true
 rustdrive-kms.workspace = true
 rustdrive-mcp.workspace = true
@@ -47,6 +51,7 @@ aws-lc-rs = "1.19.0"
 axum.workspace = true
 base64.workspace = true
 figment = { workspace = true, features = ["test", "toml", "env"] }
+futures.workspace = true
 # The listing perf budget (tests/listing_perf.rs) drives the router in process.
 http-body-util.workspace = true
 reqwest.workspace = true
