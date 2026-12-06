@@ -55,7 +55,7 @@ impl FakeRemote {
     }
 
     /// Grants the caller `permission` in `GET /v1/me`.
-    pub fn grant(&self, permission: &str) {
+    pub fn grant_permission(&self, permission: &str) {
         self.lock().auth.permissions.insert(permission.into());
     }
 
@@ -117,7 +117,7 @@ mod tests {
     #[tokio::test]
     async fn a_signed_out_caller_is_unauthenticated_until_the_flow_is_approved() {
         let fake = FakeRemote::demo();
-        fake.grant("drive.admin.audit");
+        fake.grant_permission("drive.admin.audit");
         assert_eq!(fake.caller().unwrap().subject, SUBJECT);
         fake.sign_out();
         assert_eq!(fake.caller(), Err(RemoteError::Unauthenticated));

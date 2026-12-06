@@ -32,8 +32,54 @@ pub trait Remote: Send + Sync + fmt::Debug {
     /// The children of a folder the caller can read.
     async fn list_folder(&self, folder: Uuid) -> RemoteResult<Vec<RemoteEntry>>;
 
+    // Content and sharing have no default answers: an implementation that leaves one out
+    // (such as `HttpRemote` missing a forward to `http::content` or `http::sharing`) does not
+    // compile, instead of answering "not supported" at run time.
+
+    // Content (preview).
+
+    /// A node's name, type, size and the metadata namespaces the caller may read.
+    async fn file_details(&self, file: Uuid) -> RemoteResult<FileDetails>;
+
+    /// The first `limit` bytes of a file's current version as text; `None` when they are not
+    /// UTF-8.
+    async fn read_text(&self, file: Uuid, limit: u64) -> RemoteResult<Option<String>>;
+
+    /// A file's annotations, oldest first.
+    async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>>;
+
+    // Sharing (share modal): grants, share links and file requests of a node.
+
+    /// The node's grants: direct ones and those inherited from its folders.
+    async fn list_grants(&self, node: Uuid) -> RemoteResult<Vec<Grant>>;
+
+    async fn add_grant(&self, node: Uuid, grant: NewGrant) -> RemoteResult<Grant>;
+
+    /// Revokes a direct grant.
+    async fn remove_grant(&self, node: Uuid, grant: Uuid) -> RemoteResult<()>;
+
+    async fn list_links(&self, node: Uuid) -> RemoteResult<Vec<ShareLink>>;
+
+    /// Creates a share link; the answer is the only time its URL is known.
+    async fn create_link(&self, node: Uuid, link: NewLink) -> RemoteResult<CreatedLink>;
+
+    async fn revoke_link(&self, link: Uuid) -> RemoteResult<()>;
+
+    async fn list_file_requests(&self, folder: Uuid) -> RemoteResult<Vec<FileRequestRow>>;
+
+    /// Creates an upload-only file request; the answer is the only time its URL is known.
+    async fn create_file_request(
+        &self,
+        folder: Uuid,
+        request: NewFileRequest,
+    ) -> RemoteResult<CreatedFileRequest>;
+
+    /// Closes a file request: its link stops accepting uploads; uploaded files stay.
+    async fn close_file_request(&self, request: Uuid) -> RemoteResult<()>;
+
     // The calls below have default answers ([`unsupported`]), so a test double that covers one
-    // area (such as a remote that panics on listings) implements only that area.
+    // area (such as a remote that panics on listings) implements only that area and the
+    // required content and sharing calls above.
 
     // Files (browser): the local pane. The local disk is reached through the remote too, so
     // the tests replace both with the fake.
@@ -344,6 +390,180 @@ fn from_problem(
         }
         _ if status == 503 => RemoteError::Unavailable { retry_after },
         _ => RemoteError::Rejected { status, message },
+    }
+}
+
+// Content (preview) view models.
+
+/// What the preview shows about a node besides its content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDetails {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: EntryKind,
+    pub mime_type: Option<String>,
+    /// Bytes of the current version; 0 for folders and shortcuts.
+    pub size: u64,
+    /// One document per namespace the caller may read, by namespace name.
+    pub metadata: Vec<MetadataDoc>,
+}
+
+/// One metadata namespace's document, formatted as indented JSON for display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetadataDoc {
+    pub namespace: String,
+    pub json: String,
+}
+
+/// One annotation, ready to list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnnotationRow {
+    pub author: String,
+    /// Where it points, such as `chars 3-9`, `page 2` or `0:01-0:04`.
+    pub anchor: String,
+    /// The body's `text`, or the whole body as compact JSON when it has none.
+    pub text: String,
+    pub resolved: bool,
+}
+
+// Sharing (share modal) view models.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubjectKind {
+    User,
+    Group,
+    /// The whole organization.
+    Org,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantRole {
+    Viewer,
+    Commenter,
+    Editor,
+    Owner,
+}
+
+/// A grant on a node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grant {
+    pub id: Uuid,
+    pub subject_kind: SubjectKind,
+    /// A user's subject, a group's ID or the organization's ID.
+    pub subject: String,
+    pub role: GrantRole,
+    /// Inherited from a folder above; only direct grants can be removed here.
+    pub inherited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewGrant {
+    pub subject_kind: SubjectKind,
+    pub subject: String,
+    pub role: GrantRole,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkRole {
+    View,
+    Comment,
+    Edit,
+}
+
+/// A share link as its managers see it; its URL is known only when it is created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareLink {
+    pub id: Uuid,
+    pub role: LinkRole,
+    pub expires_at: Option<OffsetDateTime>,
+    pub has_password: bool,
+    pub max_downloads: Option<u32>,
+    pub downloads: u32,
+    pub revoked: bool,
+}
+
+/// The share-link form. The expiry is relative, so `update` needs no clock; the
+/// implementation adds it to the current time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewLink {
+    pub role: LinkRole,
+    pub expires_in_days: Option<u32>,
+    pub password: Option<Secret>,
+    pub max_downloads: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedLink {
+    pub link: ShareLink,
+    pub url: String,
+}
+
+/// An upload-only file request on a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRequestRow {
+    pub id: Uuid,
+    pub title: String,
+    pub expires_at: Option<OffsetDateTime>,
+    pub closed: bool,
+    pub uploads: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewFileRequest {
+    pub title: String,
+    pub expires_in_days: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedFileRequest {
+    pub request: FileRequestRow,
+    pub url: String,
+}
+
+/// `days` after `now`, the absolute expiry a relative one becomes. A date past what `time`
+/// represents (year 9999) is refused as the server would refuse it (422), never a panic.
+pub(crate) fn expiry_after(now: OffsetDateTime, days: u32) -> RemoteResult<OffsetDateTime> {
+    now.checked_add(time::Duration::days(i64::from(days)))
+        .ok_or_else(|| RemoteError::Rejected {
+            status: 422,
+            message: "the expiry is too far in the future".to_owned(),
+        })
+}
+
+/// A value kept out of `Debug` output, such as a link password.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Characters, for a masked display.
+    pub fn chars(&self) -> usize {
+        self.0.chars().count()
+    }
+
+    pub fn push(&mut self, c: char) {
+        self.0.push(c);
+    }
+
+    pub fn pop(&mut self) {
+        self.0.pop();
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(***)")
     }
 }
 

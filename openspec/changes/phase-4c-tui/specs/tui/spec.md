@@ -46,7 +46,7 @@ Copying between panes SHALL add uploads or downloads to a queue screen. The queu
 - **THEN** the queue item SHALL fail with the server's permission error and nothing SHALL be uploaded
 
 ### Requirement: Preview
-Pressing `p` on a remote file SHALL open a preview showing text or rendered Markdown (within a size limit), the file's metadata namespaces as formatted JSON, and its annotations. Binary files SHALL show metadata only.
+Pressing `p` on a remote file SHALL open a preview showing text or rendered Markdown (within a size limit), the file's metadata namespaces as formatted JSON, and its annotations. Binary files SHALL show metadata and annotations only, without downloading their content (decision D-4c.7 C9).
 
 #### Scenario: Markdown preview
 - **WHEN** the user previews a Markdown file

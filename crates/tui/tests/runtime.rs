@@ -147,6 +147,8 @@ fn q_quits_and_the_loop_stops() {
     assert!(!runtime.step(Duration::ZERO).unwrap());
 }
 
+use rustdrive_tui::remote;
+
 /// Answers the drive root, then panics on every listing.
 #[derive(Debug)]
 struct PanickingRemote(FakeRemote);
@@ -162,6 +164,78 @@ impl rustdrive_tui::remote::Remote for PanickingRemote {
         _folder: uuid::Uuid,
     ) -> rustdrive_tui::remote::RemoteResult<Vec<RemoteEntry>> {
         panic!("the listing broke");
+    }
+
+    // Content and sharing: the fake's answers.
+
+    async fn file_details(&self, file: uuid::Uuid) -> remote::RemoteResult<remote::FileDetails> {
+        self.0.file_details(file).await
+    }
+
+    async fn read_text(
+        &self,
+        file: uuid::Uuid,
+        limit: u64,
+    ) -> remote::RemoteResult<Option<String>> {
+        self.0.read_text(file, limit).await
+    }
+
+    async fn annotations(
+        &self,
+        file: uuid::Uuid,
+    ) -> remote::RemoteResult<Vec<remote::AnnotationRow>> {
+        self.0.annotations(file).await
+    }
+
+    async fn list_grants(&self, node: uuid::Uuid) -> remote::RemoteResult<Vec<remote::Grant>> {
+        self.0.list_grants(node).await
+    }
+
+    async fn add_grant(
+        &self,
+        node: uuid::Uuid,
+        grant: remote::NewGrant,
+    ) -> remote::RemoteResult<remote::Grant> {
+        self.0.add_grant(node, grant).await
+    }
+
+    async fn remove_grant(&self, node: uuid::Uuid, grant: uuid::Uuid) -> remote::RemoteResult<()> {
+        self.0.remove_grant(node, grant).await
+    }
+
+    async fn list_links(&self, node: uuid::Uuid) -> remote::RemoteResult<Vec<remote::ShareLink>> {
+        self.0.list_links(node).await
+    }
+
+    async fn create_link(
+        &self,
+        node: uuid::Uuid,
+        link: remote::NewLink,
+    ) -> remote::RemoteResult<remote::CreatedLink> {
+        self.0.create_link(node, link).await
+    }
+
+    async fn revoke_link(&self, link: uuid::Uuid) -> remote::RemoteResult<()> {
+        self.0.revoke_link(link).await
+    }
+
+    async fn list_file_requests(
+        &self,
+        folder: uuid::Uuid,
+    ) -> remote::RemoteResult<Vec<remote::FileRequestRow>> {
+        self.0.list_file_requests(folder).await
+    }
+
+    async fn create_file_request(
+        &self,
+        folder: uuid::Uuid,
+        request: remote::NewFileRequest,
+    ) -> remote::RemoteResult<remote::CreatedFileRequest> {
+        self.0.create_file_request(folder, request).await
+    }
+
+    async fn close_file_request(&self, request: uuid::Uuid) -> remote::RemoteResult<()> {
+        self.0.close_file_request(request).await
     }
 }
 

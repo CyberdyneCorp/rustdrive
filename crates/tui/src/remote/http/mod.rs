@@ -1,6 +1,8 @@
 //! [`Remote`] over the REST API with `rustdrive_client::Client` (decision D-4c.7 C3), one file
 //! per area: `auth.rs` (stored session, device flow, `GET /v1/me`), `files.rs` (the remote and
-//! local panes) and `transfers.rs` (resumable uploads, ranged downloads, the saved queue).
+//! local panes), `transfers.rs` (resumable uploads, ranged downloads, the saved queue),
+//! `content.rs` (preview) and `sharing.rs` (share modal). The content and sharing functions take
+//! a client that already carries the session's token and organization.
 //!
 //! The session is the one `rustdrive login` stores (4b's token store); access tokens are
 //! refreshed and rotated there and never leave this module.
@@ -10,7 +12,9 @@
 //! impl below (the sections are kept apart so streams adding areas never touch the same lines).
 
 mod auth;
+mod content;
 mod files;
+mod sharing;
 mod transfers;
 
 use std::collections::HashMap;
@@ -24,8 +28,9 @@ use rustdrive_client::resume::{ResumeCache, ResumeKey};
 use uuid::Uuid;
 
 use super::{
-    Caller, DeviceCode, LocalFolder, Remote, RemoteEntry, RemoteError, RemoteFolder, RemoteResult,
-    Step, Transfer, Upload,
+    AnnotationRow, Caller, CreatedFileRequest, CreatedLink, DeviceCode, FileDetails,
+    FileRequestRow, Grant, LocalFolder, NewFileRequest, NewGrant, NewLink, Remote, RemoteEntry,
+    RemoteError, RemoteFolder, RemoteResult, ShareLink, Step, Transfer, Upload,
 };
 
 /// The saved transfer queue's file name, beside the resume cache.
@@ -191,7 +196,146 @@ impl Remote for HttpRemote {
         transfers::save_queue(&self.config.queue_file, &self.config.server, &transfers)
     }
 
-    // Content (W2-CONTENT: `content.rs`, `sharing.rs`) forwards here.
+    // Content (`content.rs`).
+
+    async fn file_details(&self, file: Uuid) -> RemoteResult<FileDetails> {
+        content::file_details(&self.client().await?, file).await
+    }
+
+    async fn read_text(&self, file: Uuid, limit: u64) -> RemoteResult<Option<String>> {
+        content::read_text(&self.client().await?, file, limit).await
+    }
+
+    async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {
+        content::annotations(&self.client().await?, file).await
+    }
+
+    // Sharing (`sharing.rs`).
+
+    async fn list_grants(&self, node: Uuid) -> RemoteResult<Vec<Grant>> {
+        sharing::list_grants(&self.client().await?, node).await
+    }
+
+    async fn add_grant(&self, node: Uuid, grant: NewGrant) -> RemoteResult<Grant> {
+        sharing::add_grant(&self.client().await?, node, grant).await
+    }
+
+    async fn remove_grant(&self, node: Uuid, grant: Uuid) -> RemoteResult<()> {
+        sharing::remove_grant(&self.client().await?, node, grant).await
+    }
+
+    async fn list_links(&self, node: Uuid) -> RemoteResult<Vec<ShareLink>> {
+        sharing::list_links(&self.client().await?, node).await
+    }
+
+    async fn create_link(&self, node: Uuid, link: NewLink) -> RemoteResult<CreatedLink> {
+        sharing::create_link(&self.client().await?, node, link).await
+    }
+
+    async fn revoke_link(&self, link: Uuid) -> RemoteResult<()> {
+        sharing::revoke_link(&self.client().await?, link).await
+    }
+
+    async fn list_file_requests(&self, folder: Uuid) -> RemoteResult<Vec<FileRequestRow>> {
+        sharing::list_file_requests(&self.client().await?, folder).await
+    }
+
+    async fn create_file_request(
+        &self,
+        folder: Uuid,
+        request: NewFileRequest,
+    ) -> RemoteResult<CreatedFileRequest> {
+        sharing::create_file_request(&self.client().await?, folder, request).await
+    }
+
+    async fn close_file_request(&self, request: Uuid) -> RemoteResult<()> {
+        sharing::close_file_request(&self.client().await?, request).await
+    }
 
     // Search, feed and admin (W2-PALETTE: `search.rs`, `feed.rs`, `admin.rs`) forward here.
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::extract::{Path as UrlPath, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use rustdrive_client::auth::{FileTokenStore, Session, TokenSet};
+
+    use super::*;
+
+    /// What the server saw of each request: the path's ID, the bearer token and the tenant.
+    type Seen = Arc<Mutex<Vec<(Uuid, Option<String>, Option<String>)>>>;
+
+    fn header(headers: &HeaderMap, name: &str) -> Option<String> {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    }
+
+    /// A content or sharing call made through the `Remote` trait reaches the server with the
+    /// stored session's token and the selected organization.
+    #[tokio::test]
+    async fn sharing_calls_carry_the_session_and_the_organization() {
+        let seen: Seen = Arc::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app =
+            axum::Router::new()
+                .route(
+                    "/v1/links/{id}",
+                    axum::routing::delete(
+                        |State(seen): State<Seen>,
+                         UrlPath(id): UrlPath<Uuid>,
+                         headers: HeaderMap| async move {
+                            let bearer = header(&headers, "authorization");
+                            let tenant = header(&headers, "x-rustdrive-tenant");
+                            lock(&seen).push((id, bearer, tenant));
+                            StatusCode::NO_CONTENT
+                        },
+                    ),
+                )
+                .with_state(Arc::clone(&seen));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileTokenStore::new(dir.path().join("tokens.json"));
+        store
+            .save(&Session {
+                server: base.clone(),
+                issuer: base.clone(),
+                client_id: "rustdrive-cli".into(),
+                tokens: TokenSet {
+                    access_token: "t".into(),
+                    refresh_token: None,
+                    expires_at: None,
+                    scope: None,
+                },
+            })
+            .unwrap();
+        let remote: Arc<dyn Remote> = Arc::new(
+            HttpRemote::new(HttpConfig {
+                server: base,
+                org: Some("acme".into()),
+                store: Arc::new(store),
+                resume: ResumeCache::new(dir.path().join("uploads.json")),
+                queue_file: dir.path().join(QUEUE_FILE),
+                start_dir: dir.path().to_owned(),
+            })
+            .unwrap(),
+        );
+
+        let link = Uuid::from_u128(5);
+        remote.revoke_link(link).await.unwrap();
+        assert_eq!(
+            *lock(&seen),
+            [(link, Some("Bearer t".into()), Some("acme".into()))]
+        );
+        // Forwarded to the server (whose bare 404 this is), not a local "not supported".
+        let closed = remote.close_file_request(link).await;
+        assert!(
+            matches!(closed, Err(RemoteError::Rejected { status: 404, .. })),
+            "{closed:?}"
+        );
+    }
 }

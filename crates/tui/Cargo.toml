@@ -19,6 +19,7 @@ reqwest.workspace = true
 rustdrive-client.workspace = true
 # The saved transfer queue (`remote/http/transfers.rs`).
 serde.workspace = true
+# Metadata documents in the preview (`remote/http/content.rs`).
 serde_json.workspace = true
 # Pinned by tag here and by commit in Cargo.lock (decision D-4c.2). Not a workspace dependency,
 # so no other crate picks it up by accident. License record: TERMITE_LICENSE.md.
@@ -33,4 +34,5 @@ axum.workspace = true
 # The compose smoke test (`tests/e2e_smoke.rs`) checks the uploaded bytes.
 sha2.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+# `net` and `io-util` serve canned HTTP answers to the REST implementation's tests.
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }

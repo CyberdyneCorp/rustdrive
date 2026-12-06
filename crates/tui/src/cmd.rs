@@ -19,6 +19,9 @@ pub enum Cmd {
         screen: ScreenId,
         error: RemoteError,
     },
+    /// Put this text on the clipboard (a created share link's URL). The runtime does it on
+    /// the UI thread; it never reaches the runner.
+    Copy(String),
     Login(login::Cmd),
     Browser(browser::Cmd),
     Queue(queue::Cmd),
@@ -35,7 +38,7 @@ impl Cmd {
     /// action.
     pub fn screen(&self) -> Option<ScreenId> {
         Some(match self {
-            Self::Action(_) => return None,
+            Self::Action(_) | Self::Copy(_) => return None,
             Self::Fail { screen, .. } => *screen,
             Self::Login(_) => ScreenId::Login,
             Self::Browser(_) => ScreenId::Browser,
@@ -53,7 +56,7 @@ impl Cmd {
 /// Runs one command against the server. Called off the UI thread.
 pub async fn run(cmd: Cmd, remote: &dyn Remote) -> Option<Msg> {
     let msg = match cmd {
-        Cmd::Action(_) | Cmd::Fail { .. } => return None,
+        Cmd::Action(_) | Cmd::Fail { .. } | Cmd::Copy(_) => return None,
         Cmd::Login(cmd) => login::run(cmd, remote).await,
         Cmd::Browser(cmd) => browser::run(cmd, remote).await,
         Cmd::Queue(cmd) => queue::run(cmd, remote).await,

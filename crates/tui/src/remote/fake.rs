@@ -6,7 +6,9 @@
 //! down). Each area extends it in `remote/fake/<area>.rs`.
 
 mod auth;
+mod content;
 mod files;
+mod sharing;
 mod transfers;
 
 use std::collections::HashMap;
@@ -19,10 +21,12 @@ use uuid::Uuid;
 
 pub use self::auth::{FAKE_TOKEN, FAKE_USER_CODE};
 pub use self::files::LOCAL_HOME;
+pub use self::sharing::FAKE_ORIGIN;
 pub use self::transfers::CHUNK;
 use super::{
-    Caller, DeviceCode, EntryKind, LocalFolder, Remote, RemoteEntry, RemoteError, RemoteFolder,
-    RemoteResult, Step, Transfer, Upload,
+    AnnotationRow, Caller, CreatedFileRequest, CreatedLink, DeviceCode, EntryKind, FileDetails,
+    FileRequestRow, Grant, LocalFolder, NewFileRequest, NewGrant, NewLink, Remote, RemoteEntry,
+    RemoteError, RemoteFolder, RemoteResult, ShareLink, Step, Transfer, Upload,
 };
 
 /// 2026-01-01T00:00:00Z: entries are dated from here, one day apart, so frames are stable.
@@ -48,6 +52,21 @@ pub enum Call {
     CancelDownload(PathBuf),
     LoadQueue,
     SaveQueue,
+    // Content (`fake/content.rs`).
+    FileDetails(Uuid),
+    ReadText(Uuid),
+    Annotations(Uuid),
+    // Sharing (`fake/sharing.rs`): by node, except removals, revocations and closings, which
+    // name the grant, link or request.
+    ListGrants(Uuid),
+    AddGrant(Uuid),
+    RemoveGrant(Uuid),
+    ListLinks(Uuid),
+    CreateLink(Uuid),
+    RevokeLink(Uuid),
+    ListFileRequests(Uuid),
+    CreateFileRequest(Uuid),
+    CloseFileRequest(Uuid),
 }
 
 #[derive(Debug, Default)]
@@ -66,6 +85,8 @@ struct Inner {
     local: files::Local,
     auth: auth::Auth,
     transfers: transfers::Transfers,
+    content: content::Content,
+    sharing: sharing::Sharing,
 }
 
 impl FakeRemote {
@@ -92,7 +113,8 @@ impl FakeRemote {
         let root = fake.root_id();
         let projects = fake.add_folder(root, "projects");
         fake.add_folder(root, "photos");
-        fake.add_file(root, "README.md", 2_048);
+        let readme = fake.add_file(root, "README.md", 2_048);
+        fake.add_demo_content(readme);
         fake.add_file(root, "budget.xlsx", 48_213);
         fake.add_file(projects, "plan.md", 5_120);
         fake.add_file(projects, "notes.txt", 312);
@@ -268,6 +290,58 @@ impl Remote for FakeRemote {
 
     async fn save_queue(&self, transfers: Vec<Transfer>) -> RemoteResult<()> {
         self.keep_queue(transfers)
+    }
+
+    async fn file_details(&self, file: Uuid) -> RemoteResult<FileDetails> {
+        self.details(file)
+    }
+
+    async fn read_text(&self, file: Uuid, limit: u64) -> RemoteResult<Option<String>> {
+        self.text(file, limit)
+    }
+
+    async fn annotations(&self, file: Uuid) -> RemoteResult<Vec<AnnotationRow>> {
+        self.annotation_rows(file)
+    }
+
+    async fn list_grants(&self, node: Uuid) -> RemoteResult<Vec<Grant>> {
+        self.grants(node)
+    }
+
+    async fn add_grant(&self, node: Uuid, grant: NewGrant) -> RemoteResult<Grant> {
+        self.add(node, grant)
+    }
+
+    async fn remove_grant(&self, node: Uuid, grant: Uuid) -> RemoteResult<()> {
+        self.remove(node, grant)
+    }
+
+    async fn list_links(&self, node: Uuid) -> RemoteResult<Vec<ShareLink>> {
+        self.links(node)
+    }
+
+    async fn create_link(&self, node: Uuid, link: NewLink) -> RemoteResult<CreatedLink> {
+        self.new_link(node, link)
+    }
+
+    async fn revoke_link(&self, link: Uuid) -> RemoteResult<()> {
+        self.revoke(link)
+    }
+
+    async fn list_file_requests(&self, folder: Uuid) -> RemoteResult<Vec<FileRequestRow>> {
+        self.requests(folder)
+    }
+
+    async fn create_file_request(
+        &self,
+        folder: Uuid,
+        request: NewFileRequest,
+    ) -> RemoteResult<CreatedFileRequest> {
+        self.new_request(folder, request)
+    }
+
+    async fn close_file_request(&self, request: Uuid) -> RemoteResult<()> {
+        self.close(request)
     }
 }
 
