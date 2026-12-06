@@ -62,9 +62,15 @@ jobs:
         env:
           RUSTDRIVE_HOOK_FIXTURES: ${{ runner.temp }}/hook-components
       # examples/hooks is its own workspace: the examples run in its harness (docs/hooks.md).
+      # Its target directory sits under ./target, which the Rust cache restores.
       - name: Examples harness
         run: |
           cargo fmt --all --check --manifest-path examples/hooks/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path examples/hooks/Cargo.toml \
+            -p rustdrive-hook-examples -- -D warnings
+          cargo clippy --locked --target wasm32-wasip2 --manifest-path examples/hooks/Cargo.toml \
+            -p reject-executables -p exif-extractor -p pdf-text -- -D warnings
           cargo test --locked --manifest-path examples/hooks/Cargo.toml
         env:
+          CARGO_TARGET_DIR: target/hook-examples
           RUSTDRIVE_HOOK_FIXTURES: ${{ runner.temp }}/hook-components
