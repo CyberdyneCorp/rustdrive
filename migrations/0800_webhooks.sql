@@ -34,12 +34,15 @@ CREATE INDEX webhook_subscriptions_active ON webhook_subscriptions (tenant_id)
 -- dispatcher's and the replay's inserts idempotent (`ON CONFLICT DO NOTHING`), so a restart
 -- never yields a second `webhook.deliver` job for the same delivery. `webhook_id` is
 -- `msg_` + hex SHA-256(subscription ID || event seq), the same for every attempt and replay.
--- Events are purged by retention, so `event_seq` has no foreign key.
+-- Events are purged by retention, so `event_seq` has no foreign key; the delivery log shows
+-- the event's kind and node from the row itself.
 CREATE TABLE webhook_deliveries (
     tenant_id       uuid NOT NULL,
     id              uuid NOT NULL,
     subscription_id uuid NOT NULL,
     event_seq       bigint NOT NULL,
+    event_kind      text NOT NULL,
+    node_id         uuid,
     generation      integer NOT NULL CHECK (generation >= 0),
     webhook_id      text NOT NULL CHECK (webhook_id ~ '^msg_[0-9a-f]{64}$'),
     state           text NOT NULL DEFAULT 'pending' CHECK (state IN (

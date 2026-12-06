@@ -35,7 +35,7 @@ pub enum FeedVisibility {
 macro_rules! event_kinds {
     ($($variant:ident => $name:literal, $visibility:ident, $audited:literal;)*) => {
         /// Every event kind phases 1 to 5 write. The wire name is stable.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum EventKind {
             $($variant,)*
         }

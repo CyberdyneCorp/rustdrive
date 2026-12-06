@@ -45,7 +45,7 @@ pub use event::{Event, EventKind, EventSeq, FeedVisibility, NewEvent};
 pub use file_request::{FileRequest, RequestGone, RequestUpload, UploadLimits, UploadRefused};
 pub use group::{Group, GroupMember, GroupSummary, valid_group_name};
 pub use hook::{
-    HookBinding, HookComponent, HookFilter, HookRun, HookTrigger, RunOutcome, UploadFacts,
+    HookBinding, HookComponent, HookFilter, HookRunRecord, HookTrigger, RunOutcome, UploadFacts,
     sanitize_reason,
 };
 pub use ids::{

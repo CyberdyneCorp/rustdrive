@@ -129,9 +129,9 @@ const SEED: [&str; 7] = [
     "INSERT INTO webhook_subscriptions (tenant_id, id, owner_id, target_url, secret_sealed,
                                         kek_version, start_seq)
      VALUES ($1, $3, 'alice', 'https://hooks.example.com/rd', '\\x00', 1, 0)",
-    "INSERT INTO webhook_deliveries (tenant_id, id, subscription_id, event_seq, generation,
-                                     webhook_id)
-     VALUES ($1, $4, $3, 7, 0, $7)",
+    "INSERT INTO webhook_deliveries (tenant_id, id, subscription_id, event_seq, event_kind,
+                                     generation, webhook_id)
+     VALUES ($1, $4, $3, 7, 'file.created', 0, $7)",
     "INSERT INTO webhook_attempts (tenant_id, delivery_id, attempt, status, response_code,
                                    error_class)
      VALUES ($1, $4, 1, 'failed', 503, 'http_status')",
@@ -191,7 +191,7 @@ async fn phase_5_migrations_apply_twice_cleanly() {
     for version in [800, 801, 802] {
         assert!(first.contains(&version), "{version} applied: {first:?}");
     }
-    assert!(test.db.migrate().await.unwrap().is_empty());
+    assert_eq!(test.db.migrate().await.unwrap().len(), 0);
     let after: Option<i64> =
         sqlx::query_scalar("SELECT after_seq FROM webhook_dispatch_state WHERE singleton")
             .fetch_one(test.db.pool())
@@ -310,12 +310,12 @@ async fn phase_5_constraints_reject_invalid_rows() {
     let msg = webhook_id(WebhookId::from_uuid(ids.subscription), EventSeq(7));
     let invalid = [
         // The dispatcher's idempotency key.
-        "INSERT INTO webhook_deliveries (tenant_id, id, subscription_id, event_seq, generation,
-                                         webhook_id)
-         VALUES ($1, gen_random_uuid(), $2, 7, 0, $5)",
-        "INSERT INTO webhook_deliveries (tenant_id, id, subscription_id, event_seq, generation,
-                                         webhook_id)
-         VALUES ($1, gen_random_uuid(), $2, 8, 0, 'msg_x')",
+        "INSERT INTO webhook_deliveries (tenant_id, id, subscription_id, event_seq, event_kind,
+                                         generation, webhook_id)
+         VALUES ($1, gen_random_uuid(), $2, 7, 'file.created', 0, $5)",
+        "INSERT INTO webhook_deliveries (tenant_id, id, subscription_id, event_seq, event_kind,
+                                         generation, webhook_id)
+         VALUES ($1, gen_random_uuid(), $2, 8, 'file.created', 0, 'msg_x')",
         "UPDATE webhook_subscriptions SET status = 'disabled' WHERE tenant_id = $1",
         "INSERT INTO hook_components (tenant_id, id, name, version, sha256, wit_version, size,
                                       wasm, created_by)
@@ -350,8 +350,8 @@ async fn phase_5_constraints_reject_invalid_rows() {
         assert!(err.contains("constraint"), "{sql}: {err}");
     }
     let replay = "INSERT INTO webhook_deliveries (tenant_id, id, subscription_id, event_seq,
-                                                  generation, webhook_id)
-                  VALUES ($1, gen_random_uuid(), $2, 7, 1, $3)
+                                                  event_kind, generation, webhook_id)
+                  VALUES ($1, gen_random_uuid(), $2, 7, 'file.created', 1, $3)
                   ON CONFLICT DO NOTHING";
     let inserted = sqlx::query(replay)
         .bind(ids.tenant)

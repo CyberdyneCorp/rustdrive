@@ -304,6 +304,9 @@ pub struct WebhookDelivery {
     pub tenant: TenantId,
     pub subscription: WebhookId,
     pub event_seq: EventSeq,
+    /// The event's kind and node, kept for the delivery log after the event is purged.
+    pub event_kind: EventKind,
+    pub node: Option<NodeId>,
     pub generation: u32,
     /// [`webhook_id`] of the subscription and event: the same for every attempt and replay.
     pub webhook_id: String,

@@ -214,7 +214,7 @@ pub struct HookBinding {
 
 /// One recorded run.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HookRun {
+pub struct HookRunRecord {
     pub id: HookRunId,
     pub tenant: TenantId,
     /// `None` for a test run.
