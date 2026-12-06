@@ -1,5 +1,5 @@
-//! A subscription's delivery log, newest first (decision C11): one entry per attempt, and one
-//! for each delivery whose first attempt is still queued. Reading it needs `rustdrive:read`
+//! A subscription's delivery log, newest first (decision C11): one entry per attempt; a
+//! delivery whose first attempt is still queued has none yet. Reading it needs `rustdrive:read`
 //! and the subscription's ownership (or a tenant admin acting with `rustdrive:admin`): anyone
 //! else gets 404.
 

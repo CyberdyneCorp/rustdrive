@@ -1,6 +1,7 @@
 //! Webhook subscriptions and deliveries against PostgreSQL (task 3.1): both repositories match
 //! their fakes, the delivery insert is idempotent per `(subscription, event, generation)`, the
-//! log pages newest first with attempt-less deliveries included, and a replay (task 3.5) walks
+//! log pages its attempts newest first (a delivery with no attempt yet has no line), and a
+//! replay (task 3.5) walks
 //! the event log through the real event reader.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role allowed to create databases); skipped otherwise.
@@ -17,11 +18,11 @@ use rustdrive_application::content::ContentKeys;
 use rustdrive_application::fakes::{FakeAuditLog, FakeBlobStore, FakeHooks, FakeKms};
 use rustdrive_application::jobs::JobHandler;
 use rustdrive_application::outbox::Relationships;
-use rustdrive_application::ports::Clock;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::page::PageRequest;
+use rustdrive_application::ports::{Clock, WebhookDeliveryRepo};
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::usecases::webhooks::replay::{ReplayJob, replay_webhook};
 use rustdrive_application::{ErrorCode, RequestContext, Services, Settings, UnitOfWork};
@@ -281,6 +282,32 @@ async fn subscriptions_round_trip_page_by_owner_and_delete_with_their_deliveries
     db.drop().await;
 }
 
+/// Every `(delivery, attempt number)` of the subscription's log, read one line per page, and
+/// the size of each page.
+async fn walk_log(
+    repo: &mut dyn WebhookDeliveryRepo,
+    tenant: TenantId,
+    sub: WebhookId,
+) -> (Vec<(DeliveryId, Option<u32>)>, Vec<usize>) {
+    let mut seen = Vec::new();
+    let mut page_sizes = Vec::new();
+    let mut page = PageRequest::first(1);
+    loop {
+        let log = repo.log(tenant, sub, &page).await.unwrap();
+        page_sizes.push(log.items.len());
+        seen.extend(
+            log.items
+                .iter()
+                .map(|e| (e.delivery.id, e.attempt.as_ref().map(|a| a.number))),
+        );
+        match log.next {
+            Some(cursor) => page = PageRequest::after(cursor, 1),
+            None => break,
+        }
+    }
+    (seen, page_sizes)
+}
+
 #[tokio::test]
 async fn a_delivery_is_inserted_once_per_event_and_generation_and_logged_newest_first() {
     let Some(db) = TestDb::new().await else {
@@ -329,38 +356,18 @@ async fn a_delivery_is_inserted_once_per_event_and_generation_and_logged_newest_
         Some(done.clone())
     );
 
-    // Newest first: the replayed delivery (no attempt, t+5), the success (t+3), the failure
-    // (t+2), the queued delivery (no attempt, t+1).
-    let mut seen = Vec::new();
-    let mut page = PageRequest::first(2);
-    loop {
-        let log = repo.log(tenant, sub.id, &page).await.unwrap();
-        seen.extend(
-            log.items
-                .iter()
-                .map(|e| (e.delivery.id, e.attempt.as_ref().map(|a| a.number))),
-        );
-        match log.next {
-            Some(cursor) => page = PageRequest::after(cursor, 2),
-            None => break,
-        }
-    }
-    assert_eq!(
-        seen,
-        [
-            (replayed.id, None),
-            (first.id, Some(2)),
-            (first.id, Some(1)),
-            (queued.id, None),
-        ]
-    );
+    // Newest first, attempts only: the success (t+3), the failure (t+2). The replayed (t+5) and
+    // queued (t+1) deliveries have no attempt yet and take no room on a page.
+    let (seen, page_sizes) = walk_log(repo, tenant, sub.id).await;
+    assert_eq!(seen, [(first.id, Some(2)), (first.id, Some(1))]);
+    assert_eq!(page_sizes, [1, 1], "every page is full");
     let log = repo
         .log(tenant, sub.id, &PageRequest::first(10))
         .await
         .unwrap();
-    assert_eq!(log.items[1].attempt.as_ref(), Some(&succeeded));
-    assert_eq!(log.items[2].attempt.as_ref(), Some(&failed));
-    assert_eq!(log.items[1].delivery, done);
+    assert_eq!(log.items[0].attempt.as_ref(), Some(&succeeded));
+    assert_eq!(log.items[1].attempt.as_ref(), Some(&failed));
+    assert_eq!(log.items[0].delivery, done);
 
     assert_eq!(repo.abandon_open(tenant, sub.id).await.unwrap(), 2);
     let abandoned = repo
@@ -379,9 +386,17 @@ async fn a_delivery_is_inserted_once_per_event_and_generation_and_logged_newest_
         .log(tenant, sub.id, &PageRequest::first(10))
         .await
         .unwrap();
-    assert_eq!(left.items.len(), 1, "only the replayed delivery is recent");
+    assert!(
+        left.items.is_empty(),
+        "the old attempts went with their deliveries"
+    );
     let replay_attempt = attempt(&replayed, 1, at, true);
     repo.record_attempt(&replay_attempt).await.unwrap();
+    let left = repo
+        .log(tenant, sub.id, &PageRequest::first(10))
+        .await
+        .unwrap();
+    assert_eq!(left.items.len(), 1, "the replayed delivery's attempt");
     let dup = repo.record_attempt(&replay_attempt).await.unwrap_err();
     assert_eq!(
         dup.code(),

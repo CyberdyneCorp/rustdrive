@@ -51,7 +51,7 @@ impl DeliveryRow {
     }
 }
 
-/// One line of the delivery log: a delivery joined with one of its attempts, if any.
+/// One line of the delivery log: a delivery joined with one of its attempts.
 struct LogRow {
     tenant_id: Uuid,
     id: Uuid,
@@ -65,29 +65,27 @@ struct LogRow {
     attempts: i32,
     next_attempt_at: Option<Timestamp>,
     created_at: Timestamp,
-    attempt: Option<i32>,
-    attempted_at: Option<Timestamp>,
-    attempt_status: Option<String>,
+    attempt: i32,
+    attempted_at: Timestamp,
+    attempt_status: String,
     response_code: Option<i32>,
     error_class: Option<String>,
 }
 
 impl LogRow {
     fn into_entry(self) -> Result<DeliveryLogEntry, AppError> {
-        let attempt = match (self.attempt, self.attempted_at, self.attempt_status) {
-            (Some(number), Some(at), Some(status)) => Some(WebhookAttempt {
-                tenant: TenantId::from_uuid(self.tenant_id),
-                delivery: DeliveryId::from_uuid(self.id),
-                number: u32::try_from(number).map_err(|_| corrupt("attempt"))?,
-                at,
-                status: AttemptStatus::parse(&status).ok_or_else(|| corrupt("attempt status"))?,
-                response_code: self
-                    .response_code
-                    .map(|c| u16::try_from(c).map_err(|_| corrupt("response code")))
-                    .transpose()?,
-                error_class: self.error_class,
-            }),
-            _ => None,
+        let attempt = WebhookAttempt {
+            tenant: TenantId::from_uuid(self.tenant_id),
+            delivery: DeliveryId::from_uuid(self.id),
+            number: u32::try_from(self.attempt).map_err(|_| corrupt("attempt"))?,
+            at: self.attempted_at,
+            status: AttemptStatus::parse(&self.attempt_status)
+                .ok_or_else(|| corrupt("attempt status"))?,
+            response_code: self
+                .response_code
+                .map(|c| u16::try_from(c).map_err(|_| corrupt("response code")))
+                .transpose()?,
+            error_class: self.error_class,
         };
         let delivery = DeliveryRow {
             tenant_id: self.tenant_id,
@@ -104,7 +102,10 @@ impl LogRow {
             created_at: self.created_at,
         }
         .into_delivery()?;
-        Ok(DeliveryLogEntry { delivery, attempt })
+        Ok(DeliveryLogEntry {
+            delivery,
+            attempt: Some(attempt),
+        })
     }
 }
 
@@ -116,8 +117,9 @@ fn to_i32(value: u32, what: &str) -> Result<i32, AppError> {
     i32::try_from(value).map_err(|_| AppError::invalid(format!("{what} out of range")))
 }
 
-/// A log entry's position: its time in microseconds, delivery ID and attempt number (0 for a
-/// delivery with no attempt yet), newest first.
+/// A log entry's position: its attempt's time in microseconds, delivery ID and attempt number,
+/// newest first. Every entry [`PgTx::log`] returns has an attempt; the delivery's creation time
+/// stands in only for an entry built elsewhere without one.
 fn log_cursor(entry: &DeliveryLogEntry) -> PageCursor {
     let (at, number) = entry
         .attempt
@@ -232,24 +234,22 @@ impl WebhookDeliveryRepo for PgTx {
         subscription: WebhookId,
         page: &PageRequest,
     ) -> Result<Page<DeliveryLogEntry>, AppError> {
+        // Attempts only: a delivery whose first attempt is still queued has no line, so every
+        // page holds up to `page.limit` lines. The order is on the attempt's time, which no
+        // index serves: each page sorts the subscription's attempts, bounded by retention (C20).
         let after = page.after.as_ref().map(parse_log_cursor).transpose()?;
         let rows = sqlx::query_as!(
             LogRow,
             r#"SELECT d.tenant_id, d.id, d.subscription_id, d.event_seq, d.event_kind, d.node_id,
                       d.generation, d.webhook_id, d.state, d.attempts, d.next_attempt_at,
-                      d.created_at,
-                      a.attempt AS "attempt?", a.attempted_at AS "attempted_at?",
-                      a.status AS "attempt_status?", a.response_code AS "response_code?",
-                      a.error_class AS "error_class?"
+                      d.created_at, a.attempt, a.attempted_at, a.status AS attempt_status,
+                      a.response_code, a.error_class
                FROM webhook_deliveries d
-               LEFT JOIN webhook_attempts a
-                 ON a.tenant_id = d.tenant_id AND a.delivery_id = d.id
+               JOIN webhook_attempts a ON a.tenant_id = d.tenant_id AND a.delivery_id = d.id
                WHERE d.tenant_id = $1 AND d.subscription_id = $2
                  AND ($3::timestamptz IS NULL
-                      OR (COALESCE(a.attempted_at, d.created_at), d.id, COALESCE(a.attempt, 0))
-                         < ($3, $4::uuid, $5::int))
-               ORDER BY COALESCE(a.attempted_at, d.created_at) DESC, d.id DESC,
-                        COALESCE(a.attempt, 0) DESC
+                      OR (a.attempted_at, d.id, a.attempt) < ($3, $4::uuid, $5::int))
+               ORDER BY a.attempted_at DESC, d.id DESC, a.attempt DESC
                LIMIT $6"#,
             tenant.as_uuid(),
             subscription.as_uuid(),
