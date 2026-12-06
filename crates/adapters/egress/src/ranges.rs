@@ -3,7 +3,9 @@
 //!
 //! IPv4-mapped (`::ffff:a.b.c.d`) and IPv4-compatible (`::a.b.c.d`) IPv6 addresses are judged
 //! as the IPv4 address they carry, so `::ffff:127.0.0.1` is loopback. NAT64 prefixes are refused
-//! whole: a NAT64 gateway would translate them to whatever IPv4 address they embed.
+//! whole: a NAT64 gateway would translate them to whatever IPv4 address they embed. So are the
+//! other prefixes that carry or reach an IPv4 address through translation (6to4, Teredo,
+//! IPv4-translated), deprecated site-local and the discard-only prefix.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -27,7 +29,7 @@ const BLOCKED_V4: [(Ipv4Addr, u8); 13] = [
 ];
 
 /// Blocked IPv6 networks, as `(address, prefix length)`.
-const BLOCKED_V6: [(Ipv6Addr, u8); 8] = [
+const BLOCKED_V6: [(Ipv6Addr, u8); 13] = [
     (Ipv6Addr::UNSPECIFIED, 128),                              // ::
     (Ipv6Addr::LOCALHOST, 128),                                // ::1
     (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),           // unique local
@@ -36,6 +38,11 @@ const BLOCKED_V6: [(Ipv6Addr, u8); 8] = [
     (Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96),       // NAT64 (RFC 6052)
     (Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48),       // local-use NAT64 (RFC 8215)
     (Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254), 128), // AWS metadata (also in fc00::/7)
+    (Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96),          // IPv4-translated (RFC 2765)
+    (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),           // discard-only (RFC 6666)
+    (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),          // Teredo (embeds IPv4)
+    (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),          // 6to4 (embeds IPv4)
+    (Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10),          // site-local (deprecated)
 ];
 
 /// Whether no request may reach `ip`.
@@ -114,6 +121,19 @@ mod tests {
     #[test]
     fn ssrf_every_blocked_ipv6_range_is_refused() {
         let cases = [
+            ("::ffff:0:a00:5", "::fffe:0:a00:5"),
+            ("100::1", "100:0:0:1::1"),
+            ("2001::a9fe:a9fe", "2001:1::1"),
+            ("2002:a9fe:a9fe::", "2003::1"),
+            ("2002:a00:5::1", "2001:db7:ffff::1"),
+            ("fec0::1", "fbff::1"),
+            ("feff::1", "2606:4700:4700::1111"),
+        ];
+        for (inside, outside) in cases {
+            assert!(is_blocked(ip(inside)), "{inside} must be blocked");
+            assert!(!is_blocked(ip(outside)), "{outside} must be allowed");
+        }
+        let cases = [
             "::",
             "::1",
             "fc00::1",
@@ -129,7 +149,7 @@ mod tests {
         for blocked in cases {
             assert!(is_blocked(ip(blocked)), "{blocked} must be blocked");
         }
-        for allowed in ["2606:4700:4700::1111", "2001:4860:4860::8888", "fec0::1"] {
+        for allowed in ["2606:4700:4700::1111", "2001:4860:4860::8888", "fbff::1"] {
             assert!(!is_blocked(ip(allowed)), "{allowed} must be allowed");
         }
     }
