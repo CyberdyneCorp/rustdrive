@@ -4,6 +4,18 @@
 //! that database session. [`PgSingletonGuard::release`] unlocks and returns the connection to
 //! the pool; dropping the guard without releasing closes the connection instead, so a lock can
 //! never leak into a connection another task later borrows from the pool.
+//!
+//! Takeover within 30 s (phase 7, S3b and S3c):
+//! - The lock session sets short server-side TCP keepalives ([`KEEPALIVES`]), so Postgres ends
+//!   the session of a holder that vanished without closing its connection (power loss,
+//!   partition) within about 20 s instead of the OS default of about two hours, and the lock
+//!   goes with it.
+//! - [`PgSingletonLock::with_pool`] puts the locks on a dedicated pool, so held locks never use
+//!   up the work pool and a busy work pool never delays a takeover.
+//! - [`PgSingletonGuard::still_held`] gives up after [`STILL_HELD_TIMEOUT`]: a holder whose
+//!   connection hangs counts the lock as lost and closes the session.
+
+use std::time::Duration;
 
 use async_trait::async_trait;
 use rustdrive_application::AppError;
@@ -29,7 +41,15 @@ pub(crate) fn lock_key(name: &str) -> i32 {
     i32::try_from(hash & 0x7fff_ffff).unwrap_or_default()
 }
 
-/// Singleton locks on the shared pool.
+/// Server-side TCP keepalives of a lock session: first probe after 5 s idle, then every 5 s,
+/// and the session ends after 3 unanswered probes (about 20 s).
+pub(crate) const KEEPALIVES: &str =
+    "SET tcp_keepalives_idle = 5; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3";
+
+/// How long `still_held` waits for the database before counting the lock as lost.
+pub(crate) const STILL_HELD_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Singleton locks on the shared pool, or on a dedicated one.
 #[derive(Debug, Clone)]
 pub struct PgSingletonLock {
     pool: PgPool,
@@ -37,9 +57,13 @@ pub struct PgSingletonLock {
 
 impl PgSingletonLock {
     pub fn new(db: &Database) -> Self {
-        Self {
-            pool: db.pool().clone(),
-        }
+        Self::with_pool(db.pool().clone())
+    }
+
+    /// Locks on their own pool (`database.lock_connections`): each held lock keeps one of its
+    /// connections, so size it to at least the number of singletons plus two.
+    pub fn with_pool(pool: PgPool) -> Self {
+        Self { pool }
     }
 }
 
@@ -59,11 +83,19 @@ impl SingletonLock for PgSingletonLock {
         if !acquired {
             return Ok(None);
         }
-        Ok(Some(Box::new(PgSingletonGuard {
+        // From here on, dropping the guard (also on error) closes the session and the lock.
+        let mut guard = PgSingletonGuard {
             name: name.to_owned(),
             key,
             conn: Some(conn),
-        })))
+        };
+        if let Some(conn) = guard.conn.as_mut() {
+            sqlx::raw_sql(KEEPALIVES)
+                .execute(&mut **conn)
+                .await
+                .map_err(db_err)?;
+        }
+        Ok(Some(Box::new(guard)))
     }
 }
 
@@ -98,18 +130,23 @@ impl SingletonGuard for PgSingletonGuard {
         let Some(conn) = self.conn.as_mut() else {
             return false;
         };
-        let held = sqlx::query_scalar!(
-            r#"SELECT EXISTS (
+        let held = tokio::time::timeout(
+            STILL_HELD_TIMEOUT,
+            sqlx::query_scalar!(
+                r#"SELECT EXISTS (
                    SELECT 1 FROM pg_locks
                    WHERE locktype = 'advisory' AND granted AND pid = pg_backend_pid()
                      AND classid::int8 = $1 AND objid::int8 = $2 AND objsubid = 2
                ) AS "held!""#,
-            i64::from(SINGLETON_NAMESPACE),
-            i64::from(self.key),
+                i64::from(SINGLETON_NAMESPACE),
+                i64::from(self.key),
+            )
+            .fetch_one(&mut **conn),
         )
-        .fetch_one(&mut **conn)
         .await;
-        held.unwrap_or(false)
+        // A timed-out query leaves the connection mid-protocol: the caller drops the guard,
+        // which closes the session.
+        matches!(held, Ok(Ok(true)))
     }
 
     async fn release(mut self: Box<Self>) -> Result<(), AppError> {
