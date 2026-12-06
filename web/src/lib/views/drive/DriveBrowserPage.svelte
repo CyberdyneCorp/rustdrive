@@ -17,6 +17,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import type { DriveFile } from '$lib/models/drive/types';
+	import { PUBLISH_SITE } from '$lib/models/sites/types';
 	import { DriveBrowserVM } from '$lib/viewmodels/drive/DriveBrowserVM.svelte';
 	import { DriveFolderTreeVM } from '$lib/viewmodels/drive/DriveFolderTreeVM.svelte';
 	import { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelte';
@@ -45,6 +46,12 @@
 	const search = new SearchVM({ search: app.search, labels: app.labels });
 	const clipboard = browserClipboard();
 	const origin = window.location.origin;
+	// Publishing is offered only to holders of drive.site.publish; a failed lookup hides it.
+	let canPublish = $state(false);
+	app.accessKeys
+		.caller()
+		.then((caller) => (canPublish = caller.permissions.includes(PUBLISH_SITE)))
+		.catch(() => undefined);
 
 	// Open the folder named by the URL, again on every navigation.
 	$effect(() => {
@@ -142,6 +149,6 @@
 	onOpenStorage={(file) => (storage = { fileId: file.id })}
 	onCloseStorage={() => (storage = null)}
 	{publish}
-	onOpenPublish={openPublish}
+	onOpenPublish={canPublish ? openPublish : undefined}
 	onClosePublish={() => (publish = null)}
 />

@@ -60,7 +60,7 @@
 		onCloseStorage?: () => void;
 		/** The open publish dialog of the current folder, if any (phase 6). */
 		publish?: { folderId: string; folderName: string } | null;
-		/** Offered on folders the caller manages; the dialog answers for the permission. */
+		/** Passed only to holders of drive.site.publish; offered on drives the caller manages. */
 		onOpenPublish?: () => void;
 		onClosePublish?: () => void;
 	}
@@ -185,7 +185,7 @@
 					<button type="button" onclick={onOpenRequests}>File requests</button>
 				{/if}
 				{#if onOpenPublish && drive.access === 'manage'}
-					<!-- Publishing needs manage on the folder and drive.site.publish. -->
+					<!-- The page passes onOpenPublish only to holders of drive.site.publish. -->
 					<button type="button" onclick={onOpenPublish}>Publish site</button>
 				{/if}
 				<label class="upload">
