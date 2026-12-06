@@ -143,9 +143,9 @@ method per export. Implement `Guest` on a type and name it in `export!`:
 
 <!-- guide: src/lib.rs -->
 ```rust
-//! A pre-commit hook that rejects executables: ELF, Windows PE (and DOS) and Mach-O files.
-//! It looks at the file's first bytes, not at its name or MIME type, which the uploader
-//! chooses.
+//! A pre-commit hook that rejects executables: ELF, Windows PE (and DOS) and Mach-O files,
+//! universal (fat) Mach-O included. It looks at the file's first bytes, not at its name or
+//! MIME type, which the uploader chooses.
 
 wit_bindgen::generate!({
     path: "wit/rustdrive-hooks.wit",
@@ -153,6 +153,9 @@ wit_bindgen::generate!({
 });
 
 use rustdrive::hooks::host;
+
+/// The bytes the hook judges.
+const HEAD_LEN: u64 = 8;
 
 /// The leading bytes of each refused format.
 const MAGICS: &[(&[u8], &str)] = &[
@@ -164,11 +167,15 @@ const MAGICS: &[(&[u8], &str)] = &[
     (b"\xcf\xfa\xed\xfe", "Mach-O"),
 ];
 
+/// The most architectures a universal Mach-O names. Java class files share its magic,
+/// `CA FE BA BE`, but follow it with a version of 45 or more.
+const MAX_FAT_ARCHS: u32 = 30;
+
 struct RejectExecutables;
 
 impl Guest for RejectExecutables {
     fn pre_commit(file: FileInfo) -> Verdict {
-        let head = match host::read_chunk(0, 8) {
+        let head = match read_prefix(HEAD_LEN) {
             Ok(head) => head,
             // A file the hook cannot judge is refused, like a hook that fails.
             Err(error) => return Verdict::Reject(format!("the upload could not be read: {error}")),
@@ -187,11 +194,38 @@ impl Guest for RejectExecutables {
     }
 }
 
+/// The first `len` bytes of the file, fewer only when it is shorter: the host may answer
+/// fewer bytes than asked, so the hook reads on until a call returns nothing.
+fn read_prefix(len: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    while (bytes.len() as u64) < len {
+        let chunk = host::read_chunk(bytes.len() as u64, (len - bytes.len() as u64) as u32)?;
+        if chunk.is_empty() {
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 fn executable_format(head: &[u8]) -> Option<&'static str> {
+    if is_fat_mach_o(head) {
+        return Some("Mach-O");
+    }
     MAGICS
         .iter()
         .find(|(magic, _)| head.starts_with(magic))
         .map(|(_, format)| *format)
+}
+
+/// A universal Mach-O: its magic, then a small architecture count in the same byte order.
+fn is_fat_mach_o(head: &[u8]) -> bool {
+    let count = match head {
+        [0xca, 0xfe, 0xba, 0xbe | 0xbf, a, b, c, d, ..] => u32::from_be_bytes([*a, *b, *c, *d]),
+        [0xbe | 0xbf, 0xba, 0xfe, 0xca, a, b, c, d, ..] => u32::from_le_bytes([*a, *b, *c, *d]),
+        _ => return false,
+    };
+    (1..=MAX_FAT_ARCHS).contains(&count)
 }
 
 export!(RejectExecutables);
@@ -200,8 +234,11 @@ export!(RejectExecutables);
 Guidelines that keep a hook inside its limits and its verdicts useful:
 
 - Read only what you need: a pre-commit hook has a 2-second budget, which the uploader
-  waits for. Read in a loop (the examples ask for 64 or 512 KiB per call) until you have
-  enough or a call returns an empty chunk: a chunk may be shorter than asked.
+  waits for. Read in a loop (the examples ask for 8 bytes, 64 or 512 KiB per call) until you
+  have enough or a call returns an empty chunk: a chunk may be shorter than asked, even a
+  chunk of 8 bytes.
+- Bound what you decompress: a small file can inflate to gigabytes. The `pdf-text` example
+  caps every stream it decodes, while the document loads too.
 - Judge the bytes, not `mime` or `name`: the uploader chooses both.
 - Write reasons for the uploader: the reason of a `reject` is shown to them as is.
 - Return `err` from `post-commit` only for failures worth retrying; a file the hook does not
@@ -223,8 +260,12 @@ world the component implements and the interfaces it imports, if you have
 ### 4. Test locally
 
 The examples harness ([`examples/hooks/src/lib.rs`](../examples/hooks/src/lib.rs)) runs a
-component against an in-memory host with the default limits and the WASI subset, and reports
-the verdict, the writes, the logs, the bytes read and the fuel used. Its tests
+component against an in-memory host with the default limits (fuel, memory, reads, and the
+2 s and 30 s budgets on a 10 ms epoch ticker) and the WASI subset, stdout and stderr going
+to the log, and reports the verdict, the writes, the logs, the bytes read, the fuel used and
+the peak linear memory; a run that ends on a limit or a trap is an error of the harness.
+`Upload::with_chunk_cap` makes `read-chunk` answer short chunks, to test that a hook reads
+on. Its tests
 ([`examples/hooks/tests/examples.rs`](../examples/hooks/tests/examples.rs)) show how to call
 it; copy one for your own hook. From a RustDrive checkout:
 
@@ -248,7 +289,8 @@ curl -sf -X POST "$RD/v1/hooks?name=reject_executables" \
 
 # Dry run on a sample: the verdict, writes, logs, fuel and duration; nothing is committed.
 curl -sf -X POST "$RD/v1/hooks/$HOOK_ID/test?name=tool&mimeType=application/octet-stream" \
-  -H "Authorization: Bearer $TOKEN" --data-binary @/bin/ls
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/octet-stream' \
+  --data-binary @/bin/ls
 
 # Bind it: pre-commit, on every upload under a folder, enabled, failing closed.
 curl -sf -X POST "$RD/v1/hook-bindings" \
@@ -267,9 +309,9 @@ run with its outcome, fuel and duration.
 
 | Example | Name to register | Trigger | What it does |
 |---------|------------------|---------|--------------|
-| [`reject-executables`](../examples/hooks/reject-executables) | `reject_executables` | `pre_commit` | Rejects ELF, Windows PE (and DOS) and Mach-O files by their first bytes, reading 8 bytes |
+| [`reject-executables`](../examples/hooks/reject-executables) | `reject_executables` | `pre_commit` | Rejects ELF, Windows PE (and DOS) and Mach-O files (universal binaries included) by their first 8 bytes, reading on after a short chunk |
 | [`exif-extractor`](../examples/hooks/exif-extractor) | `exif_extractor` | `post_commit` (filter `mimeTypes: ["image/jpeg"]`) | Stores the EXIF fields of the primary image in `hook.exif_extractor`, one string per field (`{"Make": "Canon", "DateTimeOriginal": "2026:12:06 10:30:00", "ExposureTime": "1/125 s", ...}`), reading at most 256 KiB; a photo without EXIF gets no document |
-| [`pdf-text`](../examples/hooks/pdf-text) | `pdf_text` | `post_commit` (filter `mimeTypes: ["application/pdf"]`) | Stores `{"pages", "text", "truncated"}` in `hook.pdf_text`, the text cut to fit a 64 KiB document; a file that does not parse fails the run |
+| [`pdf-text`](../examples/hooks/pdf-text) | `pdf_text` | `post_commit` (filter `mimeTypes: ["application/pdf"]`) | Stores `{"pages", "text", "truncated"}` in `hook.pdf_text`, the text cut to fit a 64 KiB document. Every stream it decompresses, while loading as well, is capped at 16 MiB. A file over 16 MiB, one that does not parse and one whose text cannot be extracted get no document and a log line, and the run completes (a retry would not change them); only a failed read fails the run |
 
 `examples/hooks/` is a Cargo workspace of its own, outside the main one: the examples build
 for `wasm32-wasip2` and pin `wit-bindgen`, and its root package is the harness, which links
