@@ -58,7 +58,9 @@
 	{/if}
 
 	{#if vm.selected}
-		<HookTestPanel {vm} component={vm.selected} />
+		{#key vm.selected.id}
+			<HookTestPanel {vm} component={vm.selected} />
+		{/key}
 	{/if}
 
 	<h2>Bindings</h2>

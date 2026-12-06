@@ -3,7 +3,7 @@ import { ADMIN_HOOKS, isHookName, type HookBinding, type HookComponent, type Hoo
 import { ErrorPresenterVM, type Timers } from '../ErrorPresenterVM.svelte';
 import type { PickerDriveApi } from '../accessKeys/RootFolderPickerVM.svelte';
 import { lookUpFolderNames } from '../filters/folderNames';
-import { emptyBindingDraft, filterFromDraft, numberField } from './bindingDraft';
+import { emptyBindingDraft, failOpenFromDraft, filterFromDraft, numberField } from './bindingDraft';
 import { BindingFormVM } from './BindingFormVM.svelte';
 import { HookBindingVM } from './HookBindingVM.svelte';
 
@@ -147,7 +147,7 @@ export class HooksAdminVM {
 				trigger: draft.trigger,
 				priority: numberField(draft.priority) ?? 0,
 				enabled: draft.enabled,
-				failOpen: draft.failOpen,
+				failOpen: failOpenFromDraft(draft),
 				filter: filterFromDraft(draft)
 			})
 		);

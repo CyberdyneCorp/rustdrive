@@ -3,7 +3,7 @@ import type { HookBinding, HookBindingPatch, HookComponent } from '$lib/models/h
 import { ApiError } from '$lib/models/problem';
 import type { ErrorPresenterVM } from '../ErrorPresenterVM.svelte';
 import type { PickerDriveApi } from '../accessKeys/RootFolderPickerVM.svelte';
-import { draftFromBinding, filterFromDraft, numberField } from './bindingDraft';
+import { draftFromBinding, failOpenFromDraft, filterFromDraft, numberField } from './bindingDraft';
 import { BindingFormVM } from './BindingFormVM.svelte';
 
 export interface HookBindingDeps {
@@ -83,7 +83,7 @@ export class HookBindingVM {
 		const { draft } = form;
 		const saved = await this.#update({
 			priority: numberField(draft.priority) ?? 0,
-			failOpen: draft.failOpen,
+			failOpen: failOpenFromDraft(draft),
 			filter: filterFromDraft(draft)
 		});
 		if (saved && this.form === form) this.form = null;

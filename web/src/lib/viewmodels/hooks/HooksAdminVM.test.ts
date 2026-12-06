@@ -151,6 +151,18 @@ describe('HooksAdminVM', () => {
 		expect(vm.bindings[0]!.folderName).toBe('Inbox');
 	});
 
+	it('sends failOpen false for a post-commit binding', async () => {
+		const { vm, fake } = setup();
+		await vm.open();
+		await uploaded(vm);
+		vm.openNewBinding();
+		const form = vm.newBinding!;
+		form.draft.failOpen = true;
+		form.draft.trigger = 'post_commit';
+		expect(await vm.createBinding()).toBe(true);
+		expect(fake.bound[0]).toMatchObject({ trigger: 'post_commit', failOpen: false });
+	});
+
 	it('names a binding by its component version', async () => {
 		const { vm } = setup();
 		await vm.open();

@@ -66,6 +66,23 @@ describe('HooksAdminView', () => {
 		expect(api.tests).toEqual([[api.stored[0]!.id, 'photo.jpg']]);
 	});
 
+	it('clears the chosen sample file when another version is selected', async () => {
+		const { api, vm, user } = setup();
+		await api.upload('reject_executables', new Blob([WASM]));
+		await api.upload('reject_executables', new Blob([WASM]));
+		await renderOpened(vm);
+
+		await user.click(screen.getByRole('button', { name: 'Test and runs of reject_executables v1' }));
+		const first = screen.getByRole('region', { name: 'reject_executables v1' });
+		await user.upload(within(first).getByLabelText('Sample file'), new File(['MZ'], 'setup.exe'));
+		expect((within(first).getByLabelText('Sample file') as HTMLInputElement).files).toHaveLength(1);
+
+		await user.click(screen.getByRole('button', { name: 'Test and runs of reject_executables v2' }));
+		const second = screen.getByRole('region', { name: 'reject_executables v2' });
+		expect((within(second).getByLabelText('Sample file') as HTMLInputElement).files).toHaveLength(0);
+		expect(within(second).getByRole('button', { name: 'Run test' })).toBeDisabled();
+	});
+
 	it('shows a rejection reason from a test run', async () => {
 		const { api, vm, user } = setup();
 		await api.upload('reject_executables', new Blob([WASM]));
@@ -90,6 +107,10 @@ describe('HooksAdminView', () => {
 		await user.click(screen.getByRole('button', { name: 'New binding' }));
 		const form = screen.getByRole('form', { name: 'New binding' });
 		await user.selectOptions(within(form).getByLabelText('Component version'), v2.id);
+		await user.selectOptions(within(form).getByLabelText('Trigger'), 'post_commit');
+		expect(within(form).queryByLabelText(/fail open/)).toBeNull();
+		await user.selectOptions(within(form).getByLabelText('Trigger'), 'pre_commit');
+		expect(within(form).getByLabelText(/fail open/)).toBeInTheDocument();
 		await user.click(within(form).getByRole('button', { name: 'Create binding' }));
 
 		const row = screen.getByTestId('hook-binding');
@@ -116,6 +137,7 @@ describe('HooksAdminView', () => {
 		const row = screen.getByTestId('hook-binding');
 		await user.click(within(row).getByRole('button', { name: 'Edit pdf_text v1' }));
 		const form = within(row).getByRole('form', { name: 'Edit binding' });
+		expect(within(form).queryByLabelText(/fail open/)).toBeNull();
 		await user.type(within(form).getByLabelText('MIME types'), 'application/pdf');
 		await user.type(within(form).getByLabelText('Largest size (bytes)'), '1000');
 		await user.click(within(form).getByRole('button', { name: 'Save' }));

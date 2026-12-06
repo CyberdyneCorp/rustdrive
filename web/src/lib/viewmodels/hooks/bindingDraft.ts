@@ -38,6 +38,16 @@ export function draftFromBinding(binding: HookBinding, folderName: string | null
 	};
 }
 
+/** Fail-open only means something for pre-commit hooks: a post-commit binding never blocks. */
+export function failOpenApplies(draft: Pick<BindingDraft, 'trigger'>): boolean {
+	return draft.trigger === 'pre_commit';
+}
+
+/** The `failOpen` to send: false for a trigger it does not apply to. */
+export function failOpenFromDraft(draft: Pick<BindingDraft, 'trigger' | 'failOpen'>): boolean {
+	return failOpenApplies(draft) && draft.failOpen;
+}
+
 /** A number input that was cleared reads as empty (null), not as 0. */
 export function numberField(value: number | null | undefined): number | null {
 	return value === undefined || value === null || Number.isNaN(value) ? null : value;

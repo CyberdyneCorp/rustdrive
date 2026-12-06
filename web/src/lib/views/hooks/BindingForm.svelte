@@ -1,12 +1,13 @@
 <script lang="ts">
 	import type { HookBindingTrigger, HookComponent } from '$lib/models/hooks/types';
 	import type { BindingFormVM } from '$lib/viewmodels/hooks/BindingFormVM.svelte';
+	import { failOpenApplies } from '$lib/viewmodels/hooks/bindingDraft';
 	import RootFolderPicker from '../accessKeys/RootFolderPicker.svelte';
 	import { TRIGGER_LABELS } from './hooksText';
 
 	/**
 	 * The binding form. With `components` it creates a binding (component version, trigger and
-	 * whether it starts enabled); without, it edits one (filter, priority, fail-open).
+	 * whether it starts enabled); without, it edits one (filter, priority, fail-open). Fail-open shows for pre-commit only.
 	 */
 	interface Props {
 		form: BindingFormVM;
@@ -71,10 +72,12 @@
 		Largest size (bytes)
 		<input type="number" min="0" step="1" bind:value={form.draft.maxSize} />
 	</label>
-	<label class="inline">
-		<input type="checkbox" bind:checked={form.draft.failOpen} />
-		Accept the upload when the hook fails (fail open)
-	</label>
+	{#if failOpenApplies(form.draft)}
+		<label class="inline">
+			<input type="checkbox" bind:checked={form.draft.failOpen} />
+			Accept the upload when the hook fails (fail open)
+		</label>
+	{/if}
 	{#if components}
 		<label class="inline">
 			<input type="checkbox" bind:checked={form.draft.enabled} />
