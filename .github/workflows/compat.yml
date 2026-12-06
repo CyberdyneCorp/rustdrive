@@ -102,6 +102,8 @@ jobs:
           echo "$MC_SHA256  $MC_TARBALL" | sha256sum -c -
           tar xzf "$MC_TARBALL" mcli
           ./rclone version | head -1 && ./mcli --version | head -1
+      - name: aws-cli wrapper check
+        run: tests/s3/clients/aws-cli-wrapper.test.sh
       - run: cargo build --locked -p rustdrive --bin rustdrive --example test_issuer
       - name: s3-tests subset, aws-cli, rclone and mc
         run: tests/s3/run.sh s3-tests aws-cli rclone mc
