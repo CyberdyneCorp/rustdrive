@@ -4,7 +4,10 @@
 //! - Writes need `rustdrive:write` and `drive.webhooks.manage` (403 otherwise, audited like any
 //!   denial); reads need `rustdrive:read`.
 //! - Only the owner, or a tenant admin acting with `rustdrive:admin`, sees or changes a
-//!   subscription: anyone else, and an ID of another tenant, gets 404.
+//!   subscription: anyone else, and an ID of another tenant, gets 404. An admin may disable,
+//!   re-enable, delete and replay another user's subscription, never change its `targetUrl` or
+//!   `filter` (404, as for an ID it cannot see): deliveries are authorized against the owner, so
+//!   a retarget would send the owner's events to a receiver the admin chose.
 //! - A filter's drives and folders must be readable by the caller (404 otherwise, as for any
 //!   unreadable node); its kinds must be kinds the feed shows to readers (400).
 //! - The target is checked by the egress guard at creation and on every change: a refused
@@ -154,8 +157,10 @@ pub async fn update_webhook(
     authorize_write(s, ctx, "webhooks.update").await?;
     // An unknown or foreign subscription is 404 before anything is checked or resolved.
     let mut tx = s.uow.begin().await?;
-    visible(tx.as_mut(), ctx, id, Lock::No).await?;
+    let current = visible(tx.as_mut(), ctx, id, Lock::No).await?;
     tx.rollback().await?;
+    // The owner never changes, so this check needs no lock.
+    require_owner_for_retarget(ctx, &current, &patch)?;
     let target = patch.target_url.map(TargetUrl::parse).transpose()?;
     if let Some(filter) = &patch.filter {
         check_filter(s, ctx, filter).await?;
@@ -233,6 +238,20 @@ pub(super) async fn visible(
     };
     row.filter(|w| w.owner == ctx.subject || is_tenant_admin(ctx))
         .ok_or_else(AppError::not_found)
+}
+
+/// Only the owner changes where a subscription sends and what it matches: anyone else (a tenant
+/// admin) gets 404 for a patch naming `targetUrl` or `filter`.
+fn require_owner_for_retarget(
+    ctx: &RequestContext,
+    webhook: &Webhook,
+    patch: &WebhookPatch,
+) -> Result<(), AppError> {
+    let retargets = patch.target_url.is_some() || patch.filter.is_some();
+    if retargets && webhook.owner != ctx.subject {
+        return Err(AppError::not_found());
+    }
+    Ok(())
 }
 
 /// A tenant admin acting with the admin scope sees and changes every subscription.

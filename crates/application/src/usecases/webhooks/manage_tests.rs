@@ -301,6 +301,55 @@ async fn only_the_owner_or_a_tenant_admin_sees_a_subscription() {
     assert_eq!(disabled.status, WebhookStatus::Disabled);
 }
 
+#[tokio::test]
+async fn an_admin_cannot_retarget_or_refilter_another_users_subscription() {
+    let s = setup().await;
+    let bob = manager(&s.world, "bob");
+    let admin = s.world.admin_ctx("root");
+    let theirs = create(&s, &bob, WebhookFilter::default()).await;
+    let svc = &s.world.services;
+    let retarget = WebhookPatch {
+        target_url: Some("https://attacker.example.net/steal".into()),
+        ..WebhookPatch::default()
+    };
+    let refilter = WebhookPatch {
+        filter: Some(WebhookFilter {
+            kinds: vec![EventKind::FileCreated],
+            ..WebhookFilter::default()
+        }),
+        ..WebhookPatch::default()
+    };
+    let both_with_disable = WebhookPatch {
+        target_url: Some("https://attacker.example.net/steal".into()),
+        active: Some(false),
+        ..WebhookPatch::default()
+    };
+    for patch in [retarget, refilter, both_with_disable] {
+        let err = update_webhook(svc, &s.egress, &admin, theirs.id, patch)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NotFound, "as for an unseen ID");
+    }
+    let unchanged = get_webhook(svc, &bob, theirs.id).await.unwrap();
+    assert_eq!(unchanged, theirs, "nothing changed");
+    let updated = s.world.uow.events_of(EventKind::WebhookUpdated).await;
+    assert!(updated.is_empty(), "no webhook.updated");
+
+    let mine = create(&s, &admin, WebhookFilter::default()).await;
+    let patch = WebhookPatch {
+        target_url: Some("https://other.example.com/rd".into()),
+        ..WebhookPatch::default()
+    };
+    let updated = update_webhook(svc, &s.egress, &admin, mine.id, patch)
+        .await
+        .unwrap();
+    assert_eq!(
+        updated.target_url.host(),
+        "other.example.com",
+        "an owner may"
+    );
+}
+
 async fn seed_delivery(world: &FakeWorld, webhook: &Webhook) -> DeliveryId {
     let id = DeliveryId::from_uuid(Uuid::from_u128(500));
     let delivery = WebhookDelivery {
