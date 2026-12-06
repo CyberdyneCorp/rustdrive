@@ -34,12 +34,26 @@ pub const MAX_LABELS: usize = 64;
 pub const MAX_ANNOTATIONS: usize = 32;
 /// Largest annotation anchor, as JSON text.
 pub const MAX_ANCHOR_BYTES: usize = 4 * 1024;
+/// Most bytes of all a run's annotations together, as compact JSON in the report (each counted
+/// with [`ANNOTATION_OVERHEAD`]). With the metadata document, the labels, the log and the texts
+/// of the report this keeps `Done` within one frame.
+pub const MAX_ANNOTATIONS_BYTES: usize = 640 * 1024;
+/// What an annotation costs beyond its anchor and body (`{"anchor":,"body":},` is 20 bytes).
+pub const ANNOTATION_OVERHEAD: usize = 24;
 /// Largest `http-fetch` request body: with the URL and headers it fits one frame.
 pub const MAX_FETCH_BODY_BYTES: usize = 512 * 1024;
 /// Largest `http-fetch` URL.
 pub const MAX_FETCH_URL_BYTES: usize = 8 * 1024;
-/// Most bytes of `http-fetch` header names and values.
+/// Most `http-fetch` headers.
+pub const MAX_FETCH_HEADERS: usize = 100;
+/// Most bytes of `http-fetch` headers: names and values, each header counted with
+/// [`HEADER_OVERHEAD`].
 pub const MAX_FETCH_HEADER_BYTES: usize = 16 * 1024;
+/// What a header costs beyond its name and value (`["",""],` is 8 bytes).
+pub const HEADER_OVERHEAD: usize = 8;
+/// The namespace families a top-level metadata key may not name (`system.labels`,
+/// `hook.other`): such a document reads as a write to another namespace, and is refused.
+pub const RESERVED_KEY_PREFIXES: [&str; 2] = ["system.", "hook."];
 
 /// The caller went away or broke the protocol during a host call: the run is `crashed`.
 #[derive(Debug, thiserror::Error)]
@@ -53,12 +67,20 @@ pub struct Writes {
     pub metadata: Option<Map<String, Value>>,
     pub labels: Vec<String>,
     pub annotations: Vec<WireAnnotation>,
+    /// The bytes of `annotations` counted toward [`MAX_ANNOTATIONS_BYTES`].
+    pub annotation_bytes: usize,
+}
+
+/// Whether `key` names a namespace of a reserved family ([`RESERVED_KEY_PREFIXES`]).
+fn reserved_key(key: &str) -> bool {
+    RESERVED_KEY_PREFIXES.iter().any(|p| key.starts_with(p)) && Namespace::parse(key).is_ok()
 }
 
 impl Writes {
-    /// `set-metadata`: a JSON object of at most 64 KiB, for the hook's own namespace. The WIT
-    /// call names no namespace, so a document cannot address another one; a top-level key that
-    /// is itself a namespace (`system.labels`, `hook.other`) is refused as such an attempt.
+    /// `set-metadata`: a JSON object of at most 64 KiB, for the hook's own `hook.<name>`
+    /// namespace. The WIT call names no namespace and the caller applies the document only to
+    /// the hook's own one, so keys are the hook's data (`exif.make` is fine); only a top-level
+    /// key naming a `system.*` or `hook.*` namespace is refused, as an attempt to write there.
     pub fn set_metadata(&mut self, doc_json: &str) -> Result<(), String> {
         if doc_json.len() > 2 * MAX_DOC_BYTES {
             return Err(format!("the document is larger than {MAX_DOC_BYTES} bytes"));
@@ -66,7 +88,7 @@ impl Writes {
         let value: Value =
             serde_json::from_str(doc_json).map_err(|e| format!("the document is not JSON: {e}"))?;
         let doc = MetadataDoc::parse(value, MAX_DOC_BYTES).map_err(|e| e.to_string())?;
-        if let Some(key) = doc.as_map().keys().find(|k| Namespace::parse(*k).is_ok()) {
+        if let Some(key) = doc.as_map().keys().find(|k| reserved_key(k)) {
             return Err(format!(
                 "a hook writes only its own namespace; `{key}` names another one"
             ));
@@ -93,16 +115,34 @@ impl Writes {
         Ok(())
     }
 
-    /// `add-annotation`: an anchor and a body, each JSON, at most [`MAX_ANNOTATIONS`] per run.
+    /// `add-annotation`: an anchor and a body, each JSON, at most [`MAX_ANNOTATIONS`] and
+    /// [`MAX_ANNOTATIONS_BYTES`] per run.
     pub fn add_annotation(&mut self, anchor_json: &str, body_json: &str) -> Result<(), String> {
         if self.annotations.len() == MAX_ANNOTATIONS {
             return Err(format!("a run adds at most {MAX_ANNOTATIONS} annotations"));
         }
         let anchor = json_of("anchor", anchor_json, MAX_ANCHOR_BYTES)?;
         let body = json_of("body", body_json, MAX_ANNOTATION_BODY_BYTES)?;
+        let bytes = self
+            .annotation_bytes
+            .saturating_add(compact_len(&anchor))
+            .saturating_add(compact_len(&body))
+            .saturating_add(ANNOTATION_OVERHEAD);
+        if bytes > MAX_ANNOTATIONS_BYTES {
+            return Err(format!(
+                "a run's annotations total at most {MAX_ANNOTATIONS_BYTES} bytes"
+            ));
+        }
+        self.annotation_bytes = bytes;
         self.annotations.push(WireAnnotation { anchor, body });
         Ok(())
     }
+}
+
+/// The length of `value` as compact JSON, which can be longer than the text it was parsed from
+/// (`1e5` prints as `100000.0`).
+fn compact_len(value: &Value) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
 /// `text` as JSON, refused past `max` bytes.
@@ -160,10 +200,13 @@ pub fn fetch_request(request: types::Request) -> Result<FetchRequest, String> {
             "the URL is longer than {MAX_FETCH_URL_BYTES} bytes"
         ));
     }
+    if request.headers.len() > MAX_FETCH_HEADERS {
+        return Err(format!("a request has at most {MAX_FETCH_HEADERS} headers"));
+    }
     let header_bytes: usize = request
         .headers
         .iter()
-        .map(|h| h.name.len() + h.value.len())
+        .map(|h| h.name.len() + h.value.len() + HEADER_OVERHEAD)
         .sum();
     if header_bytes > MAX_FETCH_HEADER_BYTES {
         return Err(format!(
@@ -364,6 +407,7 @@ fn fetched(result: FetchResult) -> Result<types::Response, String> {
 
 #[cfg(test)]
 mod tests {
+    use rustdrive_hooks_protocol::{MAX_FRAME, WireLog};
     use serde_json::json;
 
     use super::*;
@@ -381,6 +425,12 @@ mod tests {
         let foreign = writes.set_metadata(r#"{"system.labels": {}}"#).unwrap_err();
         assert!(foreign.contains("own namespace"), "{foreign}");
         assert!(writes.set_metadata(r#"{"hook.other": 1}"#).is_err());
+        assert_eq!(Value::Object(writes.metadata.clone().unwrap()), expected);
+        // Other dotted keys are the hook's own data, never another namespace.
+        let dotted = json!({"exif.make": "Canon", "pdf.title": "t", "gps.lat": 1.5, "hook": 1});
+        writes.set_metadata(&dotted.to_string()).unwrap();
+        assert_eq!(Value::Object(writes.metadata.clone().unwrap()), dotted);
+        writes.set_metadata(&expected.to_string()).unwrap();
         assert!(writes.set_metadata("[1]").is_err());
         assert!(writes.set_metadata("{").is_err());
         let big = format!(r#"{{"a": "{}"}}"#, "x".repeat(MAX_DOC_BYTES));
@@ -459,5 +509,105 @@ mod tests {
             class: "private_address".into(),
         });
         assert_eq!(error.unwrap_err(), "private_address");
+    }
+
+    /// `n` control characters: each takes six bytes as JSON (`\u0001`).
+    fn controls(n: usize) -> String {
+        "\u{1}".repeat(n)
+    }
+
+    #[test]
+    fn empty_fetch_headers_are_bounded_too() {
+        let header = || types::Header {
+            name: String::new(),
+            value: String::new(),
+        };
+        let mut req = request("https://example.com/", None);
+        req.headers = (0..MAX_FETCH_HEADERS).map(|_| header()).collect();
+        assert!(fetch_request(req.clone()).is_ok());
+        req.headers.push(header());
+        let err = fetch_request(req).unwrap_err();
+        assert!(err.contains("at most 100 headers"), "{err}");
+    }
+
+    #[test]
+    fn a_fetch_at_every_cap_fits_one_frame() {
+        let value = controls(MAX_FETCH_HEADER_BYTES / MAX_FETCH_HEADERS - HEADER_OVERHEAD - 1);
+        let mut req = request(
+            &controls(MAX_FETCH_URL_BYTES),
+            Some(vec![0xFF; MAX_FETCH_BODY_BYTES]),
+        );
+        req.headers = (0..MAX_FETCH_HEADERS)
+            .map(|_| types::Header {
+                name: "n".into(),
+                value: value.clone(),
+            })
+            .collect();
+        let request = fetch_request(req).unwrap();
+        let frame = serde_json::to_vec(&WorkerMessage::HttpFetch { request }).unwrap();
+        assert!(frame.len() <= MAX_FRAME, "{} bytes", frame.len());
+    }
+
+    #[test]
+    fn annotations_share_one_byte_budget() {
+        let mut writes = Writes::default();
+        // `1e5` prints as `100000.0`: the budget counts what the report carries.
+        let body = format!("[{}1]", "1e5,".repeat(MAX_ANNOTATION_BODY_BYTES / 4 - 1));
+        let err = loop {
+            if let Err(err) = writes.add_annotation("{}", &body) {
+                break err;
+            }
+        };
+        assert!(err.contains("total at most"), "{err}");
+        assert!(writes.annotations.len() < MAX_ANNOTATIONS);
+        let carried: usize = writes
+            .annotations
+            .iter()
+            .map(|a| compact_len(&a.anchor) + compact_len(&a.body) + ANNOTATION_OVERHEAD)
+            .sum();
+        assert_eq!(carried, writes.annotation_bytes);
+        assert!(carried <= MAX_ANNOTATIONS_BYTES);
+    }
+
+    /// Writes and a log that reach every cap of a run.
+    fn every_cap() -> (Writes, Vec<WireLog>) {
+        let mut writes = Writes::default();
+        let doc = json!({ "k": controls((MAX_DOC_BYTES - 16) / 6) });
+        writes.set_metadata(&doc.to_string()).unwrap();
+        for i in 0..MAX_LABELS {
+            writes.add_label(&format!("{i:064}")).unwrap();
+        }
+        let anchor = serde_json::to_string(&controls(MAX_ANCHOR_BYTES / 6 - 1)).unwrap();
+        let body = format!("[{}1]", "1e5,".repeat(MAX_ANNOTATION_BODY_BYTES / 4 - 1));
+        while writes.add_annotation(&anchor, &body).is_ok() {}
+        while writes.add_annotation(&anchor, "{}").is_ok() {}
+        let mut logs = LogBuffer::default();
+        for _ in 0..10_000 {
+            logs.push(4, &controls(100));
+            logs.push(4, "");
+        }
+        (writes, logs.finish())
+    }
+
+    #[test]
+    fn a_report_at_every_cap_fits_one_frame() {
+        let (writes, logs) = every_cap();
+        assert!(writes.metadata.is_some() && writes.labels.len() == MAX_LABELS);
+        let text = controls(crate::run::MAX_REPORT_TEXT_BYTES);
+        let report = rustdrive_hooks_protocol::WireReport {
+            reason: Some(text.clone()),
+            metadata: writes.metadata,
+            labels: writes.labels,
+            annotations: writes.annotations,
+            logs,
+            fuel: u64::MAX,
+            duration_ms: u64::MAX,
+            error: Some(text),
+            ..rustdrive_hooks_protocol::WireReport::ended(
+                rustdrive_hooks_protocol::WireOutcome::LimitExceeded,
+            )
+        };
+        let frame = serde_json::to_vec(&WorkerMessage::Done { report }).unwrap();
+        assert!(frame.len() <= MAX_FRAME, "{} bytes", frame.len());
     }
 }
