@@ -19,6 +19,7 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use dav_server::DavHandler;
+use dav_server::davpath::DavPath;
 use dav_server::fs::FsError;
 use ipnet::IpNet;
 use rustdrive_application::ports::CredentialAuthenticator;
@@ -111,6 +112,9 @@ async fn handle(State(gateway): State<DavGateway>, mut req: Request) -> Response
     if let Some(refused) = props::refuse_infinite_depth(&req) {
         return refused;
     }
+    if climbs_out(&req) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     fs::prepare(&mut req);
     let locks = locks::RequestLocks::new(&gateway, &principal);
     match fs::CopyMove::of(&req) {
@@ -138,6 +142,14 @@ async fn handle(State(gateway): State<DavGateway>, mut req: Request) -> Response
         .await;
     let res = exchange.finish(&method, res.map(Body::new)).await;
     locks.finish(res)
+}
+
+/// Whether the Request-URI's dot segments (raw or percent-encoded) climb out of `/dav`, as in
+/// `/dav/../x`. Such a request is `400`, as for a COPY or MOVE source; dav-server would answer
+/// `502`, which RFC 4918 keeps for a `Destination` in another namespace. Paths dav-server
+/// cannot parse at all are left to it (`400`, or `403` above `/`).
+fn climbs_out(req: &Request) -> bool {
+    DavPath::new(req.uri().path()).is_ok_and(|mut path| path.set_prefix(PREFIX).is_err())
 }
 
 /// The HTTP response for a use-case error outside dav-server (authentication, TLS).

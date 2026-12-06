@@ -6,7 +6,10 @@
 //! A folder-scoped password sees its folder as `/dav/` (webdav-api spec, "Scoped app password
 //! sees its folder as root"), so nothing outside it has a URL: the outside file's URL for an
 //! unrestricted password, `/dav/personal/out/a.txt`, names a path below the folder, which
-//! does not exist (`404`, or `409` where a write needs a missing parent). A write through a
+//! does not exist (`404`, or `409` where a write needs a missing parent). Those `Out` cells
+//! check the namespace; confinement against dot segments in the Request-URI and in the
+//! `Destination` header is checked by `a_folder_password_cannot_climb_out_with_dot_segments`.
+//! A write through a
 //! read-only password is `403` and audited. A refused cell changes nothing (no node, version,
 //! property, lock or event other than the audit record). Runs against either authorization
 //! fake (`RUSTDRIVE_TEST_AUTHZ=rebac`).
@@ -237,14 +240,85 @@ async fn a_folder_password_cannot_remove_its_root() {
         let method = request.method().clone();
         let before = world.state().await;
         let res = world.dav.send(request).await;
-        assert!(
-            res.status.is_client_error(),
-            "{method}: {} {}",
+        assert_eq!(
             res.status,
+            StatusCode::FORBIDDEN,
+            "{method}: {}",
             res.text()
         );
         assert_eq!(world.state().await, before, "{method} changed nothing");
     }
+}
+
+/// The paths that would climb from a folder password's root (`/dav/` = `personal/in`) to
+/// `personal/out/a.txt`: raw, percent-encoded and mixed dot segments.
+const CLIMBS: [&str; 6] = [
+    "/dav/../out/a.txt",
+    "/dav/%2e%2e/out/a.txt",
+    "/dav/%2E%2E/out/a.txt",
+    "/dav/.%2e/out/a.txt",
+    "/dav/sub/../../out/a.txt",
+    "/dav/%2e%2e%2fout%2fa.txt",
+];
+
+/// A folder-scoped password cannot leave its folder through dot segments, as the Request-URI
+/// or as the `Destination` of a `COPY` or `MOVE` (absolute URL or path): `out/a.txt` keeps its
+/// content and nothing is created or changed. A climbing Request-URI is a `4xx` (it was `502`
+/// before the router refused it); a climbing `Destination` names another namespace, which RFC
+/// 4918 (section 9.8.5) answers `502`.
+#[tokio::test]
+async fn a_folder_password_cannot_climb_out_with_dot_segments() {
+    let world = World::new().await;
+    let auth = world.password(SCOPES[2]);
+    let mut attempts: Vec<(Request<Body>, &[u16])> = Vec::new();
+    for climb in CLIMBS {
+        for request in [
+            empty("GET", climb, &auth),
+            propfind(climb, &auth, "0"),
+            put(climb, &auth, b"escaped"),
+            empty("DELETE", climb, &auth),
+            transfer("COPY", climb, "/dav/stolen.txt", &auth),
+            transfer("MOVE", climb, "/dav/stolen.txt", &auth),
+        ] {
+            attempts.push((request, &[400, 403, 404]));
+        }
+        for destination in [climb.to_owned(), format!("http://dav.test{climb}")] {
+            for method in ["COPY", "MOVE"] {
+                let mut request = transfer(method, "/dav/a.txt", &destination, &auth);
+                request
+                    .headers_mut()
+                    .insert("overwrite", "T".parse().unwrap());
+                attempts.push((request, &[400, 403, 404, 502]));
+            }
+        }
+    }
+    let mut failures = Vec::new();
+    for (request, wanted) in attempts {
+        let label = format!(
+            "{} {} -> {:?}",
+            request.method(),
+            request.uri(),
+            request.headers().get("destination")
+        );
+        let before = world.state().await;
+        let res = world.dav.send(request).await;
+        if let Err(why) = status_in(&res, wanted) {
+            failures.push(format!("{label}: {why}"));
+        }
+        if world.state().await != before {
+            failures.push(format!("{label}: changed state"));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    let full = world
+        .dav
+        .login_with_key("alice", CredentialScope::UNRESTRICTED, 98);
+    let out = world
+        .dav
+        .send(empty("GET", "/dav/personal/out/a.txt", &full))
+        .await;
+    assert_eq!(out.status, StatusCode::OK);
+    assert_eq!(out.text(), "a");
 }
 
 async fn cell(op: &Op, scope: PasswordScope, place: Place) -> Result<(), String> {
