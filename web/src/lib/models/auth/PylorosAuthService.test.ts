@@ -38,10 +38,10 @@ describe('PylorosAuthService sign-in', () => {
 				'offline_access',
 				'rustdrive:read',
 				'rustdrive:write',
-				'rustdrive:share',
-				'rustdrive:admin'
+				'rustdrive:share'
 			])
 		);
+		expect(url.searchParams.get('scope')?.split(' ')).not.toContain('rustdrive:admin');
 		expect(h.auth.isSignedIn()).toBe(false);
 	});
 
@@ -119,6 +119,45 @@ describe('PylorosAuthService sign-in', () => {
 
 		const remote = createAuthHarness({ issuer: 'http://pyloros.example.com' });
 		await expect(remote.auth.signIn('/')).rejects.toThrow();
+	});
+});
+
+describe('PylorosAuthService admin scope', () => {
+	const requestedScopes = (h: ReturnType<typeof createAuthHarness>) =>
+		new URL(h.lastNavigation()).searchParams.get('scope')?.split(' ') ?? [];
+
+	it('asks for rustdrive:admin only when an admin screen needs it', async () => {
+		const h = createAuthHarness();
+		await h.signIn('/drives');
+		expect(h.auth.hasAdminScope()).toBe(false);
+
+		await h.auth.signIn('/admin/hooks', { admin: true });
+		expect(requestedScopes(h)).toEqual(expect.arrayContaining(['rustdrive:read', 'rustdrive:admin']));
+		await h.auth.completeSignIn(await h.pyloros.authorize(h.lastNavigation()));
+		expect(h.auth.hasAdminScope()).toBe(true);
+	});
+
+	it('keeps the admin scope across a refresh, and drops it on the next plain sign-in', async () => {
+		const h = createAuthHarness();
+		await h.signIn('/admin/hooks', { admin: true });
+		h.advance(600_000);
+		await h.auth.accessToken();
+		expect(h.auth.hasAdminScope()).toBe(true);
+
+		await h.signIn('/settings/webhooks');
+		expect(requestedScopes(h)).not.toContain('rustdrive:admin');
+		expect(h.auth.hasAdminScope()).toBe(false);
+	});
+
+	it('revokes the replaced session when switching scope', async () => {
+		const h = createAuthHarness();
+		await h.signIn('/drives');
+		const refreshToken = h.pyloros.issuedTokens[1]!;
+
+		await h.auth.signIn('/admin/hooks', { admin: true });
+
+		expect(h.pyloros.revokedTokens.has(refreshToken)).toBe(true);
+		expect(h.auth.isSignedIn()).toBe(false);
 	});
 });
 

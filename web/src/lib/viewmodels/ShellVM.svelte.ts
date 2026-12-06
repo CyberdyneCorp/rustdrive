@@ -1,5 +1,5 @@
 import type { AuthService, User } from '$lib/models/auth/AuthService';
-import { guardRoute } from '$lib/models/auth/guard';
+import { guardRoute, isAdminPath } from '$lib/models/auth/guard';
 import { ErrorPresenterVM, type Timers } from './ErrorPresenterVM.svelte';
 
 /** The product permissions of the caller (`GET /v1/me`), loaded once per session. */
@@ -7,7 +7,8 @@ export type LoadPermissions = () => Promise<readonly string[]>;
 
 /**
  * The app shell: loads the services, guards every route (a visitor without a session is sent to
- * Pyloros and comes back to the requested route), and exposes the signed-in user, the
+ * Pyloros and comes back to the requested route; entering or leaving `/admin` signs in again
+ * with or without `rustdrive:admin`), and exposes the signed-in user, the
  * permissions that decide which navigation links show, and sign-out.
  */
 export class ShellVM {
@@ -41,10 +42,10 @@ export class ShellVM {
 		const auth = this.#auth ?? (await this.errors.run(this.#loadAuth));
 		if (!auth) return;
 		this.#auth = auth;
-		const decision = guardRoute(url, auth.isSignedIn());
+		const decision = guardRoute(url, { signedIn: auth.isSignedIn(), admin: auth.hasAdminScope() });
 		if (decision.kind === 'sign-in') {
 			this.ready = false;
-			await this.errors.run(() => auth.signIn(decision.returnTo));
+			await this.errors.run(() => auth.signIn(decision.returnTo, { admin: decision.admin }));
 			return;
 		}
 		this.user = auth.user;
@@ -73,7 +74,8 @@ export class ShellVM {
 		const auth = this.#auth;
 		const url = this.#url;
 		if (!auth || !url) return;
-		await this.errors.run(() => auth.signIn(url.pathname + url.search + url.hash));
+		const returnTo = url.pathname + url.search + url.hash;
+		await this.errors.run(() => auth.signIn(returnTo, { admin: isAdminPath(url.pathname) }));
 	}
 
 	async signOut(): Promise<void> {

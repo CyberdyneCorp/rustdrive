@@ -2,8 +2,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { openDriveRoot, uploadText } from './drive.ts';
-import { devUser } from './env.ts';
-import { signIn } from './session.ts';
+import { API_URL, devUser } from './env.ts';
+import { api, bearerToken, signIn } from './session.ts';
 
 /**
  * Phase-5 task 7.3, webhooks: the admin (who holds `drive.webhooks.manage`) creates a webhook in
@@ -42,7 +42,12 @@ test('an admin creates a webhook and sees a signed delivery in the log', async (
 	await signIn(page, devUser('admin'));
 
 	await test.step('create the webhook and arm the receiver with its one-time secret', async () => {
+		const listing = page.waitForRequest((r) => r.url().startsWith(`${API_URL}/v1/webhooks`) && r.method() === 'GET');
 		await page.goto('/settings/webhooks');
+		// The everyday token never holds rustdrive:admin (only /admin routes ask for it), so even an
+		// admin sees only their own subscriptions here, not the whole tenant's.
+		const me = (await (await api(await bearerToken(await listing), '/v1/me')).json()) as { scopes: string[] };
+		expect(me.scopes).not.toContain('rustdrive:admin');
 		await page.getByRole('button', { name: 'New webhook' }).click();
 		await page.getByLabel('Target URL').fill(TARGET);
 		await page.getByLabel('Event kinds').fill('file.created');
