@@ -311,7 +311,7 @@ async fn unpinning_before_the_job_ran_ends_the_pin_at_once() {
     let pin = env.pin(file.id).await;
     let ended = env.unpin(file.id).await;
     assert_eq!(ended.state, PinState::Unpinned);
-    assert!(env.jobs(unpin::KIND).await.is_empty());
+    assert_eq!(env.jobs(unpin::KIND).await.len(), 0);
     env.run_jobs().await;
     assert_eq!(env.row(pin.id).await.state, PinState::Unpinned);
     assert!(env.world.ipfs.pins().is_empty(), "the pin job did nothing");
@@ -566,7 +566,7 @@ async fn a_disabled_remote_service_is_not_called() {
     let pin = env.pin(file.id).await;
     env.run_jobs().await;
     assert_eq!(env.row(pin.id).await.remote_state, None);
-    assert!(env.world.remote_pinning.calls().is_empty());
+    assert_eq!(env.world.remote_pinning.calls(), Vec::<RemoteCall>::new());
 }
 
 #[test]
