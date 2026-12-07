@@ -22,7 +22,8 @@ hosts:
   s3: ""
   sites: ""
 
-# Non-secret settings, by section, exactly as in the TOML config file (docs/operations.md).
+# Non-secret settings, by section, exactly as in the TOML config file (docs/operations.md), with
+# lower-case keys.
 # Rendered into a ConfigMap as RUSTDRIVE_<SECTION>__<KEY> variables; a list becomes JSON.
 # Secret settings are refused here: name them in `secrets` instead. The chart sets the listen
 # addresses, observability.metrics_addr, sites.domain and hooks.endpoint itself.
@@ -39,7 +40,8 @@ configToml: ""
 # database.replica_url, blob.secret_access_key, api.signing_key,
 # identity.introspection_client_secret, kms.vault_token, kms.local_key,
 # authz.pyloros.client_secret, hooks.token, ipfs.cluster_token, arweave.wallet,
-# observability.sentry_dsn. The hooks pods mount hooks.token only.
+# observability.sentry_dsn. Each role mounts only the ones it needs (docs/ops/helm.md lists
+# them; the Arweave wallet goes to the worker alone), and the hooks pods hooks.token only.
 #   secrets:
 #     database.url: {secretName: rustdrive-db, key: url}
 secrets: {}
@@ -301,7 +303,7 @@ roles:
       periodSeconds: 10
     networkPolicy:
       enabled: true
-      # Roles whose uploads run hooks: every role that commits uploads.
+      # Roles whose uploads run hooks: every role that commits uploads. Never empty.
       callers: [api, s3, dav, mcp, worker]
       # Extra ingress peers allowed on the metrics port only, e.g. Prometheus:
       #   - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}

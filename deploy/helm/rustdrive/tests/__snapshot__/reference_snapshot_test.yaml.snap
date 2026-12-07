@@ -216,8 +216,6 @@ renders the reference topology unchanged (update with `helm unittest -u` after a
                 - --role
                 - worker
               env:
-                - name: RUSTDRIVE_API__SIGNING_KEY_FILE
-                  value: /var/run/secrets/rustdrive/api.signing_key
                 - name: RUSTDRIVE_BLOB__SECRET_ACCESS_KEY_FILE
                   value: /var/run/secrets/rustdrive/blob.secret_access_key
                 - name: RUSTDRIVE_DATABASE__URL_FILE
@@ -281,11 +279,6 @@ renders the reference topology unchanged (update with `helm unittest -u` after a
               projected:
                 defaultMode: 288
                 sources:
-                  - secret:
-                      items:
-                        - key: signing_key
-                          path: api.signing_key
-                      name: rustdrive-api
                   - secret:
                       items:
                         - key: secret_access_key

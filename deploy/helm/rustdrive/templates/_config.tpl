@@ -14,6 +14,24 @@ and the two key files. Each is passed as `<setting>_file`. */}}
   "ipfs.cluster_token" "arweave.wallet" "observability.sentry_dsn") -}}
 {{- end -}}
 
+{{/* The secret settings each role mounts (least privilege). Every role but hooks reaches the
+database, the blob store and the KMS; the request roles also sign page tokens, verify bearer
+tokens and query the authorization graph; the sites role (phase-6 C16) serves public content
+and needs no identity, authorization or signing secret; the worker alone writes the audit chain
+(database.audit_url), pins to IPFS Cluster and signs with the Arweave wallet (phase-6 C11). The
+hooks pods get hooks.token only, which the roles that call hooks get too (rustdrive.roleSecrets). */}}
+{{- define "rustdrive.roleSecretSettings" -}}
+{{- $base := list "database.url" "database.replica_url" "blob.secret_access_key"
+  "kms.vault_token" "kms.local_key" "observability.sentry_dsn" -}}
+{{- $request := concat $base (list
+  "api.signing_key" "identity.introspection_client_secret" "authz.pyloros.client_secret") -}}
+{{- $worker := concat $base (list
+  "authz.pyloros.client_secret" "database.audit_url" "ipfs.cluster_token" "arweave.wallet") -}}
+{{- toJson (dict
+  "api" $request "s3" $request "dav" $request "mcp" $request
+  "sites" $base "worker" $worker "hooks" (list "hooks.token")) -}}
+{{- end -}}
+
 {{/* Settings the chart derives from roles, ports and hosts; `config` may not set them. */}}
 {{- define "rustdrive.chartSettings" -}}
 {{- toJson (list
@@ -36,7 +54,10 @@ and the two key files. Each is passed as `<setting>_file`. */}}
 {{- end -}}
 
 {{/* Fails rendering on a secret or chart-owned setting in `config`, a key no environment
-variable can name, or a bad `secrets` entry. configmap.yaml calls it once per render. */}}
+variable can name, a bad `secrets` entry, or the hooks role without its token. configmap.yaml
+calls it once per render. The secret and chart-owned checks compare exact names: checkKeys
+first refuses any key that is not lower case, because the loader lower-cases variable names
+and `config.database.URL` would otherwise reach database.url. */}}
 {{- define "rustdrive.validateConfig" -}}
 {{- include "rustdrive.checkKeys" .Values.config -}}
 {{- $known := include "rustdrive.secretSettings" . | fromJsonArray -}}
@@ -60,11 +81,18 @@ variable can name, or a bad `secrets` entry. configmap.yaml calls it once per re
 {{- fail (printf "secrets.%s needs secretName and key" $setting) -}}
 {{- end -}}
 {{- end -}}
+{{- if and .Values.roles.hooks.enabled (not (hasKey .Values.secrets "hooks.token")) -}}
+{{- fail "roles.hooks.enabled needs secrets.hooks.token: the hooks pods and their callers refuse to start without it" -}}
+{{- end -}}
 {{- end -}}
 
-{{/* Fails on a key with a dot, which an environment variable name cannot carry. */}}
+{{/* Fails on a key that is not lower case (settings are snake_case, and the loader would
+lower-case it past the secret checks) or has a dot, which a variable name cannot carry. */}}
 {{- define "rustdrive.checkKeys" -}}
 {{- range $key, $value := . -}}
+{{- if ne $key (lower $key) -}}
+{{- fail (printf "config key %q is not lower case: settings are snake_case, as in the TOML file" $key) -}}
+{{- end -}}
 {{- if contains "." $key -}}
 {{- fail (printf "config key %q contains a dot and cannot be an environment variable; put that setting in configToml" $key) -}}
 {{- end -}}
@@ -125,19 +153,18 @@ RUSTDRIVE_CONFIG: "/etc/rustdrive/rustdrive.toml"
 {{- end }}
 {{- end -}}
 
-{{/* The secrets one role mounts, as JSON {setting: ref}. hooks pods get hooks.token only;
-hooks.token goes to the callers too while the hooks role is enabled. */}}
+{{/* The secrets one role mounts, as JSON {setting: ref}: the configured secrets its
+rustdrive.roleSecretSettings entry names, plus hooks.token for a role that calls hooks while
+the hooks role is enabled. Input: dict "root" $ "role" <name>. */}}
 {{- define "rustdrive.roleSecrets" -}}
-{{- $out := dict -}}
+{{- $allowed := get (include "rustdrive.roleSecretSettings" . | fromJson) .role -}}
 {{- $hooks := .root.Values.roles.hooks -}}
-{{- $caller := and $hooks.enabled (has .role $hooks.networkPolicy.callers) -}}
-{{- range $setting, $ref := .root.Values.secrets -}}
-{{- $isToken := eq $setting "hooks.token" -}}
-{{- if eq $.role "hooks" -}}
-{{- if $isToken }}{{ $_ := set $out $setting $ref }}{{ end -}}
-{{- else if or (not $isToken) $caller -}}
-{{- $_ := set $out $setting $ref -}}
+{{- if and $hooks.enabled (has .role $hooks.networkPolicy.callers) -}}
+{{- $allowed = append $allowed "hooks.token" -}}
 {{- end -}}
+{{- $out := dict -}}
+{{- range $setting, $ref := .root.Values.secrets -}}
+{{- if has $setting $allowed }}{{ $_ := set $out $setting $ref }}{{ end -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end -}}

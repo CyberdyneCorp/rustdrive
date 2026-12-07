@@ -30,17 +30,29 @@ tests:
       - notExists: {path: data.RUSTDRIVE_DATABASE__URL}
       - notExists: {path: data.RUSTDRIVE_DATABASE__URL_FILE}
       - notExists: {path: data.RUSTDRIVE_DATABASE__AUDIT_URL}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__AUDIT_URL_FILE}
       - notExists: {path: data.RUSTDRIVE_DATABASE__REPLICA_URL}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__REPLICA_URL_FILE}
       - notExists: {path: data.RUSTDRIVE_BLOB__SECRET_ACCESS_KEY}
+      - notExists: {path: data.RUSTDRIVE_BLOB__SECRET_ACCESS_KEY_FILE}
       - notExists: {path: data.RUSTDRIVE_API__SIGNING_KEY}
+      - notExists: {path: data.RUSTDRIVE_API__SIGNING_KEY_FILE}
       - notExists: {path: data.RUSTDRIVE_IDENTITY__INTROSPECTION_CLIENT_SECRET}
+      - notExists: {path: data.RUSTDRIVE_IDENTITY__INTROSPECTION_CLIENT_SECRET_FILE}
       - notExists: {path: data.RUSTDRIVE_KMS__VAULT_TOKEN}
+      - notExists: {path: data.RUSTDRIVE_KMS__VAULT_TOKEN_FILE}
+      - notExists: {path: data.RUSTDRIVE_KMS__LOCAL_KEY}
       - notExists: {path: data.RUSTDRIVE_KMS__LOCAL_KEY_FILE}
       - notExists: {path: data.RUSTDRIVE_AUTHZ__PYLOROS__CLIENT_SECRET}
+      - notExists: {path: data.RUSTDRIVE_AUTHZ__PYLOROS__CLIENT_SECRET_FILE}
       - notExists: {path: data.RUSTDRIVE_HOOKS__TOKEN}
+      - notExists: {path: data.RUSTDRIVE_HOOKS__TOKEN_FILE}
       - notExists: {path: data.RUSTDRIVE_IPFS__CLUSTER_TOKEN}
+      - notExists: {path: data.RUSTDRIVE_IPFS__CLUSTER_TOKEN_FILE}
+      - notExists: {path: data.RUSTDRIVE_ARWEAVE__WALLET}
       - notExists: {path: data.RUSTDRIVE_ARWEAVE__WALLET_FILE}
       - notExists: {path: data.RUSTDRIVE_OBSERVABILITY__SENTRY_DSN}
+      - notExists: {path: data.RUSTDRIVE_OBSERVABILITY__SENTRY_DSN_FILE}
 
   - it: mounts secrets from Secrets and names them with *_FILE variables
     template: templates/deployment.yaml
@@ -51,7 +63,6 @@ tests:
       secrets:
         database.url: {secretName: rd-db, key: url}
         authz.pyloros.client_secret: {secretName: rd-pyloros, key: secret}
-        arweave.wallet: {secretName: rd-arweave, key: wallet.json}
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
@@ -63,11 +74,6 @@ tests:
           content:
             name: RUSTDRIVE_AUTHZ__PYLOROS__CLIENT_SECRET_FILE
             value: /var/run/secrets/rustdrive/authz.pyloros.client_secret
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: RUSTDRIVE_ARWEAVE__WALLET_FILE
-            value: /var/run/secrets/rustdrive/arweave.wallet
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
           content:
