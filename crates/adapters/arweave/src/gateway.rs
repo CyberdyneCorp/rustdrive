@@ -2,6 +2,8 @@
 //! `GET /tx/{id}/status`, `GET /{id}` (item data), `POST /graphql`, and the layer-1 uploads
 //! `POST /tx` and `POST /chunk` the `direct` transport uses.
 
+use std::collections::HashSet;
+
 use rustdrive_application::error::{AppError, ErrorCode};
 use rustdrive_application::ports::{
     EgressError, EgressLimits, EgressMethod, ItemPage, ItemQuery, ItemRef, ItemStatus, Tag,
@@ -223,9 +225,13 @@ impl Connection {
         } else {
             None
         };
+        // A gateway may list an item once per bundle it was indexed from (arlocal does when it
+        // unbundles a chunked bundle twice): a page holds each item once.
+        let mut seen = HashSet::new();
         let items = self
             .edges
             .into_iter()
+            .filter(|edge| seen.insert(edge.node.id.clone()))
             .map(|edge| {
                 let id = ArweaveId::parse(edge.node.id)
                     .map_err(|_| invalid_answer("an item ID is malformed"))?;
@@ -241,5 +247,26 @@ impl Connection {
             })
             .collect::<Result<_, AppError>>()?;
         Ok(ItemPage { items, next })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_lists_each_item_once_and_keeps_the_last_cursor() {
+        let id = |c: char| c.to_string().repeat(43);
+        let edge = |c: char, cursor: &str| json!({ "cursor": cursor, "node": { "id": id(c), "tags": [{ "name": "A", "value": "b" }] } });
+        let connection: Connection = serde_json::from_value(json!({
+            "pageInfo": { "hasNextPage": true },
+            "edges": [edge('a', "1"), edge('a', "2"), edge('b', "3"), edge('b', "4")],
+        }))
+        .unwrap();
+        let page = connection.into_page().unwrap();
+        let ids: Vec<_> = page.items.iter().map(|i| i.id.to_string()).collect();
+        assert_eq!(ids, [id('a'), id('b')]);
+        assert_eq!(page.items[0].tags, [Tag::new("A", "b")]);
+        assert_eq!(page.next.as_deref(), Some("4"));
     }
 }
