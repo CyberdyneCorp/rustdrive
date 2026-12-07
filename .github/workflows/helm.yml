@@ -6,9 +6,12 @@ name: Helm chart and image
 #   domain check, hooks isolation, secrets, the reference snapshot), the bundled public suffix
 #   list against its recorded SHA-256, and a server-side dry run of every rendering on a kind
 #   cluster, so the API server validates each object.
-# - `image`: builds deploy/image/Dockerfile (runtime and test-tools stages) with the BuildKit
-#   cache in the GitHub cache, checks the FROM pins and the toolchain, and runs the binary as
-#   UID 65532. Only when the image's inputs change (the `changes` job), weekly and on demand.
+# - `image`: builds deploy/image/Dockerfile (runtime and test-tools stages), checks the FROM pins
+#   and the toolchain, and runs the binary as UID 65532. Only when the image's inputs change (the
+#   `changes` job), weekly and on demand. BuildKit's layers go to the GitHub cache; the GitHub
+#   cache never holds cache mounts, so the Dockerfile compiles dependencies into a cargo-chef
+#   layer keyed by the dependency recipe: a code-only change rebuilds the workspace crates on a
+#   restored dependency layer, and only a Cargo.lock or manifest change builds from cold.
 # Helm, helm-unittest, kind and kubectl come from scripts/fetch_ops_tools.sh (pins in
 # deploy/ops-tools.env, decision S20), installed under .compat/, outside target/.
 
@@ -153,6 +156,8 @@ jobs:
           tags: rustdrive-test-tools:ci
           load: true
           cache-from: type=gha,scope=rustdrive-image
+          # A superset of the runtime build's stages, test-tools-deps included.
+          cache-to: type=gha,scope=rustdrive-image,mode=max
       - name: The image runs rustdrive --version as UID 65532
         run: |
           docker run --rm rustdrive:ci --version | tee /tmp/version.txt

@@ -13,7 +13,9 @@ docker build -f deploy/image/Dockerfile --target runtime -t rustdrive:0.1.0 .
 
 | Stage | What it holds |
 | --- | --- |
-| `builder` | The `rust` image of `rust-toolchain.toml`'s channel, pinned by tag and digest; runs `cargo build --release --locked -p rustdrive` with BuildKit cache mounts and `SQLX_OFFLINE=true` |
+| `chef` | The `rust` image of `rust-toolchain.toml`'s channel, pinned by tag and digest, plus the `cargo-chef` release binary (version and SHA-256 per architecture in the Dockerfile) |
+| `planner`, `deps` | `cargo chef prepare` writes the dependency recipe; `cargo chef cook --release --locked -p rustdrive --bin rustdrive` compiles every dependency into a layer that changes only when the recipe (manifests, `Cargo.lock`) does |
+| `builder` | The workspace on top of `deps`: `cargo build --release --locked -p rustdrive` with `SQLX_OFFLINE=true` |
 | `runtime` (default) | Distroless `cc` (Debian 13), the binary at `/usr/local/bin/rustdrive` as the entrypoint, user `65532:65532`. No shell, no package manager |
 | `test-tools` | `runtime` plus the `test_issuer` example, for the kind test cluster only; never deploy it |
 
@@ -23,6 +25,12 @@ make rustup fetch clippy and rustfmt; `helm.yml` checks that the builder tag mat
 and `scripts/check_image_pins.py deploy/image/Dockerfile` that every `FROM` has a tag and a
 digest. To move to a new toolchain or base image, change the tag and the digest together
 (`docker buildx imagetools inspect <image>:<tag>` prints the index digest).
+
+The dependency layer is what makes CI builds affordable. `helm.yml` keeps BuildKit's layers in the
+GitHub cache (`cache-to: type=gha,mode=max`), which exports layers but never `--mount=type=cache`
+directories, so dependencies live in the cooked layer rather than in a cache mount: a change to
+workspace code alone restores `deps` from the cache and recompiles only the workspace crates. A
+change to `Cargo.lock` or a manifest re-cooks every dependency (a cold release build).
 
 CI builds the image and loads it into kind; it is not pushed to a registry (open question 8):
 push it to your own registry and set `image.repository`, `image.tag` and `image.digest`.
@@ -95,26 +103,39 @@ Secret settings: `database.url`, `database.audit_url`, `database.replica_url`,
 not know yet (`database.replica_url`, `observability.sentry_dsn` before phase 7's configuration
 lands; `ipfs.*` and `arweave.*` before phase 6's) stops it at startup, so reference only what your
 release supports. Rendering fails when `config` holds one of these settings or its `_file` form,
-when `secrets` names anything else, and when `config` sets a value the chart derives
-(`*.listen`, `observability.metrics_addr`, `sites.domain`, `hooks.endpoint`).
+when `secrets` names anything else, when `config` sets a value the chart derives (`*.listen`,
+`observability.metrics_addr`, `sites.domain`, `hooks.endpoint`), and when a `config` key is not
+lower case: settings are snake_case, and the loader lower-cases variable names, so
+`config.database.URL` would otherwise reach `database.url` past the checks. It also fails when the
+hooks role is enabled without `secrets.hooks.token`.
 
-Each pod mounts only what its role needs from that list: the hooks pods get `hooks.token` alone;
-the migrate Job gets the `database.*` secrets alone; every other role gets the rest, and
-`hooks.token` plus `hooks.endpoint` (the hooks Service) only when it is a hooks caller and the
-hooks role is enabled.
+Each pod mounts only the configured secrets its role needs:
+
+| Role | Secrets it mounts |
+| --- | --- |
+| api, s3, dav, mcp | `database.url`, `database.replica_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `api.signing_key`, `identity.introspection_client_secret`, `authz.pyloros.client_secret` |
+| worker | `database.url`, `database.replica_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `authz.pyloros.client_secret`, `database.audit_url` (the audit chain writer), `ipfs.cluster_token`, `arweave.wallet` (phase-6 C11: only the worker signs with the wallet) |
+| sites | `database.url`, `database.replica_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn` (phase-6 C16: no identity, authorization or signing secret) |
+| hooks | `hooks.token` |
+| migrate Job | the `database.*` secrets |
+
+A role in `roles.hooks.networkPolicy.callers` also gets `hooks.token` and `hooks.endpoint` (the
+hooks Service) while the hooks role is enabled.
 
 ### Domains
 
 The chart creates two Ingresses: `<release>-app` (api paths `/v1`, `/openapi.json` and
 `/.well-known/oauth-protected-resource`; mcp `/mcp` and its protected-resource document; dav
 `/dav`; anything else to `ingress.app.defaultBackend`; s3 on `hosts.s3`) and `<release>-sites`
-(`hosts.sites` and `*.hosts.sites` to the sites role). A disabled role has no route.
+(`hosts.sites` and `*.hosts.sites` to the sites role). A disabled role has no route, and
+`hosts.app` gets no rule when none of api, mcp and dav runs and there is no default backend.
 
 Rendering fails when `hosts.sites` shares a registrable domain with `hosts.app`, `hosts.s3` or the
 host of `links.public_base_url`, `file_requests.public_base_url`, `identity.resource_url`,
 `mcp.resource_url` or any `api.cors_allowed_origins` entry: a site's scripts would otherwise be
 same-site with the app. `app.example.com` with `sites.example.com` fails; `app.example.com` with
-`example-sites.net` passes. The sites role repeats the check at startup (phase-6 C16).
+`example-sites.net` passes. A public URL without a scheme (`drive.example.com`) has no host to
+compare and fails rendering too. The sites role repeats the check at startup (phase-6 C16).
 
 ### Public suffix list
 
@@ -133,7 +154,9 @@ The hooks pods (decision S16) run with no service-account token, a read-only roo
 capabilities and the `RuntimeDefault` seccomp profile, like every pod of the chart. On top of
 that a NetworkPolicy denies them all egress, DNS included (the hooks role needs no database, KMS
 or network), and admits connections to the hooks port only from the pods of
-`roles.hooks.networkPolicy.callers`. The policy needs a CNI that enforces NetworkPolicy (Calico,
+`roles.hooks.networkPolicy.callers`, which may not be empty: an ingress rule without peers would
+admit every pod of the cluster, so the schema and the template refuse it. The policy needs a CNI
+that enforces NetworkPolicy (Calico,
 Cilium, kindnet in kind ≥ 0.24); without one it is silently ignored.
 
 ## Reference deployment
@@ -185,8 +208,9 @@ helm unittest deploy/helm/rustdrive
 
 The suites in `deploy/helm/rustdrive/tests/` check one Deployment per enabled role and nothing
 for a disabled one, replicas, resources, autoscalers and budgets (task 4.1); the domain check
-(4.3); the hooks isolation (4.5); that no ConfigMap holds a secret setting and that secrets mount
-as `*_FILE` (4.2); and a snapshot of the reference topology. After a deliberate change to the
+(4.3); the hooks isolation (4.5); that no ConfigMap holds a secret setting in any spelling, that
+secrets mount as `*_FILE` and that each role mounts exactly its own (4.2, `secrets_test.yaml`); and
+a snapshot of the reference topology. After a deliberate change to the
 rendering, update the snapshot with `helm unittest -u deploy/helm/rustdrive` and commit it.
 `.github/workflows/helm.yml` also dry-runs every `ci/*.yaml` rendering against a kind API server
 and builds the image. Installing the reference topology on kind with its dependencies is
