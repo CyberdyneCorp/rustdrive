@@ -48,7 +48,8 @@ the prevailing rule (an exception's public suffix is its parent); no match means
 {{- end -}}
 
 {{/* Every app-side host: hosts.app, hosts.s3 and the hosts of the public URLs in `config`
-(the settings phase-6 C16 compares at startup). JSON list. */}}
+(the settings phase-6 C16 compares at startup). Fails on a URL without a host, which the
+comparison would otherwise skip. JSON list. */}}
 {{- define "rustdrive.appHosts" -}}
 {{- $c := .Values.config -}}
 {{- $hosts := compact (list .Values.hosts.app .Values.hosts.s3) -}}
@@ -60,9 +61,10 @@ the prevailing rule (an exception's public suffix is its parent); no match means
 {{- $urls = concat $urls (dig "api" "cors_allowed_origins" list $c) -}}
 {{- range $url := $urls -}}
 {{- $host := (urlParse $url).host -}}
-{{- if $host -}}
-{{- $hosts = append $hosts $host -}}
+{{- if not $host -}}
+{{- fail (printf "public URL %q in config has no host: write it as an absolute URL (https://host), so the sites domain check can compare it" $url) -}}
 {{- end -}}
+{{- $hosts = append $hosts $host -}}
 {{- end -}}
 {{- toJson $hosts -}}
 {{- end -}}

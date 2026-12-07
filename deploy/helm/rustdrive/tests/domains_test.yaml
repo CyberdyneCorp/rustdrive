@@ -113,6 +113,24 @@ tests:
       - failedTemplate:
           errorPattern: 'from "web.example.net"'
 
+  - it: refuses a public URL without a scheme instead of skipping it
+    template: templates/configmap.yaml
+    set:
+      hosts.sites: pages.example.net
+      config.links.public_base_url: drive.example.net
+    asserts:
+      - failedTemplate:
+          errorPattern: 'public URL "drive.example.net" in config has no host'
+
+  - it: refuses a CORS origin without a scheme
+    template: templates/configmap.yaml
+    set:
+      hosts.sites: pages.example.net
+      config.api.cors_allowed_origins: [web.example.org]
+    asserts:
+      - failedTemplate:
+          errorPattern: has no host
+
   - it: needs hosts.sites for the sites role
     template: templates/configmap.yaml
     set:

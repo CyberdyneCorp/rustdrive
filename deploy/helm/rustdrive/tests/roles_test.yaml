@@ -119,6 +119,55 @@ tests:
                 port:
                   name: http
 
+  - it: renders no app Ingress when hosts.app would have no path
+    template: templates/ingress-app.yaml
+    set:
+      hosts.app: drive.example.com
+      ingress.enabled: true
+      roles.api.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: keeps the s3 rule and drops an empty hosts.app rule
+    template: templates/ingress-app.yaml
+    set:
+      hosts.app: drive.example.com
+      hosts.s3: s3.example.com
+      ingress.enabled: true
+      ingress.app.tlsSecretName: drive-tls
+      roles.api.enabled: false
+      roles.s3.enabled: true
+    asserts:
+      - lengthEqual:
+          path: spec.rules
+          count: 1
+      - equal:
+          path: spec.rules[0].host
+          value: s3.example.com
+      - equal:
+          path: spec.tls[0].hosts
+          value: [s3.example.com]
+
+  - it: routes hosts.app to the default backend alone when no app role runs
+    template: templates/ingress-app.yaml
+    set:
+      hosts.app: drive.example.com
+      ingress.enabled: true
+      ingress.app.defaultBackend: {name: web, port: 80}
+      roles.api.enabled: false
+    asserts:
+      - equal:
+          path: spec.rules[0].http.paths
+          value:
+            - path: /
+              pathType: Prefix
+              backend:
+                service:
+                  name: web
+                  port:
+                    number: 80
+
   - it: sets replicas and resources per role
     template: templates/deployment.yaml
     set:

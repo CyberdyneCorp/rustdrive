@@ -1,10 +1,7 @@
 {{- /* The app domain (task 4.3): api, dav and mcp on hosts.app, s3 on hosts.s3. A disabled role
-gets no route. Published sites never share this Ingress (ingress-sites.yaml). */ -}}
+gets no route, and hosts.app gets no rule when it would have no path (the API server refuses a
+rule with an empty path list). Published sites never share this Ingress (ingress-sites.yaml). */ -}}
 {{- $r := .Values.roles }}
-{{- $app := .Values.hosts.app }}
-{{- $s3 := and $r.s3.enabled .Values.hosts.s3 }}
-{{- if and .Values.ingress.enabled (or $app $s3) }}
-{{- $name := include "rustdrive.fullname" . }}
 {{- $paths := list }}
 {{- if $r.api.enabled }}
 {{- $paths = concat $paths (list
@@ -20,6 +17,10 @@ gets no route. Published sites never share this Ingress (ingress-sites.yaml). */
 {{- if $r.dav.enabled }}
 {{- $paths = append $paths (dict "path" "/dav" "type" "Prefix" "role" "dav") }}
 {{- end }}
+{{- $app := and .Values.hosts.app (or $paths .Values.ingress.app.defaultBackend) }}
+{{- $s3 := and $r.s3.enabled .Values.hosts.s3 }}
+{{- if and .Values.ingress.enabled (or $app $s3) }}
+{{- $name := include "rustdrive.fullname" . }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -38,8 +39,8 @@ spec:
   tls:
     - secretName: {{ . }}
       hosts:
-        {{- with $app }}
-        - {{ . | quote }}
+        {{- if $app }}
+        - {{ $.Values.hosts.app | quote }}
         {{- end }}
         {{- if $s3 }}
         - {{ $.Values.hosts.s3 | quote }}
@@ -47,7 +48,7 @@ spec:
   {{- end }}
   rules:
     {{- if $app }}
-    - host: {{ $app | quote }}
+    - host: {{ .Values.hosts.app | quote }}
       http:
         paths:
           {{- range $p := $paths }}
