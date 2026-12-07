@@ -432,7 +432,7 @@ fn the_sites_role_starts_with_its_domain() {
     let Some((db, s3)) = services() else { return };
     let issuer = stub_issuer(Arc::default());
     let api_port = free_port();
-    let mut env = service_env(&db, &s3, &issuer, api_port);
+    let mut env = service_env(&db.url, &s3, &issuer, api_port);
     let env_ref: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     assert!(run(&["migrate"], &env_ref).status.success());
     let port = free_port();
