@@ -2,6 +2,11 @@
 on their port only from the roles that run hooks; `metricsFrom` may open the metrics port. */ -}}
 {{- $hooks := .Values.roles.hooks }}
 {{- if and $hooks.enabled $hooks.networkPolicy.enabled }}
+{{- /* An ingress rule without `from` admits every pod of the cluster: never render one. The
+schema refuses an empty list too; this guard holds under --skip-schema-validation. */ -}}
+{{- if not $hooks.networkPolicy.callers }}
+{{- fail "roles.hooks.networkPolicy.callers is empty: name the roles that run hooks (an ingress rule with no peers would admit the whole cluster)" }}
+{{- end }}
 {{- $ctx := dict "root" . "role" "hooks" }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

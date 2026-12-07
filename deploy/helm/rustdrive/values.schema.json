@@ -63,6 +63,7 @@
             "enabled": {"type": "boolean"},
             "callers": {
               "type": "array",
+              "minItems": 1,
               "uniqueItems": true,
               "items": {"enum": ["api", "s3", "dav", "mcp", "sites", "worker"]}
             },

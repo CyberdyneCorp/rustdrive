@@ -180,3 +180,25 @@ tests:
       roles.hooks.networkPolicy.callers: [api, everyone]
     asserts:
       - failedTemplate: {}
+
+  - it: refuses an empty caller list, which would admit the whole cluster
+    template: templates/networkpolicy-hooks.yaml
+    set:
+      roles.hooks.networkPolicy.callers: []
+    asserts:
+      - failedTemplate: {}
+
+  - it: names peers in every ingress rule it renders
+    template: templates/networkpolicy-hooks.yaml
+    set:
+      roles.hooks.networkPolicy.callers: [worker]
+      roles.hooks.networkPolicy.metricsFrom:
+        - podSelector: {matchLabels: {app: prometheus}}
+    asserts:
+      - lengthEqual:
+          path: spec.ingress
+          count: 2
+      - isNotNullOrEmpty:
+          path: spec.ingress[0].from
+      - isNotNullOrEmpty:
+          path: spec.ingress[1].from
