@@ -13,10 +13,11 @@ pub fn database(config: &Config) -> anyhow::Result<Database> {
     let url = config
         .database_url()
         .ok_or_else(|| anyhow!("database.url is not set"))?;
-    Ok(Database::connect_lazy(&DbSettings {
+    let db = Database::connect_lazy(&DbSettings {
         url: url.to_owned(),
         max_connections: config.database.max_connections,
-    })?)
+    })?;
+    super::replica::attach(db, config)
 }
 
 /// Transactions that wake event-bus subscribers after committing events.

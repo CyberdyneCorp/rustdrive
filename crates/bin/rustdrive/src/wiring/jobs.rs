@@ -19,7 +19,7 @@ use rustdrive_application::usecases::upload::UploadExpiry;
 // Phase 4a.
 use rustdrive_application::usecases::dav_locks::LockSweep;
 use rustdrive_application::usecases::s3_multipart::MultipartExpiry;
-use rustdrive_postgres::{Database, PgSingletonLock};
+use rustdrive_postgres::{Database, DbSettings, PgSingletonLock};
 
 use crate::admin;
 use crate::config::{Config, JobsConfig};
@@ -78,6 +78,9 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
     super::arweave::register(registry, config, db)?;
     super::sites::register(registry, config, db)?;
     super::anchoring::register(registry, config, db)?;
+    // Phase 7: each stream fills its own wiring file.
+    super::blob_gc::register(registry, config, db)?;
+    super::audit_verify::register(registry, config, db)?;
     Ok(())
 }
 
@@ -108,8 +111,18 @@ pub fn runner(config: &Config, db: &Database) -> anyhow::Result<JobRunner> {
     ))
 }
 
-pub fn singleton_lock(db: &Database) -> Arc<dyn SingletonLock> {
-    Arc::new(PgSingletonLock::new(db))
+/// Singleton locks on their own pool of `database.lock_connections` (phase 7, S3c): each lock a
+/// node leads keeps one of its connections, so leading never takes a job slot's or a request's
+/// connection, and job slots never delay a takeover.
+pub fn singleton_lock(config: &Config) -> anyhow::Result<Arc<dyn SingletonLock>> {
+    let url = config
+        .database_url()
+        .ok_or_else(|| anyhow::anyhow!("database.url is not set"))?;
+    let pool = Database::connect_lazy(&DbSettings {
+        url: url.to_owned(),
+        max_connections: config.database.lock_connections,
+    })?;
+    Ok(Arc::new(PgSingletonLock::new(&pool)))
 }
 
 pub fn loop_settings(config: &Config) -> LoopSettings {
@@ -191,10 +204,11 @@ mod tests {
         }
     }
 
-    /// A leading singleton keeps its connection, so a default pool smaller than the singletons
-    /// plus the job slots starves the worker (and `/readyz`) at startup.
+    /// A leading singleton keeps its connection, so a default lock pool smaller than the
+    /// singletons starves a takeover, and a work pool smaller than the job slots starves the
+    /// worker (and `/readyz`) at startup (S3c). Counts every phase-6 and phase-7 singleton.
     #[tokio::test]
-    async fn the_default_pool_fits_every_singleton_and_the_job_slots() {
+    async fn the_default_pools_fit_every_singleton_and_the_job_slots() {
         let config = worker_config();
         let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
             url: "postgres://localhost/unused".into(),
@@ -202,16 +216,74 @@ mod tests {
         })
         .unwrap();
         let registry = registry(&config, &db).unwrap();
-        let singletons = u32::try_from(registry.singletons().len()).unwrap();
+        let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
+        for name in [
+            "ipfs.orphan_sweep",
+            "audit.anchor_scan",
+            "confirmations.purge",
+        ] {
+            assert!(names.contains(&name), "{name}: {names:?}");
+        }
+        let singletons = u32::try_from(names.len()).unwrap();
+        // The audit writer's own lock (`audit.writer`, taken on every tick) and one spare.
+        let lock_headroom = 2;
+        assert!(
+            config.database.lock_connections >= singletons + lock_headroom,
+            "{singletons} singletons + {lock_headroom} > {}",
+            config.database.lock_connections
+        );
         // The `LISTEN` connection, the audit writer's tick and a request or two.
         let headroom = 4;
-        let needed = singletons + config.jobs.concurrency + headroom;
         assert!(
-            config.database.max_connections >= needed,
-            "{singletons} singletons + {} job slots + {headroom} > {}",
+            config.database.max_connections >= config.jobs.concurrency + headroom,
+            "{} job slots + {headroom} > {}",
             config.jobs.concurrency,
             config.database.max_connections
         );
+    }
+
+    #[tokio::test]
+    async fn the_phase_7_singletons_are_registered_and_their_placeholders_do_nothing() {
+        use rustdrive_application::fakes::FakeSingletonLock;
+        use rustdrive_application::jobs::{SingletonRunner, Step};
+
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://localhost/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let registry = registry(&worker_config(), &db).unwrap();
+        let expected = [
+            (super::super::blob_gc::GC_NAME, Duration::from_mins(5)),
+            (
+                super::super::blob_gc::RECONCILE_NAME,
+                Duration::from_hours(6),
+            ),
+            (super::super::audit_verify::NAME, Duration::from_mins(15)),
+        ];
+        let lock = Arc::new(FakeSingletonLock::default());
+        for (name, interval) in expected {
+            let task = registry
+                .singletons()
+                .iter()
+                .find(|t| t.name() == name)
+                .unwrap_or_else(|| panic!("{name} is not registered"))
+                .clone();
+            assert_eq!(task.interval(), interval, "{name}");
+            let mut runner = SingletonRunner::new(lock.clone(), task);
+            assert_eq!(runner.step().await.unwrap(), Step::Ran, "{name}");
+            runner.release().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn the_lock_pool_needs_the_database_url() {
+        let err = singleton_lock(&Config::default()).err().unwrap();
+        assert!(err.to_string().contains("database.url"), "{err}");
+        let mut config = worker_config();
+        config.database.url = Some("postgres://127.0.0.1:1/unused".to_owned().into());
+        config.database.lock_connections = 3;
+        singleton_lock(&config).unwrap();
     }
 
     #[test]

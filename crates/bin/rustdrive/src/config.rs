@@ -58,6 +58,14 @@ pub use ipfs::IpfsConfig;
 pub use publishing::PublishingConfig;
 pub use sites::SitesConfig;
 
+// Phase 7: blob GC, read replicas and the lock pool, tracing and error reports (S3, S7, S8,
+// S13).
+pub mod gc;
+mod replica;
+mod telemetry;
+
+pub use gc::GcConfig;
+
 /// Settings that hold secrets. They may not appear in the TOML file.
 const SECRET_KEYS: &[&str] = &[
     "database.url",
@@ -69,6 +77,8 @@ const SECRET_KEYS: &[&str] = &[
     "authz.pyloros.client_secret",
     "hooks.token",
     "ipfs.cluster_token",
+    "database.replica_url",
+    "observability.sentry_dsn",
 ];
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -104,6 +114,7 @@ pub struct Config {
     pub arweave: ArweaveConfig,
     pub sites: SitesConfig,
     pub publishing: PublishingConfig,
+    pub gc: GcConfig,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -152,6 +163,16 @@ pub struct DatabaseConfig {
     pub audit_url: Option<SecretString>,
     pub audit_url_file: Option<PathBuf>,
     pub max_connections: u32,
+    /// A streaming replica for listings and metadata reads (phase 7, S7); unset, every read
+    /// goes to the primary.
+    #[serde(serialize_with = "redacted")]
+    pub replica_url: Option<SecretString>,
+    pub replica_url_file: Option<PathBuf>,
+    /// How long a read carrying a consistency token waits for the replica to catch up before
+    /// it reads the primary.
+    pub replica_max_wait_ms: u64,
+    /// Size of the pool that holds singleton locks, apart from `max_connections` (S3c).
+    pub lock_connections: u32,
 }
 
 impl Default for DatabaseConfig {
@@ -161,9 +182,15 @@ impl Default for DatabaseConfig {
             url_file: None,
             audit_url: None,
             audit_url_file: None,
-            // A leading singleton keeps its connection, and a worker runs fourteen with
-            // phase 5; `wiring::jobs` tests the sizing.
+            // Job slots, the `LISTEN` connection, the audit writer's tick and requests: the
+            // singleton locks have their own pool. `wiring::jobs` tests the sizing.
             max_connections: 24,
+            replica_url: None,
+            replica_url_file: None,
+            replica_max_wait_ms: 200,
+            // A leading singleton keeps its connection: a worker runs 19 with phase 7 and a
+            // ReBAC backend, plus the audit writer's lock on each tick.
+            lock_connections: 32,
         }
     }
 }
@@ -632,12 +659,28 @@ impl Default for VirusScanConfig {
 pub struct ObservabilityConfig {
     /// Address of the Prometheus `/metrics` listener, served by every role (decision A10).
     pub metrics_addr: SocketAddr,
+    /// OTLP/HTTP collector receiving traces (`http://otel-collector:4318`); unset, no traces
+    /// are exported (phase 7, S13).
+    pub otlp_endpoint: Option<String>,
+    /// Share of new traces sampled, from 0 to 1; a trace started upstream keeps its decision.
+    pub trace_sample_ratio: f64,
+    /// `service.namespace` of exported traces; `service.name` is the role.
+    pub service_namespace: String,
+    /// Where errors and panics are reported (secret); unset, nothing is sent.
+    #[serde(serialize_with = "redacted")]
+    pub sentry_dsn: Option<SecretString>,
+    pub sentry_dsn_file: Option<PathBuf>,
 }
 
 impl Default for ObservabilityConfig {
     fn default() -> Self {
         Self {
             metrics_addr: SocketAddr::from(([127, 0, 0, 1], 9464)),
+            otlp_endpoint: None,
+            trace_sample_ratio: 0.1,
+            service_namespace: "rustdrive".into(),
+            sentry_dsn: None,
+            sentry_dsn_file: None,
         }
     }
 }
@@ -733,6 +776,7 @@ impl Config {
             .extract()
             .map_err(|e| ConfigError::Invalid(describe(&e)))?;
         config.resolve_secret_files()?;
+        config.resolve_phase7_secret_files()?;
         Ok(config)
     }
 
@@ -929,6 +973,7 @@ impl Config {
         self.ensure_limits_in_range()?;
         self.ensure_protocol_limits_in_range()?;
         self.ensure_publishing_settings()?;
+        self.ensure_phase7_settings()?;
         self.ensure_resource_settings(roles)
     }
 
@@ -1168,6 +1213,35 @@ impl Config {
         .into_iter()
         .filter_map(|(key, absent)| absent.then_some(key))
         .collect()
+    }
+
+    /// Phase 7: fills `database.replica_url` and `observability.sentry_dsn` from their files.
+    fn resolve_phase7_secret_files(&mut self) -> Result<(), ConfigError> {
+        let db = &mut self.database;
+        let file = db.replica_url_file.as_deref();
+        fill_secret("database.replica_url", &mut db.replica_url, file)?;
+        let obs = &mut self.observability;
+        let file = obs.sentry_dsn_file.as_deref();
+        fill_secret("observability.sentry_dsn", &mut obs.sentry_dsn, file)
+    }
+
+    /// Phase 7: the GC, replica, lock-pool and telemetry settings.
+    fn ensure_phase7_settings(&self) -> Result<(), ConfigError> {
+        let limits = self
+            .gc
+            .limits()
+            .into_iter()
+            .chain(self.database.scale_limits());
+        for (key, value, min, max) in limits {
+            if !(min..=max).contains(&value) {
+                return Err(ConfigError::Invalid(format!(
+                    "{key} must be between {min} and {max}, not {value}"
+                )));
+            }
+        }
+        self.gc.ensure_safe()?;
+        self.database.ensure_valid_replica()?;
+        self.observability.ensure_valid()
     }
 }
 
