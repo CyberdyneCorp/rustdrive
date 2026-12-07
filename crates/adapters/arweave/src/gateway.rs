@@ -1,6 +1,6 @@
 //! The gateway's HTTP API: `GET /price/{bytes}`, `GET /tx_anchor`, `GET /info`,
-//! `GET /tx/{id}/status`, `GET /{id}` (item data), `POST /graphql`, and the layer-1 uploads
-//! `POST /tx` and `POST /chunk` the `direct` transport uses.
+//! `GET /tx/{id}/status`, `GET /raw/{id}` or `GET /{id}` (item data), `POST /graphql`, and the
+//! layer-1 uploads `POST /tx` and `POST /chunk` the `direct` transport uses.
 
 use std::collections::HashSet;
 
@@ -125,16 +125,35 @@ impl Gateway {
         Ok(answer.success("info")?.json::<Info>()?.height)
     }
 
-    /// A small item's data.
+    /// A small item's data: `GET /raw/{id}`, then `GET /{id}` when the gateway has no `/raw`
+    /// route (arlocal). ar.io gateways (arweave.net) answer `/{id}` with a redirect to a
+    /// sandbox subdomain, which the egress guard does not follow; `/raw/{id}` answers the
+    /// item's own bytes directly (a manifest's JSON, not its index).
     pub(crate) async fn fetch_item(&self, id: &ArweaveId) -> Result<bytes::Bytes, AppError> {
+        match self.fetch(&format!("raw/{id}")).await? {
+            Some(body) => Ok(body),
+            None => self
+                .fetch(id.as_str())
+                .await?
+                .ok_or_else(AppError::not_found),
+        }
+    }
+
+    /// The body at `path` (at most [`MAX_FETCH_BYTES`]); `None` on 404.
+    async fn fetch(&self, path: &str) -> Result<Option<bytes::Bytes>, AppError> {
         let limits = EgressLimits {
             max_response_bytes: MAX_FETCH_BYTES,
             ..SMALL
         };
-        let url = self.url(id.as_str());
         let answer = self
             .http
-            .exchange(EgressMethod::Get, &url, Vec::new(), Body::empty(), limits)
+            .exchange(
+                EgressMethod::Get,
+                &self.url(path),
+                Vec::new(),
+                Body::empty(),
+                limits,
+            )
             .await
             .map_err(|err| match err {
                 EgressError::TooLarge => {
@@ -143,9 +162,9 @@ impl Gateway {
                 other => egress_error(other),
             })?;
         if answer.status() == 404 {
-            return Err(AppError::not_found());
+            return Ok(None);
         }
-        Ok(answer.success("item")?.0.body)
+        Ok(Some(answer.success("item")?.0.body))
     }
 
     pub(crate) async fn query(&self, query: &ItemQuery) -> Result<ItemPage, AppError> {
@@ -226,7 +245,9 @@ impl Connection {
             None
         };
         // A gateway may list an item once per bundle it was indexed from (arlocal does when it
-        // unbundles a chunked bundle twice): a page holds each item once.
+        // unbundles a chunked bundle twice): a page holds each item once. Pages are not
+        // de-duplicated against each other: a caller walking pages that counts items keeps a
+        // set of the IDs it has seen.
         let mut seen = HashSet::new();
         let items = self
             .edges

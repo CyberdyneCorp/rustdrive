@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -25,6 +25,7 @@ use rustdrive_application::ports::{
 };
 use rustdrive_application::publishing::CiphertextSource;
 use rustdrive_arweave::{ArweaveAdapter, ArweaveSettings, Transport, ans104};
+use rustdrive_domain::ArweaveId;
 use rustdrive_egress::{EgressGuard, EgressSettings, Resolver};
 use serde_json::json;
 
@@ -78,7 +79,13 @@ async fn upload(State(stub): State<Stub>, headers: HeaderMap, body: Bytes) -> Re
     axum::Json(json!({ "id": id, "owner": "stub" })).into_response()
 }
 
-/// Every item asked about was mined at height 10.
+/// The ID made of 43 copies of `c`.
+fn id_of(c: char) -> ArweaveId {
+    ArweaveId::parse(c.to_string().repeat(43)).unwrap()
+}
+
+/// Items whose ID starts with `n` are unknown, with `p` not mined yet; every other item was
+/// mined at height 10.
 async fn graphql(axum::Json(body): axum::Json<serde_json::Value>) -> axum::Json<serde_json::Value> {
     let ids = body["variables"]["ids"]
         .as_array()
@@ -86,9 +93,28 @@ async fn graphql(axum::Json(body): axum::Json<serde_json::Value>) -> axum::Json<
         .unwrap_or_default();
     let edges: Vec<_> = ids
         .iter()
-        .map(|id| json!({ "node": { "id": id, "block": { "height": 10 } } }))
+        .filter(|id| !id.as_str().unwrap().starts_with('n'))
+        .map(|id| {
+            let block = if id.as_str().unwrap().starts_with('p') {
+                json!(null)
+            } else {
+                json!({ "height": 10 })
+            };
+            json!({ "node": { "id": id, "block": block } })
+        })
         .collect();
     axum::Json(json!({ "data": { "transactions": { "edges": edges } } }))
+}
+
+/// `GET /tx/{id}/status`: `a…` pending (202), `b…` arlocal's 200 `Pending`, `c…` five
+/// confirmations, anything else unknown.
+async fn tx_status(Path(id): Path<String>) -> Response {
+    match id.chars().next() {
+        Some('a') => StatusCode::ACCEPTED.into_response(),
+        Some('b') => "Pending".into_response(),
+        Some('c') => axum::Json(json!({ "number_of_confirmations": 5 })).into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// A stub bundler and gateway on loopback; its base URL.
@@ -101,6 +127,7 @@ async fn serve(stub: Stub) -> String {
             get(|| async { axum::Json(json!({ "height": 12 })) }),
         )
         .route("/price/{bytes}", get(|| async { "1234" }))
+        .route("/tx/{id}/status", get(tx_status))
         .with_state(stub);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -228,7 +255,89 @@ async fn a_node_without_the_wallet_cannot_submit_but_knows_the_address() {
         item_ids: Vec::new(),
         bundle_tx: None,
     };
-    assert!(adapter.status(&empty).await.is_err());
+    assert_eq!(adapter.status(&empty).await.unwrap(), ItemStatus::NotFound);
+}
+
+async fn status_of(adapter: &ArweaveAdapter, item: char, bundle: Option<char>) -> ItemStatus {
+    let submission = Submission {
+        item_ids: vec![id_of(item)],
+        bundle_tx: bundle.map(id_of),
+    };
+    adapter.status(&submission).await.unwrap()
+}
+
+#[tokio::test]
+async fn bundled_item_status_follows_the_graphql_answer() {
+    let adapter = adapter(&serve(Stub::default()).await);
+    assert_eq!(status_of(&adapter, 'n', None).await, ItemStatus::NotFound);
+    assert_eq!(status_of(&adapter, 'p', None).await, ItemStatus::Pending);
+    assert_eq!(
+        status_of(&adapter, 'm', None).await,
+        ItemStatus::Confirmed { confirmations: 3 }
+    );
+}
+
+#[tokio::test]
+async fn bundle_status_follows_the_transaction_status_answer() {
+    let adapter = adapter(&serve(Stub::default()).await);
+    let pending = status_of(&adapter, 'm', Some('a')).await;
+    assert_eq!(pending, ItemStatus::Pending, "202");
+    let pending = status_of(&adapter, 'm', Some('b')).await;
+    assert_eq!(pending, ItemStatus::Pending, "200 Pending");
+    assert_eq!(
+        status_of(&adapter, 'm', Some('c')).await,
+        ItemStatus::Confirmed { confirmations: 5 }
+    );
+    assert_eq!(
+        status_of(&adapter, 'm', Some('x')).await,
+        ItemStatus::NotFound
+    );
+}
+
+/// A gateway's item reads: with `raw`, an ar.io gateway (`/raw/{id}` answers, `/{id}` redirects
+/// to `sandbox`); without, arlocal (no `/raw`, `/{id}` answers, IDs starting with `z` unknown).
+async fn serve_gateway(raw: bool, sandbox: String) -> String {
+    let plain = move |Path(id): Path<String>| {
+        let sandbox = sandbox.clone();
+        async move {
+            if raw {
+                let location = format!("{sandbox}/{id}");
+                (StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
+            } else if id.starts_with('z') {
+                StatusCode::NOT_FOUND.into_response()
+            } else {
+                format!("plain:{id}").into_response()
+            }
+        }
+    };
+    let mut app = Router::new().route("/{id}", get(plain));
+    if raw {
+        let raw_item = |Path(id): Path<String>| async move { format!("raw:{id}") };
+        app = app.route("/raw/{id}", get(raw_item));
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn fetch_item_reads_raw_and_never_follows_the_sandbox_redirect() {
+    let sandbox = serve(Stub::default()).await;
+    let adapter = adapter(&serve_gateway(true, sandbox).await);
+    let id = id_of('m');
+    let body = adapter.fetch_item(&id).await.unwrap();
+    assert_eq!(&body[..], format!("raw:{id}").as_bytes());
+}
+
+#[tokio::test]
+async fn fetch_item_falls_back_to_the_plain_path_without_raw() {
+    let adapter = adapter(&serve_gateway(false, String::new()).await);
+    let id = id_of('m');
+    let body = adapter.fetch_item(&id).await.unwrap();
+    assert_eq!(&body[..], format!("plain:{id}").as_bytes());
+    let err = adapter.fetch_item(&id_of('z')).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotFound);
 }
 
 #[tokio::test]
