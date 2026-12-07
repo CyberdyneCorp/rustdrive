@@ -164,6 +164,28 @@ class FetchOpsTools(unittest.TestCase):
         self.assertEqual(len(CountingHandler.requests), 1)
         self.assertTrue((self.dir / "tools" / "kind-v9.9.9" / "kind").is_file())
 
+    def test_a_deleted_symlink_is_recreated_without_a_download(self) -> None:
+        self.assert_ok(self.run_script("kind"))
+        subprocess.run(["rm", "-rf", str(self.dir / "tools" / "bin")], check=True)
+        self.assert_ok(self.run_script("kind"))
+        self.assertEqual(len(CountingHandler.requests), 1)
+        linked = subprocess.run([str(self.dir / "tools" / "bin" / "kind")], capture_output=True, text=True)
+        self.assertEqual(linked.stdout.strip(), "fake-tool")
+
+    def test_a_deleted_binary_is_installed_again(self) -> None:
+        self.assert_ok(self.run_script("kind"))
+        (self.dir / "tools" / "kind-v9.9.9" / "kind").unlink()
+        result = self.run_script("kind")
+        self.assert_ok(result)
+        self.assertIn("installed", result.stderr)
+        self.assertTrue(os.access(self.dir / "tools" / "kind-v9.9.9" / "kind", os.X_OK))
+
+    def test_a_plugin_without_plugin_yaml_is_installed_again(self) -> None:
+        self.assert_ok(self.run_script("helm-unittest"))
+        (self.dir / "helm-plugins" / "unittest" / "plugin.yaml").unlink()
+        self.assert_ok(self.run_script("helm-unittest"))
+        self.assertTrue((self.dir / "helm-plugins" / "unittest" / "plugin.yaml").is_file())
+
     def test_a_tampered_kept_download_is_fetched_again(self) -> None:
         self.assert_ok(self.run_script("kind"))
         subprocess.run(["rm", "-rf", str(self.dir / "tools" / "kind-v9.9.9")], check=True)

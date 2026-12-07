@@ -40,9 +40,13 @@ helm unittest deploy/helm/rustdrive
   nothing. Changing a pin installs that tool again.
 - helm-unittest is unpacked from its verified release tarball into `.compat/helm-plugins/unittest`.
   Do not use `helm plugin install <url>`: it would fetch an unverified copy.
+- A tool counts as installed only when its stamp matches the pin and its binary (or the plugin's
+  `plugin.yaml`) is present; a missing `tools/bin` symlink is recreated without a download.
 - Overrides: `OPS_TOOLS_DIR` (install directory), `OPS_TOOLS_PLATFORM` (`linux-amd64` or
   `darwin-arm64`), `OPS_TOOLS_ENV_FILE` (another pins file), and any `OPS_*` pin set in the
-  environment.
+  environment. Install directories are not per platform: fetching another platform's tools
+  (for example `OPS_TOOLS_PLATFORM=linux-amd64` on a Mac) needs its own `OPS_TOOLS_DIR`, or it
+  replaces the local binaries.
 
 To update a tool, change its version, URLs and checksums together in `deploy/ops-tools.env`,
 taking the checksums from the project's published checksum file (for example
@@ -69,9 +73,17 @@ python3 scripts/check_metrics_contract.py path/to/rules.yaml
 
 The check fails when the contract is malformed (a metric without an owner, a counter not ending in
 `_total`, a unit that does not match the name, a histogram without increasing buckets, an unknown
-role) and when a dashboard (`*.json`) or rule file (`*.yaml`, `*.yml`) names a `rustdrive_*`
-metric the contract does not list. A histogram's `_bucket`, `_sum` and `_count` series and a
-summary's `_sum` and `_count` series count as listed. It needs PyYAML.
+role) and when a dashboard or rule file (`*.json`, `*.yaml`, `*.yml`, `*.rules`, `*.jsonnet`,
+`*.libsonnet`, `*.md`) names a `rustdrive_*` metric the contract does not list. Any other file
+under the checked directories fails as an unrecognised type, so a new format cannot skip the
+check unnoticed. A histogram's `_bucket`, `_sum` and `_count` series and a summary's `_sum` and
+`_count` series count as listed. It needs PyYAML.
+
+- Recording rules: in a `level:metric:operations` name, the metric part must be a contract name,
+  with or without its `_total` suffix (`job:rustdrive_http_requests:rate5m` is fine,
+  `job:rustdrive_http_requestz:rate5m` fails).
+- Regex name selectors: `{__name__=~"rustdrive_gc_.*"}` passes when its literal prefix (up to
+  `.*` or `.+`) starts some contract name. Prefer listing names explicitly.
 
 To add a metric, add it to the contract in the same change that records it, then reference it from
 dashboards or alerts. A scrape test (`crates/bin/rustdrive/tests/metrics_contract.rs`, phase-7

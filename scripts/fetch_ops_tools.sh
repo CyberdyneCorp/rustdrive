@@ -12,8 +12,9 @@
 #   downloads/                      the verified downloads
 #
 # Environment overrides: OPS_TOOLS_ENV_FILE (pins file), OPS_TOOLS_DIR, OPS_TOOLS_PLATFORM
-# (linux-amd64 or darwin-arm64; detected by default), and any OPS_* pin (a variable already set
-# in the environment wins over the pins file).
+# (linux-amd64 or darwin-arm64; detected by default; give another platform its own
+# OPS_TOOLS_DIR, since install directories are not per platform), and any OPS_* pin (a variable
+# already set in the environment wins over the pins file).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -125,6 +126,21 @@ install_dir() {
   fi
 }
 
+# installed TOOL DEST SHA: true when DEST holds TOOL from the pinned download, binary or plugin
+# included; the tools/bin symlink of a binary is recreated so a deleted link cannot hide it.
+installed() {
+  local tool=$1 dest=$2 sha=$3 bin
+  [[ -f $dest/$STAMP && "$(cat "$dest/$STAMP")" == "$sha" ]] || return 1
+  if [[ $tool == helm-unittest ]]; then
+    [[ -f $dest/plugin.yaml ]]
+    return
+  fi
+  bin=$(pin "$tool" BIN)
+  [[ -x $dest/$bin ]] || return 1
+  mkdir -p "$DIR/tools/bin"
+  ln -sfn "$dest/$bin" "$DIR/tools/bin/$bin"
+}
+
 fetch_tool() {
   local tool=$1 version url sha dest
   version=$(pin "$tool" VERSION)
@@ -132,7 +148,7 @@ fetch_tool() {
   sha=$(pin "$tool" "SHA256_$PLATFORM_KEY")
   [[ $sha =~ ^[0-9a-f]{64}$ ]] || die "$tool: malformed SHA-256 '$sha'"
   dest=$(install_dir "$tool" "$version")
-  if [[ -f $dest/$STAMP && "$(cat "$dest/$STAMP")" == "$sha" ]]; then
+  if installed "$tool" "$dest" "$sha"; then
     log "$tool $version: up to date in $dest"
     return
   fi
