@@ -2,12 +2,19 @@
 //! 3.8): operators add Arweave credits to a tenant, audited as `credits.granted`. There is no
 //! REST route that adds credits.
 //!
-//! Skeleton (W1-CORE): the command line is final; W2-ARCHIVE writes the body.
+//! The command acts as the operator (`operator:cli` in the audit log) through the database; it
+//! needs no running server.
 
 use anyhow::bail;
 use clap::{Args, Subcommand};
+use rustdrive_application::ErrorCode;
+use rustdrive_application::ports::clock::SystemClock;
+use rustdrive_application::usecases::credits;
+use rustdrive_application::usecases::keys::operator;
+use rustdrive_domain::{OrgId, Winston};
 
 use crate::config::Config;
+use crate::wiring;
 
 #[derive(Debug, Subcommand)]
 pub enum CreditsCommand {
@@ -31,15 +38,30 @@ pub async fn run(config: &Config, command: CreditsCommand) -> anyhow::Result<()>
     }
 }
 
-#[allow(
-    clippy::unused_async,
-    reason = "the wave-1 skeleton; W2-ARCHIVE's grant awaits the database"
-)]
-async fn grant(_config: &Config, args: &GrantArgs) -> anyhow::Result<()> {
-    bail!(
-        "granting credits to {} is not implemented in this build",
-        args.tenant
-    )
+async fn grant(config: &Config, args: &GrantArgs) -> anyhow::Result<()> {
+    let uow = wiring::postgres::unit_of_work(&wiring::postgres::database(config)?);
+    let org = OrgId::new(&args.tenant);
+    let amount = Winston::new(args.winston);
+    match credits::grant(&*uow, &SystemClock, &org, amount, &operator()).await {
+        Ok(granted) => {
+            print_stdout(&render(&args.tenant, amount, granted.balance));
+            Ok(())
+        }
+        Err(err) if err.is(ErrorCode::NotFound) => {
+            bail!("no tenant for organization `{}`", args.tenant)
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// The command's output, as documented in `docs/storage/arweave.md`.
+fn render(org: &str, amount: Winston, balance: Winston) -> String {
+    format!("granted {amount} winston to tenant {org}; balance {balance} winston\n")
+}
+
+#[allow(clippy::print_stdout, reason = "the command prints its report")]
+fn print_stdout(text: &str) {
+    print!("{text}");
 }
 
 #[cfg(test)]
@@ -62,5 +84,14 @@ mod tests {
         let zero = ["credits", "grant", "--tenant", "org-a", "--winston", "0"];
         assert!(Cli::try_parse_from(zero).is_err());
         assert!(Cli::try_parse_from(["credits", "grant", "--winston", "5"]).is_err());
+    }
+
+    #[test]
+    fn the_output_names_the_amount_and_the_new_balance() {
+        let out = render("org-a", Winston::new(5), Winston::new(12));
+        assert_eq!(
+            out,
+            "granted 5 winston to tenant org-a; balance 12 winston\n"
+        );
     }
 }

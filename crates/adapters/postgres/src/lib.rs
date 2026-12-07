@@ -9,12 +9,14 @@ mod error;
 mod tx;
 
 mod annotations;
+mod arweave_archives;
 mod audit;
 mod blobs;
 mod bucket_aliases;
 mod comments;
 mod confirmation_tokens;
 mod credentials;
+mod credits;
 mod dav_locks;
 mod drives;
 mod egress_settings;

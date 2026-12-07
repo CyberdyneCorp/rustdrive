@@ -107,6 +107,11 @@ impl Cluster {
         node
     }
 
+    /// Runs a one-shot command (`admin ...`, say) with the cluster's configuration.
+    pub fn run(&self, args: &[&str]) -> std::process::Output {
+        self.command(args).output().expect("run rustdrive")
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(BIN);
         command

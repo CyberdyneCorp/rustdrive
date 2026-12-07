@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.amount FROM credit_ledger r\n             WHERE r.tenant_id = $1 AND r.ref_kind = $2 AND r.ref_id = $3 AND r.kind = 'reserve'\n               AND NOT EXISTS (\n                   SELECT 1 FROM credit_ledger e\n                   WHERE e.tenant_id = r.tenant_id AND e.ref_kind = r.ref_kind\n                     AND e.ref_id = r.ref_id AND e.kind IN ('settle', 'refund'))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "amount",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "credit_ledger",
+            "name": "amount"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "119392808b038949a96b10c3764a6935a8c2341807c4ba34e101d9afa957a043"
+}
