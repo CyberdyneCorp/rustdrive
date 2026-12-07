@@ -5,8 +5,10 @@
 //! `audit_check_link` trigger refuse the losing append of each race with `conflict`, the
 //! refused events stay in `audit_pending`, and the chains verify.
 //!
-//! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role that may create databases); skipped otherwise.
-//! The test runs in its own database and drops it.
+//! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role that may create databases); skipped otherwise
+//! (with a `skipping` line), or failed when `RUSTDRIVE_REQUIRE_DATABASE` is set. The test runs in
+//! its own database and drops it, pass or fail; it fails rather than hangs when the writers do
+//! not drain the events within `DRAIN_LIMIT`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::sync::Arc;
@@ -30,19 +32,62 @@ use uuid::Uuid;
 const EVENTS: usize = 1_000;
 const PRODUCERS: usize = 4;
 
-/// A scratch database, dropped (with its connections) by [`Scratch::drop_db`].
+/// How long the writers may take to drain every event before the test fails instead of hanging.
+const DRAIN_LIMIT: Duration = Duration::from_secs(120);
+
+/// A scratch database, dropped (with its connections) when the test ends, pass or fail.
 struct Scratch {
     admin_url: String,
     name: String,
     db: Database,
 }
 
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let (url, name) = (self.admin_url.clone(), self.name.clone());
+        // A fresh runtime on its own thread: `drop` cannot await on the test's runtime.
+        let cleanup = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut admin = PgConnection::connect(&url).await.unwrap();
+                let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut admin)
+                    .await
+                    .unwrap();
+            });
+        });
+        let _ = cleanup.join();
+    }
+}
+
+/// The admin URL of the test server; `None` (with a `skipping` line) when it is unset. Panics
+/// instead when `RUSTDRIVE_REQUIRE_DATABASE` is set, so CI cannot pass this test by skipping.
+fn database_url() -> Option<String> {
+    let url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok();
+    if url.is_none() {
+        assert!(
+            std::env::var_os("RUSTDRIVE_REQUIRE_DATABASE").is_none(),
+            "RUSTDRIVE_REQUIRE_DATABASE is set but RUSTDRIVE_TEST_DATABASE_URL is not"
+        );
+        eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL is not set");
+    }
+    url
+}
+
 impl Scratch {
     async fn create() -> Option<Self> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
+        let admin_url = database_url()?;
         let name = format!(
-            "rd_test_audit_two_writers_{}_{}",
+            "rd_test_audit_two_writers_{}_{}_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed),
         );
@@ -58,22 +103,14 @@ impl Scratch {
             max_connections: 16,
         })
         .unwrap();
-        db.migrate().await.unwrap();
-        Some(Self {
+        // The guard exists from here on, so a failed migration still drops the database.
+        let scratch = Self {
             admin_url,
             name,
             db,
-        })
-    }
-
-    async fn drop_db(self) {
-        self.db.pool().close().await;
-        let mut admin = PgConnection::connect(&self.admin_url).await.unwrap();
-        let sql = format!("DROP DATABASE {} WITH (FORCE)", self.name);
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .execute(&mut admin)
-            .await
-            .unwrap();
+        };
+        scratch.db.migrate().await.unwrap();
+        Some(scratch)
     }
 }
 
@@ -173,14 +210,21 @@ async fn two_writers_that_both_lead_conflict_but_never_fork_or_lose_an_event() {
         tokio::spawn(race(writer(&db), done.clone())),
         tokio::spawn(race(writer(&db), done.clone())),
     ];
-    while let Some(produced) = producers.join_next().await {
-        produced.unwrap();
-    }
-    done.store(true, Ordering::SeqCst);
-    let mut errors = Vec::new();
-    for w in writers {
-        errors.extend(w.await.unwrap());
-    }
+    let drained = tokio::time::timeout(DRAIN_LIMIT, async {
+        while let Some(produced) = producers.join_next().await {
+            produced.unwrap();
+        }
+        done.store(true, Ordering::SeqCst);
+        let mut errors = Vec::new();
+        for w in writers {
+            errors.extend(w.await.unwrap());
+        }
+        errors
+    })
+    .await;
+    let errors = drained.unwrap_or_else(|_| {
+        panic!("the writers did not drain {EVENTS} events within {DRAIN_LIMIT:?}")
+    });
 
     let unexpected: Vec<_> = errors
         .iter()
@@ -208,5 +252,5 @@ async fn two_writers_that_both_lead_conflict_but_never_fork_or_lose_an_event() {
             .unwrap();
         assert!(report.ok(), "{report:?}");
     }
-    scratch.drop_db().await;
+    drop(scratch);
 }
