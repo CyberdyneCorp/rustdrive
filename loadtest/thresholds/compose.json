@@ -1,0 +1,22 @@
+{
+  "name": "compose",
+  "description": "Tiny smoke thresholds for a laptop: the compose dependencies with nodes served by loadtest/local/cluster.sh. They prove the scenarios run, not the targets.",
+  "thresholds": {
+    "listing_p99_ms": 3000,
+    "download_mb_per_s": 1,
+    "max_5xx": 0,
+    "max_failed_checks": 0
+  },
+  "load": {
+    "listing": { "vus": 2, "duration": "20s" },
+    "download": { "vus": 2, "duration": "20s" },
+    "mixed": { "listing_vus": 1, "download_vus": 1, "upload_vus": 1, "duration": "20s" }
+  },
+  "seed": {
+    "listing_files": 250,
+    "download_files": 2,
+    "download_file_mib": 8,
+    "page_size": 100,
+    "upload_kib": 64
+  }
+}
