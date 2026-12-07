@@ -304,6 +304,62 @@ async fn unpin_keeps_the_node_pin_while_another_file_names_the_cid() {
     assert_eq!(err.code(), ErrorCode::Conflict, "nothing left to unpin");
 }
 
+/// Two rows naming one CID, both `unpinning`, whose jobs run at once: each checks the other
+/// before either finishes, and the node's pin must still be released.
+#[tokio::test]
+async fn concurrent_unpins_of_one_cid_release_the_node_pin() {
+    let env = env().await;
+    let first = env.upload("a.txt", PLAINTEXT).await;
+    let second = env.upload("b.txt", PLAINTEXT).await;
+    let a = env.pin(first.id).await;
+    let b = env.pin(second.id).await;
+    env.run_jobs().await;
+    let cid = env.row(a.id).await.cid.unwrap();
+    env.unpin(first.id).await;
+    env.unpin(second.id).await;
+    let (a, b) = (env.row(a.id).await, env.row(b.id).await);
+    assert_eq!(
+        (a.state, b.state),
+        (PinState::Unpinning, PinState::Unpinning)
+    );
+
+    // Both jobs release before either marks its row `unpinned`.
+    let ports = env.ports();
+    ports.release(&a, &cid).await.unwrap();
+    ports.release(&b, &cid).await.unwrap();
+    assert!(!env.world.ipfs.pins().contains(&cid), "the node pin leaked");
+    env.run_jobs().await;
+    assert_eq!(env.row(a.id).await.state, PinState::Unpinned);
+    assert_eq!(env.row(b.id).await.state, PinState::Unpinned);
+}
+
+#[tokio::test]
+async fn a_pin_while_its_unpin_runs_is_a_conflict_until_the_unpin_ends() {
+    let env = env().await;
+    let file = env.upload("payroll.txt", PLAINTEXT).await;
+    let first = env.pin(file.id).await;
+    env.run_jobs().await;
+    env.unpin(file.id).await;
+    let s = &env.world.services;
+    let err = request_pin(s, &env.publishing, &env.alice(), file.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
+    assert_eq!(env.jobs(KIND).await.len(), 1, "no pin job queued");
+
+    env.run_jobs().await;
+    let again = env.pin(file.id).await;
+    assert_ne!(again.id, first.id);
+    assert_eq!(again.state, PinState::Pinning);
+    env.run_jobs().await;
+    let cid = env.row(again.id).await.cid.unwrap();
+    assert_eq!(env.row(again.id).await.state, PinState::Pinned);
+    assert!(
+        env.world.ipfs.pins().contains(&cid),
+        "the last request wins"
+    );
+}
+
 #[tokio::test]
 async fn unpinning_before_the_job_ran_ends_the_pin_at_once() {
     let env = env().await;
@@ -463,12 +519,58 @@ async fn remote_pinning_settings_are_guarded_sealed_and_admin_only() {
         .events_of(EventKind::TenantRemotePinningUpdated)
         .await;
     assert_eq!(events.len(), 2);
-    assert_eq!(events[0].payload["endpoint_host"], "pins.example.com");
+    assert_eq!(events[0].payload["endpointHost"], "pins.example.com");
+    assert_eq!(events[1].payload["tokenChanged"], false);
     assert!(
         !serde_json::Value::Object(events[0].payload.clone())
             .to_string()
             .contains("psa-secret")
     );
+}
+
+#[tokio::test]
+async fn a_stored_token_is_kept_only_for_the_same_origin() {
+    let env = env().await;
+    let s = &env.world.services;
+    let egress = FakeEgress::default();
+    let admin = env.world.admin_ctx("root");
+    let stored = put_settings(s, &egress, &admin, put(Some("psa-secret")))
+        .await
+        .unwrap();
+    let at = |endpoint: &str, token: Option<&str>| PutSettings {
+        endpoint: endpoint.into(),
+        token: token.map(str::to_owned),
+        enabled: true,
+    };
+
+    // Another path on the same origin keeps the token.
+    let moved = put_settings(s, &egress, &admin, at("https://PINS.example.com/v2", None))
+        .await
+        .unwrap();
+    assert_eq!(moved.sealed_token, stored.sealed_token);
+    // Another host, or another port, needs a new token: the stored one never follows.
+    for endpoint in [
+        "https://evil.example.net/psa",
+        "https://pins.example.com:8443/psa",
+    ] {
+        let err = put_settings(s, &egress, &admin, at(endpoint, None)).await;
+        assert_eq!(
+            err.unwrap_err().code(),
+            ErrorCode::InvalidRequest,
+            "{endpoint}"
+        );
+    }
+    let current = get_settings(s, &admin).await.unwrap().unwrap();
+    assert_eq!(current.endpoint, "https://PINS.example.com/v2");
+    let fresh = put_settings(
+        s,
+        &egress,
+        &admin,
+        at("https://evil.example.net/psa", Some("other-secret")),
+    )
+    .await
+    .unwrap();
+    assert_ne!(fresh.sealed_token, stored.sealed_token);
 }
 
 #[tokio::test]

@@ -6,7 +6,9 @@
 //!   egress guard with the tenant allowlist, checked without connecting: a refusal is 422
 //!   `egress_blocked`, a guard that cannot decide 503, never an acceptance. The token is sealed
 //!   under the tenant's active KEK (associated data: tenant and KEK version) and never
-//!   returned; a `PUT` without one keeps the stored token. Each `PUT` writes the hidden,
+//!   returned; a `PUT` without one keeps the stored token, but only for an endpoint with the
+//!   stored one's origin (scheme, host and port): a token is never sent to a host it was not
+//!   given for. Each `PUT` writes the hidden,
 //!   audited `tenant.remote_pinning_updated` naming the endpoint's host, never the token.
 //! - After a local pin the `ipfs.pin` job [`submit`]s the CID to the configured service and
 //!   records the remote status on the pin row; [`refresh`] polls it; the `ipfs.unpin` job
@@ -83,7 +85,14 @@ pub async fn put_settings(
     let current = tx.remote_pinning_settings().get(ctx.tenant).await?;
     let (sealed_token, kek_version) = match (&cmd.token, &current) {
         (Some(token), _) => seal(&s.keys, tx.tenants(), ctx.tenant, token).await?,
-        (None, Some(current)) => (current.sealed_token.clone(), current.kek_version),
+        (None, Some(current)) if same_origin(&current.endpoint, endpoint.as_str()) => {
+            (current.sealed_token.clone(), current.kek_version)
+        }
+        (None, Some(_)) => {
+            return Err(AppError::invalid(
+                "a token is required when the endpoint changes",
+            ));
+        }
         (None, None) => {
             return Err(AppError::invalid(
                 "a token is required to configure a remote pinning service",
@@ -105,9 +114,9 @@ pub async fn put_settings(
         EventKind::TenantRemotePinningUpdated,
         Some(ctx.subject.clone()),
     )
-    .field("endpoint_host", endpoint.host())
+    .field("endpointHost", endpoint.host())
     .field("enabled", cmd.enabled)
-    .field("token_changed", cmd.token.is_some());
+    .field("tokenChanged", cmd.token.is_some());
     tx.events().append(&event).await?;
     tx.commit().await?;
     Ok(settings)
@@ -131,6 +140,21 @@ fn parse_endpoint(raw: &str) -> Result<TargetUrl, AppError> {
     }
     let url = TargetUrl::parse(raw.trim()).map_err(|_| bad())?;
     if url.is_https() { Ok(url) } else { Err(bad()) }
+}
+
+/// Whether two endpoint URLs share scheme, host and port (compared as written, ignoring
+/// case: an explicit default port counts as a different origin).
+fn same_origin(a: &str, b: &str) -> bool {
+    origin(a).eq_ignore_ascii_case(origin(b))
+}
+
+/// The URL up to the end of its authority (`scheme://host[:port]`).
+fn origin(url: &str) -> &str {
+    let authority_start = url.find("://").map_or(0, |i| i + 3);
+    let end = url[authority_start..]
+        .find(['/', '?'])
+        .map_or(url.len(), |i| authority_start + i);
+    &url[..end]
 }
 
 fn check_token(token: &str) -> Result<(), AppError> {

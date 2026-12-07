@@ -61,7 +61,8 @@ Pinning a file pins its **current version**. Later versions are not pinned autom
 
 1. `POST /v1/files/{fileId}/ipfs/pin` records a `pinning` row for the version, enqueues an
    `ipfs.pin` job and writes `ipfs.pin_requested` (audited), in one transaction, and answers
-   202 with the pin. A version that already has a live pin returns that pin. A version whose
+   202 with the pin. A version that already has a live pin returns that pin; while that pin
+  is still `unpinning` the request is 409 (retry once the unpin finishes). A version whose
    content was crypto-shredded is 410 `content_destroyed`.
 2. The `ipfs.pin` job streams the stored ciphertext from the blob store through Rustdrive's
    own UnixFS builder, which reproduces `ipfs add --cid-version=1 --raw-leaves` (256 KiB raw
@@ -87,7 +88,9 @@ becomes `unpinning` and an `ipfs.unpin` job releases it, then writes `ipfs.unpin
 
 The node pin is per CID, while pin rows are per file version. Identical content in one tenant
 is stored once (convergent encryption), so two files can name the same CID: the unpin job
-releases the node pin only when no other live row of the tenant names the CID.
+releases the node pin only when no other `pinning` or `pinned` row of the tenant names the CID.
+Rows being unpinned do not hold it, so unpins of one CID that run at the same time never all
+keep it.
 
 Unpinning removes Rustdrive's pin only. Other IPFS nodes that fetched the content may keep it;
 Rustdrive never promises removal from the network. Crypto-shredding is the erasure answer: once
@@ -98,7 +101,9 @@ the version's DEK or the tenant KEK is destroyed, every copy of the ciphertext i
 Pin rows have no foreign keys, so purging a version (trash expiry, version deletion) leaves its
 live pin behind. The `ipfs.orphan_sweep` singleton runs hourly on a worker, ends up to 500 such
 rows per tick the way an unpin request would, and the `ipfs.unpin` jobs release the CIDs no
-other live row names. Its events have no actor.
+other `pinning` or `pinned` row names. Orphans already `unpinning` (their job is still pending
+or was dead-lettered) are picked after the others and get their job queued again, so a backlog
+of them never stops newer orphans from being ended. Its events have no actor.
 
 ## Storage state
 
@@ -130,9 +135,12 @@ PUT /v1/admin/ipfs/remote-pinning
   through the same guard (pinned connections, no redirects, no proxies, bounded time and
   response size).
 - The token is sealed under the tenant's active KEK and never returned; `GET` reports only
-  `tokenSet`. A `PUT` without `token` keeps the stored one (required the first time).
-- Each change writes the hidden, audited `tenant.remote_pinning_updated` naming the endpoint's
-  host, never the token.
+  `tokenSet`. A `PUT` without `token` keeps the stored one (required the first time), but
+  only when the endpoint keeps the stored one's origin (scheme, host and port, compared as
+  written): changing the host or port without a new token is 400, so the token is never sent
+  to a host it was not given for.
+- Each change writes the hidden, audited `tenant.remote_pinning_updated` with `endpointHost`,
+  `enabled` and `tokenChanged`, never the token.
 
 After a local pin completes, the `ipfs.pin` job submits the CID (named by the pin's ID, never
 the file name) and records the service's status as the pin's `remoteState`: `queued`,

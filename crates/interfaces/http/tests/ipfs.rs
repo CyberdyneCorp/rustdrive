@@ -261,6 +261,37 @@ async fn unpin_keeps_the_node_pin_while_another_file_names_the_cid() {
 }
 
 #[tokio::test]
+async fn a_pin_while_the_unpin_runs_is_a_conflict_then_accepted() {
+    let api = api().await;
+    let file = api.upload("report.pdf", b"the quarterly report").await;
+    api.pin(ALICE, &file).await;
+    api.run_jobs().await;
+    let (status, body) = api.unpin(ALICE, &file).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let (status, body) = api.pin(ALICE, &file).await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "the unpin is still running: {body}"
+    );
+    assert_eq!(body["code"], "conflict");
+
+    api.run_jobs().await;
+    let (status, body) = api.pin(ALICE, &file).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["state"], "pinning");
+    api.run_jobs().await;
+    let storage = api.storage(&file).await;
+    assert_eq!(storage["ipfs"][0]["state"], "pinned", "{storage}");
+    let cid = rustdrive_domain::Cid::parse(storage["ipfs"][0]["cid"].as_str().unwrap().to_owned())
+        .unwrap();
+    assert!(
+        api.world.ipfs.pins().contains(&cid),
+        "the last request wins"
+    );
+}
+
+#[tokio::test]
 async fn remote_pinning_settings_are_admin_only() {
     let api = api().await;
     let path = "/v1/admin/ipfs/remote-pinning";
@@ -301,6 +332,28 @@ async fn a_private_endpoint_is_refused_and_the_token_never_returned() {
     let http = json!({"endpoint": "http://psa.example.org", "token": TOKEN, "enabled": true});
     let (status, _) = api.call(Method::PUT, path, ADMIN, Some(http)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "https only");
+}
+
+#[tokio::test]
+async fn a_new_endpoint_origin_needs_a_new_token() {
+    let api = api().await;
+    let path = "/v1/admin/ipfs/remote-pinning";
+    let put = json!({"endpoint": ENDPOINT, "token": TOKEN, "enabled": true});
+    let (status, body) = api.call(Method::PUT, path, ADMIN, Some(put)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let same = json!({"endpoint": "https://pins.example.com/v2", "enabled": true});
+    let (status, body) = api.call(Method::PUT, path, ADMIN, Some(same)).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "same origin keeps the token: {body}"
+    );
+    assert_eq!(body["tokenSet"], true);
+    let moved = json!({"endpoint": "https://collector.example.net/psa", "enabled": true});
+    let (status, body) = api.call(Method::PUT, path, ADMIN, Some(moved)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (_, got) = api.call(Method::GET, path, ADMIN, None).await;
+    assert_eq!(got["endpoint"], "https://pins.example.com/v2");
 }
 
 #[tokio::test]
