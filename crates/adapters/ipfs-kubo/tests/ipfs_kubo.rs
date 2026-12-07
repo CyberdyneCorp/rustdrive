@@ -174,6 +174,9 @@ async fn ipfs_kubo_reads_ranges_across_chunks() {
         node.pin_status(&absent).await.unwrap(),
         IpfsPinStatus::NotPinned
     );
+    // Pinning content the node lost is not retried: the caller adds it again.
+    let err = node.pin(&absent).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotFound);
 }
 
 #[tokio::test]

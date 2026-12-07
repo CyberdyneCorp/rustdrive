@@ -135,6 +135,19 @@ pub(crate) async fn read_last_line<T: DeserializeOwned>(response: Response) -> R
     serde_json::from_slice(&last).map_err(|_| nonsense("malformed JSON line"))
 }
 
+/// Refuses the last `add` event of a wrapped add unless it is the wrapping directory (empty
+/// name). The node streams one event per file and directory as each finishes; a node failing
+/// midway (its error only in a trailer) ends the body after the last good file, whose CID
+/// must not become the root.
+pub(crate) fn check_wrapped_root(wrap: bool, last_name: &str) -> Result<(), AppError> {
+    if wrap && !last_name.is_empty() {
+        return Err(AppError::unavailable(
+            "the IPFS node ended the add before the wrapping directory",
+        ));
+    }
+    Ok(())
+}
+
 /// The last complete non-empty line of a byte stream, in constant memory.
 #[derive(Debug, Default)]
 pub(crate) struct LastLine {
@@ -234,6 +247,14 @@ mod tests {
             ErrorCode::Unavailable
         );
         assert_eq!(code(StatusCode::BAD_REQUEST), ErrorCode::Internal);
+    }
+
+    #[test]
+    fn a_wrapped_add_ending_on_a_file_event_is_refused() {
+        let err = check_wrapped_root(true, "index.html").unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Unavailable);
+        check_wrapped_root(true, "").unwrap();
+        check_wrapped_root(false, "index.html").unwrap();
     }
 
     #[test]

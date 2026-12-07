@@ -1,7 +1,9 @@
 //! `IpfsPort` over the IPFS Cluster REST API (`ipfs.mode = "cluster"`, decision C7): adds and
 //! pins go through the cluster, whose pin set is replicated across its peers; IPNS keys and
 //! records, reads and the empty directory go through the Kubo peer named by `ipfs.rpc_url`
-//! ([`KuboRpc`]), since the cluster does not do them.
+//! ([`KuboRpc`]), since the cluster does not do them. Reads on that peer may fetch blocks
+//! from the other peers: with a replication factor below the peer count it need not hold
+//! every pinned CID.
 //!
 //! Cluster `add` takes Kubo's `cid-version`, `raw-leaves`, `chunker` and `hash` spelled the
 //! same, but pins by default: `no-pin=true` keeps adds unpinned, so the caller compares the
@@ -76,8 +78,11 @@ impl std::fmt::Debug for ClusterIpfs {
     }
 }
 
+/// One `add` event: a file or a directory, as it finished.
 #[derive(Deserialize)]
 struct Added {
+    #[serde(default)]
+    name: String,
     cid: String,
 }
 
@@ -104,7 +109,8 @@ impl ClusterIpfs {
             http: rpc::client(settings.kubo.timeout)?,
             base: rpc::base_url(&settings.cluster_url)?,
             authorization: settings.token.as_deref().map(authorization),
-            kubo: KuboRpc::new(&settings.kubo)?,
+            // The peer need not hold every pin (replication below the peer count).
+            kubo: KuboRpc::new(&settings.kubo)?.with_network_reads(),
         })
     }
 
@@ -123,6 +129,7 @@ impl ClusterIpfs {
             .query(&[("wrap-with-directory", wrap)])
             .multipart(form);
         let added: Added = rpc::read_last_line(rpc::send_ok(request).await?).await?;
+        rpc::check_wrapped_root(wrap, &added.name)?;
         parse_cid(added.cid)
     }
 }
@@ -138,8 +145,9 @@ fn authorization(token: &str) -> Zeroizing<String> {
 }
 
 /// The cluster-wide state of one pin from its peers' statuses (peers not allocated to the
-/// pin report `remote` and do not count). A pin a peer failed is retried by the cluster, so
-/// it is still pinning.
+/// pin report `remote` and do not count). A pin a peer failed (`pin_error`) is retried by the
+/// cluster's recovery, so it is still pinning: callers bound how long they poll (see
+/// `IpfsPinStatus::Pinning`).
 fn pin_status(info: &PinInfo) -> IpfsPinStatus {
     let statuses: Vec<&str> = info
         .peer_map

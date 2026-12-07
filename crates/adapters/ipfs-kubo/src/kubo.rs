@@ -2,9 +2,11 @@
 //!
 //! [`KuboRpc`] is the RPC client the Cluster adapter also uses for what IPFS Cluster does not
 //! do (IPNS keys and records, reads, the empty directory). Every call is a `POST` under
-//! `/api/v0`. Reads and pins run with `offline=true`: the content is on this node, and a
-//! missing block must fail at once instead of being searched for on the network until the
-//! deadline.
+//! `/api/v0`. Pins, and reads on a sidecar, run with `offline=true`: the content is on this
+//! node, and a missing block must fail at once instead of being searched for on the network
+//! until the deadline. A cluster peer need not hold every pinned CID (a replication factor
+//! below the peer count), so the Cluster adapter reads with the network, still under the
+//! call deadline.
 
 use std::time::Duration;
 
@@ -52,10 +54,15 @@ pub struct KuboSettings {
 pub struct KuboRpc {
     http: reqwest::Client,
     base: String,
+    /// Whether `cat` stays on this node (`offline=true`).
+    offline_reads: bool,
 }
 
+/// One `add` event: a file or a directory, as it finished.
 #[derive(Deserialize)]
 struct Added {
+    #[serde(rename = "Name", default)]
+    name: String,
     #[serde(rename = "Hash")]
     hash: String,
 }
@@ -109,7 +116,15 @@ impl KuboRpc {
         Ok(Self {
             http: rpc::client(settings.timeout)?,
             base: rpc::base_url(&settings.rpc_url)?,
+            offline_reads: true,
         })
+    }
+
+    /// The same client with `cat` allowed to fetch blocks from other peers (a cluster peer).
+    #[must_use]
+    pub fn with_network_reads(mut self) -> Self {
+        self.offline_reads = false;
+        self
     }
 
     fn call(&self, command: &str) -> reqwest::RequestBuilder {
@@ -138,6 +153,7 @@ impl KuboRpc {
             .query(&[("wrap-with-directory", wrap)])
             .multipart(form);
         let added: Added = rpc::read_last_line(rpc::send_ok(request).await?).await?;
+        rpc::check_wrapped_root(wrap, &added.name)?;
         parse_cid(added.hash)
     }
 
@@ -160,9 +176,8 @@ impl KuboRpc {
             .query(&[("offline", "true")]);
         match rpc::send(request).await? {
             Ok(_) => Ok(()),
-            Err(err) if is_missing_block(&err) => {
-                Err(AppError::unavailable("the content is not on the IPFS node"))
-            }
+            // Retrying cannot help once the blocks are gone (garbage-collected): add again.
+            Err(err) if is_missing_block(&err) => Err(AppError::not_found()),
             Err(err) => Err(err.into_app()),
         }
     }
@@ -188,30 +203,39 @@ impl KuboRpc {
         }
     }
 
-    /// Streams `range` of the file behind `cid`, the end clamped to its size.
+    /// Streams `range` of the file behind `cid`, the end clamped to its size. A stream the node
+    /// ends before the `X-Content-Length` it announced (a block missing mid-read, reported
+    /// only in a trailer) ends with an error instead of looking complete.
     pub async fn cat(&self, cid: &Cid, range: ByteRange) -> Result<ByteStream, AppError> {
-        let request = self
-            .call("cat")
-            .query(&[("arg", cid.as_str()), ("offline", "true")])
-            .query(&[("offset", range.start), ("length", range.len())]);
+        let request = self.call("cat").query(&self.cat_query(cid, range));
         let response = match rpc::send(request).await? {
             Ok(response) => response,
             Err(err) if is_missing_block(&err) => return Err(AppError::not_found()),
             Err(err) => return Err(err.into_app()),
         };
-        let mut body = response
+        let expected = response
+            .headers()
+            .get("x-content-length")
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+            .ok_or_else(|| rpc::nonsense("a read without X-Content-Length"))?;
+        // Kubo announces nothing to send for an offset past the end.
+        if expected == 0 {
+            return Err(BlobError::RangeNotSatisfiable.into());
+        }
+        let body = response
             .bytes_stream()
             .map_err(|e| BlobError::Transport(e.to_string()))
             .boxed();
-        // Kubo answers an empty body for an offset past the end.
-        let first = loop {
-            match body.next().await {
-                Some(Ok(chunk)) if chunk.is_empty() => {}
-                Some(chunk) => break chunk?,
-                None => return Err(BlobError::RangeNotSatisfiable.into()),
-            }
-        };
-        Ok(stream::iter([Ok(first)]).chain(body).boxed())
+        Ok(exactly(body, expected))
+    }
+
+    fn cat_query(&self, cid: &Cid, range: ByteRange) -> [(&'static str, String); 4] {
+        [
+            ("arg", cid.as_str().to_owned()),
+            ("offline", self.offline_reads.to_string()),
+            ("offset", range.start.to_string()),
+            ("length", range.len().to_string()),
+        ]
     }
 
     /// Imports an Ed25519 key; a key of that name that is the same key succeeds.
@@ -300,6 +324,31 @@ impl KuboRpc {
     }
 }
 
+/// `body`, failing at its end unless it carried exactly `expected` bytes.
+fn exactly(body: ByteStream, expected: u64) -> ByteStream {
+    let wrong = move |seen: u64| {
+        BlobError::Transport(format!(
+            "the IPFS node sent {seen} of the {expected} bytes it announced"
+        ))
+    };
+    stream::unfold(Some((body, 0_u64)), move |state| async move {
+        let (mut body, seen) = state?;
+        match body.next().await {
+            Some(Ok(chunk)) => {
+                let seen = seen + chunk.len() as u64;
+                if seen > expected {
+                    return Some((Err(wrong(seen)), None));
+                }
+                Some((Ok(chunk), Some((body, seen))))
+            }
+            Some(Err(err)) => Some((Err(err), None)),
+            None if seen == expected => None,
+            None => Some((Err(wrong(seen)), None)),
+        }
+    })
+    .boxed()
+}
+
 fn is_missing_block(err: &NodeError) -> bool {
     err.message.contains("not found locally")
 }
@@ -385,5 +434,56 @@ impl IpfsPort for KuboIpfs {
             peer_id,
             version,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+
+    use super::*;
+
+    fn chunks(parts: &[&'static [u8]]) -> ByteStream {
+        let parts: Vec<Result<Bytes, BlobError>> =
+            parts.iter().map(|p| Ok(Bytes::from_static(p))).collect();
+        stream::iter(parts).boxed()
+    }
+
+    async fn drain(body: ByteStream) -> Result<Vec<u8>, BlobError> {
+        let parts: Vec<Bytes> = body.try_collect().await?;
+        Ok(parts.concat())
+    }
+
+    #[tokio::test]
+    async fn a_read_ending_short_of_its_announced_length_fails() {
+        let whole = drain(exactly(chunks(&[b"abc", b"de"]), 5)).await.unwrap();
+        assert_eq!(whole, b"abcde");
+        let short = drain(exactly(chunks(&[b"abc"]), 5)).await.unwrap_err();
+        assert!(
+            matches!(short, BlobError::Transport(ref m) if m.contains("3 of the 5")),
+            "{short}"
+        );
+        let long = drain(exactly(chunks(&[b"abcdef"]), 5)).await.unwrap_err();
+        assert!(matches!(long, BlobError::Transport(_)), "{long}");
+    }
+
+    #[test]
+    fn sidecar_reads_stay_on_the_node_and_cluster_reads_do_not() {
+        let settings = KuboSettings {
+            rpc_url: "http://127.0.0.1:5001".into(),
+            timeout: Duration::from_secs(1),
+        };
+        let cid =
+            Cid::parse("bafkreibtg6aovmdfzvi7lo7lzdl2dghys7i6bhbot3o4nyusqmwddroki4").unwrap();
+        let range = ByteRange::new(2, 9).unwrap();
+        let rpc = KuboRpc::new(&settings).unwrap();
+        assert!(
+            rpc.cat_query(&cid, range)
+                .contains(&("offline", "true".into()))
+        );
+        let query = rpc.with_network_reads().cat_query(&cid, range);
+        assert!(query.contains(&("offline", "false".into())));
+        assert!(query.contains(&("offset", "2".into())));
+        assert!(query.contains(&("length", "8".into())));
     }
 }

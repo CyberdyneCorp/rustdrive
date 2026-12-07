@@ -4,8 +4,10 @@
 //!
 //! Calls: `POST /pins` (`{cid, name}`), `GET /pins/{requestid}`, `DELETE /pins/{requestid}`,
 //! each with `Authorization: Bearer <token>`. An egress refusal is 422 `egress_blocked`; an
-//! unreachable service or any other status is `unavailable` (the job retries), a body that is
-//! not a `PinStatus` is `internal`.
+//! unreachable service, 429 or a server error is `unavailable` (the job retries); 404 is
+//! `not_found`; any other 4xx (a bad or revoked token, a rejected request) is `invalid`, which
+//! retrying cannot fix, with the status in the source for the admin; a body that is not a
+//! `PinStatus` is `internal`.
 
 use std::sync::Arc;
 
@@ -82,8 +84,15 @@ fn egress_error(err: EgressError) -> AppError {
 }
 
 fn refused(status: u16) -> AppError {
-    AppError::unavailable("the remote pinning service refused the call")
-        .with_source(format!("status {status}"))
+    let err = match status {
+        404 => AppError::not_found(),
+        429 => AppError::unavailable("the remote pinning service is rate limiting"),
+        400..=499 => AppError::invalid(
+            "the remote pinning service rejected the request (check its endpoint and token)",
+        ),
+        _ => AppError::unavailable("the remote pinning service refused the call"),
+    };
+    err.with_source(format!("status {status}"))
 }
 
 fn parse(response: &EgressResponse) -> Result<RemotePin, AppError> {

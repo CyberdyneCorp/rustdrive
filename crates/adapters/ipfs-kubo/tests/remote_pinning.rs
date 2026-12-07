@@ -114,8 +114,18 @@ async fn failures_map_onto_app_errors() {
     let service = service(ENDPOINT, &any);
     let cid = FakeIpfs::cid_of(b"c");
 
-    // A refused token or a failing service is retried.
-    egress.respond(Ok(response(401)));
+    // A refused token or a rejected request is not retried; the status is kept for the admin.
+    for status in [400, 401, 403] {
+        egress.respond(Ok(response(status)));
+        let err = client.add_pin(&service, &cid, "p").await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidRequest, "{status}");
+        assert!(format!("{err:?}").contains(&status.to_string()), "{err:?}");
+    }
+    egress.respond(Ok(response(404)));
+    let err = client.pin_status(&service, "r").await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotFound);
+    // Rate limiting and a failing or unreachable service are retried.
+    egress.respond(Ok(response(429)));
     let err = client.add_pin(&service, &cid, "p").await.unwrap_err();
     assert_eq!(err.code(), ErrorCode::Unavailable);
     egress.respond(Err(EgressError::Timeout));
@@ -181,6 +191,16 @@ async fn ssrf_remote_pinning_endpoint_private_http_is_refused() {
     assert_eq!(err.code(), ErrorCode::EgressBlocked);
     assert!(
         err.detail().contains(BlockClass::Scheme.as_str()),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn ssrf_remote_pinning_endpoint_private_https_is_refused() {
+    let err = refused(&guard(), "https://10.0.0.5").await;
+    assert_eq!(err.code(), ErrorCode::EgressBlocked);
+    assert!(
+        err.detail().contains(BlockClass::PrivateAddress.as_str()),
         "{err:?}"
     );
 }
