@@ -51,3 +51,14 @@ GC SHALL export counts of candidates, deleted objects, reclaimed bytes, revivals
 #### Scenario: Dry run
 - **WHEN** an operator runs GC in dry-run mode
 - **THEN** the report SHALL list the blobs and bytes that would be deleted, and nothing SHALL be deleted
+
+### Requirement: GC modes
+GC SHALL run in one of three modes set by configuration: `off`, `dry_run` and `enforce`. The default SHALL be `dry_run`, so an installation reports what it would reclaim before anything is deleted. The system SHALL refuse to start in `enforce` mode with a grace period shorter than 24 hours. GC SHALL run on at most one node at a time.
+
+#### Scenario: Default mode deletes nothing
+- **WHEN** a worker starts without GC settings
+- **THEN** GC SHALL run in dry-run mode and SHALL NOT delete any object or blob row
+
+#### Scenario: Short grace refused when enforcing
+- **WHEN** a node is configured with `gc.mode = enforce` and `gc.grace_hours = 1`
+- **THEN** it SHALL refuse to start, naming `gc.grace_hours`
