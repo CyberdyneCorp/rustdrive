@@ -93,11 +93,30 @@ fn with_body(mut op: Op, body: Value) -> Op {
     op
 }
 
-fn operations() -> Vec<Op> {
+/// Operations implemented by their wave-2 stream, each tested in that stream's own suite.
+const IMPLEMENTED: [&str; 5] = [
+    // W2-IPFS-PIN: tests/ipfs.rs and tests/storage.rs.
+    "pinFile",
+    "unpinFile",
+    "getFileStorage",
+    "getRemotePinning",
+    "putRemotePinning",
+];
+
+/// Every phase-6 operation, implemented or not.
+fn all_operations() -> Vec<Op> {
     let mut ops = storage_operations();
     ops.extend(site_operations());
     ops.extend(settings_operations());
     ops
+}
+
+/// The operations still answering 501.
+fn operations() -> Vec<Op> {
+    all_operations()
+        .into_iter()
+        .filter(|op| !IMPLEMENTED.contains(&op.id))
+        .collect()
 }
 
 fn storage_operations() -> Vec<Op> {
@@ -237,14 +256,14 @@ fn the_table_covers_every_phase_six_operation() {
         .flat_map(|(_, item)| item.as_object().unwrap().values())
         .map(|op| op["operationId"].as_str().unwrap())
         .collect();
-    let tested: BTreeSet<&str> = operations().iter().map(|op| op.id).collect();
+    let tested: BTreeSet<&str> = all_operations().iter().map(|op| op.id).collect();
     assert_eq!(tested, documented);
     assert_eq!(tested.len(), 13);
 }
 
 #[tokio::test]
 async fn every_phase_six_route_needs_authentication() {
-    for op in operations() {
+    for op in all_operations() {
         let (status, body) = call(&op, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{}", op.id);
         assert_eq!(body["code"], "unauthenticated", "{}", op.id);

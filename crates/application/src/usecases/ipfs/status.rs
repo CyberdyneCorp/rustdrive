@@ -71,6 +71,19 @@ pub async fn file_storage(
     Ok(storage)
 }
 
+/// Whether `pin`'s version can no longer be decrypted, for a pin a use case just returned to
+/// a caller authorized for it.
+pub async fn pin_shredded(s: &Services, pin: &IpfsPin) -> Result<bool, AppError> {
+    let mut tx = s.uow.begin().await?;
+    let mut shredded = Shredded {
+        tenant: pin.tenant,
+        known: BTreeMap::new(),
+    };
+    let gone = shredded.of(tx.as_mut(), pin.blob).await?;
+    tx.rollback().await?;
+    Ok(gone)
+}
+
 /// Whether `blob`'s content can no longer be decrypted: the blob or its KEK was destroyed.
 pub(super) async fn is_shredded(tx: &mut dyn Tx, blob: &Blob) -> Result<bool, AppError> {
     if blob.state == BlobState::Destroyed {
