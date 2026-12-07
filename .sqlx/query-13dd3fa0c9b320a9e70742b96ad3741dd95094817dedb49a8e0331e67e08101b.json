@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT tenant_id, id, node_id, version_id, blob_id, cid, state, reason, requested_by,\n                    remote_state, remote_request_id, created_at, updated_at\n             FROM ipfs_pins p\n             WHERE state IN ('pinning', 'pinned', 'unpinning')\n               AND NOT EXISTS (\n                   SELECT 1 FROM versions v\n                   WHERE v.tenant_id = p.tenant_id AND v.id = p.version_id)\n             ORDER BY created_at, id\n             LIMIT $1",
+  "query": "SELECT tenant_id, id, node_id, version_id, blob_id, cid, state, reason, requested_by,\n                    remote_state, remote_request_id, created_at, updated_at\n             FROM ipfs_pins p\n             WHERE state IN ('pinning', 'pinned', 'unpinning')\n               AND NOT EXISTS (\n                   SELECT 1 FROM versions v\n                   WHERE v.tenant_id = p.tenant_id AND v.id = p.version_id)\n             ORDER BY state = 'unpinning', created_at, id\n             LIMIT $1",
   "describe": {
     "columns": [
       {
@@ -168,5 +168,5 @@
       false
     ]
   },
-  "hash": "d92898dcddb070dcb918b8c8f16366ef6f6d2ee73ba1821bd54cc87e276ae61a"
+  "hash": "13dd3fa0c9b320a9e70742b96ad3741dd95094817dedb49a8e0331e67e08101b"
 }

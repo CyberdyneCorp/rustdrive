@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT count(*) AS \"count!\" FROM ipfs_pins\n               WHERE tenant_id = $1 AND cid = $2 AND id <> $3\n                 AND state IN ('pinning', 'pinned', 'unpinning')",
+  "query": "SELECT count(*) AS \"count!\" FROM ipfs_pins\n               WHERE tenant_id = $1 AND cid = $2 AND id <> $3\n                 AND state IN ('pinning', 'pinned')",
   "describe": {
     "columns": [
       {
@@ -21,5 +21,5 @@
       null
     ]
   },
-  "hash": "04e0c08c18f99b1cae13bfeb38d31e16e19b215194e9d397f9e215595c0ca6c8"
+  "hash": "c50452726c1fa012da0d10f0adf6e8d42e595681c054e94c3301c184b629896d"
 }

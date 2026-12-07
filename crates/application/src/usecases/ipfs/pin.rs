@@ -6,14 +6,15 @@
 //!   403 when it can but lacks either), and 503 when `ipfs.mode` is `off`. It records a
 //!   `pinning` row for the file's current version, enqueues the job and writes
 //!   `ipfs.pin_requested`, all in one transaction. A version that already has a live pin
-//!   returns that pin: one live row per file version.
+//!   returns that pin: one live row per file version (also when a concurrent request inserted
+//!   it first); while that pin is `unpinning` the request is 409, retried once it ends.
 //! - The [`PinJob`] streams the version's stored ciphertext from the blob store (never the
 //!   decrypting reader, decision C27) through the local UnixFS builder, adds the same bytes to
 //!   the node without pinning, and compares the two CIDs. On a mismatch the row is `failed`
 //!   with reason `cid_mismatch`, `ipfs.pin_failed` is written and nothing is pinned. On a match
 //!   it records the CID (still `pinning`, so an unpin of another row naming the CID keeps the
 //!   node's pin), pins, then marks the row `pinned` and writes `ipfs.pinned`. A row that was
-//!   unpinned meanwhile releases the node's pin again when no other live row names the CID.
+//!   unpinned meanwhile releases the node's pin again when no other `pinning` or `pinned` row names the CID.
 //! - With a remote Pinning Service API configured, the pinned CID is then submitted there
 //!   ([`super::remote`]); follow-up `ipfs.pin` jobs (`remotePoll` in the payload) poll its
 //!   status every minute for an hour.
@@ -76,7 +77,7 @@ pub async fn request_pin(
         .await?;
     if let Some(existing) = live {
         tx.rollback().await?;
-        return Ok(existing);
+        return existing_pin(existing);
     }
     let now = s.clock.now();
     let pin = IpfsPin {
@@ -94,7 +95,14 @@ pub async fn request_pin(
         created_at: now,
         updated_at: now,
     };
-    tx.ipfs_pins().insert(&pin).await?;
+    if let Err(err) = tx.ipfs_pins().insert(&pin).await {
+        tx.rollback().await?;
+        return match err.code() {
+            // A concurrent request inserted the version's pin first: answer with that one.
+            ErrorCode::Conflict => concurrent_pin(s, ctx.tenant, &pin).await,
+            _ => Err(err),
+        };
+    }
     let job = pin_job(JobId::from_uuid(s.ids.next()), &pin, now, None);
     tx.jobs().enqueue(&job).await?;
     let actor = Some(ctx.subject.clone());
@@ -102,6 +110,34 @@ pub async fn request_pin(
     tx.events().append(&event).await?;
     tx.commit().await?;
     Ok(pin)
+}
+
+/// The answer to a pin request for a version that already has a live pin: that pin, or 409
+/// while it is being unpinned (the unpin job would otherwise end the pin just requested).
+fn existing_pin(existing: IpfsPin) -> Result<IpfsPin, AppError> {
+    if existing.state == PinState::Unpinning {
+        return Err(AppError::conflict(
+            "an unpin of this version is in progress; retry once it finishes",
+        ));
+    }
+    Ok(existing)
+}
+
+/// The live pin another request inserted for `pin`'s version.
+async fn concurrent_pin(
+    s: &Services,
+    tenant: TenantId,
+    pin: &IpfsPin,
+) -> Result<IpfsPin, AppError> {
+    let mut tx = s.uow.begin().await?;
+    let live = tx
+        .ipfs_pins()
+        .live_for_version(tenant, pin.node, pin.version)
+        .await?;
+    tx.rollback().await?;
+    let existing =
+        live.ok_or_else(|| AppError::conflict("the version's pin changed; retry the request"))?;
+    existing_pin(existing)
 }
 
 /// `rustdrive:write`, `drive.storage.pin_ipfs` and write access to `file`; each denial is
@@ -262,9 +298,11 @@ impl IpfsJobPorts {
         Ok(Some((row, node)))
     }
 
-    /// Releases the node's pin of `cid` unless another live row of the tenant names it. A row
-    /// that takes the CID between the count and the release is caught by the recount, and the
-    /// CID is pinned again (a pin job records the CID before it pins, decision C2).
+    /// Releases the node's pin of `cid` unless another `pinning` or `pinned` row of the tenant
+    /// names it. Rows being unpinned do not hold the CID: each releases for itself, so two
+    /// unpins of one CID running at once never both keep it (unpinning a missing pin
+    /// succeeds). A row that takes the CID between the count and the release is caught by the
+    /// recount, and the CID is pinned again (a pin job records the CID before it pins, C2).
     pub(super) async fn release(&self, pin: &IpfsPin, cid: &Cid) -> Result<(), JobError> {
         let ipfs = self.ipfs()?;
         if self.others_with(pin, cid).await? > 0 {

@@ -50,6 +50,58 @@ fn pin(tenant: TenantId, n: u128, version: u128, state: PinState) -> IpfsPin {
     }
 }
 
+/// Mirrors the Postgres repository tests: the file's records are its live ones plus the newest
+/// ended one per version, newest first; orphans list `unpinning` rows last, oldest first; the
+/// CID count ignores `unpinning` rows.
+#[tokio::test]
+async fn pin_records_per_file_orphans_and_holders_match_the_postgres_repository() {
+    let world = FakeWorld::new();
+    let t = world.tenant();
+    let cid = FakeIpfs::cid_of(b"sealed");
+    let at = |minute: u64| Timestamp::UNIX_EPOCH + Duration::from_secs(minute * 60);
+    let row = |n: u128, version: u128, state: PinState, minute: u64| {
+        let mut p = pin(t, n, version, state);
+        p.created_at = at(minute);
+        p.cid = matches!(state, PinState::Pinned | PinState::Unpinning).then(|| cid.clone());
+        p
+    };
+    let mut tx = world.uow.begin().await.unwrap();
+    for p in [
+        row(1, 10, PinState::Failed, 0),
+        row(2, 10, PinState::Unpinned, 1),
+        row(3, 10, PinState::Pinned, 2),
+        row(4, 11, PinState::Unpinned, 3),
+        row(5, 11, PinState::Failed, 4),
+        row(6, 12, PinState::Unpinning, 0),
+        row(7, 13, PinState::Pinned, 5),
+    ] {
+        tx.ipfs_pins().insert(&p).await.unwrap();
+    }
+    let ids = |pins: Vec<IpfsPin>| -> Vec<u128> {
+        pins.iter().map(|p| p.id.as_uuid().as_u128()).collect()
+    };
+    let file = NodeId::from_uuid(id(100));
+    let records = tx.ipfs_pins().for_file(t, file).await.unwrap();
+    assert_eq!(
+        ids(records),
+        [7, 5, 3, 6],
+        "live ones and the newest ended per version"
+    );
+    let orphans = tx.ipfs_pins().orphans(10).await.unwrap();
+    assert_eq!(ids(orphans), [3, 7, 6], "unpinning last, oldest first");
+    let first = tx.ipfs_pins().orphans(1).await.unwrap();
+    assert_eq!(ids(first), [3]);
+    let holders = tx
+        .ipfs_pins()
+        .count_live_with_cid(t, &cid, PinId::from_uuid(id(0)))
+        .await
+        .unwrap();
+    assert_eq!(
+        holders, 2,
+        "rows 3 and 7; the unpinning row 6 does not hold it"
+    );
+}
+
 #[tokio::test]
 async fn one_live_pin_per_version_and_the_cid_count_ignores_ended_pins() {
     let world = FakeWorld::new();

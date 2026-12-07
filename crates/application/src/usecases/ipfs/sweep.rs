@@ -4,7 +4,7 @@
 //! leaves its live pin row behind. Every hour the sweep ends up to [`BATCH`] such rows across
 //! tenants the way an unpin request does ([`super::unpin`]): a row with nothing added yet
 //! becomes `unpinned` at once, the others `unpinning` with an `ipfs.unpin` job, which releases
-//! the node's pin unless another live row of the tenant names the CID. Live pins of existing
+//! the node's pin unless another `pinning` or `pinned` row of the tenant names the CID. Live pins of existing
 //! versions are untouched. Its events have no actor.
 
 use std::time::Duration;
@@ -22,7 +22,8 @@ use crate::ports::singleton_lock::SingletonGuard;
 pub const NAME: &str = "ipfs.orphan_sweep";
 
 /// Orphans ended per tick. Rows already `unpinning` stay orphans until their job runs, so a
-/// tick takes one batch rather than looping until none are left.
+/// tick takes one batch rather than looping until none are left; the repository returns them
+/// after the `pinning` and `pinned` orphans, so a backlog of them never hides newer ones.
 pub const BATCH: u32 = 500;
 /// Pause between two ticks.
 const INTERVAL: Duration = Duration::from_hours(1);

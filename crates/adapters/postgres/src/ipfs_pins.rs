@@ -210,7 +210,7 @@ impl IpfsPinRepo for PgTx {
         let count = sqlx::query_scalar!(
             r#"SELECT count(*) AS "count!" FROM ipfs_pins
                WHERE tenant_id = $1 AND cid = $2 AND id <> $3
-                 AND state IN ('pinning', 'pinned', 'unpinning')"#,
+                 AND state IN ('pinning', 'pinned')"#,
             tenant.as_uuid(),
             cid.as_str(),
             except.as_uuid(),
@@ -231,7 +231,7 @@ impl IpfsPinRepo for PgTx {
                AND NOT EXISTS (
                    SELECT 1 FROM versions v
                    WHERE v.tenant_id = p.tenant_id AND v.id = p.version_id)
-             ORDER BY created_at, id
+             ORDER BY state = 'unpinning', created_at, id
              LIMIT $1",
             i64::from(limit),
         )

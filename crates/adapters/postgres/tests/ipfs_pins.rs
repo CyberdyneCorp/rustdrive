@@ -1,7 +1,7 @@
 //! IPFS pin records and remote pinning settings against PostgreSQL (`ipfs_pins`,
 //! `ipfs_remote_pinning`; phase 6 tasks 2.3, 2.8 and 2.9, decision C2): round trips, one live
 //! record per file version, the file's records newest first with one ended record per version,
-//! the live count per CID, orphans whose version is gone, and tenant isolation.
+//! the holding count per CID, orphans whose version is gone, and tenant isolation.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role allowed to create databases); skipped otherwise.
 //! Each test runs in its own fresh database, dropped at the end.
@@ -269,7 +269,8 @@ async fn live_records_are_counted_per_cid_and_orphans_found_across_tenants() {
             .count_live_with_cid(a, &cid, except)
             .await
             .unwrap(),
-        1
+        0,
+        "an unpinning record does not hold the CID"
     );
     let nobody = PinId::from_uuid(Uuid::from_u128(0));
     assert_eq!(
@@ -277,7 +278,7 @@ async fn live_records_are_counted_per_cid_and_orphans_found_across_tenants() {
             .count_live_with_cid(a, &cid, nobody)
             .await
             .unwrap(),
-        2
+        1
     );
     assert_eq!(
         tx.ipfs_pins()
@@ -297,10 +298,15 @@ async fn live_records_are_counted_per_cid_and_orphans_found_across_tenants() {
         .collect();
     assert_eq!(
         orphans,
-        [2, 4],
-        "live records of a purged version, oldest first"
+        [4, 2],
+        "live records of a purged version, unpinning ones last, oldest first"
     );
-    assert_eq!(tx.ipfs_pins().orphans(1).await.unwrap().len(), 1);
+    let first = tx.ipfs_pins().orphans(1).await.unwrap();
+    assert_eq!(
+        first[0].id.as_uuid().as_u128(),
+        4,
+        "stuck unpins never hide it"
+    );
     tx.rollback().await.unwrap();
     test.drop().await;
 }
