@@ -54,10 +54,11 @@ export EVENTS_DATABASE_URL="${admin_url%/*}/$database"
 export EVENTS_BLOB_ENDPOINT=$LOADTEST_BLOB_ENDPOINT EVENTS_BIN_DIR=$bin_dir
 EVENTS_ISSUER_PORT=$(free_port)
 export EVENTS_ISSUER_PORT
-# shellcheck source=tests/events/lib.sh
+# shellcheck source=tests/events/lib.sh disable=SC1091
 . "$root/tests/events/lib.sh"
 
 # A copy under a name of its own, so the kill command stops this cluster's nodes only.
+# shellcheck disable=SC2154 # events_work is set by tests/events/lib.sh
 events_server=$events_work/rustdrive-loadtest
 cp "$bin_dir/rustdrive" "$events_server"
 
