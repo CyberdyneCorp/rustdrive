@@ -55,6 +55,30 @@ S12_NAMES = {
     "rustdrive_replica_reads_total",
 }
 
+# Decision S12's label sets: a later edit that drops or renames a label must fail.
+S12_LABELS = {
+    "rustdrive_http_requests_total": ["role", "route", "method", "status_class"],
+    "rustdrive_http_request_duration_seconds": ["role", "route", "method"],
+    "rustdrive_upload_bytes_total": ["interface"],
+    "rustdrive_download_bytes_total": ["interface"],
+    "rustdrive_jobs_ready": ["kind"],
+    "rustdrive_jobs_oldest_ready_seconds": ["kind"],
+    "rustdrive_jobs_running": ["kind"],
+    "rustdrive_jobs_dead": ["kind"],
+    "rustdrive_jobs_finished_total": ["kind", "outcome"],
+    "rustdrive_authz_check_duration_seconds": ["backend"],
+    "rustdrive_authz_cache_requests_total": ["result"],
+    "rustdrive_sse_streams": [],
+    "rustdrive_webhook_deliveries_total": ["outcome"],
+    "rustdrive_webhook_auto_disabled_total": [],
+    "rustdrive_singleton_held": ["task"],
+    "rustdrive_gc_held_total": ["source"],
+    "rustdrive_db_pool_connections": ["pool", "state"],
+    "rustdrive_ready": ["dependency"],
+    "rustdrive_audit_verify_failures_total": ["reason"],
+    "rustdrive_replica_reads_total": ["target"],
+}
+
 GAUGE = {
     "name": "rustdrive_things",
     "type": "gauge",
@@ -97,6 +121,16 @@ class RepositoryContract(unittest.TestCase):
         metrics = {m["name"]: m for m in repo_contract()["metrics"]}
         interfaces = metrics["rustdrive_download_bytes_total"]["label_values"]["interface"]
         self.assertEqual(set(interfaces), {"api", "share", "s3", "dav", "mcp", "sites"})
+
+    def test_s12_label_sets_are_kept(self) -> None:
+        metrics = {m["name"]: m for m in repo_contract()["metrics"]}
+        for name, labels in S12_LABELS.items():
+            self.assertEqual(metrics[name]["labels"], labels, name)
+
+    def test_request_metrics_cover_every_http_role(self) -> None:
+        metrics = {m["name"]: m for m in repo_contract()["metrics"]}
+        for name in ("rustdrive_http_requests_total", "rustdrive_http_request_duration_seconds"):
+            self.assertTrue({"api", "s3", "dav", "mcp"} <= set(metrics[name]["roles"]), name)
 
 
 class ContractRules(unittest.TestCase):
@@ -148,6 +182,9 @@ class ContractRules(unittest.TestCase):
         self.assert_error(contract_with(label_values={"kind": ["a"]}), "not a label")
         self.assert_error(contract_with(labels=["le"]), "reserved")
 
+    def test_label_values_must_be_a_mapping(self) -> None:
+        self.assert_error(contract_with(labels=["kind"], label_values=["kind"]), "label_values must be a mapping")
+
     def test_a_name_listed_twice_fails(self) -> None:
         contract = contract_with()
         contract["metrics"].append(copy.deepcopy(contract["metrics"][0]))
@@ -191,6 +228,40 @@ class References(unittest.TestCase):
             " > 0.15 or job:rustdrive_http_requests_total:rate5m > 0"
         )
         self.assertEqual(self.run_main(str(self.tmp))[0], 0)
+
+    def test_recording_rule_names_may_drop_total(self) -> None:
+        self.rules("job:rustdrive_http_requests:rate5m > 0 or level:rustdrive_jobs_dead:max > 0")
+        self.assertEqual(self.run_main(str(self.tmp)), (0, ""))
+
+    def test_a_recording_rule_name_still_needs_a_contract_metric(self) -> None:
+        self.rules("job:rustdrive_http_requestz:rate5m > 0")
+        code, err = self.run_main(str(self.tmp))
+        self.assertEqual(code, 1)
+        self.assertIn("'rustdrive_http_requestz' is not in the metrics contract", err)
+
+    def test_a_regex_name_selector_must_prefix_a_contract_name(self) -> None:
+        self.rules('sum({__name__=~"rustdrive_gc_.*"}) > 0')
+        self.assertEqual(self.run_main(str(self.tmp)), (0, ""))
+        self.rules('sum({__name__=~"rustdrive_gx_.+"}) > 0')
+        code, err = self.run_main(str(self.tmp))
+        self.assertEqual(code, 1)
+        self.assertIn("'rustdrive_gx_' is not in the metrics contract", err)
+
+    def test_prometheus_rules_files_are_checked(self) -> None:
+        path = self.tmp / "alerts" / "r.rules"
+        path.parent.mkdir()
+        path.write_text("rustdrive_bogus_total > 0\n")
+        code, err = self.run_main(str(self.tmp))
+        self.assertEqual(code, 1)
+        self.assertIn("'rustdrive_bogus_total' is not in the metrics contract", err)
+
+    def test_an_unrecognised_file_type_fails(self) -> None:
+        path = self.tmp / "dashboards" / "api.cue"
+        path.parent.mkdir()
+        path.write_text("rustdrive_jobs_dead\n")
+        code, err = self.run_main(str(self.tmp))
+        self.assertEqual(code, 1)
+        self.assertIn("unrecognised file type", err)
 
     def test_a_summary_has_no_bucket_series(self) -> None:
         self.rules("rate(rustdrive_hook_run_duration_seconds_bucket[5m]) > 0")

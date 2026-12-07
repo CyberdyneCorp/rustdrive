@@ -8,9 +8,12 @@ Usage: check_metrics_contract.py [--contract FILE] [PATH ...]
 1. The contract must be well formed: every metric has a `rustdrive_` name, a type, a unit that
    matches its name, labels, roles from the contract's role list, an owner from its owner list and
    help text; counters end in `_total`, histograms list increasing buckets.
-2. Every `rustdrive_*` token in a dashboard (*.json) or rule file (*.yaml, *.yml) under PATH must
-   be a contract name, or a histogram's `_bucket`/`_sum`/`_count` series (a summary's
-   `_sum`/`_count`). Directories are searched recursively. Requires PyYAML.
+2. Every `rustdrive_*` token in a dashboard or rule file under PATH must be a contract name, or a
+   histogram's `_bucket`/`_sum`/`_count` series (a summary's `_sum`/`_count`). Two forms are
+   read specially: the metric part of a recording-rule name (`level:rustdrive_x:op`) may drop
+   `_total`, and a regex name selector (`{__name__=~"rustdrive_gc_.*"}`) must be the prefix of
+   a contract name. Directories are searched recursively; a file whose suffix is not in
+   REFERENCE_SUFFIXES fails, so a new format cannot skip the check. Requires PyYAML.
 """
 
 from __future__ import annotations
@@ -30,13 +33,14 @@ REQUIRED = ("name", "type", "unit", "labels", "roles", "owner", "help")
 OPTIONAL = ("label_values", "buckets", "condition")
 SERIES_SUFFIXES = {"histogram": ("_bucket", "_sum", "_count"), "summary": ("_sum", "_count")}
 RESERVED_LABELS = {"le", "quantile"}
-REFERENCE_SUFFIXES = {".json", ".yaml", ".yml"}
+REFERENCE_SUFFIXES = {".json", ".yaml", ".yml", ".rules", ".jsonnet", ".libsonnet", ".md"}
 
 NAME = re.compile(r"^rustdrive_[a-z][a-z0-9_]*[a-z0-9]$")
 LABEL = re.compile(r"^[a-z_][a-z0-9_]*$")
 # A metric token: not preceded by an identifier character (a recording-rule prefix such as
-# `job:` is fine), so `xrustdrive_a` is not a reference.
-TOKEN = re.compile(r"(?<![A-Za-z0-9_])rustdrive_[A-Za-z0-9_]+")
+# `job:` is fine), so `xrustdrive_a` is not a reference. `before`/`after` capture the characters
+# around it that mark a recording-rule name (`:` on both sides) or a regex selector (`.*`, `.+`).
+TOKEN = re.compile(r"(?P<before>:?)(?<![A-Za-z0-9_])(?P<name>rustdrive_[A-Za-z0-9_]+)(?P<after>:|\.[*+])?")
 
 
 def load_yaml(path: Path) -> object:
@@ -69,7 +73,10 @@ def label_errors(name: str, metric: dict) -> list[str]:
     errors += [f"{name}: label '{label}' is reserved" for label in labels if label in RESERVED_LABELS]
     if len(set(labels)) != len(labels):
         errors.append(f"{name}: duplicate labels")
-    for label, values in (metric.get("label_values") or {}).items():
+    label_values = metric.get("label_values") or {}
+    if not isinstance(label_values, dict):
+        return errors + [f"{name}: label_values must be a mapping"]
+    for label, values in label_values.items():
         if label not in labels:
             errors.append(f"{name}: label_values names '{label}', which is not a label")
         elif not isinstance(values, list) or not values:
@@ -152,12 +159,21 @@ def known_series(contract: dict) -> set[str]:
     return known
 
 
+def is_known(match: re.Match[str], known: set[str]) -> bool:
+    name, before, after = match["name"], match["before"], match["after"]
+    if after in (".*", ".+"):
+        return any(series.startswith(name) for series in known)
+    if before == ":" and after == ":":
+        return name in known or f"{name}_total" in known
+    return name in known
+
+
 def reference_errors(path: Path, text: str, known: set[str]) -> list[str]:
     errors = []
     for number, line in enumerate(text.splitlines(), start=1):
-        for token in TOKEN.findall(line):
-            if token not in known:
-                errors.append(f"{path}:{number}: '{token}' is not in the metrics contract")
+        for match in TOKEN.finditer(line):
+            if not is_known(match, known):
+                errors.append(f"{path}:{number}: '{match['name']}' is not in the metrics contract")
     return errors
 
 
@@ -165,10 +181,18 @@ def reference_files(paths: list[Path]) -> list[Path]:
     files = []
     for path in paths:
         if path.is_dir():
-            files += sorted(p for p in path.rglob("*") if p.is_file() and p.suffix in REFERENCE_SUFFIXES)
+            files += sorted(p for p in path.rglob("*") if p.is_file() and not p.name.startswith("."))
         else:
             files.append(path)
     return files
+
+
+def file_errors(path: Path, known: set[str]) -> list[str]:
+    if not path.is_file():
+        return [f"{path}: not found"]
+    if path.suffix not in REFERENCE_SUFFIXES:
+        return [f"{path}: unrecognised file type; add its suffix to REFERENCE_SUFFIXES to check it"]
+    return reference_errors(path, path.read_text(), known)
 
 
 def check(contract_path: Path, paths: list[Path]) -> list[str]:
@@ -178,10 +202,7 @@ def check(contract_path: Path, paths: list[Path]) -> list[str]:
         return [f"{contract_path}: {error}" for error in errors]
     known = known_series(contract)
     for path in reference_files(paths):
-        if not path.is_file():
-            errors.append(f"{path}: not found")
-            continue
-        errors += reference_errors(path, path.read_text(), known)
+        errors += file_errors(path, known)
     return errors
 
 

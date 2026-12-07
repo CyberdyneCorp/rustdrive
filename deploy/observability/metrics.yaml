@@ -33,15 +33,19 @@ owners:
   W2-REPLICA: replica read routing
 
 metrics:
-  # HTTP API (interfaces/http/src/metrics_layer.rs). `route` is the matched path template, never
-  # the raw path.
+  # HTTP requests (the layer in interfaces/http/src/metrics_layer.rs), recorded on every role that
+  # serves HTTP: the api, s3, dav and mcp routers each mount the layer, and `role` names the
+  # listener that answered (one process may run several roles). `route` is the matched path
+  # template, never the raw path (WebDAV's is `/dav/{*path}`); S3 dispatches every request through
+  # a fallback, so its route is the constant `fallback`. The sites role is added by the phase-7
+  # exit gate after phase 6 merges.
   - name: rustdrive_http_requests_total
     type: counter
     unit: none
     labels: [role, route, method, status_class]
     label_values:
       status_class: [1xx, 2xx, 3xx, 4xx, 5xx]
-    roles: [api]
+    roles: [api, s3, dav, mcp]
     owner: W2-METRICS
     help: HTTP requests answered, by role, route template, method and status class
   - name: rustdrive_http_request_duration_seconds
@@ -49,7 +53,7 @@ metrics:
     unit: seconds
     labels: [role, route, method]
     buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.15, 0.25, 0.5, 1, 2.5, 5, 10]
-    roles: [api]
+    roles: [api, s3, dav, mcp]
     owner: W2-METRICS
     help: HTTP request duration until the response head, by role, route template and method
 
@@ -282,7 +286,9 @@ metrics:
     labels: [dependency]
     roles: [api, s3, dav, mcp, worker, hooks]
     owner: W2-HEALTH
-    help: 1 while the named dependency of this node's roles is reachable, 0 otherwise
+    help: >-
+      1 while the named dependency of this node's roles is reachable, 0 otherwise (the sites role
+      is added by the phase-7 exit gate after phase 6 merges)
 
   # Audit chain verification (the audit.verify singleton).
   - name: rustdrive_audit_verify_failures_total
