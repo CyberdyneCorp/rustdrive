@@ -74,8 +74,8 @@ metric the contract does not list. A histogram's `_bucket`, `_sum` and `_count` 
 summary's `_sum` and `_count` series count as listed. It needs PyYAML.
 
 To add a metric, add it to the contract in the same change that records it, then reference it from
-dashboards or alerts. A scrape test (`crates/bin/rustdrive/tests/metrics_contract.rs`, phase-7 W2-METRICS) checks that
-a node exposes every contract metric of its roles.
+dashboards or alerts. A scrape test (`crates/bin/rustdrive/tests/metrics_contract.rs`, phase-7
+W2-METRICS) checks that a node exposes every contract metric of its roles.
 
 The throughput counters (`rustdrive_upload_bytes_total`, `rustdrive_download_bytes_total`, by
 `interface`) count plaintext bytes through the encrypting and decrypting streams, so a 1 GB
