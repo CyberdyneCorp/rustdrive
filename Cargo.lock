@@ -4458,6 +4458,7 @@ dependencies = [
  "rustdrive-hooks-protocol",
  "rustdrive-hooks-wasmtime",
  "rustdrive-http",
+ "rustdrive-ipfs-kubo",
  "rustdrive-kms",
  "rustdrive-mcp",
  "rustdrive-postgres",

@@ -54,7 +54,7 @@ mod publishing;
 mod sites;
 
 pub use arweave::ArweaveConfig;
-pub use ipfs::IpfsConfig;
+pub use ipfs::{IpfsConfig, IpfsMode};
 pub use publishing::PublishingConfig;
 pub use sites::SitesConfig;
 

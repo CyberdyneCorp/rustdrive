@@ -216,7 +216,7 @@ Both endpoints are unauthenticated and served by the api role.
 | `GET /healthz` | `200 {"status":"alive"}` while the process runs |
 | `GET /readyz` | `200` when every dependency is ready; `503` with `"failing": [...]` naming each failing dependency; `503 {"status":"draining"}` during shutdown |
 
-Dependencies checked by the api role: `database` (reachable and schema current), `blob_store` (bucket reachable with the configured credentials), `identity_provider` (Pyloros discovery document names the configured issuer). Responses never include versions, hostnames or error details; those go to the logs.
+Dependencies checked by the api role: `database` (reachable and schema current), `blob_store` (bucket reachable with the configured credentials), `identity_provider` (Pyloros discovery document names the configured issuer), and with `ipfs.mode` `sidecar` also `ipfs` (fails while more than one worker node heartbeated within 60 s; the log names IPFS Cluster). With `ipfs.mode` other than `off`, every worker records a heartbeat every 15 s keyed by its node ID (the `HOSTNAME` environment variable, else its worker ID, so worker processes sharing one host and its Kubo count once) and logs the same error while the sidecar rule fails; a clean stop removes the row. Responses never include versions, hostnames or error details; those go to the logs.
 
 ## Metrics
 

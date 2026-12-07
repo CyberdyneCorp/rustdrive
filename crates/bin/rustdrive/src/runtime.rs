@@ -237,7 +237,9 @@ async fn run_api(
     let bus = wiring::event_bus::event_bus(&db);
     let hub = WatchHub::new(bus, config.changes.watch_settings());
     end_streams_at_stop(hub.clone(), lifecycle.clone());
-    let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(db), blob, Arc::new(identity)];
+    let mut probes: Vec<Arc<dyn HealthProbe>> =
+        vec![Arc::new(db.clone()), blob, Arc::new(identity)];
+    probes.extend(wiring::ipfs_node::readiness_probe(config, &db).map(|p| Arc::new(p) as _));
     let health = ApiState {
         probes,
         draining: lifecycle.draining.clone(),
@@ -308,6 +310,8 @@ fn run_worker(
     let writer = wiring::audit::audit_writer(config, lock.clone(), wiring::kms::kms(config))
         .context("audit chain writer")?;
     let writer_interval = Duration::from_millis(config.jobs.poll_interval_ms);
+    let worker_id = &runner.settings().worker_id;
+    let ipfs_heartbeat = wiring::ipfs_node::IpfsHeartbeatLoop::new(config, db, worker_id);
     tracing::info!(
         worker = %runner.settings().worker_id,
         kinds = runner.registry().limits().len(),
@@ -318,6 +322,7 @@ fn run_worker(
         let stop = lifecycle.stop;
         tokio::join!(
             crate::worker::run(runner, lock, settings, stop.clone()),
+            wiring::ipfs_node::run_heartbeat(ipfs_heartbeat, stop.clone()),
             wiring::audit::run_writer(writer, writer_interval, stop),
         );
         Ok(())
