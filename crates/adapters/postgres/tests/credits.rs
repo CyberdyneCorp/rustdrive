@@ -191,11 +191,25 @@ async fn a_reference_holds_one_reservation() {
         .reserve(tenant, Winston::new(1), archive_ref(1), None, now())
         .await
         .unwrap();
+    tx.commit().await.unwrap();
+    let mut tx = uow.begin().await.unwrap();
     let again = tx
         .credits()
         .reserve(tenant, Winston::new(1), archive_ref(1), None, now())
         .await;
     assert_eq!(again.unwrap_err().code(), ErrorCode::Conflict);
+    drop(tx);
+    // The balance is checked before the duplicate (the fake agrees).
+    let mut tx = uow.begin().await.unwrap();
+    let short = tx
+        .credits()
+        .reserve(tenant, Winston::new(1000), archive_ref(1), None, now())
+        .await;
+    assert_eq!(short.unwrap_err().code(), ErrorCode::InsufficientCredits);
+    let operator = SubjectId::new("operator:cli");
+    let max = Winston::new(u64::try_from(i64::MAX).unwrap());
+    let overflow = tx.credits().grant(tenant, max, &operator, now()).await;
+    assert_eq!(overflow.unwrap_err().code(), ErrorCode::InvalidRequest);
     drop(tx);
     test.drop().await;
 }

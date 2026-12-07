@@ -70,6 +70,41 @@ async fn reserve_settle_and_refund_move_the_balance_once() {
     );
 }
 
+/// The same answers as the Postgres adapter's `a_reference_holds_one_reservation`.
+#[tokio::test]
+async fn the_fake_ledger_checks_in_the_postgres_order_and_bounds() {
+    let world = FakeWorld::new();
+    let s = &world.services;
+    let tenant = world.tenant();
+    let operator = SubjectId::new("operator:cli");
+    grant(
+        &*s.uow,
+        &*s.clock,
+        &org_of(&world),
+        Winston::new(100),
+        &operator,
+    )
+    .await
+    .unwrap();
+    let now = world.clock.now();
+    let mut tx = s.uow.begin().await.unwrap();
+    let credits = tx.credits();
+    let first = credits.reserve(tenant, Winston::new(1), archive_ref(1), None, now);
+    first.await.unwrap();
+    let again = credits.reserve(tenant, Winston::new(1), archive_ref(1), None, now);
+    assert_eq!(again.await.unwrap_err().code(), ErrorCode::Conflict);
+    let short = credits.reserve(tenant, Winston::new(1000), archive_ref(1), None, now);
+    assert_eq!(
+        short.await.unwrap_err().code(),
+        ErrorCode::InsufficientCredits
+    );
+    let max = Winston::new(u64::try_from(i64::MAX).unwrap());
+    let overflow = credits.grant(tenant, max, &operator, now).await;
+    assert_eq!(overflow.unwrap_err().code(), ErrorCode::InvalidRequest);
+    let huge = credits.reserve(tenant, Winston::new(u64::MAX), archive_ref(2), None, now);
+    assert_eq!(huge.await.unwrap_err().code(), ErrorCode::InvalidRequest);
+}
+
 #[tokio::test]
 async fn a_grant_is_audited_and_hidden_from_the_feed() {
     let world = FakeWorld::new();

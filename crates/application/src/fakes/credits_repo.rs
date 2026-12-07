@@ -40,6 +40,14 @@ fn overflow() -> AppError {
     AppError::invalid("the balance would overflow")
 }
 
+/// `balance + amount`, at most `i64::MAX` as the `bigint` column holds.
+fn credited(balance: Winston, amount: Winston) -> Result<Winston, AppError> {
+    balance
+        .checked_add(amount)
+        .filter(|b| i64::try_from(b.get()).is_ok())
+        .ok_or_else(overflow)
+}
+
 #[async_trait]
 impl CreditsRepo for FakeTx {
     async fn balance(&mut self, tenant: TenantId) -> Result<Winston, AppError> {
@@ -56,7 +64,7 @@ impl CreditsRepo for FakeTx {
     ) -> Result<Winston, AppError> {
         let table = &mut self.state().credits;
         let balance = table.balances.entry(tenant).or_default();
-        *balance = balance.checked_add(amount).ok_or_else(overflow)?;
+        *balance = credited(*balance, amount)?;
         let now = *balance;
         table.record(LedgerEntry {
             tenant,
@@ -77,14 +85,18 @@ impl CreditsRepo for FakeTx {
         actor: Option<&SubjectId>,
         at: Timestamp,
     ) -> Result<Winston, AppError> {
-        let table = &mut self.state().credits;
-        if table.reservations.contains_key(&(tenant, reference)) {
-            return Err(AppError::conflict("this upload already has a reservation"));
+        if i64::try_from(amount.get()).is_err() {
+            return Err(AppError::invalid("the amount is too large"));
         }
+        let table = &mut self.state().credits;
+        // The balance first, then the duplicate, in the Postgres adapter's order.
         let balance = table.balances.get(&tenant).copied().unwrap_or_default();
         let left = balance
             .checked_sub(amount)
             .ok_or_else(|| AppError::insufficient_credits(balance, amount))?;
+        if table.reservations.contains_key(&(tenant, reference)) {
+            return Err(AppError::conflict("this upload already has a reservation"));
+        }
         table.balances.insert(tenant, left);
         table
             .reservations
@@ -132,7 +144,7 @@ impl CreditsRepo for FakeTx {
             return Ok(false);
         };
         let balance = table.balances.entry(tenant).or_default();
-        *balance = balance.checked_add(amount).ok_or_else(overflow)?;
+        *balance = credited(*balance, amount)?;
         table.record(LedgerEntry {
             tenant,
             kind: LedgerKind::Refund,
