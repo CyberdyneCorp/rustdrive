@@ -1,26 +1,79 @@
 //! Audit checkpoint anchoring (phase 6, decision C13) and the confirmation-token purge (C8).
 //!
-//! Placeholder (W1-CORE) for the anchoring: the kind and the singleton are registered, every
-//! job is retried and the scan does nothing; W2-ANCHOR replaces them with `audit.anchor` and
-//! `audit.anchor_scan`. `confirmations.purge` is complete.
+//! `audit.anchor_scan` and `audit.anchor` read the signed checkpoints over `database.url` (the
+//! API role may read the audit tables, never write them) and upload through the `ArweavePort`
+//! of `arweave.mode`; with the mode `off` the scan queues nothing. `confirmations.purge` is
+//! W1-CORE's.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_application::confirmations::ConfirmationPurge;
-use rustdrive_application::jobs::{JobRegistry, PendingJob, PendingSingleton};
+use rustdrive_application::jobs::JobRegistry;
 use rustdrive_application::ports::clock::SystemClock;
-use rustdrive_application::usecases::anchoring;
-use rustdrive_postgres::Database;
+use rustdrive_application::ports::id_gen::UuidV7Ids;
+use rustdrive_application::usecases::anchoring::{
+    AnchorJob, AnchorPorts, AnchorScan, AnchorSettings,
+};
+use rustdrive_postgres::{Database, PgAuditLog};
 
 use crate::config::Config;
 
+/// Anchors uploading or polling at once across the cluster.
+const MAX_RUNNING_ANCHORS: u32 = 2;
+
 /// Registers `audit.anchor`, `audit.anchor_scan` and `confirmations.purge`.
-pub fn register(registry: &mut JobRegistry, _config: &Config, db: &Database) -> anyhow::Result<()> {
-    registry.register(Arc::new(PendingJob::new(anchoring::ANCHOR_KIND)), 2)?;
-    let scan = PendingSingleton::new(anchoring::SCAN_NAME, Duration::from_mins(1));
-    registry.register_singleton(Arc::new(scan))?;
+pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyhow::Result<()> {
+    let ports = ports(config, db)?;
+    registry.register(Arc::new(AnchorJob::new(ports.clone())), MAX_RUNNING_ANCHORS)?;
+    registry.register_singleton(Arc::new(AnchorScan::new(ports)))?;
     let purge = ConfirmationPurge::new(super::postgres::unit_of_work(db), Arc::new(SystemClock));
     registry.register_singleton(Arc::new(purge))?;
     Ok(())
+}
+
+fn ports(config: &Config, db: &Database) -> anyhow::Result<AnchorPorts> {
+    Ok(AnchorPorts {
+        uow: super::postgres::unit_of_work(db),
+        audit: Arc::new(PgAuditLog::new(db)),
+        arweave: super::publishing::arweave(config)?,
+        clock: Arc::new(SystemClock),
+        ids: Arc::new(UuidV7Ids),
+        settings: settings(config),
+    })
+}
+
+/// The `arweave.*` settings anchors use.
+fn settings(config: &Config) -> AnchorSettings {
+    let arweave = &config.arweave;
+    AnchorSettings {
+        confirmations: arweave.confirmations,
+        confirm_window: Duration::from_hours(arweave.confirm_window_hours),
+        poll_interval: Duration::from_secs(arweave.poll_interval_seconds),
+        price_margin_percent: arweave.price_margin_percent,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anchors_follow_the_arweave_settings() {
+        let mut config = Config::default();
+        config.arweave.confirmations = 3;
+        config.arweave.confirm_window_hours = 2;
+        config.arweave.poll_interval_seconds = 30;
+        config.arweave.price_margin_percent = 0;
+        assert_eq!(
+            settings(&config),
+            AnchorSettings {
+                confirmations: 3,
+                confirm_window: Duration::from_hours(2),
+                poll_interval: Duration::from_secs(30),
+                price_margin_percent: 0,
+            }
+        );
+        assert_eq!(settings(&Config::default()), AnchorSettings::default());
+    }
 }
