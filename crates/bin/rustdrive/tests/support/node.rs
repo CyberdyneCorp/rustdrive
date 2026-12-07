@@ -44,19 +44,50 @@ pub fn fresh_database(admin_url: &str) -> String {
     format!("{base}/{name}")
 }
 
-/// What every node of a cluster shares.
+/// A database from [`fresh_database`], dropped (with its connections) when this is dropped,
+/// pass or fail.
+#[derive(Debug)]
+pub struct TestDatabase {
+    admin_url: String,
+    pub url: String,
+}
+
+impl TestDatabase {
+    pub fn new(admin_url: &str) -> Self {
+        Self {
+            admin_url: admin_url.to_owned(),
+            url: fresh_database(admin_url),
+        }
+    }
+}
+
+impl Drop for TestDatabase {
+    fn drop(&mut self) {
+        let (_, name) = self.url.rsplit_once('/').expect("database URL with a name");
+        // `name` comes from `fresh_database`: a fixed prefix plus digits and underscores.
+        let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+        let _ = Command::new("psql")
+            .arg(&self.admin_url)
+            .args(["-q", "-c", &sql])
+            .status();
+    }
+}
+
+/// What every node of a cluster shares, its database included. The database is dropped with
+/// the cluster; nodes are started from it, so a test drops (kills) them before it.
 #[derive(Debug)]
 pub struct Cluster {
     env: Vec<(String, String)>,
+    database: TestDatabase,
 }
 
 impl Cluster {
-    /// Creates the bucket, writes a master key into `dir`, and migrates `database_url`.
-    pub async fn new(database_url: &str, s3_endpoint: &str, issuer: &str, dir: &Path) -> Self {
+    /// Creates the bucket, writes a master key into `dir`, and migrates `database`.
+    pub async fn new(database: TestDatabase, s3_endpoint: &str, issuer: &str, dir: &Path) -> Self {
         ensure_bucket(s3_endpoint).await;
         let key_file = write_master_key(dir);
         let env = [
-            ("RUSTDRIVE_DATABASE__URL", database_url),
+            ("RUSTDRIVE_DATABASE__URL", database.url.as_str()),
             ("RUSTDRIVE_BLOB__ENDPOINT", s3_endpoint),
             ("RUSTDRIVE_BLOB__ALLOW_HTTP", "true"),
             ("RUSTDRIVE_BLOB__BUCKET", BUCKET),
@@ -75,10 +106,14 @@ impl Cluster {
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
-        let cluster = Self { env };
+        let cluster = Self { env, database };
         let status = cluster.command(&["migrate"]).status().expect("run migrate");
         assert!(status.success(), "migrate failed");
         cluster
+    }
+
+    pub fn database_url(&self) -> &str {
+        &self.database.url
     }
 
     /// Sets `key` for every node started afterwards (an authorization backend, say).

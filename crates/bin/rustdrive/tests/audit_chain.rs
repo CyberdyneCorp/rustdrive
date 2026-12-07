@@ -16,7 +16,7 @@ use rustdrive_client::Client;
 use rustdrive_client::types::PageQuery;
 
 use support::issuer::TestIssuer;
-use support::node::{Cluster, fresh_database};
+use support::node::{Cluster, TestDatabase};
 
 /// The writer ticks every `jobs.poll_interval_ms` (1 s by default).
 const CHAIN_WAIT: Duration = Duration::from_secs(30);
@@ -32,8 +32,8 @@ async fn a_worker_chains_audited_events() {
     };
     let dir = tempfile::tempdir().unwrap();
     let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
-    let database = fresh_database(&admin_url);
-    let cluster = Cluster::new(&database, &s3, &issuer.url, dir.path()).await;
+    let database = TestDatabase::new(&admin_url);
+    let cluster = Cluster::new(database, &s3, &issuer.url, dir.path()).await;
     let node = cluster.start("api,worker").await;
 
     // The first request provisions the tenant, which writes an always-audited event.
@@ -43,7 +43,7 @@ async fn a_worker_chains_audited_events() {
 
     let start = Instant::now();
     loop {
-        let entries = audit_entries(&database);
+        let entries = audit_entries(cluster.database_url());
         if entries > 0 {
             break;
         }

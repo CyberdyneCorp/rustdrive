@@ -69,7 +69,7 @@ use secrecy::SecretString;
 use serde_json::Value;
 use tower::ServiceExt;
 
-use support::node::fresh_database;
+use support::node::TestDatabase;
 
 /// Children of the listed folder.
 const CHILDREN: usize = 1_000;
@@ -501,7 +501,8 @@ async fn listing_a_folder_of_1000_children_stays_within_the_budget() {
         eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL is not set");
         return;
     };
-    let db_url = fresh_database(&admin_url);
+    let database = TestDatabase::new(&admin_url);
+    let db_url = database.url.clone();
     let db = Database::connect_lazy(&DbSettings {
         url: db_url.clone(),
         max_connections: 8,

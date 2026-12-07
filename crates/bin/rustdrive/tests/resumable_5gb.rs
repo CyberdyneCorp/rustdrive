@@ -30,7 +30,7 @@ use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
 
 use support::issuer::TestIssuer;
-use support::node::{Cluster, Node, fresh_database};
+use support::node::{Cluster, Node, TestDatabase};
 
 const DEFAULT_BYTES: u64 = 5 << 30;
 /// Chunks are at most this many chunk multiples (50 MiB at the server's 5 MiB).
@@ -47,9 +47,9 @@ async fn resumable_upload_finishes_on_another_node_after_a_kill() {
     let dir = tempfile::tempdir().unwrap();
     let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
     let token = issuer.member_token("resumable-user", "org-resumable", Duration::from_hours(6));
-    let database = fresh_database(&required("RUSTDRIVE_TEST_DATABASE_URL"));
+    let database = TestDatabase::new(&required("RUSTDRIVE_TEST_DATABASE_URL"));
     let s3 = required("RUSTDRIVE_CONFORMANCE_ENDPOINT");
-    let cluster = Cluster::new(&database, &s3, &issuer.url, dir.path()).await;
+    let cluster = Cluster::new(database, &s3, &issuer.url, dir.path()).await;
     let mut node1 = cluster.start("api").await;
     let node2 = cluster.start("api").await;
     let (client1, client2) = (client(&node1, &token), client(&node2, &token));

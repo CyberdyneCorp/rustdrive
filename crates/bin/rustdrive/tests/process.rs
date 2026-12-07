@@ -122,7 +122,26 @@ fn audit_verify_needs_the_database_url() {
 
 // ---- cases with services ----
 
-fn fresh_database() -> Option<String> {
+/// A test's database, dropped (with its connections) when the test ends, pass or fail.
+/// Declare it before any `Server` using it, so the server is killed first.
+struct TestDb {
+    admin_url: String,
+    url: String,
+}
+
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        let (_, name) = self.url.rsplit_once('/').unwrap();
+        // `name` comes from `fresh_database`: a fixed prefix plus digits and underscores.
+        let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+        let _ = Command::new("psql")
+            .arg(&self.admin_url)
+            .args(["-q", "-c", &sql])
+            .status();
+    }
+}
+
+fn fresh_database() -> Option<TestDb> {
     // The clock alone can repeat between tests started together; add pid and a counter.
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let admin = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
@@ -142,7 +161,11 @@ fn fresh_database() -> Option<String> {
         .expect("psql is needed for process tests");
     assert!(status.success(), "create database");
     let (base, _) = admin.rsplit_once('/').unwrap();
-    Some(format!("{base}/{name}"))
+    let url = format!("{base}/{name}");
+    Some(TestDb {
+        admin_url: admin,
+        url,
+    })
 }
 
 fn free_port() -> u16 {
@@ -219,7 +242,7 @@ fn service_env(db: &str, s3: &str, issuer: &str, port: u16) -> Vec<(String, Stri
 
 const BUCKET: &str = "rustdrive-conformance";
 
-fn services() -> Option<(String, String)> {
+fn services() -> Option<(TestDb, String)> {
     let s3 = std::env::var("RUSTDRIVE_CONFORMANCE_ENDPOINT").ok()?;
     let db = fresh_database()?;
     ensure_bucket(&s3);
@@ -321,7 +344,7 @@ fn migrate_twice_then_serve_ready_then_drain_on_sigterm() {
     let control = Arc::new(IssuerControl::default());
     let issuer = stub_issuer(control.clone());
     let port = free_port();
-    let env = service_env(&db, &s3, &issuer, port);
+    let env = service_env(&db.url, &s3, &issuer, port);
     let env_ref: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
     // Schema behind: serve refuses to start.
@@ -475,13 +498,13 @@ fn database_down_reports_not_ready_but_alive() {
 #[test]
 fn audit_verify_reports_on_a_tenant_chain() {
     let Some(db) = fresh_database() else { return };
-    let env = [("RUSTDRIVE_DATABASE__URL", db.as_str())];
+    let env = [("RUSTDRIVE_DATABASE__URL", db.url.as_str())];
     assert!(run(&["migrate"], &env).status.success());
     let seed = "INSERT INTO tenants (id, org_id, name, short_id, kms_key_id,
                     convergence_secret_wrapped, locator_secret_wrapped, object_secret_wrapped)
                 VALUES (gen_random_uuid(), 'org-a', 'Org', 'a', 'k', '\\x00', '\\x00', '\\x00')";
     let status = Command::new("psql")
-        .arg(&db)
+        .arg(&db.url)
         .args(["-q", "-c", seed])
         .status()
         .unwrap();
@@ -513,7 +536,7 @@ fn admin_keys_rotate_status_abort_and_shred_a_tenant() {
     std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let key_file = key_file.to_str().unwrap();
     let env = [
-        ("RUSTDRIVE_DATABASE__URL", db.as_str()),
+        ("RUSTDRIVE_DATABASE__URL", db.url.as_str()),
         ("RUSTDRIVE_KMS__LOCAL_KEY_FILE", key_file),
     ];
     assert!(run(&["migrate"], &env).status.success());
@@ -526,7 +549,7 @@ fn admin_keys_rotate_status_abort_and_shred_a_tenant() {
                 INSERT INTO tenant_keks (tenant_id, version, wrapped, kms_key_id, state)
                 SELECT id, 1, '\\x01', 'rustdrive-master', 'active' FROM t";
     let status = Command::new("psql")
-        .arg(&db)
+        .arg(&db.url)
         .args(["-q", "-c", seed])
         .status()
         .unwrap();
