@@ -6,10 +6,10 @@
 //! never leak into a connection another task later borrows from the pool.
 //!
 //! Takeover within 30 s (phase 7, S3b and S3c):
-//! - The lock session sets short server-side TCP keepalives ([`KEEPALIVES`]), so Postgres ends
-//!   the session of a holder that vanished without closing its connection (power loss,
-//!   partition) within about 20 s instead of the OS default of about two hours, and the lock
-//!   goes with it.
+//! - The lock session sets short server-side TCP keepalives and a TCP user timeout
+//!   ([`TCP_SETTINGS`]), so Postgres ends the session of a holder that vanished without closing
+//!   its connection (power loss, partition) within about 20 s instead of the OS defaults of
+//!   about two hours (idle) or about 15 minutes (data in flight), and the lock goes with it.
 //! - [`PgSingletonLock::with_pool`] puts the locks on a dedicated pool, so held locks never use
 //!   up the work pool and a busy work pool never delays a takeover.
 //! - [`PgSingletonGuard::still_held`] gives up after [`STILL_HELD_TIMEOUT`]: a holder whose
@@ -41,10 +41,18 @@ pub(crate) fn lock_key(name: &str) -> i32 {
     i32::try_from(hash & 0x7fff_ffff).unwrap_or_default()
 }
 
-/// Server-side TCP keepalives of a lock session: first probe after 5 s idle, then every 5 s,
-/// and the session ends after 3 unanswered probes (about 20 s).
-pub(crate) const KEEPALIVES: &str =
-    "SET tcp_keepalives_idle = 5; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3";
+/// Server-side TCP settings of a lock session, which together end a vanished holder's session
+/// after about 20 s:
+/// - keepalives: first probe after 5 s idle, then every 5 s, and the session ends after 3
+///   unanswered probes;
+/// - `tcp_user_timeout` (20 s): Linux sends no keepalive probes while data to the peer is
+///   unacknowledged (a reply or notification sent just before a partition) and retransmits it
+///   for about 15 minutes (`tcp_retries2`) instead; the user timeout bounds that, and Postgres
+///   ignores it on systems without `TCP_USER_TIMEOUT`.
+pub(crate) const TCP_SETTINGS: &str = "SET tcp_keepalives_idle = 5; \
+     SET tcp_keepalives_interval = 5; \
+     SET tcp_keepalives_count = 3; \
+     SET tcp_user_timeout = 20000";
 
 /// How long `still_held` waits for the database before counting the lock as lost.
 pub(crate) const STILL_HELD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -90,7 +98,7 @@ impl SingletonLock for PgSingletonLock {
             conn: Some(conn),
         };
         if let Some(conn) = guard.conn.as_mut() {
-            sqlx::raw_sql(KEEPALIVES)
+            sqlx::raw_sql(TCP_SETTINGS)
                 .execute(&mut **conn)
                 .await
                 .map_err(db_err)?;

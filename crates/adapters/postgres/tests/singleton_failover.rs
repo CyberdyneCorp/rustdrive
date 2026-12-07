@@ -2,13 +2,19 @@
 //!
 //! A standby polls the lock every 10 s whatever the task's interval, so it takes over within one
 //! poll of the holder's release or of the holder's session ending. A holder that vanishes
-//! without closing its connection is cut off by the lock session's TCP keepalives (about 20 s).
+//! without closing its connection is cut off by the lock session's TCP keepalives, or by its
+//! `tcp_user_timeout` while the server has unacknowledged data in flight (about 20 s either way).
 //!
-//! Needs `RUSTDRIVE_TEST_DATABASE_URL`; skipped otherwise. The tests take real time (one standby
-//! poll each, and about 30 s for the blackhole), so they run concurrently and use their own
-//! lock names. The blackhole test also needs Docker (skipped without it): a userspace relay
-//! cannot stop its kernel from answering keepalive probes, so the holder reaches a throwaway
-//! Postgres container through a relay container that is then disconnected from their network.
+//! Needs `RUSTDRIVE_TEST_DATABASE_URL`; skipped otherwise (with a `skipping` line), or failed when
+//! `RUSTDRIVE_REQUIRE_DATABASE` is set. The tests take real time (one standby poll each, and
+//! about 30 s for the blackholes), so they run concurrently and use their own lock names.
+//!
+//! The blackhole tests also need Docker: a userspace relay cannot stop its kernel from answering
+//! keepalive probes, so the holder reaches a throwaway Postgres container (the image pinned in
+//! `deploy/compose.yaml`) through a relay container that is then disconnected from their
+//! network. Without Docker they skip, unless `RUSTDRIVE_TEST_REQUIRE_DOCKER` is set, or
+//! `RUSTDRIVE_REQUIRE_DATABASE` is set on GitHub Actions (`GITHUB_ACTIONS`), whose runners have
+//! Docker: then they fail, so CI cannot pass the takeover proof by skipping it.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::process::Command;
@@ -28,13 +34,11 @@ use sqlx::postgres::PgPoolOptions;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-/// The Postgres image of CI and the dev stack (`deploy/compose.yaml`); its `BusyBox` `nc` is the
-/// relay.
-const POSTGRES_IMAGE: &str =
-    "postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73";
-
 /// Slack for scheduling and round trips on top of the budgets under test.
 const SLACK: Duration = Duration::from_secs(1);
+
+/// The channel a blackholed holder listens on, so a `NOTIFY` leaves data in flight to it.
+const IN_FLIGHT_CHANNEL: &str = "rustdrive_p7_blackhole";
 
 /// A task with `trash.purge`'s 15-minute interval, counting its ticks.
 #[derive(Debug)]
@@ -66,6 +70,20 @@ impl SingletonTask for Slow {
         self.ticks.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
+}
+
+/// The admin URL of the test server; `None` (with a `skipping` line) when it is unset. Panics
+/// instead when `RUSTDRIVE_REQUIRE_DATABASE` is set, so CI cannot pass these tests by skipping.
+fn database_url() -> Option<String> {
+    let url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok();
+    if url.is_none() {
+        assert!(
+            std::env::var_os("RUSTDRIVE_REQUIRE_DATABASE").is_none(),
+            "RUSTDRIVE_REQUIRE_DATABASE is set but RUSTDRIVE_TEST_DATABASE_URL is not"
+        );
+        eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL is not set");
+    }
+    url
 }
 
 /// A one-connection pool: a node's lock pool, whose only session is the one holding the lock.
@@ -105,12 +123,11 @@ async fn until_ran(runner: &mut SingletonRunner, since: Instant, limit: Duration
     }
 }
 
-#[tokio::test]
-async fn the_lock_session_sets_short_tcp_keepalives() {
-    let Ok(url) = std::env::var("RUSTDRIVE_TEST_DATABASE_URL") else {
-        return;
-    };
-    let pool = node_pool(&url).await;
+/// Takes and releases a lock on `url`'s server and checks the lock session's TCP settings.
+/// `tcp_user_timeout` exists only where the server's OS has `TCP_USER_TIMEOUT` (Linux, as in CI,
+/// the dev stack and the blackhole container); elsewhere Postgres accepts the `SET` and reports 0.
+async fn assert_lock_session_settings(url: &str) {
+    let pool = node_pool(url).await;
     let pid = backend_pid(&pool).await;
     let lock = PgSingletonLock::with_pool(pool.clone());
     let guard = lock.try_acquire(&Slow::new().name).await.unwrap().unwrap();
@@ -118,8 +135,13 @@ async fn the_lock_session_sets_short_tcp_keepalives() {
 
     // Session settings outlive the lock: read them on the same (only) connection.
     assert_eq!(backend_pid(&pool).await, pid, "the lock's session");
+    let linux: bool = sqlx::query_scalar("SELECT version() ILIKE '%linux%'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let settings: Vec<(String, String)> = sqlx::query_as(
-        "SELECT name, setting FROM pg_settings WHERE name LIKE 'tcp\\_keepalives\\_%' ORDER BY name",
+        "SELECT name, setting FROM pg_settings
+         WHERE name LIKE 'tcp\\_keepalives\\_%' OR name = 'tcp_user_timeout' ORDER BY name",
     )
     .fetch_all(&pool)
     .await
@@ -128,17 +150,26 @@ async fn the_lock_session_sets_short_tcp_keepalives() {
         ("tcp_keepalives_count", "3"),
         ("tcp_keepalives_idle", "5"),
         ("tcp_keepalives_interval", "5"),
+        ("tcp_user_timeout", if linux { "20000" } else { "0" }),
     ];
     let got: Vec<(&str, &str)> = settings
         .iter()
         .map(|(n, s)| (n.as_str(), s.as_str()))
         .collect();
-    assert_eq!(got, want);
+    assert_eq!(got, want, "server on Linux: {linux}");
+}
+
+#[tokio::test]
+async fn the_lock_session_sets_short_tcp_keepalives_and_user_timeout() {
+    let Some(url) = database_url() else {
+        return;
+    };
+    assert_lock_session_settings(&url).await;
 }
 
 #[tokio::test]
 async fn a_standby_takes_a_15_minute_task_within_10_s_of_the_holders_release() {
-    let Ok(url) = std::env::var("RUSTDRIVE_TEST_DATABASE_URL") else {
+    let Some(url) = database_url() else {
         return;
     };
     let task = Slow::new();
@@ -158,7 +189,7 @@ async fn a_standby_takes_a_15_minute_task_within_10_s_of_the_holders_release() {
 
 #[tokio::test]
 async fn a_standby_takes_over_within_30_s_of_the_holders_backend_being_terminated() {
-    let Ok(url) = std::env::var("RUSTDRIVE_TEST_DATABASE_URL") else {
+    let Some(url) = database_url() else {
         return;
     };
     let task = Slow::new();
@@ -193,6 +224,45 @@ fn docker(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// Whether a missing Docker fails the blackhole tests instead of skipping them.
+fn docker_required() -> bool {
+    let set = |name| std::env::var_os(name).is_some();
+    set("RUSTDRIVE_TEST_REQUIRE_DOCKER")
+        || (set("RUSTDRIVE_REQUIRE_DATABASE") && set("GITHUB_ACTIONS"))
+}
+
+/// Whether the blackhole tests can run: a test database and Docker. Prints a `skipping` line
+/// when they cannot, and panics instead when Docker is required.
+fn blackhole_available() -> bool {
+    if database_url().is_none() {
+        return false;
+    }
+    if docker(&["info"]).is_some() {
+        return true;
+    }
+    assert!(
+        !docker_required(),
+        "Docker is required (RUSTDRIVE_TEST_REQUIRE_DOCKER, or RUSTDRIVE_REQUIRE_DATABASE on \
+         GitHub Actions) but `docker info` failed"
+    );
+    eprintln!("skipping: Docker is not available");
+    false
+}
+
+/// The Postgres image pinned in `deploy/compose.yaml` (CI's and the dev stack's), read at test
+/// time so a digest bump there cannot leave a stale copy here. Its `BusyBox` `nc` is the relay.
+fn postgres_image() -> String {
+    let compose = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../deploy/compose.yaml");
+    let text = std::fs::read_to_string(compose).expect("read deploy/compose.yaml");
+    let image = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("image: "))
+        .find(|image| image.starts_with("postgres:"))
+        .expect("a postgres image in deploy/compose.yaml");
+    assert!(image.contains("@sha256:"), "{image} is pinned by digest");
+    image.to_owned()
+}
+
 /// A throwaway Postgres container and a relay container in front of it, on their own network.
 /// Everything is removed on drop.
 struct Blackhole {
@@ -209,6 +279,7 @@ impl Blackhole {
             postgres: format!("rustdrive-p7-blackhole-pg-{id}"),
             relay: format!("rustdrive-p7-blackhole-relay-{id}"),
         };
+        let image = postgres_image();
         docker(&["network", "create", &lab.network]).expect("docker network create");
         let net = format!("--network={}", lab.network);
         docker(&[
@@ -221,7 +292,7 @@ impl Blackhole {
             "127.0.0.1::5432",
             "-e",
             "POSTGRES_HOST_AUTH_METHOD=trust",
-            POSTGRES_IMAGE,
+            &image,
         ])
         .expect("start the Postgres container");
         // `BusyBox` nc: one `nc` to Postgres per accepted connection.
@@ -235,7 +306,7 @@ impl Blackhole {
             "127.0.0.1::6432",
             "--entrypoint",
             "nc",
-            POSTGRES_IMAGE,
+            &image,
             "-lk",
             "-p",
             "6432",
@@ -264,7 +335,7 @@ impl Blackhole {
     }
 
     /// Cuts the relay off the network: its packets to and from Postgres are dropped, and
-    /// nothing answers Postgres' keepalive probes.
+    /// nothing answers Postgres' keepalive probes or acknowledges its data.
     fn cut(&self) {
         docker(&["network", "disconnect", &self.network, &self.relay])
             .expect("docker network disconnect");
@@ -312,15 +383,63 @@ async fn session_gone(admin: PgPool, pid: i32, since: Instant) -> Duration {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_standby_takes_over_within_30_s_when_the_holders_connection_is_blackholed() {
-    if std::env::var("RUSTDRIVE_TEST_DATABASE_URL").is_err() || docker(&["info"]).is_none() {
-        return;
-    }
-    let lab = Blackhole::start();
-    let admin = ready_pool(&lab.direct_url()).await;
+/// Whether the server writes to the holder after the cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterCut {
+    /// Nothing: keepalive probes go unanswered, and `tcp_keepalives_*` end the session.
+    Idle,
+    /// A notification the holder listens for: Linux sends no keepalive probes while data is
+    /// unacknowledged and retransmits it for about 15 minutes (`tcp_retries2`), so only
+    /// `tcp_user_timeout` ends the session in time.
+    DataInFlight,
+}
+
+/// The holder's pool, through the relay, with its session listening on [`IN_FLIGHT_CHANNEL`].
+async fn listening_holder(lab: &Blackhole) -> (PgPool, i32) {
     let holder = ready_pool(&lab.relayed_url()).await;
     let pid = backend_pid(&holder).await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("LISTEN {IN_FLIGHT_CHANNEL}")))
+        .execute(&holder)
+        .await
+        .unwrap();
+    (holder, pid)
+}
+
+/// Cuts the relay and, for [`AfterCut::DataInFlight`], sends the holder a notification.
+async fn cut(lab: &Blackhole, admin: &PgPool, after_cut: AfterCut) {
+    lab.cut();
+    if after_cut == AfterCut::DataInFlight {
+        sqlx::query(sqlx::AssertSqlSafe(format!("NOTIFY {IN_FLIGHT_CHANNEL}")))
+            .execute(admin)
+            .await
+            .unwrap();
+    }
+}
+
+/// Checks how long after the cut the holder's session ended (`gone`) and the standby ran (`took`).
+fn assert_cut_off_in_time(gone: Duration, took: Duration) {
+    // The OS defaults (about two hours idle, about 15 minutes with data in flight) would keep
+    // the session: the lock session's settings end it after about 20 s.
+    assert!(
+        gone <= Duration::from_secs(20) + 2 * SLACK,
+        "session ended after {gone:?}"
+    );
+    // 20 s plus at most one 10 s standby poll: the budget has no margin when the session ends
+    // just after a poll, so allow for the Docker CLI and probe scheduling.
+    assert!(
+        took <= Duration::from_secs(30) + 2 * SLACK,
+        "taken over after {took:?}"
+    );
+}
+
+/// A holder takes the lock through the relay, the relay is cut, and a standby connected directly
+/// must take over within 30 s.
+async fn blackholed_takeover(after_cut: AfterCut) {
+    let lab = Blackhole::start();
+    let admin = ready_pool(&lab.direct_url()).await;
+    // The blackhole server runs Linux: all four settings, `tcp_user_timeout` included.
+    assert_lock_session_settings(&lab.direct_url()).await;
+    let (holder, pid) = listening_holder(&lab).await;
     let task = Slow::new();
     let mut a = node(&holder, &task);
     let mut b = node(&node_pool(&lab.direct_url()).await, &task);
@@ -328,27 +447,31 @@ async fn a_standby_takes_over_within_30_s_when_the_holders_connection_is_blackho
     assert_eq!(b.step().await.unwrap(), Step::Standby);
 
     let since = Instant::now();
-    lab.cut();
+    cut(&lab, &admin, after_cut).await;
     let gone = tokio::spawn(session_gone(admin, pid, since));
     let took = until_ran(&mut b, since, Duration::from_secs(45)).await;
     let gone = gone.await.unwrap();
-    eprintln!("blackholed holder: session ended after {gone:?}, taken over after {took:?}");
-
-    // The OS default (about two hours) would keep the session: the lock session's keepalives
-    // (5 s idle, then 3 probes 5 s apart) end it after about 20 s.
-    assert!(
-        gone <= Duration::from_secs(20) + 2 * SLACK,
-        "session ended after {gone:?}"
+    eprintln!(
+        "blackholed holder ({after_cut:?}): session ended after {gone:?}, taken over after {took:?}"
     );
-    // 20 s of keepalives plus at most one 10 s standby poll: the budget has no margin when the
-    // session ends just after a poll, so allow for the Docker CLI and probe scheduling.
-    assert!(
-        took <= Duration::from_secs(30) + 2 * SLACK,
-        "taken over after {took:?}"
-    );
+    assert_cut_off_in_time(gone, took);
     assert_eq!(task.ticks.load(Ordering::SeqCst), 2);
 
     // The cut-off holder fences itself: its check times out and it drops the lock.
     let _ = a.step().await;
     assert!(!a.is_active());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_standby_takes_over_within_30_s_when_the_holders_connection_is_blackholed() {
+    if blackhole_available() {
+        blackholed_takeover(AfterCut::Idle).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_standby_takes_over_within_30_s_when_data_to_the_blackholed_holder_is_in_flight() {
+    if blackhole_available() {
+        blackholed_takeover(AfterCut::DataInFlight).await;
+    }
 }
