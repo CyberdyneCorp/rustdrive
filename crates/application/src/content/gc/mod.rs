@@ -34,6 +34,7 @@ pub mod sweep;
 #[cfg(test)]
 mod tests;
 
+use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -60,14 +61,20 @@ pub enum GcMode {
     Enforce,
 }
 
+/// `gc.batch` when unset (streams.md S8).
+const DEFAULT_BATCH: NonZeroU16 = match NonZeroU16::new(500) {
+    Some(batch) => batch,
+    None => NonZeroU16::MIN,
+};
+
 /// GC settings (`gc.*`, streams.md S8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GcSettings {
     pub mode: GcMode,
     /// How long a blob stays unreferenced, or an object an orphan, before it is deleted.
     pub grace: Duration,
-    /// Rows or objects handled per batch.
-    pub batch: u16,
+    /// Rows or objects handled per batch. Never zero: a zero batch would never make progress.
+    pub batch: NonZeroU16,
 }
 
 impl Default for GcSettings {
@@ -75,7 +82,7 @@ impl Default for GcSettings {
         Self {
             mode: GcMode::default(),
             grace: Duration::from_hours(168),
-            batch: 500,
+            batch: DEFAULT_BATCH,
         }
     }
 }

@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
+use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -22,6 +23,7 @@ use super::*;
 use crate::context::RequestContext;
 use crate::error::ErrorCode;
 use crate::fakes::{FakeBlobStore, FakeWorld};
+use crate::jobs::SingletonTask;
 use crate::ports::blob_store::{
     BlobError, ByteRange, ByteStream, CompletedPart, ListPage, ObjectInfo, UploadId,
 };
@@ -72,7 +74,24 @@ fn blob_id(n: u128) -> BlobId {
 /// A blob row of the seeded tenant with `refcount` references and, unless `stored` is false,
 /// its object.
 async fn seed(world: &FakeWorld, n: u128, key: &str, refcount: u64, stored: bool) -> Blob {
-    let blob = Blob {
+    let blob = new_blob(world, n, key, refcount);
+    world
+        .uow
+        .shared_state()
+        .lock()
+        .await
+        .blobs
+        .blobs
+        .insert(blob.id, blob.clone());
+    if stored {
+        put(&world.blobs, key).await;
+    }
+    blob
+}
+
+/// An active blob row of the seeded tenant, not stored anywhere yet.
+fn new_blob(world: &FakeWorld, n: u128, key: &str, refcount: u64) -> Blob {
+    Blob {
         id: blob_id(n),
         tenant: world.tenant(),
         locator: None,
@@ -86,19 +105,7 @@ async fn seed(world: &FakeWorld, n: u128, key: &str, refcount: u64, stored: bool
         confidential: true,
         state: BlobState::Active,
         created_at: world.clock.now(),
-    };
-    world
-        .uow
-        .shared_state()
-        .lock()
-        .await
-        .blobs
-        .blobs
-        .insert(blob.id, blob.clone());
-    if stored {
-        put(&world.blobs, key).await;
     }
-    blob
 }
 
 async fn put(store: &FakeBlobStore, key: &str) {
@@ -300,6 +307,121 @@ async fn a_held_blob_is_not_claimed() {
     assert!(env.world.blobs.object("t/a/1").is_some());
 }
 
+/// Holds the given blobs.
+#[derive(Debug)]
+struct HoldSome(HashSet<BlobId>);
+
+#[async_trait]
+impl BlobHolds for HoldSome {
+    async fn held(
+        &self,
+        _tx: &mut dyn Tx,
+        _tenant: TenantId,
+        blob_ids: &[BlobId],
+    ) -> Result<HashSet<BlobId>, AppError> {
+        Ok(blob_ids
+            .iter()
+            .copied()
+            .filter(|id| self.0.contains(id))
+            .collect())
+    }
+}
+
+/// Seeds `n` unreferenced blobs `1..=n` marked at the same time, past the grace period.
+async fn candidates(world: &FakeWorld, n: u128) -> Vec<Blob> {
+    let mut blobs = Vec::new();
+    for i in 1..=n {
+        let blob = seed(world, i, &format!("t/a/{i}"), 1, true).await;
+        release(world, blob.id, 1).await;
+        blobs.push(blob);
+    }
+    world.clock.advance(8 * DAY);
+    blobs
+}
+
+#[tokio::test]
+async fn a_full_page_of_held_blobs_is_paged_past_and_the_blob_behind_it_collected() {
+    let env = env().await;
+    let blobs = candidates(&env.world, 3).await;
+    let holds = HoldSome([blobs[0].id, blobs[1].id].into());
+    let mut deps = deps_with(&env.world, GcMode::Enforce, Arc::new(holds));
+    deps.settings.batch = NonZeroU16::new(2).unwrap();
+
+    let report = tokio::time::timeout(Duration::from_secs(5), BlobGc::new(deps).run_once())
+        .await
+        .expect("the run ends")
+        .unwrap();
+
+    assert_eq!((report.candidates, report.held), (3, 2));
+    assert_eq!((report.claimed, report.collected), (1, 1));
+    assert_eq!(row(&env.world, blobs[2].id).await, None);
+    assert!(env.world.blobs.object("t/a/3").is_none());
+    for held in &blobs[..2] {
+        assert_eq!(
+            row(&env.world, held.id).await.unwrap().state,
+            BlobState::Active
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_loses_its_lock_stops_after_the_page() {
+    let env = env().await;
+    let blobs = candidates(&env.world, 3).await;
+    let mut deps = deps(&env.world, GcMode::Enforce);
+    deps.settings.batch = NonZeroU16::new(2).unwrap();
+    let mut lost = Lost;
+
+    BlobGc::new(deps).tick(&mut lost).await.unwrap();
+
+    assert_eq!(row(&env.world, blobs[0].id).await, None);
+    assert_eq!(row(&env.world, blobs[1].id).await, None);
+    assert!(row(&env.world, blobs[2].id).await.is_some());
+}
+
+/// A singleton guard whose lock is already lost.
+#[derive(Debug)]
+struct Lost;
+
+#[async_trait]
+impl crate::ports::singleton_lock::SingletonGuard for Lost {
+    async fn still_held(&mut self) -> bool {
+        false
+    }
+
+    async fn release(self: Box<Self>) -> Result<(), AppError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_dry_run_reports_every_page() {
+    let env = env().await;
+    let blobs = candidates(&env.world, 5).await;
+    let mut deps = deps(&env.world, GcMode::DryRun);
+    deps.settings.batch = NonZeroU16::new(2).unwrap();
+
+    let report = BlobGc::new(deps).run_once().await.unwrap();
+
+    let ids: Vec<BlobId> = report.would_collect.iter().map(|b| b.id).collect();
+    assert_eq!(ids, blobs.iter().map(|b| b.id).collect::<Vec<_>>());
+    assert_eq!(report.candidates, 5);
+    assert_eq!(
+        report.would_collect_bytes(),
+        blobs.iter().map(|b| b.size).sum::<u64>()
+    );
+    assert!(
+        env.world
+            .uow
+            .state()
+            .await
+            .blobs
+            .blobs
+            .values()
+            .all(|b| b.state == BlobState::Active)
+    );
+}
+
 #[tokio::test]
 async fn a_dry_run_reports_blobs_and_bytes_and_deletes_nothing() {
     let env = env().await;
@@ -360,16 +482,32 @@ const ORDERS: [[Step; 3]; 3] = [
     [Step::Upload, Step::Claim, Step::Collect],
 ];
 
-/// A blob store that deletes the first object copied to a blob key right after the copy: a
-/// sweep whose delete step ran between the upload's copy and its object-key lock.
+/// A blob store with a concurrent writer. It deletes the first object copied to a blob key
+/// right after the copy: a sweep whose delete step ran between the upload's copy and its
+/// object-key lock. With `after_list`, it stores that blob's object and commits its row right
+/// after the first listing: an upload that copied and committed between a reconciliation
+/// listing and its row query.
 #[derive(Debug, Default)]
-struct SweepAfterCopy {
+struct RacingStore {
     inner: FakeBlobStore,
     fired: AtomicBool,
+    after_list: std::sync::Mutex<Option<(Arc<tokio::sync::Mutex<crate::fakes::FakeState>>, Blob)>>,
+}
+
+impl RacingStore {
+    /// Stores `blob`'s object and commits its row right after the first listing.
+    async fn upload_after_list(&self) {
+        let pending = self.after_list.lock().unwrap().take();
+        let Some((state, blob)) = pending else {
+            return;
+        };
+        put(&self.inner, &blob.object_key).await;
+        state.lock().await.blobs.blobs.insert(blob.id, blob);
+    }
 }
 
 #[async_trait]
-impl BlobStore for SweepAfterCopy {
+impl BlobStore for RacingStore {
     async fn put(&self, key: &str, body: ByteStream, len: u64) -> Result<(), BlobError> {
         self.inner.put(key, body, len).await
     }
@@ -391,7 +529,9 @@ impl BlobStore for SweepAfterCopy {
         next: Option<String>,
         limit: u16,
     ) -> Result<ListPage, BlobError> {
-        self.inner.list_prefix(prefix, next, limit).await
+        let page = self.inner.list_prefix(prefix, next, limit).await?;
+        self.upload_after_list().await;
+        Ok(page)
     }
     async fn copy(&self, from: &str, to: &str) -> Result<(), BlobError> {
         self.inner.copy(from, to).await?;
@@ -427,7 +567,7 @@ impl BlobStore for SweepAfterCopy {
 }
 
 /// The objects of `world`, whichever store its services use.
-fn objects(world: &FakeWorld, swept: Option<&SweepAfterCopy>) -> Vec<String> {
+fn objects(world: &FakeWorld, swept: Option<&RacingStore>) -> Vec<String> {
     swept.map_or_else(|| world.blobs.keys(), |s| s.inner.keys())
 }
 
@@ -464,7 +604,7 @@ async fn run_order(order: [Step; 3], sweep_after_copy: bool) {
     let mut env = env().await;
     let data = b"the same content, uploaded during a sweep";
     let old = candidate(&env, data).await;
-    let swept = Arc::new(SweepAfterCopy::default());
+    let swept = Arc::new(RacingStore::default());
     if sweep_after_copy {
         for key in env.world.blobs.keys() {
             put(&swept.inner, &key).await;
@@ -522,9 +662,9 @@ async fn a_dedup_hit_during_the_grace_period_revives_the_blob() {
 
 // --- the object-key recopy in each new-blob path ----------------------------------------------
 
-/// `env` with the services writing through a [`SweepAfterCopy`] store.
-fn swept(env: &mut Env) -> Arc<SweepAfterCopy> {
-    let store = Arc::new(SweepAfterCopy::default());
+/// `env` with the services writing through a [`RacingStore`] store.
+fn swept(env: &mut Env) -> Arc<RacingStore> {
+    let store = Arc::new(RacingStore::default());
     env.world.services.blobs = store.clone();
     store
 }
@@ -692,7 +832,7 @@ async fn a_missing_object_is_reported_across_pages_and_its_row_kept() {
         seed(&env.world, n, &key, 1, n != 3).await;
     }
     let mut gc = deps(&env.world, GcMode::Enforce);
-    gc.settings.batch = 2;
+    gc.settings.batch = NonZeroU16::new(2).unwrap();
 
     let report = BlobReconcile::new(gc).run_once().await.unwrap();
 
@@ -746,4 +886,21 @@ async fn an_orphan_named_again_starts_a_new_grace_period() {
 
     assert_eq!((report.orphans_seen, report.orphans_deleted), (1, 0));
     assert!(env.world.blobs.object(&key).is_some());
+}
+
+#[tokio::test]
+async fn an_object_stored_between_the_listing_and_the_row_query_is_not_missing() {
+    let env = env().await;
+    let key = format!("t/{}/late", short(&env.world));
+    let late = new_blob(&env.world, 7, &key, 1);
+    let store = Arc::new(RacingStore::default());
+    *store.after_list.lock().unwrap() = Some((env.world.uow.shared_state(), late.clone()));
+    let mut deps = deps(&env.world, GcMode::Enforce);
+    deps.store = store.clone();
+
+    let report = BlobReconcile::new(deps).run_once().await.unwrap();
+
+    assert!(row(&env.world, late.id).await.is_some());
+    assert!(store.inner.object(&key).is_some());
+    assert_eq!(report.missing, Vec::new());
 }

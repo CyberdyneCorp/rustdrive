@@ -10,7 +10,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustdrive_domain::BlobState;
 
-use super::mark::claim;
+use super::mark::claim_page;
 use super::{GcDeps, GcMode, GcReport};
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
@@ -31,25 +31,40 @@ impl BlobGc {
         Self { deps }
     }
 
-    /// One pass over one batch: the claim step, then (unless in dry-run mode) the delete step.
+    /// One run over every candidate, page by page: the claim step, then (unless in dry-run
+    /// mode) the delete step. A dry run reports every candidate.
     pub async fn run_once(&self) -> Result<GcReport, AppError> {
-        Ok(self.pass().await?.0)
+        self.run(None).await
     }
 
-    /// The pass's report, and whether a full batch suggests more work.
-    async fn pass(&self) -> Result<(GcReport, bool), AppError> {
+    /// Pages through the candidates with a cursor, so held ones (which stay marked) are passed
+    /// over instead of filling every page. Stops after a short page, or once `guard` reports
+    /// the lock lost.
+    async fn run(&self, mut guard: Option<&mut dyn SingletonGuard>) -> Result<GcReport, AppError> {
         if self.deps.settings.mode == GcMode::Off {
-            return Ok((GcReport::default(), false));
+            return Ok(GcReport::default());
         }
-        let mut report = claim(&self.deps, self.deps.clock.now()).await?;
-        let batch = u64::from(self.deps.settings.batch);
-        if report.dry_run {
-            return Ok((report, false));
+        let now = self.deps.clock.now();
+        let mut report = GcReport {
+            dry_run: self.deps.dry_run(),
+            ..GcReport::default()
+        };
+        let mut after = None;
+        loop {
+            let (page, next) = claim_page(&self.deps, now, after).await?;
+            report.absorb(page);
+            if !report.dry_run {
+                report.absorb(collect_all(&self.deps).await?);
+            }
+            after = next;
+            let still_held = match guard.as_deref_mut() {
+                Some(guard) => guard.still_held().await,
+                None => true,
+            };
+            if after.is_none() || !still_held {
+                return Ok(report);
+            }
         }
-        let (collected, seen) = collect(&self.deps).await?;
-        let more = report.candidates == batch || seen == batch;
-        report.absorb(collected);
-        Ok((report, more))
     }
 }
 
@@ -63,10 +78,21 @@ impl SingletonTask for BlobGc {
         INTERVAL
     }
 
-    /// Batches until one comes back short or the lock is lost. A dry run reports one batch.
     async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
-        while self.pass().await?.1 && guard.still_held().await {}
-        Ok(())
+        self.run(Some(guard)).await.map(drop)
+    }
+}
+
+/// Finishes every `collecting` blob, batch by batch, until a batch is short or finishes none.
+async fn collect_all(deps: &GcDeps) -> Result<GcReport, AppError> {
+    let mut report = GcReport::default();
+    loop {
+        let (batch, seen) = collect(deps).await?;
+        let progressed = batch.collected > 0;
+        report.absorb(batch);
+        if seen < u64::from(deps.settings.batch.get()) || !progressed {
+            return Ok(report);
+        }
     }
 }
 
@@ -74,7 +100,7 @@ impl SingletonTask for BlobGc {
 pub async fn collect(deps: &GcDeps) -> Result<(GcReport, u64), AppError> {
     let batch = {
         let mut tx = deps.uow.begin().await?;
-        tx.blobs().collecting(deps.settings.batch).await?
+        tx.blobs().collecting(deps.settings.batch.get()).await?
     };
     let mut report = GcReport::default();
     for blob in &batch {

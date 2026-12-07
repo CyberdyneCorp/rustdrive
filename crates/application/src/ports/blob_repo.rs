@@ -26,6 +26,14 @@ pub struct GcBlob {
     pub marked_at: Option<Timestamp>,
 }
 
+/// Where a walk over GC candidates resumes: after this mark time and blob ID, in the
+/// candidates' order (`marked_at`, then `id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GcCursor {
+    pub marked_at: Timestamp,
+    pub id: BlobId,
+}
+
 /// A tenant whose objects reconciliation walks: they sit under `t/{short_id}/` and
 /// `staging/{short_id}/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,11 +113,13 @@ pub trait BlobRepo: Send {
     -> Result<(), AppError>;
 
     /// Unreferenced blobs, across tenants, marked at or before `marked_before` and not being
-    /// collected yet, oldest mark first, at most `limit`. Locked until the transaction ends;
-    /// rows another transaction holds (a dedup hit in progress) are skipped.
+    /// collected yet, oldest mark first (then by ID), after `after` when given, at most
+    /// `limit`. Locked until the transaction ends; rows another transaction holds (a dedup hit
+    /// in progress) are skipped.
     async fn gc_candidates(
         &mut self,
         marked_before: Timestamp,
+        after: Option<GcCursor>,
         limit: u16,
     ) -> Result<Vec<GcBlob>, AppError>;
 
@@ -121,7 +131,7 @@ pub trait BlobRepo: Send {
         ids: &[BlobId],
     ) -> Result<Vec<BlobId>, AppError>;
 
-    /// Blobs being collected, across tenants, at most `limit`.
+    /// Blobs being collected, across tenants, in (tenant, ID) order, at most `limit`.
     async fn collecting(&mut self, limit: u16) -> Result<Vec<GcBlob>, AppError>;
 
     /// The tenant's active blob whose object is `object_key`, if any.

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use async_trait::async_trait;
 use rustdrive_application::ports::BlobRepo;
-use rustdrive_application::ports::blob_repo::{GcBlob, GcTenant, KeyRange, KeyedBlob};
+use rustdrive_application::ports::blob_repo::{GcBlob, GcCursor, GcTenant, KeyRange, KeyedBlob};
 use rustdrive_application::{AppError, ErrorCode};
 use rustdrive_domain::{Blob, BlobId, BlobState, Cipher, KekVersion, Locator, TenantId, Timestamp};
 use sqlx::types::Uuid;
@@ -270,7 +270,9 @@ impl BlobRepo for PgTx {
             .ok_or_else(|| AppError::internal("conflicting blob vanished"))
     }
 
-    /// Guarded so a refused update leaves the transaction usable.
+    /// Guarded so a refusal for going below zero leaves the transaction usable. A new
+    /// reference to a blob being collected is refused by the `blobs_gc_mark` trigger instead
+    /// (`conflict`), which aborts the transaction.
     async fn add_refs(
         &mut self,
         tenant: TenantId,
@@ -391,6 +393,7 @@ impl BlobRepo for PgTx {
     async fn gc_candidates(
         &mut self,
         marked_before: Timestamp,
+        after: Option<GcCursor>,
         limit: u16,
     ) -> Result<Vec<GcBlob>, AppError> {
         let rows = sqlx::query_as!(
@@ -398,11 +401,14 @@ impl BlobRepo for PgTx {
             r#"SELECT tenant_id, id, object_key, size, state, gc_candidate_at
                FROM blobs
                WHERE refcount = 0 AND gc_candidate_at <= $1 AND state <> 'collecting'
+                 AND ($3::timestamptz IS NULL OR (gc_candidate_at, id) > ($3, $4::uuid))
                ORDER BY gc_candidate_at, id
                LIMIT $2
                FOR UPDATE SKIP LOCKED"#,
             marked_before,
             i64::from(limit),
+            after.map(|c| c.marked_at),
+            after.map(|c| c.id.as_uuid()),
         )
         .fetch_all(self.conn())
         .await

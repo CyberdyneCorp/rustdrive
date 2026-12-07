@@ -9,7 +9,7 @@ use super::FakeTx;
 use super::tenant_repo::TenantTable;
 use crate::error::AppError;
 use crate::ports::BlobRepo;
-use crate::ports::blob_repo::{GcBlob, GcTenant, KeyRange, KeyedBlob};
+use crate::ports::blob_repo::{GcBlob, GcCursor, GcTenant, KeyRange, KeyedBlob};
 
 #[derive(Debug, Clone, Default)]
 pub struct BlobTable {
@@ -199,15 +199,19 @@ impl BlobRepo for FakeTx {
     async fn gc_candidates(
         &mut self,
         marked_before: Timestamp,
+        after: Option<GcCursor>,
         limit: u16,
     ) -> Result<Vec<GcBlob>, AppError> {
         let table = &self.state().blobs;
+        let past =
+            |g: &GcBlob| after.is_none_or(|c| (g.marked_at, g.id) > (Some(c.marked_at), c.id));
         let mut found: Vec<GcBlob> = table
             .blobs
             .values()
             .filter(|b| b.refcount == 0 && b.state != BlobState::Collecting)
             .map(|b| table.gc_view(b))
             .filter(|g| g.marked_at.is_some_and(|at| at <= marked_before))
+            .filter(past)
             .collect();
         found.sort_by_key(|g| (g.marked_at, g.id));
         found.truncate(usize::from(limit));
@@ -236,13 +240,15 @@ impl BlobRepo for FakeTx {
 
     async fn collecting(&mut self, limit: u16) -> Result<Vec<GcBlob>, AppError> {
         let table = &self.state().blobs;
-        Ok(table
+        let mut found: Vec<GcBlob> = table
             .blobs
             .values()
             .filter(|b| b.state == BlobState::Collecting)
-            .take(usize::from(limit))
             .map(|b| table.gc_view(b))
-            .collect())
+            .collect();
+        found.sort_by_key(|g| (g.tenant, g.id));
+        found.truncate(usize::from(limit));
+        Ok(found)
     }
 
     async fn active_holder_of_key(
@@ -350,7 +356,7 @@ impl BlobRepo for FakeTx {
             .map(|key| {
                 let seen = sightings
                     .entry((tenant, key.clone()))
-                    .and_modify(|(_, last)| *last = now)
+                    .and_modify(|(_, last)| *last = (*last).max(now))
                     .or_insert((now, now));
                 (key.clone(), seen.0)
             })

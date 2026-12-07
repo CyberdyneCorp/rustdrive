@@ -90,7 +90,7 @@ fn deps(world: &FakeWorld, store: &Arc<S3BlobStore>, mode: GcMode) -> GcDeps {
         settings: GcSettings {
             mode,
             // Small pages, so the walk crosses page boundaries of the real listing.
-            batch: 2,
+            batch: std::num::NonZeroU16::new(2).unwrap(),
             ..GcSettings::default()
         },
     }

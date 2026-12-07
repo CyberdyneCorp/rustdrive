@@ -48,7 +48,7 @@ CREATE TRIGGER blobs_gc_mark BEFORE UPDATE OF refcount ON blobs
     FOR EACH ROW EXECUTE FUNCTION blobs_gc_mark();
 
 -- The sweep's candidates, oldest mark first, and the rows it is collecting.
-CREATE INDEX blobs_gc_candidates ON blobs (gc_candidate_at) WHERE refcount = 0;
+CREATE INDEX blobs_gc_candidates ON blobs (gc_candidate_at, id) WHERE refcount = 0;
 CREATE INDEX blobs_collecting ON blobs (tenant_id, id) WHERE state = 'collecting';
 -- Reconciliation walks a tenant's keys in byte order (the object listing's order) and looks
 -- keys up whatever the row's state.

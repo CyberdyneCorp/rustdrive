@@ -7,21 +7,23 @@
 //! Each test runs in its own fresh database, dropped at the end.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use std::collections::HashSet;
+use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use rustdrive_application::content::gc::{
-    BlobGc, BlobReconcile, GcDeps, GcMode, GcSettings, NoHolds, ReconcileReport, keep_new_object,
-    mark, sweep,
+    BlobGc, BlobHolds, BlobReconcile, GcDeps, GcMode, GcSettings, NoHolds, ReconcileReport,
+    keep_new_object, mark, sweep,
 };
 use rustdrive_application::content::{ContentHash, StagedBlob};
 use rustdrive_application::fakes::{FakeBlobStore, FakeClock};
 use rustdrive_application::ports::blob_store::{
     BlobError, ByteRange, ByteStream, CompletedPart, ListPage, ObjectInfo, UploadId,
 };
-use rustdrive_application::{BlobStore, ErrorCode, UnitOfWork};
+use rustdrive_application::{AppError, BlobStore, ErrorCode, Tx, UnitOfWork};
 use rustdrive_domain::{Blob, BlobId, BlobState, Cipher, KekVersion, Locator, TenantId};
 use rustdrive_postgres::{Database, DbSettings, MIGRATOR, PgUnitOfWork};
 use sqlx::Connection;
@@ -480,6 +482,63 @@ async fn the_sweep_keeps_an_object_an_active_blob_names_and_a_dry_run_changes_no
     db.drop().await;
 }
 
+/// Holds the given blobs.
+#[derive(Debug)]
+struct HoldSome(HashSet<BlobId>);
+
+#[async_trait]
+impl BlobHolds for HoldSome {
+    async fn held(
+        &self,
+        _tx: &mut dyn Tx,
+        _tenant: TenantId,
+        blob_ids: &[BlobId],
+    ) -> Result<HashSet<BlobId>, AppError> {
+        Ok(blob_ids
+            .iter()
+            .copied()
+            .filter(|id| self.0.contains(id))
+            .collect())
+    }
+}
+
+#[tokio::test]
+async fn the_sweep_pages_past_a_full_page_of_held_blobs() {
+    let Some(db) = TestDb::migrated().await else {
+        return;
+    };
+    let (tenant, short) = seed_tenant(&db.db).await;
+    let uow = db.uow();
+    let store = Arc::new(FakeBlobStore::default());
+    let mut blobs = Vec::new();
+    for n in 1..=3u128 {
+        let key = format!("t/{short}/{n}");
+        let b = blob(tenant, n, &key, None);
+        insert(&uow, &b, 1).await;
+        put(&*store, &key, b"cipher").await;
+        add_refs(&uow, &b, -1).await.unwrap();
+        blobs.push(b);
+    }
+    let mut gc = deps(uow.clone(), store.clone(), GcMode::Enforce, 8 * DAY);
+    gc.holds = Arc::new(HoldSome([blobs[0].id, blobs[1].id].into()));
+    gc.settings.batch = NonZeroU16::new(2).unwrap();
+
+    let sweep = BlobGc::new(gc);
+    let run = sweep.run_once();
+    let report = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .expect("the run ends")
+        .unwrap();
+
+    assert_eq!((report.candidates, report.held), (3, 2));
+    assert_eq!(report.collected, 1);
+    assert_eq!(state_of(&uow, &blobs[2]).await, None);
+    assert_eq!(state_of(&uow, &blobs[0]).await, Some(BlobState::Active));
+    assert_eq!(state_of(&uow, &blobs[1]).await, Some(BlobState::Active));
+    assert_eq!(store.keys().len(), 2);
+    db.drop().await;
+}
+
 // --- a sweep and an upload of the same content, on two connections (task 2.6) -----------------
 
 /// A store that can pause one delete: the delete reports that it was reached and waits for a go
@@ -763,7 +822,7 @@ async fn a_dedup_hit_and_a_claim_never_both_win() {
     let marked_before = race.gc.clock.now() - race.gc.settings.grace;
     let found = claim
         .blobs()
-        .gc_candidates(marked_before, 10)
+        .gc_candidates(marked_before, None, 10)
         .await
         .unwrap();
     assert_eq!(found.len(), 1);

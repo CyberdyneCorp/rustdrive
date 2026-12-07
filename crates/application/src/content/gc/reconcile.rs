@@ -5,9 +5,9 @@
 //! of any state, an upload or a staged S3 part names it (an upload also names the
 //! `t/{short}/u{token}` copy of its staging object). Orphans are recorded in
 //! `blob_orphan_sightings` and deleted, under the object-key lock and after checking again,
-//! once they were first seen a grace period ago. An active blob whose object is not listed is
-//! reported as missing and left alone. A dry run records sightings (they only start the clock)
-//! but deletes nothing.
+//! once they were first seen a grace period ago. An active blob whose object is neither listed
+//! nor found by a `head` is reported as missing and left alone. A dry run records sightings
+//! (they only start the clock) but deletes nothing.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -20,6 +20,7 @@ use crate::content::naming::{BLOB_PREFIX, STAGING_PREFIX, staging_key, upload_bl
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::blob_repo::{GcTenant, KeyRange, KeyedBlob};
+use crate::ports::blob_store::BlobError;
 use crate::ports::singleton_lock::SingletonGuard;
 
 /// Pause between two passes (streams.md S8).
@@ -105,7 +106,7 @@ impl BlobReconcile {
             let page = self
                 .deps
                 .store
-                .list_prefix(prefix, token, self.deps.settings.batch);
+                .list_prefix(prefix, token, self.deps.settings.batch.get());
             let page = page.await?;
             let keys: Vec<String> = page.objects.into_iter().map(|o| o.key).collect();
             if keys.is_empty() && page.next.is_some() {
@@ -144,7 +145,7 @@ impl BlobReconcile {
         tenant: TenantId,
         range: KeyRange<'_>,
     ) -> Result<Vec<KeyedBlob>, AppError> {
-        let batch = self.deps.settings.batch;
+        let batch = self.deps.settings.batch.get();
         let mut rows: Vec<KeyedBlob> = Vec::new();
         let mut tx = self.deps.uow.begin().await?;
         loop {
@@ -168,15 +169,19 @@ impl BlobReconcile {
         report: &mut ReconcileReport,
     ) -> Result<(), AppError> {
         let listed: HashSet<&str> = page.keys.iter().map(String::as_str).collect();
-        let missing = page
+        let unlisted = page
             .rows
             .iter()
             .filter(|r| !listed.contains(r.object_key.as_str()));
-        report.missing.extend(missing.map(|r| MissingObject {
-            tenant: page.tenant,
-            blob: r.id,
-            object_key: r.object_key.clone(),
-        }));
+        for row in unlisted {
+            if self.object_missing(&row.object_key).await? {
+                report.missing.push(MissingObject {
+                    tenant: page.tenant,
+                    blob: row.id,
+                    object_key: row.object_key.clone(),
+                });
+            }
+        }
         let named: HashSet<&str> = page.rows.iter().map(|r| r.object_key.as_str()).collect();
         let candidates: Vec<String> = page
             .keys
@@ -185,6 +190,18 @@ impl BlobReconcile {
             .cloned()
             .collect();
         self.orphans(page.tenant, &candidates, now, report).await
+    }
+
+    /// Whether the object of an active row the listing did not show is really missing. The
+    /// page is listed before its rows are read, and every new blob copies its object before
+    /// its row commits, so a blob created in between is unlisted yet stored: only a `head`
+    /// answering not-found makes it missing.
+    async fn object_missing(&self, key: &str) -> Result<bool, AppError> {
+        match self.deps.store.head(key).await {
+            Ok(_) => Ok(false),
+            Err(BlobError::NotFound) => Ok(true),
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// Sights the candidates nothing names and deletes those first seen a grace period ago.

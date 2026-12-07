@@ -1,10 +1,11 @@
 //! The claim step of `blob.gc` (streams.md S9 (1)). The marking itself is the database
 //! trigger of migration 1000; this step picks the marked blobs whose grace period is over.
 //!
-//! In one transaction it locks a batch of candidates (skipping rows a dedup hit holds), asks
+//! In one transaction it locks a page of candidates (skipping rows a dedup hit holds), asks
 //! [`super::BlobHolds`] which of them something still needs, and moves the rest to
 //! `collecting` without a locator, so no upload can dedup onto them any more. In dry-run mode
-//! it reports them instead and rolls back.
+//! it reports them instead and rolls back. Held candidates stay marked, so a run pages past
+//! them with a [`GcCursor`] instead of seeing them again.
 
 use std::collections::BTreeMap;
 
@@ -12,13 +13,27 @@ use rustdrive_domain::{BlobId, TenantId, Timestamp};
 
 use super::{GcDeps, GcReport};
 use crate::error::AppError;
-use crate::ports::blob_repo::GcBlob;
+use crate::ports::blob_repo::{GcBlob, GcCursor};
 
-/// Claims one batch of candidates whose mark is older than the grace period at `now`.
+/// Claims the first page of candidates whose mark is older than the grace period at `now`.
 pub async fn claim(deps: &GcDeps, now: Timestamp) -> Result<GcReport, AppError> {
+    Ok(claim_page(deps, now, None).await?.0)
+}
+
+/// Claims the page of candidates after `after`. Returns the report and, when the page was
+/// full, where the next page starts.
+pub async fn claim_page(
+    deps: &GcDeps,
+    now: Timestamp,
+    after: Option<GcCursor>,
+) -> Result<(GcReport, Option<GcCursor>), AppError> {
     let mut tx = deps.uow.begin().await?;
-    let batch = deps.settings.batch;
-    let candidates = tx.blobs().gc_candidates(deps.cutoff(now), batch).await?;
+    let batch = deps.settings.batch.get();
+    let candidates = tx
+        .blobs()
+        .gc_candidates(deps.cutoff(now), after, batch)
+        .await?;
+    let next = next_page(&candidates, batch);
     let mut report = GcReport {
         dry_run: deps.dry_run(),
         candidates: candidates.len() as u64,
@@ -42,7 +57,19 @@ pub async fn claim(deps: &GcDeps, now: Timestamp) -> Result<GcReport, AppError> 
     } else {
         tx.commit().await?;
     }
-    Ok(report)
+    Ok((report, next))
+}
+
+/// The cursor after the last of a full page; `None` for a short one (the walk is over).
+fn next_page(candidates: &[GcBlob], batch: u16) -> Option<GcCursor> {
+    if candidates.len() < usize::from(batch) {
+        return None;
+    }
+    let last = candidates.last()?;
+    Some(GcCursor {
+        marked_at: last.marked_at?,
+        id: last.id,
+    })
 }
 
 fn by_tenant(blobs: Vec<GcBlob>) -> BTreeMap<TenantId, Vec<GcBlob>> {
