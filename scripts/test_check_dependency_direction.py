@@ -127,5 +127,27 @@ class HooksKeepWasmtimeOffTheApiNodes(unittest.TestCase):
         )
 
 
+
+class PublishingCratesUseOnlyTheCore(unittest.TestCase):
+    def test_the_sites_role_may_not_reach_the_rest_api(self) -> None:
+        graph = {
+            "rustdrive-sites": ({"rustdrive-application", "rustdrive-http"}, set()),
+            "rustdrive-arweave": ({"rustdrive-application", "rustdrive-domain"}, set()),
+        }
+        found = violations(graph, {"rustdrive-http": "interface"})
+        self.assertEqual(
+            found,
+            [
+                "rustdrive-sites must not depend on ['rustdrive-http']",
+                "rustdrive-sites must not depend on interfaces ['rustdrive-http']",
+            ],
+        )
+
+    def test_the_ipfs_adapter_may_not_use_another_adapter(self) -> None:
+        graph = {"rustdrive-ipfs-kubo": ({"rustdrive-application", "rustdrive-egress"}, set())}
+        found = violations(graph, {"rustdrive-egress": "adapter"})
+        self.assertIn("rustdrive-ipfs-kubo must not depend on ['rustdrive-egress']", found)
+
+
 if __name__ == "__main__":
     unittest.main()

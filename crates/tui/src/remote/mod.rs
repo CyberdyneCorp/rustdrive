@@ -673,6 +673,8 @@ mod tests {
                 users: None,
                 reason: None,
                 mismatch: None,
+                balance: None,
+                required: None,
             },
             retry_after: Some(Duration::from_secs(3)),
         }))

@@ -47,6 +47,17 @@ pub use webhooks::WebhooksConfig;
 
 use mcp::McpConfig;
 
+// Phase 6: IPFS, Arweave, the sites role and publishing confirmations (decision C26).
+mod arweave;
+mod ipfs;
+mod publishing;
+mod sites;
+
+pub use arweave::ArweaveConfig;
+pub use ipfs::IpfsConfig;
+pub use publishing::PublishingConfig;
+pub use sites::SitesConfig;
+
 /// Settings that hold secrets. They may not appear in the TOML file.
 const SECRET_KEYS: &[&str] = &[
     "database.url",
@@ -57,6 +68,7 @@ const SECRET_KEYS: &[&str] = &[
     "kms.vault_token",
     "authz.pyloros.client_secret",
     "hooks.token",
+    "ipfs.cluster_token",
 ];
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -88,6 +100,10 @@ pub struct Config {
     pub hooks: HooksConfig,
     pub webhooks: WebhooksConfig,
     pub egress: EgressConfig,
+    pub ipfs: IpfsConfig,
+    pub arweave: ArweaveConfig,
+    pub sites: SitesConfig,
+    pub publishing: PublishingConfig,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -745,7 +761,10 @@ impl Config {
         fill_secret(key, &mut pyloros.client_secret, file)?;
         let hooks = &mut self.hooks;
         let file = hooks.token_file.as_deref();
-        fill_secret("hooks.token", &mut hooks.token, file)
+        fill_secret("hooks.token", &mut hooks.token, file)?;
+        let ipfs = &mut self.ipfs;
+        let file = ipfs.cluster_token_file.as_deref();
+        fill_secret("ipfs.cluster_token", &mut ipfs.cluster_token, file)
     }
 
     /// The use-case settings derived from this configuration.
@@ -870,11 +889,14 @@ impl Config {
         let needs_db = [Role::Api, Role::Worker, Role::S3, Role::Dav, Role::Mcp]
             .into_iter()
             .any(|role| roles.contains(role));
-        if needs_db && self.database.url.is_none() {
+        // The sites role decrypts published snapshots: the database and blob storage, no
+        // identity or authorization service (phase 6 C16).
+        let needs_storage = needs_db || roles.contains(Role::Sites);
+        if needs_storage && self.database.url.is_none() {
             missing.push("database.url");
         }
         // The worker needs blob storage too: the upload expiry task deletes staged objects.
-        if needs_db {
+        if needs_storage {
             if self.blob.endpoint.is_none() {
                 missing.push("blob.endpoint");
             }
@@ -896,6 +918,7 @@ impl Config {
             missing.extend(self.missing_authz_settings());
         }
         missing.extend(self.missing_hook_settings(roles));
+        missing.extend(self.missing_publishing_settings(roles));
         if !missing.is_empty() {
             return Err(ConfigError::Missing(missing));
         }
@@ -905,7 +928,47 @@ impl Config {
         self.hooks.ensure_token_strong()?;
         self.ensure_limits_in_range()?;
         self.ensure_protocol_limits_in_range()?;
+        self.ensure_publishing_settings()?;
         self.ensure_resource_settings(roles)
+    }
+
+    /// Phase 6 (C26): workers need the IPFS endpoints of their mode and the Arweave wallet,
+    /// API nodes the wallet's address, the sites role `sites.domain`.
+    fn missing_publishing_settings(&self, roles: &RoleSet) -> Vec<&'static str> {
+        let (api, worker) = (roles.contains(Role::Api), roles.contains(Role::Worker));
+        let mut missing = self.ipfs.missing(worker);
+        missing.extend(self.arweave.missing(api, worker));
+        missing.extend(self.sites.missing(roles.contains(Role::Sites)));
+        missing
+    }
+
+    /// The phase-6 URLs, domain and bounds.
+    fn ensure_publishing_settings(&self) -> Result<(), ConfigError> {
+        if let Some(key) = self
+            .ipfs
+            .invalid_url()
+            .or_else(|| self.arweave.invalid_url())
+        {
+            return Err(ConfigError::Invalid(format!(
+                "{key} must be an http:// or https:// URL"
+            )));
+        }
+        self.sites.ensure_valid()?;
+        let limits = self
+            .ipfs
+            .limits()
+            .into_iter()
+            .chain(self.arweave.limits())
+            .chain(self.sites.limits())
+            .chain(self.publishing.limits());
+        for (key, value, min, max) in limits {
+            if !(min..=max).contains(&value) {
+                return Err(ConfigError::Invalid(format!(
+                    "{key} must be between {min} and {max}, not {value}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The `hooks` role needs only `hooks.token` (no database, blob store, KMS or identity);
@@ -1824,6 +1887,109 @@ mod tests {
         }
         c.hooks.token = Some(SecretString::from(HOOKS_TOKEN.to_owned()));
         c.validate_for(&roles).unwrap();
+    }
+
+    /// The database and blob settings every storage role needs.
+    fn with_storage(mut c: Config) -> Config {
+        c.database.url = Some(SecretString::from("postgres://h/db".to_owned()));
+        c.blob.endpoint = Some("https://s3".into());
+        c.blob.access_key_id = Some("k".into());
+        c.blob.secret_access_key = Some(SecretString::from("s".to_owned()));
+        c
+    }
+
+    /// Task 1.1: `sites.domain` has no default and the sites role needs it, with the database
+    /// and blob storage but no identity settings; it must be a lower-case DNS name.
+    #[test]
+    fn the_sites_role_needs_a_valid_domain() {
+        let roles: RoleSet = "sites".parse().unwrap();
+        assert_eq!(Config::default().sites.domain, None);
+        let err = Config::default()
+            .validate_for(&roles)
+            .unwrap_err()
+            .to_string();
+        for key in ["sites.domain", "database.url", "blob.endpoint"] {
+            assert!(err.contains(key), "{err}");
+        }
+        assert!(!err.contains("identity.issuer"), "{err}");
+        let mut c = with_storage(Config::default());
+        c.sites.domain = Some("Sites.Example".into());
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        assert!(err.contains("sites.domain"), "{err}");
+        c.sites.domain = Some("sites.localhost".into());
+        c.validate_for(&roles).unwrap();
+        c.sites.cache_seconds = 61;
+        let err = c.validate_for(&roles).unwrap_err().to_string();
+        assert!(err.contains("sites.cache_seconds"), "{err}");
+    }
+
+    /// Decisions C7 and C26: a worker needs the endpoints of its IPFS mode.
+    #[test]
+    fn ipfs_modes_need_their_endpoints_on_workers() {
+        let worker: RoleSet = "worker".parse().unwrap();
+        let mut c = with_storage(Config::default());
+        c.validate_for(&worker).unwrap();
+        c.ipfs.mode = ipfs::IpfsMode::Cluster;
+        let err = c.validate_for(&worker).unwrap_err().to_string();
+        assert!(
+            err.contains("ipfs.rpc_url") && err.contains("ipfs.cluster_url"),
+            "{err}"
+        );
+        c.ipfs.rpc_url = Some("http://kubo:5001".into());
+        c.ipfs.cluster_url = Some("kubo:9094".into());
+        let err = c.validate_for(&worker).unwrap_err().to_string();
+        assert!(err.contains("ipfs.cluster_url must be"), "{err}");
+        c.ipfs.cluster_url = Some("http://ipfs-cluster:9094".into());
+        c.validate_for(&worker).unwrap();
+        c.ipfs.ipns_lifetime_hours = 0;
+        assert!(c.validate_for(&worker).is_err());
+    }
+
+    /// Decisions C10, C11 and C26: workers need the wallet, API nodes its address, the bundler
+    /// transport its bundler.
+    #[test]
+    fn arweave_modes_need_the_wallet_and_their_endpoints() {
+        let worker: RoleSet = "worker".parse().unwrap();
+        let api: RoleSet = "api".parse().unwrap();
+        let mut c = with_storage(Config::default());
+        c.identity.issuer = Some("https://id.example.com".into());
+        c.arweave.mode = arweave::ArweaveMode::Bundler;
+        let err = c.validate_for(&worker).unwrap_err().to_string();
+        for key in [
+            "arweave.gateway_url",
+            "arweave.bundler_url",
+            "arweave.wallet_file",
+        ] {
+            assert!(err.contains(key), "{err}");
+        }
+        assert!(!err.contains("arweave.wallet_address"), "{err}");
+        let err = c.validate_for(&api).unwrap_err().to_string();
+        assert!(err.contains("arweave.wallet_address"), "{err}");
+        assert!(!err.contains("arweave.wallet_file"), "{err}");
+        c.arweave.gateway_url = Some("https://arweave.net".into());
+        c.arweave.bundler_url = Some("https://upload.ardrive.io".into());
+        c.arweave.wallet_file = Some("/run/secrets/wallet.json".into());
+        c.arweave.wallet_address = Some("addr".into());
+        c.validate_for(&worker).unwrap();
+        c.validate_for(&api).unwrap();
+        c.publishing.confirmation_ttl_seconds = 30;
+        let err = c.validate_for(&api).unwrap_err().to_string();
+        assert!(err.contains("publishing.confirmation_ttl_seconds"), "{err}");
+    }
+
+    #[test]
+    fn the_cluster_token_is_a_secret() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("rustdrive.toml", "[ipfs]\ncluster_token = \"t\"\n")?;
+            let err = Config::load(Some(Path::new("rustdrive.toml"))).unwrap_err();
+            assert!(err.to_string().contains("ipfs.cluster_token"), "{err}");
+            jail.create_file("token", "cluster-secret\n")?;
+            jail.set_env("RUSTDRIVE_IPFS__CLUSTER_TOKEN_FILE", "token");
+            let c = Config::load(None).unwrap();
+            let token = c.ipfs.cluster_token.as_ref().unwrap().expose_secret();
+            assert_eq!(token, "cluster-secret");
+            Ok(())
+        });
     }
 
     /// A token long enough for `hooks.token`.

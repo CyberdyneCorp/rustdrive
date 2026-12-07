@@ -50,6 +50,10 @@ pub struct VerifyAuditRequest {
     /// Start at this sequence instead of the beginning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<i64>,
+    /// Check the checkpoint anchors on Arweave too (phase 6). Default: on when the tenant has
+    /// anchoring enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchors: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -63,6 +67,10 @@ pub struct VerifyAuditReport {
     /// First sequence whose hash or checkpoint signature fails.
     pub first_failed_seq: Option<i64>,
     pub reason: Option<String>,
+    /// The anchor step (phase 6), when it ran. `ok` is `false` when it failed; `unchecked`
+    /// leaves `ok` to the chain alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchors: Option<crate::anchoring::AnchorCheck>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

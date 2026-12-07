@@ -23,6 +23,10 @@ use async_trait::async_trait;
 
 use crate::error::AppError;
 use crate::ports::{
+    AnchoringSettingsRepo, ArweaveArchiveRepo, AuditAnchorRepo, ConfirmationTokenRepo, CreditsRepo,
+    IpfsPinRepo, RemotePinningSettingsRepo, SiteRepo, SiteSnapshotRepo,
+};
+use crate::ports::{
     AnnotationRepo, BlobRepo, CommentRepo, DriveRepo, EventReader, EventWriter, FileRequestRepo,
     GroupRepo, IdempotencyStore, JobQueue, LabelRepo, MemberDirectory, MetadataRepo,
     MetadataSchemaRepo, PermissionRepo, RebacBackfillRepo, RelationshipOutbox, ShareIndex,
@@ -33,6 +37,8 @@ use crate::ports::{
     EgressSettingsRepo, HookBindingRepo, HookComponentRepo, HookRunRepo, WebhookDeliveryRepo,
     WebhookRepo,
 };
+
+use crate::not_wired::NotWired;
 
 #[async_trait]
 pub trait UnitOfWork: Send + Sync + fmt::Debug {
@@ -105,6 +111,43 @@ pub trait Tx: Send {
     fn hook_runs(&mut self) -> &mut dyn HookRunRepo;
     /// Per-tenant egress allowlists.
     fn egress_settings(&mut self) -> &mut dyn EgressSettingsRepo;
+
+    // Phase 6 (decision C22). The defaults answer "nothing" on reads and 501 on writes until
+    // the owning wave-2 stream implements the accessor on `PgTx`; task 7.6 removes them.
+    /// Confirmation tokens of permanent or public actions (C8).
+    fn confirmation_tokens(&mut self) -> &mut dyn ConfirmationTokenRepo;
+    /// Per-file-version IPFS pins (C2).
+    fn ipfs_pins(&mut self) -> &mut dyn IpfsPinRepo {
+        NotWired::get()
+    }
+    /// A tenant's remote Pinning Service API settings.
+    fn remote_pinning_settings(&mut self) -> &mut dyn RemotePinningSettingsRepo {
+        NotWired::get()
+    }
+    /// Per-file-version Arweave archives (C10).
+    fn arweave_archives(&mut self) -> &mut dyn ArweaveArchiveRepo {
+        NotWired::get()
+    }
+    /// Tenant credits and their ledger, in winston (C12).
+    fn credits(&mut self) -> &mut dyn CreditsRepo {
+        NotWired::get()
+    }
+    /// A tenant's checkpoint-anchoring setting (C13).
+    fn anchoring_settings(&mut self) -> &mut dyn AnchoringSettingsRepo {
+        NotWired::get()
+    }
+    /// Anchors of signed audit checkpoints (C13).
+    fn audit_anchors(&mut self) -> &mut dyn AuditAnchorRepo {
+        NotWired::get()
+    }
+    /// Published sites (C15).
+    fn sites(&mut self) -> &mut dyn SiteRepo {
+        NotWired::get()
+    }
+    /// Immutable site snapshots and their files (C15).
+    fn site_snapshots(&mut self) -> &mut dyn SiteSnapshotRepo {
+        NotWired::get()
+    }
 
     /// Commits. On error nothing was written.
     async fn commit(self: Box<Self>) -> Result<(), AppError>;

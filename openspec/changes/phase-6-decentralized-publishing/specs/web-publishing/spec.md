@@ -8,7 +8,7 @@ The file details panel SHALL show the file's storage state: IPFS state and CID w
 - **THEN** the panel SHALL show `pinned` and the CID without a reload
 
 ### Requirement: Pin and archive actions with cost confirmation
-Users with `storage.pin_ipfs` SHALL see pin and unpin actions. Users with `storage.arweave_upload` SHALL see an archive action that first shows the cost, size, mode (full or anchor-only) and permanence notice, and sends the archive request only after the user confirms.
+Users with `drive.storage.pin_ipfs` SHALL see pin and unpin actions. Users with `drive.storage.arweave_upload` SHALL see an archive action that first shows the cost, size, mode (full or anchor-only) and permanence notice, and sends the archive request only after the user confirms.
 
 #### Scenario: Archive confirmation
 - **WHEN** a user starts an Arweave archive
@@ -16,11 +16,11 @@ Users with `storage.pin_ipfs` SHALL see pin and unpin actions. Users with `stora
 - **AND** no archive request SHALL be sent until the user confirms
 
 #### Scenario: Actions hidden without permission
-- **WHEN** a user without `storage.pin_ipfs` or `storage.arweave_upload` opens a file's details
+- **WHEN** a user without `drive.storage.pin_ipfs` or `drive.storage.arweave_upload` opens a file's details
 - **THEN** the pin or archive actions they lack SHALL NOT be shown
 
 ### Requirement: Publish dialog
-Users with `site.publish` SHALL be able to publish a folder by choosing a target, slug, optional custom domain (IPFS target only) and SPA fallback. The dialog SHALL show the server's preview (file count, public URL, public-content notice, and the permanence notice for Arweave) and SHALL require the user to type the slug before confirming an Arweave publish.
+Users with `drive.site.publish` SHALL be able to publish a folder by choosing a target, slug, optional custom domain (IPFS target only) and SPA fallback. The dialog SHALL show the server's preview (file count, public URL, public-content notice, and the permanence notice for Arweave) and SHALL require the user to type the slug before confirming an Arweave publish.
 
 #### Scenario: Confirmation required
 - **WHEN** a user publishes a folder

@@ -13,18 +13,24 @@
 //! - `rebac_contract` (feature `fakes`): the contract suite every `RebacPort` adapter passes.
 //! - [`credentials`]: who an S3 or WebDAV credential acts as (phase 4a).
 //! - [`webhooks`]: webhook signing secrets (phase 5).
+//! - [`publishing`]: what IPFS and Arweave ports may carry (phase 6, decision C27);
+//!   [`confirmations`]: two-step confirmation tokens (C8); [`ipfs`]: the local CID builder.
 
 pub mod audit;
 pub mod auth;
 pub mod authz;
+pub mod confirmations;
 pub mod content;
 pub mod context;
 pub mod credentials;
 pub mod error;
+pub mod ipfs;
 pub mod jobs;
 pub mod metadata_schemas;
+mod not_wired;
 pub mod outbox;
 pub mod ports;
+pub mod publishing;
 #[cfg(any(test, feature = "fakes"))]
 pub mod rebac_contract;
 pub mod uow;

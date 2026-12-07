@@ -4,6 +4,7 @@
 //! the bodies.
 
 pub mod audit;
+pub mod credits;
 pub mod keys;
 
 use clap::Subcommand;
@@ -18,11 +19,15 @@ pub enum AdminCommand {
     /// Audit chain verification.
     #[command(subcommand)]
     Audit(audit::AuditCommand),
+    /// Arweave credits of a tenant (phase 6).
+    #[command(subcommand)]
+    Credits(credits::CreditsCommand),
 }
 
 pub async fn run(config: &Config, command: AdminCommand) -> anyhow::Result<()> {
     match command {
         AdminCommand::Keys(cmd) => keys::run(config, cmd).await,
         AdminCommand::Audit(cmd) => audit::run(config, cmd).await,
+        AdminCommand::Credits(cmd) => credits::run(config, cmd).await,
     }
 }

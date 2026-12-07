@@ -23,6 +23,12 @@ pub mod credentials;
 pub mod egress;
 pub mod hooks;
 pub mod webhooks;
+// Phase 6: each stream fills its own file (streams.md section 2.1).
+pub mod anchoring;
+pub mod arweave;
+pub mod ipfs;
+pub mod publishing;
+pub mod sites;
 
 use std::sync::Arc;
 

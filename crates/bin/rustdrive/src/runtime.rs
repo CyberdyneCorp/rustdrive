@@ -158,9 +158,14 @@ async fn start_roles(
                 let fut = crate::mcp::run_mcp(config, db.clone(), draining, stop).await?;
                 tasks.spawn(fut.instrument(span));
             }
+            Role::Sites => {
+                let stop = lifecycle.clone().stopped();
+                let draining = lifecycle.draining.clone();
+                let fut = crate::sites::run_sites(config, db.clone(), draining, stop).await?;
+                tasks.spawn(fut.instrument(span));
+            }
             // Started by `serve`, with or without a database.
             Role::Hooks => continue,
-            other @ Role::Sites => bail!("role `{other}` has no runner"),
         }
         tracing::info!(role = role.name(), "role started");
     }
@@ -259,6 +264,7 @@ async fn run_api(
     let app = rustdrive_http::client_ip::layer(app, trusted_proxies);
     let app = rustdrive_http::watch::layer(app, hub);
     let app = rustdrive_http::egress::layer(app, wiring::egress::egress_client(config));
+    let app = rustdrive_http::publishing::layer(app, wiring::publishing::publishing(config)?);
     let app = match cors {
         Some(cors) => app.layer(cors),
         None => app,

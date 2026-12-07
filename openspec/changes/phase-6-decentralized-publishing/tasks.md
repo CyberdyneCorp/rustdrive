@@ -2,9 +2,9 @@
 
 ## 1. Prerequisites and spikes
 
-- [ ] 1.1 Make the sites domain configuration (`sites.domain`, no default, required by the `sites` role) with the placeholder `rustdrive-sites.example` in the docs and `sites.localhost` in development and CI (streams.md open question 1); registering the real domain stays a ROADMAP follow-up that blocks production, not this phase; verify the `sites` role refuses to start without it and the decision is recorded in `docs/architecture.md` resolved questions
+- [x] 1.1 Make the sites domain configuration (`sites.domain`, no default, required by the `sites` role) with the placeholder `rustdrive-sites.example` in the docs and `sites.localhost` in development and CI (streams.md open question 1); registering the real domain stays a ROADMAP follow-up that blocks production, not this phase; verify the `sites` role refuses to start without it and the decision is recorded in `docs/architecture.md` resolved questions
 - [ ] 1.2 Spike Rust ANS-104 crates for signing and serialization; verify by producing data items that match the ANS-104 reference vectors, and record the choice in `design.md`
-- [ ] 1.3 Add IPFS Cluster and arlocal services to `deploy/compose.yaml` next to the existing Kubo service, each pinned by version and digest (arlocal by its npm lockfile integrity), and pin the Kubo CLI and arlocal in `decentral.yml` with checksums, downloads kept in `.compat/` (streams.md C21); verify `docker compose up` reports them healthy and CI verifies the checksums
+- [x] 1.3 Add IPFS Cluster and arlocal services to `deploy/compose.yaml` next to the existing Kubo service, each pinned by version and digest (arlocal by its npm lockfile integrity), and pin the Kubo CLI and arlocal in `decentral.yml` with checksums, downloads kept in `.compat/` (streams.md C21); verify `docker compose up` reports them healthy and CI verifies the checksums
 - [ ] 1.4 Spike a streaming UnixFS builder reproducing `ipfs add --cid-version=1 --raw-leaves` (256 KiB chunks, balanced layout, 174 links, raw leaves); choose a pinned crate or a direct implementation and record the choice in `design.md`; verify against CIDs from the pinned Kubo CLI
 
 ## 2. IPFS storage
@@ -22,7 +22,7 @@
 ## 3. Arweave storage
 
 - [ ] 3.1 Define `ArweavePort` and the `credits` repository; implement the credits ledger in winston (reserve, settle, refund) charged against the installation wallet (streams.md C10–C12); verify with ledger unit tests, including a concurrent reserve that would overdraw
-- [ ] 3.2 Implement confirmation tokens (single-use, 10 min, bound to actor + object + params hash, stored hashed) as a shared use case (streams.md C8); verify reuse, expiry and a mismatched actor, target or parameters return 409 `confirmation_invalid`
+- [x] 3.2 Implement confirmation tokens (single-use, 10 min, bound to actor + object + params hash, stored hashed) as a shared use case (streams.md C8); verify reuse, expiry and a mismatched actor, target or parameters return 409 `confirmation_invalid`
 - [ ] 3.3 Implement `POST /v1/files/{id}/arweave` estimate and confirmed archive (full and anchor-only), with 402 `insufficient_credits` and 403 without `drive.storage.arweave_upload`; verify the data item tags include `Encrypted: true` and the anchor mode carries only the plaintext SHA-256, size, MIME type and time
 - [ ] 3.4 Implement the `arweave.poll` job, `arweave.confirmed` event, failure after the window and credit refund; verify with arlocal and an injected clock
 - [ ] 3.5 Report `shredded` for Arweave copies of crypto-shredded versions and return 410 on download; verify with a crypto-shred integration test
@@ -57,7 +57,7 @@
 - [ ] 6.2 Add `ArchiveDialogVM` and its view (cost, mode, permanence notice, confirm); verify no archive call is made before confirmation and actions are hidden without permissions
 - [ ] 6.3 Add `PublishDialogVM` and its view (target, slug, domain, SPA fallback, server preview, typed slug for Arweave); verify the confirm button stays disabled until the slug matches
 - [ ] 6.4 Add `SitesListVM` and its view with republish and unpublish; verify with Testing Library
-- [ ] 6.5 Regenerate the OpenAPI client and run `svelte-check`; verify CI passes
+- [x] 6.5 Regenerate the OpenAPI client and run `svelte-check`; verify CI passes
 
 ## 7. Exit gate
 

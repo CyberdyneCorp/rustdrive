@@ -4,12 +4,16 @@
 //! - **Transactional repositories** (`*_repo`, `version_*`, `event_*`, `job_queue`,
 //!   `idempotency_store`, `relationship_outbox`, `rebac_backfill`, `share_index`,
 //!   `group_repo`, `member_directory`, `metadata_*`, `label_repo`, `annotation_repo`,
-//!   `comment_repo`, `webhook_*`, `hook_*_repo`, `egress_settings_repo`): methods take `&mut self` and
+//!   `comment_repo`, `webhook_*`, `hook_*_repo`, `egress_settings_repo`, and phase 6's
+//!   `ipfs_pin_repo`, `remote_pinning_settings_repo`, `arweave_archive_repo`, `credits_repo`,
+//!   `confirmation_token_repo`, `anchoring_settings_repo`, `audit_anchor_repo`, `site_repo`,
+//!   `site_snapshot_repo`): methods take `&mut self` and
 //!   run inside one database transaction, reached through [`crate::uow::Tx`]. Every method
 //!   takes the [`TenantId`] it acts on, except the few cross-tenant work lists of singletons
 //!   and the token lookups of public links, which say so.
 //! - **Services** (`blob_store`, `kms`, `auth`, `authz`, `rebac`, `event_bus`, `rate_limiter`,
-//!   `virus_scan`, `audit_log`, `singleton_lock`, `hook_runner`, `egress_client`, `clock`, `id_gen`, `health`,
+//!   `virus_scan`, `audit_log`, `singleton_lock`, `hook_runner`, `egress_client`, `clock`,
+//!   `id_gen`, `health`, phase 6's `ipfs`, `remote_pinning` and `arweave`,
 //!   `search_index`, `schema_validator`):
 //!   shared `Arc<dyn ..>` objects outside any transaction.
 //!
@@ -76,6 +80,19 @@ pub mod hook_component_repo;
 pub mod hook_run_repo;
 pub mod webhook_delivery_repo;
 pub mod webhook_repo;
+// Phase 6 (decentralized storage and publishing, decisions C5, C9, C10 and C22).
+pub mod anchoring_settings_repo;
+pub mod arweave;
+pub mod arweave_archive_repo;
+pub mod audit_anchor_repo;
+pub mod confirmation_token_repo;
+pub mod credits_repo;
+pub mod ipfs;
+pub mod ipfs_pin_repo;
+pub mod remote_pinning;
+pub mod remote_pinning_settings_repo;
+pub mod site_repo;
+pub mod site_snapshot_repo;
 
 pub use annotation_repo::{AnnotationFilter, AnnotationRepo};
 pub use audit_log::AuditLog;
@@ -135,10 +152,29 @@ pub use multipart_repo::{MultipartPart, MultipartRepo, MultipartUpload};
 pub use object_key_index::{KeyEntry, KeyQuery, ObjectKeyIndex};
 pub use role_directory::{RoleDirectory, RoleGrant};
 // Phase 5.
-pub use egress_client::{EgressClient, EgressError, EgressMethod, EgressRequest, EgressResponse};
+pub use egress_client::{
+    EgressClient, EgressError, EgressLimits, EgressMethod, EgressRequest, EgressResponse,
+    EgressStreamRequest,
+};
 pub use egress_settings_repo::EgressSettingsRepo;
 pub use hook_binding_repo::{BoundHook, HookBindingRepo};
 pub use hook_component_repo::HookComponentRepo;
 pub use hook_run_repo::HookRunRepo;
 pub use webhook_delivery_repo::{DeliveryLogEntry, WebhookDeliveryRepo};
 pub use webhook_repo::WebhookRepo;
+// Phase 6.
+pub use anchoring_settings_repo::AnchoringSettingsRepo;
+pub use arweave::{
+    ArweavePort, DataItem, ItemData, ItemPage, ItemQuery, ItemRef, ItemStatus, ManifestOptions,
+    SiteItem, SiteSubmission, Submission, Tag,
+};
+pub use arweave_archive_repo::ArweaveArchiveRepo;
+pub use audit_anchor_repo::AuditAnchorRepo;
+pub use confirmation_token_repo::ConfirmationTokenRepo;
+pub use credits_repo::CreditsRepo;
+pub use ipfs::{AddOptions, DirectoryEntry, IpfsKey, IpfsNodeInfo, IpfsPinStatus, IpfsPort};
+pub use ipfs_pin_repo::IpfsPinRepo;
+pub use remote_pinning::{RemotePin, RemotePinningPort, RemoteService};
+pub use remote_pinning_settings_repo::RemotePinningSettingsRepo;
+pub use site_repo::SiteRepo;
+pub use site_snapshot_repo::SiteSnapshotRepo;

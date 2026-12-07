@@ -88,6 +88,14 @@ pub enum ErrorCode {
     /// 422: the WebAssembly component does not implement the supported hook world; `mismatch`
     /// says how.
     InvalidComponent,
+    /// 402: the tenant's Arweave credits are below the estimate; `balance` and `required` are
+    /// in winston. Nothing was reserved or uploaded.
+    InsufficientCredits,
+    /// 409: the confirmation token was used, expired, or confirms another request (another
+    /// caller, target or parameters). Nothing happened; request a new preview.
+    ConfirmationInvalid,
+    /// 409: another live site uses the slug.
+    SlugTaken,
 }
 
 /// One place a document breaks its schema.
@@ -129,6 +137,12 @@ pub struct Problem {
     /// `invalid_component`: how the component differs from the supported world.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mismatch: Option<String>,
+    /// `insufficient_credits`: the tenant's balance, in winston.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<String>,
+    /// `insufficient_credits`: the estimate, in winston.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<String>,
 }
 
 #[cfg(test)]
@@ -155,6 +169,8 @@ mod tests {
             users: None,
             reason: None,
             mismatch: None,
+            balance: None,
+            required: None,
         };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["type"], "about:blank");
@@ -166,6 +182,8 @@ mod tests {
             "users",
             "reason",
             "mismatch",
+            "balance",
+            "required",
         ] {
             assert!(v.get(absent).is_none(), "{absent}");
         }
@@ -188,6 +206,8 @@ mod tests {
             users: Some(vec!["bob".into()]),
             reason: Some("no executables".into()),
             mismatch: Some("missing export".into()),
+            balance: Some("5".into()),
+            required: Some("8".into()),
         };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["code"], "schema_violation");
@@ -196,6 +216,8 @@ mod tests {
         assert_eq!(v["users"][0], "bob");
         assert_eq!(v["reason"], "no executables");
         assert_eq!(v["mismatch"], "missing export");
+        assert_eq!(v["balance"], "5");
+        assert_eq!(v["required"], "8");
         assert_eq!(serde_json::from_value::<Problem>(v).unwrap(), p);
     }
 }

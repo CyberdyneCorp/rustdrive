@@ -3,10 +3,24 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use futures::TryStreamExt;
 use rustdrive_domain::{BlockClass, EgressAllowlist};
 
 use crate::ports::EgressClient;
-use crate::ports::egress_client::{EgressError, EgressRequest, EgressResponse};
+use crate::ports::egress_client::{
+    EgressError, EgressLimits, EgressMethod, EgressRequest, EgressResponse, EgressStreamRequest,
+};
+
+/// A streamed request as [`FakeEgress`] received it: the body collected (phase 6 C9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamedRequest {
+    pub method: EgressMethod,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub content_length: Option<u64>,
+    pub limits: EgressLimits,
+    pub body: Bytes,
+}
 
 /// Scripted egress: the allowlist and blocked hosts are applied like the adapter's checks
 /// before DNS, then each request takes the next scripted outcome, else `200` with an empty
@@ -16,6 +30,7 @@ pub struct FakeEgress {
     script: Mutex<VecDeque<Result<EgressResponse, EgressError>>>,
     blocked: Mutex<BTreeMap<String, BlockClass>>,
     sent: Mutex<Vec<EgressRequest>>,
+    streamed: Mutex<Vec<StreamedRequest>>,
 }
 
 impl FakeEgress {
@@ -38,6 +53,11 @@ impl FakeEgress {
     /// Every request that passed the checks, in order.
     pub fn requests(&self) -> Vec<EgressRequest> {
         lock(&self.sent).clone()
+    }
+
+    /// Every streamed request that passed the checks, in order, with its body.
+    pub fn streamed(&self) -> Vec<StreamedRequest> {
+        lock(&self.streamed).clone()
     }
 
     fn check(&self, url: &str, allowlist: &EgressAllowlist) -> Result<(), EgressError> {
@@ -96,6 +116,29 @@ impl EgressClient for FakeEgress {
     ) -> Result<(), EgressError> {
         self.check(url, allowlist)
     }
+
+    async fn send_stream(
+        &self,
+        request: EgressStreamRequest,
+    ) -> Result<EgressResponse, EgressError> {
+        self.check(&request.url, &request.allowlist)?;
+        let chunks: Vec<Bytes> = request
+            .body
+            .try_collect()
+            .await
+            .map_err(|_| EgressError::Network)?;
+        lock(&self.streamed).push(StreamedRequest {
+            method: request.method,
+            url: request.url,
+            headers: request.headers,
+            content_length: request.content_length,
+            limits: request.limits,
+            body: Bytes::from(chunks.concat()),
+        });
+        lock(&self.script)
+            .pop_front()
+            .unwrap_or_else(|| Ok(response(200)))
+    }
 }
 
 #[cfg(test)]
@@ -128,6 +171,46 @@ mod tests {
         let third = egress.send(post(url, EgressAllowlist::any())).await;
         assert_eq!(third.unwrap().status, 200);
         assert_eq!(egress.requests().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn streamed_bodies_are_checked_then_recorded_whole() {
+        use futures::StreamExt;
+        let egress = FakeEgress::default();
+        let limits = EgressLimits {
+            timeout: std::time::Duration::from_secs(60),
+            max_response_bytes: 4096,
+        };
+        let request = |url: &str| EgressStreamRequest {
+            allowlist: EgressAllowlist::any(),
+            method: EgressMethod::Post,
+            url: url.into(),
+            headers: vec![("content-type".into(), "application/octet-stream".into())],
+            body: futures::stream::iter([
+                Ok(Bytes::from_static(b"ab")),
+                Ok(Bytes::from_static(b"c")),
+            ])
+            .boxed(),
+            content_length: Some(3),
+            limits,
+        };
+        let refused = egress
+            .send_stream(request("http://bundler.example.com/tx"))
+            .await;
+        assert_eq!(
+            refused.unwrap_err(),
+            EgressError::Blocked(BlockClass::Scheme)
+        );
+        egress.respond_status(201);
+        let sent = egress
+            .send_stream(request("https://bundler.example.com/tx"))
+            .await;
+        assert_eq!(sent.unwrap().status, 201);
+        let streamed = egress.streamed();
+        assert_eq!(streamed.len(), 1);
+        assert_eq!(streamed[0].body, Bytes::from_static(b"abc"));
+        assert_eq!(streamed[0].content_length, Some(3));
+        assert_eq!(egress.requests(), []);
     }
 
     #[tokio::test]

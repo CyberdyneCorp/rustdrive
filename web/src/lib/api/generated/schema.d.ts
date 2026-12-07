@@ -56,6 +56,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/audit/anchoring": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The anchoring setting and the tenant's anchors, newest first. */
+        get: operations["getAuditAnchoring"];
+        /** Turn anchoring on or off and set its interval. */
+        put: operations["putAuditAnchoring"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/audit/export": {
         parameters: {
             query?: never;
@@ -120,6 +138,23 @@ export interface paths {
         post?: never;
         /** Remove an alias; the folder is unchanged. */
         delete: operations["deleteBucketAlias"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/credits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The balance and the ledger, newest first. */
+        get: operations["getCredits"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -208,6 +243,24 @@ export interface paths {
         post?: never;
         /** Remove a user from a group. */
         delete: operations["removeGroupMember"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/ipfs/remote-pinning": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The tenant's remote pinning service, without its token. */
+        get: operations["getRemotePinning"];
+        /** Configure the tenant's remote pinning service. */
+        put: operations["putRemotePinning"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -537,6 +590,26 @@ export interface paths {
         patch: operations["updateAnnotation"];
         trace?: never;
     };
+    "/v1/files/{fileId}/arweave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Estimate, then (with the estimate's token) archive the file's current version to Arweave:
+         *     its ciphertext (`full`) or a proof of existence (`anchor`). Permanent.
+         */
+        post: operations["archiveFile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/files/{fileId}/comments": {
         parameters: {
             query?: never;
@@ -611,6 +684,30 @@ export interface paths {
          */
         post: operations["copyFile"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/files/{fileId}/ipfs/pin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pin the file's current version (its ciphertext) on IPFS; the pin completes in the
+         *     background (`ipfs.pinned` in the change feed).
+         */
+        post: operations["pinFile"];
+        /**
+         * Remove Rustdrive's pin of the file's current version. Other IPFS nodes that fetched the
+         *     content may keep it.
+         */
+        delete: operations["unpinFile"];
         options?: never;
         head?: never;
         patch?: never;
@@ -742,6 +839,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/files/{fileId}/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where the file is stored: RustFS, its IPFS pins and its Arweave archives. */
+        get: operations["getFileStorage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/files/{fileId}/transfer-ownership": {
         parameters: {
             query?: never;
@@ -848,6 +962,28 @@ export interface paths {
          */
         post: operations["createFileRequest"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/folders/{folderId}/site": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The folder's live site. */
+        get: operations["getFolderSite"];
+        put?: never;
+        /**
+         * Preview, then (with the preview's token) publish the folder's current files as an
+         *     immutable snapshot. The files become public in plaintext (permanently on Arweave).
+         */
+        post: operations["publishSite"];
+        /** Stop publishing the folder. What that means depends on the target; the answer says. */
+        delete: operations["unpublishSite"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1178,6 +1314,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Published (and unpublished) sites, newest first. */
+        get: operations["listSites"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/trash": {
         parameters: {
             query?: never;
@@ -1389,6 +1542,40 @@ export interface components {
             /** @enum {string} */
             type: "time_range";
         };
+        /**
+         * @description The anchor step: anchors found on Arweave by tags and the installation wallet, compared
+         *     with the local checkpoints.
+         */
+        AnchorCheck: {
+            /** Format: int64 */
+            checked: number;
+            /** @description Checkpoint sequences whose anchor does not match. */
+            mismatched: number[];
+            /** @description Checkpoint sequences anchored locally that Arweave does not return. */
+            missing: number[];
+            status: components["schemas"]["AnchorCheckStatus"];
+        };
+        /**
+         * @description The outcome of the anchor step of an audit verification.
+         * @enum {string}
+         */
+        AnchorCheckStatus: "ok" | "failed" | "unchecked";
+        /**
+         * @description Where one checkpoint's anchor stands.
+         * @enum {string}
+         */
+        AnchorState: "pending" | "submitted" | "confirmed" | "failed" | "skipped_no_credits";
+        /** @description `GET /v1/admin/audit/anchoring`: the setting and one page of anchors, newest first. */
+        Anchoring: {
+            anchors: components["schemas"]["AuditAnchor"][];
+            enabled: boolean;
+            /** Format: int32 */
+            intervalMinutes: number;
+            nextPageToken?: string | null;
+            /** Format: date-time */
+            updatedAt?: string | null;
+            updatedBy?: string | null;
+        };
         Annotation: {
             anchor: components["schemas"]["Anchor"];
             author: string;
@@ -1415,6 +1602,97 @@ export interface components {
         AnnotationList: {
             annotations: components["schemas"]["Annotation"][];
             nextPageToken?: string | null;
+        };
+        /** @description The estimate: what the confirmed archive will cost and the token that confirms it. */
+        ArchiveEstimate: {
+            /** @description The tenant's balance now, in winston. */
+            balance: string;
+            confirmationToken: string;
+            /**
+             * @description The cost in winston, margin included, reserved from the tenant's credits on
+             *     confirmation.
+             */
+            cost: string;
+            /** Format: date-time */
+            expiresAt: string;
+            mode: components["schemas"]["ArchiveMode"];
+            /**
+             * @description What the user must accept: permanence, and for `anchor` that the hash proves the
+             *     file's existence to anyone who has it.
+             */
+            notice: string;
+            /** @description Always `true`: an Arweave upload cannot be removed. */
+            permanent: boolean;
+            /**
+             * Format: int64
+             * @description Bytes uploaded: the ciphertext's size, or the proof's for `anchor`.
+             */
+            size: number;
+        };
+        /**
+         * @description What an Arweave archive uploads.
+         * @enum {string}
+         */
+        ArchiveMode: "full" | "anchor";
+        /**
+         * @description `POST /v1/files/{fileId}/arweave` (`rustdrive:write`, `drive.storage.arweave_upload`,
+         *     write access). Without `confirmationToken` the answer is an estimate and nothing is
+         *     uploaded; with the token of that estimate the archive starts.
+         */
+        ArchiveRequest: {
+            /**
+             * @description The token of the estimate for the same file, mode and cost; single-use, valid for 10
+             *     minutes. A used, expired or mismatched token is 409 `confirmation_invalid`.
+             */
+            confirmationToken?: string | null;
+            mode?: components["schemas"]["ArchiveMode"];
+        };
+        /**
+         * @description Where one archive stands.
+         * @enum {string}
+         */
+        ArchiveState: "pending" | "submitted" | "confirmed" | "failed";
+        /** @description One file version's Arweave archive. */
+        ArweaveArchive: {
+            /** @description The layer-1 transaction that carries the item. */
+            bundleTx?: string | null;
+            /** Format: int32 */
+            confirmations: number;
+            /**
+             * @description The reserved cost in winston.
+             * @example 1100000
+             */
+            cost: string;
+            /** Format: date-time */
+            createdAt: string;
+            failedReason?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** @description The data item's ID, once submitted. */
+            itemId?: string | null;
+            mode: components["schemas"]["ArchiveMode"];
+            requestedBy: string;
+            /** @description The version's key was destroyed: the archived ciphertext can no longer be decrypted. */
+            shredded: boolean;
+            state: components["schemas"]["ArchiveState"];
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: uuid */
+            versionId: string;
+        };
+        /** @description The anchor of one signed checkpoint: only its head hash and signature were uploaded. */
+        AuditAnchor: {
+            bundleTx?: string | null;
+            /** Format: int64 */
+            checkpointSeq: number;
+            /** Format: date-time */
+            confirmedAt?: string | null;
+            /** @description Winston. */
+            cost: string;
+            itemId?: string | null;
+            state: components["schemas"]["AnchorState"];
+            /** Format: date-time */
+            submittedAt?: string | null;
         };
         /** @description One entry of the tenant's hash-chained audit log. */
         AuditEntry: {
@@ -1707,6 +1985,21 @@ export interface components {
              */
             secret: string;
         };
+        /**
+         * @description What a reservation pays for.
+         * @enum {string}
+         */
+        CreditRefKind: "arweave_archive" | "audit_anchor" | "site_snapshot";
+        /** @description The balance and one page of the ledger, newest first. */
+        Credits: {
+            /**
+             * @description Winston available for new uploads.
+             * @example 250000000000
+             */
+            balance: string;
+            ledger: components["schemas"]["LedgerEntry"][];
+            nextPageToken?: string | null;
+        };
         Drive: {
             /** @description The caller's access. */
             access: components["schemas"]["Access"];
@@ -1760,7 +2053,7 @@ export interface components {
          * @description Stable error codes. Clients branch on these, never on `title` or `detail`.
          * @enum {string}
          */
-        ErrorCode: "invalid_request" | "unauthenticated" | "insufficient_scope" | "forbidden" | "missing_org" | "not_found" | "name_conflict" | "cycle" | "offset_mismatch" | "conflict" | "content_destroyed" | "cursor_expired" | "precondition_failed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "depth_limit" | "idempotency_mismatch" | "internal" | "integrity" | "not_implemented" | "role_claims_missing" | "unavailable" | "last_owner" | "invalid_role_for_subject" | "invalid_subject" | "link_gone" | "rate_limited" | "password_required" | "invalid_query" | "schema_violation" | "invalid_anchor" | "invalid_mention" | "locked" | "hook_rejected" | "egress_blocked" | "invalid_component";
+        ErrorCode: "invalid_request" | "unauthenticated" | "insufficient_scope" | "forbidden" | "missing_org" | "not_found" | "name_conflict" | "cycle" | "offset_mismatch" | "conflict" | "content_destroyed" | "cursor_expired" | "precondition_failed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "depth_limit" | "idempotency_mismatch" | "internal" | "integrity" | "not_implemented" | "role_claims_missing" | "unavailable" | "last_owner" | "invalid_role_for_subject" | "invalid_subject" | "link_gone" | "rate_limited" | "password_required" | "invalid_query" | "schema_violation" | "invalid_anchor" | "invalid_mention" | "locked" | "hook_rejected" | "egress_blocked" | "invalid_component" | "insufficient_credits" | "confirmation_invalid" | "slug_taken";
         /** @description A file, folder or shortcut. With `fields=`, only the requested properties are present. */
         File: {
             /** @description Folders only: uploads below it use random keys and never dedup. */
@@ -1853,6 +2146,22 @@ export interface components {
         FileRequestList: {
             nextPageToken?: string | null;
             requests: components["schemas"]["FileRequest"][];
+        };
+        /**
+         * @description `GET /v1/files/{fileId}/storage` (`rustdrive:read`, read access): where the file's
+         *     versions are stored. Lists are newest first.
+         */
+        FileStorage: {
+            arweave: components["schemas"]["ArweaveArchive"][];
+            /** Format: uuid */
+            fileId: string;
+            ipfs: components["schemas"]["IpfsPin"][];
+            rustfs: components["schemas"]["RustfsState"];
+            /**
+             * Format: uuid
+             * @description The current version.
+             */
+            versionId: string;
         };
         /** @description A group of users of the tenant (decision B5). */
         Group: {
@@ -2027,6 +2336,25 @@ export interface components {
          * @enum {string}
          */
         HookTrigger: "pre_commit" | "post_commit" | "test";
+        /** @description One file version's IPFS pin. */
+        IpfsPin: {
+            /**
+             * @description CIDv1 (base32) of the stored ciphertext, once verified.
+             * @example bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq
+             */
+            cid?: string | null;
+            /** @description Why the pin failed (`cid_mismatch`, ...). */
+            reason?: string | null;
+            remoteState?: components["schemas"]["RemotePinState"] | null;
+            requestedBy: string;
+            /** @description The version's key was destroyed: the pinned ciphertext can no longer be decrypted. */
+            shredded: boolean;
+            state: components["schemas"]["PinState"];
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: uuid */
+            versionId: string;
+        };
         Job: {
             /** Format: int32 */
             attempts: number;
@@ -2098,6 +2426,22 @@ export interface components {
             labels: components["schemas"]["Label"][];
             nextPageToken?: string | null;
         };
+        LedgerEntry: {
+            actor?: string | null;
+            /** @description Winston. */
+            amount: string;
+            /** Format: date-time */
+            at: string;
+            kind: components["schemas"]["LedgerKind"];
+            /** Format: uuid */
+            refId?: string | null;
+            refKind?: components["schemas"]["CreditRefKind"] | null;
+        };
+        /**
+         * @description One ledger movement.
+         * @enum {string}
+         */
+        LedgerKind: "grant" | "reserve" | "settle" | "refund";
         /**
          * @description What a link lets its holder do.
          * @enum {string}
@@ -2190,8 +2534,15 @@ export interface components {
             nextPageToken?: string | null;
             permissions: components["schemas"]["Permission"][];
         };
+        /**
+         * @description Where one file version's pin stands.
+         * @enum {string}
+         */
+        PinState: "pinning" | "pinned" | "failed" | "unpinning" | "unpinned";
         /** @description `application/problem+json` body. */
         Problem: {
+            /** @description `insufficient_credits`: the tenant's balance, in winston. */
+            balance?: string | null;
             code: components["schemas"]["ErrorCode"];
             /** @description Human-readable explanation; never contains other tenants' identifiers or internals. */
             detail?: string | null;
@@ -2206,6 +2557,8 @@ export interface components {
             offset?: number | null;
             /** @description `hook_rejected`: the rejecting hook's reason, control characters removed. */
             reason?: string | null;
+            /** @description `insufficient_credits`: the estimate, in winston. */
+            required?: string | null;
             /** Format: int32 */
             status: number;
             title: string;
@@ -2262,9 +2615,67 @@ export interface components {
              */
             rootId: string;
         };
+        /**
+         * @description `POST /v1/folders/{folderId}/site`. Without `confirmationToken` the answer is a preview and
+         *     nothing is published; with the preview's token the snapshot is taken. Republishing a
+         *     published folder takes a new snapshot.
+         */
+        PublishSiteRequest: {
+            /**
+             * @description Arweave target only: an ArNS name the tenant manages elsewhere, recorded and shown,
+             *     never registered by Rustdrive.
+             */
+            arnsName?: string | null;
+            /**
+             * @description The preview's token: single-use, valid for 10 minutes, bound to the caller, the folder
+             *     and these parameters, the file count and the total size. A used, expired or
+             *     mismatched token (the folder changed since the preview) is 409 `confirmation_invalid`.
+             */
+            confirmationToken?: string | null;
+            /**
+             * @description The site's `Content-Security-Policy` (Rustdrive target); the installation default
+             *     (`default-src 'self'`) when absent.
+             */
+            csp?: string | null;
+            /** @description IPFS target only (422 otherwise): the answer names the DNSLink record to create. */
+            customDomain?: string | null;
+            /** @description List directories without an index file (Rustdrive target; off by default). */
+            listings?: boolean;
+            /**
+             * @description 3 to 63 characters of `a-z`, `0-9` and `-`, starting and ending with a letter or digit;
+             *     unique across the installation (409 `slug_taken`); reserved names are 400.
+             * @example team-handbook
+             */
+            slug: string;
+            /** @description Serve the root `index.html` for unknown paths. */
+            spaFallback?: boolean;
+            target: components["schemas"]["SiteTarget"];
+        };
+        /** @description `PUT /v1/admin/audit/anchoring`. */
+        PutAnchoring: {
+            enabled: boolean;
+            /**
+             * Format: int32
+             * @description Minutes between anchors, 15 to 10,080 (one week); each anchor costs an upload.
+             * @example 60
+             */
+            intervalMinutes: number;
+        };
         /** @description `PUT /v1/drives/{driveId}/members/{subject}`: add a member or change their role. */
         PutDriveMemberRequest: {
             role: components["schemas"]["DriveRole"];
+        };
+        /**
+         * @description `PUT /v1/admin/ipfs/remote-pinning`: configure the tenant's Pinning Service API. The
+         *     endpoint must be `https` and pass the egress guard with the tenant allowlist (422
+         *     `egress_blocked` otherwise).
+         */
+        PutRemotePinning: {
+            enabled: boolean;
+            /** @example https://api.pinata.cloud/psa */
+            endpoint: string;
+            /** @description The service's access token; absent keeps the stored one (required the first time). */
+            token?: string | null;
         };
         /** @description `POST /v1/metadata-schemas`: register the namespace's next schema version. */
         RegisterMetadataSchemaRequest: {
@@ -2272,6 +2683,25 @@ export interface components {
             namespace: string;
             /** @description A JSON Schema (draft 2020-12). */
             schema: Record<string, never>;
+        };
+        /**
+         * @description A remote Pinning Service API's status for a pin.
+         * @enum {string}
+         */
+        RemotePinState: "queued" | "pinning" | "pinned" | "failed";
+        /**
+         * @description `GET /v1/admin/ipfs/remote-pinning` (`rustdrive:admin`, the admin role). The token is
+         *     never returned.
+         */
+        RemotePinning: {
+            enabled: boolean;
+            /** @description `null` when no service is configured. */
+            endpoint?: string | null;
+            /** @description A token is stored (sealed under the tenant key). */
+            tokenSet: boolean;
+            /** Format: date-time */
+            updatedAt?: string | null;
+            updatedBy?: string | null;
         };
         /** @description Who resolved an annotation or a comment thread, and when. */
         Resolution: {
@@ -2281,6 +2711,13 @@ export interface components {
         };
         /** @enum {string} */
         RotationState: "running" | "completed" | "failed";
+        /** @description The file's copy in the installation's own storage. */
+        RustfsState: {
+            /** @description The current version's ciphertext is stored. */
+            present: boolean;
+            /** @description The current version's key was destroyed (downloads answer 410). */
+            shredded: boolean;
+        };
         /** @description One place a document breaks its schema. */
         SchemaViolation: {
             message: string;
@@ -2358,6 +2795,90 @@ export interface components {
         };
         /** @enum {string} */
         ShredTarget: "blob" | "tenant";
+        /** @description A site. */
+        Site: {
+            arnsName?: string | null;
+            arweaveManifestId?: string | null;
+            customDomain?: string | null;
+            /**
+             * @description IPFS target with a custom domain: the TXT record to create, e.g.
+             *     `_dnslink.docs.example.com TXT "dnslink=/ipns/k51…"`.
+             */
+            dnslinkRecord?: string | null;
+            /** Format: int32 */
+            fileCount: number;
+            /** Format: uuid */
+            folderId: string;
+            /** Format: uuid */
+            id: string;
+            ipfsRootCid?: string | null;
+            ipnsName?: string | null;
+            listings: boolean;
+            /** Format: date-time */
+            publishedAt: string;
+            publishedBy: string;
+            slug: string;
+            /**
+             * Format: uuid
+             * @description The snapshot being served (or built).
+             */
+            snapshotId?: string | null;
+            spaFallback: boolean;
+            state: components["schemas"]["SiteState"];
+            target: components["schemas"]["SiteTarget"];
+            /** Format: date-time */
+            unpublishedAt?: string | null;
+            url: string;
+        };
+        /**
+         * @description `GET /v1/sites` (`rustdrive:read`): the caller's sites, every site of the tenant for a
+         *     tenant admin, newest first.
+         */
+        SiteList: {
+            nextPageToken?: string | null;
+            sites: components["schemas"]["Site"][];
+        };
+        /** @description The preview of a publish: what will become public, and the token that confirms it. */
+        SitePreview: {
+            confirmationToken: string;
+            /** @description Arweave target: the cost in winston, reserved on confirmation. */
+            cost?: string | null;
+            /** Format: date-time */
+            expiresAt: string;
+            /** Format: int32 */
+            fileCount: number;
+            /**
+             * @description What the user must accept: the files become public in plaintext (and permanent on
+             *     Arweave).
+             */
+            notice: string;
+            /** @description `true` for the Arweave target: the content can never be removed. */
+            permanent: boolean;
+            /**
+             * Format: int32
+             * @description Trashed, quarantined and infected files and shortcuts left out of the snapshot.
+             */
+            skipped: number;
+            slug: string;
+            target: components["schemas"]["SiteTarget"];
+            /** Format: int64 */
+            totalBytes: number;
+            /**
+             * @description The public URL (`https://<slug>.<sites domain>`, the IPNS gateway URL, or the manifest
+             *     URL once known).
+             */
+            url: string;
+        };
+        /**
+         * @description Where a site stands.
+         * @enum {string}
+         */
+        SiteState: "building" | "published" | "failed" | "unpublished";
+        /**
+         * @description Where a site is published.
+         * @enum {string}
+         */
+        SiteTarget: "rustdrive" | "ipfs" | "arweave";
         /** @description `GET /v1/changes/start-cursor`: a cursor at the current end of the feed. */
         StartCursor: {
             cursor: string;
@@ -2381,6 +2902,15 @@ export interface components {
             /** @description The new owner's identity-provider subject. */
             newOwner: string;
             previousOwnerRole?: components["schemas"]["ShareRole"] | null;
+        };
+        /** @description `DELETE /v1/folders/{folderId}/site`: the site and what unpublishing means for its target. */
+        UnpublishedSite: {
+            /**
+             * @description Rustdrive: stops within 60 s. IPFS: the old record may resolve until it expires.
+             *     Arweave: the content stays permanently available on the network.
+             */
+            notice: string;
+            site: components["schemas"]["Site"];
         };
         /**
          * @description `PATCH /v1/files/{fileId}/annotations/{annotationId}`. Only the author edits `body`; any
@@ -2489,6 +3019,7 @@ export interface components {
         /** @enum {string} */
         UploadType: "media";
         VerifyAuditReport: {
+            anchors?: components["schemas"]["AnchorCheck"] | null;
             /**
              * Format: int64
              * @description Last sequence verified.
@@ -2508,6 +3039,11 @@ export interface components {
         };
         /** @description `POST /v1/admin/audit/verify`. */
         VerifyAuditRequest: {
+            /**
+             * @description Check the checkpoint anchors on Arweave too (phase 6). Default: on when the tenant has
+             *     anchoring enabled.
+             */
+            anchors?: boolean | null;
             /**
              * Format: int64
              * @description Start at this sequence instead of the beginning.
@@ -2770,6 +3306,72 @@ export interface operations {
             };
         };
     };
+    getAuditAnchoring: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The setting and one page of anchors */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Anchoring"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putAuditAnchoring: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutAnchoring"];
+            };
+        };
+        responses: {
+            /** @description The stored setting */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Anchoring"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     exportAudit: {
         parameters: {
             query?: {
@@ -2921,6 +3523,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getCredits: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The balance and one page of the ledger */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Credits"];
+                };
             };
             /** @description Error */
             default: {
@@ -3175,6 +3810,68 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getRemotePinning: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemotePinning"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putRemotePinning: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutRemotePinning"];
+            };
+        };
+        responses: {
+            /** @description The stored settings, without the token */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemotePinning"];
+                };
             };
             /** @description Error */
             default: {
@@ -4090,6 +4787,50 @@ export interface operations {
             };
         };
     };
+    archiveFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArchiveRequest"];
+            };
+        };
+        responses: {
+            /** @description The estimate and its confirmation token; nothing uploaded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveEstimate"];
+                };
+            };
+            /** @description The archive, `pending` */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArweaveArchive"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listComments: {
         parameters: {
             query?: {
@@ -4331,6 +5072,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["File"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    pinFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pin, `pinning` */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IpfsPin"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    unpinFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pin, `unpinning` */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IpfsPin"];
                 };
             };
             /** @description Error */
@@ -4780,6 +5583,37 @@ export interface operations {
             };
         };
     };
+    getFileStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                fileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The storage state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileStorage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     transferOwnership: {
         parameters: {
             query?: never;
@@ -5067,6 +5901,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CreatedFileRequest"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getFolderSite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                folderId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The site */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Site"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    publishSite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                folderId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublishSiteRequest"];
+            };
+        };
+        responses: {
+            /** @description The preview and its confirmation token; nothing published */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SitePreview"];
+                };
+            };
+            /** @description The site: `published` (Rustdrive target) or `building` */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Site"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    unpublishSite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                folderId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The unpublished site and the target's notice */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnpublishedSite"];
                 };
             };
             /** @description Error */
@@ -5955,6 +6895,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SharedWithMeList"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listSites: {
+        parameters: {
+            query?: {
+                /** @description 1 to 1000, default 100. */
+                pageSize?: number;
+                pageToken?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of sites */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteList"];
                 };
             };
             /** @description Error */

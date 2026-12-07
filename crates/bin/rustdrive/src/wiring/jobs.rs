@@ -73,6 +73,11 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
     // Phase 5: each stream fills its own wiring file.
     super::webhooks::register(registry, config, db)?;
     super::hooks::register(registry, config, db)?;
+    // Phase 6: each stream fills its own wiring file.
+    super::ipfs::register(registry, config, db)?;
+    super::arweave::register(registry, config, db)?;
+    super::sites::register(registry, config, db)?;
+    super::anchoring::register(registry, config, db)?;
     Ok(())
 }
 

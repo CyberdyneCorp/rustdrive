@@ -1,0 +1,21 @@
+[package]
+name = "rustdrive-sites"
+description = "The sites role: published folder snapshots served on a separate registrable domain (axum)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Never depends on rustdrive-http: the sites role shares no cookies, routes or middleware with
+# the app (phase 6, decision C16). W2-SITES-ROLE adds `rustdrive-application` and
+# `rustdrive-domain` with the lookups.
+[dependencies]
+axum.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tower.workspace = true
