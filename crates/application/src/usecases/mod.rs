@@ -61,7 +61,7 @@ use metadata::MetadataSettings;
 use search::SearchSettings;
 
 /// Behavior settings the use cases need (from the `drive`, `upload`, `changes`, `api`, `audit`,
-/// `kms`, `file_requests`, `metadata`, `search`, `hooks` and `webhooks` config sections).
+/// `kms`, `file_requests`, `metadata`, `search`, `hooks`, `webhooks` and `sites` config sections).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// Folder levels allowed below a drive root.
@@ -92,6 +92,8 @@ pub struct Settings {
     pub hooks: hooks::HookSettings,
     /// Webhook dispatch and failure window (phase 5).
     pub webhooks: webhooks::WebhookSettings,
+    /// The sites domain, snapshot limits and reserved slugs of site publishing (phase 6).
+    pub sites: sites::publish::SiteSettings,
 }
 
 impl Default for Settings {
@@ -112,6 +114,7 @@ impl Default for Settings {
             search: SearchSettings::default(),
             hooks: hooks::HookSettings::default(),
             webhooks: webhooks::WebhookSettings::default(),
+            sites: sites::publish::SiteSettings::default(),
         }
     }
 }
