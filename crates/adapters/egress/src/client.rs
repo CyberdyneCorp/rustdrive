@@ -173,27 +173,6 @@ impl EgressGuard {
         builder.build().map_err(|_| EgressError::Network)
     }
 
-    /// Reads at most `max_response_bytes` of the body. A HEAD answer has no body, so its
-    /// declared length is not judged.
-    async fn read_capped(
-        &self,
-        mut response: reqwest::Response,
-        head: bool,
-    ) -> Result<Bytes, EgressError> {
-        let cap = self.settings.max_response_bytes;
-        if !head && response.content_length().is_some_and(|len| len > cap) {
-            return Err(EgressError::TooLarge);
-        }
-        let mut body = BytesMut::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| classify(&e))? {
-            if (body.len() + chunk.len()) as u64 > cap {
-                return Err(EgressError::TooLarge);
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(body.freeze())
-    }
-
     /// `send` without the overall timeout.
     async fn exchange(&self, request: EgressRequest) -> Result<EgressResponse, EgressError> {
         let checked = self
@@ -212,7 +191,7 @@ impl EgressGuard {
         let status = response.status().as_u16();
         let headers = response_headers(response.headers());
         let head = request.method == EgressMethod::Head;
-        let body = self.read_capped(response, head).await?;
+        let body = read_capped(response, self.settings.max_response_bytes, head).await?;
         Ok(EgressResponse {
             status,
             headers,
@@ -311,6 +290,26 @@ impl reqwest::dns::Resolve for RefuseAll {
     fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         Box::pin(async { Err("egress: names resolve only through the guard".into()) })
     }
+}
+
+/// Reads at most `cap` bytes of the body. A HEAD answer has no body, so its declared length is
+/// not judged.
+pub(crate) async fn read_capped(
+    mut response: reqwest::Response,
+    cap: u64,
+    head: bool,
+) -> Result<Bytes, EgressError> {
+    if !head && response.content_length().is_some_and(|len| len > cap) {
+        return Err(EgressError::TooLarge);
+    }
+    let mut body = BytesMut::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| classify(&e))? {
+        if (body.len() + chunk.len()) as u64 > cap {
+            return Err(EgressError::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.freeze())
 }
 
 #[cfg(test)]
