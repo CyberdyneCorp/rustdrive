@@ -220,6 +220,16 @@ impl Tx for PgTx {
         self
     }
 
+    fn anchoring_settings(
+        &mut self,
+    ) -> &mut dyn rustdrive_application::ports::AnchoringSettingsRepo {
+        self
+    }
+
+    fn audit_anchors(&mut self) -> &mut dyn rustdrive_application::ports::AuditAnchorRepo {
+        self
+    }
+
     fn webhooks(&mut self) -> &mut dyn rustdrive_application::ports::WebhookRepo {
         self
     }
