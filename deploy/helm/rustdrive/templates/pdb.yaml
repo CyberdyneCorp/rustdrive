@@ -1,0 +1,19 @@
+{{- /* A PodDisruptionBudget per enabled role, so drains and upgrades keep pods serving. */ -}}
+{{- range $role := include "rustdrive.enabledRoles" . | fromJsonArray }}
+{{- $spec := get $.Values.roles $role }}
+{{- if $spec.pdb.enabled }}
+{{- $ctx := dict "root" $ "role" $role }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "rustdrive.roleName" $ctx }}
+  labels:
+    {{- include "rustdrive.roleLabels" $ctx | nindent 4 }}
+spec:
+  maxUnavailable: {{ $spec.pdb.maxUnavailable }}
+  selector:
+    matchLabels:
+      {{- include "rustdrive.selectorLabels" $ctx | nindent 6 }}
+{{- end }}
+{{- end }}

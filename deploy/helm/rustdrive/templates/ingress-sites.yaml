@@ -1,0 +1,41 @@
+{{- /* The sites domain (task 4.3): `<slug>.<hosts.sites>` and its apex go to the sites role, on
+an Ingress of their own; configmap.yaml refuses a sites domain under the app's registrable
+domain. */ -}}
+{{- $sites := .Values.hosts.sites }}
+{{- if and .Values.ingress.enabled .Values.roles.sites.enabled $sites }}
+{{- $backend := include "rustdrive.roleName" (dict "root" . "role" "sites") }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "rustdrive.fullname" . }}-sites
+  labels:
+    {{- include "rustdrive.roleLabels" (dict "root" . "role" "sites") | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.sites.tlsSecretName }}
+  tls:
+    - secretName: {{ . }}
+      hosts:
+        - {{ $sites | quote }}
+        - {{ printf "*.%s" $sites | quote }}
+  {{- end }}
+  rules:
+    {{- range $host := list $sites (printf "*.%s" $sites) }}
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $backend }}
+                port:
+                  name: http
+    {{- end }}
+{{- end }}

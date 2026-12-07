@@ -1,0 +1,76 @@
+# Every role, both ingresses, autoscaling and every secret: the widest render `helm lint` checks.
+image:
+  repository: registry.example/rustdrive
+  tag: 0.1.0
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+hosts:
+  app: drive.example.com
+  s3: s3.drive.example.com
+  sites: rustdrive-sites.example
+
+ingress:
+  enabled: true
+  className: nginx
+  app:
+    tlsSecretName: drive-tls
+    defaultBackend: {name: rustdrive-web, port: 80}
+  sites:
+    tlsSecretName: sites-wildcard-tls
+
+roles:
+  api:
+    autoscaling:
+      enabled: true
+      downloadBytes: {enabled: true}
+  s3: {enabled: true}
+  dav: {enabled: true}
+  mcp: {enabled: true}
+  sites: {enabled: true}
+  worker:
+    autoscaling: {enabled: true}
+  hooks:
+    enabled: true
+    networkPolicy:
+      metricsFrom:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: monitoring}
+
+config:
+  blob:
+    endpoint: https://rustfs.storage.svc:9000
+  identity:
+    issuer: https://id.example.com
+    resource_url: https://drive.example.com
+  links:
+    public_base_url: https://drive.example.com
+  file_requests:
+    public_base_url: https://drive.example.com
+  mcp:
+    resource_url: https://drive.example.com/mcp
+  api:
+    cors_allowed_origins: ["https://drive.example.com"]
+  authz:
+    backend: pyloros
+    pyloros:
+      url: https://pyloros.example.com
+      client_id: rustdrive-service
+  kms:
+    backend: vault-transit
+    vault_addr: https://vault.example.com
+  upload:
+    max_bytes: 1099511627776
+
+configToml: |
+  [jobs.kinds."trash.purge"]
+  max_running = 1
+
+secrets:
+  database.url: {secretName: rustdrive-db, key: url}
+  database.audit_url: {secretName: rustdrive-db, key: audit_url}
+  blob.secret_access_key: {secretName: rustdrive-blob, key: secret}
+  api.signing_key: {secretName: rustdrive-api, key: signing_key}
+  identity.introspection_client_secret: {secretName: rustdrive-identity, key: secret}
+  kms.vault_token: {secretName: rustdrive-kms, key: token}
+  authz.pyloros.client_secret: {secretName: rustdrive-pyloros, key: secret}
+  hooks.token: {secretName: rustdrive-hooks, key: token}

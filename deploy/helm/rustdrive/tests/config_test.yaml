@@ -1,0 +1,236 @@
+suite: configuration and secrets (task 4.2, render part)
+release:
+  name: rd
+templates:
+  - templates/configmap.yaml
+  - templates/deployment.yaml
+  - templates/migrate-job.yaml
+tests:
+  - it: keeps every secret setting out of the ConfigMap, even with all secrets set
+    template: templates/configmap.yaml
+    values:
+      - ../ci/all-roles.yaml
+    set:
+      secrets:
+        database.url: {secretName: s, key: k}
+        database.audit_url: {secretName: s, key: k}
+        database.replica_url: {secretName: s, key: k}
+        blob.secret_access_key: {secretName: s, key: k}
+        api.signing_key: {secretName: s, key: k}
+        identity.introspection_client_secret: {secretName: s, key: k}
+        kms.vault_token: {secretName: s, key: k}
+        kms.local_key: {secretName: s, key: k}
+        authz.pyloros.client_secret: {secretName: s, key: k}
+        hooks.token: {secretName: s, key: k}
+        ipfs.cluster_token: {secretName: s, key: k}
+        arweave.wallet: {secretName: s, key: k}
+        observability.sentry_dsn: {secretName: s, key: k}
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__URL}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__URL_FILE}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__AUDIT_URL}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__REPLICA_URL}
+      - notExists: {path: data.RUSTDRIVE_BLOB__SECRET_ACCESS_KEY}
+      - notExists: {path: data.RUSTDRIVE_API__SIGNING_KEY}
+      - notExists: {path: data.RUSTDRIVE_IDENTITY__INTROSPECTION_CLIENT_SECRET}
+      - notExists: {path: data.RUSTDRIVE_KMS__VAULT_TOKEN}
+      - notExists: {path: data.RUSTDRIVE_KMS__LOCAL_KEY_FILE}
+      - notExists: {path: data.RUSTDRIVE_AUTHZ__PYLOROS__CLIENT_SECRET}
+      - notExists: {path: data.RUSTDRIVE_HOOKS__TOKEN}
+      - notExists: {path: data.RUSTDRIVE_IPFS__CLUSTER_TOKEN}
+      - notExists: {path: data.RUSTDRIVE_ARWEAVE__WALLET_FILE}
+      - notExists: {path: data.RUSTDRIVE_OBSERVABILITY__SENTRY_DSN}
+
+  - it: mounts secrets from Secrets and names them with *_FILE variables
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-api
+    set:
+      secrets:
+        database.url: {secretName: rd-db, key: url}
+        authz.pyloros.client_secret: {secretName: rd-pyloros, key: secret}
+        arweave.wallet: {secretName: rd-arweave, key: wallet.json}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__URL_FILE
+            value: /var/run/secrets/rustdrive/database.url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_AUTHZ__PYLOROS__CLIENT_SECRET_FILE
+            value: /var/run/secrets/rustdrive/authz.pyloros.client_secret
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_ARWEAVE__WALLET_FILE
+            value: /var/run/secrets/rustdrive/arweave.wallet
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: secrets
+            mountPath: /var/run/secrets/rustdrive
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes[1].projected.sources
+          content:
+            secret:
+              name: rd-db
+              items:
+                - {key: url, path: database.url}
+
+  - it: refuses a secret setting in config
+    template: templates/configmap.yaml
+    set:
+      config.database.url: postgres://u:p@db/rustdrive
+    asserts:
+      - failedTemplate:
+          errorPattern: config.database.url holds a secret
+
+  - it: refuses a secret file setting in config
+    template: templates/configmap.yaml
+    set:
+      config.authz.pyloros.client_secret_file: /etc/secret
+    asserts:
+      - failedTemplate:
+          errorPattern: config.authz.pyloros.client_secret_file holds a secret
+
+  - it: refuses an unknown secret setting
+    template: templates/configmap.yaml
+    set:
+      secrets:
+        database.password: {secretName: s, key: k}
+    asserts:
+      - failedTemplate:
+          errorPattern: secrets.database.password is not a secret setting
+
+  - it: refuses a secret reference without a key
+    template: templates/configmap.yaml
+    set:
+      secrets:
+        database.url: {secretName: s}
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses settings the chart derives
+    template: templates/configmap.yaml
+    set:
+      config.api.listen: 0.0.0.0:9999
+    asserts:
+      - failedTemplate:
+          errorPattern: config.api.listen is set by the chart
+
+  - it: renders nested settings, lists as JSON and large numbers exactly
+    template: templates/configmap.yaml
+    values:
+      - ../ci/all-roles.yaml
+    asserts:
+      - equal:
+          path: data.RUSTDRIVE_AUTHZ__PYLOROS__URL
+          value: https://pyloros.example.com
+      - equal:
+          path: data.RUSTDRIVE_API__CORS_ALLOWED_ORIGINS
+          value: '["https://drive.example.com"]'
+      - equal:
+          path: data.RUSTDRIVE_UPLOAD__MAX_BYTES
+          value: "1099511627776"
+      - equal:
+          path: data.RUSTDRIVE_OBSERVABILITY__METRICS_ADDR
+          value: 0.0.0.0:9464
+      - equal:
+          path: data.RUSTDRIVE_CONFIG
+          value: /etc/rustdrive/rustdrive.toml
+
+  - it: renders booleans and fractions as the loader reads them
+    template: templates/configmap.yaml
+    set:
+      config.blob.allow_http: true
+      config.jobs.lease_seconds: 90
+      config.egress.ratio: 0.5
+    asserts:
+      - equal:
+          path: data.RUSTDRIVE_BLOB__ALLOW_HTTP
+          value: "true"
+      - equal:
+          path: data.RUSTDRIVE_JOBS__LEASE_SECONDS
+          value: "90"
+      - equal:
+          path: data.RUSTDRIVE_EGRESS__RATIO
+          value: "0.5"
+
+  - it: renders no sites settings while sites are unused, as a phase-5 binary rejects them
+    template: templates/configmap.yaml
+    asserts:
+      - notExists: {path: data.RUSTDRIVE_SITES__DOMAIN}
+      - notExists: {path: data.RUSTDRIVE_SITES__LISTEN}
+
+  - it: refuses a key an environment variable cannot name
+    template: templates/configmap.yaml
+    set:
+      config:
+        jobs:
+          kinds:
+            trash.purge: {max_running: 1}
+    asserts:
+      - failedTemplate:
+          errorPattern: put that setting in configToml
+
+  - it: mounts configToml and rolls pods when configuration changes
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-api
+    set:
+      configToml: |
+        [jobs.kinds."trash.purge"]
+        max_running = 1
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: config-file, mountPath: /etc/rustdrive, readOnly: true}
+      - exists:
+          path: spec.template.metadata.annotations["checksum/config"]
+
+  - it: migrates before install and upgrade with the database secrets only
+    template: templates/migrate-job.yaml
+    set:
+      secrets:
+        database.url: {secretName: rd-db, key: url}
+        kms.vault_token: {secretName: rd-kms, key: token}
+      configToml: "[log]\nlevel = \"debug\"\n"
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [migrate]
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__URL_FILE
+            value: /var/run/secrets/rustdrive/database.url
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_KMS__VAULT_TOKEN_FILE
+            value: /var/run/secrets/rustdrive/kms.vault_token
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_CONFIG
+            value: /etc/rustdrive/rustdrive.toml
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  - it: can leave migrations to the operator
+    template: templates/migrate-job.yaml
+    set:
+      migrations.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

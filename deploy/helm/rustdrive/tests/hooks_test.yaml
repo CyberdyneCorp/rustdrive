@@ -1,0 +1,182 @@
+suite: isolation of the hooks role (task 4.5, decision S16)
+release:
+  name: rd
+templates:
+  - templates/deployment.yaml
+  - templates/networkpolicy-hooks.yaml
+set:
+  roles.hooks.enabled: true
+  secrets:
+    hooks.token: {secretName: rd-hooks, key: token}
+    database.url: {secretName: rd-db, key: url}
+    kms.vault_token: {secretName: rd-kms, key: token}
+tests:
+  - it: runs the hooks pod non-root, read-only, without capabilities or a service-account token
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-hooks
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.securityContext.runAsUser
+          value: 65532
+      - equal:
+          path: spec.template.spec.securityContext.seccompProfile.type
+          value: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+
+  - it: mounts only hooks.token into the hooks pod
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-hooks
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[1].projected.sources
+          value:
+            - secret:
+                name: rd-hooks
+                items:
+                  - {key: token, path: hooks.token}
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - name: RUSTDRIVE_HOOKS__TOKEN_FILE
+              value: /var/run/secrets/rustdrive/hooks.token
+
+  - it: points the calling roles at the hooks Service and gives them the token
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-worker
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_HOOKS__ENDPOINT
+            value: rd-rustdrive-hooks:7070
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_HOOKS__TOKEN_FILE
+            value: /var/run/secrets/rustdrive/hooks.token
+
+  - it: gives a role that runs no hooks neither the endpoint nor the token
+    template: templates/deployment.yaml
+    set:
+      roles.hooks.networkPolicy.callers: [api]
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-worker
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_HOOKS__TOKEN_FILE
+            value: /var/run/secrets/rustdrive/hooks.token
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_HOOKS__ENDPOINT
+            value: rd-rustdrive-hooks:7070
+
+  - it: denies all egress from the hooks pods, DNS included
+    template: templates/networkpolicy-hooks.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.podSelector.matchLabels
+          value:
+            app.kubernetes.io/name: rustdrive
+            app.kubernetes.io/instance: rd
+            app.kubernetes.io/component: hooks
+      - contains:
+          path: spec.policyTypes
+          content: Egress
+      - equal:
+          path: spec.egress
+          value: []
+
+  - it: allows ingress on the hooks port only from the api and worker pods
+    template: templates/networkpolicy-hooks.yaml
+    set:
+      roles.hooks.networkPolicy.callers: [api, worker]
+    asserts:
+      - lengthEqual:
+          path: spec.ingress
+          count: 1
+      - equal:
+          path: spec.ingress[0]
+          value:
+            from:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: rustdrive
+                    app.kubernetes.io/instance: rd
+                    app.kubernetes.io/component: api
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: rustdrive
+                    app.kubernetes.io/instance: rd
+                    app.kubernetes.io/component: worker
+            ports:
+              - {port: http, protocol: TCP}
+
+  - it: by default admits every role that commits uploads, and not sites
+    template: templates/networkpolicy-hooks.yaml
+    asserts:
+      - lengthEqual:
+          path: spec.ingress[0].from
+          count: 5
+      - notContains:
+          path: spec.ingress[0].from
+          content:
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: rustdrive
+                app.kubernetes.io/instance: rd
+                app.kubernetes.io/component: sites
+
+  - it: opens the metrics port to the configured peers only
+    template: templates/networkpolicy-hooks.yaml
+    set:
+      roles.hooks.networkPolicy.metricsFrom:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: monitoring}
+    asserts:
+      - equal:
+          path: spec.ingress[1]
+          value:
+            from:
+              - namespaceSelector:
+                  matchLabels: {kubernetes.io/metadata.name: monitoring}
+            ports:
+              - {port: metrics, protocol: TCP}
+
+  - it: renders no policy while the hooks role is off
+    template: templates/networkpolicy-hooks.yaml
+    set:
+      roles.hooks.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses a caller that is not a role
+    template: templates/networkpolicy-hooks.yaml
+    set:
+      roles.hooks.networkPolicy.callers: [api, everyone]
+    asserts:
+      - failedTemplate: {}

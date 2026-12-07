@@ -1,0 +1,27 @@
+{{- /* One Service per enabled role: its listener (`http`, except the worker) and `metrics`. */ -}}
+{{- range $role := include "rustdrive.enabledRoles" . | fromJsonArray }}
+{{- $spec := get $.Values.roles $role }}
+{{- $ctx := dict "root" $ "role" $role }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rustdrive.roleName" $ctx }}
+  labels:
+    {{- include "rustdrive.roleLabels" $ctx | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "rustdrive.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    {{- if $spec.port }}
+    - name: http
+      port: {{ $spec.port }}
+      targetPort: http
+      protocol: TCP
+    {{- end }}
+    - name: metrics
+      port: {{ $.Values.ports.metrics }}
+      targetPort: metrics
+      protocol: TCP
+{{- end }}

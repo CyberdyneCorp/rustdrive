@@ -1,0 +1,187 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "rustdrive chart values",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "hosts", "roles"],
+  "definitions": {
+    "host": {
+      "description": "A lower-case DNS name of at least two labels, without scheme, port or trailing dot; empty for none.",
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^$|^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"
+    },
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "object": {"type": "object"},
+    "role": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "replicas", "resources", "autoscaling", "pdb"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "replicas": {"type": "integer", "minimum": 0},
+        "port": {"$ref": "#/definitions/port"},
+        "resources": {"$ref": "#/definitions/object"},
+        "autoscaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "minReplicas": {"type": "integer", "minimum": 1},
+            "maxReplicas": {"type": "integer", "minimum": 1},
+            "targetCPUUtilizationPercentage": {"type": "integer", "minimum": 1, "maximum": 100},
+            "downloadBytes": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "metricName": {"type": "string", "minLength": 1},
+                "averageValue": {"type": ["string", "integer"]}
+              }
+            }
+          }
+        },
+        "pdb": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "maxUnavailable": {"type": ["integer", "string"]}
+          }
+        },
+        "readinessProbe": {"type": ["object", "null"]},
+        "livenessProbe": {"type": ["object", "null"]},
+        "podAnnotations": {"$ref": "#/definitions/object"},
+        "nodeSelector": {"$ref": "#/definitions/object"},
+        "tolerations": {"type": "array"},
+        "affinity": {"$ref": "#/definitions/object"},
+        "extraEnv": {"type": "array"},
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "callers": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {"enum": ["api", "s3", "dav", "mcp", "sites", "worker"]}
+            },
+            "metricsFrom": {"type": "array"}
+          }
+        }
+      }
+    },
+    "listenerRole": {
+      "allOf": [{"$ref": "#/definitions/role"}, {"required": ["port"]}]
+    },
+    "secretRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["secretName", "key"],
+      "properties": {
+        "secretName": {"type": "string", "minLength": 1},
+        "key": {"type": "string", "minLength": 1}
+      }
+    }
+  },
+  "properties": {
+    "global": {"type": "object"},
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string"},
+        "digest": {"type": "string", "pattern": "^$|^sha256:[0-9a-f]{64}$"},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "imagePullSecrets": {"type": "array"},
+    "nameOverride": {"type": "string"},
+    "fullnameOverride": {"type": "string"},
+    "hosts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "app": {"$ref": "#/definitions/host"},
+        "s3": {"$ref": "#/definitions/host"},
+        "sites": {"$ref": "#/definitions/host"}
+      }
+    },
+    "config": {"type": "object"},
+    "configToml": {"type": "string"},
+    "secrets": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/definitions/secretRef"}
+    },
+    "serviceAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {"type": "boolean"},
+        "name": {"type": "string"}
+      }
+    },
+    "migrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "backoffLimit": {"type": "integer", "minimum": 0},
+        "activeDeadlineSeconds": {"type": "integer", "minimum": 1},
+        "resources": {"type": "object"}
+      }
+    },
+    "ports": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"metrics": {"$ref": "#/definitions/port"}}
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "className": {"type": "string"},
+        "annotations": {"type": "object"},
+        "app": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tlsSecretName": {"type": "string"},
+            "defaultBackend": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {"type": "string", "minLength": 1},
+                "port": {"$ref": "#/definitions/port"}
+              }
+            }
+          }
+        },
+        "sites": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"tlsSecretName": {"type": "string"}}
+        }
+      }
+    },
+    "podSecurityContext": {"type": "object"},
+    "containerSecurityContext": {"type": "object"},
+    "roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["api", "s3", "dav", "mcp", "sites", "worker", "hooks"],
+      "properties": {
+        "api": {"$ref": "#/definitions/listenerRole"},
+        "s3": {"$ref": "#/definitions/listenerRole"},
+        "dav": {"$ref": "#/definitions/listenerRole"},
+        "mcp": {"$ref": "#/definitions/listenerRole"},
+        "sites": {"$ref": "#/definitions/listenerRole"},
+        "worker": {"allOf": [{"$ref": "#/definitions/role"}, {"not": {"required": ["port"]}}]},
+        "hooks": {"$ref": "#/definitions/listenerRole"}
+      }
+    }
+  }
+}

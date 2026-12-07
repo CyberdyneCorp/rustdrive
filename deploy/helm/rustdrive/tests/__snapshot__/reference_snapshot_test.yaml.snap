@@ -1,0 +1,524 @@
+renders the reference topology unchanged (update with `helm unittest -u` after a deliberate change):
+  1: |
+    apiVersion: v1
+    data:
+      RUSTDRIVE_API__LISTEN: 0.0.0.0:8080
+      RUSTDRIVE_API__TRUSTED_PROXIES: '["10.0.0.0/8"]'
+      RUSTDRIVE_AUTHZ__BACKEND: postgres
+      RUSTDRIVE_BLOB__ACCESS_KEY_ID: rustdrive
+      RUSTDRIVE_BLOB__ALLOW_HTTP: "true"
+      RUSTDRIVE_BLOB__BUCKET: rustdrive
+      RUSTDRIVE_BLOB__ENDPOINT: http://rustfs:9000
+      RUSTDRIVE_DAV__LISTEN: 0.0.0.0:8082
+      RUSTDRIVE_HOOKS__LISTEN: 0.0.0.0:7070
+      RUSTDRIVE_IDENTITY__AUDIENCE: rustdrive
+      RUSTDRIVE_IDENTITY__ISSUER: http://test-issuer:9000
+      RUSTDRIVE_KMS__BACKEND: vault-transit
+      RUSTDRIVE_KMS__VAULT_ADDR: http://vault:8200
+      RUSTDRIVE_MCP__LISTEN: 0.0.0.0:8083
+      RUSTDRIVE_OBSERVABILITY__METRICS_ADDR: 0.0.0.0:9464
+      RUSTDRIVE_S3__LISTEN: 0.0.0.0:8081
+      RUSTDRIVE_SHUTDOWN__DRAIN_SECONDS: "30"
+      RUSTDRIVE_SHUTDOWN__READINESS_GRACE_SECONDS: "5"
+      RUSTDRIVE_VIRUS_SCAN__ALLOW_FAKE: "true"
+      RUSTDRIVE_VIRUS_SCAN__BACKEND: fake
+    kind: ConfigMap
+    metadata:
+      labels:
+        app.kubernetes.io/instance: rustdrive
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: rustdrive
+        app.kubernetes.io/part-of: rustdrive
+        app.kubernetes.io/version: 0.1.0
+        helm.sh/chart: rustdrive-0.7.0
+      name: rustdrive-config
+  2: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      labels:
+        app.kubernetes.io/component: api
+        app.kubernetes.io/instance: rustdrive
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: rustdrive
+        app.kubernetes.io/part-of: rustdrive
+        app.kubernetes.io/version: 0.1.0
+        helm.sh/chart: rustdrive-0.7.0
+      name: rustdrive-api
+    spec:
+      replicas: 3
+      revisionHistoryLimit: 5
+      selector:
+        matchLabels:
+          app.kubernetes.io/component: api
+          app.kubernetes.io/instance: rustdrive
+          app.kubernetes.io/name: rustdrive
+      strategy:
+        rollingUpdate:
+          maxSurge: 1
+          maxUnavailable: 0
+        type: RollingUpdate
+      template:
+        metadata:
+          annotations:
+            checksum/config: f0a431625c72a9fdcaf978529f8c1f8be820fbe59fd4e4eab7836d71c5d43a91
+          labels:
+            app.kubernetes.io/component: api
+            app.kubernetes.io/instance: rustdrive
+            app.kubernetes.io/managed-by: Helm
+            app.kubernetes.io/name: rustdrive
+            app.kubernetes.io/part-of: rustdrive
+            app.kubernetes.io/version: 0.1.0
+            helm.sh/chart: rustdrive-0.7.0
+        spec:
+          automountServiceAccountToken: false
+          containers:
+            - args:
+                - serve
+                - --role
+                - api
+              env:
+                - name: RUSTDRIVE_API__SIGNING_KEY_FILE
+                  value: /var/run/secrets/rustdrive/api.signing_key
+                - name: RUSTDRIVE_BLOB__SECRET_ACCESS_KEY_FILE
+                  value: /var/run/secrets/rustdrive/blob.secret_access_key
+                - name: RUSTDRIVE_DATABASE__URL_FILE
+                  value: /var/run/secrets/rustdrive/database.url
+                - name: RUSTDRIVE_KMS__VAULT_TOKEN_FILE
+                  value: /var/run/secrets/rustdrive/kms.vault_token
+              envFrom:
+                - configMapRef:
+                    name: rustdrive-config
+              image: rustdrive:dev
+              imagePullPolicy: Never
+              lifecycle:
+                preStop:
+                  sleep:
+                    seconds: 5
+              livenessProbe:
+                failureThreshold: 3
+                httpGet:
+                  path: /healthz
+                  port: http
+                periodSeconds: 10
+              name: rustdrive
+              ports:
+                - containerPort: 8080
+                  name: http
+                  protocol: TCP
+                - containerPort: 9464
+                  name: metrics
+                  protocol: TCP
+              readinessProbe:
+                failureThreshold: 2
+                httpGet:
+                  path: /readyz
+                  port: http
+                periodSeconds: 5
+              resources:
+                limits:
+                  memory: 768Mi
+                requests:
+                  cpu: 250m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - mountPath: /tmp
+                  name: tmp
+                - mountPath: /var/run/secrets/rustdrive
+                  name: secrets
+                  readOnly: true
+          enableServiceLinks: false
+          securityContext:
+            fsGroup: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          serviceAccountName: rustdrive
+          terminationGracePeriodSeconds: 50
+          volumes:
+            - emptyDir: {}
+              name: tmp
+            - name: secrets
+              projected:
+                defaultMode: 288
+                sources:
+                  - secret:
+                      items:
+                        - key: signing_key
+                          path: api.signing_key
+                      name: rustdrive-api
+                  - secret:
+                      items:
+                        - key: secret_access_key
+                          path: blob.secret_access_key
+                      name: rustdrive-blob
+                  - secret:
+                      items:
+                        - key: url
+                          path: database.url
+                      name: rustdrive-database
+                  - secret:
+                      items:
+                        - key: vault_token
+                          path: kms.vault_token
+                      name: rustdrive-kms
+  3: |
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      labels:
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/instance: rustdrive
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: rustdrive
+        app.kubernetes.io/part-of: rustdrive
+        app.kubernetes.io/version: 0.1.0
+        helm.sh/chart: rustdrive-0.7.0
+      name: rustdrive-worker
+    spec:
+      replicas: 2
+      revisionHistoryLimit: 5
+      selector:
+        matchLabels:
+          app.kubernetes.io/component: worker
+          app.kubernetes.io/instance: rustdrive
+          app.kubernetes.io/name: rustdrive
+      strategy:
+        rollingUpdate:
+          maxSurge: 1
+          maxUnavailable: 0
+        type: RollingUpdate
+      template:
+        metadata:
+          annotations:
+            checksum/config: f0a431625c72a9fdcaf978529f8c1f8be820fbe59fd4e4eab7836d71c5d43a91
+          labels:
+            app.kubernetes.io/component: worker
+            app.kubernetes.io/instance: rustdrive
+            app.kubernetes.io/managed-by: Helm
+            app.kubernetes.io/name: rustdrive
+            app.kubernetes.io/part-of: rustdrive
+            app.kubernetes.io/version: 0.1.0
+            helm.sh/chart: rustdrive-0.7.0
+        spec:
+          automountServiceAccountToken: false
+          containers:
+            - args:
+                - serve
+                - --role
+                - worker
+              env:
+                - name: RUSTDRIVE_API__SIGNING_KEY_FILE
+                  value: /var/run/secrets/rustdrive/api.signing_key
+                - name: RUSTDRIVE_BLOB__SECRET_ACCESS_KEY_FILE
+                  value: /var/run/secrets/rustdrive/blob.secret_access_key
+                - name: RUSTDRIVE_DATABASE__URL_FILE
+                  value: /var/run/secrets/rustdrive/database.url
+                - name: RUSTDRIVE_KMS__VAULT_TOKEN_FILE
+                  value: /var/run/secrets/rustdrive/kms.vault_token
+              envFrom:
+                - configMapRef:
+                    name: rustdrive-config
+              image: rustdrive:dev
+              imagePullPolicy: Never
+              lifecycle:
+                preStop:
+                  sleep:
+                    seconds: 5
+              livenessProbe:
+                periodSeconds: 10
+                tcpSocket:
+                  port: metrics
+              name: rustdrive
+              ports:
+                - containerPort: 9464
+                  name: metrics
+                  protocol: TCP
+              readinessProbe:
+                periodSeconds: 5
+                tcpSocket:
+                  port: metrics
+              resources:
+                limits:
+                  memory: 768Mi
+                requests:
+                  cpu: 250m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - mountPath: /tmp
+                  name: tmp
+                - mountPath: /var/run/secrets/rustdrive
+                  name: secrets
+                  readOnly: true
+          enableServiceLinks: false
+          securityContext:
+            fsGroup: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          serviceAccountName: rustdrive
+          terminationGracePeriodSeconds: 50
+          volumes:
+            - emptyDir: {}
+              name: tmp
+            - name: secrets
+              projected:
+                defaultMode: 288
+                sources:
+                  - secret:
+                      items:
+                        - key: signing_key
+                          path: api.signing_key
+                      name: rustdrive-api
+                  - secret:
+                      items:
+                        - key: secret_access_key
+                          path: blob.secret_access_key
+                      name: rustdrive-blob
+                  - secret:
+                      items:
+                        - key: url
+                          path: database.url
+                      name: rustdrive-database
+                  - secret:
+                      items:
+                        - key: vault_token
+                          path: kms.vault_token
+                      name: rustdrive-kms
+  4: |
+    apiVersion: batch/v1
+    kind: Job
+    metadata:
+      annotations:
+        helm.sh/hook: pre-install,pre-upgrade
+        helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+        helm.sh/hook-weight: "0"
+      labels:
+        app.kubernetes.io/component: migrate
+        app.kubernetes.io/instance: rustdrive
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: rustdrive
+        app.kubernetes.io/part-of: rustdrive
+        app.kubernetes.io/version: 0.1.0
+        helm.sh/chart: rustdrive-0.7.0
+      name: rustdrive-migrate
+    spec:
+      activeDeadlineSeconds: 600
+      backoffLimit: 3
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/component: migrate
+            app.kubernetes.io/instance: rustdrive
+            app.kubernetes.io/name: rustdrive
+        spec:
+          automountServiceAccountToken: false
+          containers:
+            - args:
+                - migrate
+              env:
+                - name: RUSTDRIVE_API__LISTEN
+                  value: 0.0.0.0:8080
+                - name: RUSTDRIVE_API__TRUSTED_PROXIES
+                  value: '["10.0.0.0/8"]'
+                - name: RUSTDRIVE_AUTHZ__BACKEND
+                  value: postgres
+                - name: RUSTDRIVE_BLOB__ACCESS_KEY_ID
+                  value: rustdrive
+                - name: RUSTDRIVE_BLOB__ALLOW_HTTP
+                  value: "true"
+                - name: RUSTDRIVE_BLOB__BUCKET
+                  value: rustdrive
+                - name: RUSTDRIVE_BLOB__ENDPOINT
+                  value: http://rustfs:9000
+                - name: RUSTDRIVE_DAV__LISTEN
+                  value: 0.0.0.0:8082
+                - name: RUSTDRIVE_HOOKS__LISTEN
+                  value: 0.0.0.0:7070
+                - name: RUSTDRIVE_IDENTITY__AUDIENCE
+                  value: rustdrive
+                - name: RUSTDRIVE_IDENTITY__ISSUER
+                  value: http://test-issuer:9000
+                - name: RUSTDRIVE_KMS__BACKEND
+                  value: vault-transit
+                - name: RUSTDRIVE_KMS__VAULT_ADDR
+                  value: http://vault:8200
+                - name: RUSTDRIVE_MCP__LISTEN
+                  value: 0.0.0.0:8083
+                - name: RUSTDRIVE_OBSERVABILITY__METRICS_ADDR
+                  value: 0.0.0.0:9464
+                - name: RUSTDRIVE_S3__LISTEN
+                  value: 0.0.0.0:8081
+                - name: RUSTDRIVE_SHUTDOWN__DRAIN_SECONDS
+                  value: "30"
+                - name: RUSTDRIVE_SHUTDOWN__READINESS_GRACE_SECONDS
+                  value: "5"
+                - name: RUSTDRIVE_VIRUS_SCAN__ALLOW_FAKE
+                  value: "true"
+                - name: RUSTDRIVE_VIRUS_SCAN__BACKEND
+                  value: fake
+                - name: RUSTDRIVE_DATABASE__URL_FILE
+                  value: /var/run/secrets/rustdrive/database.url
+              image: rustdrive:dev
+              imagePullPolicy: Never
+              name: migrate
+              resources:
+                limits:
+                  memory: 256Mi
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - mountPath: /tmp
+                  name: tmp
+                - mountPath: /var/run/secrets/rustdrive
+                  name: secrets
+                  readOnly: true
+          enableServiceLinks: false
+          restartPolicy: Never
+          securityContext:
+            fsGroup: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - emptyDir: {}
+              name: tmp
+            - name: secrets
+              projected:
+                defaultMode: 288
+                sources:
+                  - secret:
+                      items:
+                        - key: url
+                          path: database.url
+                      name: rustdrive-database
+  5: |
+    apiVersion: policy/v1
+    kind: PodDisruptionBudget
+    metadata:
+      labels:
+        app.kubernetes.io/component: api
+        app.kubernetes.io/instance: rustdrive
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: rustdrive
+        app.kubernetes.io/part-of: rustdrive
+        app.kubernetes.io/version: 0.1.0
+        helm.sh/chart: rustdrive-0.7.0
+      name: rustdrive-api
+    spec:
+      maxUnavailable: 1
+      selector:
+        matchLabels:
+          app.kubernetes.io/component: api
+          app.kubernetes.io/instance: rustdrive
+          app.kubernetes.io/name: rustdrive
+  6: |
+    apiVersion: policy/v1
+    kind: PodDisruptionBudget
+    metadata:
+      labels:
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/instance: rustdrive
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: rustdrive
+        app.kubernetes.io/part-of: rustdrive
+        app.kubernetes.io/version: 0.1.0
+        helm.sh/chart: rustdrive-0.7.0
+      name: rustdrive-worker
+    spec:
+      maxUnavailable: 1
+      selector:
+        matchLabels:
+          app.kubernetes.io/component: worker
+          app.kubernetes.io/instance: rustdrive
+          app.kubernetes.io/name: rustdrive
+  7: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app.kubernetes.io/component: api
+        app.kubernetes.io/instance: rustdrive
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: rustdrive
+        app.kubernetes.io/part-of: rustdrive
+        app.kubernetes.io/version: 0.1.0
+        helm.sh/chart: rustdrive-0.7.0
+      name: rustdrive-api
+    spec:
+      ports:
+        - name: http
+          port: 8080
+          protocol: TCP
+          targetPort: http
+        - name: metrics
+          port: 9464
+          protocol: TCP
+          targetPort: metrics
+      selector:
+        app.kubernetes.io/component: api
+        app.kubernetes.io/instance: rustdrive
+        app.kubernetes.io/name: rustdrive
+      type: ClusterIP
+  8: |
+    apiVersion: v1
+    kind: Service
+    metadata:
+      labels:
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/instance: rustdrive
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: rustdrive
+        app.kubernetes.io/part-of: rustdrive
+        app.kubernetes.io/version: 0.1.0
+        helm.sh/chart: rustdrive-0.7.0
+      name: rustdrive-worker
+    spec:
+      ports:
+        - name: metrics
+          port: 9464
+          protocol: TCP
+          targetPort: metrics
+      selector:
+        app.kubernetes.io/component: worker
+        app.kubernetes.io/instance: rustdrive
+        app.kubernetes.io/name: rustdrive
+      type: ClusterIP
+  9: |
+    apiVersion: v1
+    automountServiceAccountToken: false
+    kind: ServiceAccount
+    metadata:
+      labels:
+        app.kubernetes.io/instance: rustdrive
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: rustdrive
+        app.kubernetes.io/part-of: rustdrive
+        app.kubernetes.io/version: 0.1.0
+        helm.sh/chart: rustdrive-0.7.0
+      name: rustdrive

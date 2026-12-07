@@ -1,0 +1,179 @@
+suite: separate app and sites domains (task 4.3)
+release:
+  name: rd
+templates:
+  - templates/configmap.yaml
+  - templates/ingress-app.yaml
+  - templates/ingress-sites.yaml
+tests:
+  - it: refuses a sites domain under the app's registrable domain
+    template: templates/configmap.yaml
+    set:
+      hosts.app: app.example.com
+      hosts.sites: sites.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: 'hosts.sites "sites.example.com" must be a different registrable domain from "app.example.com" \(both are under "example.com"\)'
+
+  - it: accepts a sites domain with a registrable domain of its own
+    template: templates/configmap.yaml
+    set:
+      hosts.app: app.example.com
+      hosts.sites: example-sites.net
+    asserts:
+      - notFailedTemplate: {}
+      - equal:
+          path: data.RUSTDRIVE_SITES__DOMAIN
+          value: example-sites.net
+
+  - it: refuses the app's own registrable domain as the sites domain
+    template: templates/configmap.yaml
+    set:
+      hosts.app: drive.example.com
+      hosts.sites: example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: must be a different registrable domain
+
+  - it: uses multi-label public suffixes (co.uk)
+    template: templates/configmap.yaml
+    set:
+      hosts.app: drive.example.co.uk
+      hosts.sites: sites.example.co.uk
+    asserts:
+      - failedTemplate:
+          errorPattern: 'both are under "example.co.uk"'
+
+  - it: treats two names under co.uk as different registrable domains
+    template: templates/configmap.yaml
+    set:
+      hosts.app: drive.example.co.uk
+      hosts.sites: sites.other.co.uk
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: honours private-section suffixes
+    template: templates/configmap.yaml
+    set:
+      hosts.app: alice.github.io
+      hosts.sites: bob.github.io
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: honours wildcard and exception rules (*.ck, !www.ck)
+    template: templates/configmap.yaml
+    set:
+      hosts.app: a.www.ck
+      hosts.sites: b.www.ck
+    asserts:
+      - failedTemplate:
+          errorPattern: 'both are under "www.ck"'
+
+  - it: keeps wildcard suffixes apart (a.foo.ck and b.foo.ck)
+    template: templates/configmap.yaml
+    set:
+      hosts.app: a.foo.ck
+      hosts.sites: b.foo.ck
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts sites.localhost next to app.localhost, as development does
+    template: templates/configmap.yaml
+    set:
+      hosts.app: app.localhost
+      hosts.sites: sites.localhost
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: compares the s3 host too
+    template: templates/configmap.yaml
+    set:
+      hosts.app: drive.example.com
+      hosts.s3: s3.example.org
+      hosts.sites: sites.example.org
+    asserts:
+      - failedTemplate:
+          errorPattern: 'from "s3.example.org"'
+
+  - it: compares the hosts of public URLs in config, ports and case ignored
+    template: templates/configmap.yaml
+    set:
+      hosts.sites: pages.example.net
+      config.links.public_base_url: https://Drive.Example.NET:8443
+    asserts:
+      - failedTemplate:
+          errorPattern: 'from "Drive.Example.NET:8443"'
+
+  - it: compares CORS origins
+    template: templates/configmap.yaml
+    set:
+      hosts.sites: pages.example.net
+      config.api.cors_allowed_origins: [https://web.example.net]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'from "web.example.net"'
+
+  - it: needs hosts.sites for the sites role
+    template: templates/configmap.yaml
+    set:
+      roles.sites.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: roles.sites.enabled needs hosts.sites
+
+  - it: rejects a host the schema does not accept
+    template: templates/configmap.yaml
+    set:
+      hosts.sites: https://sites.example.net
+    asserts:
+      - failedTemplate: {}
+
+  - it: puts the sites domain on an Ingress of its own, apex and wildcard
+    template: templates/ingress-sites.yaml
+    set:
+      hosts.app: drive.example.com
+      hosts.sites: rustdrive-sites.example
+      ingress.enabled: true
+      ingress.sites.tlsSecretName: sites-tls
+      roles.sites.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.rules[0].host
+          value: rustdrive-sites.example
+      - equal:
+          path: spec.rules[1].host
+          value: "*.rustdrive-sites.example"
+      - equal:
+          path: spec.rules[1].http.paths[0].backend.service.name
+          value: rd-rustdrive-sites
+      - equal:
+          path: spec.tls[0]
+          value:
+            secretName: sites-tls
+            hosts: [rustdrive-sites.example, "*.rustdrive-sites.example"]
+
+  - it: keeps the sites domain off the app Ingress
+    template: templates/ingress-app.yaml
+    set:
+      hosts.app: drive.example.com
+      hosts.sites: rustdrive-sites.example
+      ingress.enabled: true
+      roles.sites.enabled: true
+    asserts:
+      - lengthEqual:
+          path: spec.rules
+          count: 1
+      - equal:
+          path: spec.rules[0].host
+          value: drive.example.com
+
+  - it: renders no sites Ingress while the sites role is off
+    template: templates/ingress-sites.yaml
+    set:
+      hosts.sites: rustdrive-sites.example
+      ingress.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
