@@ -180,6 +180,9 @@ event_kinds! {
     TenantRemotePinningUpdated => "tenant.remote_pinning_updated", Hidden, true;
     AuditAnchoringUpdated => "audit.anchoring_updated", Hidden, true;
     CreditsGranted => "credits.granted", Hidden, true;
+    // Phase 7 (S14): the periodic `audit.verify` singleton found a tenant's chain broken. Names
+    // the tenant's failing sequence and the reason; never in the feed.
+    AuditVerifyFailed => "audit.verify_failed", Hidden, true;
 }
 
 impl fmt::Display for EventKind {
@@ -496,5 +499,13 @@ mod tests {
         assert_eq!(e.payload["name"]["new"], "new");
         assert!(!e.audited);
         assert!(e.audited().audited);
+    }
+
+    #[test]
+    fn audit_verify_failures_are_audited_and_never_in_the_feed() {
+        let kind = EventKind::parse("audit.verify_failed").unwrap();
+        assert_eq!(kind, EventKind::AuditVerifyFailed);
+        assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden);
+        assert!(kind.always_audited());
     }
 }
