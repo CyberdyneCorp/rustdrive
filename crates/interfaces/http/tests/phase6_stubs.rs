@@ -121,15 +121,6 @@ fn storage_operations() -> Vec<Op> {
             "/v1/files/{id}/storage",
             Read,
         ),
-        with_body(
-            op(
-                "archiveFile",
-                Method::POST,
-                "/v1/files/{id}/arweave",
-                Write(Permission::ArweaveUpload),
-            ),
-            json!({"mode": "anchor"}),
-        ),
     ]
 }
 
@@ -174,7 +165,6 @@ fn settings_operations() -> Vec<Op> {
             ),
             json!({"endpoint": "https://pins.example.com", "token": "t", "enabled": true}),
         ),
-        op("getCredits", Method::GET, "/v1/admin/credits", AdminRole),
         op(
             "getAuditAnchoring",
             Method::GET,
@@ -214,14 +204,12 @@ async fn call(op: &Op, token: Option<&str>) -> (StatusCode, Value) {
 }
 
 /// The paths phase 6 adds.
-const PREFIXES: [&str; 8] = [
+const PREFIXES: [&str; 6] = [
     "/v1/files/{fileId}/ipfs",
     "/v1/files/{fileId}/storage",
-    "/v1/files/{fileId}/arweave",
     "/v1/folders/{folderId}/site",
     "/v1/sites",
     "/v1/admin/ipfs",
-    "/v1/admin/credits",
     "/v1/admin/audit/anchoring",
 ];
 
@@ -239,7 +227,7 @@ fn the_table_covers_every_phase_six_operation() {
         .collect();
     let tested: BTreeSet<&str> = operations().iter().map(|op| op.id).collect();
     assert_eq!(tested, documented);
-    assert_eq!(tested.len(), 13);
+    assert_eq!(tested.len(), 11);
 }
 
 #[tokio::test]
