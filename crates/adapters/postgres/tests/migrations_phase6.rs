@@ -5,7 +5,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use rustdrive_application::UnitOfWork;
-use rustdrive_domain::{ConfirmationAction, ConfirmationToken, SubjectId, TenantId, TokenHash};
+use rustdrive_domain::{
+    ConfirmationAction, ConfirmationToken, SubjectId, TenantId, TokenHash, Winston,
+};
 use rustdrive_postgres::{Database, DbSettings, PgUnitOfWork};
 use sqlx::Connection;
 use uuid::Uuid;
@@ -177,7 +179,8 @@ async fn phase_6_migrations_apply_twice_cleanly() {
     for version in [900, 901, 902, 903, 904] {
         assert!(first.contains(&version), "{version} applied: {first:?}");
     }
-    assert!(first.iter().all(|v| !(905..1000).contains(v)), "{first:?}");
+    // W1-CORE owns 0900-0919; wave-2 streams add theirs in their reserved ranges.
+    assert!(first.iter().all(|v| !(905..920).contains(v)), "{first:?}");
     assert_eq!(test.db.migrate().await.unwrap().len(), 0);
     seed(&test.db).await;
     test.drop().await;
@@ -386,6 +389,7 @@ fn token(tenant: TenantId, byte: u8, expires_in: time::Duration) -> Confirmation
         action: ConfirmationAction::ArweaveArchive,
         target: Uuid::from_u128(7),
         params_hash: [3; 32],
+        cost: None,
         expires_at: time::OffsetDateTime::now_utc() + expires_in,
         used_at: None,
     }
@@ -399,7 +403,10 @@ async fn confirmation_tokens_round_trip_are_used_once_and_purged() {
     test.db.migrate().await.unwrap();
     let tenant = TenantId::from_uuid(seed_tenant(&test.db).await);
     let uow = PgUnitOfWork::new(&test.db);
-    let live = token(tenant, 1, time::Duration::minutes(10));
+    let live = ConfirmationToken {
+        cost: Some(Winston::new(1100)),
+        ..token(tenant, 1, time::Duration::minutes(10))
+    };
     let stale = token(tenant, 2, -time::Duration::days(2));
     let mut tx = uow.begin().await.unwrap();
     tx.confirmation_tokens().insert(&live).await.unwrap();
@@ -415,6 +422,9 @@ async fn confirmation_tokens_round_trip_are_used_once_and_purged() {
     assert_eq!(found.params_hash, live.params_hash);
     assert_eq!(found.action, live.action);
     assert_eq!(found.actor, live.actor);
+    assert_eq!(found.cost, live.cost, "the previewed cost is kept");
+    let unpriced = tx.confirmation_tokens().get_for_update(&stale.token_hash);
+    assert_eq!(unpriced.await.unwrap().expect("stored").cost, None);
     let at = time::OffsetDateTime::now_utc();
     assert!(
         tx.confirmation_tokens()

@@ -175,6 +175,27 @@ async fn a_token_binds_the_mode_and_the_version() {
 }
 
 #[tokio::test]
+async fn a_price_change_after_the_estimate_reserves_the_previewed_cost() {
+    let env = Env::new().await;
+    let estimate = env.estimate(ArchiveMode::Full).await;
+    env.world.arweave.set_price_per_byte(3);
+
+    let token = Some(estimate.token.token);
+    let ArchiveOutcome::Started(archive) = env
+        .call(&env.alice, ArchiveMode::Full, token)
+        .await
+        .unwrap()
+    else {
+        panic!("expected an archive");
+    };
+    assert_eq!(archive.cost, estimate.cost, "what the user accepted");
+    let left = Winston::new(1_000_000).checked_sub(estimate.cost).unwrap();
+    assert_eq!(env.balance().await, left);
+    let next = env.estimate(ArchiveMode::Full).await;
+    assert_eq!(next.cost, Winston::new(3 * next.size).with_margin(10));
+}
+
+#[tokio::test]
 async fn the_permission_and_write_access_are_required() {
     let env = Env::new().await;
     let member = env.world.ctx("alice");

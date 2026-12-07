@@ -3,23 +3,26 @@
 //!
 //! Both calls need `rustdrive:write`, `drive.storage.arweave_upload` and write access to the
 //! file (404 when the caller cannot read it, 403 when they can but may not write), then
-//! `arweave.mode` on (503 `unavailable` otherwise). Both price the file's current version the
+//! `arweave.mode` on (503 `unavailable` otherwise). Both size the file's current version the
 //! same way: the bytes the upload sends (the stored ciphertext for `full`, the proof for
-//! `anchor`) at the gateway's price plus `arweave.price_margin_percent`; an item larger than
-//! `arweave.max_item_bytes` is 413.
+//! `anchor`); an item larger than `arweave.max_item_bytes` is 413.
 //!
-//! - Without a token the answer is the estimate and a confirmation token bound to the file,
-//!   its current version, the mode, the size and the cost. Nothing is reserved or uploaded.
-//! - With the token, the figures are computed again and must match what the token was issued
-//!   for (409 `confirmation_invalid` otherwise: a new version or a new price needs a new
-//!   estimate). One transaction redeems the token, reserves the cost from the tenant's credits
-//!   (402 `insufficient_credits` when short, and then nothing is marked or queued), records
-//!   the archive `pending`, queues `arweave.upload` and writes the audited
-//!   `arweave.archive_requested` event.
+//! - Without a token the answer is the estimate: the size at the gateway's price plus
+//!   `arweave.price_margin_percent`, and a confirmation token bound to the file, its current
+//!   version, the mode and the size, which keeps the previewed cost. Nothing is reserved or
+//!   uploaded.
+//! - With the token, the size is computed again and must match what the token was issued for
+//!   (409 `confirmation_invalid` otherwise: a new version needs a new estimate). The price is
+//!   not asked again: the gateway's price moves with the network and exchange rates, and the
+//!   user accepted the previewed cost, which is what is reserved. One transaction redeems the
+//!   token, reserves that cost from the tenant's credits (402 `insufficient_credits` when
+//!   short, and then nothing is marked or queued), records the archive `pending`, queues
+//!   `arweave.upload` and writes the audited `arweave.archive_requested` event.
 //!
 //! [`file_archives`] lists a file's archives with their `shredded` flag for the storage state:
-//! a copy is shredded once its blob's DEK or the tenant KEK that wrapped it is destroyed
-//! (decision C2).
+//! a full copy is shredded once its blob's DEK or the tenant KEK that wrapped it is destroyed
+//! (decision C2). An anchor holds no ciphertext, so shredding does not apply to it: its proof
+//! stays public and verifiable, and its flag is always `false`.
 
 use rustdrive_domain::{
     Access, ArchiveId, ArchiveMode, ArchiveState, ArweaveArchive, Blob, BlobState,
@@ -33,7 +36,6 @@ use super::upload;
 use crate::confirmations::{ConfirmRequest, Confirmations, IssuedToken};
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
-use crate::ports::ArweavePort;
 use crate::publishing::{ArweaveSettings, Publishing};
 use crate::uow::Tx;
 use crate::usecases::{Services, access};
@@ -83,6 +85,8 @@ pub enum ArchiveOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveView {
     pub archive: ArweaveArchive,
+    /// A full archive whose content key was destroyed: the permanent copy can no longer be
+    /// decrypted. Always `false` for an anchor, whose public proof shredding does not erase.
     pub shredded: bool,
 }
 
@@ -116,10 +120,21 @@ pub async fn archive(
     let arweave = publishing.arweave()?;
     let target = load_target(s, ctx.tenant, file).await?;
     let settings = &publishing.arweave_settings;
-    let quote = price(s, &**arweave, settings, &target, input.mode).await?;
+    let size = item_size(s, settings, &target, input.mode).await?;
     match input.confirmation_token {
-        None => estimate(s, publishing, ctx, &target, quote).await,
-        Some(token) => confirm(s, ctx, &target, quote, &token).await,
+        None => {
+            let cost = arweave
+                .price(size)
+                .await?
+                .with_margin(settings.price_margin_percent);
+            let quote = Quote {
+                mode: input.mode,
+                size,
+                cost,
+            };
+            estimate(s, publishing, ctx, &target, quote).await
+        }
+        Some(token) => confirm(s, ctx, &target, input.mode, size, &token).await,
     }
 }
 
@@ -130,9 +145,12 @@ async fn estimate(
     target: &Target,
     quote: Quote,
 ) -> Result<ArchiveOutcome, AppError> {
-    let params = params(target, quote);
+    let params = params(target, quote.mode, quote.size);
     let request = confirm_request(target, &params);
-    let token = publishing.confirmations.issue(s, ctx, &request).await?;
+    let confirmations = &publishing.confirmations;
+    let token = confirmations
+        .issue_priced(s, ctx, &request, quote.cost)
+        .await?;
     let mut tx = s.uow.begin().await?;
     let balance = tx.credits().balance(ctx.tenant).await?;
     drop(tx);
@@ -150,24 +168,33 @@ async fn estimate(
     }))
 }
 
+/// Redeems `token` for an archive of `target` in `mode` sending `size` bytes, and starts it at
+/// the cost the token previewed.
 async fn confirm(
     s: &Services,
     ctx: &RequestContext,
     target: &Target,
-    quote: Quote,
+    mode: ArchiveMode,
+    size: u64,
     token: &str,
 ) -> Result<ArchiveOutcome, AppError> {
     let now = s.clock.now();
-    let params = params(target, quote);
+    let params = params(target, mode, size);
+    let request = confirm_request(target, &params);
+    let mut tx = s.uow.begin().await?;
+    let cost = Confirmations::redeem_priced(&mut *tx, ctx, now, token, &request)
+        .await?
+        // An archive token always keeps its cost; one without is not an estimate's.
+        .ok_or_else(AppError::confirmation_invalid)?;
     let archive = ArweaveArchive {
         id: ArchiveId::from_uuid(s.ids.next()),
         tenant: ctx.tenant,
         node: target.node.id,
         version: target.version.id,
         blob: target.blob.id,
-        mode: quote.mode,
+        mode,
         state: ArchiveState::Pending,
-        cost: quote.cost,
+        cost,
         item_id: None,
         bundle_tx: None,
         confirmations: 0,
@@ -181,10 +208,8 @@ async fn confirm(
         kind: CreditRefKind::Archive,
         id: archive.id.as_uuid(),
     };
-    let mut tx = s.uow.begin().await?;
-    Confirmations::redeem(&mut *tx, ctx, now, token, &confirm_request(target, &params)).await?;
     tx.credits()
-        .reserve(ctx.tenant, quote.cost, reference, Some(&ctx.subject), now)
+        .reserve(ctx.tenant, cost, reference, Some(&ctx.subject), now)
         .await?;
     tx.arweave_archives().insert(&archive).await?;
     let job_id = JobId::from_uuid(s.ids.next());
@@ -229,14 +254,13 @@ async fn load_target(s: &Services, tenant: TenantId, file: NodeId) -> Result<Tar
     })
 }
 
-/// The bytes an archive of `target` in `mode` sends, and their price with the margin.
-async fn price(
+/// The bytes an archive of `target` in `mode` sends; 413 above `arweave.max_item_bytes`.
+async fn item_size(
     s: &Services,
-    arweave: &dyn ArweavePort,
     settings: &ArweaveSettings,
     target: &Target,
     mode: ArchiveMode,
-) -> Result<Quote, AppError> {
+) -> Result<u64, AppError> {
     let size = match mode {
         ArchiveMode::Full => s.blobs.head(&target.blob.object_key).await?.size,
         ArchiveMode::Anchor => {
@@ -252,21 +276,17 @@ async fn price(
             ),
         ));
     }
-    let cost = arweave
-        .price(size)
-        .await?
-        .with_margin(settings.price_margin_percent);
-    Ok(Quote { mode, size, cost })
+    Ok(size)
 }
 
-/// What the token binds: the file, its current version, the mode and the previewed figures.
-fn params(target: &Target, quote: Quote) -> serde_json::Value {
+/// What the token binds: the file, its current version, the mode and the size. The cost is
+/// kept with the token itself ([`Confirmations::issue_priced`]).
+fn params(target: &Target, mode: ArchiveMode, size: u64) -> serde_json::Value {
     json!({
         "fileId": target.node.id.to_string(),
         "versionId": target.version.id.to_string(),
-        "mode": quote.mode.as_str(),
-        "size": quote.size,
-        "cost": quote.cost.to_string(),
+        "mode": mode.as_str(),
+        "size": size,
     })
 }
 
@@ -300,11 +320,14 @@ pub async fn file_archives(
     let archives = tx.arweave_archives().for_file(tenant, file).await?;
     let mut views = Vec::with_capacity(archives.len());
     for archive in archives {
-        let blob = tx.blobs().get(tenant, archive.blob).await?;
-        let shredded = match &blob {
-            Some(blob) => is_shredded(tx, blob).await?,
-            // No blob row: nothing Rustdrive holds can decrypt the copy any more.
-            None => true,
+        let shredded = match archive.mode {
+            ArchiveMode::Full => match tx.blobs().get(tenant, archive.blob).await? {
+                Some(blob) => is_shredded(tx, &blob).await?,
+                // No blob row: nothing Rustdrive holds can decrypt the copy any more.
+                None => true,
+            },
+            // An anchor uploaded no ciphertext: its public proof outlives any key.
+            ArchiveMode::Anchor => false,
         };
         views.push(ArchiveView { archive, shredded });
     }

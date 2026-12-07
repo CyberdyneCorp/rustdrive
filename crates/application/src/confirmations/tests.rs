@@ -188,3 +188,27 @@ async fn the_purge_keeps_tokens_for_a_day_past_expiry() {
     assert_eq!(purge.purge_batch().await.unwrap(), 1);
     assert_eq!(purge.name(), "confirmations.purge");
 }
+
+#[tokio::test]
+async fn a_priced_token_returns_its_cost_once_and_an_unpriced_one_none() {
+    let world = FakeWorld::new();
+    let alice = world.ctx("alice");
+    let params = json!({ "mode": "full", "size": 1000 });
+    let request = archive(Uuid::from_u128(7), &params);
+    let confirmations = Confirmations::default();
+    let cost = Winston::new(1100);
+    let priced = confirmations.issue_priced(&world.services, &alice, &request, cost);
+    let priced = priced.await.unwrap();
+    let plain = confirmations.issue(&world.services, &alice, &request);
+    let plain = plain.await.unwrap();
+
+    let mut tx = world.uow.begin().await.unwrap();
+    let now = world.clock.now();
+    let redeemed = Confirmations::redeem_priced(&mut *tx, &alice, now, &priced.token, &request);
+    assert_eq!(redeemed.await.unwrap(), Some(cost));
+    let redeemed = Confirmations::redeem_priced(&mut *tx, &alice, now, &plain.token, &request);
+    assert_eq!(redeemed.await.unwrap(), None);
+    let again = Confirmations::redeem_priced(&mut *tx, &alice, now, &priced.token, &request);
+    let err = again.await.expect_err("single use");
+    assert_eq!(err.code(), ErrorCode::ConfirmationInvalid);
+}
