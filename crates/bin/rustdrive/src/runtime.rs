@@ -312,6 +312,10 @@ fn run_worker(
     let writer_interval = Duration::from_millis(config.jobs.poll_interval_ms);
     let worker_id = &runner.settings().worker_id;
     let ipfs_heartbeat = wiring::ipfs_node::IpfsHeartbeatLoop::new(config, db, worker_id);
+    let hold = ipfs_heartbeat.as_ref().map_or_else(
+        crate::worker::Hold::none,
+        wiring::ipfs_node::IpfsHeartbeatLoop::hold,
+    );
     tracing::info!(
         worker = %runner.settings().worker_id,
         kinds = runner.registry().limits().len(),
@@ -321,10 +325,12 @@ fn run_worker(
     Ok(async move {
         let stop = lifecycle.stop;
         tokio::join!(
-            crate::worker::run(runner, lock, settings, stop.clone()),
-            wiring::ipfs_node::run_heartbeat(ipfs_heartbeat, stop.clone()),
+            crate::worker::run(runner, lock, settings, hold, stop.clone()),
+            wiring::ipfs_node::run_heartbeat(ipfs_heartbeat.as_ref(), stop.clone()),
             wiring::audit::run_writer(writer, writer_interval, stop),
         );
+        // Only once the drained jobs are done: a draining worker still counts.
+        wiring::ipfs_node::forget_heartbeat(ipfs_heartbeat.as_ref()).await;
         Ok(())
     })
 }
