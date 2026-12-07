@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Health and readiness per role
-Every node SHALL expose `/healthz` (process alive) and `/readyz` (every dependency of its configured roles reachable). Readiness SHALL report each failing dependency by name and SHALL turn not-ready during shutdown drain.
+Every node SHALL expose `/healthz` (process alive) and `/readyz` (every dependency of its configured roles reachable), for every role including those without a public HTTP listener. Readiness SHALL report each failing dependency by name and SHALL turn not-ready during shutdown drain.
 
 #### Scenario: Dependency down
 - **WHEN** Pyloros is unreachable from an API node
@@ -23,11 +23,11 @@ Every request and job SHALL produce an OpenTelemetry trace that spans the API ro
 - **THEN** no span attribute SHALL contain a bearer token, access-key secret, DEK or file bytes
 
 ### Requirement: Metrics
-Each node SHALL expose Prometheus metrics on a separate port, including: request rate, errors and latency per route; encrypted bytes/s in and out per node; job queue depth, age and outcomes per kind; ReBAC check latency and cache hit rate; SSE connections; webhook delivery outcomes; hook run outcomes and duration; leader lease holder per singleton task; GC counters; and database pool usage.
+Each node SHALL expose Prometheus metrics on a separate port, including: request rate, errors and latency per route; bytes in and out per node and interface through the encryption pipeline; job queue depth, age and outcomes per kind; ReBAC check latency and cache hit rate; SSE connections; webhook delivery outcomes; hook run outcomes and duration; leader lease holder per singleton task; GC counters; and database pool usage.
 
 #### Scenario: Throughput metric
 - **WHEN** a client downloads a 1 GB file through node A
-- **THEN** node A's outbound encrypted-bytes counter SHALL increase by at least 1 GB
+- **THEN** node A's outbound bytes counter SHALL increase by at least 1 GB
 
 ### Requirement: Structured logs and error reporting
 Logs SHALL be JSON with timestamp, level, role, node, tenant ID, trace ID and request ID, and SHALL NOT include tokens, secrets or file content. Unhandled errors and panics SHALL be reported to the configured error tracker with the trace ID and with personal data scrubbed.
