@@ -13,3 +13,6 @@ pub mod anchor_file;
 pub mod archive;
 pub mod poll;
 pub mod upload;
+
+#[cfg(test)]
+mod tests;

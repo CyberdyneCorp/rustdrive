@@ -20,6 +20,7 @@ pub fn publishing(config: &Config) -> anyhow::Result<Publishing> {
         remote_pinning: remote_pinning(config)?,
         arweave: arweave(config)?,
         confirmations: config.publishing.confirmations(),
+        arweave_settings: config.arweave.settings(),
     })
 }
 

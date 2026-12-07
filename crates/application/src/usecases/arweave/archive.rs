@@ -1,1 +1,321 @@
-//! The estimate and the confirmed archive (W2-ARCHIVE, task 3.3).
+//! `POST /v1/files/{fileId}/arweave`: the estimate, then the confirmed archive (task 3.3;
+//! decisions C3, C8, C10 and C12).
+//!
+//! Both calls need `rustdrive:write`, `drive.storage.arweave_upload` and write access to the
+//! file (404 when the caller cannot read it, 403 when they can but may not write), then
+//! `arweave.mode` on (503 `unavailable` otherwise). Both price the file's current version the
+//! same way: the bytes the upload sends (the stored ciphertext for `full`, the proof for
+//! `anchor`) at the gateway's price plus `arweave.price_margin_percent`; an item larger than
+//! `arweave.max_item_bytes` is 413.
+//!
+//! - Without a token the answer is the estimate and a confirmation token bound to the file,
+//!   its current version, the mode, the size and the cost. Nothing is reserved or uploaded.
+//! - With the token, the figures are computed again and must match what the token was issued
+//!   for (409 `confirmation_invalid` otherwise: a new version or a new price needs a new
+//!   estimate). One transaction redeems the token, reserves the cost from the tenant's credits
+//!   (402 `insufficient_credits` when short, and then nothing is marked or queued), records
+//!   the archive `pending`, queues `arweave.upload` and writes the audited
+//!   `arweave.archive_requested` event.
+//!
+//! [`file_archives`] lists a file's archives with their `shredded` flag for the storage state:
+//! a copy is shredded once its blob's DEK or the tenant KEK that wrapped it is destroyed
+//! (decision C2).
+
+use rustdrive_domain::{
+    Access, ArchiveId, ArchiveMode, ArchiveState, ArweaveArchive, Blob, BlobState,
+    ConfirmationAction, CreditRef, CreditRefKind, EventKind, JobId, KekState, NewEvent, Node,
+    NodeId, NodeKind, Permission, Scope, TenantId, Version, Winston,
+};
+use serde_json::json;
+
+use super::anchor_file::AnchorProof;
+use super::upload;
+use crate::confirmations::{ConfirmRequest, Confirmations, IssuedToken};
+use crate::context::RequestContext;
+use crate::error::{AppError, ErrorCode};
+use crate::ports::ArweavePort;
+use crate::publishing::{ArweaveSettings, Publishing};
+use crate::uow::Tx;
+use crate::usecases::{Services, access};
+
+/// What the user accepts with a full archive.
+pub const FULL_NOTICE: &str = "Arweave storage is permanent: this upload can never be deleted. \
+Only the encrypted content is uploaded; destroying its key (crypto-shredding) makes the copy \
+unreadable but does not remove it.";
+
+/// What the user accepts with an anchor-only archive.
+pub const ANCHOR_NOTICE: &str = "Arweave storage is permanent: this proof can never be deleted. \
+It holds the SHA-256 of the file's content, its size, type and the time, and no file bytes; \
+anyone who has the same file can confirm that it was anchored.";
+
+/// What the caller asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveInput {
+    pub mode: ArchiveMode,
+    /// The estimate's token; `None` asks for the estimate.
+    pub confirmation_token: Option<String>,
+}
+
+/// The estimate and the token that confirms it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Estimate {
+    pub mode: ArchiveMode,
+    /// Bytes uploaded.
+    pub size: u64,
+    /// Reserved on confirmation, margin included.
+    pub cost: Winston,
+    /// The tenant's balance now.
+    pub balance: Winston,
+    pub notice: &'static str,
+    pub token: IssuedToken,
+}
+
+/// What [`archive`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchiveOutcome {
+    /// No token: the estimate (200).
+    Estimate(Estimate),
+    /// A valid token: the archive, `pending` (202).
+    Started(ArweaveArchive),
+}
+
+/// One archive and whether its copy can still be decrypted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveView {
+    pub archive: ArweaveArchive,
+    pub shredded: bool,
+}
+
+/// The file version an archive is for.
+struct Target {
+    node: Node,
+    version: Version,
+    blob: Blob,
+}
+
+/// What an archive of a target sends and costs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Quote {
+    mode: ArchiveMode,
+    size: u64,
+    cost: Winston,
+}
+
+/// Estimates or (with the estimate's token) starts an archive of `file`'s current version.
+pub async fn archive(
+    s: &Services,
+    publishing: &Publishing,
+    ctx: &RequestContext,
+    file: NodeId,
+    input: ArchiveInput,
+) -> Result<ArchiveOutcome, AppError> {
+    ctx.require_scope(Scope::Write)?;
+    let operation = Some("arweave.archive");
+    access::require_permission_for(s, ctx, Permission::ArweaveUpload, operation).await?;
+    access::authorize_node_for(s, ctx, file, Access::Write, operation).await?;
+    let arweave = publishing.arweave()?;
+    let target = load_target(s, ctx.tenant, file).await?;
+    let settings = &publishing.arweave_settings;
+    let quote = price(s, &**arweave, settings, &target, input.mode).await?;
+    match input.confirmation_token {
+        None => estimate(s, publishing, ctx, &target, quote).await,
+        Some(token) => confirm(s, ctx, &target, quote, &token).await,
+    }
+}
+
+async fn estimate(
+    s: &Services,
+    publishing: &Publishing,
+    ctx: &RequestContext,
+    target: &Target,
+    quote: Quote,
+) -> Result<ArchiveOutcome, AppError> {
+    let params = params(target, quote);
+    let request = confirm_request(target, &params);
+    let token = publishing.confirmations.issue(s, ctx, &request).await?;
+    let mut tx = s.uow.begin().await?;
+    let balance = tx.credits().balance(ctx.tenant).await?;
+    drop(tx);
+    let notice = match quote.mode {
+        ArchiveMode::Full => FULL_NOTICE,
+        ArchiveMode::Anchor => ANCHOR_NOTICE,
+    };
+    Ok(ArchiveOutcome::Estimate(Estimate {
+        mode: quote.mode,
+        size: quote.size,
+        cost: quote.cost,
+        balance,
+        notice,
+        token,
+    }))
+}
+
+async fn confirm(
+    s: &Services,
+    ctx: &RequestContext,
+    target: &Target,
+    quote: Quote,
+    token: &str,
+) -> Result<ArchiveOutcome, AppError> {
+    let now = s.clock.now();
+    let params = params(target, quote);
+    let archive = ArweaveArchive {
+        id: ArchiveId::from_uuid(s.ids.next()),
+        tenant: ctx.tenant,
+        node: target.node.id,
+        version: target.version.id,
+        blob: target.blob.id,
+        mode: quote.mode,
+        state: ArchiveState::Pending,
+        cost: quote.cost,
+        item_id: None,
+        bundle_tx: None,
+        confirmations: 0,
+        requested_by: ctx.subject.clone(),
+        failed_reason: None,
+        created_at: now,
+        submitted_at: None,
+        updated_at: now,
+    };
+    let reference = CreditRef {
+        kind: CreditRefKind::Archive,
+        id: archive.id.as_uuid(),
+    };
+    let mut tx = s.uow.begin().await?;
+    Confirmations::redeem(&mut *tx, ctx, now, token, &confirm_request(target, &params)).await?;
+    tx.credits()
+        .reserve(ctx.tenant, quote.cost, reference, Some(&ctx.subject), now)
+        .await?;
+    tx.arweave_archives().insert(&archive).await?;
+    let job_id = JobId::from_uuid(s.ids.next());
+    tx.jobs().enqueue(&upload::job(job_id, &archive)).await?;
+    tx.events()
+        .append(&requested_event(target, &archive))
+        .await?;
+    tx.commit().await?;
+    Ok(ArchiveOutcome::Started(archive))
+}
+
+/// The file, its current version and that version's blob, which must still be readable.
+async fn load_target(s: &Services, tenant: TenantId, file: NodeId) -> Result<Target, AppError> {
+    let mut tx = s.uow.begin().await?;
+    let node = tx
+        .tree()
+        .get(tenant, file)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    if node.kind != NodeKind::File {
+        return Err(AppError::invalid("only files can be archived"));
+    }
+    let current = node.current_version.ok_or_else(AppError::not_found)?;
+    let version = tx
+        .version_history()
+        .get(tenant, current)
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    let blob = tx.blobs().get(tenant, version.blob).await?.ok_or_else(|| {
+        AppError::internal(format!("blob {} of a version is missing", version.blob))
+    })?;
+    if is_shredded(&mut *tx, &blob).await? {
+        return Err(AppError::new(
+            ErrorCode::ContentDestroyed,
+            "the content's key was destroyed",
+        ));
+    }
+    Ok(Target {
+        node,
+        version,
+        blob,
+    })
+}
+
+/// The bytes an archive of `target` in `mode` sends, and their price with the margin.
+async fn price(
+    s: &Services,
+    arweave: &dyn ArweavePort,
+    settings: &ArweaveSettings,
+    target: &Target,
+    mode: ArchiveMode,
+) -> Result<Quote, AppError> {
+    let size = match mode {
+        ArchiveMode::Full => s.blobs.head(&target.blob.object_key).await?.size,
+        ArchiveMode::Anchor => {
+            AnchorProof::encoded_len(target.version.size, &target.version.mime_type)?
+        }
+    };
+    if size > settings.max_item_bytes {
+        return Err(AppError::new(
+            ErrorCode::PayloadTooLarge,
+            format!(
+                "the archive would be {size} bytes; at most {} are allowed",
+                settings.max_item_bytes
+            ),
+        ));
+    }
+    let cost = arweave
+        .price(size)
+        .await?
+        .with_margin(settings.price_margin_percent);
+    Ok(Quote { mode, size, cost })
+}
+
+/// What the token binds: the file, its current version, the mode and the previewed figures.
+fn params(target: &Target, quote: Quote) -> serde_json::Value {
+    json!({
+        "fileId": target.node.id.to_string(),
+        "versionId": target.version.id.to_string(),
+        "mode": quote.mode.as_str(),
+        "size": quote.size,
+        "cost": quote.cost.to_string(),
+    })
+}
+
+fn confirm_request<'a>(target: &Target, params: &'a serde_json::Value) -> ConfirmRequest<'a> {
+    ConfirmRequest {
+        action: ConfirmationAction::ArweaveArchive,
+        target: target.node.id.as_uuid(),
+        params,
+    }
+}
+
+fn requested_event(target: &Target, archive: &ArweaveArchive) -> NewEvent {
+    NewEvent::new(
+        archive.tenant,
+        EventKind::ArweaveArchiveRequested,
+        Some(archive.requested_by.clone()),
+    )
+    .node(&target.node)
+    .field("archiveId", archive.id.to_string())
+    .field("versionId", archive.version.to_string())
+    .field("mode", archive.mode.as_str())
+    .field("cost", archive.cost.to_string())
+}
+
+/// `file`'s archives, newest first, each with whether its copy is shredded.
+pub async fn file_archives(
+    tx: &mut dyn Tx,
+    tenant: TenantId,
+    file: NodeId,
+) -> Result<Vec<ArchiveView>, AppError> {
+    let archives = tx.arweave_archives().for_file(tenant, file).await?;
+    let mut views = Vec::with_capacity(archives.len());
+    for archive in archives {
+        let blob = tx.blobs().get(tenant, archive.blob).await?;
+        let shredded = match &blob {
+            Some(blob) => is_shredded(tx, blob).await?,
+            // No blob row: nothing Rustdrive holds can decrypt the copy any more.
+            None => true,
+        };
+        views.push(ArchiveView { archive, shredded });
+    }
+    Ok(views)
+}
+
+/// Whether `blob`'s DEK, or the tenant KEK that wrapped it, was destroyed.
+pub async fn is_shredded(tx: &mut dyn Tx, blob: &Blob) -> Result<bool, AppError> {
+    if blob.state == BlobState::Destroyed || blob.wrapped_dek.is_none() {
+        return Ok(true);
+    }
+    let kek = tx.tenants().kek(blob.tenant, blob.kek_version).await?;
+    Ok(kek.is_none_or(|k| k.state == KekState::Destroyed))
+}
