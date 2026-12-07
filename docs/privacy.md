@@ -16,7 +16,7 @@ Encryption keys never leave Rustdrive: they are not pinned, archived, logged or 
 
 ## Erasure (right to be forgotten)
 
-Copies on Arweave are permanent and IPFS copies may be kept by other nodes; Rustdrive cannot delete them. Rustdrive meets erasure requests for encrypted copies by **crypto-shredding**: an administrator destroys the data key (DEK) of the affected version, or every key of the tenant ([keys.md](keys.md)). Because the keys exist only inside Rustdrive, the permanent ciphertext then cannot be decrypted by Rustdrive or by anyone else. After a shred, downloads answer 410 Gone and the file's storage state reports its IPFS and Arweave copies as `shredded` ([storage/arweave.md](storage/arweave.md)).
+Copies on Arweave are permanent and IPFS copies may be kept by other nodes; Rustdrive cannot delete them. Rustdrive meets erasure requests for encrypted copies by **crypto-shredding**: an administrator destroys the data key (DEK) of the affected version, or every key of the tenant ([keys.md](keys.md)). Because the keys exist only inside Rustdrive, the permanent ciphertext then cannot be decrypted by Rustdrive or by anyone else. After a shred, downloads answer 410 Gone and the file's storage state reports its IPFS copies and full Arweave archives as `shredded` (anchor-only proofs are not: shredding does not remove them) ([storage/arweave.md](storage/arweave.md)).
 
 Two cases are not covered by crypto-shredding, and users are told so before they confirm:
 

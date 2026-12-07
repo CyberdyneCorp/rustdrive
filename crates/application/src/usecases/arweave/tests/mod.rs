@@ -6,6 +6,7 @@
 mod archive;
 mod credits;
 mod jobs;
+mod reconcile;
 
 use bytes::Bytes;
 use rustdrive_domain::{

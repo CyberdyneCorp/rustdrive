@@ -16,10 +16,13 @@
 //! 3. **Record**: the archive becomes `submitted` with its item and bundle IDs, and the first
 //!    `arweave.poll` job is queued `arweave.poll_interval_seconds` later.
 //!
-//! A gateway or bundler error retries the job with the queue's backoff. On the kind's last
-//! attempt the archive fails (`upload_failed`) and its credits are refunded, so no archive
-//! stays `pending` without a job. A job that dies after the submission but before recording
-//! submits again on its next run: the upload is at least once.
+//! A gateway or bundler error retries the job with the queue's backoff. When the handler
+//! fails on the kind's last attempt the archive fails (`upload_failed`) and its credits are
+//! refunded. A job that dies without its handler finishing (a worker crash on the last
+//! attempt, which the queue dead-letters when the lease expires) leaves the archive `pending`
+//! with no job: the `arweave.reconcile` singleton ([`super::reconcile`]) fails and refunds it.
+//! A job that dies after the submission but before recording submits again on its next run:
+//! the upload is at least once.
 
 use std::sync::Arc;
 

@@ -189,4 +189,36 @@ impl ArweaveArchiveRepo for PgTx {
         .map_err(db_err)?;
         Ok(done.rows_affected() == 1)
     }
+
+    async fn orphaned(
+        &mut self,
+        before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<ArweaveArchive>, AppError> {
+        let rows = sqlx::query_as!(
+            Row,
+            r#"SELECT a.tenant_id, a.id, a.node_id, a.version_id, a.blob_id, a.mode, a.state,
+                      a.cost, a.item_id, a.bundle_tx, a.confirmations, a.requested_by,
+                      a.failed_reason, a.created_at, a.submitted_at, a.updated_at
+               FROM arweave_archives a
+               WHERE a.state IN ('pending', 'submitted') AND a.updated_at < $1
+                 AND NOT EXISTS (
+                     SELECT 1 FROM jobs j
+                     WHERE j.tenant_id = a.tenant_id
+                       AND j.state IN ('queued', 'running')
+                       AND ((j.kind = 'arweave.upload'
+                             AND j.payload->>'archive' = a.id::text)
+                            OR (j.kind = 'arweave.poll'
+                                AND j.payload->>'ref' = 'arweave_archive'
+                                AND j.payload->>'id' = a.id::text)))
+               ORDER BY a.updated_at, a.id
+               LIMIT $2"#,
+            before,
+            i64::from(limit),
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        rows.into_iter().map(ArweaveArchive::try_from).collect()
+    }
 }

@@ -2,7 +2,7 @@
 //! [`crate::uow::Tx::arweave_archives`]; the Postgres adapter is W2-ARCHIVE's.
 
 use async_trait::async_trait;
-use rustdrive_domain::{ArchiveId, ArweaveArchive, NodeId, TenantId};
+use rustdrive_domain::{ArchiveId, ArweaveArchive, NodeId, TenantId, Timestamp};
 
 use crate::error::AppError;
 
@@ -33,4 +33,15 @@ pub trait ArweaveArchiveRepo: Send {
     /// Replaces the mutable fields (state, item and bundle IDs, confirmations, failure
     /// reason, `submitted_at`, `updated_at`). Returns whether the row exists.
     async fn update(&mut self, archive: &ArweaveArchive) -> Result<bool, AppError>;
+
+    /// Archives still `pending` or `submitted`, last updated before `before`, that no queued
+    /// or running job names: neither `arweave.upload` (payload `archive`) nor `arweave.poll`
+    /// (payload `ref` = `arweave_archive`, `id`). Their job died, e.g. dead-lettered when its
+    /// lease expired on its last attempt (the `arweave.reconcile` singleton). Across tenants,
+    /// oldest first, at most `limit`.
+    async fn orphaned(
+        &mut self,
+        before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<ArweaveArchive>, AppError>;
 }

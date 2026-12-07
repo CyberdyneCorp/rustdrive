@@ -253,6 +253,22 @@ async fn a_shredded_version_reports_its_archive_shredded() {
 }
 
 #[tokio::test]
+async fn a_shredded_anchor_is_not_reported_shredded() {
+    let env = Env::new().await;
+    env.archive(ArchiveMode::Anchor).await;
+    env.run_uploads().await;
+    env.world.arweave.confirm(&submission_of(&env), 1);
+    env.run_polls().await;
+    shred(&env).await;
+
+    let (tenant, node) = (env.world.tenant(), env.file.node.id);
+    let mut tx = env.world.services.uow.begin().await.unwrap();
+    let views = file_archives(&mut *tx, tenant, node).await.unwrap();
+    assert_eq!(views[0].archive.mode, ArchiveMode::Anchor);
+    assert!(!views[0].shredded, "the public proof outlives the key");
+}
+
+#[tokio::test]
 async fn polls_of_other_submissions_are_refused_until_their_stream_lands() {
     let env = Env::new().await;
     env.archive(ArchiveMode::Full).await;
@@ -283,9 +299,10 @@ fn decide_confirms_at_the_threshold_and_fails_past_the_window() {
         decide(two, at, late, &settings).unwrap(),
         PollDecision::Confirmed(2)
     );
+    // Mined but short of the threshold: already permanent, so it never fails.
     assert_eq!(
         decide(one, at, late, &settings).unwrap(),
-        PollDecision::Failed
+        PollDecision::Wait(1)
     );
     let pending = Some(ItemStatus::Pending);
     assert_eq!(
@@ -296,6 +313,13 @@ fn decide_confirms_at_the_threshold_and_fails_past_the_window() {
         decide(None, at, at, &settings).unwrap(),
         PollDecision::Wait(0)
     );
+    for unmined in [pending, Some(ItemStatus::NotFound), None] {
+        assert_eq!(
+            decide(unmined, at, late, &settings).unwrap(),
+            PollDecision::Failed,
+            "{unmined:?}"
+        );
+    }
 }
 
 async fn shred(env: &Env) {

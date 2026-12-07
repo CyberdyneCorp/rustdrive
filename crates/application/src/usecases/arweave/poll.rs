@@ -8,8 +8,11 @@
 //!
 //! - at `arweave.confirmations` the archive is `confirmed` with the confirmations seen, its
 //!   reservation is settled and the audited `arweave.confirmed` event is written;
-//! - past `arweave.confirm_window_hours` after submission it is `failed` (`not_confirmed`), its
-//!   reservation refunded and the audited `arweave.failed` event written;
+//! - past `arweave.confirm_window_hours` after submission, if the gateway shows no mined item
+//!   (not found, pending, or not reachable), it is `failed` (`not_confirmed`), its reservation
+//!   refunded and the audited `arweave.failed` event written. An item mined with fewer
+//!   confirmations than the threshold is already permanent and paid for by the wallet: it
+//!   keeps waiting, since its confirmations only grow;
 //! - otherwise the confirmations seen are recorded and the next poll is queued
 //!   `arweave.poll_interval_seconds` later; the job itself succeeds.
 //!
@@ -47,7 +50,8 @@ pub enum PollDecision {
 }
 
 /// Decides from one status answer (`None` when the gateway could not be asked) whether a
-/// submission made at `submitted_at` is confirmed, failed or still waiting at `now`.
+/// submission made at `submitted_at` is confirmed, failed or still waiting at `now`. Only an
+/// item the gateway does not show mined fails past the window.
 pub fn decide(
     status: Option<ItemStatus>,
     submitted_at: Timestamp,
@@ -61,7 +65,7 @@ pub fn decide(
     if seen >= settings.confirmations {
         return Ok(PollDecision::Confirmed(seen));
     }
-    if now >= after(submitted_at, settings.confirm_window)? {
+    if seen == 0 && now >= after(submitted_at, settings.confirm_window)? {
         return Ok(PollDecision::Failed);
     }
     Ok(PollDecision::Wait(seen))

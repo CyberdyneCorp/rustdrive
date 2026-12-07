@@ -231,6 +231,8 @@ async fn every_phase_6_table_is_tenant_scoped() {
     assert_eq!(
         unscoped,
         [
+            // The `arweave.reconcile` singleton scans open archives across tenants.
+            "arweave_archives_open",
             // Looked up by hash before the tenant is known; purged across tenants.
             "confirmation_tokens_expiry",
             "confirmation_tokens_pkey",
