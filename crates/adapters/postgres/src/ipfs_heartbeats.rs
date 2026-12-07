@@ -8,7 +8,8 @@
 //! installation-wide (no tenant) and holds no secret.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use rustdrive_application::{AppError, HealthProbe, ProbeError};
@@ -22,6 +23,9 @@ use crate::error::db_err;
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 /// How long a beat counts as a running worker.
 pub const SEEN_WINDOW: Duration = Duration::from_secs(60);
+/// How long the api's `ipfs` probe lets a problem last before failing: two beats, so a brief
+/// overlap (a worker replaced) does not take the api out of rotation.
+pub const READINESS_GRACE: Duration = Duration::from_secs(30);
 /// Rows of workers gone this long are deleted by the next beat of any worker.
 const FORGET_AFTER: Duration = Duration::from_hours(24);
 
@@ -136,12 +140,16 @@ pub fn topology_problem(
     })
 }
 
-/// The `ipfs` readiness probe: fails while [`topology_problem`] finds one.
+/// The `ipfs` readiness probe: fails while [`topology_problem`] finds one, once it has
+/// lasted the probe's grace.
 #[derive(Debug, Clone)]
 pub struct IpfsTopologyProbe {
     heartbeats: PgIpfsHeartbeats,
     mode: IpfsMode,
     own: Option<String>,
+    grace: Duration,
+    /// When the checks first found the current problem.
+    since: Arc<Mutex<Option<Instant>>>,
 }
 
 impl IpfsTopologyProbe {
@@ -151,7 +159,27 @@ impl IpfsTopologyProbe {
             heartbeats,
             mode,
             own,
+            grace: Duration::ZERO,
+            since: Arc::default(),
         }
+    }
+
+    /// Fails [`HealthProbe::check`] only once a problem was found for `grace` (none by
+    /// default). [`Self::problem`] answers at once.
+    #[must_use]
+    pub fn with_grace(mut self, grace: Duration) -> Self {
+        self.grace = grace;
+        self
+    }
+
+    /// Whether a problem found now has lasted the grace; `false` clears the record.
+    fn lasted(&self, found: bool) -> bool {
+        let mut since = self.since.lock().unwrap_or_else(PoisonError::into_inner);
+        if !found {
+            *since = None;
+            return false;
+        }
+        since.get_or_insert_with(Instant::now).elapsed() >= self.grace
     }
 
     /// The problem, if any; `Err` when the heartbeats cannot be read.
@@ -172,8 +200,12 @@ impl HealthProbe for IpfsTopologyProbe {
 
     async fn check(&self) -> Result<(), ProbeError> {
         match self.problem().await {
-            Ok(None) => Ok(()),
-            Ok(Some(problem)) => Err(ProbeError(problem)),
+            Ok(Some(problem)) if self.lasted(true) => Err(ProbeError(problem)),
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => {
+                self.lasted(false);
+                Ok(())
+            }
             Err(err) => Err(ProbeError(format!("ipfs heartbeats: {}", err.detail()))),
         }
     }

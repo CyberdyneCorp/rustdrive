@@ -60,8 +60,8 @@ pub use authz::PgAuthz;
 pub use db::{Database, DbError, DbSettings, MIGRATOR, SchemaStatus};
 pub use event_bus::PgEventBus;
 pub use ipfs_heartbeats::{
-    HEARTBEAT_INTERVAL, IpfsHeartbeat, IpfsTopologyProbe, PgIpfsHeartbeats, SEEN_WINDOW,
-    topology_problem,
+    HEARTBEAT_INTERVAL, IpfsHeartbeat, IpfsTopologyProbe, PgIpfsHeartbeats, READINESS_GRACE,
+    SEEN_WINDOW, topology_problem,
 };
 pub use rate_limits::PgRateLimiter;
 pub use search::PgSearchIndex;

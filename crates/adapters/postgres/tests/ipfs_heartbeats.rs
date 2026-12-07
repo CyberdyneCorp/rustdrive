@@ -103,9 +103,21 @@ async fn two_sidecar_workers_fail_readiness_naming_the_cluster_and_one_passes() 
     assert_eq!(api.name(), "ipfs");
     assert!(api.check().await.is_err());
 
+    // With a grace, the api fails only once the problem lasted it.
+    let patient = IpfsTopologyProbe::new(PgIpfsHeartbeats::new(&t.db), IpfsMode::Sidecar, None)
+        .with_grace(std::time::Duration::from_millis(200));
+    patient.check().await.unwrap();
+    assert!(patient.problem().await.unwrap().is_some(), "found at once");
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    assert!(patient.check().await.is_err(), "lasted the grace");
+
     // The second worker stops cleanly: readiness is back.
     beats.forget("w2").await.unwrap();
     probe(&t.db, IpfsMode::Sidecar, "w1").check().await.unwrap();
+    patient.check().await.unwrap();
+    // A new overlap starts the grace again.
+    beats.beat(&beat("w3", IpfsMode::Sidecar)).await.unwrap();
+    patient.check().await.unwrap();
     t.drop().await;
 }
 
