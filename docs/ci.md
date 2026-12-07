@@ -166,3 +166,17 @@ Phase 5's exit gate on served nodes (tasks 1.5 and 7.1), without Pyloros or any 
 | `tests/events/gate.sh` | `serve --role hooks` as its own process with nothing but its `hooks.*` settings, and an `api,worker,s3,dav` node calling it. The `reject-executables` example is uploaded, tested and bound: an ELF file is rejected with the hook's reason through REST (422 `hook_rejected`), S3 `PutObject` with aws-cli (`AccessDenied`) and WebDAV `PUT` (403, the reason as the body), a text file passes through each, the drive holds only the three text files, and the run history shows three rejections and three acceptances. With a change stream open, the node holds exactly one `LISTEN` backend. A webhook then delivers a `file.created` to `tests/events/receiver.py`, which verifies it with the receiver example of [api/webhooks.md](api/webhooks.md#verifying-a-delivery) and answers 204; the delivery log shows it `succeeded`. This node alone turns the egress development overrides on, for the local receiver |
 
 aws-cli comes from `tests/s3/requirements.txt` (pinned with every dependency by hash) and, like the hook component, is built in `.compat/`, outside the `target/` the Rust cache restores.
+
+## `gc.yml` (every pull request and push to `main`)
+
+Blob GC (phase 7, tasks 2.1, 2.3, 2.6 and the mechanics of 2.2). The `blob.gc` and `blob.reconcile` singletons are not wired into `serve` yet, so the job runs their component tests by name (`scripts/run_named_tests.sh`) in the `blob_gc` suites of `rustdrive-postgres` and `rustdrive-rustfs`, against a PostgreSQL service and RustFS:
+
+| Step | What it proves |
+| --- | --- |
+| Marking, back-fill, constraints, migration order | The trigger of migration 1000 marks a blob when its count drops to zero (keeping an earlier mark), unmarks it and stamps `gc_revived_at` on a dedup hit, and refuses a new reference to a `collecting` blob with `conflict`; existing zero rows are marked by the back-fill; the DEK rule per state holds and only active rows hold object keys; a lower-numbered migration merged after 1000 still applies, and a second run applies nothing |
+| Sweep | Blobs are kept within the grace period and collected after it, shredded ones too; an object that an active blob of the same content names stays while the collected row goes; a dry run lists blobs and bytes and changes nothing |
+| Races, two connections | A sweep running between an upload's copy and its object-key lock is repaired by the recopy under the lock; a sweep after the upload's lock waits and keeps the object; an upload waiting on the sweep's lock copies again after the delete; a dedup hit and a claim never both win |
+| Reconciliation | Over PostgreSQL rows: orphans are recorded and deleted only after the grace period, a staging object an `uploads` row names is never deleted, a missing object is reported and its row kept, and a dry run deletes nothing |
+| RustFS | `rustdrive-rustfs`'s `blob_gc` (rows in the in-memory fakes): the sweep deletes a collected blob's object in the bucket, and reconciliation walks the tenant's prefixes in pages of two in the backend's listing order, reports the missing object across page boundaries, deletes both orphans after the grace period and keeps every named object |
+
+The fake-backed tests in `rustdrive-application` (`content::gc`: every order of a sweep and an upload of the same content, and the recopy in each new-blob path) run last, and in `ci.yml`'s workspace test too.
