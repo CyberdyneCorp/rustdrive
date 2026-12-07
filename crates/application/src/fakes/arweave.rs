@@ -174,6 +174,7 @@ fn manifest(paths: &[(String, ArweaveId)], options: &ManifestOptions) -> Bytes {
         "paths": entries,
     });
     let fallback = paths.iter().find(|(p, _)| p == index).map(|(_, id)| id);
+    // `submit_site` refuses an index outside the files, as the adapter does.
     if let (true, Some(id)) = (options.fallback, fallback) {
         value["fallback"] = serde_json::json!({ "id": id.as_str() });
     }
@@ -205,6 +206,11 @@ impl ArweavePort for FakeArweave {
         files: Vec<SiteItem>,
         options: ManifestOptions,
     ) -> Result<SiteSubmission, AppError> {
+        if !files.iter().any(|f| f.path == options.index) {
+            return Err(AppError::invalid(
+                "the site's index is not one of its files",
+            ));
+        }
         let mut ids = Vec::with_capacity(files.len() + 1);
         let mut paths = Vec::with_capacity(files.len());
         for file in files {

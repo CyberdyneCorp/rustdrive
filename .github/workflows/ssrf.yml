@@ -29,7 +29,7 @@ env:
   RUSTDRIVE_EGRESS__ALLOW_PRIVATE_TARGETS: "false"
   RUSTDRIVE_EGRESS__ALLOW_HTTP: "false"
   # The egress guard's own suite has this many `ssrf_*` tests; fewer means some stopped running.
-  SSRF_MIN_EGRESS_TESTS: "27"
+  SSRF_MIN_EGRESS_TESTS: "32"
 
 jobs:
   ssrf:

@@ -113,12 +113,13 @@ async fn arlocal_a_direct_submission_is_mined_fetched_and_found_by_tag() {
     let items = vec![
         item(&run, "small", b"{\"seq\":1}"),
         item(&run, "large", &large),
+        item(&run, "after", b"{\"seq\":3}"),
     ];
     let price = adapter.price(1000).await.unwrap();
     assert!(price.get() > 0);
 
     let submission = adapter.submit(items).await.unwrap();
-    assert_eq!(submission.item_ids.len(), 2);
+    assert_eq!(submission.item_ids.len(), 3);
     let bundle = submission
         .bundle_tx
         .clone()
@@ -130,8 +131,11 @@ async fn arlocal_a_direct_submission_is_mined_fetched_and_found_by_tag() {
     assert!(mine_until_confirmed(&adapter, &url, &submission, 1).await >= 1);
     assert_ne!(bundle, submission.item_ids[0]);
 
+    // Both small items read back, the second one past the large item in the bundle.
     let small = fetch_eventually(&adapter, &submission.item_ids[0]).await;
     assert_eq!(&small[..], b"{\"seq\":1}");
+    let after = fetch_eventually(&adapter, &submission.item_ids[2]).await;
+    assert_eq!(&after[..], b"{\"seq\":3}");
     let query = ItemQuery {
         tags: vec![
             Tag::new("App-Name", "Rustdrive"),
@@ -140,7 +144,7 @@ async fn arlocal_a_direct_submission_is_mined_fetched_and_found_by_tag() {
         owner: adapter.wallet_address().unwrap(),
         after: None,
     };
-    let page = query_eventually(&adapter, &query, 2).await;
+    let page = query_eventually(&adapter, &query, 3).await;
     let mut found: Vec<_> = page.items.iter().map(|i| i.id.clone()).collect();
     found.sort();
     let mut expected = submission.item_ids.clone();
@@ -256,7 +260,8 @@ async fn arlocal_data_items_verify_with_arbundles() {
 }
 
 /// What W2-SITES-BUILD builds on: files and their path manifest in one submission. arlocal
-/// serves a manifest's index at the manifest's ID (and `<manifest>/<path>`, which task 5.5
+/// (which has no `/raw`, so `fetch_item` falls back to `/{id}`) serves a manifest's index at
+/// the manifest's ID (and `<manifest>/<path>`, which task 5.5
 /// checks); it unbundles after the bundle is posted, so the read is retried briefly.
 #[tokio::test]
 async fn arlocal_a_site_submission_carries_its_manifest() {
@@ -283,8 +288,8 @@ async fn arlocal_a_site_submission_carries_its_manifest() {
         fallback: true,
     };
     let site = adapter.submit_site(files, options).await.unwrap();
-    assert_eq!(site.files.item_ids.len(), 2);
-    assert!(!site.files.item_ids.contains(&site.manifest_id));
+    assert_eq!(site.files.item_ids.len(), 3, "two files, then the manifest");
+    assert_eq!(site.files.item_ids.last(), Some(&site.manifest_id));
     mine_until_confirmed(&adapter, &url, &site.files, 1).await;
     let served = fetch_eventually(&adapter, &site.manifest_id).await;
     assert_eq!(&served[..], b"<h1>home</h1>");

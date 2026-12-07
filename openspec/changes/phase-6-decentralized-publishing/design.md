@@ -83,6 +83,8 @@ No Rust ANS-104 crate is maintained against arbundles, so the fallback applies: 
 
 Workers build the wallet-bearing port with `wiring::publishing::arweave_worker` (checks the wallet's address against `arweave.wallet_address`); API nodes get `arweave()`, which holds only the address and answers 503 `unavailable` to a submission (C11).
 
+`fetch_item` reads `GET /raw/{id}` and falls back to `GET /{id}` on 404: ar.io gateways (arweave.net) redirect `/{id}` to a sandbox subdomain, which the egress guard never follows, and arlocal has no `/raw`. `submit_site` returns the files' item IDs in order with the manifest's item last (`manifest_id` repeats it), refuses an index that is not one of the files, and `status` of a submission with no item and no bundle is `NotFound`; `FakeArweave` behaves the same. A GraphQL page lists each item once, but pages are not de-duplicated against each other.
+
 ## Risks / Trade-offs
 
 | Risk (register) | Mitigation in this change |

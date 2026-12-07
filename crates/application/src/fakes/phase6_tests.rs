@@ -19,7 +19,7 @@ use crate::ports::kms::KeyMaterial;
 use crate::ports::page::PageRequest;
 use crate::ports::{
     AddOptions, ArweavePort, DataItem, IpfsPinStatus, IpfsPort, ItemData, ItemQuery, ItemStatus,
-    ManifestOptions, SiteItem, Tag,
+    ManifestOptions, SiteItem, Submission, Tag,
 };
 use crate::publishing::{CiphertextSource, CiphertextStream};
 use crate::uow::UnitOfWork;
@@ -420,6 +420,7 @@ async fn fake_arweave_writes_a_path_manifest_with_the_index_as_fallback() {
         3,
         "two files and the manifest, together"
     );
+    assert_eq!(site.files.item_ids.last(), Some(&site.manifest_id));
     let manifest: serde_json::Value =
         serde_json::from_slice(&arweave.fetch_item(&site.manifest_id).await.unwrap()).unwrap();
     assert_eq!(manifest["manifest"], "arweave/paths");
@@ -427,4 +428,22 @@ async fn fake_arweave_writes_a_path_manifest_with_the_index_as_fallback() {
     let index_id = manifest["paths"]["index.html"]["id"].clone();
     assert_eq!(manifest["fallback"]["id"], index_id);
     assert_eq!(ArchiveMode::parse("anchor"), Some(ArchiveMode::Anchor));
+
+    // As the adapter: an index outside the files is refused, and nothing is stored.
+    let before = arweave.items().len();
+    let options = ManifestOptions {
+        index: SitePath::root().index().unwrap(),
+        fallback: true,
+    };
+    let err = arweave
+        .submit_site(vec![file("/a.html", b"a")], options)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidRequest);
+    assert_eq!(arweave.items().len(), before);
+    let empty = Submission {
+        item_ids: Vec::new(),
+        bundle_tx: None,
+    };
+    assert_eq!(arweave.status(&empty).await.unwrap(), ItemStatus::NotFound);
 }

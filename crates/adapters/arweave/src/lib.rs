@@ -169,10 +169,8 @@ impl ArweavePort for ArweaveAdapter {
         let manifest = items::sign(self.wallet()?, manifest).await?;
         let manifest_id = manifest.id.clone();
         signed.push(manifest);
-        let mut submission = self.send(&signed).await?;
-        submission.item_ids.pop();
         Ok(SiteSubmission {
-            files: submission,
+            files: self.send(&signed).await?,
             manifest_id,
         })
     }
@@ -181,7 +179,7 @@ impl ArweavePort for ArweaveAdapter {
         match (&submission.bundle_tx, submission.item_ids.first()) {
             (Some(tx), _) => self.gateway.tx_status(tx).await,
             (None, Some(item)) => self.gateway.item_status(item).await,
-            (None, None) => Err(AppError::invalid("an empty submission has no status")),
+            (None, None) => Ok(ItemStatus::NotFound),
         }
     }
 
