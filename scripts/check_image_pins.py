@@ -60,9 +60,44 @@ def problem(image: str) -> str | None:
     return None
 
 
+# Phase 7 (S17): the project's own image, built in CI and loaded into kind, is never pulled.
+LOCAL_IMAGE = re.compile(r"^rustdrive(-[a-z0-9-]+)?$")
+
+
+def manifest_images(node: object) -> list[str]:
+    """Return every `image:` value in a Kubernetes or kind document, depth first."""
+    if isinstance(node, dict):
+        found = [str(v) for k, v in node.items() if k == "image" and isinstance(v, str)]
+        return found + [i for v in node.values() for i in manifest_images(v)]
+    if isinstance(node, list):
+        return [i for v in node for i in manifest_images(v)]
+    return []
+
+
+def check_manifests(path: Path, docs: list[object]) -> list[str]:
+    """Kubernetes and kind manifests: every pulled image needs a tag and a digest."""
+    images = [i for doc in docs for i in manifest_images(doc)]
+    if not images:
+        return [f"{path}: no images found"]
+    errors = []
+    for image in images:
+        name, _, digest = split_image(image)
+        if LOCAL_IMAGE.match(name):
+            continue
+        reason = problem(image)
+        if reason is None and digest is None:
+            reason = "has no @sha256 digest"
+        if reason:
+            errors.append(f"{path}: image '{image}' {reason}")
+    return errors
+
+
 def check(path: Path) -> list[str]:
     """Return one error line per unpinned or missing image in the compose file."""
-    doc = yaml.safe_load(path.read_text()) or {}
+    docs = [d for d in yaml.safe_load_all(path.read_text()) if d]
+    if not any(isinstance(d, dict) and "services" in d for d in docs):
+        return check_manifests(path, docs)
+    doc = docs[0]
     services = doc.get("services") or {}
     if not services:
         return [f"{path}: no services found"]

@@ -66,7 +66,7 @@ Phases 1–6 shipped or planned code the decisions above did not assume. Phase 1
 | Risk (register) | Mitigation in this change |
 | --- | --- |
 | Large files through API nodes (encryption rules out presigned access) | Backpressured streaming verified under load; per-node bytes/s metrics; HPA on throughput; aggregate ≥ 500 MB/s target on 3 nodes enforced in nightly CI |
-| Audit chain contention or forks across nodes | Advisory-lock leader election for the writer plus a head-row lock inside the append transaction; signed checkpoints; `audit verify` after every load and chaos run |
+| Audit chain contention or forks across nodes | Advisory-lock leader election for the writer; the chain's primary key and link trigger refuse a fork (S4), proven by a two-writer test; signed checkpoints; `audit verify` after every load and chaos run |
 | Replica lag shows stale listings | LSN consistency tokens with a primary fallback; only read use cases accept replicas |
 | GC deletes data still in use | Grace period, transactional re-check, references from snapshots and pending jobs counted, dry-run mode, missing-object alerts instead of auto-repair |
 | Telemetry leaks sensitive data | Redaction layer with a deny list; a CI scan of collected spans and logs for tokens, secrets and fixture plaintext |

@@ -353,6 +353,7 @@ jobs:
           python-version: "3.12"
       - run: pip install pyyaml==6.0.2
       # Phase 7 (S15, S17): also the image's FROM lines and the kind manifests, once they exist.
+      - run: python3 -m unittest discover -s scripts -p 'test_check_image_pins*.py'
       - run: |
           files=(deploy/compose.yaml)
           for file in deploy/image/Dockerfile deploy/kind/*.yaml; do
