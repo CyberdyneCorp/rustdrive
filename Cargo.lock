@@ -4489,6 +4489,7 @@ dependencies = [
  "http-body-util",
  "reqwest",
  "rustdrive-application",
+ "rustdrive-arweave",
  "rustdrive-auth-pyloros",
  "rustdrive-clamav",
  "rustdrive-cli",
