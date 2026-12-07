@@ -66,8 +66,6 @@ enum Needs {
     Write(Permission),
     /// `rustdrive:admin` and the admin role.
     AdminRole,
-    /// `rustdrive:admin`, `drive.admin.audit` and the admin role.
-    AuditAdmin,
 }
 
 struct Op {
@@ -157,7 +155,7 @@ fn site_operations() -> Vec<Op> {
 }
 
 fn settings_operations() -> Vec<Op> {
-    use Needs::{AdminRole, AuditAdmin};
+    use Needs::AdminRole;
     vec![
         op(
             "getRemotePinning",
@@ -175,21 +173,6 @@ fn settings_operations() -> Vec<Op> {
             json!({"endpoint": "https://pins.example.com", "token": "t", "enabled": true}),
         ),
         op("getCredits", Method::GET, "/v1/admin/credits", AdminRole),
-        op(
-            "getAuditAnchoring",
-            Method::GET,
-            "/v1/admin/audit/anchoring",
-            AuditAdmin,
-        ),
-        with_body(
-            op(
-                "putAuditAnchoring",
-                Method::PUT,
-                "/v1/admin/audit/anchoring",
-                AuditAdmin,
-            ),
-            json!({"enabled": true, "intervalMinutes": 60}),
-        ),
     ]
 }
 
@@ -214,7 +197,7 @@ async fn call(op: &Op, token: Option<&str>) -> (StatusCode, Value) {
 }
 
 /// The paths phase 6 adds.
-const PREFIXES: [&str; 8] = [
+const PREFIXES: [&str; 7] = [
     "/v1/files/{fileId}/ipfs",
     "/v1/files/{fileId}/storage",
     "/v1/files/{fileId}/arweave",
@@ -222,7 +205,6 @@ const PREFIXES: [&str; 8] = [
     "/v1/sites",
     "/v1/admin/ipfs",
     "/v1/admin/credits",
-    "/v1/admin/audit/anchoring",
 ];
 
 #[test]
@@ -239,7 +221,7 @@ fn the_table_covers_every_phase_six_operation() {
         .collect();
     let tested: BTreeSet<&str> = operations().iter().map(|op| op.id).collect();
     assert_eq!(tested, documented);
-    assert_eq!(tested.len(), 13);
+    assert_eq!(tested.len(), 11);
 }
 
 #[tokio::test]
@@ -262,7 +244,7 @@ async fn an_admin_reaches_every_stub() {
 
 /// What a caller gets before the stub: the scope first, then the permission, then the role.
 fn expected(op: &Op, token: &str) -> &'static str {
-    let admin = matches!(op.needs, Needs::AdminRole | Needs::AuditAdmin);
+    let admin = op.needs == Needs::AdminRole;
     let write = matches!(op.needs, Needs::Write(_));
     if (write && token == READER) || (admin && token != SCOPED_MEMBER) {
         "insufficient_scope"

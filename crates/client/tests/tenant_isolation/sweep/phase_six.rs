@@ -124,14 +124,14 @@ impl Attacker {
                 c.put_remote_pinning(&remote).await,
             ))),
             stub(admin(no_leak("getCredits", c.get_credits(&page).await))),
-            stub(admin(no_leak(
+            admin(no_leak(
                 "getAuditAnchoring",
                 c.get_audit_anchoring(&page).await,
-            ))),
-            stub(admin(no_leak(
+            )),
+            admin(no_leak(
                 "putAuditAnchoring",
                 c.put_audit_anchoring(&anchoring).await,
-            ))),
+            )),
         ]
     }
 }

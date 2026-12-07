@@ -1,4 +1,5 @@
-//! Audit log: list, export and verify (owned by W2-AUDIT). Needs `drive.admin.audit`.
+//! Audit log: list, export and verify (owned by W2-AUDIT; the anchor step of verify by phase 6's
+//! W2-ANCHOR). Needs `drive.admin.audit`.
 
 use axum::body::{Body, Bytes};
 use axum::extract::State;
@@ -7,14 +8,18 @@ use axum::response::{IntoResponse, Response};
 use rustdrive_api_types::admin::{
     AuditEntry, AuditPage, AuditQuery, VerifyAuditReport, VerifyAuditRequest,
 };
+use rustdrive_api_types::anchoring::{AnchorCheck, AnchorCheckStatus};
 use rustdrive_application::AppError;
 use rustdrive_application::audit::admin::{self as audit, AuditExport};
+use rustdrive_application::audit::anchors::{AnchorReport, AnchorStatus};
 use rustdrive_application::audit::verify::VerifyReport;
 use rustdrive_application::ports::audit_log::AuditEntry as Entry;
 use rustdrive_application::ports::page::PageRequest;
+use rustdrive_application::usecases::anchoring::verify as anchoring;
 
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
+use crate::publishing::PublishingPorts;
 use crate::state::AppState;
 
 /// Entries per page when `pageSize` is not given.
@@ -97,10 +102,14 @@ pub(crate) async fn export_audit(
 pub(crate) async fn verify_audit(
     State(state): State<AppState>,
     caller: RequireScope<Admin, crate::auth::AdminAudit>,
+    PublishingPorts(publishing): PublishingPorts,
     ApiJson(request): ApiJson<VerifyAuditRequest>,
 ) -> ApiResult<Json<VerifyAuditReport>> {
     let from = request.from.unwrap_or(1);
-    let report = audit::verify(&state.services, &caller.ctx, from).await?;
+    let mut report = audit::verify(&state.services, &caller.ctx, from).await?;
+    // Phase 6 (W2-ANCHOR): the checkpoint anchors on Arweave.
+    report.anchors =
+        anchoring::verify(&state.services, &publishing, &caller.ctx, request.anchors).await?;
     Ok(Json(report_dto(&report)))
 }
 
@@ -135,15 +144,34 @@ fn to_dto(entry: &Entry) -> AuditEntry {
     }
 }
 
+/// `ok` is the chain's verdict, failed too by a failed anchor step; an `unchecked` one leaves
+/// it to the chain.
 fn report_dto(report: &VerifyReport) -> VerifyAuditReport {
+    let anchors = report.anchors.as_ref().map(anchor_dto);
+    let anchors_failed = anchors
+        .as_ref()
+        .is_some_and(|a| a.status == AnchorCheckStatus::Failed);
     VerifyAuditReport {
-        ok: report.ok(),
+        ok: report.ok() && !anchors_failed,
         entries_checked: report.entries_checked,
         checkpoints_checked: report.checkpoints_checked,
         checked_through: report.checked_through,
         first_failed_seq: report.first_failed_seq,
         reason: report.reason.clone(),
-        anchors: None,
+        anchors,
+    }
+}
+
+fn anchor_dto(report: &AnchorReport) -> AnchorCheck {
+    AnchorCheck {
+        status: match report.status() {
+            AnchorStatus::Ok => AnchorCheckStatus::Ok,
+            AnchorStatus::Failed => AnchorCheckStatus::Failed,
+            AnchorStatus::Unchecked => AnchorCheckStatus::Unchecked,
+        },
+        checked: report.checked,
+        mismatched: report.mismatched.clone(),
+        missing: report.missing.clone(),
     }
 }
 
