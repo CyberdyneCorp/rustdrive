@@ -4,8 +4,8 @@
 //! leaves its live pin row behind. Every hour the sweep ends up to [`BATCH`] such rows across
 //! tenants the way an unpin request does ([`super::unpin`]): a row with nothing added yet
 //! becomes `unpinned` at once, the others `unpinning` with an `ipfs.unpin` job, which releases
-//! the node's pin unless another `pinning` or `pinned` row of the tenant names the CID. Live pins of existing
-//! versions are untouched. Its events have no actor.
+//! the node's pin unless another `pinning` or `pinned` row of the tenant names the CID. Live
+//! pins of existing versions are untouched. Its events have no actor.
 
 use std::time::Duration;
 

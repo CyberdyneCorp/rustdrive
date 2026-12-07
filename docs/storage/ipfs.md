@@ -62,7 +62,7 @@ Pinning a file pins its **current version**. Later versions are not pinned autom
 1. `POST /v1/files/{fileId}/ipfs/pin` records a `pinning` row for the version, enqueues an
    `ipfs.pin` job and writes `ipfs.pin_requested` (audited), in one transaction, and answers
    202 with the pin. A version that already has a live pin returns that pin; while that pin
-  is still `unpinning` the request is 409 (retry once the unpin finishes). A version whose
+   is still `unpinning` the request is 409 (retry once the unpin finishes). A version whose
    content was crypto-shredded is 410 `content_destroyed`.
 2. The `ipfs.pin` job streams the stored ciphertext from the blob store through Rustdrive's
    own UnixFS builder, which reproduces `ipfs add --cid-version=1 --raw-leaves` (256 KiB raw

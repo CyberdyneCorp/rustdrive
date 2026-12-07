@@ -8,8 +8,8 @@
 //!   under the tenant's active KEK (associated data: tenant and KEK version) and never
 //!   returned; a `PUT` without one keeps the stored token, but only for an endpoint with the
 //!   stored one's origin (scheme, host and port): a token is never sent to a host it was not
-//!   given for. Each `PUT` writes the hidden,
-//!   audited `tenant.remote_pinning_updated` naming the endpoint's host, never the token.
+//!   given for. Each `PUT` writes the hidden, audited `tenant.remote_pinning_updated` naming
+//!   the endpoint's host, never the token.
 //! - After a local pin the `ipfs.pin` job [`submit`]s the CID to the configured service and
 //!   records the remote status on the pin row; [`refresh`] polls it; the `ipfs.unpin` job
 //!   [`remove`]s it. Every call goes through the egress guard inside the remote pinning client

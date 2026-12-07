@@ -6,9 +6,9 @@
 //!   `unpinning` and gets an `ipfs.unpin` job. A file without a live pin is 409.
 //! - The [`UnpinJob`] releases the node's pin only when no other `pinning` or `pinned` row of
 //!   the tenant names the CID (another file with the same content keeps it), then marks the
-//!   row `unpinned` and writes `ipfs.unpinned`, then removes the remote service's pin (best effort: Rustdrive
-//!   never promises removal from other IPFS nodes). The orphan sweep ([`super::sweep`]) reuses
-//!   it for rows whose version is gone.
+//!   row `unpinned` and writes `ipfs.unpinned`, then removes the remote service's pin (best
+//!   effort: Rustdrive never promises removal from other IPFS nodes). The orphan sweep
+//!   ([`super::sweep`]) reuses it for rows whose version is gone.
 
 use async_trait::async_trait;
 use rustdrive_domain::{EventKind, IpfsPin, JobId, NodeId, PinId, PinState, SubjectId, Timestamp};

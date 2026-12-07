@@ -14,7 +14,8 @@
 //!   with reason `cid_mismatch`, `ipfs.pin_failed` is written and nothing is pinned. On a match
 //!   it records the CID (still `pinning`, so an unpin of another row naming the CID keeps the
 //!   node's pin), pins, then marks the row `pinned` and writes `ipfs.pinned`. A row that was
-//!   unpinned meanwhile releases the node's pin again when no other `pinning` or `pinned` row names the CID.
+//!   unpinned meanwhile releases the node's pin again when no other `pinning` or `pinned` row
+//!   names the CID.
 //! - With a remote Pinning Service API configured, the pinned CID is then submitted there
 //!   ([`super::remote`]); follow-up `ipfs.pin` jobs (`remotePoll` in the payload) poll its
 //!   status every minute for an hour.
