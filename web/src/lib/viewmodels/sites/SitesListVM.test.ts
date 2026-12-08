@@ -94,4 +94,18 @@ describe('SitesListVM', () => {
 		vm.closePublish();
 		expect(vm.publishing).toBeNull();
 	});
+
+	it('skips a page that holds only unpublished sites', async () => {
+		const api = new FakeSitesApi();
+		await publish(api, 'keep', { target: 'rustdrive', slug: 'keep' });
+		for (let i = 0; i < 100; i += 1) {
+			await publish(api, `f${i}`, { target: 'rustdrive', slug: `old-${i}` });
+			await api.unpublish(`f${i}`);
+		}
+		const vm = new SitesListVM({ api, permissions: async () => [] });
+		await vm.open();
+
+		expect(vm.sites.map((s) => s.slug)).toEqual(['keep']);
+		expect(vm.nextPageToken).toBeUndefined();
+	});
 });

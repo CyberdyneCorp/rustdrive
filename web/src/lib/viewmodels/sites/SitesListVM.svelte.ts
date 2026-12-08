@@ -1,5 +1,5 @@
 import type { SitesApi } from '$lib/models/sites/SitesApi';
-import { PUBLISH_SITE, type Site } from '$lib/models/sites/types';
+import { PUBLISH_SITE, type Site, type SitePage } from '$lib/models/sites/types';
 import { ErrorPresenterVM, type Timers } from '../ErrorPresenterVM.svelte';
 import { PublishDialogVM } from './PublishDialogVM.svelte';
 
@@ -22,7 +22,8 @@ export interface UnpublishNotice {
  * opens the publish dialog on the site's folder; unpublish asks first and then removes the site
  * from the list, showing the server's notice (for Arweave: the content stays on the network).
  *
- * Unpublished sites the API still lists are left out. The actions are hidden without
+ * Unpublished sites the API still lists are left out; a page that holds only unpublished sites
+ * is skipped, so the next live site is reached while a page token remains. The actions are hidden without
  * `drive.site.publish` (and until the permissions are known); the API still answers a direct
  * attempt with 403, and with 403 for a folder the caller does not manage.
  */
@@ -47,10 +48,10 @@ export class SitesListVM {
 	/** Loads the first page and the permissions; a failed permission lookup keeps the actions hidden. */
 	async open(): Promise<void> {
 		await this.errors.run(async () => {
-			const [permissions, page] = await Promise.allSettled([this.#deps.permissions(), this.#deps.api.list()]);
+			const [permissions, page] = await Promise.allSettled([this.#deps.permissions(), this.#livePage()]);
 			this.canPublish = permissions.status === 'fulfilled' && permissions.value.includes(PUBLISH_SITE);
 			if (page.status === 'rejected') throw page.reason;
-			this.sites = live(page.value.sites);
+			this.sites = page.value.sites;
 			this.nextPageToken = page.value.nextPageToken;
 			this.loaded = true;
 		});
@@ -60,8 +61,8 @@ export class SitesListVM {
 		const token = this.nextPageToken;
 		if (!token) return;
 		await this.errors.run(async () => {
-			const page = await this.#deps.api.list(token);
-			const fresh = live(page.sites).filter((site) => !this.sites.some((known) => known.id === site.id));
+			const page = await this.#livePage(token);
+			const fresh = page.sites.filter((site) => !this.sites.some((known) => known.id === site.id));
 			this.sites = [...this.sites, ...fresh];
 			this.nextPageToken = page.nextPageToken;
 		});
@@ -103,6 +104,13 @@ export class SitesListVM {
 
 	dismissNotice(): void {
 		this.notice = null;
+	}
+
+	/** The next page with a live site on it, or the last page; its sites are the live ones. */
+	async #livePage(pageToken?: string): Promise<SitePage> {
+		let page = await this.#deps.api.list(pageToken);
+		while (live(page.sites).length === 0 && page.nextPageToken) page = await this.#deps.api.list(page.nextPageToken);
+		return { sites: live(page.sites), nextPageToken: page.nextPageToken };
 	}
 
 	/** A republish keeps the site's ID; it moves to the top (newest first). */

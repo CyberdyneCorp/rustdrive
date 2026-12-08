@@ -80,4 +80,30 @@ describe('SitesListView', () => {
 		expect(screen.getAllByTestId('site')).toHaveLength(2);
 		expect(screen.queryByRole('button', { name: /Unpublish|Republish/ })).toBeNull();
 	});
+
+	it('offers Load more when the visible sites are gone but more pages remain', async () => {
+		const api = new FakeSitesApi();
+		for (let i = 0; i < 101; i += 1) await publish(api, `f${i}`, { target: 'rustdrive', slug: `site-${i}` });
+		const vm = new SitesListVM({ api, permissions: async () => [] });
+		await vm.open();
+		vm.sites = [];
+		render(SitesListView, { vm });
+
+		expect(screen.queryByText(/No published sites/)).toBeNull();
+		await userEvent.click(screen.getByRole('button', { name: 'Load more' }));
+		expect(screen.getAllByTestId('site')).toHaveLength(1);
+	});
+
+	it('returns focus to the Unpublish button on cancel and to the notice after an unpublish', async () => {
+		await setup();
+		const opener = screen.getByRole('button', { name: 'Unpublish blog' });
+		await userEvent.click(opener);
+		await userEvent.keyboard('{Escape}');
+		expect(screen.queryByRole('alertdialog')).toBeNull();
+		expect(opener).toHaveFocus();
+
+		await userEvent.click(opener);
+		await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Unpublish' }));
+		expect(screen.getByRole('status')).toHaveFocus();
+	});
 });
