@@ -7,7 +7,9 @@
 //!
 //! - a file of the snapshot is served;
 //! - a directory (the root, or a path with files under it) serves its `index.html`; without
-//!   one it is listed when the site enables listings and is 404 otherwise. A directory asked
+//!   one it is listed when the site enables listings and is 404 otherwise. A listing reads at
+//!   most [`MAX_LISTED_FILES`] files under the directory and says so when there are more. A
+//!   directory asked
 //!   for without its trailing slash is redirected to it, so the index's relative links work;
 //! - any other path is 404, or the root `index.html` when the site has the SPA fallback.
 //!
@@ -16,7 +18,7 @@
 //! 410 `content_destroyed`, and a segment that fails authentication ends the stream. Snapshots
 //! never change, so a file's `ETag` is its snapshot ID and a hash of its path.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write as _};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,11 +36,13 @@ use crate::ports::{BlobStore, Clock};
 use crate::uow::{Tx, UnitOfWork};
 use crate::usecases::Services;
 
-/// Most snapshot files read to list one directory.
+/// Most snapshot files read to list one directory; a listing of a larger directory is marked
+/// truncated.
 pub const MAX_LISTED_FILES: u32 = 10_000;
 
-/// Most slugs (served or unknown) the lookup cache holds before it is cleared.
-const MAX_CACHED_SLUGS: usize = 10_000;
+/// Most slugs (served or unknown) the lookup cache holds. When it is full, expired entries go
+/// first, then unknown slugs, so unknown-slug traffic cannot push out the served sites.
+pub const MAX_CACHED_SLUGS: usize = 10_000;
 
 /// What the `sites` role serves for a live site: read from its row, cached.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +131,8 @@ pub struct Listing {
     pub path: SitePath,
     /// Subdirectories first, then files, each by name.
     pub entries: Vec<ListingEntry>,
+    /// The directory holds more files than a listing reads: `entries` is incomplete.
+    pub truncated: bool,
 }
 
 /// What a request resolves to.
@@ -153,6 +159,8 @@ pub struct SiteServer {
     clock: Arc<dyn Clock>,
     cache_ttl: Duration,
     cache: Mutex<HashMap<SiteSlug, Cached>>,
+    max_listed_files: u32,
+    max_cached_slugs: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -185,7 +193,17 @@ impl SiteServer {
             clock,
             cache_ttl,
             cache: Mutex::default(),
+            max_listed_files: MAX_LISTED_FILES,
+            max_cached_slugs: MAX_CACHED_SLUGS,
         }
+    }
+
+    /// Replaces [`MAX_LISTED_FILES`] and [`MAX_CACHED_SLUGS`] (tests).
+    #[must_use]
+    pub fn with_limits(mut self, max_listed_files: u32, max_cached_slugs: usize) -> Self {
+        self.max_listed_files = max_listed_files;
+        self.max_cached_slugs = max_cached_slugs;
+        self
     }
 
     /// A server over the ports of `s` (tests and single-process setups).
@@ -273,13 +291,17 @@ impl SiteServer {
         if !site.listings {
             return Err(AppError::not_found());
         }
-        let files = tx
+        let limit = self.max_listed_files;
+        let mut files = tx
             .site_snapshots()
-            .files_under(site.tenant, site.snapshot, path, MAX_LISTED_FILES)
+            .files_under(site.tenant, site.snapshot, path, limit.saturating_add(1))
             .await?;
+        let truncated = files.len() > limit as usize;
+        files.truncate(limit as usize);
         Ok(Resolved::Listing(Listing {
             path: path.clone(),
             entries: children(path, &files),
+            truncated,
         }))
     }
 
@@ -332,11 +354,15 @@ impl SiteServer {
             return;
         }
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if cache.len() >= MAX_CACHED_SLUGS {
+        let full = |cache: &HashMap<SiteSlug, Cached>| cache.len() >= self.max_cached_slugs;
+        if full(&cache) {
             cache.retain(|_, c| c.expires > now);
-            if cache.len() >= MAX_CACHED_SLUGS {
-                cache.clear();
-            }
+        }
+        if full(&cache) {
+            cache.retain(|_, c| c.site.is_some());
+        }
+        if full(&cache) {
+            cache.clear();
         }
         let expires = now + self.cache_ttl;
         cache.insert(slug.clone(), Cached { site, expires });
@@ -355,34 +381,31 @@ async fn is_directory(tx: &mut dyn Tx, site: &LiveSite, path: &SitePath) -> Resu
     Ok(!under.is_empty())
 }
 
-/// The direct children of `dir` among `files` (every file under it): subdirectories first.
+/// The direct children of `dir` among `files` (every file under it): subdirectories first,
+/// then files, each by name.
 fn children(dir: &SitePath, files: &[SnapshotFile]) -> Vec<ListingEntry> {
     let skip = if dir.is_root() {
         0
     } else {
         dir.as_str().len() + 1
     };
-    let mut entries: Vec<ListingEntry> = Vec::new();
+    // Keyed by (is a file, name): the map's order is the listing's order.
+    let mut entries: BTreeMap<(bool, &str), u64> = BTreeMap::new();
     for file in files {
         let rest = file.path.as_str().get(skip..).unwrap_or_default();
-        let entry = match rest.split_once('/') {
-            Some((name, _)) => ListingEntry {
-                name: name.to_owned(),
-                directory: true,
-                size: 0,
-            },
-            None => ListingEntry {
-                name: rest.to_owned(),
-                directory: false,
-                size: file.size,
-            },
+        match rest.split_once('/') {
+            Some((name, _)) => entries.insert((false, name), 0),
+            None => entries.insert((true, rest), file.size),
         };
-        if !entries.contains(&entry) {
-            entries.push(entry);
-        }
     }
-    entries.sort_by(|a, b| (!a.directory, &a.name).cmp(&(!b.directory, &b.name)));
     entries
+        .into_iter()
+        .map(|((is_file, name), size)| ListingEntry {
+            name: name.to_owned(),
+            directory: !is_file,
+            size,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -429,5 +452,43 @@ mod tests {
         let root = children(&SitePath::root(), &files);
         assert_eq!(root.len(), 1);
         assert_eq!(root[0].name, "docs");
+    }
+
+    fn slug(name: &str) -> SiteSlug {
+        SiteSlug::parse(name, &[]).unwrap()
+    }
+
+    fn cached_slugs(server: &SiteServer) -> Vec<String> {
+        let cache = server.cache.lock().unwrap();
+        let mut slugs: Vec<String> = cache.keys().map(ToString::to_string).collect();
+        slugs.sort();
+        slugs
+    }
+
+    #[test]
+    fn a_full_cache_drops_unknown_slugs_before_served_sites() {
+        let world = crate::fakes::FakeWorld::new();
+        let server =
+            SiteServer::from_services(&world.services, Duration::from_secs(30)).with_limits(10, 3);
+        let now = world.services.clock.now();
+        let live = LiveSite {
+            tenant: world.tenant(),
+            snapshot: SnapshotId::from_uuid(Uuid::from_u128(9)),
+            spa_fallback: false,
+            listings: false,
+            csp: None,
+        };
+        server.remember(&slug("blog"), Some(live.clone()), now);
+        for name in ["unknown-a", "unknown-b", "unknown-c", "unknown-d"] {
+            server.remember(&slug(name), None, now);
+        }
+        assert_eq!(cached_slugs(&server), ["blog", "unknown-c", "unknown-d"]);
+
+        // Only served sites left: the cache is cleared rather than grown.
+        server.remember(&slug("docs"), Some(live.clone()), now);
+        server.remember(&slug("shop"), Some(live.clone()), now);
+        assert_eq!(cached_slugs(&server), ["blog", "docs", "shop"]);
+        server.remember(&slug("wiki"), Some(live), now);
+        assert_eq!(cached_slugs(&server), ["wiki"]);
     }
 }

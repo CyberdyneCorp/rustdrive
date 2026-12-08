@@ -205,7 +205,13 @@ fn listing_response(listing: &Listing, method: &Method) -> Response {
             escape(&entry.name)
         );
     }
-    html.push_str("</ul></body></html>");
+    html.push_str("</ul>");
+    if listing.truncated {
+        html.push_str(
+            "<p><strong>This listing is incomplete:</strong> the directory holds more files than a listing shows.</p>",
+        );
+    }
+    html.push_str("</body></html>");
     let len = html.len() as u64;
     let body = if method == Method::HEAD {
         Body::empty()

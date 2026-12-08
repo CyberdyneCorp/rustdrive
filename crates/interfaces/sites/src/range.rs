@@ -4,6 +4,11 @@
 //! ranges, a malformed value) is ignored and the whole file is sent with 200. `If-Range` keeps
 //! the range only when it is the file's current strong `ETag`; a date never matches (site
 //! files carry no `Last-Modified`).
+//!
+//! Twin of `rustdrive-http`'s `range` module (the download path): keep the two in step. They
+//! differ only in `If-Range`, which this one compares as the raw quoted tag rather than through
+//! the API's `EntityTag`. Moving the shared parsing next to `RangeSpec` in the application's
+//! `content` module is a follow-up.
 
 use std::ops::Range;
 

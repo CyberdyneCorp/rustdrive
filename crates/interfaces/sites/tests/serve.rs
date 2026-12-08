@@ -14,10 +14,12 @@ use rustdrive_application::UnitOfWork as _;
 use rustdrive_application::fakes::FakeWorld;
 use rustdrive_application::ports::Clock as _;
 use rustdrive_application::usecases::download::testing::{SeededFile, seed_file};
-use rustdrive_application::usecases::sites::serve::SiteServer;
+use rustdrive_application::usecases::sites::serve::{
+    MAX_CACHED_SLUGS, MAX_LISTED_FILES, SiteServer,
+};
 use rustdrive_domain::{
-    Site, SiteId, SitePath, SiteSlug, SiteSnapshot, SiteState, SiteTarget, SnapshotFile,
-    SnapshotId, SubjectId,
+    KekState, KekVersion, Site, SiteId, SitePath, SiteSlug, SiteSnapshot, SiteState, SiteTarget,
+    SnapshotFile, SnapshotId, SubjectId,
 };
 use rustdrive_sites::SitesState;
 use tower::ServiceExt;
@@ -31,6 +33,8 @@ struct Options {
     spa_fallback: bool,
     listings: bool,
     csp: Option<String>,
+    /// The server's listing and cache limits.
+    limits: (u32, usize),
 }
 
 impl Default for Options {
@@ -40,6 +44,7 @@ impl Default for Options {
             spa_fallback: false,
             listings: false,
             csp: None,
+            limits: (MAX_LISTED_FILES, MAX_CACHED_SLUGS),
         }
     }
 }
@@ -110,7 +115,8 @@ async fn publish(paths: &[(&str, &[u8], &str)], options: Options) -> Fixture {
     tx.sites().insert(&site).await.unwrap();
     tx.site_snapshots().insert(&snapshot, &rows).await.unwrap();
     tx.commit().await.unwrap();
-    let server = SiteServer::from_services(&world.services, TTL);
+    let (listed, cached) = options.limits;
+    let server = SiteServer::from_services(&world.services, TTL).with_limits(listed, cached);
     let state = SitesState::new(server, DOMAIN, "default-src 'self'").unwrap();
     let app = rustdrive_sites::router(state, Router::new());
     Fixture {
@@ -244,6 +250,26 @@ async fn directories_without_an_index_are_404_unless_listed() {
         "{html}"
     );
     assert!(!html.contains("<a>.txt"), "{html}");
+    assert!(!html.contains("incomplete"), "{html}");
+}
+
+#[tokio::test]
+async fn a_listing_of_more_files_than_the_limit_says_it_is_incomplete() {
+    let options = Options {
+        listings: true,
+        limits: (1, MAX_CACHED_SLUGS),
+        ..Options::default()
+    };
+    let f = publish(&site_files(), options).await;
+    // docs/ holds two files; only the first by path is read.
+    let html = body(get(&f.app, "/docs/").await).await;
+    assert!(html.contains("&lt;a&gt;.txt"), "{html}");
+    assert!(!html.contains("img/"), "{html}");
+    assert!(html.contains("This listing is incomplete"), "{html}");
+
+    let html = body(get(&f.app, "/docs/img/").await).await;
+    assert!(html.contains("logo.svg"), "{html}");
+    assert!(!html.contains("incomplete"), "{html}");
 }
 
 #[tokio::test]
@@ -308,6 +334,28 @@ async fn ranges_and_conditional_requests_follow_the_download_rules() {
 }
 
 #[tokio::test]
+async fn head_reads_no_blob_storage() {
+    let f = publish(&site_files(), Options::default()).await;
+    let host = "blog.sites.localhost";
+    let before = f.world.blobs.calls().gets;
+    let head = send(&f.app, "HEAD", host, "/app.js", &[("range", "bytes=0-6")]).await;
+    assert_eq!(head.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(head.headers()[header::CONTENT_LENGTH], "7");
+    assert_eq!(
+        f.world.blobs.calls().gets,
+        before,
+        "HEAD read the blob store"
+    );
+
+    let get = send(&f.app, "GET", host, "/app.js", &[]).await;
+    assert_eq!(body(get).await, "console.log('hello, sites');");
+    assert!(
+        f.world.blobs.calls().gets > before,
+        "GET reads the blob store"
+    );
+}
+
+#[tokio::test]
 async fn a_shredded_version_is_410() {
     let f = publish(&site_files(), Options::default()).await;
     let mut tx = f.world.uow.begin().await.unwrap();
@@ -320,20 +368,58 @@ async fn a_shredded_version_is_410() {
 }
 
 #[tokio::test]
+async fn content_under_a_destroyed_kek_is_410() {
+    let f = publish(&site_files(), Options::default()).await;
+    let mut tx = f.world.uow.begin().await.unwrap();
+    tx.tenants()
+        .set_kek_state(f.world.tenant(), KekVersion(1), KekState::Destroyed)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    f.world.services.keys.invalidate(f.world.tenant());
+    for path in ["/", "/app.js"] {
+        let response = get(&f.app, path).await;
+        assert_eq!(response.status(), StatusCode::GONE, "{path}");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+}
+
+/// Marks the site unpublished in the database (the cache does not see it).
+async fn unpublish_behind_the_cache(f: &Fixture) {
+    let state = f.world.uow.shared_state();
+    let mut state = state.lock().await;
+    let site = state
+        .sites
+        .sites
+        .get_mut(&(f.world.tenant(), f.site))
+        .unwrap();
+    site.state = SiteState::Unpublished;
+    site.unpublished_at = Some(f.world.clock.now());
+}
+
+#[tokio::test]
+async fn unknown_slugs_do_not_push_served_sites_out_of_the_cache() {
+    let options = Options {
+        limits: (MAX_LISTED_FILES, 3),
+        ..Options::default()
+    };
+    let f = publish(&site_files(), options).await;
+    assert_eq!(get(&f.app, "/").await.status(), StatusCode::OK);
+    unpublish_behind_the_cache(&f).await;
+    for slug in ["spray-a", "spray-b", "spray-c", "spray-d", "spray-e"] {
+        let host = format!("{slug}.{DOMAIN}");
+        let response = send(&f.app, "GET", &host, "/", &[]).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{host}");
+    }
+    // Still the cached lookup: the site was not evicted by the unknown slugs.
+    assert_eq!(get(&f.app, "/").await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn unpublish_is_visible_once_the_cache_expires() {
     let f = publish(&site_files(), Options::default()).await;
     assert_eq!(get(&f.app, "/").await.status(), StatusCode::OK);
-    {
-        let state = f.world.uow.shared_state();
-        let mut state = state.lock().await;
-        let site = state
-            .sites
-            .sites
-            .get_mut(&(f.world.tenant(), f.site))
-            .unwrap();
-        site.state = SiteState::Unpublished;
-        site.unpublished_at = Some(f.world.clock.now());
-    }
+    unpublish_behind_the_cache(&f).await;
     // The clock does not move: the cached lookup still serves the site.
     assert_eq!(get(&f.app, "/").await.status(), StatusCode::OK);
     f.world
