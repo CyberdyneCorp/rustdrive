@@ -1,0 +1,222 @@
+name: Scale
+
+# The nightly multi-node load and chaos run on kind (phase 7, task 5.4; docs/ops/chaos.md). It
+# builds the image from deploy/image/Dockerfile, starts the kind test cluster with its
+# dependencies (scripts/kind_up.sh), installs the chart with the reference topology (3 api,
+# 2 worker pods: deploy/helm/rustdrive/ci/reference.yaml) plus the chaos settings
+# (loadtest/chaos/values.yaml), then runs, against the api Service from inside the cluster:
+#
+#   1. the k6 listing and download scenarios with the kind thresholds (loadtest/thresholds/
+#      kind.json: p99 listing < 400 ms, download >= 60 MB/s; decision S18: a regression signal,
+#      not proof of the ROADMAP targets, which the reference cluster gives);
+#   2. a 1 GiB resumable upload (crates/bin/rustdrive/tests/resumable_5gb.rs) started on one api
+#      pod, which is then force-deleted mid-chunk, and finished on another;
+#   3. the chaos harness (loadtest/chaos/run.sh chaos): mixed load and the upload ledger while an
+#      api pod, a worker pod, the audit.writer holder and a RustFS pod are killed and a kind node
+#      is paused; then zero lost uploads, exactly-once webhooks, audit verify for every tenant
+#      and the 5xx budget.
+#
+# Every report goes up as the `scale-reports` artifact; the step summary names each step's
+# outcome, so a red run says which step failed. Without the PYLOROS_READ_TOKEN secret the cluster
+# runs the `postgres` authorization backend, and the summary says so (open question 5).
+
+on:
+  schedule:
+    # Outside the CI peak of the day.
+    - cron: "43 1 * * *"
+  workflow_dispatch:
+    inputs:
+      faults:
+        description: Faults of the chaos run (loadtest/chaos/kube.sh)
+        default: api worker leader rustfs partition
+      upload_bytes:
+        description: Size of the resumable upload in bytes (at least 10485760)
+        default: "1073741824"
+  # Pull requests touching the harness run its unit tests and lints only (job `harness`).
+  pull_request:
+    paths:
+      - loadtest/chaos/**
+      - tests/events/receiver.py
+      - .github/workflows/scale.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scale-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Names of what the run creates on the runner's Docker: prefixed, deleted at the end.
+  KIND_CLUSTER_NAME: rustdrive-p7-scale
+  # scripts/kind_up.sh writes the test issuer's tokens here.
+  KIND_STATE_DIR: ${{ github.workspace }}/.compat/kind
+  CHAOS_NAMESPACE: rustdrive
+  CHAOS_RELEASE: rustdrive
+  CHAOS_OUT: ${{ github.workspace }}/.compat/scale-out
+
+jobs:
+  harness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Unit tests of the chaos tools (fake kubectl, API stub, the phase-5 receiver)
+        run: python3 -m unittest discover -s loadtest/chaos -p 'test_*.py' -v
+      - name: shellcheck
+        run: shellcheck -x loadtest/chaos/*.sh
+
+  kind:
+    if: github.event_name != 'pull_request'
+    # 16 GB of memory: 5 rustdrive pods, 4 RustFS pods, 2 Postgres pods and k6 on one machine.
+    runs-on: ubuntu-24.04
+    # The target is under 90 minutes.
+    timeout-minutes: 150
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch the pinned tools (deploy/ops-tools.env)
+        id: tools
+        run: |
+          scripts/fetch_ops_tools.sh k6 kind kubectl helm
+          echo "$PWD/.compat/tools/bin" >> "$GITHUB_PATH"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the runtime image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/image/Dockerfile
+          target: runtime
+          tags: rustdrive:dev
+          load: true
+          cache-from: type=gha,scope=rustdrive-image
+      - name: Build the test-tools image
+        id: test-tools
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/image/Dockerfile
+          target: test-tools
+          tags: rustdrive-test-tools:dev
+          load: true
+          cache-from: type=gha,scope=rustdrive-image
+      - name: The image's binary for the chaos client pod (the seed's CLI)
+        run: |
+          mkdir -p .compat/scale
+          id=$(docker create rustdrive:dev)
+          docker cp "$id:/usr/local/bin/rustdrive" .compat/scale/rustdrive
+          docker rm "$id"
+      - name: Start the kind cluster and its dependencies
+        id: kind
+        run: |
+          scripts/kind_up.sh
+          for token in member admin; do
+            test -s "$KIND_STATE_DIR/$token.token" || { echo "kind_up.sh wrote no $token token" >&2; exit 1; }
+          done
+      - name: Install the chart (reference topology and chaos settings)
+        id: install
+        run: |
+          kubectl -n "$CHAOS_NAMESPACE" create secret generic rustdrive-p7-chaos \
+            --from-literal=pyloros_client_secret="$(openssl rand -hex 16)"
+          helm install "$CHAOS_RELEASE" deploy/helm/rustdrive -n "$CHAOS_NAMESPACE" \
+            -f deploy/helm/rustdrive/ci/reference.yaml -f loadtest/chaos/values.yaml \
+            --wait --timeout 10m
+          backend=$(helm get values "$CHAOS_RELEASE" -n "$CHAOS_NAMESPACE" --all -o json | jq -r .config.authz.backend)
+          echo "Authorization backend: \`$backend\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Chaos client pod and seed
+        id: seed
+        env:
+          CHAOS_TOKEN_FILE: ${{ env.KIND_STATE_DIR }}/member.token
+          CHAOS_ADMIN_TOKEN_FILE: ${{ env.KIND_STATE_DIR }}/admin.token
+          CHAOS_K6: ${{ github.workspace }}/.compat/tools/bin/k6
+          CHAOS_RUSTDRIVE: ${{ github.workspace }}/.compat/scale/rustdrive
+        run: loadtest/chaos/run.sh up
+      - name: Listing (kind thresholds)
+        id: listing
+        run: loadtest/chaos/run.sh scenario listing
+      - name: Download (kind thresholds)
+        id: download
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        run: loadtest/chaos/run.sh scenario download
+      - uses: ./.github/actions/setup-rust
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      - name: Build the resumable-upload test
+        id: build-test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo build --locked --release -p rustdrive --test resumable_5gb
+      - name: Resumable upload across a deleted api pod
+        id: resumable
+        if: ${{ !cancelled() && steps.build-test.outcome == 'success' }}
+        env:
+          RUSTDRIVE_RESUMABLE_TEST_BYTES: ${{ inputs.upload_bytes || '1073741824' }}
+        run: |
+          mkdir -p "$CHAOS_OUT"
+          selector="app.kubernetes.io/instance=$CHAOS_RELEASE,app.kubernetes.io/component=api"
+          read -r first second _ <<< "$(kubectl -n "$CHAOS_NAMESPACE" get pods -l "$selector" \
+            --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}')"
+          kubectl -n "$CHAOS_NAMESPACE" port-forward "pod/$first" 18081:8080 > /dev/null 2>&1 &
+          kubectl -n "$CHAOS_NAMESPACE" port-forward "pod/$second" 18082:8080 > /dev/null 2>&1 &
+          for port in 18081 18082; do
+            timeout 60 bash -c "until curl -fs -o /dev/null http://127.0.0.1:$port/readyz; do sleep 1; done"
+          done
+          RUSTDRIVE_RESUMABLE_ENDPOINTS=http://127.0.0.1:18081,http://127.0.0.1:18082 \
+          RUSTDRIVE_RESUMABLE_TOKEN=$(cat "$KIND_STATE_DIR/member.token") \
+          RUSTDRIVE_RESUMABLE_KILL_CMD="kubectl -n $CHAOS_NAMESPACE delete pod $first --grace-period=0 --force --wait=false" \
+            cargo test --locked --release -p rustdrive --test resumable_5gb -- \
+            --ignored --exact resumable_upload_finishes_on_another_node_after_a_kill --nocapture \
+            2>&1 | tee "$CHAOS_OUT/resumable.log"
+      - name: Chaos run
+        id: chaos
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        env:
+          CHAOS_FAULTS: ${{ inputs.faults || 'api worker leader rustfs partition' }}
+        run: loadtest/chaos/run.sh chaos
+      - name: Summary
+        if: always()
+        env:
+          OUTCOMES: ${{ toJSON(steps) }}
+        run: |
+          {
+            echo "| Step | Outcome |"
+            echo "| --- | --- |"
+            jq -r 'to_entries[] | "| \(.key) | \(.value.outcome) |"' <<< "$OUTCOMES"
+            if [ -f "$CHAOS_OUT/chaos-report.json" ]; then
+              echo
+              echo '```json'
+              jq '.checks | map_values(del(.events))' "$CHAOS_OUT/chaos-report.json"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$CHAOS_OUT"
+          jq 'map_values(.outcome)' <<< "$OUTCOMES" > "$CHAOS_OUT/steps.json"
+      - name: Cluster state
+        if: failure()
+        run: |
+          mkdir -p "$CHAOS_OUT/cluster"
+          kubectl get pods -A -o wide > "$CHAOS_OUT/cluster/pods.txt" 2>&1 || true
+          kubectl get events -A --sort-by=.lastTimestamp > "$CHAOS_OUT/cluster/events.txt" 2>&1 || true
+          for pod in $(kubectl -n "$CHAOS_NAMESPACE" get pods -o name 2> /dev/null); do
+            kubectl -n "$CHAOS_NAMESPACE" logs "$pod" --all-containers --tail=300 \
+              > "$CHAOS_OUT/cluster/${pod#pod/}.log" 2>&1 || true
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: scale-reports
+          path: ${{ env.CHAOS_OUT }}
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Delete the cluster
+        if: always()
+        run: |
+          loadtest/chaos/run.sh down || true
+          scripts/kind_down.sh
