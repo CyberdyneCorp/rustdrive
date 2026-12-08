@@ -44,21 +44,17 @@ impl Attacker {
             confirmation_token: None,
         };
         vec![
-            stub(permission(not_found(
-                "pinFile",
-                "A's file",
-                c.pin_file(a.file).await,
-            ))),
-            stub(permission(not_found(
+            permission(not_found("pinFile", "A's file", c.pin_file(a.file).await)),
+            permission(not_found(
                 "unpinFile",
                 "A's file",
                 c.unpin_file(a.file).await,
-            ))),
-            stub(not_found(
+            )),
+            not_found(
                 "getFileStorage",
                 "A's file",
                 c.get_file_storage(a.file).await,
-            )),
+            ),
             stub(permission(not_found(
                 "archiveFile",
                 "A's file",
@@ -115,14 +111,11 @@ impl Attacker {
             interval_minutes: 60,
         };
         vec![
-            stub(admin(no_leak(
-                "getRemotePinning",
-                c.get_remote_pinning().await,
-            ))),
-            stub(admin(no_leak(
+            admin(no_leak("getRemotePinning", c.get_remote_pinning().await)),
+            admin(no_leak(
                 "putRemotePinning",
                 c.put_remote_pinning(&remote).await,
-            ))),
+            )),
             stub(admin(no_leak("getCredits", c.get_credits(&page).await))),
             stub(admin(no_leak(
                 "getAuditAnchoring",

@@ -95,6 +95,10 @@ Workers build the wallet-bearing port with `wiring::publishing::arweave_worker` 
 | Arweave estimates (C8, C12) | The preview and the confirmation price the folder outside any transaction (the confirmation walks once to price, then again in its transaction). The cost is bound into the token, so a gateway price change between preview and confirmation is 409 `confirmation_invalid` |
 | Site reservations (C12) | An Arweave publish reserves `CreditRef { kind: site, id: <snapshot id> }`. Unpublish and republish never end it: the `site.build` job of that snapshot settles it after its upload, or refunds it when the site was unpublished or a republish superseded the snapshot before the upload (W2-SITES-BUILD) |
 
+### UnixFS builder: a direct implementation (task 1.4, W2-IPFS-PIN)
+
+`application::ipfs::unixfs` implements Kubo's layout itself instead of adopting a crate: the blocks `ipfs add --cid-version=1 --raw-leaves` writes for a file are raw leaves (256 KiB chunks) and dag-pb nodes with a fixed handful of protobuf fields (links with `Hash`, an empty `Name` and `Tsize`, then UnixFS `Data` with `Type = File`, `filesize` and unpacked `blocksizes`), 174 links per node in boxo's balanced layout. That is about 150 lines over `sha2`, adds no dependency and streams in constant memory (one chunk plus at most 174 links per tree level). It reproduces the pinned Kubo CLI (v0.43.2) on 0 B, 1 B, 1 KiB, 256 KiB, 256 KiB + 1, 1 MiB, 174 chunks, 174 chunks + 1, 175 chunks + 1 and 100 MiB fixtures; the CIDs are recorded in the unit tests and `ipfs_kubo_unixfs_matches_the_cli` re-checks them against the CLI in `decentral.yml`. `FakeIpfs::add` uses the builder, so fakes record Kubo's CID at every size.
+
 ## Risks / Trade-offs
 
 | Risk (register) | Mitigation in this change |
