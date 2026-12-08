@@ -204,11 +204,17 @@ async fn planned(
     }))
 }
 
+/// Longest MIME type a snapshot file records (`site_snapshot_files.mime_type`, 0904).
+pub const MAX_MIME_TYPE_BYTES: usize = 255;
+
 /// The version's MIME type, or a type guessed from the extension when the upload named none
 /// (`application/octet-stream`), so a site's pages and assets are served as what they are.
+/// Uploads store their `Content-Type` as sent; one longer than [`MAX_MIME_TYPE_BYTES`] is
+/// treated as unnamed, so a single odd upload cannot keep the folder from being published.
 pub fn served_mime_type(stored: &str, path: &SitePath) -> String {
     const GENERIC: &str = "application/octet-stream";
-    if !stored.is_empty() && stored != GENERIC {
+    let named = !stored.is_empty() && stored.len() <= MAX_MIME_TYPE_BYTES;
+    if named && stored != GENERIC {
         return stored.to_owned();
     }
     let extension = path
@@ -269,6 +275,16 @@ mod tests {
             served_mime_type("text/markdown", &path("/a.html")),
             "text/markdown"
         );
+    }
+
+    #[test]
+    fn overlong_stored_types_fall_back_to_the_guess() {
+        let long = format!("text/x-{}", "a".repeat(MAX_MIME_TYPE_BYTES));
+        assert_eq!(served_mime_type(&long, &path("/index.html")), "text/html");
+        let generic = "application/octet-stream";
+        assert_eq!(served_mime_type(&long, &path("/blob")), generic);
+        let longest = format!("text/{}", "a".repeat(MAX_MIME_TYPE_BYTES - 5));
+        assert_eq!(served_mime_type(&longest, &path("/a.html")), longest);
     }
 
     #[test]

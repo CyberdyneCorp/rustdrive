@@ -2,13 +2,15 @@
 //! `site_snapshot_files`, migration 0904; task 5.1 of phase 6): a site round-trips, a live slug
 //! is unique across tenants (409 `slug_taken`) and free again once unpublished, one live site
 //! per folder, the list pages newest first per publisher, a snapshot's files are found by path
-//! and by directory range, and published IPFS sites are walked by ID.
+//! and by directory range, published IPFS sites are walked by ID, and an overlong upload MIME
+//! type is planned to fit the snapshot column.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role allowed to create databases); skipped otherwise.
 //! Each test runs in its own fresh database, dropped at the end.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use rustdrive_application::ports::page::PageRequest;
+use rustdrive_application::usecases::sites::snapshot::served_mime_type;
 use rustdrive_application::{ErrorCode, UnitOfWork};
 use rustdrive_domain::{
     BlobId, Cid, IpnsName, KekVersion, NodeId, Site, SiteId, SitePath, SiteSlug, SiteSnapshot,
@@ -318,5 +320,48 @@ async fn snapshots_hold_their_files_by_path_and_directory() {
     let mut tx = uow.begin().await.unwrap();
     assert!(tx.site_snapshots().insert(&orphan, &[]).await.is_err());
     tx.rollback().await.unwrap();
+    test.drop().await;
+}
+
+/// Uploads keep their `Content-Type` as sent, unbounded; the column holds 255 characters. The
+/// snapshot plan falls back to the extension's type, which the column accepts.
+#[tokio::test]
+async fn overlong_mime_types_are_planned_to_fit_the_column() {
+    let Some(test) = TestDb::new().await else {
+        eprintln!("RUSTDRIVE_TEST_DATABASE_URL unset: skipped");
+        return;
+    };
+    let acme = seed_tenant(&test.db).await;
+    let uow = PgUnitOfWork::new(&test.db);
+    let s = site(acme, "handbook", SiteTarget::Rustdrive, 0);
+    let snapshot = SiteSnapshot {
+        id: SnapshotId::from_uuid(Uuid::now_v7()),
+        tenant: acme,
+        site: s.id,
+        file_count: 1,
+        total_bytes: 1,
+        created_by: SubjectId::new("alice"),
+        created_at: at(0),
+    };
+    let stored = format!("text/x-{}", "a".repeat(300));
+    let mut odd = file(acme, snapshot.id, "/odd.css", 1);
+    odd.mime_type = stored.clone();
+
+    let mut tx = uow.begin().await.unwrap();
+    tx.sites().insert(&s).await.unwrap();
+    assert!(
+        tx.site_snapshots()
+            .insert(&snapshot, &[odd.clone()])
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+
+    odd.mime_type = served_mime_type(&stored, &odd.path);
+    assert_eq!(odd.mime_type, "text/css");
+    let mut tx = uow.begin().await.unwrap();
+    tx.sites().insert(&s).await.unwrap();
+    tx.site_snapshots().insert(&snapshot, &[odd]).await.unwrap();
+    tx.commit().await.unwrap();
     test.drop().await;
 }
