@@ -1,0 +1,35 @@
+suite: reference topology snapshot (ci/reference.yaml, 3 api and 2 worker)
+release:
+  name: rustdrive
+  namespace: rustdrive
+values:
+  - ../ci/reference.yaml
+templates:
+  - templates/configmap.yaml
+  - templates/deployment.yaml
+  - templates/hpa.yaml
+  - templates/ingress-app.yaml
+  - templates/ingress-sites.yaml
+  - templates/migrate-job.yaml
+  - templates/networkpolicy-hooks.yaml
+  - templates/pdb.yaml
+  - templates/service.yaml
+  - templates/serviceaccount.yaml
+tests:
+  - it: renders the reference topology unchanged (update with `helm unittest -u` after a deliberate change)
+    asserts:
+      - matchSnapshot: {}
+
+  - it: runs 3 api and 2 worker pods and nothing else
+    template: templates/deployment.yaml
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: spec.replicas
+          value: 3
+        documentIndex: 0
+      - equal:
+          path: spec.replicas
+          value: 2
+        documentIndex: 1

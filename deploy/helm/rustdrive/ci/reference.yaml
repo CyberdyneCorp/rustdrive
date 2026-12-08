@@ -1,0 +1,52 @@
+# The reference topology (tasks 4.1 and 4.8; decision S17): 3 api and 2 worker pods on the kind
+# test cluster. The dependencies are Services in the release namespace (postgres, rustfs, vault,
+# test-issuer) and the Secrets named below, which scripts/kind_up.sh creates. The image is the
+# runtime stage of deploy/image/Dockerfile, loaded into kind (never pulled).
+image:
+  repository: rustdrive
+  tag: dev
+  pullPolicy: Never
+
+hosts:
+  app: drive.rustdrive.test
+
+roles:
+  api:
+    replicas: 3
+    resources:
+      requests: {cpu: 250m, memory: 256Mi}
+      limits: {memory: 768Mi}
+  worker:
+    replicas: 2
+    resources:
+      requests: {cpu: 250m, memory: 256Mi}
+      limits: {memory: 768Mi}
+
+config:
+  api:
+    trusted_proxies: ["10.0.0.0/8"]
+  blob:
+    endpoint: http://rustfs:9000
+    allow_http: true
+    bucket: rustdrive
+    access_key_id: rustdrive
+  identity:
+    issuer: http://test-issuer:9000
+    audience: rustdrive
+  kms:
+    backend: vault-transit
+    vault_addr: http://vault:8200
+  authz:
+    backend: postgres
+  virus_scan:
+    backend: fake
+    allow_fake: true
+  shutdown:
+    readiness_grace_seconds: 5
+    drain_seconds: 30
+
+secrets:
+  database.url: {secretName: rustdrive-database, key: url}
+  blob.secret_access_key: {secretName: rustdrive-blob, key: secret_access_key}
+  api.signing_key: {secretName: rustdrive-api, key: signing_key}
+  kms.vault_token: {secretName: rustdrive-kms, key: vault_token}

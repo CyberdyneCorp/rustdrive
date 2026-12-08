@@ -1,0 +1,9 @@
+Rustdrive {{ .Chart.AppVersion }} is installed as {{ include "rustdrive.fullname" . }}.
+Roles: {{ include "rustdrive.enabledRoles" . | fromJsonArray | join ", " }}.
+{{- if .Values.roles.api.enabled }}
+
+API inside the cluster: http://{{ include "rustdrive.roleName" (dict "root" . "role" "api") }}.{{ .Release.Namespace }}.svc:{{ .Values.roles.api.port }}
+Check it: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "rustdrive.roleName" (dict "root" . "role" "api") }} 8080:{{ .Values.roles.api.port }} && curl -s localhost:8080/readyz
+{{- end }}
+
+Installation, sizing and upgrades: docs/ops/helm.md.

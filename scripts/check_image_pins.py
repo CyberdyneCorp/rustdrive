@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Fail when a compose file uses an unpinned container image.
+"""Fail when a compose file or Dockerfile uses an unpinned container image.
 
-Usage: check_image_pins.py [COMPOSE_FILE ...]   (default: deploy/compose.yaml)
+Usage: check_image_pins.py [FILE ...]   (default: deploy/compose.yaml)
 
 Every service image must name an explicit, immutable-looking version tag. Rejected:
 no tag, `latest`, and floating tags such as `stable`, `edge`, `main` or `nightly`. A
 major-only tag such as `17-alpine` or `v1` moves with every minor release, so it is
 accepted only together with an `@sha256:` digest. A digest without a tag is rejected:
 the tag is what people read. Services under every profile are checked. Requires PyYAML.
+
+A file named `Dockerfile` (or `*.Dockerfile`) is checked by its `FROM` lines instead: every
+external base image needs a tag *and* a digest (phase 7, decision S15). `FROM <stage>` naming an
+earlier build stage is not an image.
 """
 
 import re
@@ -74,9 +78,40 @@ def check(path: Path) -> list[str]:
     return errors
 
 
+FROM_LINE = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$", re.IGNORECASE)
+
+
+def check_dockerfile(path: Path) -> list[str]:
+    """Return one error line per FROM image without a tag and digest."""
+    stages: set[str] = set()
+    errors = []
+    seen_from = False
+    for number, line in enumerate(path.read_text().splitlines(), start=1):
+        match = FROM_LINE.match(line)
+        if not match:
+            continue
+        seen_from = True
+        image, stage = match.group(1), match.group(2)
+        if image.lower() not in stages:
+            reason = problem(image)
+            if reason is None and split_image(image)[2] is None:
+                reason = "has no @sha256 digest"
+            if reason:
+                errors.append(f"{path}:{number}: FROM image '{image}' {reason}")
+        if stage:
+            stages.add(stage.lower())
+    if not seen_from:
+        errors.append(f"{path}: no FROM line found")
+    return errors
+
+
+def is_dockerfile(path: Path) -> bool:
+    return path.name == "Dockerfile" or path.name.endswith(".Dockerfile")
+
+
 def main(argv: list[str]) -> int:
     paths = [Path(a) for a in argv] or [DEFAULT_FILE]
-    errors = [e for p in paths for e in check(p)]
+    errors = [e for p in paths for e in (check_dockerfile(p) if is_dockerfile(p) else check(p))]
     for error in errors:
         print(error, file=sys.stderr)
     if errors:

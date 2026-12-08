@@ -6,8 +6,9 @@
 //!   heartbeats keep failing (database unreachable) and less than one beat of the lease is
 //!   left, the handler is dropped too, before another worker can reclaim the job: a job never
 //!   runs on two workers at once, and the kind's running cap holds.
-//! - **Singletons**: every registered task gets a loop that steps its `SingletonRunner` every
-//!   `interval`, so the task runs on whichever worker node holds its lock.
+//! - **Singletons**: every registered task gets a loop that steps its `SingletonRunner`, so the
+//!   task runs on whichever worker node holds its lock: the holder ticks every `interval`, and
+//!   standby nodes retry the lock every 10 s whatever the interval.
 //! - **Shutdown**: on stop the worker claims nothing more, lets running jobs and ticks finish
 //!   (bounded by the runtime's drain period), then releases its singleton locks so another node
 //!   takes over at once. A job cut off by the drain deadline is reclaimed after its lease.
@@ -152,14 +153,15 @@ fn log_heartbeat_failed(job: JobKey, err: &AppError) {
     tracing::warn!(job = %job.id, error = ?err, "heartbeat failed");
 }
 
-/// Steps one singleton every interval until stopped, then releases its lock.
+/// Steps one singleton until stopped, then releases its lock. Between steps it waits the
+/// runner's pause: the time to the next tick on the holder, at most one standby poll (10 s),
+/// so a standby takes over within a poll of the holder's release (phase 7, S3a).
 pub async fn run_singleton(mut singleton: SingletonRunner, mut stop: watch::Receiver<bool>) {
-    let interval = singleton.task().interval();
     while !*stop.borrow() {
         let stepped = singleton.step().await;
         log_singleton(&singleton, "singleton tick failed", stepped.err());
         tokio::select! {
-            () = tokio::time::sleep(interval) => {}
+            () = tokio::time::sleep(singleton.pause()) => {}
             _ = stop.changed() => {}
         }
     }
@@ -462,5 +464,63 @@ mod tests {
             lock.try_acquire("trash.purge").await.unwrap().is_some(),
             "released on stop"
         );
+    }
+
+    /// A task with a long interval, as `trash.purge` (15 min), counting its ticks.
+    #[derive(Debug, Default)]
+    struct Hourly(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl rustdrive_application::jobs::SingletonTask for Hourly {
+        fn name(&self) -> &'static str {
+            "hourly"
+        }
+
+        fn interval(&self) -> Duration {
+            Duration::from_hours(1)
+        }
+
+        async fn tick(
+            &self,
+            _guard: &mut dyn rustdrive_application::ports::singleton_lock::SingletonGuard,
+        ) -> Result<(), AppError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_standby_takes_over_a_long_interval_task_one_poll_after_the_holder_stops() {
+        let lock: Arc<dyn SingletonLock> = Arc::new(FakeSingletonLock::default());
+        let tasks = [Arc::new(Hourly::default()), Arc::new(Hourly::default())];
+        let poll = Duration::from_millis(20);
+        let node = |task: &Arc<Hourly>| {
+            let (stop_tx, stop) = watch::channel(false);
+            let runner = SingletonRunner::new(lock.clone(), task.clone()).with_standby_poll(poll);
+            (stop_tx, tokio::spawn(run_singleton(runner, stop)))
+        };
+        let (stop_a, a) = node(&tasks[0]);
+        until("the first node to tick", async || {
+            tasks[0].0.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        let (stop_b, b) = node(&tasks[1]);
+        tokio::time::sleep(poll * 5).await;
+        assert_eq!(tasks[1].0.load(Ordering::SeqCst), 0, "standby while held");
+
+        stop_a.send(true).unwrap();
+        a.await.unwrap();
+        // `until` gives up after 2 s: taken over within polls, not the hour-long interval.
+        until("the standby to take over", async || {
+            tasks[1].0.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        assert_eq!(
+            tasks[0].0.load(Ordering::SeqCst),
+            1,
+            "one tick per interval"
+        );
+        stop_b.send(true).unwrap();
+        b.await.unwrap();
     }
 }

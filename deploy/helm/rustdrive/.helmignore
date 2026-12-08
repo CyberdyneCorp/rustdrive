@@ -1,0 +1,7 @@
+# Kept out of the packaged chart.
+.DS_Store
+*.swp
+*.tmp
+.git/
+ci/
+tests/
