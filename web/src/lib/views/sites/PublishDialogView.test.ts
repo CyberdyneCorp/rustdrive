@@ -83,4 +83,16 @@ describe('PublishDialogView', () => {
 		await userEvent.click(screen.getByRole('button', { name: 'Preview' }));
 		expect(screen.getByRole('alert')).toHaveTextContent(/3 to 63/);
 	});
+
+	it('keeps the form disabled while the live site is looked up', async () => {
+		const api = new FakeSitesApi();
+		api.addFolder('f');
+		const vm = new PublishDialogVM({ api, folderId: 'f' });
+		vm.loading = true;
+		render(PublishDialogView, { vm, folderName: 'Handbook', onClose: vi.fn() });
+
+		expect(screen.getByLabelText('Slug')).toBeDisabled();
+		expect(screen.getByRole('radio', { name: 'IPFS' })).toBeDisabled();
+		expect(screen.getByRole('button', { name: 'Preview' })).toBeDisabled();
+	});
 });

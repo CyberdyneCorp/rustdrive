@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ApiError } from '$lib/models/problem';
 import { FakeSitesApi } from '$lib/models/sites/FakeSitesApi';
 import type { Site } from '$lib/models/sites/types';
 import { PublishDialogVM, SLUG_HINT } from './PublishDialogVM.svelte';
@@ -139,5 +140,56 @@ describe('PublishDialogVM', () => {
 
 		expect(vm.errors.error?.code).toBe('slug_taken');
 		expect(vm.preview).toBeNull();
+	});
+
+	it('keeps listings and the ArNS name on a republish: the server builds the site from the request', async () => {
+		const { api, vm } = setup();
+		const first = await api.preview('f', { target: 'rustdrive', slug: 'blog', listings: true });
+		await api.publish('f', { target: 'rustdrive', slug: 'blog', listings: true }, first.confirmationToken);
+		await vm.open();
+		expect(vm.request()).toEqual({ target: 'rustdrive', slug: 'blog', spaFallback: false, listings: true });
+		await vm.loadPreview();
+		await vm.confirm();
+		expect(vm.published?.listings).toBe(true);
+
+		api.addFolder('g');
+		const arweave = { target: 'arweave' as const, slug: 'forever', arnsName: 'forever-docs' };
+		const second = await api.preview('g', arweave);
+		await api.publish('g', arweave, second.confirmationToken);
+		const again = new PublishDialogVM({ api, folderId: 'g' });
+		await again.open();
+		expect(again.request()).toEqual({ target: 'arweave', slug: 'forever', spaFallback: false, arnsName: 'forever-docs' });
+		await again.loadPreview();
+		again.typedSlug = 'forever';
+		await again.confirm();
+		expect(again.published?.arnsName).toBe('forever-docs');
+	});
+
+	it('offers no retry after a failed confirmation: the token is spent', async () => {
+		const { api, vm } = setup();
+		vi.spyOn(api, 'publish').mockRejectedValueOnce(new TypeError('offline'));
+		vm.slug = 'blog';
+		await vm.loadPreview();
+		await vm.confirm();
+
+		expect(vm.errors.error).not.toBeNull();
+		expect(vm.errors.canRetry).toBe(false);
+		await vm.errors.retry();
+		expect(api.publish).toHaveBeenCalledTimes(1);
+	});
+
+	it('is loading while it looks up the live site', async () => {
+		const { api, vm } = setup();
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
+		vi.spyOn(api, 'get').mockImplementationOnce(async () => {
+			await gate;
+			throw new ApiError({ status: 404, title: 'Not found' });
+		});
+		const opening = vm.open();
+		expect(vm.loading).toBe(true);
+		release();
+		await opening;
+		expect(vm.loading).toBe(false);
 	});
 });

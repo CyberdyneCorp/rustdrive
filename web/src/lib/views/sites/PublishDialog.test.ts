@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { render, screen } from '@testing-library/svelte';
+import { render, screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 import { FakeSitesApi } from '$lib/models/sites/FakeSitesApi';
 import PublishDialog from './PublishDialog.svelte';
@@ -22,7 +22,7 @@ describe('PublishDialog', () => {
 		expect(screen.getByRole('radio', { name: 'Rustdrive' })).toBeDisabled();
 	});
 
-	it('starts a new site for a folder without one', async () => {
+	it('starts a new site for a folder without one, once the lookup answered', async () => {
 		const sites = new FakeSitesApi();
 		sites.addFolder('f');
 		world.services = { sites };
@@ -30,6 +30,7 @@ describe('PublishDialog', () => {
 
 		expect(screen.getByRole('dialog', { name: 'Publish Docs' })).toBeInTheDocument();
 		expect(screen.getByRole('radio', { name: 'Rustdrive' })).toBeChecked();
-		expect(screen.getByRole('radio', { name: 'IPFS' })).toBeEnabled();
+		await waitFor(() => expect(screen.getByRole('radio', { name: 'IPFS' })).toBeEnabled());
+		expect(screen.getByLabelText('Slug')).toBeEnabled();
 	});
 });

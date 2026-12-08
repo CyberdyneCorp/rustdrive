@@ -38,7 +38,9 @@ function isNotFound(error: unknown): boolean {
  * the confirm action stays disabled until the user types the slug.
  *
  * A folder that already has a live site is republished: its target is kept (the server refuses
- * another one) and its options are the starting values.
+ * another one) and its options are the starting values. Options the dialog does not edit
+ * (directory listings, an ArNS name) are sent back unchanged, since the server builds the
+ * republished site from the request.
  */
 export class PublishDialogVM {
 	target = $state<SiteTarget>('rustdrive');
@@ -52,6 +54,8 @@ export class PublishDialogVM {
 	formError = $state<string | null>(null);
 	/** The site a confirmed publish returned. */
 	published = $state<Site | null>(null);
+	/** True while `open` looks up the folder's live site: the form waits for its values. */
+	loading = $state(false);
 	readonly errors: ErrorPresenterVM;
 	readonly #deps: PublishDialogDeps;
 	#previewed = $state<Previewed | null>(null);
@@ -65,13 +69,18 @@ export class PublishDialogVM {
 	/** Looks up the folder's live site (none: 404) unless the caller passed it. */
 	async open(): Promise<void> {
 		if (this.existing) return;
-		await this.errors.run(async () => {
-			const site = await this.#deps.api.get(this.#deps.folderId).catch((error: unknown) => {
-				if (isNotFound(error)) return null;
-				throw error;
+		this.loading = true;
+		try {
+			await this.errors.run(async () => {
+				const site = await this.#deps.api.get(this.#deps.folderId).catch((error: unknown) => {
+					if (isNotFound(error)) return null;
+					throw error;
+				});
+				if (site) this.#startFrom(site);
 			});
-			if (site) this.#startFrom(site);
-		});
+		} finally {
+			this.loading = false;
+		}
 	}
 
 	/** A republish keeps the site's target. */
@@ -108,11 +117,16 @@ export class PublishDialogVM {
 		if (!acceptsCustomDomain(target)) this.customDomain = '';
 	}
 
-	/** The request the fields describe; a custom domain only for the IPFS target. */
+	/**
+	 * The request the fields describe; a custom domain only for the IPFS target. A republish keeps
+	 * the site's listings (Rustdrive target) and ArNS name (Arweave target).
+	 */
 	request(): PublishSiteRequest {
 		const request: PublishSiteRequest = { target: this.target, slug: this.slug.trim(), spaFallback: this.spaFallback };
 		const domain = this.customDomain.trim();
 		if (domain && this.offersCustomDomain) request.customDomain = domain;
+		if (this.existing?.listings && this.target === 'rustdrive') request.listings = true;
+		if (this.existing?.arnsName && this.target === 'arweave') request.arnsName = this.existing.arnsName;
 		return request;
 	}
 
@@ -128,16 +142,23 @@ export class PublishDialogVM {
 		});
 	}
 
-	/** Publishes with the preview's token. Any failure drops the preview: the token is single-use. */
+	/**
+	 * Publishes with the preview's token. Any failure drops the preview and offers no retry: the
+	 * token is single-use, and a new preview must match what is on screen.
+	 */
 	async confirm(): Promise<void> {
 		const previewed = this.#previewed;
 		if (!previewed || !this.canConfirm) return;
 		this.#previewed = null;
-		await this.errors.run(async () => {
-			const site = await this.#deps.api.publish(this.#deps.folderId, previewed.request, previewed.preview.confirmationToken);
-			this.published = site;
-			this.#deps.onPublished?.(site);
-		});
+		const site = await this.errors.run(() =>
+			this.#deps.api.publish(this.#deps.folderId, previewed.request, previewed.preview.confirmationToken)
+		);
+		if (!site) {
+			if (this.errors.error) this.errors.error = { ...this.errors.error, retryable: false };
+			return;
+		}
+		this.published = site;
+		this.#deps.onPublished?.(site);
 	}
 
 	#startFrom(site: Site): void {

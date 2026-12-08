@@ -35,7 +35,7 @@
 							name="target"
 							value={target}
 							checked={vm.target === target}
-							disabled={vm.targetLocked}
+							disabled={vm.targetLocked || vm.loading}
 							onchange={() => pick(target)}
 						/>
 						{targetLabel(target)}
@@ -48,22 +48,22 @@
 			</fieldset>
 			<label>
 				Slug
-				<input type="text" autocomplete="off" spellcheck="false" maxlength="63" placeholder="team-handbook" bind:value={vm.slug} />
+				<input type="text" autocomplete="off" spellcheck="false" maxlength="63" placeholder="team-handbook" disabled={vm.loading} bind:value={vm.slug} />
 			</label>
 			{#if vm.offersCustomDomain}
 				<label>
 					Custom domain (optional)
-					<input type="text" autocomplete="off" spellcheck="false" placeholder="docs.example.com" bind:value={vm.customDomain} />
+					<input type="text" autocomplete="off" spellcheck="false" placeholder="docs.example.com" disabled={vm.loading} bind:value={vm.customDomain} />
 				</label>
 			{/if}
 			<label class="check">
-				<input type="checkbox" bind:checked={vm.spaFallback} />
+				<input type="checkbox" disabled={vm.loading} bind:checked={vm.spaFallback} />
 				Serve index.html for unknown paths (single-page app)
 			</label>
 			{#if vm.formError}
 				<p class="form-error" role="alert">{vm.formError}</p>
 			{/if}
-			<button type="submit" disabled={vm.errors.busy}>Preview</button>
+			<button type="submit" disabled={vm.errors.busy || vm.loading}>Preview</button>
 		</form>
 		{#if vm.preview}
 			<PublishPreview {vm} preview={vm.preview} />

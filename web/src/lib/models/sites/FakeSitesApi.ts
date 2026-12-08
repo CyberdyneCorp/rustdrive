@@ -19,7 +19,8 @@ const NOTICES: Record<string, string> = {
 /**
  * In-memory sites with the server's rules: an unreadable folder is 404; publishing needs
  * `drive.site.publish` and manage access (403); a slug must be valid (400) and free among live
- * sites other than the folder's own (409 `slug_taken`); custom domains are for IPFS only (422);
+ * sites other than the folder's own (409 `slug_taken`); custom domains are for IPFS only, listings
+ * for the Rustdrive target only and an ArNS name for Arweave only (422);
  * republishing updates the folder's live site in place and keeps its target (409); a preview issues a
  * single-use token bound to the folder, the request and the file count, so a publish with any
  * other token, or after the folder changed, is 409 `confirmation_invalid`.
@@ -112,6 +113,8 @@ export class FakeSitesApi implements SitesApi {
 		if (request.customDomain && !acceptsCustomDomain(request.target)) {
 			fail(422, 'invalid_request', 'Custom domains are for the IPFS target only.');
 		}
+		if (request.listings && request.target !== 'rustdrive') fail(422, 'invalid_request', 'Listings are for the Rustdrive target only.');
+		if (request.arnsName && request.target !== 'arweave') fail(422, 'invalid_request', 'ArNS names are for the Arweave target only.');
 		const live = this.#live(folderId);
 		if (live && live.target !== request.target) fail(409, 'conflict', 'Unpublish the site before changing its target.');
 		const taken = this.sites.some((s) => s.slug === request.slug && s.state !== 'unpublished' && s.folderId !== folderId);
