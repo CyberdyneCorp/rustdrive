@@ -13,8 +13,13 @@ this tool reaches. It prints the subscription ID.
 `check` waits until the receiver verified a delivery for every file in the ledger, then compares
 three views: the ledger (what must be delivered), the receiver (what arrived, counted per
 `webhook-id`) and the server's delivery log. It passes when every ledger file was delivered,
-no `webhook-id` arrived twice, each file has one `webhook-id`, every arrival is logged as
-succeeded exactly once, and the receiver refused nothing.
+each file has one `webhook-id`, every arrival is logged as succeeded exactly once, and the
+receiver refused nothing.
+
+Delivery is at-least-once with an idempotency key (design.md D6): a worker killed after the
+receiver answered but before it recorded the success sends the same `webhook-id` again, and
+receivers deduplicate on it. Such repeats are reported as `redelivered` and do not fail the
+check; one effect under two `webhook-id`s (`split`) or two recorded successes do.
 """
 
 from __future__ import annotations
@@ -88,13 +93,13 @@ def evaluate(expected: list[str], receiver: dict, log: list[dict]) -> dict:
         "expected": len(expected),
         "arrivals": sum(arrivals.values()),
         "missing": missing_files(expected, verified),
-        "duplicates": {webhook_id: count for webhook_id, count in arrivals.items() if count > 1},
+        "redelivered": {webhook_id: count for webhook_id, count in arrivals.items() if count > 1},
         "split": sorted(file_id for file_id, ids in ids_by_file.items() if len(ids) > 1),
         "unlogged": sorted(webhook_id for webhook_id in arrivals if logged[webhook_id] == 0),
         "logged_twice": sorted(webhook_id for webhook_id, count in logged.items() if count > 1),
         "refused": receiver.get("refused", 0),
     }
-    faults = [result[key] for key in ("missing", "duplicates", "split", "unlogged", "logged_twice", "refused")]
+    faults = [result[key] for key in ("missing", "split", "unlogged", "logged_twice", "refused")]
     result["ok"] = bool(expected) and not any(faults)
     return result
 

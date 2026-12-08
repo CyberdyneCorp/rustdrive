@@ -37,11 +37,14 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual(result["missing"], ["f2"])
         self.assertFalse(result["ok"])
 
-    def test_a_webhook_id_arriving_twice_fails(self):
+    def test_a_redelivery_under_the_same_webhook_id_is_reported_and_passes(self):
+        # The worker died after the receiver answered and before it recorded the success: the
+        # retry carries the same webhook-id, which the receiver deduplicates on (at-least-once).
         receiver = {"verified": [arrival("msg_a", "f1"), arrival("msg_a", "f1")], "refused": 0}
-        result = webhooks.evaluate(["f1"], receiver, [logged("msg_a")])
-        self.assertEqual(result["duplicates"], {"msg_a": 2})
-        self.assertFalse(result["ok"])
+        log = [logged("msg_a", "failed"), logged("msg_a")]
+        result = webhooks.evaluate(["f1"], receiver, log)
+        self.assertEqual(result["redelivered"], {"msg_a": 2})
+        self.assertTrue(result["ok"], result)
 
     def test_two_webhook_ids_for_one_file_fail(self):
         receiver = {"verified": [arrival("msg_a", "f1"), arrival("msg_b", "f1")], "refused": 0}
@@ -70,7 +73,7 @@ class EvaluateTest(unittest.TestCase):
         log = [logged("msg_a", "failed"), logged("msg_a")]
         self.assertTrue(webhooks.evaluate(["f1"], receiver, log)["ok"])
 
-    def test_deliveries_of_files_outside_the_ledger_count_for_duplicates_only(self):
+    def test_deliveries_of_files_outside_the_ledger_are_not_expected(self):
         receiver = {"verified": [arrival("msg_a", "f1"), arrival("msg_x", "unacknowledged")], "refused": 0}
         result = webhooks.evaluate(["f1"], receiver, [logged("msg_a"), logged("msg_x")])
         self.assertTrue(result["ok"], result)
