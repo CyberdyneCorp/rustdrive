@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ApiFetch } from '../http/apiFetch';
 import { ApiError } from '../problem';
 import { FakeSitesApi } from './FakeSitesApi';
-import { httpSitesApi } from './httpSitesApi';
 import { acceptsCustomDomain, isSiteSlug, type PublishSiteRequest } from './types';
 
 async function code(promise: Promise<unknown>): Promise<string | undefined> {
@@ -81,14 +79,16 @@ describe('FakeSitesApi', () => {
 		expect((await api.unpublish('f')).notice).toMatch(/permanently/);
 		expect((await api.list()).sites).toHaveLength(1);
 	});
-});
 
-describe('httpSitesApi', () => {
-	it('is a contract stub answering 501 until the HTTP calls land', async () => {
-		const unused: ApiFetch = async () => new Response();
-		const api = httpSitesApi(unused);
-		for (const call of [() => api.list(), () => api.get('f'), () => api.preview('f', BLOG)]) {
-			expect(await code(call())).toBe('not_implemented');
-		}
+	it('republishes a live site under its own slug, keeping the site', async () => {
+		const api = new FakeSitesApi();
+		api.addFolder('f');
+		const first = await api.preview('f', BLOG);
+		const site = await api.publish('f', BLOG, first.confirmationToken);
+		api.now = () => '2026-12-07T10:00:00Z';
+		const again = await api.preview('f', { ...BLOG, spaFallback: true });
+		const republished = await api.publish('f', { ...BLOG, spaFallback: true }, again.confirmationToken);
+		expect(republished).toMatchObject({ id: site.id, spaFallback: true, publishedAt: '2026-12-07T10:00:00Z' });
+		expect((await api.list()).sites).toHaveLength(1);
 	});
 });

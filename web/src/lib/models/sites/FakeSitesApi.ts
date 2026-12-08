@@ -19,7 +19,8 @@ const NOTICES: Record<string, string> = {
 /**
  * In-memory sites with the server's rules: an unreadable folder is 404; publishing needs
  * `drive.site.publish` and manage access (403); a slug must be valid (400) and free among live
- * sites (409 `slug_taken`); custom domains are for IPFS only (422); a preview issues a
+ * sites other than the folder's own (409 `slug_taken`); custom domains are for IPFS only (422);
+ * republishing updates the folder's live site in place and keeps its target (409); a preview issues a
  * single-use token bound to the folder, the request and the file count, so a publish with any
  * other token, or after the folder changed, is 409 `confirmation_invalid`.
  */
@@ -41,7 +42,7 @@ export class FakeSitesApi implements SitesApi {
 
 	async preview(folderId: string, request: PublishSiteRequest): Promise<SitePreview> {
 		const folder = this.#manageable(folderId);
-		this.#check(request);
+		this.#check(folderId, request);
 		const token = `token-${this.#next++}`;
 		this.#tokens.set(token, this.#binding(folderId, request, folder.files));
 		return {
@@ -66,9 +67,10 @@ export class FakeSitesApi implements SitesApi {
 			fail(409, 'confirmation_invalid', 'The confirmation token is invalid, used or expired.');
 		}
 		this.#tokens.delete(confirmationToken);
-		this.#check(request);
+		this.#check(folderId, request);
+		const live = this.#live(folderId);
 		const site: Site = {
-			id: `site-${this.#next++}`,
+			id: live?.id ?? `site-${this.#next++}`,
 			folderId,
 			slug: request.slug,
 			target: request.target,
@@ -82,6 +84,7 @@ export class FakeSitesApi implements SitesApi {
 			publishedBy: 'ada',
 			publishedAt: this.now()
 		};
+		if (live) this.sites.splice(this.sites.indexOf(live), 1);
 		this.sites.unshift(site);
 		return structuredClone(site);
 	}
@@ -104,12 +107,14 @@ export class FakeSitesApi implements SitesApi {
 		return { sites: structuredClone(page.items), nextPageToken: page.nextPageToken };
 	}
 
-	#check(request: PublishSiteRequest): void {
+	#check(folderId: string, request: PublishSiteRequest): void {
 		if (!isSiteSlug(request.slug)) invalid('Invalid site slug.');
 		if (request.customDomain && !acceptsCustomDomain(request.target)) {
 			fail(422, 'invalid_request', 'Custom domains are for the IPFS target only.');
 		}
-		const taken = this.sites.some((s) => s.slug === request.slug && s.state !== 'unpublished');
+		const live = this.#live(folderId);
+		if (live && live.target !== request.target) fail(409, 'conflict', 'Unpublish the site before changing its target.');
+		const taken = this.sites.some((s) => s.slug === request.slug && s.state !== 'unpublished' && s.folderId !== folderId);
 		if (taken) fail(409, 'slug_taken', 'Another site uses this slug.');
 	}
 
