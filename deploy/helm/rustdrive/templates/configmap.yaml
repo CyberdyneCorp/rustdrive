@@ -1,0 +1,14 @@
+{{- include "rustdrive.validateConfig" . -}}
+{{- include "rustdrive.checkSitesDomain" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "rustdrive.fullname" . }}-config
+  labels:
+    {{- include "rustdrive.labels" . | nindent 4 }}
+data:
+  {{- include "rustdrive.configData" . | trim | nindent 2 }}
+{{- if .Values.configToml }}
+  rustdrive.toml: |
+    {{- .Values.configToml | nindent 4 }}
+{{- end }}

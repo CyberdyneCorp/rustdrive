@@ -1,0 +1,13 @@
+# Build context of deploy/image/Dockerfile: an allowlist of what `cargo build -p rustdrive` reads.
+# Everything else (target/, web/, .git, .compat, local env files) stays out of the context.
+*
+!Cargo.toml
+!Cargo.lock
+!.sqlx
+!crates
+!migrations
+!wit
+# crypto's crate docs include docs/encryption.md.
+!docs
+!README.md
+crates/**/target

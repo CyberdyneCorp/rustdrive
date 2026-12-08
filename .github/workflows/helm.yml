@@ -1,0 +1,178 @@
+name: Helm chart and image
+
+# Phase 7 (openspec/changes/phase-7-scale-ops, tasks 4.1, 4.2 render part, 4.3, 4.5 render part,
+# 4.7; decisions S15, S16; docs/ops/helm.md):
+# - `chart`: helm lint (default values and every ci/*.yaml), the helm-unittest suites (roles,
+#   domain check, hooks isolation, secrets, the reference snapshot), the bundled public suffix
+#   list against its recorded SHA-256, and a server-side dry run of every rendering on a kind
+#   cluster, so the API server validates each object.
+# - `image`: builds deploy/image/Dockerfile (runtime and test-tools stages), checks the FROM pins
+#   and the toolchain, and runs the binary as UID 65532. Only when the image's inputs change (the
+#   `changes` job), weekly and on demand. BuildKit's layers go to the GitHub cache; the GitHub
+#   cache never holds cache mounts, so the Dockerfile compiles dependencies into a cargo-chef
+#   layer keyed by the dependency recipe: a code-only change rebuilds the workspace crates on a
+#   restored dependency layer, and only a Cargo.lock or manifest change builds from cold.
+# Helm, helm-unittest, kind and kubectl come from scripts/fetch_ops_tools.sh (pins in
+# deploy/ops-tools.env, decision S20), installed under .compat/, outside target/.
+
+on:
+  pull_request:
+    paths: &paths
+      - deploy/helm/**
+      - deploy/image/**
+      - .dockerignore
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - crates/**
+      - migrations/**
+      - .sqlx/**
+      - scripts/check_image_pins.py
+      - deploy/ops-tools.env
+      - .github/workflows/helm.yml
+  push:
+    branches: [main]
+    paths: *paths
+  schedule:
+    - cron: "41 4 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CHART: deploy/helm/rustdrive
+  # Recorded in docs/ops/helm.md ("Public suffix list").
+  PSL_SHA256: 93f72f8508b68b5d687ee9b987cc6d074d17f5bf1365be2b399c37e9f074953a
+  KIND_CLUSTER: rustdrive-p7-helm
+
+jobs:
+  chart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch Helm, helm-unittest, kind and kubectl
+        run: |
+          scripts/fetch_ops_tools.sh helm helm-unittest kind kubectl
+          echo "$GITHUB_WORKSPACE/.compat/tools/bin" >> "$GITHUB_PATH"
+          echo "HELM_PLUGINS=$GITHUB_WORKSPACE/.compat/helm-plugins" >> "$GITHUB_ENV"
+      - name: Public suffix list matches its recorded checksum
+        run: echo "$PSL_SHA256  $CHART/files/public_suffix_list.dat" | sha256sum -c -
+      - name: helm lint
+        run: |
+          helm lint --strict "$CHART"
+          for values in "$CHART"/ci/*.yaml; do
+            helm lint --strict "$CHART" -f "$values"
+          done
+      - name: helm-unittest
+        run: helm unittest "$CHART"
+      - name: Snapshots are committed and current
+        run: |
+          git status --porcelain -- "$CHART/tests" | tee /tmp/snapshots.txt
+          if [[ -s /tmp/snapshots.txt ]]; then
+            echo "helm unittest wrote snapshots: run it locally and commit them" >&2
+            exit 1
+          fi
+      - name: Server-side dry run on kind
+        run: |
+          node_image=$(sed -n 's/^OPS_KIND_NODE_IMAGE=//p' deploy/ops-tools.env)
+          kind create cluster --name "$KIND_CLUSTER" --image "$node_image" --wait 120s
+          kubectl create namespace rustdrive
+          for values in "$CHART"/ci/*.yaml; do
+            echo "::group::$values"
+            helm template rustdrive "$CHART" -n rustdrive -f "$values" \
+              | kubectl apply -n rustdrive --dry-run=server -f -
+            echo "::endgroup::"
+          done
+      - name: Delete the kind cluster
+        if: always()
+        run: kind delete cluster --name "$KIND_CLUSTER" || true
+
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.diff.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ $EVENT != pull_request && $EVENT != push ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "image=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          pattern='^(deploy/image/|crates/|migrations/|\.sqlx/|Cargo\.(lock|toml)$|rust-toolchain\.toml$|\.dockerignore$|scripts/check_image_pins\.py$|\.github/workflows/helm\.yml$)'
+          if git diff --name-only "$BASE" HEAD | grep -Eq "$pattern"; then
+            echo "image=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  image:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml==6.0.2
+      - name: FROM lines are pinned by tag and digest
+        run: python3 scripts/check_image_pins.py deploy/image/Dockerfile
+      - name: The builder image matches rust-toolchain.toml
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          grep -Eq "^FROM docker.io/library/rust:${channel//./\\.}-" deploy/image/Dockerfile \
+            || { echo "deploy/image/Dockerfile does not build with rust $channel" >&2; exit 1; }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the runtime image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/image/Dockerfile
+          target: runtime
+          tags: rustdrive:ci
+          load: true
+          cache-from: type=gha,scope=rustdrive-image
+          cache-to: type=gha,scope=rustdrive-image,mode=max
+      - name: Build the test-tools image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/image/Dockerfile
+          target: test-tools
+          tags: rustdrive-test-tools:ci
+          load: true
+          cache-from: type=gha,scope=rustdrive-image
+          # A superset of the runtime build's stages, test-tools-deps included.
+          cache-to: type=gha,scope=rustdrive-image,mode=max
+      - name: The image runs rustdrive --version as UID 65532
+        run: |
+          docker run --rm rustdrive:ci --version | tee /tmp/version.txt
+          grep -q '^rustdrive ' /tmp/version.txt
+          user=$(docker image inspect --format '{{.Config.User}}' rustdrive:ci)
+          [[ $user == "65532:65532" ]] || { echo "image user is '$user'" >&2; exit 1; }
+          # A running role, seen from the host: the process's UID.
+          docker run -d --name rustdrive-p7-uid \
+            -e RUSTDRIVE_HOOKS__TOKEN="$(head -c 48 /dev/urandom | base64)" \
+            rustdrive:ci serve --role hooks
+          sleep 3
+          uid=$(docker top rustdrive-p7-uid -o pid,uid | awk 'NR == 2 { print $2 }')
+          docker rm -f rustdrive-p7-uid
+          [[ $uid == 65532 ]] || { echo "rustdrive runs as UID '$uid'" >&2; exit 1; }
+      - name: The test-tools image carries test_issuer
+        run: |
+          out=$(docker run --rm --entrypoint /usr/local/bin/test_issuer rustdrive-test-tools:ci 2>&1 || true)
+          grep -q 'usage: test_issuer' <<<"$out"
