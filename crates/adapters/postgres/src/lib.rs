@@ -8,9 +8,11 @@ mod db;
 mod error;
 mod tx;
 
+mod anchoring_settings;
 mod annotations;
 mod arweave_archives;
 mod audit;
+mod audit_anchors;
 mod blobs;
 mod bucket_aliases;
 mod comments;

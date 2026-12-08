@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO audit_anchoring (tenant_id, enabled, interval_minutes, updated_by,\n                                          updated_at)\n             VALUES ($1, $2, $3, $4, $5)\n             ON CONFLICT (tenant_id) DO UPDATE\n             SET enabled = EXCLUDED.enabled,\n                 interval_minutes = EXCLUDED.interval_minutes,\n                 updated_by = EXCLUDED.updated_by,\n                 updated_at = EXCLUDED.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool",
+        "Int4",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c63e2a284c9b9584909979e97c3f98306972a4217309c36cc29a5a643fa6c49c"
+}
