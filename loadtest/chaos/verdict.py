@@ -6,10 +6,14 @@
     verdict.py audit --results AUDIT.tsv --out A.json
     verdict.py report --out REPORT.json NAME=FILE...
 
-- `budget`: server errors stay within 0.1% of requests. The requests are the k6 mixed
-  scenario's (its report, `loadtest/k6/lib/report.js`: `requests`, `http_5xx`; k6 does not
-  retry) plus the ledger's; a ledger attempt that was retried counts neither as a request nor as
-  an error, only its last attempt does.
+- `budget`: failed requests stay within 0.1% of requests. A failure is a 5xx answer or no
+  answer at all (a connection the killed pod reset: no proxy stands between the client and the
+  pods, so a dropped request never turns into a 5xx). The requests are the k6 mixed scenario's
+  (its report, `loadtest/k6/lib/report.js`; k6 does not retry) plus the ledger's. On the k6 side
+  the failures are its failed checks (every request checks its status, so a 5xx and a status 0
+  both fail one; a download cut mid-body fails a second check, so this errs high), and never
+  fewer than its `http_5xx`. On the ledger side they are the final 5xx and network failures; an
+  attempt that was retried counts neither as a request nor as a failure, only its last one does.
 - `timeline`: every fault the harness injected (one JSON line each, with `ok`) went as planned:
   the target was found, killed or paused, and the cluster recovered in time.
 - `audit`: `rustdrive admin audit verify` passed for every tenant (`org_id<TAB>exit code` lines);
@@ -35,11 +39,15 @@ DEFAULT_LIMIT = 0.001
 def budget(k6: dict | None, ledger: dict, limit: float) -> dict:
     k6 = k6 or {}
     requests = k6.get("requests", 0) + ledger["requests"] - ledger["retried"]
-    errors = k6.get("http_5xx", 0) + ledger["final_5xx"]
+    k6_failures = max(k6.get("http_5xx", 0), k6.get("checks_failed", 0))
+    errors = k6_failures + ledger["final_5xx"] + ledger["final_network"]
     ratio = errors / requests if requests else 0.0
     return {
         "requests": requests,
-        "http_5xx": errors,
+        "errors": errors,
+        "http_5xx": k6.get("http_5xx", 0) + ledger["final_5xx"],
+        "k6_failed_checks": k6.get("checks_failed", 0),
+        "ledger_network_failures": ledger["final_network"],
         "excluded_retries": ledger["retried"],
         "ratio": round(ratio, 6),
         "limit": limit,

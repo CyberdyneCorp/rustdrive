@@ -14,9 +14,21 @@ LEDGER = {"requests": 1010, "retried": 10, "acknowledged": 999, "final_5xx": 1, 
 
 class BudgetTest(unittest.TestCase):
     def test_retried_attempts_count_neither_as_requests_nor_as_errors(self):
-        result = verdict.budget({"requests": 9000, "http_5xx": 8}, LEDGER, 0.001)
-        self.assertEqual((result["requests"], result["http_5xx"], result["excluded_retries"]), (10000, 9, 10))
+        result = verdict.budget({"requests": 9000, "http_5xx": 8, "checks_failed": 8}, LEDGER, 0.001)
+        self.assertEqual((result["requests"], result["errors"], result["excluded_retries"]), (10000, 9, 10))
         self.assertTrue(result["ok"])
+
+    def test_requests_without_an_answer_count_as_failures(self):
+        # A force-deleted api pod resets its connections: status 0 in k6 (a failed check) and
+        # final_network in the ledger, never a 5xx.
+        result = verdict.budget({"requests": 9000, "http_5xx": 0, "checks_failed": 6}, dict(LEDGER, final_5xx=0, final_network=5), 0.001)
+        self.assertEqual((result["errors"], result["http_5xx"], result["ledger_network_failures"]), (11, 0, 5))
+        self.assertEqual(result["ratio"], 0.0011)
+        self.assertFalse(result["ok"])
+
+    def test_a_5xx_failing_its_check_counts_once(self):
+        result = verdict.budget({"requests": 9000, "http_5xx": 4, "checks_failed": 4}, dict(LEDGER, final_5xx=0), 0.001)
+        self.assertEqual(result["errors"], 4)
 
     def test_more_than_a_thousandth_fails(self):
         result = verdict.budget({"requests": 9000, "http_5xx": 10}, LEDGER, 0.001)
