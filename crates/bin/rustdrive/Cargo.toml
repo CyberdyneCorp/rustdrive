@@ -21,6 +21,7 @@ async-trait.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 figment = { workspace = true, features = ["toml", "env"] }
 rustdrive-application.workspace = true
+rustdrive-arweave.workspace = true
 rustdrive-auth-pyloros.workspace = true
 rustdrive-clamav.workspace = true
 rustdrive-cli.workspace = true
