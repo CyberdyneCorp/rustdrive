@@ -12,8 +12,9 @@ personal drive, under `drive:/loadtest-<profile>/`:
 The content is deterministic, and `rustdrive sync` uploads only what differs, so a second run
 against the same server uploads nothing. The local copies live in --work (a temporary directory
 by default; keep one with --work to skip regenerating large files). The CLI is signed in with
-the access token alone, in a token file of a temporary configuration directory, so the user's
-own sessions are neither read nor changed.
+the access token alone, in a token file of a temporary configuration directory, and runs with
+RUSTDRIVE_TOKEN_STORE=file, so it never reads or writes the OS keychain: a session the operator
+signed in with to the same server is neither used nor changed.
 
     LOADTEST_TOKEN=... seed.py --server http://127.0.0.1:18480 \
         --thresholds loadtest/thresholds/compose.json --rustdrive target/release/rustdrive \
@@ -93,6 +94,9 @@ class Cli:
         self.env = dict(os.environ)
         for name, sub in (("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"), ("XDG_STATE_HOME", "state")):
             self.env[name] = str(home / sub)
+        # The token file alone: with a keychain, a session saved there for the same server
+        # would win over the token file.
+        self.env["RUSTDRIVE_TOKEN_STORE"] = "file"
         self.env.pop("RUSTDRIVE_ORG", None)
 
     def run(self, *args: str) -> str:

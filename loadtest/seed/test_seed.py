@@ -18,7 +18,7 @@ PROFILE = {
     "seed": {"listing_files": 3, "download_files": 2, "download_file_mib": 1, "page_size": 100},
 }
 
-# Records each call (argv and whether the token file exists) and answers `ls` from a JSON map.
+# Records each call (argv, whether the token file exists, the token store it may use) and answers `ls` from a JSON map.
 FAKE_CLI = textwrap.dedent(
     """\
     #!/usr/bin/env python3
@@ -26,7 +26,11 @@ FAKE_CLI = textwrap.dedent(
     args = sys.argv[1:]
     tokens = os.path.join(os.environ["XDG_CONFIG_HOME"], "rustdrive", "tokens.json")
     with open(os.environ["FAKE_CALLS"], "a") as calls:
-        calls.write(json.dumps({"args": args, "tokens": os.path.exists(tokens)}) + "\\n")
+        calls.write(json.dumps({
+            "args": args,
+            "tokens": os.path.exists(tokens),
+            "token_store": os.environ.get("RUSTDRIVE_TOKEN_STORE"),
+        }) + "\\n")
     if "ls" in args:
         print(json.dumps(json.load(open(os.environ["FAKE_LS"]))[args[-1]]))
     """
@@ -117,6 +121,10 @@ class SeedTest(unittest.TestCase):
         calls = self.recorded()
         tree = str(self.root / "work" / "tree")
         self.assertTrue(all(call["tokens"] for call in calls), "every call is signed in")
+        self.assertTrue(
+            all(call["token_store"] == "file" for call in calls),
+            "the CLI never reaches the keychain, where the operator's own session may be",
+        )
         prefix = ["--server", "http://lb:8080", "--json"]
         self.assertEqual(calls[0]["args"], prefix + ["sync", tree, "drive:/loadtest-tiny"])
         self.assertEqual(
