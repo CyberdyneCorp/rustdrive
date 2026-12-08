@@ -19,10 +19,10 @@ The faults are `CHAOS_FAULTS` (default `api worker leader rustfs`; the nightly r
 After the load ends, the run passes only if all five verdicts pass:
 
 - **No lost uploads** (`ledger`). `ledger.py` uploads fresh random content as an admin into a folder of its own, one simple upload at a time, and appends each upload the server answered with **201** to `ledger.jsonl` with its SHA-256. Afterwards every entry is downloaded and compared. An entry that is gone or differs is a lost upload; an empty ledger fails too. A request that got no answer, or a 5xx, is retried under a new name, since a lost answer may hide a committed upload.
-- **Exactly-once webhooks** (`webhooks`). A subscription of the ledger's owner to `file.created` in the ledger folder delivers to the phase-5 receiver (`tests/events/receiver.py`, which checks every signature with the documented example of [`docs/api/webhooks.md`](../api/webhooks.md)), running in the client pod behind the Service `rustdrive-p7-chaos-receiver`. `webhooks.py check` waits (`CHAOS_DELIVERY_TIMEOUT`, 900 s, enough for the retry schedule's first steps) until every ledger file was delivered, then requires: each `webhook-id` arrived once, each file has one `webhook-id`, every arrival is logged as `succeeded` once in the delivery log, and the receiver refused nothing.
+- **Exactly-once webhooks** (`webhooks`). A subscription of the ledger's owner to `file.created` in the ledger folder delivers to the phase-5 receiver (`tests/events/receiver.py`, which checks every signature with the documented example of [`docs/api/webhooks.md`](../api/webhooks.md)), running in the client pod behind the Service `rustdrive-p7-chaos-receiver`. `webhooks.py check` waits (`CHAOS_DELIVERY_TIMEOUT`, 900 s, enough for the retry schedule's first steps) until every ledger file was delivered, then requires: each file has one `webhook-id`, every arrival is logged as `succeeded` once in the delivery log, and the receiver refused nothing. Delivery is at-least-once with `webhook-id` as the idempotency key (design.md D6): a worker killed after the receiver answered and before it recorded the success sends the same `webhook-id` again, and receivers deduplicate on it. Such repeats are listed under `redelivered` and do not fail the run; the same effect under two `webhook-id`s (`split`) does.
 - **Audit chains** (`audit`). `rustdrive admin audit verify --tenant <org>` passes for every tenant (listed from `tenants` with `psql`), run inside an API pod with its own configuration.
-- **Faults** (`faults`). Every injected fault passed as in the table.
-- **5xx budget** (`budget`). Server errors are at most 0.1% of requests: k6's requests and 5xx answers (k6 does not retry) plus the ledger's, where an attempt that was retried counts neither as a request nor as an error.
+- **Faults** (`faults`). Every injected fault passed as in the table, under the mixed load: a fault whose turn comes after the load ended (slow recoveries before it) is not injected and fails with `under_load: false`.
+- **Error budget** (`budget`). Failed requests are at most 0.1% of requests. A failure is a 5xx answer or no answer at all: the client reaches the pods through a ClusterIP Service with no proxy in between, so a request a killed pod drops ends as a connection reset, never as a 5xx. The requests are k6's (k6 does not retry) plus the ledger's. k6's failures are its failed checks (every request checks its status; a download cut mid-body fails a second check, so the count errs high), and never fewer than its 5xx answers; the ledger's are its final 5xx and network failures, where an attempt that was retried counts neither as a request nor as a failure. `budget.json` lists the parts (`http_5xx`, `k6_failed_checks`, `ledger_network_failures`).
 
 ### Finding the `audit.writer` holder
 
@@ -84,8 +84,8 @@ loadtest/chaos/run.sh down
 
 ```bash
 cargo build -p rustdrive --bin rustdrive --example test_issuer
-CHAOS_ADMIN_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive \
-CHAOS_BLOB_ENDPOINT=http://127.0.0.1:9000 loadtest/chaos/local.sh
+CHAOS_ADMIN_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive \
+CHAOS_BLOB_ENDPOINT=http://127.0.0.1:29000 loadtest/chaos/local.sh
 ```
 
 The database URL must allow `CREATE DATABASE`: the run creates `rustdrive_chaos_<pid>` and drops it at the end. The S3 store needs the access key `rustdrive` and the secret `rustdrive-dev-secret` (the compose stack's). Reports go to `.compat/chaos-local/`.
@@ -111,7 +111,7 @@ chaos run: FAILED
 
 ## The nightly run
 
-`.github/workflows/scale.yml` runs at 01:43 UTC and on demand (`faults` and `upload_bytes` inputs). It builds the runtime and test-tools images, starts kind with `scripts/kind_up.sh` (cluster `rustdrive-p7-scale`), installs the chart, runs the listing and download scenarios with the kind thresholds, a 1 GiB resumable upload that starts on one API pod, which is force-deleted mid-chunk, and finishes on another (`resumable_5gb.rs` through two `kubectl port-forward`s), and the chaos run with all five faults. Every report is in the `scale-reports` artifact, and the step summary lists each step's outcome and the chaos verdicts, so a red run names the step that failed. The cluster is deleted at the end (`scripts/kind_down.sh`). Without the `PYLOROS_READ_TOKEN` secret the cluster runs the `postgres` authorization backend; the summary names the backend.
+`.github/workflows/scale.yml` runs at 01:43 UTC and on demand (`faults` and `upload_bytes` inputs). It builds the runtime and test-tools images, starts kind with `scripts/kind_up.sh` (cluster `rustdrive-p7-scale`), installs the chart, runs the listing and download scenarios with the kind thresholds, a 1 GiB resumable upload that starts on one API pod, which is force-deleted mid-chunk, and finishes on another (`resumable_5gb.rs` through two `kubectl port-forward`s), and the chaos run with all five faults. Every report is in the `scale-reports` artifact, and the step summary lists each step's outcome and the chaos verdicts, so a red run names the step that failed. The cluster is deleted at the end (`scripts/kind_down.sh`). The nightly cluster always runs the `postgres` authorization backend (`ci/reference.yaml`; kind has no Pyloros, and the `PYLOROS_READ_TOKEN` secret is not read), and the summary prints the backend read from the release.
 
 On pull requests that touch the harness, the same workflow runs only its `harness` job: the unit tests and `shellcheck`.
 

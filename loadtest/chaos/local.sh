@@ -6,7 +6,7 @@
 # `test_issuer` example in place of Pyloros). While the ledger uploads through both nodes, the
 # harness kills node `chaos-a` and then the node holding `audit.writer` (found through
 # `pg_locks` and the backends' `application_name`), restarting each. No RustFS kill and no
-# partition: the shared compose stack is never touched. k6 is not used; the 5xx budget counts
+# partition: the shared compose stack is never touched. k6 is not used; the error budget counts
 # the ledger's requests.
 #
 #   cargo build -p rustdrive --bin rustdrive --example test_issuer

@@ -11,7 +11,8 @@
 # pod (CHAOS_FAULTS; add `partition` to pause a kind node), one after the other. Then it checks:
 # every upload the ledger saw acknowledged downloads with the same SHA-256; every ledger upload
 # reached the webhook receiver exactly once per `webhook-id`; `rustdrive admin audit verify`
-# passes for every tenant; 5xx stay within 0.1% of requests (retried ledger attempts excluded).
+# passes for every tenant; 5xx answers and unanswered requests stay within 0.1% of requests
+# (retried ledger attempts excluded).
 # The report is CHAOS_OUT/chaos-report.json; the exit code says whether the run passed.
 #
 # Needs kubectl (pointing at the cluster), jq, python3, tar, and docker for `partition`.
@@ -123,10 +124,17 @@ start_load() {
   in_pod mixed "$api" "$parts"
 }
 
+# inject_faults: each fault runs under the mixed load; a fault the load no longer covers (slow
+# recoveries ran past its end) is not injected and fails the timeline.
 inject_faults() {
   local fault
   sleep "${CHAOS_WARMUP_SECONDS:-60}"
   for fault in ${CHAOS_FAULTS:-api worker leader rustfs}; do
+    if in_client_done mixed; then
+      chaos_log "fault: $fault skipped, the mixed load has ended"
+      chaos_event "$fault" false under_load false
+      continue
+    fi
     chaos_log "fault: $fault"
     chaos_fault "$fault"
     chaos_settle
@@ -164,7 +172,9 @@ verify() {
     --ledger /work/out/ledger.jsonl --timeout "${CHAOS_DELIVERY_TIMEOUT:-900}" --out /work/out/webhooks.json || true
   collect
   chaos_log "verifying the audit chains"
-  audit_results > "$CHAOS_OUT/audit.tsv"
+  # A failed tenant query leaves audit.tsv empty or partial, which fails the audit verdict; the
+  # report is still written.
+  audit_results > "$CHAOS_OUT/audit.tsv" || chaos_log "listing or verifying the tenants failed"
 }
 
 report() {
