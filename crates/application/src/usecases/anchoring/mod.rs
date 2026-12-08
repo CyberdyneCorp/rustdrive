@@ -34,7 +34,7 @@ pub use anchor::AnchorJob;
 pub use scan::AnchorScan;
 
 use crate::error::AppError;
-use crate::ports::job_queue::NewJob;
+use crate::ports::job_queue::{Job, NewJob};
 use crate::ports::{ArweavePort, AuditLog, Clock, IdGen};
 use crate::uow::UnitOfWork;
 
@@ -107,7 +107,8 @@ pub fn credit_ref(tenant: TenantId, seq: i64) -> CreditRef {
 
 /// An `audit.anchor` job for checkpoint `seq`. The scan's job carries a deduplication key, so
 /// at most one is queued or running per checkpoint; the polls the job queues for itself carry
-/// none, because the job that queues one is still running.
+/// none, because the job that queues one is still running (and holds the key). The scan revives
+/// a poll chain that died only when no job of the checkpoint is queued or running.
 fn anchor_job(id: Uuid, tenant: TenantId, seq: i64, run_at: Timestamp, dedup: bool) -> NewJob {
     NewJob {
         id: JobId::from_uuid(id),
@@ -118,4 +119,10 @@ fn anchor_job(id: Uuid, tenant: TenantId, seq: i64, run_at: Timestamp, dedup: bo
         max_attempts: u32::MAX,
         dedup_key: dedup.then(|| format!("seq:{seq}")),
     }
+}
+
+/// The checkpoint sequence an `audit.anchor` job names; `None` for a malformed payload.
+fn job_seq(job: &Job) -> Option<i64> {
+    let seq = job.payload.get("seq").and_then(serde_json::Value::as_i64);
+    seq.filter(|seq| *seq >= 1)
 }

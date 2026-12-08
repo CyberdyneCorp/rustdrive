@@ -373,13 +373,83 @@ async fn without_credits_the_anchor_is_skipped_and_retried_an_interval_later() {
     f.scan().await;
     let queued = f.queued().await;
     assert_eq!(queued.len(), 1);
-    assert_eq!(queued[0].run_at, f.world.clock.now() + HOUR);
+    assert_eq!(
+        queued[0].run_at,
+        f.world.clock.now(),
+        "an interval after the skip"
+    );
     assert_eq!(f.anchors().await, [(2, AnchorState::Pending)]);
 
     f.grant(10_000).await;
-    f.world.clock.advance(HOUR);
     f.run_due().await;
     assert_eq!(f.anchors().await, [(2, AnchorState::Submitted)]);
+}
+
+#[tokio::test]
+async fn the_interval_runs_from_the_anchor_not_from_its_checkpoint() {
+    let f = fixture();
+    f.grant(10_000).await;
+    // An idle tenant: its newest checkpoint was signed long before anchoring is turned on.
+    f.sign(3).await;
+    f.world.clock.advance(2 * HOUR);
+    f.enable().await;
+    f.scan().await;
+    f.run_due().await;
+    f.mine();
+    f.world.clock.advance(MINUTE);
+    f.run_due().await;
+    assert_eq!(f.anchors().await, [(3, AnchorState::Confirmed)]);
+
+    f.world.clock.advance(5 * MINUTE);
+    f.sign(4).await;
+    f.scan().await;
+    assert!(f.queued().await.is_empty(), "one anchor per interval");
+    assert_eq!(f.anchors().await, [(3, AnchorState::Confirmed)]);
+
+    f.world.clock.advance(HOUR);
+    f.scan().await;
+    assert_eq!(f.queued().await.len(), 1);
+    assert_eq!(
+        f.anchors().await,
+        [(3, AnchorState::Confirmed), (4, AnchorState::Pending)]
+    );
+}
+
+#[tokio::test]
+async fn a_dead_poll_chain_is_revived_by_the_scan() {
+    let f = fixture();
+    f.enable().await;
+    f.grant(10_000).await;
+    f.sign(2).await;
+    f.scan().await;
+    f.run_due().await;
+    assert_eq!(f.anchors().await, [(2, AnchorState::Submitted)]);
+    let polls = f.queued().await;
+    assert_eq!(polls.len(), 1);
+
+    // While the poll is queued, the scan adds none.
+    f.scan().await;
+    assert_eq!(f.queued().await.len(), 1);
+
+    // The poll dead-letters: nothing would ever poll the anchor again.
+    {
+        let state = f.world.uow.shared_state();
+        let mut state = state.lock().await;
+        state.jobs.jobs.get_mut(&polls[0].id).unwrap().state = JobState::Dead;
+    }
+    f.scan().await;
+    let revived = f.queued().await;
+    assert_eq!(revived.len(), 1, "one poll again");
+    assert_eq!(revived[0].payload["seq"], 2);
+    f.scan().await;
+    assert_eq!(f.queued().await.len(), 1, "no second chain");
+
+    // The revived chain still fails the anchor past its window and refunds it.
+    f.world.clock.advance(Duration::from_hours(49));
+    f.run_due().await;
+    assert_eq!(f.anchors().await, [(2, AnchorState::Failed)]);
+    assert_eq!(f.balance().await, Winston::new(10_000));
+    assert_eq!(f.ledger().await, [LedgerKind::Reserve, LedgerKind::Refund]);
 }
 
 #[tokio::test]

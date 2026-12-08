@@ -4,8 +4,8 @@
 //! - `pending`: reserve the estimate (the gateway's price plus `arweave.price_margin_percent`)
 //!   from the tenant's credits, upload `{tenant, seq, headHash, signature, kmsKeyId, at}`
 //!   ([`crate::audit::anchors`]) and record the item as `submitted`, queueing the first poll. A
-//!   tenant without enough credits gets `skipped_no_credits` and nothing is uploaded; the scan
-//!   tries again an interval later. The reservation is recorded in the anchor's `cost` before
+//!   tenant without enough credits gets `skipped_no_credits` (with the time in `submitted_at`)
+//!   and nothing is uploaded; the scan tries again an interval later. The reservation is recorded in the anchor's `cost` before
 //!   the upload, so a retried attempt never reserves twice; a zero estimate reserves nothing,
 //!   and an anchor that cost nothing is never settled or refunded.
 //! - `submitted`: ask the gateway once. At `arweave.confirmations` the anchor is `confirmed` and
@@ -126,10 +126,14 @@ impl AnchorJob {
         }
     }
 
+    /// Skips a pending anchor; `submitted_at` records when, so the scan retries it an interval
+    /// later.
     async fn skip(&self, tenant: TenantId, seq: i64) -> Result<(), AppError> {
+        let now = self.ports.clock.now();
         let mut tx = self.ports.uow.begin().await?;
         if let Some(mut anchor) = pending(&mut *tx, tenant, seq).await? {
             anchor.state = AnchorState::SkippedNoCredits;
+            anchor.submitted_at = Some(now);
             tx.audit_anchors().update(&anchor).await?;
         }
         tx.commit().await
@@ -251,6 +255,9 @@ async fn end_failed(
     now: Timestamp,
 ) -> Result<(), AppError> {
     anchor.state = AnchorState::Failed;
+    // One that failed before its upload records when it failed: the scan's interval runs from
+    // there.
+    anchor.submitted_at.get_or_insert(now);
     tx.audit_anchors().update(&anchor).await?;
     if anchor.cost != Winston::ZERO {
         let reference = credit_ref(anchor.tenant, anchor.checkpoint_seq);
@@ -266,11 +273,7 @@ impl JobHandler for AnchorJob {
     }
 
     async fn run(&self, job: &Job) -> Result<(), JobError> {
-        let seq = job
-            .payload
-            .get("seq")
-            .and_then(serde_json::Value::as_i64)
-            .filter(|seq| *seq >= 1)
+        let seq = super::job_seq(job)
             .ok_or_else(|| JobError::permanent("the payload names no checkpoint sequence"))?;
         let last_attempt = job.attempts >= job.max_attempts;
         self.step(job.tenant, seq, last_attempt).await?;

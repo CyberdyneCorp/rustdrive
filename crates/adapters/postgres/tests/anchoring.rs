@@ -437,3 +437,44 @@ async fn a_checkpoint_rewritten_after_its_anchor_fails_naming_its_seq() {
     .await;
     assert_eq!(a.verify(tenant).await.mismatched, [5]);
 }
+
+async fn queued_anchor_jobs(db: &Database) -> i64 {
+    let sql = "SELECT count(*) FROM jobs WHERE kind = 'audit.anchor' AND state = 'queued'";
+    sqlx::query_scalar(sql).fetch_one(db.pool()).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_submitted_anchor_whose_polls_died_is_polled_again() {
+    let Some(db) = fresh_db().await else { return };
+    let tenant = seed_tenant(&db, 0xA).await;
+    chain(&db, tenant, 5).await;
+    enable(&db, tenant).await;
+    let a = anchoring(&db);
+    a.scan().await;
+    a.run_due().await;
+    assert_eq!(queued_anchor_jobs(&db).await, 1, "the first poll");
+    a.scan().await;
+    assert_eq!(
+        queued_anchor_jobs(&db).await,
+        1,
+        "a queued poll is left alone"
+    );
+
+    // The poll dead-letters.
+    execute_all(
+        &db,
+        &["UPDATE jobs SET state = 'dead' WHERE kind = 'audit.anchor' AND state = 'queued'"],
+    )
+    .await;
+    a.scan().await;
+    a.scan().await;
+    assert_eq!(queued_anchor_jobs(&db).await, 1, "revived once");
+
+    for submission in a.arweave.submissions() {
+        a.arweave.confirm(&submission, 1);
+    }
+    a.run_due().await;
+    let mut tx = PgUnitOfWork::new(&db).begin().await.unwrap();
+    let anchored = tx.audit_anchors().newest(tenant).await.unwrap().unwrap();
+    assert_eq!(anchored.state, AnchorState::Confirmed);
+}

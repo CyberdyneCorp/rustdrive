@@ -6,10 +6,12 @@
 //! - no anchor yet: anchor the newest checkpoint;
 //! - the newest anchor is `pending`: queue its job again (its deduplication key makes that a
 //!   no-op while one is queued or running, and revives an anchor whose job died);
-//! - it is `submitted`: its own polls are running; nothing to do;
-//! - otherwise, once `interval_minutes` have passed since the anchored checkpoint was signed:
-//!   anchor a newer checkpoint if there is one, or retry a `skipped_no_credits` anchor of the
-//!   same checkpoint an interval later.
+//! - it is `submitted`: its polls are running, unless no `audit.anchor` job of its checkpoint is
+//!   queued or running any more (the poll chain dead-lettered): then queue a poll again;
+//! - otherwise, once `interval_minutes` have passed since the anchor's own time (its upload, or
+//!   when it was skipped or failed: `submitted_at`, else `confirmed_at`, else the time its
+//!   checkpoint was signed): anchor a newer checkpoint if there is one, or retry a
+//!   `skipped_no_credits` anchor of the same checkpoint.
 //!
 //! So a tenant gets at most one anchor per interval, of its newest checkpoint, and a tenant
 //! without credits one attempt per interval. A `failed` anchor is not retried: the next
@@ -21,9 +23,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustdrive_domain::{AnchorState, AnchoringSettings, AuditAnchor, TenantId, Timestamp, Winston};
 
-use super::{AnchorPorts, SCAN_NAME, anchor_job};
+use super::{ANCHOR_KIND, AnchorPorts, SCAN_NAME, anchor_job, job_seq};
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
+use crate::ports::job_queue::JobState;
+use crate::ports::page::PageRequest;
 use crate::ports::singleton_lock::SingletonGuard;
 use crate::uow::Tx;
 
@@ -38,12 +42,14 @@ pub enum Plan {
     Anchor(i64),
     /// Queue the job of this pending anchor again.
     Resume(i64),
-    /// Make this skipped anchor pending again and queue its job an interval later.
+    /// Queue a poll of this submitted anchor if no job of its checkpoint is queued or running.
+    Revive(i64),
+    /// Make this skipped anchor pending again and queue its job now.
     Retry(i64),
 }
 
-/// Decides what to do for a tenant whose newest anchor is `newest` (signed at `anchored_at`)
-/// and whose newest checkpoint is `checkpoint`.
+/// Decides what to do for a tenant whose newest anchor is `newest` (made at `anchored_at`, see
+/// [`anchor_time`]) and whose newest checkpoint is `checkpoint`.
 pub fn plan(
     newest: Option<&AuditAnchor>,
     checkpoint: i64,
@@ -57,7 +63,7 @@ pub fn plan(
     let seq = anchor.checkpoint_seq;
     match anchor.state {
         AnchorState::Pending => return Plan::Resume(seq),
-        AnchorState::Submitted => return Plan::Nothing,
+        AnchorState::Submitted => return Plan::Revive(seq),
         _ => {}
     }
     let due = anchored_at.is_none_or(|at| now - at >= interval);
@@ -70,6 +76,12 @@ pub fn plan(
     } else {
         Plan::Nothing
     }
+}
+
+/// When `anchor` was made: uploaded, skipped or failed (`submitted_at`), or else confirmed.
+/// `None` for an anchor that records neither.
+pub fn anchor_time(anchor: &AuditAnchor) -> Option<Timestamp> {
+    anchor.submitted_at.or(anchor.confirmed_at)
 }
 
 /// The `audit.anchor_scan` singleton.
@@ -106,46 +118,71 @@ impl AnchorScan {
             None => None,
         };
         let anchored_at = match &newest {
-            Some(a) => self.signed_at(tenant, a.checkpoint_seq).await?,
+            Some(a) => self.anchored_at(a).await?,
             None => None,
         };
         let interval = Duration::from_secs(u64::from(settings.interval_minutes) * 60);
         let now = self.ports.clock.now();
         let step = plan(newest.as_ref(), checkpoint, anchored_at, now, interval);
-        self.apply(&mut *tx, tenant, step, now + interval).await?;
+        self.apply(&mut *tx, tenant, step).await?;
         tx.commit().await
     }
 
-    /// When checkpoint `seq` was signed; `None` if it is gone.
-    async fn signed_at(&self, tenant: TenantId, seq: i64) -> Result<Option<Timestamp>, AppError> {
+    /// The anchor's own time; for an anchor that records none, when its checkpoint was signed
+    /// (`None` if that is gone too).
+    async fn anchored_at(&self, anchor: &AuditAnchor) -> Result<Option<Timestamp>, AppError> {
+        if let Some(at) = anchor_time(anchor) {
+            return Ok(Some(at));
+        }
+        let (tenant, seq) = (anchor.tenant, anchor.checkpoint_seq);
         let from = self.ports.audit.checkpoints(tenant, seq).await?;
         Ok(from.into_iter().find(|c| c.seq == seq).map(|c| c.at))
     }
 
-    async fn apply(
-        &self,
-        tx: &mut dyn Tx,
-        tenant: TenantId,
-        step: Plan,
-        retry_at: Timestamp,
-    ) -> Result<(), AppError> {
-        let now = self.ports.clock.now();
-        let (seq, run_at) = match step {
+    async fn apply(&self, tx: &mut dyn Tx, tenant: TenantId, step: Plan) -> Result<(), AppError> {
+        let seq = match step {
             Plan::Nothing => return Ok(()),
             Plan::Anchor(seq) => {
                 tx.audit_anchors().insert(&pending(tenant, seq)).await?;
-                (seq, now)
+                seq
             }
-            Plan::Resume(seq) => (seq, now),
+            Plan::Resume(seq) => seq,
+            Plan::Revive(seq) => {
+                if job_in_flight(tx, tenant, seq).await? {
+                    return Ok(());
+                }
+                seq
+            }
             Plan::Retry(seq) => {
                 tx.audit_anchors().update(&pending(tenant, seq)).await?;
-                (seq, retry_at)
+                seq
             }
         };
-        let job = anchor_job(self.ports.ids.next(), tenant, seq, run_at, true);
+        let now = self.ports.clock.now();
+        let job = anchor_job(self.ports.ids.next(), tenant, seq, now, true);
         tx.jobs().enqueue(&job).await?;
         Ok(())
     }
+}
+
+/// Whether an `audit.anchor` job of checkpoint `seq` is running or queued. Running jobs are
+/// read first: a poll that finishes between the two reads has queued its successor by then.
+async fn job_in_flight(tx: &mut dyn Tx, tenant: TenantId, seq: i64) -> Result<bool, AppError> {
+    for state in [JobState::Running, JobState::Queued] {
+        let mut page = PageRequest::first(PageRequest::MAX_LIMIT);
+        loop {
+            let jobs = tx
+                .jobs()
+                .list(tenant, state, Some(ANCHOR_KIND), &page)
+                .await?;
+            if jobs.items.iter().any(|j| job_seq(j) == Some(seq)) {
+                return Ok(true);
+            }
+            let Some(next) = jobs.next else { break };
+            page = PageRequest::after(next, PageRequest::MAX_LIMIT);
+        }
+    }
+    Ok(false)
 }
 
 /// A fresh pending anchor: no reservation, no item.
