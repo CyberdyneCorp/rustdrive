@@ -106,8 +106,10 @@ def checks() -> list[str]:
 
 
 def main() -> int:
-    subprocess.run([*COMPOSE, "up", "-d"], check=True)
     try:
+        # Inside the try: a partial `up` (port taken, container created but not started) is
+        # still torn down.
+        subprocess.run([*COMPOSE, "up", "-d"], check=True)
         errors = checks()
     finally:
         subprocess.run([*COMPOSE, "down", "-v", "--remove-orphans"], check=False)

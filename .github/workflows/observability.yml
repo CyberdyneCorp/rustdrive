@@ -17,6 +17,7 @@ on:
       - deploy/ops-tools.env
       - scripts/check_dashboards.py
       - scripts/test_check_dashboards.py
+      - scripts/test_smoke_grafana_dashboards.py
       - scripts/smoke_grafana_dashboards.py
       - scripts/check_metrics_contract.py
       - scripts/fetch_ops_tools.sh
@@ -49,10 +50,10 @@ jobs:
         run: .compat/tools/bin/promtool check rules deploy/alerts/rules.yaml
       - name: Alert rule unit tests
         run: .compat/tools/bin/promtool test rules deploy/alerts/tests/*.yaml
-      - name: Dashboard check tests
+      - name: Dashboard check and smoke script tests
         env:
           PROMTOOL: ${{ github.workspace }}/.compat/tools/bin/promtool
-        run: python3 -m unittest discover -s scripts -p 'test_check_dashboards.py' -v
+        run: python3 -m unittest discover -s scripts -p 'test_*dashboards.py' -v
       - name: Check the dashboards and parse their queries
         run: python3 scripts/check_dashboards.py --promtool .compat/tools/bin/promtool
       - name: Dashboards and rules name only contract metrics
