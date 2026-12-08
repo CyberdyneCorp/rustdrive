@@ -19,14 +19,22 @@ Mount this directory into Grafana and copy `provisioning/dashboards/rustdrive.ya
 have no Prometheus data source yet, `provisioning/datasources/prometheus.yaml` with its `url`
 changed) into Grafana's provisioning directory. The dashboards land in the `Rustdrive` folder and
 pick their data source through a `datasource` variable. Load `deploy/alerts/rules.yaml` as a
-Prometheus rule file; it also defines the recording rules the listing alert and the API dashboard
-use.
+Prometheus rule file; it also defines the recording rules the alerts use (the dashboards query the
+raw metrics).
+
+Scrape every node at an interval of 15 s or less. `RustdriveSingletonSplit` waits 30 s, which
+covers one scrape of overlap during a normal failover (the old holder's last sample outlives its
+release by one interval); with a longer interval, raise its `for` to two intervals.
+
+`GET /v1/files` serves both folder listings (`parentId`) and searches (`q`), and the request
+metrics record only the route template, so the listing p99 (dashboard panel and
+`RustdriveListingLatencyHigh`) includes searches.
 
 ## Alerts
 
 | Alert | Severity | Fires when |
 | --- | --- | --- |
-| `RustdriveListingLatencyHigh` | warning | p99 of `GET /v1/files` on the api role is above 150 ms for 10 min |
+| `RustdriveListingLatencyHigh` | warning | p99 of `GET /v1/files` (listings and searches) on the api role is above 150 ms for 10 min |
 | `RustdriveJobsDeadLettered` | warning | A job of some kind moved to the dead-letter state |
 | `RustdriveWebhookAutoDisabled` | warning | A webhook subscription was disabled after repeated failures |
 | `RustdriveAuditVerifyFailed` | critical | `audit.verify` found a broken audit chain |
@@ -43,6 +51,7 @@ scripts/fetch_ops_tools.sh promtool                      # pinned promtool into 
 .compat/tools/bin/promtool check rules deploy/alerts/rules.yaml
 .compat/tools/bin/promtool test rules deploy/alerts/tests/*.yaml
 python3 scripts/check_dashboards.py --promtool .compat/tools/bin/promtool
+python3 -m unittest discover -s scripts -p 'test_*dashboards.py'
 python3 scripts/check_metrics_contract.py              # only contract metric names
 python3 scripts/smoke_grafana_dashboards.py            # needs Docker: pinned Grafana loads them all
 ```
