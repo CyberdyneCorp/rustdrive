@@ -83,20 +83,22 @@ src/lib/
                 comments/ (CommentsVM), labels/ (FileLabelsVM), search/ (SearchVM),
                 accessKeys/ (AccessKeysVM, RootFolderPickerVM), webhooks/ (WebhooksVM, WebhookDeliveriesVM),
                 hooks/ (HooksAdminVM, HookBindingVM, BindingFormVM), filters/ (list text and folder-name lookup
-                shared by the webhook and hook-binding filters)
+                shared by the webhook and hook-binding filters),
+                sites/ (PublishDialogVM: server preview, then the confirmation token; SitesListVM)
   views/        .svelte components that only render and bind; drive/DriveBrowserPage wires a screen;
                 share/, links/, fileRequests/, sharedWithMe/ (the sharing screens);
                 public/ (layout, loading/failure frame and pages of the share-link and file-request routes),
                 preview/ (PreviewPage wires the file preview), metadata/ (panel, schema form, JSON editor),
                 annotations/ (a surface per tool, the list), comments/ (panel, composer), labels/ (chips, labels panel),
                 search/ (box, results), accessKeys/ (AccessKeysPage wires Settings → Access keys),
-                webhooks/ (WebhooksPage wires Settings → Webhooks), hooks/ (HooksPage wires Admin → Upload hooks)
+                webhooks/ (WebhooksPage wires Settings → Webhooks), hooks/ (HooksPage wires Admin → Upload hooks),
+                sites/ (PublishDialog wires the drive browser's publish dialog, SitesPage wires /sites)
   api/          generated/ (OpenAPI types), public.ts (PublicApiClient), publicErrors.ts
   testing/      fakes for tests: FakePyloros, MemoryStorage, FakeTimers
   di.ts         wires the services once per page load
 src/routes/     thin pages: /, /drives/[driveId], /drives/[driveId]/folders/[folderId], /drives/[driveId]/trash,
                 /drives/[driveId]/files/[fileId] (preview),
-                /shared-with-me, /settings/access-keys, /settings/webhooks, /admin/hooks, and the public /s/[token] and /r/[token]
+                /shared-with-me, /settings/access-keys, /settings/webhooks, /admin/hooks, /sites, and the public /s/[token] and /r/[token]
 tests/e2e/      Playwright specs with a fake issuer (FakePyloros) and a fake API (drive listing, tus uploads,
                 preview files)
 tests/stack/    Playwright drive, sharing and metadata flows against the compose stack and a real Pyloros

@@ -36,16 +36,12 @@ describe('loadServices', () => {
 			() => app.webhooks.list(),
 			() => app.hooks.bindings(),
 			() => app.storage.storage('f'),
-			() => app.credits.get()
+			() => app.credits.get(),
+			() => app.sites.list()
 		];
 		// Every area is mapped to the API: without a session each call fails on the
 		// token, before any request.
 		for (const call of calls) await expect(call()).rejects.toBeInstanceOf(SessionExpiredError);
-		// The sites client is a contract stub until its wave-2 stream: 501, no request.
-		const stubs = [() => app.sites.list()];
-		for (const call of stubs) {
-			await expect(call()).rejects.toMatchObject({ problem: { status: 501, code: 'not_implemented' } });
-		}
 		// The only fetch was the runtime config.
 		expect(fetch).toHaveBeenCalledOnce();
 	});
