@@ -1,9 +1,10 @@
-// Tests of report.js, run by k6 without a server:
+// Tests of report.js and executor.js, run by k6 without a server:
 //
 //   k6 run --quiet loadtest/k6/lib/report_test.js
 //
 // A failed assertion throws in the init context, so k6 exits nonzero.
 
+import { constantVus, LONG_REQUEST, share } from './executor.js';
 import { buildReport, evaluate, k6Thresholds, passes, renderText } from './report.js';
 
 function assertEqual(actual, expected, what) {
@@ -104,6 +105,17 @@ assertEqual(
   {},
   'a nonzero failed-check budget is left to the report',
 );
+
+// Downloads in flight at the end finish and count: an executor stops them no sooner than a
+// request may take, or the last file of every VU would be dropped while its time still counts.
+assertEqual(
+  constantVus('download', 48, '10m', 1),
+  { executor: 'constant-vus', exec: 'download', vus: 48, duration: '10m', gracefulStop: LONG_REQUEST },
+  'a download executor waits for downloads in flight',
+);
+assertEqual(Number.parseInt(LONG_REQUEST, 10) >= 600, true, 'requests may take ten minutes');
+assertEqual(constantVus('listing', 48, '10m', 5).vus, 10, 'one of five processes runs a fifth');
+assertEqual(share(1, 4), 1, 'every process runs at least one VU');
 
 export const options = { vus: 1, iterations: 1 };
 

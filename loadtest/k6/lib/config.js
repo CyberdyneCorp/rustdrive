@@ -59,8 +59,3 @@ export const settings = {
   summaryPath: env('LOADTEST_SUMMARY', 'summary.json'),
   runId: env('LOADTEST_RUN_ID', `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e9).toString(36)}`),
 };
-
-// This process's share of `vus`: at least one.
-export function share(vus, count) {
-  return Math.max(1, Math.ceil(vus / count));
-}

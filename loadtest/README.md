@@ -5,7 +5,7 @@ The phase-7 load tests (tasks 5.1, 5.2 and 5.5 of `openspec/changes/phase-7-scal
 | Target | How | Reference cluster (`thresholds/reference.json`) | Nightly kind (`thresholds/kind.json`) |
 | --- | --- | --- | --- |
 | p99 folder listing | `k6/listing.js`: every VU walks a folder of 1,000 children, 100 per page; each page is one sample | < 150 ms | < 400 ms |
-| Aggregate encrypted download | `k6/download.js`: every VU downloads the seeded large files; the summed plaintext bytes over the run's duration, in MB/s (10^6 bytes). Every byte is decrypted by the serving API node | ≥ 500 MB/s | ≥ 60 MB/s |
+| Aggregate encrypted download | `k6/download.js`: every VU downloads the seeded large files; the summed plaintext bytes over the run's duration, in MB/s (10^6 bytes). Downloads in flight when the duration ends run to completion (`gracefulStop`, `k6/lib/executor.js`) and count, as does their time. Every byte is decrypted by the serving API node | ≥ 500 MB/s | ≥ 60 MB/s |
 | A 5 GB resumable upload survives a node restart | `crates/bin/rustdrive/tests/resumable_5gb.rs` against the cluster's endpoint, with a kill command | 5 GiB | 1 GiB |
 | No server errors under load | every scenario counts 5xx answers and failed checks | 0 | 0 |
 
@@ -18,7 +18,7 @@ Uploads stay in Rust: k6's JavaScript runtime cannot hold a 5 GB body.
 | Path | What |
 | --- | --- |
 | `k6/listing.js`, `k6/download.js`, `k6/mixed.js` | The scenarios |
-| `k6/lib/` | Configuration, API calls and metrics, the report (`report.js`, tested by `report_test.js`), and `merge_summaries.py`, which adds up the reports of several k6 processes |
+| `k6/lib/` | Configuration, executors, API calls and metrics, the report (`report.js`, tested with `executor.js` by `report_test.js`), and `merge_summaries.py`, which adds up the reports of several k6 processes |
 | `seed/seed.py` | Creates what the scenarios read, over the public API with the `rustdrive` CLI |
 | `thresholds/*.json` | One profile per environment: the limits (`thresholds`), the load (`load`: VUs and duration per scenario) and what to seed (`seed`) |
 | `local/cluster.sh`, `local/lb.py` | A cluster of API nodes behind a round-robin balancer on this machine, on the compose stack's Postgres and RustFS |
@@ -31,12 +31,12 @@ Everything below runs from a clean checkout at the repository root, against the 
 **Tools.** k6 is pinned by version and SHA-256 in `deploy/ops-tools.env` and fetched into `.compat/tools/` (git-ignored, outside `target/`) by `scripts/fetch_ops_tools.sh` (decision S20):
 
 ```bash
-scripts/fetch_ops_tools.sh
-export PATH="$PWD/.compat/tools/k6-v2.4.0:$PATH"
+scripts/fetch_ops_tools.sh k6
+export PATH="$PWD/.compat/tools/bin:$PATH"
 k6 version
 ```
 
-The pins are for Linux on amd64, as CI runs. On another platform, download the k6 v2.4.0 archive for it from the [release page](https://github.com/grafana/k6/releases/tag/v2.4.0), check it against the release's `k6-v2.4.0-checksums.txt`, and put the binary in `.compat/tools/k6-v2.4.0/`.
+The pins cover Linux on amd64 (as CI runs) and macOS on arm64. On another platform, download the k6 v2.4.0 archive for it from the [release page](https://github.com/grafana/k6/releases/tag/v2.4.0), check it against the release's `k6-v2.4.0-checksums.txt`, and put the binary in `.compat/tools/bin/`.
 
 **Binaries.** The cluster serves the release build (a debug build is several times slower and only good for checking the scripts):
 

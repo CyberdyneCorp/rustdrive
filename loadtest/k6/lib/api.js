@@ -6,16 +6,15 @@ import { check } from 'k6';
 import { Counter, Trend } from 'k6/metrics';
 
 import { settings } from './config.js';
+import { LONG_REQUEST } from './executor.js';
 
 // One folder page, in milliseconds (the "p99 folder listing" target is per page).
 export const listingDuration = new Trend('listing_duration', true);
-// Plaintext bytes of downloads that arrived whole.
-export const downloadBytes = new Counter('download_bytes', true);
+// Plaintext bytes of downloads that arrived whole. Every download started is finished (the
+// executors' gracefulStop, executor.js), so whole files account for every byte sent.
+export const downloadBytes = new Counter('download_bytes');
 export const http5xx = new Counter('http_5xx');
 export const uploads = new Counter('uploads');
-
-// Downloads of a few hundred MiB on a busy node take longer than k6's 60 s default.
-const LONG_REQUEST = '600s';
 
 function auth(extra) {
   return Object.assign({ Authorization: `Bearer ${settings.token}` }, extra);

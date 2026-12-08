@@ -1,11 +1,12 @@
 // k6 options and the summary writer of a scenario, from the profile in the thresholds file.
 
-import { settings, share } from './config.js';
+import { settings } from './config.js';
+import { constantVus as executor } from './executor.js';
 import { buildReport, k6Thresholds, renderText } from './report.js';
 
-// A scenario running this process's share of `vus` for `duration`.
+// A scenario running this process's share of `vus` for `duration` (see executor.js).
 export function constantVus(exec, vus, duration) {
-  return { executor: 'constant-vus', exec, vus: share(vus, settings.parts), duration };
+  return executor(exec, vus, duration, settings.parts);
 }
 
 export function scenarioOptions(scenarios, checked) {
