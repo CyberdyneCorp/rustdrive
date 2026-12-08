@@ -1,18 +1,22 @@
+import { jsonBody, requestJson, segment } from '../drive/request';
 import type { ApiFetch } from '../http/apiFetch';
-import { notYetAvailable } from '../notYetAvailable';
 import type { StorageApi } from './StorageApi';
+import type { ArchiveEstimate, ArweaveArchive, FileStorage, IpfsPin } from './types';
 
 /**
- * StorageApi over the REST API. A contract stub until W2-WEB-STORAGE writes the HTTP calls:
- * every method rejects with 501 `not_implemented`, as the server's routes do until W2-IPFS-PIN
- * and W2-ARCHIVE land.
+ * StorageApi over the REST API: `GET /v1/files/{fileId}/storage`, `POST`/`DELETE
+ * /v1/files/{fileId}/ipfs/pin` and `POST /v1/files/{fileId}/arweave`, which answers an estimate
+ * without a confirmation token and starts the archive with one.
  */
-export function httpStorageApi(_api: ApiFetch): StorageApi {
+export function httpStorageApi(api: ApiFetch): StorageApi {
+	const file = (fileId: string) => `/v1/files/${segment(fileId)}`;
+
 	return {
-		storage: () => notYetAvailable('storage'),
-		pin: () => notYetAvailable('storage'),
-		unpin: () => notYetAvailable('storage'),
-		estimate: () => notYetAvailable('storage'),
-		archive: () => notYetAvailable('storage')
+		storage: (fileId) => requestJson<FileStorage>(api, `${file(fileId)}/storage`),
+		pin: (fileId) => requestJson<IpfsPin>(api, `${file(fileId)}/ipfs/pin`, { method: 'POST' }),
+		unpin: (fileId) => requestJson<IpfsPin>(api, `${file(fileId)}/ipfs/pin`, { method: 'DELETE' }),
+		estimate: (fileId, mode) => requestJson<ArchiveEstimate>(api, `${file(fileId)}/arweave`, jsonBody('POST', { mode })),
+		archive: (fileId, mode, confirmationToken) =>
+			requestJson<ArweaveArchive>(api, `${file(fileId)}/arweave`, jsonBody('POST', { mode, confirmationToken }))
 	};
 }

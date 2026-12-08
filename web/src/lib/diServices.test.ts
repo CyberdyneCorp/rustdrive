@@ -34,13 +34,15 @@ describe('loadServices', () => {
 			() => app.accessKeys.list(),
 			() => app.accessKeys.caller(),
 			() => app.webhooks.list(),
-			() => app.hooks.bindings()
+			() => app.hooks.bindings(),
+			() => app.storage.storage('f'),
+			() => app.credits.get()
 		];
-		// Every phase-3 area is mapped to the API: without a session each call fails on the
+		// Every area is mapped to the API: without a session each call fails on the
 		// token, before any request.
 		for (const call of calls) await expect(call()).rejects.toBeInstanceOf(SessionExpiredError);
-		// The phase-6 clients are contract stubs until their wave-2 streams: 501, no request.
-		const stubs = [() => app.storage.storage('f'), () => app.sites.list(), () => app.credits.get()];
+		// The sites client is a contract stub until its wave-2 stream: 501, no request.
+		const stubs = [() => app.sites.list()];
 		for (const call of stubs) {
 			await expect(call()).rejects.toMatchObject({ problem: { status: 501, code: 'not_implemented' } });
 		}
