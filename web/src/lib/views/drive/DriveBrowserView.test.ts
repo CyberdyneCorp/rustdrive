@@ -11,6 +11,12 @@ import { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelt
 import { UploadQueueVM } from '$lib/viewmodels/upload/UploadQueueVM.svelte';
 import DriveBrowserView from './DriveBrowserView.svelte';
 
+// The publish dialog wires its own view model from the services.
+vi.mock('$lib/di', async () => {
+	const { FakeSitesApi } = await import('$lib/models/sites/FakeSitesApi');
+	return { services: () => ({ sites: new FakeSitesApi() }) };
+});
+
 async function setup(extra: Record<string, unknown> = {}) {
 	const api = new FakeDriveApi();
 	const drive = api.addDrive('My Drive');
