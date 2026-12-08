@@ -1,0 +1,78 @@
+"""Tests of the run's verdicts: python3 -m unittest discover -s loadtest/chaos"""
+
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import verdict
+
+LEDGER = {"requests": 1010, "retried": 10, "acknowledged": 999, "final_5xx": 1, "final_network": 0, "final_other": 0}
+
+
+class BudgetTest(unittest.TestCase):
+    def test_retried_attempts_count_neither_as_requests_nor_as_errors(self):
+        result = verdict.budget({"requests": 9000, "http_5xx": 8}, LEDGER, 0.001)
+        self.assertEqual((result["requests"], result["http_5xx"], result["excluded_retries"]), (10000, 9, 10))
+        self.assertTrue(result["ok"])
+
+    def test_more_than_a_thousandth_fails(self):
+        result = verdict.budget({"requests": 9000, "http_5xx": 10}, LEDGER, 0.001)
+        self.assertEqual(result["ratio"], 0.0011)
+        self.assertFalse(result["ok"])
+
+    def test_the_ledger_alone_is_enough(self):
+        self.assertTrue(verdict.budget(None, dict(LEDGER, final_5xx=0), 0.001)["ok"])
+
+    def test_no_requests_fail(self):
+        empty = dict(LEDGER, requests=0, retried=0, final_5xx=0)
+        self.assertFalse(verdict.budget(None, empty, 0.001)["ok"])
+
+
+class TimelineAndAuditTest(unittest.TestCase):
+    def test_every_fault_must_have_gone_as_planned(self):
+        self.assertTrue(verdict.timeline([{"fault": "kill-api", "ok": True}])["ok"])
+        self.assertFalse(verdict.timeline([{"fault": "kill-api", "ok": True}, {"fault": "kill-leader", "ok": False}])["ok"])
+        self.assertFalse(verdict.timeline([])["ok"])
+
+    def test_every_tenant_must_verify(self):
+        self.assertTrue(verdict.audit([["org-a", "0"], ["org-b", "0"]])["ok"])
+        failed = verdict.audit([["org-a", "0"], ["org-b", "1"]])
+        self.assertEqual((failed["ok"], failed["failed"]), (False, ["org-b"]))
+        self.assertFalse(verdict.audit([])["ok"])
+
+
+class ReportTest(unittest.TestCase):
+    def run_report(self, parts: dict, missing: str | None = None):
+        work = Path(tempfile.mkdtemp())
+        args = ["report", "--out", str(work / "report.json")]
+        for name, part in parts.items():
+            (work / f"{name}.json").write_text(json.dumps(part))
+            args.append(f"{name}={work / name}.json")
+        if missing:
+            args.append(f"{missing}={work / 'absent.json'}")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = verdict.main(args)
+        return status, json.loads((work / "report.json").read_text()), out.getvalue()
+
+    def test_the_run_passes_when_every_check_passes(self):
+        status, document, text = self.run_report({"ledger": {"ok": True}, "audit": {"ok": True}})
+        self.assertEqual((status, document["passed"]), (0, True))
+        self.assertIn("chaos run: PASSED", text)
+
+    def test_one_failed_check_fails_the_run(self):
+        status, document, text = self.run_report({"ledger": {"ok": True}, "webhooks": {"ok": False}})
+        self.assertEqual((status, document["passed"]), (1, False))
+        self.assertIn("FAIL webhooks", text)
+
+    def test_a_missing_verdict_is_a_failure(self):
+        status, document, _ = self.run_report({"ledger": {"ok": True}}, missing="budget")
+        self.assertEqual(status, 1)
+        self.assertFalse(document["checks"]["budget"]["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()
