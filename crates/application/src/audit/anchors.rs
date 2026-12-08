@@ -12,7 +12,8 @@
 //! deleted checkpoint is `mismatched`. A checkpoint anchored and confirmed locally that the
 //! gateway does not return is `missing`. A gateway that cannot be reached, or an installation
 //! without a wallet address, makes the report `unchecked`: nothing passed and nothing failed,
-//! which the CLI turns into exit status 3.
+//! which the CLI turns into exit status 3. A gateway that fails part-way still fails the report
+//! when an anchor compared before the error mismatched.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -151,10 +152,13 @@ pub async fn verify_anchors(
         owner,
         after: None,
     };
-    // Whatever the gateway answered wrong, nothing is concluded from it.
-    let Ok(found) = compare(arweave, query, &checkpoints).await else {
-        return Ok(AnchorReport::unreachable());
-    };
+    let mut found = Found::default();
+    if compare(arweave, query, &checkpoints, &mut found)
+        .await
+        .is_err()
+    {
+        return Ok(interrupted(found));
+    }
     Ok(AnchorReport {
         checked: found.checked,
         mismatched: found.mismatched.into_iter().collect(),
@@ -169,6 +173,21 @@ pub async fn verify_anchors(
     })
 }
 
+/// The report of a comparison the gateway cut short. Mismatches found before are definitive
+/// evidence and fail the step; nothing else is concluded (an anchor not seen yet is not
+/// `missing`), so without mismatches the step is `unchecked`.
+fn interrupted(found: Found) -> AnchorReport {
+    if found.mismatched.is_empty() {
+        return AnchorReport::unreachable();
+    }
+    AnchorReport {
+        checked: found.checked,
+        mismatched: found.mismatched.into_iter().collect(),
+        missing: Vec::new(),
+        unchecked: false,
+    }
+}
+
 /// The anchors the gateway returned, compared one by one.
 #[derive(Debug, Default)]
 struct Found {
@@ -177,12 +196,14 @@ struct Found {
     seen: BTreeSet<i64>,
 }
 
+/// Compares every anchor the gateway returns into `found`; on a gateway error, `found` keeps
+/// what was compared before it.
 async fn compare(
     arweave: &dyn ArweavePort,
     mut query: ItemQuery,
     checkpoints: &BTreeMap<i64, Checkpoint>,
-) -> Result<Found, AppError> {
-    let mut found = Found::default();
+    found: &mut Found,
+) -> Result<(), AppError> {
     loop {
         let page = arweave.query(&query).await?;
         for item in &page.items {
@@ -201,7 +222,7 @@ async fn compare(
         // A cursor that does not move would loop forever.
         match page.next {
             Some(next) if query.after.as_ref() != Some(&next) => query.after = Some(next),
-            _ => return Ok(found),
+            _ => return Ok(()),
         }
     }
 }

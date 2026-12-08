@@ -3,7 +3,8 @@
 //!
 //! Exit status: 0 when everything checked passed; 1 when the chain, a checkpoint or an anchor
 //! fails (naming the sequence); 3 when the chain passed but the anchors could not be checked
-//! (the Arweave gateway is unreachable, or `arweave.mode` is `off`).
+//! (the Arweave gateway is unreachable, `arweave.mode` is `off`, or no wallet address is set).
+//! A chain that failed skips the anchor step: the outcome is 1 either way.
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
@@ -56,9 +57,13 @@ impl VerifyArgs {
     }
 }
 
+/// Why the anchor step can be `unchecked`.
+const UNCHECKED_CAUSES: &str =
+    "Arweave gateway unreachable, arweave.mode off, or no wallet address";
+
 /// The chain passed, but its anchors could not be checked: neither a pass nor a failure.
 #[derive(Debug, thiserror::Error)]
-#[error("the checkpoint anchors could not be checked: the Arweave gateway is unreachable")]
+#[error("the checkpoint anchors could not be checked ({UNCHECKED_CAUSES})")]
 pub struct AnchorsUnchecked;
 
 /// The exit status `err` calls for when it is not the general failure (1).
@@ -84,7 +89,9 @@ async fn verify(config: &Config, args: &VerifyArgs) -> anyhow::Result<()> {
     let policy = config.audit_verify_policy();
     let from = args.from.unwrap_or(1);
     let mut report = verify_chain(&log, &*kms, &policy, tenant, from, SystemClock.now()).await?;
-    report.anchors = anchors(config, &log, tenant, args.anchors()).await?;
+    if report.first_failed_seq.is_none() {
+        report.anchors = anchors(config, &log, tenant, args.anchors()).await?;
+    }
     print_stdout(&render(&args.tenant, &report));
     outcome(&report)
 }
@@ -164,7 +171,7 @@ fn render_anchors(anchors: &AnchorReport) -> String {
     let checked = anchors.checked;
     match anchors.status() {
         AnchorStatus::Ok => format!("anchors: OK ({checked} checked)"),
-        AnchorStatus::Unchecked => "anchors: UNCHECKED (the Arweave gateway is unreachable)".into(),
+        AnchorStatus::Unchecked => format!("anchors: UNCHECKED ({UNCHECKED_CAUSES})"),
         AnchorStatus::Failed => {
             let mut line = format!("anchors: FAILED ({checked} checked)");
             for (label, seqs) in [
@@ -222,7 +229,7 @@ anchors: FAILED (2 checked); not matching their checkpoint: seq 1000
 audit chain of tenant org-acme: OK
 entries checked: 1204 (through seq 1204)
 checkpoints checked: 2
-anchors: UNCHECKED (the Arweave gateway is unreachable)
+anchors: UNCHECKED (Arweave gateway unreachable, arweave.mode off, or no wallet address)
 ";
 
     fn intact(anchors: Option<AnchorReport>) -> VerifyReport {

@@ -175,16 +175,16 @@ checkpoints checked: 2
 anchors: FAILED (2 checked); not matching their checkpoint: seq 1000
 ```
 
-A gateway that cannot be reached is neither a pass nor a failure. The command exits 3:
+Anchors that could not be checked (the gateway cannot be reached, `arweave.mode` is `off`, or `arweave.wallet_address` is not set) are neither a pass nor a failure. The command exits 3:
 
 ```
 audit chain of tenant org-acme: OK
 entries checked: 1204 (through seq 1204)
 checkpoints checked: 2
-anchors: UNCHECKED (the Arweave gateway is unreachable)
+anchors: UNCHECKED (Arweave gateway unreachable, arweave.mode off, or no wallet address)
 ```
 
-Exit status: 0 when everything checked passed; 1 on any chain, checkpoint or anchor failure (a chain failure exits 1 even if the anchors are unchecked); 3 when the chain passed but the anchors are unchecked. A unit test in `crates/bin/rustdrive/src/admin/audit.rs` checks that these outputs match this document.
+Exit status: 0 when everything checked passed; 1 on any chain, checkpoint or anchor failure (a failed chain skips the anchor step); 3 when the chain passed but the anchors are unchecked. A unit test in `crates/bin/rustdrive/src/admin/audit.rs` checks that these outputs match this document.
 
 ### API
 
@@ -208,10 +208,10 @@ A tenant admin with `drive.admin.audit` turns it on with `PUT /v1/admin/audit/an
 
 ### What is anchored
 
-- The `audit.anchor_scan` singleton runs every minute on the `worker` role. For each tenant with anchoring enabled, once `interval_minutes` have passed since the last anchored checkpoint was signed, it queues one `audit.anchor` job for the newest checkpoint (deduplicated by sequence). A tenant gets at most one anchor per interval.
+- The `audit.anchor_scan` singleton runs every minute on the `worker` role. For each tenant with anchoring enabled, once `interval_minutes` have passed since its newest anchor was made (uploaded, skipped or failed), it queues one `audit.anchor` job for the newest checkpoint (deduplicated by sequence). A tenant gets at most one anchor per interval. An anchor whose polls stopped (their job dead-lettered) is polled again by the next scan.
 - The job reserves the estimated price (the gateway's price plus `arweave.price_margin_percent`) from the tenant's credits and uploads one JSON data item: `{tenant, seq, headHash, signature, kmsKeyId, at}`, with the head hash and signature in hex. It holds no entry content: no actor, target or payload. Its tags are `App-Name: Rustdrive`, `Type: audit-checkpoint`, `Tenant` and `Seq`, and the installation wallet signs it.
 - The job then polls the gateway every `arweave.poll_interval_seconds`. At `arweave.confirmations` the anchor is `confirmed` and the reservation settled; not confirmed within `arweave.confirm_window_hours` of its submission, it is `failed` and refunded. A failed anchor is not retried: the next checkpoint is anchored instead.
-- A tenant without enough credits gets `skipped_no_credits` and nothing is uploaded; the scan tries again an interval later.
+- A tenant without enough credits gets `skipped_no_credits` and nothing is uploaded; the scan tries again an interval later. A skipped anchor's `submittedAt` is when it was skipped, and an anchor that failed before its upload records when it failed there.
 
 The anchors are recorded in `audit_anchors` (state, item ID, bundle, cost and times), shown by `GET /v1/admin/audit/anchoring`. The checkpoints stay append-only and the audit writer does not change: `audit_anchors` is a separate table written by the API role, with no foreign key into the audit tables.
 
@@ -221,7 +221,7 @@ The anchor step of `audit verify` runs when `--anchors` (or `"anchors": true`) i
 
 - each anchor found must equal the anchor of the local checkpoint of its `Seq` (same head hash, signature, key and time); a rewritten or deleted checkpoint, or an anchor without a valid `Seq`, is reported in `mismatched` with its sequence
 - each anchor `audit_anchors` records as confirmed must be returned by the gateway; one that is not is reported in `missing`
-- a gateway that cannot be reached or answers wrongly, `arweave.mode` set to `off`, or no wallet address makes the step `unchecked`
+- a gateway that cannot be reached or answers wrongly, `arweave.mode` set to `off`, or no wallet address makes the step `unchecked`; a gateway that fails part-way still fails the step when an anchor compared before the error did not match (nothing is reported `missing` then)
 
 An anchor pins its checkpoint, and so every entry up to it, as long as the wallet's key is not in the rewriter's hands: anyone holding the installation wallet could publish forged anchors. Keep `arweave.wallet_file` on the `worker` nodes only.
 

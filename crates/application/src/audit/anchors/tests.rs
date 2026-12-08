@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 
-use rustdrive_domain::TenantId;
+use rustdrive_domain::{ArweaveId, TenantId, Winston};
 use uuid::Uuid;
 
 use super::*;
 use crate::fakes::{FakeArweave, FakeAuditLog};
-use crate::ports::arweave::{DataItem, ItemData};
+use crate::ports::arweave::{
+    DataItem, ItemData, ItemPage, ItemStatus, ManifestOptions, SiteItem, SiteSubmission, Submission,
+};
 
 const AT: Timestamp = time::macros::datetime!(2026-12-04 12:00 UTC);
 
@@ -173,5 +175,136 @@ async fn an_unreachable_gateway_is_unchecked() {
     anchor(&arweave, &cp).await;
     arweave.go_down();
     let report = verify_anchors(&arweave, &log, t, &[2]).await.unwrap();
+    assert_eq!(report, AnchorReport::unreachable());
+}
+
+/// How [`Paged`] pages the fake gateway's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paging {
+    /// One item per page, the cursor moving on.
+    OnePerPage,
+    /// One item per page, but the second page repeats its cursor.
+    StuckCursor,
+    /// The first page answers; every later query fails.
+    FailsAfterFirstPage,
+}
+
+/// The fake gateway, its query answer split into pages of one item.
+#[derive(Debug)]
+struct Paged {
+    inner: FakeArweave,
+    paging: Paging,
+}
+
+#[async_trait::async_trait]
+impl ArweavePort for Paged {
+    async fn price(&self, bytes: u64) -> Result<Winston, AppError> {
+        self.inner.price(bytes).await
+    }
+    async fn submit(&self, items: Vec<DataItem>) -> Result<Submission, AppError> {
+        self.inner.submit(items).await
+    }
+    async fn submit_site(
+        &self,
+        files: Vec<SiteItem>,
+        manifest: ManifestOptions,
+    ) -> Result<SiteSubmission, AppError> {
+        self.inner.submit_site(files, manifest).await
+    }
+    async fn status(&self, submission: &Submission) -> Result<ItemStatus, AppError> {
+        self.inner.status(submission).await
+    }
+    async fn fetch_item(&self, id: &ArweaveId) -> Result<Bytes, AppError> {
+        self.inner.fetch_item(id).await
+    }
+    async fn query(&self, query: &ItemQuery) -> Result<ItemPage, AppError> {
+        let index: usize = query.after.as_deref().map_or(0, |a| a.parse().unwrap());
+        if index > 0 && self.paging == Paging::FailsAfterFirstPage {
+            return Err(AppError::unavailable("the gateway timed out"));
+        }
+        let first = ItemQuery {
+            after: None,
+            ..query.clone()
+        };
+        // In sequence order, so the first page is the lowest sequence.
+        let mut all = self.inner.query(&first).await?.items;
+        all.sort_by_key(seq_of);
+        let next = match self.paging {
+            Paging::StuckCursor => Some(1),
+            _ => Some(index + 1).filter(|n| *n < all.len()),
+        };
+        Ok(ItemPage {
+            items: all.into_iter().skip(index).take(1).collect(),
+            next: next.map(|n| n.to_string()),
+        })
+    }
+    fn wallet_address(&self) -> Option<String> {
+        self.inner.wallet_address()
+    }
+}
+
+/// Three anchored checkpoints of tenant 1, the first one rewritten locally since.
+async fn paged(paging: Paging) -> (Paged, FakeAuditLog) {
+    let t = tenant(1);
+    let cps = [checkpoint(t, 2), checkpoint(t, 5), checkpoint(t, 8)];
+    let inner = FakeArweave::default();
+    for cp in &cps {
+        anchor(&inner, cp).await;
+    }
+    let mut rewritten = cps[0].clone();
+    rewritten.entry_hash = vec![0xaa; 32];
+    let log = log_with(&[rewritten, cps[1].clone(), cps[2].clone()]).await;
+    (Paged { inner, paging }, log)
+}
+
+#[tokio::test]
+async fn every_page_of_the_gateway_is_compared() {
+    let (arweave, log) = paged(Paging::OnePerPage).await;
+    let report = verify_anchors(&arweave, &log, tenant(1), &[5, 8])
+        .await
+        .unwrap();
+    assert_eq!(report.checked, 3);
+    assert_eq!(report.mismatched, [2]);
+    assert_eq!(report.missing, Vec::<i64>::new(), "8 is on the last page");
+}
+
+#[tokio::test]
+async fn a_cursor_that_does_not_move_ends_the_comparison() {
+    let (arweave, log) = paged(Paging::StuckCursor).await;
+    let report = verify_anchors(&arweave, &log, tenant(1), &[])
+        .await
+        .unwrap();
+    assert_eq!(report.checked, 2, "the repeated page is not read again");
+    assert_eq!(report.mismatched, [2]);
+}
+
+#[tokio::test]
+async fn a_mismatch_found_before_a_gateway_error_still_fails() {
+    let (arweave, log) = paged(Paging::FailsAfterFirstPage).await;
+    let report = verify_anchors(&arweave, &log, tenant(1), &[8])
+        .await
+        .unwrap();
+    assert_eq!(report.status(), AnchorStatus::Failed);
+    assert_eq!(report.mismatched, [2]);
+    assert_eq!(
+        report.missing,
+        Vec::<i64>::new(),
+        "not concluded from a cut answer"
+    );
+
+    // Without a mismatch before the error, nothing is concluded.
+    let inner = FakeArweave::default();
+    let cps = [checkpoint(tenant(1), 2), checkpoint(tenant(1), 5)];
+    for cp in &cps {
+        anchor(&inner, cp).await;
+    }
+    let arweave = Paged {
+        inner,
+        paging: Paging::FailsAfterFirstPage,
+    };
+    let log = log_with(&cps).await;
+    let report = verify_anchors(&arweave, &log, tenant(1), &[])
+        .await
+        .unwrap();
     assert_eq!(report, AnchorReport::unreachable());
 }
