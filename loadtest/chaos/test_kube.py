@@ -90,6 +90,11 @@ class KubeFaultsTest(unittest.TestCase):
         self.assertNotEqual(event["takeover_s"], "none")
         self.assertEqual(state["log"], ["delete rustdrive-worker-b"])
 
+    def test_a_takeover_slower_than_the_limit_fails_the_leader_fault(self):
+        self.env["CHAOS_TAKEOVER_SECONDS"] = "0"
+        events, _ = self.run_fault("leader")
+        self.assertEqual((events[0]["fault"], events[0]["ok"]), ("kill-leader", False))
+
     def test_without_a_holder_the_leader_fault_fails_and_kills_nothing(self):
         state = cluster()
         state["holder"] = None

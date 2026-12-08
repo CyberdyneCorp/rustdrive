@@ -124,6 +124,7 @@ fault_leader() {
   start=$(date +%s)
   if holder "$leader" "${CHAOS_TAKEOVER_SECONDS:-30}" > /dev/null; then
     takeover=$(($(date +%s) - start))
+    [ "$takeover" -le "${CHAOS_TAKEOVER_SECONDS:-30}" ] || ok=false
   else
     takeover=none ok=false
   fi

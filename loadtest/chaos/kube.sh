@@ -98,6 +98,8 @@ chaos_kill_leader() {
   chaos_delete "$holder" || ok=false
   if chaos_holder "$holder" "${CHAOS_TAKEOVER_SECONDS:-30}" > /dev/null; then
     takeover=$(($(date +%s) - start))
+    # The last sample may end past the deadline.
+    [ "$takeover" -le "${CHAOS_TAKEOVER_SECONDS:-30}" ] || ok=false
   else
     takeover=none ok=false
   fi
