@@ -10,13 +10,16 @@
 #
 # Counter increases: `increase(x[15m]) > 0` misses a counter whose series first appears with a
 # value above zero (the exporter registers it at its first increment), so the counter alerts also
-# fire on a new non-zero series (`x > 0 unless x offset 15m`). Both clauses clear 15 minutes after
-# the last increase.
+# fire on a new non-zero series: `x > 0 unless last_over_time(x[1h] offset 15m)`. The series is
+# new only when it has no sample in the hour before the last 15 minutes, so a gap (failed scrapes,
+# a Prometheus restart) shorter than 45 minutes does not make an old value new; a longer gap can
+# fire once. Both clauses clear 15 minutes after the last increase.
 
 groups:
   - name: rustdrive.recording
     rules:
-      # p99 request duration per route; the listing alert and the API dashboard read it.
+      # p99 request duration per route over 5 minutes; the listing alert reads it (the API
+      # dashboard computes its quantiles over the dashboard's own rate interval).
       - record: role_route_method:rustdrive_http_request_duration_seconds:p99_5m
         expr: >-
           histogram_quantile(0.99,
@@ -30,7 +33,8 @@ groups:
 
   - name: rustdrive.alerts
     rules:
-      # Folder listing is `GET /v1/files` (load target: p99 < 150 ms, S18).
+      # Folder listing is `GET /v1/files` (load target: p99 < 150 ms, S18). The same route serves
+      # search (`q`), and the metric records only the route template, so search requests count too.
       - alert: RustdriveListingLatencyHigh
         expr: >-
           role_route_method:rustdrive_http_request_duration_seconds:p99_5m{role="api", route="/v1/files", method="GET"}
@@ -40,14 +44,14 @@ groups:
           severity: warning
         annotations:
           summary: "Folder listing p99 is {{ $value | humanizeDuration }} (target 150ms)"
-          description: "p99 of GET /v1/files on the api role has been above 150 ms for 10 minutes."
+          description: "p99 of GET /v1/files on the api role (folder listings and searches) has been above 150 ms for 10 minutes."
 
       # A job exhausted its retries. Requeue it with POST /v1/admin/jobs/{jobId}/requeue once the
       # cause is fixed; a requeue lowers the gauge and does not fire.
       - alert: RustdriveJobsDeadLettered
         expr: >-
-          kind:rustdrive_jobs_dead:max > kind:rustdrive_jobs_dead:max offset 15m
-          or (kind:rustdrive_jobs_dead:max > 0 unless kind:rustdrive_jobs_dead:max offset 15m)
+          kind:rustdrive_jobs_dead:max > last_over_time(kind:rustdrive_jobs_dead:max[1h] offset 15m)
+          or (kind:rustdrive_jobs_dead:max > 0 unless last_over_time(kind:rustdrive_jobs_dead:max[1h] offset 15m))
         labels:
           severity: warning
         annotations:
@@ -57,7 +61,7 @@ groups:
       - alert: RustdriveWebhookAutoDisabled
         expr: >-
           increase(rustdrive_webhook_auto_disabled_total[15m]) > 0
-          or (rustdrive_webhook_auto_disabled_total > 0 unless rustdrive_webhook_auto_disabled_total offset 15m)
+          or (rustdrive_webhook_auto_disabled_total > 0 unless last_over_time(rustdrive_webhook_auto_disabled_total[1h] offset 15m))
         labels:
           severity: warning
         annotations:
@@ -68,7 +72,7 @@ groups:
       - alert: RustdriveAuditVerifyFailed
         expr: >-
           increase(rustdrive_audit_verify_failures_total[15m]) > 0
-          or (rustdrive_audit_verify_failures_total > 0 unless rustdrive_audit_verify_failures_total offset 15m)
+          or (rustdrive_audit_verify_failures_total > 0 unless last_over_time(rustdrive_audit_verify_failures_total[1h] offset 15m))
         labels:
           severity: critical
         annotations:
@@ -86,7 +90,8 @@ groups:
           description: "The sum of rustdrive_singleton_held for {{ $labels.task }} has been 0 for 60 s; failover takes at most 30 s."
 
       # Two holders must never happen. `for` covers scrape skew: the old holder's last sample can
-      # outlive its release by one scrape interval.
+      # outlive its release by one scrape interval, so this assumes a scrape interval of 15 s or
+      # less (deploy/dashboards/README.md); with a longer one, raise `for` to two intervals.
       - alert: RustdriveSingletonSplit
         expr: task:rustdrive_singleton_held:sum > 1
         for: 30s

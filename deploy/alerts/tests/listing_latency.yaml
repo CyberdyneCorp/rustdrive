@@ -38,7 +38,7 @@ tests:
               method: GET
             exp_annotations:
               summary: "Folder listing p99 is 249ms (target 150ms)"
-              description: "p99 of GET /v1/files on the api role has been above 150 ms for 10 minutes."
+              description: "p99 of GET /v1/files on the api role (folder listings and searches) has been above 150 ms for 10 minutes."
 
   - name: slow listing for less than 10 minutes does not fire
     interval: 1m
@@ -110,4 +110,4 @@ tests:
               method: GET
             exp_annotations:
               summary: "Folder listing p99 is 200ms (target 150ms)"
-              description: "p99 of GET /v1/files on the api role has been above 150 ms for 10 minutes."
+              description: "p99 of GET /v1/files on the api role (folder listings and searches) has been above 150 ms for 10 minutes."

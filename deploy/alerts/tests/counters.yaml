@@ -99,3 +99,36 @@ tests:
             exp_annotations:
               summary: "Audit chain verification failed (link_mismatch)"
               description: "audit.verify wrote an audit.verify_failed event naming the tenant and sequence; run rustdrive admin audit verify."
+
+  # A failed scrape leaves a gap in the series; the old non-zero value must not read as new.
+  - name: a scrape gap in an old non-zero counter does not fire
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_audit_verify_failures_total{reason="link_mismatch", instance="worker-0"}'
+        values: '1x30 _x10 1x20'
+      - series: 'rustdrive_webhook_auto_disabled_total{instance="worker-0"}'
+        values: '1x30 stale _x9 1x20'
+    alert_rule_test:
+      - eval_time: 52m
+        alertname: RustdriveAuditVerifyFailed
+        exp_alerts: []
+      - eval_time: 52m
+        alertname: RustdriveWebhookAutoDisabled
+        exp_alerts: []
+
+  - name: an increase during a scrape gap still fires
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_audit_verify_failures_total{reason="link_mismatch", instance="worker-0"}'
+        values: '1x30 _x10 2x20'
+    alert_rule_test:
+      - eval_time: 42m
+        alertname: RustdriveAuditVerifyFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              reason: link_mismatch
+              instance: worker-0
+            exp_annotations:
+              summary: "Audit chain verification failed (link_mismatch)"
+              description: "audit.verify wrote an audit.verify_failed event naming the tenant and sequence; run rustdrive admin audit verify."

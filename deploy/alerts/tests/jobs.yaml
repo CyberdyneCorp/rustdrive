@@ -66,3 +66,30 @@ tests:
       - eval_time: 25m
         alertname: RustdriveJobsDeadLettered
         exp_alerts: []
+
+  # A gap in the series (failed scrapes, a Prometheus restart) must not make an old count new.
+  - name: a gap in an unchanged dead count does not fire
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_jobs_dead{kind="webhook.deliver", instance="worker-0"}'
+        values: '1x30 _x10 1x20'
+    alert_rule_test:
+      - eval_time: 52m
+        alertname: RustdriveJobsDeadLettered
+        exp_alerts: []
+
+  - name: a dead count that grew during a gap fires
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_jobs_dead{kind="webhook.deliver", instance="worker-0"}'
+        values: '1x30 _x10 2x20'
+    alert_rule_test:
+      - eval_time: 42m
+        alertname: RustdriveJobsDeadLettered
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: webhook.deliver
+            exp_annotations:
+              summary: "Dead-lettered webhook.deliver jobs: 2"
+              description: "A job moved to the dead-letter state; list them with GET /v1/admin/jobs?state=dead."
