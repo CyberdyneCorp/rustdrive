@@ -1,11 +1,13 @@
 //! Site publishing over HTTP (`/v1/folders/{folderId}/site`, `/v1/sites`; tasks 5.2, 5.6,
 //! 5.7 and 5.10 of phase 6), over the in-memory fakes with every publishing port on: the
-//! preview publishes nothing and carries a token, the confirmed publish answers 201, the
+//! preview publishes nothing and carries a token, the confirmed publish answers 201, every
+//! route needs a token (401) and writes need `rustdrive:write` (403 `insufficient_scope`), the
 //! permission and manage access are checked, a taken slug is 409 `slug_taken`, a stale token
 //! 409 `confirmation_invalid`, oversized IPFS snapshots 413, and unpublish states what it
 //! means for the target.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -15,7 +17,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::usecases::download::testing::seed_file;
-use rustdrive_domain::{DriveRole, EventKind, Node, Permission};
+use rustdrive_domain::{DriveRole, EventKind, Node, Permission, Scope};
 use rustdrive_http::{ApiState, AppState, router};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -23,6 +25,8 @@ use tower::ServiceExt;
 const ALICE: &str = "alice-token";
 const BOB: &str = "bob-token";
 const PLAIN: &str = "plain-token";
+/// alice with `drive.site.publish` but a `rustdrive:read`-only token.
+const READER: &str = "reader-token";
 const ADMIN: &str = "admin-token";
 
 struct Api {
@@ -45,6 +49,10 @@ async fn api_with(configure: impl FnOnce(&mut FakeWorld)) -> Api {
         auth.insert(token, ctx);
     }
     auth.insert(PLAIN, world.ctx("alice"));
+    let mut reader = world.ctx("alice");
+    reader.permissions.insert(Permission::PublishSite);
+    reader.scopes = BTreeSet::from([Scope::Read]);
+    auth.insert(READER, reader);
     auth.insert(ADMIN, world.admin_ctx("root"));
     let (_, folder) = world.personal_drive("alice").await;
     seed_file(&world, &folder, "index.html", &[b"<h1>hi</h1>"], 64).await;
@@ -81,10 +89,20 @@ impl Api {
         bearer: &str,
         body: Option<Value>,
     ) -> (StatusCode, HeaderMap, Value) {
-        let builder = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("authorization", format!("Bearer {bearer}"));
+        self.send(method, path, Some(bearer), body).await
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        bearer: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, HeaderMap, Value) {
+        let mut builder = Request::builder().method(method).uri(path);
+        if let Some(bearer) = bearer {
+            builder = builder.header("authorization", format!("Bearer {bearer}"));
+        }
         let req = match body {
             Some(json) => builder
                 .header("content-type", "application/json")
@@ -198,6 +216,30 @@ async fn a_confirmed_publish_is_201_readable_and_listed() {
     assert_eq!(events.len(), 1);
     assert!(events[0].audited);
     assert_eq!(events[0].payload["fileCount"], 2);
+}
+
+#[tokio::test]
+async fn every_site_route_needs_a_token_and_writes_need_the_write_scope() {
+    let api = api().await;
+    let path = Api::site_path(&api.folder);
+    let routes = [
+        (Method::POST, path.as_str(), Some(rustdrive("handbook"))),
+        (Method::DELETE, path.as_str(), None),
+        (Method::GET, path.as_str(), None),
+        (Method::GET, "/v1/sites", None),
+    ];
+    for (method, route, body) in routes {
+        let (status, _, got) = api.send(method.clone(), route, None, body.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {route}");
+        assert_eq!(got["code"], "unauthenticated", "{method} {route}");
+        let (status, _, got) = api.call(method.clone(), route, READER, body).await;
+        if method == Method::GET {
+            assert_ne!(status, StatusCode::FORBIDDEN, "{method} {route}: {got}");
+        } else {
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {route}");
+            assert_eq!(got["code"], "insufficient_scope", "{method} {route}");
+        }
+    }
 }
 
 #[tokio::test]
