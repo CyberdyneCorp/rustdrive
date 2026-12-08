@@ -77,6 +77,16 @@ Choices W1-CORE made while writing the contracts, within the decisions above. Wa
 | UnixFS builder (C6) | `UnixFsBuilder::finish` returns `Result<Cid, AppError>` and answers 501 until W2-IPFS-PIN implements it, so no caller can record an unchecked CID. `FakeIpfs` answers the raw-leaf CID of the SHA-256 of the content (Kubo's CID up to one chunk) and can script a mismatch |
 | Web (C23) | `StorageApi`, `SitesApi` and `CreditsApi` with fakes and 501 HTTP stubs; the drive browser takes optional `onOpenStorage` and `onOpenPublish` (the page passes it only to holders of `drive.site.publish`, from `GET /v1/me`; the view offers it on drives the caller manages, since folders carry no access of their own in the web model) and mounts `views/storage/StoragePanel.svelte` and `views/sites/PublishDialog.svelte`, placeholders the web streams replace; the preview page mounts the storage panel; the shell links `/sites` for `drive.site.publish` |
 
+### Contract refinements made in wave 2 (W2-SITES-CORE)
+
+| Topic | Refinement |
+| --- | --- |
+| Skipped files (C15) | `skipped` counts trashed files, shortcuts, files without a version and files whose name no URL path can carry. Quarantined and infected files are not counted: the tree hides quarantined files from every walk (phase-3 B9) and a scan deletes infected ones, so they never reach a snapshot and a preview cannot see them. Clients must not expect them in `skipped` |
+| Misplaced options (C17) | An option the target does not take (`customDomain` on Rustdrive or Arweave, `listings`/`csp` off Rustdrive, `arnsName` off Arweave) is 400 `invalid_request` naming the option, not 422: no 422 code fits a request-shape error, and the shared `ErrorCode` stays unchanged |
+| Snapshot MIME types | Uploads store `Content-Type` as sent; a stored type longer than 255 bytes (the `site_snapshot_files.mime_type` bound) is treated like `application/octet-stream` and replaced by the extension's type |
+| Arweave estimates (C8, C12) | The preview and the confirmation price the folder outside any transaction (the confirmation walks once to price, then again in its transaction). The cost is bound into the token, so a gateway price change between preview and confirmation is 409 `confirmation_invalid` |
+| Site reservations (C12) | An Arweave publish reserves `CreditRef { kind: site, id: <snapshot id> }`. Unpublish and republish never end it: the `site.build` job of that snapshot settles it after its upload, or refunds it when the site was unpublished or a republish superseded the snapshot before the upload (W2-SITES-BUILD) |
+
 ## Risks / Trade-offs
 
 | Risk (register) | Mitigation in this change |

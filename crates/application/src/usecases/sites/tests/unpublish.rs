@@ -1,11 +1,13 @@
 //! Unpublish for every target (tasks 5.6 and 5.7).
 
-use rustdrive_domain::{EventKind, SiteState, SiteTarget, SubjectId, Winston};
+use rustdrive_domain::{
+    CreditRef, CreditRefKind, EventKind, SiteState, SiteTarget, SubjectId, Winston,
+};
 
 use super::*;
 use crate::error::ErrorCode;
-use crate::usecases::sites::ipns;
 use crate::usecases::sites::unpublish::unpublish_site;
+use crate::usecases::sites::{build, ipns};
 
 #[tokio::test]
 async fn a_rustdrive_site_is_unpublished_at_once_and_audited() {
@@ -99,4 +101,55 @@ async fn unpublishing_needs_what_publishing_needs() {
     assert_eq!(hidden.unwrap_err().code(), ErrorCode::NotFound);
     let events = s.world.uow.events_of(EventKind::SiteUnpublished).await;
     assert_eq!(events.len(), 0);
+}
+
+/// Neither unpublish nor republish ends an Arweave reservation: each `site.build` job names the
+/// snapshot whose `CreditRef` it settles or, when superseded or unpublished, refunds.
+#[tokio::test]
+async fn building_arweave_reservations_stay_with_their_build_jobs() {
+    let s = setup().await;
+    s.world.arweave.set_price_per_byte(10);
+    let mut tx = s.world.uow.begin().await.unwrap();
+    let now = s.world.clock.now();
+    let operator = SubjectId::new("operator");
+    tx.credits()
+        .grant(s.world.tenant(), Winston::new(1_000), &operator, now)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let first = publish(&s, request(&s, SiteTarget::Arweave, "forever")).await;
+    let second = publish(&s, request(&s, SiteTarget::Arweave, "forever")).await;
+    let alice = publisher(&s.world, "alice");
+    unpublish_site(&s.world.services, &alice, s.folder.id)
+        .await
+        .unwrap();
+
+    let state = s.world.uow.state().await;
+    let mut built: Vec<String> = state
+        .jobs
+        .jobs
+        .values()
+        .filter(|j| j.kind == build::KIND)
+        .map(|j| j.payload["snapshot"].as_str().unwrap().to_owned())
+        .collect();
+    built.sort();
+    let snapshots: Vec<_> = [first, second]
+        .iter()
+        .map(|v| v.site.current_snapshot.unwrap())
+        .collect();
+    let mut names: Vec<String> = snapshots.iter().map(ToString::to_string).collect();
+    names.sort();
+    assert_eq!(built, names, "one build job per snapshot");
+    for snapshot in snapshots {
+        let reference = CreditRef {
+            kind: CreditRefKind::Site,
+            id: snapshot.as_uuid(),
+        };
+        let held = state.credits.reservations[&(s.world.tenant(), reference)];
+        assert_eq!(
+            held,
+            (Winston::new(176), false),
+            "held until its job ends it"
+        );
+    }
 }

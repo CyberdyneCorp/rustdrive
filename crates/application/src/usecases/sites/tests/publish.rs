@@ -8,8 +8,8 @@ use super::*;
 use crate::error::ErrorCode;
 use crate::usecases::sites::build;
 use crate::usecases::tree::{CreateNode, NewKind, create_node, trash_node};
-use crate::usecases::upload::target_from;
 use crate::usecases::upload::testing::upload_to;
+use crate::usecases::upload::{SimpleUpload, simple_upload, target_from};
 
 fn code(result: Result<impl std::fmt::Debug, AppError>) -> ErrorCode {
     result.expect_err("the request must fail").code()
@@ -202,6 +202,30 @@ async fn snapshot_files(
 }
 
 #[tokio::test]
+async fn an_overlong_content_type_falls_back_to_the_extension() {
+    let s = setup().await;
+    let alice = publisher(&s.world, "alice");
+    let target = target_from(Some(s.folder.id), Some("odd.css".into()), None).unwrap();
+    let body = bytes::Bytes::from_static(b"a{}");
+    let cmd = SimpleUpload {
+        target,
+        mime_type: format!("text/x-{}", "a".repeat(300)),
+        body: Box::pin(futures::stream::iter([Ok(body)])),
+    };
+    simple_upload(&s.world.services, &alice, cmd).await.unwrap();
+    let view = publish(&s, request(&s, SiteTarget::Rustdrive, "handbook")).await;
+    let snapshot = view.site.current_snapshot.unwrap();
+    let state = s.world.uow.state().await;
+    let odd = state
+        .site_snapshots
+        .files
+        .values()
+        .find(|f| f.snapshot == snapshot && f.path.as_str() == "odd.css")
+        .unwrap();
+    assert_eq!(odd.mime_type, "text/css");
+}
+
+#[tokio::test]
 async fn republishing_to_another_target_is_409() {
     let s = setup().await;
     publish(&s, request(&s, SiteTarget::Rustdrive, "handbook")).await;
@@ -317,6 +341,22 @@ async fn an_arweave_publish_reserves_credits_or_is_402() {
     assert_eq!(reserved, (Winston::new(176), false));
 }
 
+#[tokio::test]
+async fn an_arweave_token_is_refused_once_the_price_moved() {
+    let s = setup().await;
+    grant(&s, Winston::new(1_000)).await;
+    s.world.arweave.set_price_per_byte(10);
+    let alice = publisher(&s.world, "alice");
+    let cmd = request(&s, SiteTarget::Arweave, "forever");
+    let preview = preview_as(&s, &alice, cmd.clone()).await.unwrap();
+    s.world.arweave.set_price_per_byte(11);
+    let result = confirm_as(&s, &alice, cmd, &preview.token.token).await;
+    assert_eq!(code(result), ErrorCode::ConfirmationInvalid);
+    let state = s.world.uow.state().await;
+    assert!(state.sites.sites.is_empty());
+    assert!(state.credits.reservations.is_empty());
+}
+
 async fn grant(s: &Setup, amount: Winston) {
     let mut tx = s.world.uow.begin().await.unwrap();
     let now = s.world.clock.now();
@@ -333,9 +373,14 @@ async fn options_must_fit_the_target_and_the_node_must_be_configured() {
     let alice = publisher(&s.world, "alice");
     let mut cmd = request(&s, SiteTarget::Rustdrive, "handbook");
     cmd.custom_domain = Some("docs.example.com".into());
-    assert_eq!(
-        code(preview_as(&s, &alice, cmd).await),
-        ErrorCode::InvalidRequest
+    // 400 `invalid_request`, not C17's 422: see design.md, "Contract refinements".
+    let err = preview_as(&s, &alice, cmd).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidRequest);
+    assert!(
+        err.detail()
+            .contains("customDomain: only for the ipfs target"),
+        "{}",
+        err.detail()
     );
     let reserved = request(&s, SiteTarget::Rustdrive, "admin");
     assert_eq!(

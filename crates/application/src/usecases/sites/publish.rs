@@ -180,22 +180,35 @@ struct Request<'a> {
 }
 
 impl Request<'_> {
-    /// The walk and the estimate of a preview or confirmation, read in `tx`.
-    async fn figures(
-        &self,
-        tx: &mut dyn Tx,
-        folder: &Node,
-    ) -> Result<(SnapshotPlan, Option<Winston>), AppError> {
+    /// The folder's snapshot plan, walked in `tx`.
+    async fn plan(&self, tx: &mut dyn Tx, folder: &Node) -> Result<SnapshotPlan, AppError> {
         let limits = self.s.settings.sites.limits(self.options.target);
-        let plan = plan_snapshot(tx, folder, limits).await?;
-        let cost = match self.pricer {
-            Some(arweave) => {
-                let price = arweave.price(plan.total_bytes).await?;
-                Some(price.with_margin(self.s.settings.sites.price_margin_percent))
-            }
-            None => None,
+        plan_snapshot(tx, folder, limits).await
+    }
+
+    /// The Arweave target's estimate for `plan`. It asks the gateway, so it never runs inside
+    /// a transaction: no pooled connection is held across the network call.
+    async fn cost(&self, plan: &SnapshotPlan) -> Result<Option<Winston>, AppError> {
+        let Some(arweave) = self.pricer else {
+            return Ok(None);
         };
-        Ok((plan, cost))
+        let price = arweave.price(plan.total_bytes).await?;
+        let margin = self.s.settings.sites.price_margin_percent;
+        Ok(Some(price.with_margin(margin)))
+    }
+
+    /// The estimate a confirmation binds, priced before its transaction begins from a walk in
+    /// a read-only transaction of its own. The confirming walk sees any change since: its file
+    /// count and total bytes no longer match the token.
+    async fn confirm_cost(&self, folder: NodeId) -> Result<Option<Winston>, AppError> {
+        if self.pricer.is_none() {
+            return Ok(None);
+        }
+        let mut tx = self.s.uow.begin().await?;
+        let folder = live_folder(tx.as_mut(), self.ctx.tenant, folder).await?;
+        let plan = self.plan(tx.as_mut(), &folder).await?;
+        tx.rollback().await?;
+        self.cost(&plan).await
     }
 }
 
@@ -207,8 +220,9 @@ async fn preview(
     let mut tx = r.s.uow.begin().await?;
     let folder = live_folder(tx.as_mut(), r.ctx.tenant, folder).await?;
     let existing = check_site(tx.as_mut(), &folder, r.options).await?;
-    let (plan, cost) = r.figures(tx.as_mut(), &folder).await?;
+    let plan = r.plan(tx.as_mut(), &folder).await?;
     tx.rollback().await?;
+    let cost = r.cost(&plan).await?;
     let params = r.options.params(&plan, cost);
     let confirm = confirm_request(folder.id, &params);
     let token = confirmations.issue(r.s, r.ctx, &confirm).await?;
@@ -233,10 +247,11 @@ async fn preview(
 
 async fn confirm(r: &Request<'_>, folder: NodeId, token: &str) -> Result<SiteView, AppError> {
     let (s, ctx) = (r.s, r.ctx);
+    let cost = r.confirm_cost(folder).await?;
     let now = s.clock.now();
     let mut tx = s.uow.begin().await?;
     let folder = live_folder(tx.as_mut(), ctx.tenant, folder).await?;
-    let (plan, cost) = r.figures(tx.as_mut(), &folder).await?;
+    let plan = r.plan(tx.as_mut(), &folder).await?;
     let params = r.options.params(&plan, cost);
     Confirmations::redeem(
         tx.as_mut(),
@@ -306,7 +321,11 @@ async fn follow_up(
 }
 
 /// The `site.build` job of `snapshot`: payload `{"site", "snapshot"}`. A job whose snapshot is
-/// no longer the site's current one, or whose site was unpublished, has nothing to build.
+/// no longer the site's current one (a republish superseded it), or whose site was
+/// unpublished, has nothing to build; for an Arweave site it must still refund the
+/// reservation `CreditRef { kind: Site, id: snapshot }` this publish made (decision C12:
+/// failure refunds), since neither unpublish nor republish touches it: only the job knows
+/// whether it already submitted the upload, which it settles instead.
 pub fn build_job(id: JobId, site: &Site, snapshot: SnapshotId, now: Timestamp) -> NewJob {
     NewJob {
         id,
@@ -445,7 +464,9 @@ struct Options {
 impl Options {
     /// 400 for a malformed or reserved slug, a malformed option, or an option the target does
     /// not take: custom domains are IPFS-only (decision C17), listings and a CSP are for the
-    /// Rustdrive target, ArNS names for Arweave (decision C19).
+    /// Rustdrive target, ArNS names for Arweave (decision C19). A custom domain on the
+    /// Rustdrive target is 400 like every other misplaced option rather than C17's 422; the
+    /// refinement is recorded in design.md ("Contract refinements").
     fn parse(cmd: &PublishSite, settings: &SiteSettings) -> Result<Self, AppError> {
         let slug = SiteSlug::parse(cmd.slug.clone(), &settings.reserved_slugs)?;
         let target = cmd.target;

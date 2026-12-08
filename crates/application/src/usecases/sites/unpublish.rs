@@ -8,7 +8,10 @@
 //! - Rustdrive: the `sites` role stops serving it within its lookup cache (60 s at most).
 //! - IPFS: a `site.unpublish` job points the IPNS name at an empty directory, unpins the site
 //!   and removes its key; the old record may still resolve until it expires.
-//! - Arweave: only Rustdrive's record goes; the content stays on the network for good.
+//! - Arweave: only Rustdrive's record goes; the content stays on the network for good. A site
+//!   still `building` keeps its credit reservation: its `site.build` job finds the site
+//!   unpublished and refunds it, or settles it when the upload was already submitted (see
+//!   [`super::publish::build_job`]).
 
 use rustdrive_domain::{
     Access, EventKind, JobId, NewEvent, Node, NodeId, Permission, Scope, Site, SiteState,
