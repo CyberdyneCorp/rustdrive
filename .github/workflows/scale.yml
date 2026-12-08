@@ -14,11 +14,12 @@ name: Scale
 #   3. the chaos harness (loadtest/chaos/run.sh chaos): mixed load and the upload ledger while an
 #      api pod, a worker pod, the audit.writer holder and a RustFS pod are killed and a kind node
 #      is paused; then zero lost uploads, exactly-once webhooks, audit verify for every tenant
-#      and the 5xx budget.
+#      and the error budget (5xx answers and unanswered requests).
 #
 # Every report goes up as the `scale-reports` artifact; the step summary names each step's
-# outcome, so a red run says which step failed. Without the PYLOROS_READ_TOKEN secret the cluster
-# runs the `postgres` authorization backend, and the summary says so (open question 5).
+# outcome, so a red run says which step failed. The cluster always runs the `postgres`
+# authorization backend (ci/reference.yaml; there is no Pyloros in kind), and the summary prints the
+# backend it read from the release (open question 5).
 
 on:
   schedule:
@@ -37,10 +38,18 @@ on:
     paths:
       - loadtest/chaos/**
       - tests/events/receiver.py
+      - deploy/compose.yaml
+      - docs/api/webhooks.md
       - .github/workflows/scale.yml
 
 permissions:
   contents: read
+
+# `bash` (not the implicit `bash -e {0}`) runs every step with -o pipefail, so a failing command
+# piped into tee fails its step.
+defaults:
+  run:
+    shell: bash
 
 concurrency:
   group: scale-${{ github.ref }}

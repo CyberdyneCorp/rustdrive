@@ -35,6 +35,20 @@ class ClientManifestTest(unittest.TestCase):
         self.assertIn("__DATABASE_SECRET__", (HERE / "run.sh").read_text())
 
 
+class WorkflowTest(unittest.TestCase):
+    workflow = (HERE.parents[1] / ".github" / "workflows" / "scale.yml").read_text()
+
+    def test_run_steps_use_bash_with_pipefail(self):
+        # Without `shell: bash` Actions runs `bash -e {0}`: no pipefail, so `cargo test | tee`
+        # would pass whatever the test did.
+        self.assertRegex(self.workflow, r"(?m)^defaults:\n  run:\n    shell: bash$")
+        self.assertIn("| tee ", self.workflow)
+
+    def test_pull_requests_run_the_harness_when_its_inputs_change(self):
+        for path in ("loadtest/chaos/**", "tests/events/receiver.py", "deploy/compose.yaml", "docs/api/webhooks.md"):
+            self.assertIn(f"      - {path}\n", self.workflow)
+
+
 class ValuesTest(unittest.TestCase):
     def test_the_chaos_secret_is_the_one_scale_yml_creates(self):
         values = (HERE / "values.yaml").read_text()
