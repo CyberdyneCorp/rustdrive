@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT token_hash, tenant_id, actor, action, target, params_hash, expires_at, used_at\n             FROM confirmation_tokens WHERE token_hash = $1 FOR UPDATE",
+  "query": "SELECT token_hash, tenant_id, actor, action, target, params_hash, cost, expires_at,\n                    used_at\n             FROM confirmation_tokens WHERE token_hash = $1 FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,17 @@
       },
       {
         "ordinal": 6,
+        "name": "cost",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "confirmation_tokens",
+            "name": "cost"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
         "name": "expires_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "used_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -104,9 +115,10 @@
       false,
       false,
       false,
+      true,
       false,
       true
     ]
   },
-  "hash": "40e2d9233a0722f77175d32658b30f6fe7dc17d4f584a076cd5fbb0deae6a87e"
+  "hash": "e8ff52654674310d0420ce623b222f5fc3f66a81755c320719461d81f1e98763"
 }

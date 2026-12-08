@@ -239,6 +239,15 @@ impl Tx for PgTx {
         self
     }
 
+    // Phase 6, W2-ARCHIVE.
+    fn arweave_archives(&mut self) -> &mut dyn rustdrive_application::ports::ArweaveArchiveRepo {
+        self
+    }
+
+    fn credits(&mut self) -> &mut dyn rustdrive_application::ports::CreditsRepo {
+        self
+    }
+
     fn webhooks(&mut self) -> &mut dyn rustdrive_application::ports::WebhookRepo {
         self
     }

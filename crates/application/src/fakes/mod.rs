@@ -624,6 +624,7 @@ impl FakeWorld {
             remote_pinning: Some(self.remote_pinning.clone()),
             arweave: Some(self.arweave.clone()),
             confirmations: crate::confirmations::Confirmations::default(),
+            arweave_settings: crate::publishing::ArweaveSettings::default(),
         }
     }
 

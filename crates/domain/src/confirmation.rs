@@ -9,6 +9,7 @@
 use uuid::Uuid;
 
 use crate::Timestamp;
+use crate::Winston;
 use crate::ids::{SubjectId, TenantId};
 use crate::ipfs::wire_enum;
 use crate::link::TokenHash;
@@ -34,6 +35,9 @@ pub struct ConfirmationToken {
     pub target: Uuid,
     /// SHA-256 of the canonical JSON of the request parameters and the previewed figures.
     pub params_hash: [u8; 32],
+    /// The cost the preview showed, reserved as is on confirmation (an Arweave estimate);
+    /// `None` when the preview shows none.
+    pub cost: Option<Winston>,
     pub expires_at: Timestamp,
     pub used_at: Option<Timestamp>,
 }
@@ -74,6 +78,7 @@ mod tests {
             action: ConfirmationAction::SitePublish,
             target: Uuid::from_u128(2),
             params_hash: [3; 32],
+            cost: None,
             expires_at: at + time::Duration::minutes(10),
             used_at: None,
         }

@@ -8,6 +8,7 @@
 pub mod content;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use content::{CiphertextSource, CiphertextStream, PlaintextSource};
 
@@ -24,6 +25,36 @@ pub struct Publishing {
     pub arweave: Option<Arc<dyn ArweavePort>>,
     /// Confirmation tokens with `publishing.confirmation_ttl_seconds` (decision C8).
     pub confirmations: Confirmations,
+    /// Pricing and confirmation tracking of Arweave uploads (`arweave.*`).
+    pub arweave_settings: ArweaveSettings,
+}
+
+/// What Arweave uploads cost and how they are confirmed (`arweave.*`, decisions C10, C12
+/// and C20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArweaveSettings {
+    /// Added to the gateway's price for the estimate charged to credits.
+    pub price_margin_percent: u32,
+    /// Largest item; a larger archive is 413 at the estimate.
+    pub max_item_bytes: u64,
+    /// Confirmations after which an upload counts as confirmed.
+    pub confirmations: u32,
+    /// An upload not confirmed this long after submission fails and is refunded.
+    pub confirm_window: Duration,
+    /// Time between two confirmation polls of one submission.
+    pub poll_interval: Duration,
+}
+
+impl Default for ArweaveSettings {
+    fn default() -> Self {
+        Self {
+            price_margin_percent: 10,
+            max_item_bytes: 1024 * 1024 * 1024,
+            confirmations: 10,
+            confirm_window: Duration::from_hours(48),
+            poll_interval: Duration::from_secs(60),
+        }
+    }
 }
 
 impl Publishing {
@@ -74,6 +105,7 @@ mod tests {
             remote_pinning: None,
             arweave: Some(Arc::new(FakeArweave::default())),
             confirmations: Confirmations::default(),
+            arweave_settings: ArweaveSettings::default(),
         };
         assert!(on.ipfs().is_ok() && on.arweave().is_ok());
     }
