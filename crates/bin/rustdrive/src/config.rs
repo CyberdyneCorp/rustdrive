@@ -786,6 +786,7 @@ impl Config {
             search: self.search_settings(),
             hooks: self.hooks.settings(),
             webhooks: self.webhooks.settings(),
+            sites: self.sites.settings(self.arweave.price_margin_percent),
         }
     }
 

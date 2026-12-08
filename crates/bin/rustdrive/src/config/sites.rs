@@ -5,6 +5,7 @@
 
 use std::net::SocketAddr;
 
+use rustdrive_application::usecases::sites::publish::SiteSettings;
 use serde::{Deserialize, Serialize};
 
 use super::ConfigError;
@@ -68,6 +69,17 @@ impl SitesConfig {
             ));
         }
         Ok(())
+    }
+
+    /// What the publish use cases need, with `arweave.price_margin_percent`.
+    pub fn settings(&self, price_margin_percent: u32) -> SiteSettings {
+        SiteSettings {
+            domain: self.domain.clone(),
+            max_files: self.max_files,
+            max_total_bytes: self.max_total_bytes,
+            reserved_slugs: self.reserved_slugs.clone(),
+            price_margin_percent,
+        }
     }
 
     /// The bounds checked at startup, as `(key, value, min, max)`.

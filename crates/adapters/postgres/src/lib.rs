@@ -44,6 +44,8 @@ mod search;
 mod share_index;
 mod share_links;
 mod singleton;
+mod site_snapshots;
+mod sites;
 mod stars;
 mod tenants;
 mod uploads;

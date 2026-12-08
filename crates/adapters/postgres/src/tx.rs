@@ -220,6 +220,15 @@ impl Tx for PgTx {
         self
     }
 
+    // Phase 6: published sites (W2-SITES-CORE).
+    fn sites(&mut self) -> &mut dyn rustdrive_application::ports::SiteRepo {
+        self
+    }
+
+    fn site_snapshots(&mut self) -> &mut dyn rustdrive_application::ports::SiteSnapshotRepo {
+        self
+    }
+
     fn webhooks(&mut self) -> &mut dyn rustdrive_application::ports::WebhookRepo {
         self
     }
