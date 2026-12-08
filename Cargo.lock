@@ -4875,8 +4875,14 @@ name = "rustdrive-sites"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures",
+ "http-body-util",
+ "rustdrive-application",
+ "rustdrive-domain",
  "tokio",
  "tower",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
