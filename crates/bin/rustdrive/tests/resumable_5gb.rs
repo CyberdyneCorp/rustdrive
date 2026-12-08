@@ -17,8 +17,9 @@
 //!   `RUSTDRIVE_RESUMABLE_KILL_CMD` a command run with `sh -c` mid-chunk that kills or restarts
 //!   the node serving the upload (`kubectl delete pod --force ...` in kind). It sees the upload
 //!   in `RUSTDRIVE_RESUMABLE_UPLOAD_ID` and the acknowledged offset in
-//!   `RUSTDRIVE_RESUMABLE_OFFSET`, and must exit 0. Requests failing at the transport, or with
-//!   502, 503 or 504 while the node restarts, are retried for [`RESUME_WAIT`].
+//!   `RUSTDRIVE_RESUMABLE_OFFSET`, and must exit 0. Only in this mode are requests failing at the
+//!   transport, or with 502, 503 or 504 while the node restarts, retried (within
+//!   [`RESUME_WAIT`], shared with the lease wait).
 //!
 //! `RUSTDRIVE_RESUMABLE_TEST_BYTES` (optional) is the upload size, 5 GiB by default; at least
 //! two chunk multiples (10 MiB). A small size such as `67108864` takes one to two minutes,
@@ -80,12 +81,20 @@ async fn resumable_upload_finishes_on_another_node_after_a_kill() {
 
     // The second tells where to continue: at what the first acknowledged, or at most one
     // chunk on.
-    let resumed = current_offset(&nodes.second, upload).await;
+    let mut retry = Retry::new(nodes.is_served());
+    let resumed = current_offset(&nodes.second, upload, &mut retry).await;
     assert!(
         (offset..offset + chunk).contains(&resumed),
         "resumed at {resumed}, sent up to {offset}"
     );
-    let file_id = finish(&nodes.second, upload, size, resumed, chunk).await;
+    let file_id = finish(&nodes.second, upload, (size, resumed, chunk), &mut retry).await;
+    // Evidence that the kill cut a chunk in flight: the node had stored part of it, or its
+    // lease held the upload until it lapsed.
+    eprintln!(
+        "resumed at {resumed} after acknowledging {offset}; waited out {} conflict(s) and {} \
+         restart error(s)",
+        retry.conflicts, retry.restarts
+    );
 
     let (length, digest) = download_digest(&nodes.second, file_id).await;
     assert_eq!(length, size, "downloaded size");
@@ -167,6 +176,11 @@ impl Nodes {
             kill: Kill::Command(required("RUSTDRIVE_RESUMABLE_KILL_CMD")),
             _local: None,
         }
+    }
+
+    /// Whether the endpoints are served elsewhere (killed by a command).
+    fn is_served(&self) -> bool {
+        matches!(self.kill, Kill::Command(_))
     }
 
     /// Sends a `PATCH` head and half the chunk to the first endpoint, waits until the node is
@@ -314,42 +328,77 @@ async fn append_until(client: &Client, upload: Uuid, size: u64, until: u64, chun
     offset
 }
 
-/// Whether a failed request may succeed later: the killed node's lease still holds
-/// (`conflict`), or the node is restarting (no connection, or a proxy's 502, 503 or 504).
-fn transient(error: &Error) -> bool {
-    matches!(error, Error::Transport(_))
-        || error.code() == Some(ErrorCode::Conflict)
-        || matches!(error.status(), Some(502..=504))
+/// Which failed requests the test waits out, all within one [`RESUME_WAIT`]: always the
+/// killed node's lease (`conflict`); for endpoints served elsewhere also a restarting node (no
+/// connection, or a proxy's 502, 503 or 504). Counts what it waited out.
+struct Retry {
+    served: bool,
+    deadline: Instant,
+    conflicts: u32,
+    restarts: u32,
 }
 
-/// The upload's offset as `client` reports it, waiting out a restart.
-async fn current_offset(client: &Client, upload: Uuid) -> u64 {
-    let started = Instant::now();
+impl Retry {
+    fn new(served: bool) -> Self {
+        Self {
+            served,
+            deadline: Instant::now() + RESUME_WAIT,
+            conflicts: 0,
+            restarts: 0,
+        }
+    }
+
+    /// Whether `error` may be retried; if so, counts it and pauses before the retry.
+    async fn wait_out(&mut self, error: &Error) -> bool {
+        if Instant::now() >= self.deadline {
+            return false;
+        }
+        if error.code() == Some(ErrorCode::Conflict) {
+            self.conflicts += 1;
+        } else if self.served && restarting(error) {
+            self.restarts += 1;
+        } else {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        true
+    }
+}
+
+fn restarting(error: &Error) -> bool {
+    matches!(error, Error::Transport(_)) || matches!(error.status(), Some(502..=504))
+}
+
+/// The upload's offset as `client` reports it, waiting out what `retry` allows.
+async fn current_offset(client: &Client, upload: Uuid, retry: &mut Retry) -> u64 {
     loop {
         match client.upload_offset(upload).await {
             Ok(status) => return status.offset,
-            Err(e) if transient(&e) && started.elapsed() < RESUME_WAIT => {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
+            Err(e) if retry.wait_out(&e).await => {}
             Err(e) => panic!("reading the upload offset failed: {e}"),
         }
     }
 }
 
-/// Appends the rest from `offset`, retrying while the killed node's lease still holds or the
-/// node restarts, and returns the file the upload created.
-async fn finish(client: &Client, upload: Uuid, size: u64, offset: u64, chunk: u64) -> Uuid {
+/// Appends the rest of an upload of `size` bytes from `offset` in chunks of `chunk`, waiting
+/// out what `retry` allows, and returns the file the upload created.
+async fn finish(
+    client: &Client,
+    upload: Uuid,
+    (size, offset, chunk): (u64, u64, u64),
+    retry: &mut Retry,
+) -> Uuid {
     let mut offset = offset;
-    let started = Instant::now();
     loop {
         let bytes = content(offset, chunk.min(size - offset));
         match client.append_chunk(upload, offset, bytes).await {
             Ok(ack) if ack.offset == size => return ack.file_id.expect("Rustdrive-File-Id"),
             Ok(ack) => offset = ack.offset,
-            Err(e) if transient(&e) && started.elapsed() < RESUME_WAIT => {
-                tokio::time::sleep(Duration::from_secs(2)).await;
+            Err(e) if retry.wait_out(&e).await => {
                 // A request cut off by a restart may have stored part of its chunk.
-                offset = current_offset(client, upload).await;
+                if retry.served {
+                    offset = current_offset(client, upload, retry).await;
+                }
             }
             Err(e) => panic!("append at {offset} failed: {e}"),
         }
