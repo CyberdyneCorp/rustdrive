@@ -184,7 +184,7 @@ async fn an_admin_changes_the_setting_and_the_change_is_audited() {
         .await
         .unwrap();
     assert_eq!(view.settings, stored);
-    assert!(view.anchors.items.is_empty());
+    assert_eq!(view.anchors.items.len(), 0);
 
     let events = f
         .world
@@ -219,13 +219,8 @@ async fn without_the_audit_permission_or_the_admin_role_nothing_changes() {
     }
     let state = f.world.uow.state().await;
     assert!(state.anchoring_settings.settings.is_empty());
-    assert!(
-        f.world
-            .uow
-            .events_of(EventKind::AuditAnchoringUpdated)
-            .await
-            .is_empty()
-    );
+    let updates = f.world.uow.events_of(EventKind::AuditAnchoringUpdated);
+    assert_eq!(updates.await.len(), 0);
     assert_eq!(f.world.uow.events_of(EventKind::AuthzDenied).await.len(), 6);
 }
 
@@ -276,8 +271,8 @@ async fn nothing_is_queued_while_arweave_is_off() {
     f.enable().await;
     f.sign(1).await;
     f.scan().await;
-    assert!(f.queued().await.is_empty());
-    assert!(f.anchors().await.is_empty());
+    assert_eq!(f.queued().await.len(), 0);
+    assert_eq!(f.anchors().await, Vec::new());
 }
 
 #[tokio::test]
@@ -369,7 +364,7 @@ async fn without_credits_the_anchor_is_skipped_and_retried_an_interval_later() {
     f.run_due().await;
     assert_eq!(f.anchors().await, [(2, AnchorState::SkippedNoCredits)]);
     assert!(f.world.arweave.items().is_empty(), "nothing uploaded");
-    assert!(f.ledger().await.is_empty());
+    assert_eq!(f.ledger().await, Vec::new());
 
     f.scan().await;
     assert!(f.queued().await.is_empty(), "within the interval");
@@ -402,7 +397,7 @@ async fn an_anchor_never_confirmed_in_the_window_fails_and_is_refunded() {
     assert_eq!(f.anchors().await, [(2, AnchorState::Failed)]);
     assert_eq!(f.balance().await, Winston::new(10_000));
     assert_eq!(f.ledger().await, [LedgerKind::Reserve, LedgerKind::Refund]);
-    assert!(f.queued().await.is_empty());
+    assert_eq!(f.queued().await.len(), 0);
 }
 
 #[tokio::test]
@@ -419,7 +414,7 @@ async fn an_upload_failing_at_the_last_attempt_fails_and_is_refunded() {
     let err = handler.run(&job).await.unwrap_err();
     assert!(err.retryable);
     assert_eq!(f.anchors().await, [(2, AnchorState::Pending)]);
-    assert!(f.ledger().await.is_empty());
+    assert_eq!(f.ledger().await, Vec::new());
 
     // The price is known, the submission fails at the last attempt.
     f.world.arweave.come_back();

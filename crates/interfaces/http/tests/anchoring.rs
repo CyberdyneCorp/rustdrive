@@ -206,7 +206,7 @@ async fn non_admins_get_403_and_the_setting_stays() {
         .uow
         .events_of(EventKind::AuditAnchoringUpdated)
         .await;
-    assert!(changes.is_empty());
+    assert_eq!(changes.len(), 0);
 }
 
 #[tokio::test]
@@ -228,7 +228,7 @@ async fn bad_intervals_and_unknown_fields_are_refused() {
         .uow
         .events_of(EventKind::AuditAnchoringUpdated)
         .await;
-    assert!(changes.is_empty());
+    assert_eq!(changes.len(), 0);
 }
 
 #[tokio::test]

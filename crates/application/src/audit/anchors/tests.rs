@@ -140,14 +140,17 @@ async fn a_confirmed_anchor_the_gateway_lost_is_missing() {
     let report = verify_anchors(&arweave, &log, t, &[5, 2, 5]).await.unwrap();
     assert_eq!(report.status(), AnchorStatus::Failed);
     assert_eq!(report.missing, [5]);
-    assert!(report.mismatched.is_empty());
+    assert_eq!(report.mismatched, Vec::<i64>::new());
 }
 
 #[tokio::test]
 async fn an_anchor_without_a_sequence_is_a_mismatch() {
     let t = tenant(1);
     let cp = checkpoint(t, 2);
-    let (arweave, log) = (FakeArweave::default(), log_with(&[cp.clone()]).await);
+    let (arweave, log) = (
+        FakeArweave::default(),
+        log_with(std::slice::from_ref(&cp)).await,
+    );
     let mut tags = discovery_tags(t);
     tags.push(Tag::new("Seq", "two"));
     let item = DataItem {
@@ -163,7 +166,10 @@ async fn an_anchor_without_a_sequence_is_a_mismatch() {
 async fn an_unreachable_gateway_is_unchecked() {
     let t = tenant(1);
     let cp = checkpoint(t, 2);
-    let (arweave, log) = (FakeArweave::default(), log_with(&[cp.clone()]).await);
+    let (arweave, log) = (
+        FakeArweave::default(),
+        log_with(std::slice::from_ref(&cp)).await,
+    );
     anchor(&arweave, &cp).await;
     arweave.go_down();
     let report = verify_anchors(&arweave, &log, t, &[2]).await.unwrap();

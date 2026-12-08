@@ -195,7 +195,7 @@ async fn the_setting_round_trips_and_lists_enabled_tenants_only() {
     let mut tx = uow.begin().await.unwrap();
     assert_eq!(tx.anchoring_settings().get(a).await.unwrap(), on);
     let enabled = tx.anchoring_settings().enabled().await.unwrap();
-    assert_eq!(enabled, [on.clone()]);
+    assert_eq!(enabled, std::slice::from_ref(&on));
     // The schema refuses an interval below 15 minutes, as the use case does.
     let short = AnchoringSettings {
         interval_minutes: 14,
@@ -383,8 +383,11 @@ async fn a_checkpoint_is_anchored_and_verified_against_the_gateway() {
     let hex: String = checkpoint
         .entry_hash
         .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+        .fold(String::new(), |mut out, b| {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{b:02x}");
+            out
+        });
     assert_eq!(body["headHash"], hex);
 
     let report = a.verify(tenant).await;
