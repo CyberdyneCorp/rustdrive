@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../problem';
 import { FakeStorageApi } from './FakeStorageApi';
-import { httpStorageApi } from './httpStorageApi';
 
 async function code(promise: Promise<unknown>): Promise<string | undefined> {
 	try {
@@ -46,14 +45,5 @@ describe('FakeStorageApi', () => {
 		const again = await api.estimate('f', 'full');
 		expect(await code(api.archive('f', 'full', again.confirmationToken))).toBe('insufficient_credits');
 		expect((await api.storage('f')).arweave).toHaveLength(1);
-	});
-});
-
-describe('httpStorageApi', () => {
-	it('is a contract stub answering 501 until the HTTP calls land', async () => {
-		const api = httpStorageApi(async () => new Response());
-		for (const call of [() => api.storage('f'), () => api.pin('f'), () => api.estimate('f', 'anchor')]) {
-			expect(await code(call())).toBe('not_implemented');
-		}
 	});
 });

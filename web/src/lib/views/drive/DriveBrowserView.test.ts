@@ -11,6 +11,20 @@ import { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelt
 import { UploadQueueVM } from '$lib/viewmodels/upload/UploadQueueVM.svelte';
 import DriveBrowserView from './DriveBrowserView.svelte';
 
+// The storage panel wires its own view model from the services.
+vi.mock('$lib/di', async () => {
+	const { FakeStorageApi } = await import('$lib/models/storage/FakeStorageApi');
+	const storage = new FakeStorageApi();
+	storage.addFile('f1');
+	return {
+		services: () => ({
+			storage,
+			accessKeys: { caller: async () => ({ permissions: [] }) },
+			changes: { subscribe: () => () => undefined }
+		})
+	};
+});
+
 async function setup(extra: Record<string, unknown> = {}) {
 	const api = new FakeDriveApi();
 	const drive = api.addDrive('My Drive');
