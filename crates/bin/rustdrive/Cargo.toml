@@ -30,6 +30,7 @@ rustdrive-hooks-client.workspace = true
 rustdrive-hooks-protocol.workspace = true
 rustdrive-hooks-wasmtime.workspace = true
 rustdrive-http.workspace = true
+rustdrive-ipfs-kubo.workspace = true
 rustdrive-kms.workspace = true
 rustdrive-mcp.workspace = true
 rustdrive-postgres.workspace = true

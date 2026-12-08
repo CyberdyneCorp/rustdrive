@@ -178,7 +178,7 @@ impl IpfsPort for FakeIpfs {
     async fn pin(&self, cid: &Cid) -> Result<(), AppError> {
         let mut state = self.up()?;
         if !state.blocks.contains_key(cid) && !state.directories.contains_key(cid) {
-            return Err(AppError::unavailable("the content is not on the node"));
+            return Err(AppError::not_found());
         }
         state.pins.insert(cid.clone());
         Ok(())

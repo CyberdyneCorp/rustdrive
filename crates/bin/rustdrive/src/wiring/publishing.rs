@@ -2,9 +2,9 @@
 //! and Arweave, with the confirmation-token lifetime. Phase-6 use cases take them as one
 //! [`Publishing`] value, so `Services` gains no field.
 //!
-//! Placeholder (W1-CORE): every port is off, so the routes that need one answer 503
-//! `unavailable`. Each adapter stream fills its own function: [`ipfs`] and [`remote_pinning`]
-//! W2-IPFS-NODE, [`arweave`] W2-ARWEAVE-NODE.
+//! A port that is off makes the routes that need it answer 503 `unavailable`. Each adapter
+//! stream fills its own function: [`ipfs`] and [`remote_pinning`] W2-IPFS-NODE (built in
+//! `wiring::ipfs_node`), [`arweave`] W2-ARWEAVE-NODE.
 
 use std::sync::Arc;
 
@@ -23,22 +23,19 @@ pub fn publishing(config: &Config) -> anyhow::Result<Publishing> {
     })
 }
 
-/// The `IpfsPort` of `ipfs.mode`; `None` when it is `off`.
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "the wave-1 placeholder; the adapter stream's builder fails on unusable settings"
-)]
-pub fn ipfs(_config: &Config) -> anyhow::Result<Option<Arc<dyn IpfsPort>>> {
-    Ok(None)
+/// The `IpfsPort` of `ipfs.mode` (Kubo or IPFS Cluster, see `wiring::ipfs_node`); `None`
+/// when it is `off`.
+pub fn ipfs(config: &Config) -> anyhow::Result<Option<Arc<dyn IpfsPort>>> {
+    super::ipfs_node::ipfs_port(&config.ipfs)
 }
 
-/// The Pinning Service API client over the egress guard.
+/// The Pinning Service API client over the egress guard; `None` when `ipfs.mode` is `off`.
 #[allow(
     clippy::unnecessary_wraps,
-    reason = "the wave-1 placeholder; the adapter stream's builder fails on unusable settings"
+    reason = "every publishing builder returns a Result; this one has no setting to refuse"
 )]
-pub fn remote_pinning(_config: &Config) -> anyhow::Result<Option<Arc<dyn RemotePinningPort>>> {
-    Ok(None)
+pub fn remote_pinning(config: &Config) -> anyhow::Result<Option<Arc<dyn RemotePinningPort>>> {
+    Ok(super::ipfs_node::remote_pinning_port(config))
 }
 
 /// The `ArweavePort` of `arweave.mode`; `None` when it is `off`.

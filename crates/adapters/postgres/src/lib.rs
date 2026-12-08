@@ -27,6 +27,7 @@ mod hook_bindings;
 mod hook_components;
 mod hook_runs;
 mod idempotency;
+mod ipfs_heartbeats;
 mod jobs;
 mod labels;
 mod members;
@@ -58,6 +59,10 @@ mod authz;
 pub use authz::PgAuthz;
 pub use db::{Database, DbError, DbSettings, MIGRATOR, SchemaStatus};
 pub use event_bus::PgEventBus;
+pub use ipfs_heartbeats::{
+    HEARTBEAT_INTERVAL, IpfsHeartbeat, IpfsTopologyProbe, PgIpfsHeartbeats, READINESS_GRACE,
+    SEEN_WINDOW, topology_problem,
+};
 pub use rate_limits::PgRateLimiter;
 pub use search::PgSearchIndex;
 pub use singleton::{PgSingletonGuard, PgSingletonLock};

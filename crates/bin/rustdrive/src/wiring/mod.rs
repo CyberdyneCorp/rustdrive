@@ -27,6 +27,7 @@ pub mod webhooks;
 pub mod anchoring;
 pub mod arweave;
 pub mod ipfs;
+pub mod ipfs_node;
 pub mod publishing;
 pub mod sites;
 
