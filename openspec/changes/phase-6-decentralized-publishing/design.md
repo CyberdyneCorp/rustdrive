@@ -87,3 +87,13 @@ Choices W1-CORE made while writing the contracts, within the decisions above. Wa
 | Convergent ciphertext on public IPFS links identical files within a tenant | Same as today inside RustFS: dedup is per tenant and object names are HMAC'd; confidential folders use random DEKs, so their pins share nothing |
 | Sites domain not chosen yet | `sites.domain` is configuration (placeholder `rustdrive-sites.example`, `sites.localhost` in development and CI), so the phase does not wait for it; registering the domain stays a ROADMAP follow-up that blocks production. The `sites` role refuses to start if `sites.domain` shares a registrable domain with any configured app host (public suffix list; streams.md C16) |
 | Bundler or gateway outages | Jobs retry with backoff; unconfirmed uploads fail after a window and refund credits; verify reports `unchecked` instead of passing |
+
+## Site build refinements (W2-SITES-BUILD)
+
+Choices W2-SITES-BUILD made within the decisions above.
+
+| Topic | Refinement |
+| --- | --- |
+| Arweave site confirmations (C20) | The `site.build` job tracks its own submission instead of an `arweave.poll` job: after `submit_site` it queues `site.build` again with payload `{"site", "snapshot", "poll": {"manifest", "bundleTx", "submittedAt"}}`, polled every `arweave.poll_interval_seconds` with the archive rules. At `arweave.confirmations` it settles `CreditRef { Site, snapshot }` and the site records `arweave_manifest_id` and becomes `published`; nothing mined within `arweave.confirm_window_hours` refunds it and marks the site `failed`. An unpublished site still settles or refunds what it submitted |
+| Build outcome events | A finished build writes a second audited `site.published` on the folder (`"built": true`, the final `url` and, for an IPFS site with a custom domain, `dnslinkRecord`), since the confirming request cannot know the IPNS name or the manifest ID. A failed build writes an audited `site.publish_failed` with `reason` (an error code, or `not_confirmed`) and `refunded`. Shredded or corrupted content and an Arweave snapshot without a root `index.html` fail at once; unreachable nodes and modes set to `off` are retried |
+| IPNS keys (C18) | The key is generated and sealed on the site's first build and kept across republishes. Unpublish and republish keep a root pinned while another published IPFS site has the same root CID (the Kubo pin is per CID). The republish singleton imports only the keys `list_keys` does not show, stops its pass when Kubo is unreachable and counts other per-site failures |
