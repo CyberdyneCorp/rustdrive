@@ -1,0 +1,81 @@
+# Vault in dev mode for the kind test cluster (decision S17), the image of deploy/compose.yaml.
+# Dev mode keeps everything in memory: the transit keys, and with them every tenant's data, are
+# lost when this pod restarts, so chaos runs never kill it. The root token comes from the
+# `vault-credentials` Secret that scripts/kind_up.sh generates; kind_up.sh hands the same value
+# to Rustdrive as kms.vault_token. The `vault-transit` Job enables the transit engine and creates
+# the two keys docs/operations.md names (kms.key_id and kms.signing_key_id defaults).
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault
+  labels: {app.kubernetes.io/name: vault, app.kubernetes.io/part-of: rustdrive-kind}
+spec:
+  selector: {app.kubernetes.io/name: vault}
+  ports:
+    - {name: http, port: 8200, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault
+  labels: {app.kubernetes.io/name: vault, app.kubernetes.io/part-of: rustdrive-kind}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: vault}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: vault}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: vault
+          image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+          args: ["server", "-dev"]
+          env:
+            - {name: VAULT_DEV_LISTEN_ADDRESS, value: "0.0.0.0:8200"}
+            - {name: SKIP_SETCAP, value: "true"}
+            - name: VAULT_DEV_ROOT_TOKEN_ID
+              valueFrom: {secretKeyRef: {name: vault-credentials, key: root_token}}
+          ports:
+            - {name: http, containerPort: 8200}
+          readinessProbe:
+            httpGet: {path: /v1/sys/health, port: http}
+            periodSeconds: 3
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: vault-transit
+  labels: {app.kubernetes.io/name: vault, app.kubernetes.io/part-of: rustdrive-kind}
+spec:
+  backoffLimit: 30
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: vault-transit}
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      containers:
+        - name: transit
+          image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+          command:
+            - sh
+            - -ec
+            - |
+              vault secrets list -format=json | grep -q '"transit/"' \
+                || vault secrets enable -path=transit transit
+              vault write -f transit/keys/rustdrive-master type=aes256-gcm96
+              vault write -f transit/keys/rustdrive-audit type=ed25519
+          env:
+            - {name: VAULT_ADDR, value: "http://vault:8200"}
+            - {name: SKIP_SETCAP, value: "true"}
+            - name: VAULT_TOKEN
+              valueFrom: {secretKeyRef: {name: vault-credentials, key: root_token}}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
