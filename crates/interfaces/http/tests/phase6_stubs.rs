@@ -95,7 +95,6 @@ fn with_body(mut op: Op, body: Value) -> Op {
 
 fn operations() -> Vec<Op> {
     let mut ops = storage_operations();
-    ops.extend(site_operations());
     ops.extend(settings_operations());
     ops
 }
@@ -130,29 +129,6 @@ fn storage_operations() -> Vec<Op> {
             ),
             json!({"mode": "anchor"}),
         ),
-    ]
-}
-
-fn site_operations() -> Vec<Op> {
-    use Needs::{Read, Write};
-    vec![
-        with_body(
-            op(
-                "publishSite",
-                Method::POST,
-                "/v1/folders/{id}/site",
-                Write(Permission::PublishSite),
-            ),
-            json!({"target": "rustdrive", "slug": "handbook"}),
-        ),
-        op("getFolderSite", Method::GET, "/v1/folders/{id}/site", Read),
-        op(
-            "unpublishSite",
-            Method::DELETE,
-            "/v1/folders/{id}/site",
-            Write(Permission::PublishSite),
-        ),
-        op("listSites", Method::GET, "/v1/sites", Read),
     ]
 }
 
@@ -214,12 +190,11 @@ async fn call(op: &Op, token: Option<&str>) -> (StatusCode, Value) {
 }
 
 /// The paths phase 6 adds.
-const PREFIXES: [&str; 8] = [
+/// The site routes (W2-SITES-CORE) are tested in `sites.rs`.
+const PREFIXES: [&str; 6] = [
     "/v1/files/{fileId}/ipfs",
     "/v1/files/{fileId}/storage",
     "/v1/files/{fileId}/arweave",
-    "/v1/folders/{folderId}/site",
-    "/v1/sites",
     "/v1/admin/ipfs",
     "/v1/admin/credits",
     "/v1/admin/audit/anchoring",
@@ -239,7 +214,7 @@ fn the_table_covers_every_phase_six_operation() {
         .collect();
     let tested: BTreeSet<&str> = operations().iter().map(|op| op.id).collect();
     assert_eq!(tested, documented);
-    assert_eq!(tested.len(), 13);
+    assert_eq!(tested.len(), 9);
 }
 
 #[tokio::test]
@@ -304,16 +279,5 @@ async fn unknown_fields_in_confirmable_requests_are_refused() {
         json!({"mode": "full", "cost": "0"}),
     );
     let (status, body) = call(&archive, Some(ADMIN)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    let publish = with_body(
-        op(
-            "publishSite",
-            Method::POST,
-            "/v1/folders/{id}/site",
-            Needs::Write(Permission::PublishSite),
-        ),
-        json!({"target": "rustdrive", "slug": "handbook", "fileCount": 1}),
-    );
-    let (status, body) = call(&publish, Some(ADMIN)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
