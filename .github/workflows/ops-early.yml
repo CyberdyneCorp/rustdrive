@@ -1,0 +1,83 @@
+name: Ops tools and metrics contract
+
+# Phase 7 (openspec/changes/phase-7-scale-ops, task 5.6 and the contract parts of 3.4 and 3.6;
+# docs/ops/README.md):
+# - `tools`: scripts/fetch_ops_tools.sh downloads every pinned tool (deploy/ops-tools.env, decision
+#   S20) into .compat/, verifying each SHA-256 before extracting; a second run must download
+#   nothing; each tool then runs. The script's own tests use a local server and fake downloads.
+# - `metrics-contract`: deploy/observability/metrics.yaml (decision S12) is well formed, and every
+#   dashboard and alert rule names only contract metrics.
+# The weekly run catches a pinned download that disappeared upstream.
+
+on:
+  pull_request:
+    paths: &paths
+      - deploy/ops-tools.env
+      - deploy/observability/**
+      - deploy/dashboards/**
+      - deploy/alerts/**
+      - scripts/fetch_ops_tools.sh
+      - scripts/test_fetch_ops_tools.py
+      - scripts/check_metrics_contract.py
+      - scripts/test_check_metrics_contract.py
+      - .github/workflows/ops-early.yml
+  push:
+    branches: [main]
+    paths: *paths
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ops-early-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Fetch script tests
+        run: python3 -m unittest discover -s scripts -p 'test_fetch_ops_tools.py' -v
+      - name: Fetch every tool
+        run: scripts/fetch_ops_tools.sh
+      - name: A second run downloads nothing
+        run: |
+          scripts/fetch_ops_tools.sh 2>&1 | tee .compat/second-run.log
+          if grep -q ': downloading ' .compat/second-run.log; then
+            echo "the second run downloaded again" >&2
+            exit 1
+          fi
+      - name: Run each tool
+        env:
+          HELM_PLUGINS: ${{ github.workspace }}/.compat/helm-plugins
+        run: |
+          export PATH="$GITHUB_WORKSPACE/.compat/tools/bin:$PATH"
+          k6 version
+          kind version
+          kubectl version --client
+          helm version
+          helm plugin list | grep -E '^unittest\s'
+          helm unittest --help > /dev/null
+          promtool --version
+
+  metrics-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml==6.0.2
+      - name: Contract check tests
+        run: python3 -m unittest discover -s scripts -p 'test_check_metrics_contract.py' -v
+      - name: Contract, dashboards and alert rules
+        run: python3 scripts/check_metrics_contract.py
