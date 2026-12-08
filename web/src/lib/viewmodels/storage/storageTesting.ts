@@ -52,3 +52,9 @@ export function completePin(api: FakeStorageApi, fileId = 'f'): void {
 	pin.state = 'pinned';
 	pin.cid = CID;
 }
+
+/** Gives file `f` a live pin of its current version, as a holder of the permission did. */
+export async function pinFile(api: FakeStorageApi): Promise<void> {
+	await api.pin('f');
+	completePin(api);
+}

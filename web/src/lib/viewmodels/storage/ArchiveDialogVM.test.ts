@@ -6,17 +6,22 @@ import type { ArweaveArchive } from '$lib/models/storage/types';
 import { FakeTimers } from '$lib/testing/fakeTimers';
 import { ArchiveDialogVM } from './ArchiveDialogVM.svelte';
 
+const unavailable = () => new ApiError({ status: 503, code: 'unavailable', title: 'Try again later.' });
+const refused = () => new ApiError({ status: 409, code: 'confirmation_invalid', title: 'Expired.' });
+
 function setup(storage?: Pick<StorageApi, 'estimate' | 'archive'>) {
 	const api = new FakeStorageApi();
 	api.addFile('f', 'write', 500);
 	const archived: ArweaveArchive[] = [];
+	const onRenewed = vi.fn();
 	const vm = new ArchiveDialogVM({
 		storage: storage ?? api,
 		fileId: 'f',
 		onArchived: (archive) => void archived.push(archive),
+		onRenewed,
 		timers: new FakeTimers()
 	});
-	return { api, vm, archived };
+	return { api, vm, archived, onRenewed };
 }
 
 describe('ArchiveDialogVM', () => {
@@ -77,10 +82,8 @@ describe('ArchiveDialogVM', () => {
 
 	it('fetches a fresh estimate when the token was refused', async () => {
 		const { api } = setup();
-		const archive = vi.fn<StorageApi['archive']>().mockRejectedValueOnce(
-			new ApiError({ status: 409, code: 'confirmation_invalid', title: 'Expired.' })
-		);
-		const { vm } = setup({ estimate: (fileId, mode) => api.estimate(fileId, mode), archive });
+		const archive = vi.fn<StorageApi['archive']>().mockRejectedValueOnce(refused());
+		const { vm, onRenewed } = setup({ estimate: (fileId, mode) => api.estimate(fileId, mode), archive });
 		await vm.open();
 		const first = vm.estimate?.confirmationToken;
 
@@ -90,6 +93,79 @@ describe('ArchiveDialogVM', () => {
 		expect(vm.estimate?.confirmationToken).not.toBe(first);
 		expect(vm.archived).toBeNull();
 		expect(vm.errors.error).toBeNull();
+		expect(onRenewed).toHaveBeenCalledOnce();
+	});
+
+	it('shows the estimate a retry fetched after a transient failure', async () => {
+		const { api } = setup();
+		const estimate = vi.fn<StorageApi['estimate']>((fileId, mode) => api.estimate(fileId, mode));
+		estimate.mockRejectedValueOnce(unavailable());
+		const { vm } = setup({ estimate, archive: (...args) => api.archive(...args) });
+		await vm.open();
+		expect(vm.errors.canRetry).toBe(true);
+		expect(vm.estimate).toBeNull();
+
+		await vm.errors.retry();
+
+		expect(vm.errors.error).toBeNull();
+		expect(vm.estimate).toMatchObject({ mode: 'full', size: 500 });
+		expect(vm.canConfirm).toBe(true);
+	});
+
+	it('renews the estimate when a retried archive finds its token used', async () => {
+		const { api } = setup();
+		const archive = vi.fn<StorageApi['archive']>().mockRejectedValueOnce(unavailable()).mockRejectedValueOnce(refused());
+		const { vm, onRenewed } = setup({ estimate: (fileId, mode) => api.estimate(fileId, mode), archive });
+		await vm.open();
+		const first = vm.estimate?.confirmationToken;
+		await vm.confirm();
+		expect(vm.errors.canRetry).toBe(true);
+
+		await vm.errors.retry();
+
+		expect(archive).toHaveBeenCalledTimes(2);
+		expect(vm.renewed).toBe(true);
+		expect(vm.estimate?.confirmationToken).not.toBe(first);
+		expect(vm.canConfirm).toBe(true);
+		expect(onRenewed).toHaveBeenCalledOnce();
+	});
+
+	it('shows the shortfall a retried archive got', async () => {
+		const { api } = setup();
+		const archive = vi.fn<StorageApi['archive']>((...args) => api.archive(...args)).mockRejectedValueOnce(unavailable());
+		const { vm } = setup({ estimate: (fileId, mode) => api.estimate(fileId, mode), archive });
+		api.balance = 120n;
+		await vm.open();
+		await vm.confirm();
+
+		await vm.errors.retry();
+
+		expect(vm.shortfall).toEqual({ balance: '120', required: '500' });
+		expect(vm.canConfirm).toBe(false);
+	});
+
+	it('keeps the mode while an archive request is in flight', async () => {
+		const { api } = setup();
+		let release = () => {};
+		const slow = new Promise<void>((resolve) => (release = resolve));
+		const estimate = vi.fn<StorageApi['estimate']>((fileId, mode) => api.estimate(fileId, mode));
+		const archive = vi.fn<StorageApi['archive']>(async (...args) => {
+			await slow;
+			return api.archive(...args);
+		});
+		const { vm } = setup({ estimate, archive });
+		await vm.open();
+		const confirming = vm.confirm();
+		expect(vm.confirming).toBe(true);
+
+		await vm.setMode('anchor');
+		release();
+		await confirming;
+
+		expect(vm.mode).toBe('full');
+		expect(estimate).toHaveBeenCalledOnce();
+		expect(vm.archived?.mode).toBe('full');
+		expect(vm.confirming).toBe(false);
 	});
 
 	it('shows other failures and allows another try', async () => {

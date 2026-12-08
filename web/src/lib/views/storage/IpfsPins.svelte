@@ -17,7 +17,7 @@
 				{#if pin.remoteState}<span>remote: {pin.remoteState}</span>{/if}
 				{#if pin.cid}
 					<code>{pin.cid}</code>
-					<button type="button" aria-label="Copy CID" onclick={() => onCopy(pin.cid!)}>
+					<button type="button" aria-label={`Copy CID ${pin.cid}`} onclick={() => onCopy(pin.cid!)}>
 						{copied === pin.cid ? 'Copied' : 'Copy'}
 					</button>
 				{/if}
@@ -27,8 +27,17 @@
 		{/each}
 	</ul>
 {/if}
+<p class="visually-hidden" role="status">{copied ? 'CID copied' : ''}</p>
 
 <style>
+	.visually-hidden {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
 	.pins {
 		list-style: none;
 		padding: 0;

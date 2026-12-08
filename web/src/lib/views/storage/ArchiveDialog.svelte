@@ -27,14 +27,19 @@
 			<legend>What to upload</legend>
 			{#each MODES as option (option.mode)}
 				<label>
-					<input type="radio" name="mode" checked={vm.mode === option.mode} onchange={() => void vm.setMode(option.mode)} />
+					<input type="radio" name="mode" checked={vm.mode === option.mode}
+					disabled={vm.confirming}
+					onchange={() => void vm.setMode(option.mode)} />
 					{option.label}
 				</label>
 			{/each}
 		</fieldset>
 
 		{#if vm.renewed}
-			<p role="status">The previous estimate expired. Review the new one and confirm again.</p>
+			<p role="status">
+				The previous estimate expired or was already used. Check the file's archives for a pending one
+				before you confirm this new estimate.
+			</p>
 		{/if}
 		{#if vm.estimate}
 			<dl class="estimate" aria-label="Estimate">

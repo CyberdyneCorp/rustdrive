@@ -27,10 +27,10 @@
 		<h3>IPFS</h3>
 		<IpfsPins pins={vm.storage.ipfs} copied={vm.copied} onCopy={(cid) => void vm.copy(cid)} />
 		{#if vm.showPin}
-			<button type="button" onclick={() => void vm.pin()} disabled={vm.errors.busy}>Pin to IPFS</button>
+			<button type="button" onclick={() => void vm.pin()} disabled={vm.writing}>Pin to IPFS</button>
 		{/if}
 		{#if vm.showUnpin}
-			<button type="button" onclick={() => void vm.unpin()} disabled={vm.errors.busy}>Unpin</button>
+			<button type="button" onclick={() => void vm.unpin()} disabled={vm.writing}>Unpin</button>
 		{/if}
 
 		<h3>Arweave</h3>

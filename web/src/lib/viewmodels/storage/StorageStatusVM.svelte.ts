@@ -38,6 +38,8 @@ export class StorageStatusVM {
 	archive = $state<ArchiveDialogVM | null>(null);
 	/** The CID last copied to the clipboard. */
 	copied = $state<string | null>(null);
+	/** A pin or unpin request is in flight. */
+	writing = $state(false);
 	readonly errors: ErrorPresenterVM;
 	readonly #deps: StorageStatusDeps;
 	#generation = 0;
@@ -84,9 +86,14 @@ export class StorageStatusVM {
 		await Promise.all([this.#loadPermissions(generation), this.errors.run(() => this.#load(fileId, generation))]);
 	}
 
+	/**
+	 * Refreshes the state in the background (change feed, archive dialog). It stays out of the
+	 * error presenter, so it neither clears nor replaces the error of the user's last action and
+	 * leaves its busy flag alone; a failed refresh keeps the shown state until the next one.
+	 */
 	async reload(): Promise<void> {
 		const fileId = this.fileId;
-		if (fileId) await this.errors.run(() => this.#load(fileId, this.#generation));
+		if (fileId) await this.#load(fileId, this.#generation).catch(() => undefined);
 	}
 
 	async pin(): Promise<void> {
@@ -112,6 +119,7 @@ export class StorageStatusVM {
 			storage: this.#deps.storage,
 			fileId,
 			onArchived: () => void this.reload(),
+			onRenewed: () => void this.reload(),
 			timers: this.#deps.timers
 		});
 		this.archive = dialog;
@@ -136,12 +144,17 @@ export class StorageStatusVM {
 
 	async #write(allowed: boolean, action: (fileId: string) => Promise<unknown>): Promise<void> {
 		const fileId = this.fileId;
-		if (!fileId || !allowed) return;
+		if (!fileId || !allowed || this.writing) return;
 		const generation = this.#generation;
-		await this.errors.run(async () => {
-			await action(fileId);
-			await this.#load(fileId, generation);
-		});
+		this.writing = true;
+		try {
+			await this.errors.run(async () => {
+				await action(fileId);
+				await this.#load(fileId, generation);
+			});
+		} finally {
+			this.writing = false;
+		}
 	}
 
 	async #load(fileId: string, generation: number): Promise<void> {

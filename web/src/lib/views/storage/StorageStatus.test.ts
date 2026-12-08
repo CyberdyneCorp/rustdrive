@@ -2,7 +2,8 @@
 import { render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { CID, completePin, storageSetup } from '$lib/viewmodels/storage/storageTesting';
+import { ARWEAVE_UPLOAD } from '$lib/models/storage/types';
+import { CID, completePin, pinFile, storageSetup } from '$lib/viewmodels/storage/storageTesting';
 import StorageStatus from './StorageStatus.svelte';
 
 describe('StorageStatus', () => {
@@ -22,8 +23,10 @@ describe('StorageStatus', () => {
 
 		await vi.waitFor(() => expect(screen.getByTestId('pin').textContent).toContain(CID));
 		expect(screen.getByTestId('pin').textContent).toContain('pinned');
-		await userEvent.click(screen.getByRole('button', { name: 'Copy CID' }));
+		expect(screen.getByRole('status').textContent).toBe('');
+		await userEvent.click(screen.getByRole('button', { name: `Copy CID ${CID}` }));
 		expect(copied).toEqual([CID]);
+		expect(screen.getByRole('status').textContent).toBe('CID copied');
 		expect(screen.getByRole('button', { name: 'Unpin' })).toBeTruthy();
 	});
 
@@ -45,9 +48,11 @@ describe('StorageStatus', () => {
 	});
 
 	it('hides pin, unpin and archive without their permissions', async () => {
-		const { vm } = storageSetup([]);
+		const { api, vm } = storageSetup([]);
+		await pinFile(api);
 		await vm.open('f');
 		render(StorageStatus, { vm });
+		expect(screen.getByTestId('pin').textContent).toContain('pinned');
 
 		expect(screen.getByRole('heading', { name: 'IPFS' })).toBeTruthy();
 		for (const name of ['Pin to IPFS', 'Unpin', 'Archive to Arweave…']) {
@@ -80,6 +85,38 @@ describe('StorageStatus', () => {
 		await vi.waitFor(() => expect(screen.getByTestId('archive').textContent).toContain('anchor only'));
 		await userEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
 		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
+	it('hides unpin from a pinned file without the pin permission', async () => {
+		const { api, vm } = storageSetup([ARWEAVE_UPLOAD]);
+		await pinFile(api);
+		await vm.open('f');
+		render(StorageStatus, { vm });
+		expect(screen.queryByRole('button', { name: 'Unpin' })).toBeNull();
+		expect(screen.getByRole('button', { name: 'Archive to Arweave…' })).toBeTruthy();
+	});
+
+	it('keeps the mode radios fixed while the archive request is in flight', async () => {
+		const { api, vm } = storageSetup();
+		let release = () => {};
+		const slow = new Promise<void>((resolve) => (release = resolve));
+		const archive = api.archive.bind(api);
+		vi.spyOn(api, 'archive').mockImplementation(async (...args) => {
+			await slow;
+			return archive(...args);
+		});
+		await vm.open('f');
+		render(StorageStatus, { vm });
+		await userEvent.click(screen.getByRole('button', { name: 'Archive to Arweave…' }));
+		const dialog = await screen.findByRole('dialog');
+		await vi.waitFor(() => expect(within(dialog).getByTestId('cost')).toBeTruthy());
+
+		await userEvent.click(within(dialog).getByRole('button', { name: 'Archive permanently' }));
+
+		const anchor = within(dialog).getByRole('radio', { name: /Anchor only/ }) as HTMLInputElement;
+		expect(anchor.disabled).toBe(true);
+		release();
+		await vi.waitFor(() => expect(within(dialog).getByRole('status').textContent).toContain('Archive requested'));
 	});
 
 	it('shows the balance when the credits are short (402)', async () => {
