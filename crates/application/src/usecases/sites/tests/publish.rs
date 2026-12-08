@@ -32,17 +32,12 @@ async fn a_preview_lists_what_becomes_public_and_creates_nothing() {
         preview.notice
     );
     assert!(!preview.permanent() && preview.cost.is_none());
-    assert!(!preview.token.token.is_empty());
+    assert_ne!(preview.token.token, "");
     let state = s.world.uow.state().await;
     assert!(state.sites.sites.is_empty());
     assert!(state.site_snapshots.snapshots.is_empty());
-    assert!(
-        s.world
-            .uow
-            .events_of(EventKind::SitePublished)
-            .await
-            .is_empty()
-    );
+    let events = s.world.uow.events_of(EventKind::SitePublished).await;
+    assert_eq!(events.len(), 0);
 }
 
 #[tokio::test]
@@ -131,7 +126,7 @@ async fn a_token_is_refused_once_the_folder_changed() {
     let alice = publisher(&s.world, "alice");
     let cmd = request(&s, SiteTarget::Rustdrive, "handbook");
     let preview = preview_as(&s, &alice, cmd.clone()).await.unwrap();
-    seed_file(&s.world, &s.folder, "new.html", &[b"new"], 64).await;
+    seed(&s.world, &s.folder, "new.html", b"new").await;
     let result = confirm_as(&s, &alice, cmd, &preview.token.token).await;
     assert_eq!(code(result), ErrorCode::ConfirmationInvalid);
     assert!(s.world.uow.state().await.sites.sites.is_empty());
@@ -219,11 +214,11 @@ async fn republishing_to_another_target_is_409() {
 async fn trashed_files_and_shortcuts_are_skipped_and_counted() {
     let s = setup().await;
     let alice = publisher(&s.world, "alice");
-    let old = seed_file(&s.world, &s.folder, "old.html", &[b"old"], 64).await;
+    let old = seed(&s.world, &s.folder, "old.html", b"old").await;
     trash_node(&s.world.services, &alice, old.node.id)
         .await
         .unwrap();
-    let shortcut_target = seed_file(&s.world, &s.folder, "target.txt", &[b"t"], 64).await;
+    let shortcut_target = seed(&s.world, &s.folder, "target.txt", b"t").await;
     create_node(
         &s.world.services,
         &alice,
@@ -243,6 +238,24 @@ async fn trashed_files_and_shortcuts_are_skipped_and_counted() {
         .unwrap();
     assert_eq!(preview.file_count, 3, "index, about and target.txt");
     assert_eq!(preview.skipped, 2, "the trashed file and the shortcut");
+}
+
+#[tokio::test]
+async fn quarantined_files_never_reach_a_snapshot() {
+    let s = setup().await;
+    let alice = publisher(&s.world, "alice");
+    let pending = seed(&s.world, &s.folder, "pending.html", b"unscanned").await;
+    let mut tx = s.world.uow.begin().await.unwrap();
+    tx.tree()
+        .quarantine(s.folder.tenant, pending.node.id)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let preview = preview_as(&s, &alice, request(&s, SiteTarget::Rustdrive, "handbook"))
+        .await
+        .unwrap();
+    assert_eq!(preview.file_count, 2, "index and about only");
+    assert_eq!(preview.total_bytes, 16);
 }
 
 #[tokio::test]

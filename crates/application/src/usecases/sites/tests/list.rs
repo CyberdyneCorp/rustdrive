@@ -19,7 +19,7 @@ async fn members_list_their_own_sites_and_admins_every_site() {
     assert_eq!(mine.items[0].file_count, 2);
     let bob = s.world.ctx("bob");
     let none = list_sites(&s.world.services, &bob, &page).await.unwrap();
-    assert!(none.items.is_empty());
+    assert_eq!(none.items.len(), 0);
     let admin = s.world.admin_ctx("root");
     let all = list_sites(&s.world.services, &admin, &page).await.unwrap();
     assert_eq!(all.items.len(), 1);

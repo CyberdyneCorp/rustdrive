@@ -14,10 +14,11 @@ use crate::error::AppError;
 use crate::fakes::FakeWorld;
 use crate::ports::Clock;
 use crate::uow::UnitOfWork;
-use crate::usecases::download::testing::seed_file;
 use crate::usecases::sites::list::SiteView;
 use crate::usecases::sites::publish::{PublishOutcome, PublishSite, SitePreview, publish_site};
 use crate::usecases::tree::{CreateFolder, create_folder};
+use crate::usecases::upload::Uploaded;
+use crate::usecases::upload::testing::{provision_keys, upload_bytes};
 
 pub(super) const DOMAIN: &str = "sites.localhost";
 
@@ -43,9 +44,15 @@ pub(super) async fn setup() -> Setup {
     )
     .await
     .unwrap();
-    seed_file(&world, &folder, "index.html", &[b"<h1>hi</h1>"], 64).await;
-    seed_file(&world, &folder, "about.html", &[b"about"], 64).await;
+    seed(&world, &folder, "index.html", b"<h1>hi</h1>").await;
+    seed(&world, &folder, "about.html", b"about").await;
     Setup { world, folder }
+}
+
+/// Uploads `data` as alice's file `name` in `parent`.
+pub(super) async fn seed(world: &FakeWorld, parent: &Node, name: &str, data: &[u8]) -> Uploaded {
+    provision_keys(world).await;
+    upload_bytes(world, &world.ctx("alice"), parent.id, name, data).await
 }
 
 /// `subject` as a member holding `drive.site.publish`.
@@ -90,7 +97,7 @@ pub(super) async fn confirm_as(
     cmd.confirmation_token = Some(token.to_owned());
     let publishing = s.world.publishing();
     match publish_site(&s.world.services, &publishing, ctx, cmd).await? {
-        PublishOutcome::Published(view) => Ok(view),
+        PublishOutcome::Published(view) => Ok(*view),
         PublishOutcome::Preview(_) => panic!("a confirmed request publishes"),
     }
 }
@@ -110,7 +117,7 @@ pub(super) async fn shared_setup() -> Setup {
     world.services.settings.sites.domain = Some(DOMAIN.into());
     let (drive, root) = world.shared_drive("Team", "alice").await;
     world.add_member(drive.id, "bob", DriveRole::Member).await;
-    seed_file(&world, &root, "index.html", &[b"team"], 64).await;
+    seed(&world, &root, "index.html", b"team").await;
     Setup {
         world,
         folder: root,

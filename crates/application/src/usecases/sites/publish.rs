@@ -138,7 +138,7 @@ pub enum PublishOutcome {
     /// Nothing was published.
     Preview(SitePreview),
     /// The site with its new snapshot: `published` (Rustdrive) or `building`.
-    Published(SiteView),
+    Published(Box<SiteView>),
 }
 
 /// Previews or, with the preview's token, publishes `cmd.folder` (see the module docs).
@@ -166,7 +166,7 @@ pub async fn publish_site(
             .map(PublishOutcome::Preview),
         Some(token) => confirm(&request, cmd.folder, &token)
             .await
-            .map(PublishOutcome::Published),
+            .map(|view| PublishOutcome::Published(Box::new(view))),
     }
 }
 

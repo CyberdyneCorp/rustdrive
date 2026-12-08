@@ -98,5 +98,5 @@ async fn unpublishing_needs_what_publishing_needs() {
     let hidden = unpublish_site(&s.world.services, &stranger, s.folder.id).await;
     assert_eq!(hidden.unwrap_err().code(), ErrorCode::NotFound);
     let events = s.world.uow.events_of(EventKind::SiteUnpublished).await;
-    assert!(events.is_empty());
+    assert_eq!(events.len(), 0);
 }
