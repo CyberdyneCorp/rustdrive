@@ -31,5 +31,5 @@ pub enum MoveCommand {
 }
 
 pub async fn run(_config: &Config, _command: MoveCommand) -> anyhow::Result<()> {
-    super::arrives_with("admin tenant move", "W2-MOVE-CORE")
+    super::arrives_with("admin tenant move", "W2-MOVE-CORE").await
 }

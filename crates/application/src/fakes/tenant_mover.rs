@@ -2,6 +2,7 @@
 //! mark tenants departed, make the next call of an operation fail, and read what was called.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -112,11 +113,10 @@ fn digest(rows: &[String]) -> String {
         hasher.update(row.as_bytes());
         hasher.update([0]);
     }
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hasher.finalize().iter().fold(String::new(), |mut hex, b| {
+        let _ = write!(hex, "{b:02x}");
+        hex
+    })
 }
 
 #[async_trait]
@@ -176,7 +176,7 @@ impl TenantMover for FakeTenantMover {
         if !state.departed.contains(&(shard.clone(), tenant)) {
             return Err(AppError::conflict("the tenant has not departed this shard"));
         }
-        let mut budget = u64::from(batch_rows);
+        let mut budget = usize::try_from(batch_rows).unwrap_or(usize::MAX);
         let mut deleted = 0;
         // Children first: the manifest's reverse order.
         for table in self.tables.iter().rev() {
@@ -184,8 +184,8 @@ impl TenantMover for FakeTenantMover {
             let Some(rows) = state.rows.get_mut(&key) else {
                 continue;
             };
-            let take = budget.min(rows.len() as u64);
-            rows.truncate(rows.len() - take as usize);
+            let take = budget.min(rows.len());
+            rows.truncate(rows.len() - take);
             (budget, deleted) = (budget - take, deleted + take);
             if rows.is_empty() {
                 state.rows.remove(&key);
@@ -195,7 +195,10 @@ impl TenantMover for FakeTenantMover {
             .rows
             .keys()
             .any(|(s, t, _)| s == shard && *t == tenant);
-        Ok(PurgeProgress { deleted, done })
+        Ok(PurgeProgress {
+            deleted: deleted as u64,
+            done,
+        })
     }
 }
 

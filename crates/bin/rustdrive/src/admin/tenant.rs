@@ -30,7 +30,7 @@ pub async fn run(config: &Config, command: TenantCommand) -> anyhow::Result<()> 
     match command {
         TenantCommand::Move(command) => super::tenant_move::run(config, command).await,
         TenantCommand::List | TenantCommand::Show { .. } | TenantCommand::Place { .. } => {
-            super::arrives_with("admin tenant", "W2-OPS")
+            super::arrives_with("admin tenant", "W2-OPS").await
         }
     }
 }

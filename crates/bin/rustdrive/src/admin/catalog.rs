@@ -21,5 +21,5 @@ pub enum CatalogCommand {
 }
 
 pub async fn run(_config: &Config, _command: CatalogCommand) -> anyhow::Result<()> {
-    super::arrives_with("admin catalog", "W2-OPS")
+    super::arrives_with("admin catalog", "W2-OPS").await
 }

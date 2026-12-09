@@ -17,5 +17,5 @@ pub enum ReportCommand {
 }
 
 pub async fn run(_config: &Config, _command: ReportCommand) -> anyhow::Result<()> {
-    super::arrives_with("admin report", "W2-OPS")
+    super::arrives_with("admin report", "W2-OPS").await
 }

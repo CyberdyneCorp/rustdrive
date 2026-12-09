@@ -32,5 +32,5 @@ pub enum ShardCommand {
 }
 
 pub async fn run(_config: &Config, _command: ShardCommand) -> anyhow::Result<()> {
-    super::arrives_with("admin shard", "W2-OPS")
+    super::arrives_with("admin shard", "W2-OPS").await
 }

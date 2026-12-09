@@ -272,6 +272,7 @@ mod tests {
     /// transaction (`tenant_not_here`) reaches the client as `shard_unavailable`.
     #[tokio::test]
     async fn shard_codes_are_retryable_problems() {
+        use http_body_util::BodyExt;
         let cases = [
             (AppError::tenant_moving(), "tenant_moving"),
             (AppError::shard_unavailable(), "shard_unavailable"),
@@ -286,7 +287,6 @@ mod tests {
                 "application/problem+json",
                 "{wire}"
             );
-            use http_body_util::BodyExt;
             let body = res.into_body().collect().await.unwrap().to_bytes();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(body["code"], wire);
