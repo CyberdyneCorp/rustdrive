@@ -21,7 +21,7 @@
 - [x] 2.7 Return `NotImplemented` for unsupported operations; verify PutBucketPolicy and PutObjectLockConfiguration return `501`
 - [x] 2.8 Enforce credential scope (read-only, root folder) on every operation; verify a denial matrix test (operation × scope) passes
 - [x] 2.9 Add the curated ceph/s3-tests subset plus rclone, aws-cli and mc smoke scripts to CI, with `tests/s3/EXCLUDED.md`; verify the CI job is green
-- [ ] 2.10 Document the S3 endpoint, bucket mapping and supported operations in `docs/s3.md`; verify the documented rclone config mounts the compose stack
+- Moved to `verification-backlog` 2.1: 2.10 Document the S3 endpoint, bucket mapping and supported operations in `docs/s3.md`; verify the documented rclone config mounts the compose stack
 
 ## 3. WebDAV
 
@@ -30,7 +30,7 @@
 - [x] 3.3 Refuse `Depth: infinity` and map dead properties to `dav.props`; verify PROPPATCH/PROPFIND round-trip and the `propfind-finite-depth` response
 - [x] 3.4 Add the `dav_locks` migration and a Postgres-backed lock system, and make the write use cases honor locks; verify a two-node test where a lock taken on node 1 yields `423` on node 2, plus expiry and foreign-unlock `403` tests
 - [x] 3.5 Add litmus (basic, copymove, props, locks) to CI; verify the job is green
-- [ ] 3.6 Write the manual client checklist (Finder, Explorer, davfs2, rclone) in `docs/webdav.md`, with mount instructions; verify it by running the checklist once against compose and recording the result in the PR
+- Moved to `verification-backlog` 2.2: 3.6 Write the manual client checklist (Finder, Explorer, davfs2, rclone) in `docs/webdav.md`, with mount instructions; verify it by running the checklist once against compose and recording the result in the PR
 
 ## 4. Web settings: access keys
 

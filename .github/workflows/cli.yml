@@ -1,6 +1,6 @@
 name: CLI and MCP
 
-# Phase 4b (openspec/changes/phase-4b-mcp-cli, decisions C14 and C15). Its three jobs are
+# Phase 4b (openspec/changes/archive/2026-12-09-phase-4b-mcp-cli, decisions C14 and C15). Its three jobs are
 # meant to be required status checks of `main` (branch protection; docs/ci.md):
 # - `termite-free`: the CLI and the client crate it is built on never depend on Termite (D10).
 # - `cli-e2e`: the CLI's end-to-end suite (crates/cli/tests/e2e_*.rs) against a served

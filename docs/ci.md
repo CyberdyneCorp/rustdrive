@@ -133,7 +133,7 @@ The domain crate's tests run a property test of the same round trip on random AS
 
 ## `cli.yml` (every pull request and push to `main`)
 
-Phase 4b's workflow (decisions C14, C15 of `openspec/changes/phase-4b-mcp-cli`). Its three jobs, `termite-free`, `cli-e2e` and `mcp`, are meant to be required status checks of `main`: the phase-4b exit gate asks a repository admin to add them to the branch protection, which is a repository setting, not a file.
+Phase 4b's workflow (decisions C14, C15 of `openspec/changes/archive/2026-12-09-phase-4b-mcp-cli`). Its three jobs, `termite-free`, `cli-e2e` and `mcp`, are meant to be required status checks of `main`: the phase-4b exit gate asks a repository admin to add them to the branch protection, which is a repository setting, not a file.
 
 | Job | What it proves |
 | --- | --- |

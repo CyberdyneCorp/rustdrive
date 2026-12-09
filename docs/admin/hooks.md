@@ -1,6 +1,6 @@
 # Administering upload hooks
 
-Upload hooks are tenant WebAssembly components that run when a file is uploaded. A **pre-commit** hook runs before the new file or version becomes visible and may reject it; a **post-commit** hook runs afterwards as a background job and may add metadata in its own `hook.<name>` namespace, labels and annotations. This page is for the tenant admins who install hooks. How to write one (the `rustdrive:hooks` WIT world, the limits) is in [docs/hooks.md](../hooks.md); the deployment side (the `hooks` role, `hooks.*` settings) is in [docs/operations.md](../operations.md). The spec is `upload-hooks` (phase 5, decisions C7, C12, C13 and C19 of `openspec/changes/phase-5-events-hooks`).
+Upload hooks are tenant WebAssembly components that run when a file is uploaded. A **pre-commit** hook runs before the new file or version becomes visible and may reject it; a **post-commit** hook runs afterwards as a background job and may add metadata in its own `hook.<name>` namespace, labels and annotations. This page is for the tenant admins who install hooks. How to write one (the `rustdrive:hooks` WIT world, the limits) is in [docs/hooks.md](../hooks.md); the deployment side (the `hooks` role, `hooks.*` settings) is in [docs/operations.md](../operations.md). The spec is `upload-hooks` (phase 5, decisions C7, C12, C13 and C19 of `openspec/changes/archive/2026-12-09-phase-5-events-hooks`).
 
 The code:
 

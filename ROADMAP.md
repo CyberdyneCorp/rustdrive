@@ -39,6 +39,8 @@ Phase 4 (4–5 weeks) runs as three parallel changes. Phase 5 does not depend on
 | 7 · Scale & ops | `phase-7-scale-ops` | 2 wk | Multi-node, leader election, blob GC, telemetry, load tests, Helm chart | Load targets met on 3 API + 2 worker nodes; chaos test passes |
 | 8 · Tenant sharding | `phase-8-tenant-sharding` | 3 wk (after phase 7) | Tenant-per-shard PostgreSQL with a catalog database (not Citus), routing and a database-enforced tenant gate, per-shard workers, events and replicas, onboarding placement, fenced tenant move with verification, shard operations, two-shard Helm and kind topology; the online move is recommended for phase 9 | Isolation sweep and routing probe pass on two shards; a shard outage affects only its tenants; a tenant moves under load with no lost writes, cursor continuity and `audit verify` passing |
 
+A phase marked done is archived under `openspec/changes/archive/`. Verification tasks of an archived phase that need something CI or the repository does not have yet (the `PYLOROS_READ_TOKEN` secret, a person with desktop WebDAV clients, a nightly fuzz job) are tracked, word for word, in `openspec/changes/verification-backlog`.
+
 ## Capability map
 
 Each capability is introduced by exactly one change. Later phases add new capabilities instead of editing ones that are not yet archived.

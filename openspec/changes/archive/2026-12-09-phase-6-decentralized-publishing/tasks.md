@@ -63,7 +63,7 @@
 
 - [x] 7.1 Verify in CI that pinned CIDs match Kubo's for the fixture set
 - [x] 7.2 Verify in CI that Arweave archive, anchor-only, audit anchoring and Arweave site publishing pass against arlocal
-- [ ] 7.3 Run Playwright flows: pin a file and see the CID; archive with the cost dialog; publish a folder to the Rustdrive target and load the site on the sites domain without app cookies; unpublish it
+- Moved to `verification-backlog` 1.3: 7.3 Run Playwright flows: pin a file and see the CID; archive with the cost dialog; publish a folder to the Rustdrive target and load the site on the sites domain without app cookies; unpublish it
 - [x] 7.4 Run `openspec validate phase-6-decentralized-publishing --strict`, `cargo clippy -D warnings` and the full test suite; verify they are green
 - [x] 7.5 Verify the plaintext boundary: plaintext reaches IPFS or Arweave only through a redeemed `site.publish` confirmation, pins and full archives equal the ciphertext, anchor-only items hold no file bytes, `scripts/check_plaintext_boundary.py` passes, and `docs/privacy.md` documents crypto-shredding for permanent copies
 - [x] 7.6 Remove the phase-6 `NotWired` accessor defaults (and phase 5's if still present); verify the workspace builds without them

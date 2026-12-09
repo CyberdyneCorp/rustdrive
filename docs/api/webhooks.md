@@ -1,6 +1,6 @@
 # Webhooks
 
-A webhook subscription delivers the change feed's events to an HTTPS receiver as signed POST requests. The code is in `crates/application/src/usecases/webhooks/` and `crates/interfaces/http/src/routes/webhooks.rs`; the spec is `webhooks` (phase 5, decisions C7 to C11 of `openspec/changes/phase-5-events-hooks/`). The Rust client (`crates/client`) wraps every route.
+A webhook subscription delivers the change feed's events to an HTTPS receiver as signed POST requests. The code is in `crates/application/src/usecases/webhooks/` and `crates/interfaces/http/src/routes/webhooks.rs`; the spec is `webhooks` (phase 5, decisions C7 to C11 of `openspec/changes/archive/2026-12-09-phase-5-events-hooks/`). The Rust client (`crates/client`) wraps every route.
 
 | Request | Who | Use |
 | --- | --- | --- |

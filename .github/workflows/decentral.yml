@@ -1,6 +1,6 @@
 name: Decentralized storage
 
-# Phase 6 (openspec/changes/phase-6-decentralized-publishing, decision C21): the IPFS and Arweave
+# Phase 6 (openspec/changes/archive/2026-12-09-phase-6-decentralized-publishing, decision C21): the IPFS and Arweave
 # integration tests against real nodes, no secret needed.
 # - `ipfs`: Kubo (the compose image, by digest) and an IPFS Cluster peer in front of it, plus the
 #   Kubo CLI, whose `ipfs add --cid-version=1 --raw-leaves` CIDs the local UnixFS builder must

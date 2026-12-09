@@ -4,7 +4,7 @@ Every test in `s3tests/functional/test_s3.py` of ceph/s3-tests, at the commit pi
 `.github/workflows/compat.yml`, is either in `s3-tests.txt` (run in CI, must pass) or below with
 the reason it is not. The list comes from a run of the whole file against Rustdrive (838 test
 IDs: 153 curated, 685 excluded). Decisions C9 and C10 are in
-`openspec/changes/phase-4a-s3-webdav/design.md`.
+`openspec/changes/archive/2026-12-09-phase-4a-s3-webdav/design.md`.
 
 When Rustdrive gains a feature, run its tests (`S3TESTS_LIST` names a file of test IDs, see
 `tests/s3/run.sh`) and move the ones that pass to `s3-tests.txt`.

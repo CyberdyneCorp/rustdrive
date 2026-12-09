@@ -13,7 +13,7 @@
 - [x] 2.4 Implement `read_file` with text detection and chunk limits; verify tests for chunked reads, binary refusal and the size limit
 - [x] 2.5 Implement write and share tools (`upload_file`, `move`, `set_metadata`, `annotate`, `share`, `create_share_link`, `create_file_request`), with reserved-namespace refusal; verify the events and audit rows match the equivalent REST calls, and a ReBAC-denied `move` changes nothing
 - [x] 2.6 Add tool annotations and the `rustdrive://file|folder` resources; verify a test reading the tool list annotations and an unreadable-resource not-found test
-- [ ] 2.7 Extend the Pyloros contract tests to the `/mcp` resource and dynamic client registration; verify the contract job passes against the pinned Pyloros image
+- Moved to `verification-backlog` 1.1: 2.7 Extend the Pyloros contract tests to the `/mcp` resource and dynamic client registration; verify the contract job passes against the pinned Pyloros image
 - [x] 2.8 Write `docs/mcp.md` (connecting Claude and other MCP clients, scopes, recommended read-only default); verify by connecting an MCP inspector to compose by following the doc
 
 ## 3. CLI

@@ -1,6 +1,6 @@
 name: Events and hooks
 
-# Phase 5's exit gate on served nodes (openspec/changes/phase-5-events-hooks, tasks 1.5 and 7.1;
+# Phase 5's exit gate on served nodes (openspec/changes/archive/2026-12-09-phase-5-events-hooks, tasks 1.5 and 7.1;
 # docs/ci.md). Rustdrive runs on the runner against PostgreSQL and RustFS; the `test_issuer`
 # example signs the tokens and answers the role read in place of Pyloros, so no secret is needed
 # and nothing in the product is bypassed.
