@@ -30,7 +30,11 @@ def as_item(pod):
     metadata = {"name": pod["name"], "uid": pod["uid"], "labels": pod["labels"]}
     return {
         "metadata": dict(metadata, creationTimestamp=pod.get("created", "2026-01-01T00:00:00Z")),
-        "status": {"podIP": pod["ip"], "conditions": [{"type": "Ready", "status": "True"}]},
+        "status": {
+            "phase": pod.get("phase", "Running"),
+            "podIP": pod["ip"],
+            "conditions": [{"type": "Ready", "status": "True"}],
+        },
         "spec": {"nodeName": pod["node"], "containers": [{"image": pod.get("image", "rustdrive:dev")}]},
     }
 

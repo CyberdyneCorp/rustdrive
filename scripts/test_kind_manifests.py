@@ -108,6 +108,20 @@ class Dependencies(unittest.TestCase):
         self.assertIn('"recovery_min_apply_delay=2s"', text)
         self.assertIn("pg_basebackup -h postgres -U replicator", text)
 
+    def test_postgres_and_vault_run_on_the_control_plane(self) -> None:
+        # The chaos partition pauses a worker node without dependencies (loadtest/chaos/kube.sh);
+        # with Postgres or Vault spread over the workers, no node qualified.
+        pinned = {"postgres", "postgres-replica", "vault"}
+        for path in (KIND / "postgres.yaml", KIND / "vault.yaml"):
+            for doc in docs(path):
+                if doc["kind"] not in ("StatefulSet", "Deployment"):
+                    continue
+                pinned.discard(doc["metadata"]["name"])
+                pod = doc["spec"]["template"]["spec"]
+                self.assertEqual(pod.get("nodeSelector"), {"node-role.kubernetes.io/control-plane": ""})
+                self.assertIn("node-role.kubernetes.io/control-plane", [t["key"] for t in pod["tolerations"]])
+        self.assertEqual(pinned, set())
+
     def test_rustfs_runs_four_erasure_coded_pods(self) -> None:
         text = (KIND / "rustfs.yaml").read_text()
         self.assertIn("replicas: 4", text)

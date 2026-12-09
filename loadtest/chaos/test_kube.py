@@ -155,6 +155,17 @@ class KubeFaultsTest(unittest.TestCase):
         event, _ = self.upgraded(None)
         self.assertEqual((event["ok"], event["migrated_at"]), (False, "none"))
 
+    def test_a_completed_job_pod_does_not_keep_its_node_from_the_partition(self):
+        # Regression: kind's setup Jobs (vault-transit, rustfs-bucket) leave Completed pods on
+        # worker nodes; only a running dependency must keep a node from being paused.
+        state = cluster()
+        state["pods"].append(pod("vault-0", None, "10.0.1.9", "kind-worker", {"app.kubernetes.io/name": "vault"}))
+        done = pod("vault-transit-x", None, "10.0.3.8", "kind-worker3", {"job-name": "vault-transit"})
+        state["pods"].append(dict(done, phase="Succeeded"))
+        events, after = self.run_fault("partition", state)
+        self.assertEqual((events[0]["fault"], events[0]["ok"], events[0]["node"]), ("partition", True, "kind-worker3"))
+        self.assertEqual(after["log"], ["pause kind-worker3", "unpause kind-worker3"])
+
     def test_no_eligible_node_fails_the_partition_and_pauses_nothing(self):
         state = cluster()
         state["pods"].append(pod("vault-0", None, "10.0.1.9", "kind-worker", {"app.kubernetes.io/name": "vault"}))
