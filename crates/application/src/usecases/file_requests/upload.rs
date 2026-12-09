@@ -13,7 +13,8 @@ use super::TOKEN_BYTES;
 use super::naming::Uploader;
 use super::public::{creator_ctx, resolve};
 use super::sniff::sniff;
-use crate::content::{WriteKeys, encrypt_to_staging, promote_staged};
+use crate::content::gc::keep_new_object;
+use crate::content::{StagedBlob, WriteKeys, copy_staged, encrypt_to_staging};
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
 use crate::outbox::tuples::enqueue_parents;
@@ -54,11 +55,13 @@ impl std::fmt::Debug for RequestUploadCmd {
     }
 }
 
-/// The file being received: its name, sniffed type and stored content.
+/// The file being received: its name, sniffed type and stored content, with the staged object
+/// it was copied from (deleted once the commit is over, so the copy can be redone).
 struct Incoming {
     name: NodeName,
     mime: String,
     blob: Blob,
+    staged: StagedBlob,
 }
 
 /// Receives one file: it lands quarantined in the uploader's subfolder and its `virus_scan`
@@ -94,12 +97,19 @@ pub async fn upload_to_request(
         .limits
         .max_file_bytes
         .map_or(settings.max_file_bytes, |m| m.min(settings.max_file_bytes));
-    let blob = store(s, &request, body, max).await?;
-    let file = Incoming { name, mime, blob };
+    let (blob, staged) = store(s, &request, body, max).await?;
+    let file = Incoming {
+        name,
+        mime,
+        blob,
+        staged,
+    };
     let outcome = receive(s, &request, &uploader, &file).await;
     if outcome.is_err() {
         forget(s, &file.blob).await;
     }
+    // Best effort: an object left behind is deleted by blob reconciliation.
+    let _ = s.blobs.delete(&file.staged.key).await;
     outcome
 }
 
@@ -153,14 +163,15 @@ fn refused(reason: UploadRefused) -> AppError {
     AppError::new(code, detail)
 }
 
-/// Encrypts the body under a random key while it streams, failing past `max` bytes, and moves
-/// it to a random blob key. Returns the blob row to insert.
+/// Encrypts the body under a random key while it streams, failing past `max` bytes, and copies
+/// it to a random blob key, keeping the staged object until the commit is over. Returns the
+/// blob row to insert and the staged object.
 async fn store(
     s: &Services,
     request: &FileRequest,
     body: ByteStream,
     max: u64,
-) -> Result<Blob, AppError> {
+) -> Result<(Blob, StagedBlob), AppError> {
     let mut tx = s.uow.begin().await?;
     let write = s.keys.for_writing(tx.tenants(), request.tenant).await?;
     tx.rollback().await?;
@@ -173,14 +184,15 @@ async fn store(
             _ => e,
         })?;
     let object_key = write.random_object_key()?;
-    if let Err(e) = promote_staged(&*s.blobs, &staged, &object_key).await {
+    if let Err(e) = copy_staged(&*s.blobs, &staged, &object_key).await {
         // The copy's error is what the uploader needs to see.
         let _ = s.blobs.delete(&staged.key).await;
         return Err(e);
     }
     let id = BlobId::from_uuid(s.ids.next());
     let wrapped = write.wrap_dek(&dek)?;
-    Ok(write.blob(id, &staged, object_key, wrapped, None, s.clock.now()))
+    let blob = write.blob(id, &staged, object_key, wrapped, None, s.clock.now());
+    Ok((blob, staged))
 }
 
 /// Removes the stored object of an upload whose blob row was never committed. Best effort.
@@ -304,8 +316,7 @@ async fn try_commit(
         .ok_or_else(|| AppError::link_gone(LinkGone::NodeGone))?;
     let name = free_name(tx.as_mut(), &parent, &file.name, taken).await?;
     let (node, version) = new_file(s, request, &parent, name.clone(), (file, accepted), now)?;
-    let stored = tx.blobs().insert_or_get(&file.blob).await?;
-    tx.blobs().add_refs(request.tenant, stored.id, 1).await?;
+    reference_blob(s, tx.as_mut(), file).await?;
     if let Err(e) = tx.tree().insert(&node).await {
         if e.code() == ErrorCode::NameConflict {
             taken.insert(name);
@@ -333,6 +344,15 @@ async fn try_commit(
         upload,
         pending,
     })
+}
+
+/// Inserts the file's blob, keeps its object under the object-key lock (blob GC may have
+/// deleted a key it shares with a collected blob) and adds the file's reference.
+async fn reference_blob(s: &Services, tx: &mut dyn Tx, file: &Incoming) -> Result<(), AppError> {
+    let stored = tx.blobs().insert_or_get(&file.blob).await?;
+    keep_new_object(tx, &*s.blobs, &stored, &file.staged).await?;
+    tx.blobs().add_refs(stored.tenant, stored.id, 1).await?;
+    Ok(())
 }
 
 /// Hides the new file until its scan job clears it.

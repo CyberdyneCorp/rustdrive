@@ -25,6 +25,8 @@ tokio = { version = "1.54.1", features = ["rt"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
+# The blob GC test (tests/blob_gc.rs) keeps its rows in the in-memory fakes.
+rustdrive-application = { path = "../../application", features = ["fakes"] }
 axum = "0.8.9"
 rustdrive-blob-conformance = { path = "../../blob-conformance" }
 rustdrive-crypto = { path = "../../crypto" }

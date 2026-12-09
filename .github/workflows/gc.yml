@@ -1,0 +1,94 @@
+name: Blob GC
+
+# Phase 7 blob GC (openspec/changes/phase-7-scale-ops, streams.md S1, S8, S9; tasks 2.1, 2.3, 2.6
+# and the mechanics of 2.2). The GC singletons are not wired into `serve` yet, so this job runs
+# the component tests by name against PostgreSQL and RustFS:
+# - the marking trigger, its back-fill, the state constraints, and a lower-numbered migration
+#   applied after migration 1000 (S1);
+# - the sweep after and within the grace period, shredded blobs, shared object keys, dry run;
+# - the races between a sweep and an upload of the same content on two connections;
+# - reconciliation over PostgreSQL rows with the in-memory store, then the sweep and
+#   reconciliation against RustFS (rustfs/tests/blob_gc.rs: real listing order and pages).
+# The fake-backed GC tests (every order of a sweep and an upload, each new-blob path) run last;
+# ci.yml runs them too, in its workspace test.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gc-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  gc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+      RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Start RustFS
+        run: |
+          docker run -d --name blob -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      - name: Marking, back-fill, constraints and migration order (tasks 2.1, S1)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive-postgres blob_gc \
+            a_drop_to_zero_marks_a_dedup_hit_revives_and_an_earlier_mark_is_kept \
+            a_new_reference_to_a_collecting_blob_is_a_conflict \
+            the_state_constraints_keep_the_dek_rule_and_live_object_keys_unique \
+            the_back_fill_marks_existing_unreferenced_blobs \
+            a_lower_numbered_migration_added_later_still_applies_and_migrations_apply_twice
+      - name: Sweep (task 2.2 mechanics)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive-postgres blob_gc \
+            the_sweep_keeps_blobs_within_the_grace_period_and_collects_them_after_it \
+            the_sweep_keeps_an_object_an_active_blob_names_and_a_dry_run_changes_nothing
+      - name: A sweep racing an upload of the same content, two connections (task 2.6)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive-postgres blob_gc \
+            a_sweep_between_the_copy_and_the_lock_is_repaired_by_the_recopy \
+            a_sweep_after_the_uploads_lock_waits_and_keeps_the_object \
+            an_upload_waiting_on_the_sweeps_lock_copies_again_after_the_delete \
+            a_dedup_hit_and_a_claim_never_both_win
+      - name: Reconciliation, PostgreSQL and RustFS (task 2.3)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive-postgres blob_gc \
+            reconciliation_deletes_old_orphans_reports_missing_objects_and_spares_uploads
+          scripts/run_named_tests.sh --require RUSTDRIVE_CONFORMANCE_ENDPOINT rustdrive-rustfs blob_gc \
+            gc_and_reconciliation_against_the_backend
+      - name: Fake-backed GC tests (every interleaving, each new-blob path)
+        run: cargo test --locked -p rustdrive-application --lib content::gc
+      - name: RustFS logs
+        if: failure()
+        run: docker logs blob
