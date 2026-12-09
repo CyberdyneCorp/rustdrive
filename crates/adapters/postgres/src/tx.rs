@@ -109,6 +109,10 @@ impl PgTx {
 
 #[async_trait]
 impl Tx for PgTx {
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
     fn tenants(&mut self) -> &mut dyn TenantRepo {
         self
     }

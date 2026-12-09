@@ -138,6 +138,13 @@ pub trait Tx: Send {
     /// Immutable site snapshots and their files (C15).
     fn site_snapshots(&mut self) -> &mut dyn SiteSnapshotRepo;
 
+    /// The adapter's own transaction, for adapter code a use case hands this transaction to
+    /// (the Postgres `BlobHolds` of phase 7, S11, queries the phase-6 tables in the GC's claim
+    /// transaction). `None` unless the adapter offers it.
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
+
     /// Commits. On error nothing was written.
     async fn commit(self: Box<Self>) -> Result<(), AppError>;
 

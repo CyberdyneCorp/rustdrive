@@ -144,6 +144,11 @@ pub trait BlobRepo: Send {
     /// Deletes the row of a blob being collected. `false` if it is not being collected.
     async fn finish_collection(&mut self, tenant: TenantId, id: BlobId) -> Result<bool, AppError>;
 
+    /// How many blobs, across tenants, were revived (a marked blob regained a reference)
+    /// after `after` and at or before `upto`: `rustdrive_gc_revived_total`.
+    async fn revived_between(&mut self, after: Timestamp, upto: Timestamp)
+    -> Result<u64, AppError>;
+
     /// Every tenant, for reconciliation.
     async fn gc_tenants(&mut self) -> Result<Vec<GcTenant>, AppError>;
 

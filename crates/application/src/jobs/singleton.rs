@@ -41,6 +41,11 @@ pub trait SingletonTask: Send + Sync + fmt::Debug {
     /// One pass of work. A long pass checks `guard.still_held()` at safe points and stops
     /// once it returns `false`.
     async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError>;
+
+    /// Called when this node takes the lock (`true`, before its first tick) and when it gives
+    /// it up or finds it lost (`false`). A task that exports per-holder state, such as a gauge
+    /// only the holder updates, resets it here so a former holder stops reporting it.
+    fn lock_changed(&self, _held: bool) {}
 }
 
 /// What a step did on this node.
@@ -123,6 +128,7 @@ impl SingletonRunner {
             && !guard.still_held().await
         {
             self.guard = None;
+            self.task.lock_changed(false);
         }
         if self.guard.is_none() {
             self.next_tick = None;
@@ -130,6 +136,9 @@ impl SingletonRunner {
             let acquired = self.lock.try_acquire(name).await;
             record_singleton_held(name, matches!(acquired, Ok(Some(_))));
             self.guard = acquired?.map(|inner| Gauged::wrap(name, inner));
+            if self.guard.is_some() {
+                self.task.lock_changed(true);
+            }
         }
         Ok(())
     }
@@ -139,7 +148,10 @@ impl SingletonRunner {
         self.next_tick = None;
         record_singleton_held(self.task.name(), false);
         match self.guard.take() {
-            Some(guard) => guard.release().await,
+            Some(guard) => {
+                self.task.lock_changed(false);
+                guard.release().await
+            }
             None => Ok(()),
         }
     }
@@ -425,6 +437,48 @@ mod tests {
         assert_eq!(held().as_deref(), Some("0"), "standby");
         a.release().await.unwrap();
         assert_eq!(held().as_deref(), Some("0"));
+    }
+
+    /// A task that records every `lock_changed` call.
+    #[derive(Debug, Default)]
+    struct Watching(std::sync::Mutex<Vec<bool>>);
+
+    #[async_trait]
+    impl SingletonTask for Watching {
+        fn name(&self) -> &'static str {
+            "blob.gc"
+        }
+
+        fn interval(&self) -> Duration {
+            Duration::from_mins(5)
+        }
+
+        async fn tick(&self, _guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
+            Ok(())
+        }
+
+        fn lock_changed(&self, held: bool) {
+            self.0.lock().unwrap().push(held);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_task_hears_when_its_node_takes_loses_and_releases_the_lock() {
+        let lock = Arc::new(Losable::default());
+        let task = Arc::new(Watching::default());
+        let mut a = SingletonRunner::new(lock.clone(), task.clone());
+        let mut b = SingletonRunner::new(lock.clone(), task.clone());
+
+        assert_eq!(a.step().await.unwrap(), Step::Ran);
+        assert_eq!(b.step().await.unwrap(), Step::Standby);
+        assert_eq!(*task.0.lock().unwrap(), [true], "a standby hears nothing");
+        lock.lost.store(true, Ordering::SeqCst);
+        assert_eq!(a.step().await.unwrap(), Step::Standby);
+        assert_eq!(a.step().await.unwrap(), Step::Ran);
+        a.release().await.unwrap();
+        a.release().await.unwrap();
+
+        assert_eq!(*task.0.lock().unwrap(), [true, false, true, false]);
     }
 
     #[tokio::test]

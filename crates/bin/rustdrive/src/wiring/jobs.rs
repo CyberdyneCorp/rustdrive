@@ -290,6 +290,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_phase_7_singletons_are_registered_and_their_placeholders_do_nothing() {
+        use rustdrive_application::content::gc::{BlobGc, BlobReconcile};
         use rustdrive_application::fakes::FakeSingletonLock;
         use rustdrive_application::jobs::{SingletonRunner, Step};
 
@@ -298,13 +299,13 @@ mod tests {
             max_connections: 1,
         })
         .unwrap();
-        let registry = registry(&worker_config(), &db).unwrap();
+        // With `gc.mode = "off"` the GC singletons tick without touching the database.
+        let mut config = worker_config();
+        config.gc.mode = crate::config::gc::GcMode::Off;
+        let registry = registry(&config, &db).unwrap();
         let expected = [
-            (super::super::blob_gc::GC_NAME, Duration::from_mins(5)),
-            (
-                super::super::blob_gc::RECONCILE_NAME,
-                Duration::from_hours(6),
-            ),
+            (BlobGc::NAME, Duration::from_mins(5)),
+            (BlobReconcile::NAME, Duration::from_hours(6)),
             (super::super::audit_verify::NAME, Duration::from_mins(15)),
         ];
         let lock = Arc::new(FakeSingletonLock::default());

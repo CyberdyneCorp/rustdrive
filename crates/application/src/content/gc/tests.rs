@@ -3,7 +3,7 @@
 //! reconciliation. The Postgres behaviour (trigger, locks, two connections) is covered by
 //! `postgres/tests/blob_gc.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZeroU16;
 use std::sync::Arc;
@@ -284,8 +284,11 @@ impl BlobHolds for HoldAll {
         _tx: &mut dyn Tx,
         _tenant: TenantId,
         blob_ids: &[BlobId],
-    ) -> Result<HashSet<BlobId>, AppError> {
-        Ok(blob_ids.iter().copied().collect())
+    ) -> Result<HashMap<BlobId, HoldSource>, AppError> {
+        Ok(blob_ids
+            .iter()
+            .map(|id| (*id, HoldSource::SiteSnapshot))
+            .collect())
     }
 }
 
@@ -318,11 +321,11 @@ impl BlobHolds for HoldSome {
         _tx: &mut dyn Tx,
         _tenant: TenantId,
         blob_ids: &[BlobId],
-    ) -> Result<HashSet<BlobId>, AppError> {
+    ) -> Result<HashMap<BlobId, HoldSource>, AppError> {
         Ok(blob_ids
             .iter()
-            .copied()
             .filter(|id| self.0.contains(id))
+            .map(|id| (*id, HoldSource::IpfsPin))
             .collect())
     }
 }
@@ -486,11 +489,12 @@ const ORDERS: [[Step; 3]; 3] = [
 /// right after the copy: a sweep whose delete step ran between the upload's copy and its
 /// object-key lock. With `after_list`, it stores that blob's object and commits its row right
 /// after the first listing: an upload that copied and committed between a reconciliation
-/// listing and its row query.
+/// listing and its row query. It refuses to delete the keys in `refused`.
 #[derive(Debug, Default)]
 struct RacingStore {
     inner: FakeBlobStore,
     fired: AtomicBool,
+    refused: std::sync::Mutex<HashSet<String>>,
     after_list: std::sync::Mutex<Option<(Arc<tokio::sync::Mutex<crate::fakes::FakeState>>, Blob)>>,
 }
 
@@ -521,6 +525,9 @@ impl BlobStore for RacingStore {
         self.inner.head(key).await
     }
     async fn delete(&self, key: &str) -> Result<(), BlobError> {
+        if self.refused.lock().unwrap().contains(key) {
+            return Err(BlobError::Permission(format!("delete of {key} refused")));
+        }
         self.inner.delete(key).await
     }
     async fn list_prefix(
@@ -903,4 +910,349 @@ async fn an_object_stored_between_the_listing_and_the_row_query_is_not_missing()
     assert!(row(&env.world, late.id).await.is_some());
     assert!(store.inner.object(&key).is_some());
     assert_eq!(report.missing, Vec::new());
+}
+
+// --- metrics ----------------------------------------------------------------------------------
+
+/// The value of the sample `series` (name and labels, as Prometheus renders them).
+fn sample(rendered: &str, series: &str) -> Option<f64> {
+    rendered
+        .lines()
+        .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
+        .map(|value| value.parse().unwrap())
+}
+
+fn held_sample(rendered: &str, source: HoldSource) -> Option<f64> {
+    let series = format!("rustdrive_gc_held_total{{source=\"{}\"}}", source.as_str());
+    sample(rendered, &series)
+}
+
+#[tokio::test]
+async fn a_pass_counts_the_revivals_since_the_previous_pass() {
+    let env = env().await;
+    let gc = BlobGc::new(deps(&env.world, GcMode::DryRun));
+    let blob = seed(&env.world, 1, "t/a/1", 1, true).await;
+    release(&env.world, blob.id, 1).await;
+    env.world.clock.advance(DAY);
+    let mut tx = env.world.uow.begin().await.unwrap();
+    tx.blobs()
+        .add_refs(env.world.tenant(), blob.id, 1)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(gc.run_once().await.unwrap().revived, 1);
+    assert_eq!(gc.run_once().await.unwrap().revived, 0, "counted once");
+    let off = BlobGc::new(deps(&env.world, GcMode::Off));
+    assert_eq!(off.run_once().await.unwrap().revived, 0);
+}
+
+/// Fails the first check, then holds nothing.
+#[derive(Debug, Default)]
+struct FailOnce(AtomicBool);
+
+#[async_trait]
+impl BlobHolds for FailOnce {
+    async fn held(
+        &self,
+        _tx: &mut dyn Tx,
+        _tenant: TenantId,
+        _blob_ids: &[BlobId],
+    ) -> Result<HashMap<BlobId, HoldSource>, AppError> {
+        if self.0.swap(true, Ordering::SeqCst) {
+            Ok(HashMap::new())
+        } else {
+            Err(AppError::unavailable("holds down"))
+        }
+    }
+}
+
+/// A local Prometheus recorder for this test's thread, with the GC metrics registered.
+fn recorder() -> (
+    metrics::LocalRecorderGuard<'static>,
+    metrics_exporter_prometheus::PrometheusHandle,
+) {
+    let recorder = Box::leak(Box::new(
+        metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder(),
+    ));
+    let handle = recorder.handle();
+    let guard = metrics::set_default_local_recorder(recorder);
+    register_metrics();
+    (guard, handle)
+}
+
+/// Revives `blob` (released earlier) with a committed reference.
+async fn revive(world: &FakeWorld, blob: BlobId) {
+    let mut tx = world.uow.begin().await.unwrap();
+    tx.blobs().add_refs(world.tenant(), blob, 1).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_pass_still_counts_its_revivals_once() {
+    let (_guard, metrics) = recorder();
+    let env = env().await;
+    let gc = BlobGc::new(deps_with(
+        &env.world,
+        GcMode::DryRun,
+        Arc::new(FailOnce::default()),
+    ));
+    let revived = seed(&env.world, 1, "t/a/1", 1, true).await;
+    release(&env.world, revived.id, 1).await;
+    env.world.clock.advance(DAY);
+    revive(&env.world, revived.id).await;
+    let candidate = seed(&env.world, 2, "t/a/2", 1, true).await;
+    release(&env.world, candidate.id, 1).await;
+    env.world.clock.advance(8 * DAY);
+    let total = || sample(&metrics.render(), "rustdrive_gc_revived_total");
+
+    assert!(gc.run_once().await.is_err(), "the holds check fails");
+    assert_eq!(total(), Some(1.0), "counted although the pass failed");
+    assert_eq!(gc.run_once().await.unwrap().revived, 0);
+    assert_eq!(total(), Some(1.0), "counted once");
+}
+
+#[tokio::test]
+async fn a_node_taking_the_lock_counts_only_the_revivals_after_it() {
+    let env = env().await;
+    let gc = BlobGc::new(deps(&env.world, GcMode::DryRun));
+    let blob = seed(&env.world, 1, "t/a/1", 1, true).await;
+    release(&env.world, blob.id, 1).await;
+    env.world.clock.advance(DAY);
+    revive(&env.world, blob.id).await;
+    env.world.clock.advance(DAY);
+
+    gc.lock_changed(true);
+
+    assert_eq!(
+        gc.run_once().await.unwrap().revived,
+        0,
+        "the previous holder's"
+    );
+}
+
+#[tokio::test]
+async fn the_gc_metrics_follow_each_pass() {
+    let (_guard, handle) = recorder();
+    let env = env().await;
+    let short = short(&env.world);
+    let a = seed(&env.world, 1, &format!("t/{short}/1"), 1, true).await;
+    let b = seed(&env.world, 2, &format!("t/{short}/2"), 1, true).await;
+    seed(&env.world, 3, &format!("t/{short}/3"), 1, false).await;
+    release(&env.world, a.id, 1).await;
+    release(&env.world, b.id, 1).await;
+    env.world.clock.advance(8 * DAY);
+    let deleted = |r: &str| sample(r, "rustdrive_gc_deleted_total");
+    assert_eq!(deleted(&handle.render()), Some(0.0));
+
+    BlobGc::new(deps(&env.world, GcMode::DryRun))
+        .run_once()
+        .await
+        .unwrap();
+    let rendered = handle.render();
+    assert_eq!(sample(&rendered, "rustdrive_gc_candidates"), Some(2.0));
+    #[allow(clippy::cast_precision_loss, reason = "small test sizes")]
+    let bytes = (a.size + b.size) as f64;
+    assert_eq!(sample(&rendered, "rustdrive_gc_dry_run_bytes"), Some(bytes));
+    assert_eq!(deleted(&rendered), Some(0.0));
+
+    BlobGc::new(deps(&env.world, GcMode::Enforce))
+        .run_once()
+        .await
+        .unwrap();
+    let rendered = handle.render();
+    assert_eq!(deleted(&rendered), Some(2.0));
+    let reclaimed = sample(&rendered, "rustdrive_gc_reclaimed_bytes_total");
+    assert_eq!(reclaimed, Some(bytes));
+    let estimate = sample(&rendered, "rustdrive_gc_dry_run_bytes");
+    assert_eq!(estimate, Some(bytes), "the last dry run's estimate stays");
+    assert_eq!(sample(&rendered, "rustdrive_gc_candidates"), Some(2.0));
+
+    let stray = format!("t/{short}/stray");
+    put(&env.world.blobs, &stray).await;
+    let reconcile = BlobReconcile::new(deps(&env.world, GcMode::Enforce));
+    reconcile.run_once().await.unwrap();
+    let missing = sample(&handle.render(), "rustdrive_gc_missing_objects");
+    assert_eq!(missing, Some(1.0));
+    env.world.clock.advance(8 * DAY);
+    reconcile.run_once().await.unwrap();
+    let orphans = sample(&handle.render(), "rustdrive_gc_orphans_deleted_total");
+    assert_eq!(orphans, Some(1.0));
+}
+
+#[tokio::test]
+async fn a_hold_counts_under_its_source() {
+    let (_guard, handle) = recorder();
+
+    report::record_held([
+        HoldSource::IpfsPin,
+        HoldSource::SiteSnapshot,
+        HoldSource::IpfsPin,
+    ]);
+
+    let rendered = handle.render();
+    assert_eq!(held_sample(&rendered, HoldSource::IpfsPin), Some(2.0));
+    assert_eq!(held_sample(&rendered, HoldSource::SiteSnapshot), Some(1.0));
+    assert_eq!(held_sample(&rendered, HoldSource::SiteBuild), Some(0.0));
+    assert_eq!(
+        held_sample(&rendered, HoldSource::ArweaveArchive),
+        Some(0.0)
+    );
+}
+
+#[tokio::test]
+async fn a_pass_counts_held_candidates_by_source() {
+    let (_guard, handle) = recorder();
+    let env = env().await;
+    let blobs = candidates(&env.world, 3).await;
+    let holds = HoldSome([blobs[0].id, blobs[1].id].into());
+
+    BlobGc::new(deps_with(&env.world, GcMode::DryRun, Arc::new(holds)))
+        .run_once()
+        .await
+        .unwrap();
+
+    let rendered = handle.render();
+    assert_eq!(held_sample(&rendered, HoldSource::IpfsPin), Some(2.0));
+    assert_eq!(held_sample(&rendered, HoldSource::SiteSnapshot), Some(0.0));
+}
+
+/// A store whose delete of `refused` fails, holding every object of `world`.
+async fn refusing(world: &FakeWorld, refused: &str) -> Arc<RacingStore> {
+    let store = Arc::new(RacingStore::default());
+    for key in world.blobs.keys() {
+        put(&store.inner, &key).await;
+    }
+    store.refused.lock().unwrap().insert(refused.to_owned());
+    store
+}
+
+#[tokio::test]
+async fn a_pass_failing_halfway_counts_the_blobs_it_collected() {
+    let (_guard, handle) = recorder();
+    let env = env().await;
+    let blobs = candidates(&env.world, 2).await;
+    let mut deps = deps(&env.world, GcMode::Enforce);
+    deps.store = refusing(&env.world, &blobs[1].object_key).await;
+
+    assert!(BlobGc::new(deps).run_once().await.is_err());
+
+    assert_eq!(row(&env.world, blobs[0].id).await, None);
+    let rendered = handle.render();
+    assert_eq!(sample(&rendered, "rustdrive_gc_deleted_total"), Some(1.0));
+    #[allow(clippy::cast_precision_loss, reason = "small test sizes")]
+    let reclaimed = blobs[0].size as f64;
+    let total = sample(&rendered, "rustdrive_gc_reclaimed_bytes_total");
+    assert_eq!(total, Some(reclaimed));
+}
+
+#[tokio::test]
+async fn a_reconciliation_failing_halfway_counts_its_deletes_and_reports_missing_objects() {
+    let (_guard, handle) = recorder();
+    let env = env().await;
+    let short = short(&env.world);
+    seed(&env.world, 1, &format!("t/{short}/1"), 1, false).await;
+    put(&env.world.blobs, &format!("t/{short}/s1")).await;
+    put(&env.world.blobs, &format!("t/{short}/s2")).await;
+    let mut deps = deps(&env.world, GcMode::Enforce);
+    deps.store = refusing(&env.world, &format!("t/{short}/s2")).await;
+    let reconcile = BlobReconcile::new(deps);
+    reconcile.run_once().await.unwrap();
+    reconcile.lock_changed(false);
+    env.world.clock.advance(8 * DAY);
+
+    assert!(reconcile.run_once().await.is_err());
+
+    let rendered = handle.render();
+    let deleted = sample(&rendered, "rustdrive_gc_orphans_deleted_total");
+    assert_eq!(deleted, Some(1.0));
+    let missing = sample(&rendered, "rustdrive_gc_missing_objects");
+    assert_eq!(
+        missing,
+        Some(1.0),
+        "the missing object found before the error"
+    );
+}
+
+/// The gauges only the holder updates read 0 on a node once it stops holding the lock, so
+/// `max()` over the nodes follows the new holder.
+#[tokio::test]
+async fn a_node_that_stops_holding_the_lock_stops_reporting_its_gauges() {
+    let (_guard, handle) = recorder();
+    let env = env().await;
+    let short = short(&env.world);
+    let blob = seed(&env.world, 1, &format!("t/{short}/1"), 1, true).await;
+    seed(&env.world, 2, &format!("t/{short}/2"), 1, false).await;
+    release(&env.world, blob.id, 1).await;
+    env.world.clock.advance(8 * DAY);
+    let gauges = || {
+        let rendered = handle.render();
+        [
+            "rustdrive_gc_candidates",
+            "rustdrive_gc_dry_run_bytes",
+            "rustdrive_gc_missing_objects",
+        ]
+        .map(|name| sample(&rendered, name).unwrap())
+    };
+    let lock = Arc::new(crate::fakes::FakeSingletonLock::default());
+    let gc: Arc<dyn SingletonTask> = Arc::new(BlobGc::new(deps(&env.world, GcMode::DryRun)));
+    let reconcile: Arc<dyn SingletonTask> =
+        Arc::new(BlobReconcile::new(deps(&env.world, GcMode::DryRun)));
+    let mut gc = crate::jobs::SingletonRunner::new(lock.clone(), gc);
+    let mut reconcile = crate::jobs::SingletonRunner::new(lock, reconcile);
+
+    gc.step().await.unwrap();
+    reconcile.step().await.unwrap();
+    let [candidates, bytes, missing] = gauges();
+    assert_eq!((candidates, missing), (1.0, 1.0));
+    assert!(bytes > 0.0);
+
+    gc.release().await.unwrap();
+    reconcile.release().await.unwrap();
+    assert_eq!(gauges(), [0.0; 3]);
+
+    // A pass that finds the lock lost at a safe point clears them too.
+    gc.task().tick(&mut Lost).await.unwrap();
+    reconcile.task().tick(&mut Lost).await.unwrap();
+    assert_eq!(gauges(), [0.0; 3]);
+}
+
+#[test]
+fn hold_sources_read_back_their_labels() {
+    for source in HoldSource::ALL {
+        assert_eq!(HoldSource::parse(source.as_str()), Some(source));
+    }
+    assert_eq!(HoldSource::parse("version"), None);
+}
+
+/// Every metric the contract (`deploy/observability/metrics.yaml`) gives this stream is
+/// exposed from registration on, and the GC exposes nothing else.
+#[test]
+fn registration_exposes_every_gc_metric_of_the_contract() {
+    let contract = include_str!("../../../../../deploy/observability/metrics.yaml");
+    let mut owned = Vec::new();
+    let mut name = None;
+    for line in contract.lines().map(str::trim) {
+        if let Some(n) = line.strip_prefix("- name: ") {
+            name = Some(n);
+        } else if line == "owner: W2-GC-HOLDS" {
+            owned.extend(name.take());
+        }
+    }
+    assert_eq!(owned.len(), 8, "{owned:?}");
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    metrics::with_local_recorder(&recorder, register_metrics);
+    let rendered = recorder.handle().render();
+    let mut exposed: Vec<&str> = rendered
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .filter_map(|l| l.split([' ', '{']).next())
+        .collect();
+    exposed.sort_unstable();
+    exposed.dedup();
+    owned.sort_unstable();
+    assert_eq!(exposed, owned);
+    for source in HoldSource::ALL {
+        assert_eq!(held_sample(&rendered, source), Some(0.0), "{source:?}");
+    }
 }
