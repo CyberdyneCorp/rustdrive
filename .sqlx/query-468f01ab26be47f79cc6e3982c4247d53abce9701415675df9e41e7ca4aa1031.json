@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ipfs_remote_pinning\n                 (tenant_id, endpoint, token_sealed, kek_version, enabled, updated_by, updated_at)\n             VALUES ($1, $2, $3, $4, $5, $6, $7)\n             ON CONFLICT (tenant_id) DO UPDATE\n             SET endpoint = EXCLUDED.endpoint,\n                 token_sealed = EXCLUDED.token_sealed,\n                 kek_version = EXCLUDED.kek_version,\n                 enabled = EXCLUDED.enabled,\n                 updated_by = EXCLUDED.updated_by,\n                 updated_at = EXCLUDED.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bytea",
+        "Int4",
+        "Bool",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "468f01ab26be47f79cc6e3982c4247d53abce9701415675df9e41e7ca4aa1031"
+}

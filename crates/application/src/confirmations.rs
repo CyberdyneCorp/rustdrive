@@ -18,7 +18,9 @@ use async_trait::async_trait;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rustdrive_domain::{Confirmation, ConfirmationAction, ConfirmationToken, Timestamp, TokenHash};
+use rustdrive_domain::{
+    Confirmation, ConfirmationAction, ConfirmationToken, Timestamp, TokenHash, Winston,
+};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -92,6 +94,30 @@ impl Confirmations {
         ctx: &RequestContext,
         request: &ConfirmRequest<'_>,
     ) -> Result<IssuedToken, AppError> {
+        self.issue_with_cost(services, ctx, request, None).await
+    }
+
+    /// [`Self::issue`] for a preview that shows `cost`: the token keeps it, and
+    /// [`Self::redeem_priced`] returns it, so the confirmation reserves what the user saw
+    /// even if the price moved since.
+    pub async fn issue_priced(
+        &self,
+        services: &Services,
+        ctx: &RequestContext,
+        request: &ConfirmRequest<'_>,
+        cost: Winston,
+    ) -> Result<IssuedToken, AppError> {
+        self.issue_with_cost(services, ctx, request, Some(cost))
+            .await
+    }
+
+    async fn issue_with_cost(
+        &self,
+        services: &Services,
+        ctx: &RequestContext,
+        request: &ConfirmRequest<'_>,
+        cost: Option<Winston>,
+    ) -> Result<IssuedToken, AppError> {
         let secret = services.kms.random(TOKEN_BYTES).await?;
         let now = services.clock.now();
         let ttl = time::Duration::try_from(self.ttl).map_err(AppError::internal)?;
@@ -102,6 +128,7 @@ impl Confirmations {
             action: request.action,
             target: request.target,
             params_hash: params_hash(request.params)?,
+            cost,
             expires_at: now + ttl,
             used_at: None,
         };
@@ -124,6 +151,19 @@ impl Confirmations {
         token: &str,
         request: &ConfirmRequest<'_>,
     ) -> Result<(), AppError> {
+        Self::redeem_priced(tx, ctx, now, token, request).await?;
+        Ok(())
+    }
+
+    /// [`Self::redeem`], returning the cost the token was issued with by
+    /// [`Self::issue_priced`] (`None` for a token without one).
+    pub async fn redeem_priced(
+        tx: &mut dyn Tx,
+        ctx: &RequestContext,
+        now: Timestamp,
+        token: &str,
+        request: &ConfirmRequest<'_>,
+    ) -> Result<Option<Winston>, AppError> {
         let hash = decode(token).ok_or_else(AppError::confirmation_invalid)?;
         let stored = tx.confirmation_tokens().get_for_update(&hash).await?;
         let expected = Confirmation {
@@ -133,14 +173,14 @@ impl Confirmations {
             target: request.target,
             params_hash: params_hash(request.params)?,
         };
-        match stored {
-            Some(stored) if stored.confirms(&expected, now) => {}
+        let cost = match stored {
+            Some(stored) if stored.confirms(&expected, now) => stored.cost,
             _ => return Err(AppError::confirmation_invalid()),
-        }
+        };
         if !tx.confirmation_tokens().mark_used(&hash, now).await? {
             return Err(AppError::confirmation_invalid());
         }
-        Ok(())
+        Ok(cost)
     }
 }
 

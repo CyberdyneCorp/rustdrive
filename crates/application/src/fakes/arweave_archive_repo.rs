@@ -1,15 +1,34 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use rustdrive_domain::{ArchiveId, ArweaveArchive, NodeId, TenantId};
+use rustdrive_domain::{ArchiveId, ArchiveState, ArweaveArchive, NodeId, TenantId, Timestamp};
 
 use super::FakeTx;
+use super::job_queue::JobTable;
 use crate::error::AppError;
 use crate::ports::ArweaveArchiveRepo;
+use crate::ports::job_queue::JobState;
 
 #[derive(Debug, Clone, Default)]
 pub struct ArweaveArchiveTable {
     pub archives: BTreeMap<(TenantId, ArchiveId), ArweaveArchive>,
+}
+
+/// Whether a queued or running `arweave.upload` or `arweave.poll` job names `archive`.
+fn has_live_job(jobs: &JobTable, archive: &ArweaveArchive) -> bool {
+    let id = archive.id.to_string();
+    jobs.jobs.values().any(|j| {
+        let names = match j.kind.as_str() {
+            "arweave.upload" => j.payload["archive"] == id.as_str(),
+            "arweave.poll" => {
+                j.payload["ref"] == "arweave_archive" && j.payload["id"] == id.as_str()
+            }
+            _ => false,
+        };
+        names
+            && j.tenant == archive.tenant
+            && matches!(j.state, JobState::Queued | JobState::Running)
+    })
 }
 
 #[async_trait]
@@ -67,5 +86,24 @@ impl ArweaveArchiveRepo for FakeTx {
             }
             None => Ok(false),
         }
+    }
+
+    async fn orphaned(
+        &mut self,
+        before: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<ArweaveArchive>, AppError> {
+        let state = self.state();
+        let mut found: Vec<ArweaveArchive> = state
+            .arweave_archives
+            .archives
+            .values()
+            .filter(|a| matches!(a.state, ArchiveState::Pending | ArchiveState::Submitted))
+            .filter(|a| a.updated_at < before && !has_live_job(&state.jobs, a))
+            .cloned()
+            .collect();
+        found.sort_by_key(|a| (a.updated_at, a.id));
+        found.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok(found)
     }
 }

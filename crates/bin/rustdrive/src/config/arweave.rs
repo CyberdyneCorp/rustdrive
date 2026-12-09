@@ -3,7 +3,9 @@
 //! exactly the gateway and bundler hosts.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
+use rustdrive_application::publishing::ArweaveSettings;
 use serde::{Deserialize, Serialize};
 
 use super::mcp::is_http_url;
@@ -65,6 +67,17 @@ impl Default for ArweaveConfig {
 }
 
 impl ArweaveConfig {
+    /// The pricing and confirmation settings the archive use cases and jobs take.
+    pub fn settings(&self) -> ArweaveSettings {
+        ArweaveSettings {
+            price_margin_percent: self.price_margin_percent,
+            max_item_bytes: self.max_item_bytes,
+            confirmations: self.confirmations,
+            confirm_window: Duration::from_hours(self.confirm_window_hours),
+            poll_interval: Duration::from_secs(self.poll_interval_seconds),
+        }
+    }
+
     /// The settings the roles need for the configured mode: every role that talks to Arweave
     /// needs the gateway, the bundler transport its bundler, workers the wallet, and API nodes
     /// its address for anchor verification.

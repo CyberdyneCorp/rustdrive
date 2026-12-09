@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO ipfs_worker_heartbeats (node_id, mode, endpoint, seen_at)\n             VALUES ($1, $2, $3, now())\n             ON CONFLICT (node_id) DO UPDATE\n                 SET mode = EXCLUDED.mode, endpoint = EXCLUDED.endpoint, seen_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b1aa39dbfbd7da2d7fccd80bd26b7201815369648b4195c6cca291989b0d4e32"
+}

@@ -112,6 +112,9 @@ impl ArweaveArchiveRepo for NotWired {
     async fn update(&mut self, _: &ArweaveArchive) -> Result<bool, AppError> {
         fail()
     }
+    async fn orphaned(&mut self, _: Timestamp, _: u32) -> Result<Vec<ArweaveArchive>, AppError> {
+        Ok(Vec::new())
+    }
 }
 
 #[async_trait]

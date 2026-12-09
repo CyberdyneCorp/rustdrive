@@ -700,12 +700,12 @@ export interface paths {
         put?: never;
         /**
          * Pin the file's current version (its ciphertext) on IPFS; the pin completes in the
-         *     background (`ipfs.pinned` in the change feed).
+         *     background (`ipfs.pinned` in the change feed). A version already pinned returns its pin.
          */
         post: operations["pinFile"];
         /**
-         * Remove Rustdrive's pin of the file's current version. Other IPFS nodes that fetched the
-         *     content may keep it.
+         * Remove Rustdrive's pin of the file (every live pin, whatever version it pins). Other IPFS
+         *     nodes that fetched the content may keep it. 409 when nothing is pinned.
          */
         delete: operations["unpinFile"];
         options?: never;
@@ -5127,7 +5127,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The pin, `unpinning` */
+            /** @description The pin, `unpinning` (`unpinned` when nothing was added yet) */
             202: {
                 headers: {
                     [name: string]: unknown;

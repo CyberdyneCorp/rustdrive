@@ -9,6 +9,8 @@
 //! - [`ranges`]: the blocked IPv4 and IPv6 ranges, IPv4-mapped and IPv4-compatible
 //!   addresses judged as their IPv4.
 //! - `target`: the URL, scheme and allowlist checks that run before DNS.
+//! - `stream`: `send_stream` (phase 6, decision C9): the same checks for a streamed request
+//!   body, under per-call limits (Arweave uploads).
 //!
 //! The rules are documented in `docs/security/egress.md`. Every test of a refusal is named
 //! `ssrf_*`, so `.github/workflows/ssrf.yml` runs them all.
@@ -16,6 +18,7 @@
 pub mod client;
 pub mod ranges;
 pub mod resolver;
+mod stream;
 mod target;
 
 #[cfg(test)]

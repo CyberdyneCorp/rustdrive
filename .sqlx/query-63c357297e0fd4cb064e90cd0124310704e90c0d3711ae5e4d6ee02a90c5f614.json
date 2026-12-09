@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO sites\n                 (tenant_id, id, folder_id, slug, target, state, current_snapshot_id,\n                  spa_fallback, listings, csp, custom_domain, ipns_key_sealed, ipns_kek_version,\n                  ipns_name, ipfs_root_cid, arweave_manifest_id, arns_name, published_by,\n                  published_at, unpublished_at)\n             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,\n                     $18, $19, $20)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Bool",
+        "Bool",
+        "Text",
+        "Text",
+        "Bytea",
+        "Int4",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "63c357297e0fd4cb064e90cd0124310704e90c0d3711ae5e4d6ee02a90c5f614"
+}

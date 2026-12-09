@@ -132,12 +132,12 @@ It cannot detect:
 - a rewrite of the newest unsigned entries: at most `checkpoint_every_entries + 500` of them, and only within the age bound, which the rewriter can stretch by changing their `at`
 - a truncation that removes the newest entries together with their checkpoints
 
-To close these gaps, publish checkpoints outside the database. For example, export them regularly to write-once storage, and compare the newest published checkpoint with the database. A checkpoint published outside the database pins every entry up to it, whatever later happens to the database.
+To close these gaps, publish checkpoints outside the database: turn on [anchoring](#anchoring-checkpoints-on-arweave), which does this on Arweave, or export them regularly to write-once storage and compare the newest published checkpoint with the database. A checkpoint published outside the database pins every entry up to it, whatever later happens to the database.
 
 ### Command line
 
 ```
-rustdrive admin audit verify --tenant <org> [--from <seq>]
+rustdrive admin audit verify --tenant <org> [--from <seq>] [--anchors | --no-anchors]
 ```
 
 `--tenant` takes the organization ID (or the tenant UUID). The command reads through `database.url` and the KMS from the configuration. An intact chain prints the following and exits 0:
@@ -157,7 +157,34 @@ entries checked: 733 (through seq 733)
 checkpoints checked: 0
 ```
 
-A unit test in `crates/bin/rustdrive/src/admin/audit.rs` checks that both outputs match this document.
+When the anchor step runs (see [Verifying anchors](#verifying-anchors)), the report gains an `anchors` line. Anchors that all match:
+
+```
+audit chain of tenant org-acme: OK
+entries checked: 1204 (through seq 1204)
+checkpoints checked: 2
+anchors: OK (2 checked)
+```
+
+An anchor that no longer matches its local checkpoint exits 1 and writes `rustdrive: audit anchor verification failed at seq 1000` to stderr:
+
+```
+audit chain of tenant org-acme: OK
+entries checked: 1204 (through seq 1204)
+checkpoints checked: 2
+anchors: FAILED (2 checked); not matching their checkpoint: seq 1000
+```
+
+Anchors that could not be checked (the gateway cannot be reached, `arweave.mode` is `off`, or `arweave.wallet_address` is not set) are neither a pass nor a failure. The command exits 3:
+
+```
+audit chain of tenant org-acme: OK
+entries checked: 1204 (through seq 1204)
+checkpoints checked: 2
+anchors: UNCHECKED (Arweave gateway unreachable, arweave.mode off, or no wallet address)
+```
+
+Exit status: 0 when everything checked passed; 1 on any chain, checkpoint or anchor failure (a failed chain skips the anchor step); 3 when the chain passed but the anchors are unchecked. A unit test in `crates/bin/rustdrive/src/admin/audit.rs` checks that these outputs match this document.
 
 ### API
 
@@ -167,12 +194,40 @@ Each audit endpoint needs the `rustdrive:admin` scope and the `drive.admin.audit
 | --- | --- |
 | `GET /v1/admin/audit?from=&pageSize=&pageToken=` | One page of the caller's tenant's entries in sequence order (`AuditPage`) |
 | `GET /v1/admin/audit/export?from=` | Every entry from `from` as JSON Lines (`application/jsonl`): one `AuditEntry` object per line, with `seq`, `prevHash` and `entryHash` in hex. The response is streamed page by page, and an error mid-way cuts the body off. |
-| `POST /v1/admin/audit/verify` with `{"from": 1}` | `VerifyAuditReport`: `ok`, `entriesChecked`, `checkpointsChecked`, `checkedThrough`, `firstFailedSeq`, `reason` |
+| `POST /v1/admin/audit/verify` with `{"from": 1, "anchors": true}` | `VerifyAuditReport`: `ok`, `entriesChecked`, `checkpointsChecked`, `checkedThrough`, `firstFailedSeq`, `reason`, and `anchors` (`status` `ok`/`failed`/`unchecked`, `checked`, `mismatched`, `missing`) when the anchor step ran. `anchors` in the request works like `--anchors`/`--no-anchors`; omitted, the step runs when anchoring is enabled. A failed anchor step makes `ok` false; an unchecked one leaves `ok` to the chain. |
+| `GET /v1/admin/audit/anchoring?pageSize=&pageToken=` | The anchoring setting and one page of the tenant's anchors, newest first (needs the admin role too) |
+| `PUT /v1/admin/audit/anchoring` with `{"enabled": true, "intervalMinutes": 60}` | Changes the setting (needs the admin role too); audited as `audit.anchoring_updated` |
 
 Verify and export write `admin.audit_verified` and `admin.audit_exported` entries themselves.
+
+## Anchoring checkpoints on Arweave
+
+Anchoring publishes each tenant's newest signed checkpoint on Arweave, outside the database, so a rewrite that also replaces the checkpoints is still detected (phase 6, decisions C13 and C14). It needs `arweave.mode` other than `off` and credits for the tenant (`rustdrive admin credits grant`).
+
+A tenant admin with `drive.admin.audit` turns it on with `PUT /v1/admin/audit/anchoring` (`enabled`, `intervalMinutes` from 15 to 10080, default 60). Each change writes an `audit.anchoring_updated` entry. Without the permission or the admin role the answer is 403 and the setting stays.
+
+### What is anchored
+
+- The `audit.anchor_scan` singleton runs every minute on the `worker` role. For each tenant with anchoring enabled, once `interval_minutes` have passed since its newest anchor was made (uploaded, skipped or failed), it queues one `audit.anchor` job for the newest checkpoint (deduplicated by sequence). A tenant gets at most one anchor per interval. An anchor whose polls stopped (their job dead-lettered) is polled again by the next scan.
+- The job reserves the estimated price (the gateway's price plus `arweave.price_margin_percent`) from the tenant's credits and uploads one JSON data item: `{tenant, seq, headHash, signature, kmsKeyId, at}`, with the head hash and signature in hex. It holds no entry content: no actor, target or payload. Its tags are `App-Name: Rustdrive`, `Type: audit-checkpoint`, `Tenant` and `Seq`, and the installation wallet signs it.
+- The job then polls the gateway every `arweave.poll_interval_seconds`. At `arweave.confirmations` the anchor is `confirmed` and the reservation settled; not confirmed within `arweave.confirm_window_hours` of its submission, it is `failed` and refunded. A failed anchor is not retried: the next checkpoint is anchored instead.
+- A tenant without enough credits gets `skipped_no_credits` and nothing is uploaded; the scan tries again an interval later. A skipped anchor's `submittedAt` is when it was skipped, and an anchor that failed before its upload records when it failed there.
+
+The anchors are recorded in `audit_anchors` (state, item ID, bundle, cost and times), shown by `GET /v1/admin/audit/anchoring`. The checkpoints stay append-only and the audit writer does not change: `audit_anchors` is a separate table written by the API role, with no foreign key into the audit tables.
+
+### Verifying anchors
+
+The anchor step of `audit verify` runs when `--anchors` (or `"anchors": true`) is given, or by default when the tenant has anchoring enabled; `--no-anchors` skips it. It does not trust `audit_anchors`: it finds the tenant's anchors on the gateway by GraphQL, by the `App-Name`, `Type` and `Tenant` tags and the installation wallet (`arweave.wallet_address`) as owner. So deleting the local rows hides nothing. Then:
+
+- each anchor found must equal the anchor of the local checkpoint of its `Seq` (same head hash, signature, key and time); a rewritten or deleted checkpoint, or an anchor without a valid `Seq`, is reported in `mismatched` with its sequence
+- each anchor `audit_anchors` records as confirmed must be returned by the gateway; one that is not is reported in `missing`
+- a gateway that cannot be reached or answers wrongly, `arweave.mode` set to `off`, or no wallet address makes the step `unchecked`; a gateway that fails part-way still fails the step when an anchor compared before the error did not match (nothing is reported `missing` then)
+
+An anchor pins its checkpoint, and so every entry up to it, as long as the wallet's key is not in the rewriter's hands: anyone holding the installation wallet could publish forged anchors. Keep `arweave.wallet_file` on the `worker` nodes only.
 
 ## Tests
 
 - `crates/application/src/audit/tests.rs` uses the in-memory fakes. It covers: contiguous chains under four concurrent writers sharing one `SingletonLock`; late commits; the checkpoint policy and signing after every batch; Ed25519 signature checks; tamper, rehash, forged-signature, untrusted-key and removed-tail detection; a rewrite that drops the later checkpoints; the coverage bounds by count and by age; and 403 plus the audited denial without `drive.admin.audit`.
 - `crates/adapters/postgres/tests/audit.rs` needs `RUSTDRIVE_TEST_DATABASE_URL`. It covers: concurrent writers against PostgreSQL and the drained queue; the API role's `INSERT`/`UPDATE`/`DELETE` refused, with no access to the queue; updates refused even to the owner while the triggers are on; the trigger refusing gaps and broken links; a row edited in the database failing verification at its sequence; a rehashed rewrite without its checkpoints failing verification; an unknown event kind not stalling the writer; and a rolled-back audited action leaving no entry.
 - `crates/interfaces/http/tests/admin_audit.rs` covers the endpoints, JSONL export and 403.
+- Anchoring: `crates/application/src/audit/anchors/tests.rs` (the anchor's content and the comparison), `crates/application/src/usecases/anchoring/tests.rs` (the setting, the scan's interval, uploads, confirmation, credits skipped, settled and refunded, against the fakes), `crates/adapters/postgres/tests/anchoring.rs` (the repositories, an anchor verified against the real audit tables, the local rows deleted, and a checkpoint rewritten by the table owner with the triggers disabled failing at its sequence) and `crates/interfaces/http/tests/anchoring.rs` (the routes, 403, the audited change and the verify report).

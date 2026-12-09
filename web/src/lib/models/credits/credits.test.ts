@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ApiFetch } from '../http/apiFetch';
 import { ApiError } from '../problem';
 import { FakeCreditsApi } from './FakeCreditsApi';
-import { httpCreditsApi } from './httpCreditsApi';
 import { formatAr } from './types';
 
 describe('formatAr', () => {
@@ -22,12 +20,5 @@ describe('FakeCreditsApi', () => {
 		expect(await api.get()).toMatchObject({ balance: '42', ledger: [{ kind: 'grant' }] });
 		api.isAdmin = false;
 		await expect(api.get()).rejects.toBeInstanceOf(ApiError);
-	});
-});
-
-describe('httpCreditsApi', () => {
-	it('is a contract stub answering 501 until the HTTP call lands', async () => {
-		const unused: ApiFetch = async () => new Response();
-		await expect(httpCreditsApi(unused).get()).rejects.toMatchObject({ problem: { code: 'not_implemented' } });
 	});
 });

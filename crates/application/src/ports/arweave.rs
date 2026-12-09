@@ -94,6 +94,8 @@ pub struct ManifestOptions {
 }
 
 /// A site submission: the files' items and the manifest, all in one submission.
+/// `files.item_ids` lists the files' items in the order given, then the manifest's item last
+/// (`manifest_id` repeats it), so `status` and anything walking the IDs covers the manifest too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteSubmission {
     pub files: Submission,
@@ -146,20 +148,24 @@ pub trait ArweavePort: Send + Sync + fmt::Debug {
     /// Signs `items` with the installation wallet and submits them together.
     async fn submit(&self, items: Vec<DataItem>) -> Result<Submission, AppError>;
 
-    /// Signs the files, builds their path manifest and submits everything together.
+    /// Signs the files, builds their path manifest and submits everything together. The index
+    /// must be one of the files (else `invalid`); the manifest is the last item.
     async fn submit_site(
         &self,
         files: Vec<SiteItem>,
         manifest: ManifestOptions,
     ) -> Result<SiteSubmission, AppError>;
 
-    /// How far `submission` is confirmed (its bundle, else its first item).
+    /// How far `submission` is confirmed (its bundle, else its first item); `NotFound` for a
+    /// submission with neither.
     async fn status(&self, submission: &Submission) -> Result<ItemStatus, AppError>;
 
     /// The data of a small item (anchors, at most 64 KiB); larger is `payload_too_large`.
     async fn fetch_item(&self, id: &ArweaveId) -> Result<Bytes, AppError>;
 
-    /// Items by tags and owner, through the gateway's GraphQL endpoint.
+    /// Items by tags and owner, through the gateway's GraphQL endpoint. A page lists each item
+    /// once, but a gateway may list an item again on a later page: callers that count items
+    /// across pages de-duplicate by ID.
     async fn query(&self, query: &ItemQuery) -> Result<ItemPage, AppError>;
 
     /// The installation wallet's address (`arweave.wallet_address`).

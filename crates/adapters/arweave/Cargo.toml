@@ -10,7 +10,28 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# W2-ARWEAVE-NODE adds its dependencies (`rustdrive-application`, `rustdrive-domain`, and the
-# workspace's pinned `rsa` and `sha2` for RSA-PSS signatures and the SHA-384 deep hash; decision
-# C10, task 1.2). Wave 1 is the skeleton.
+# Task 1.2 (design.md, "Spike results"): no Rust ANS-104 crate is maintained against arbundles,
+# so the data-item format, the Avro tags, the deep hash and the layer-1 merkle tree are written
+# here over `sha2`; RSA-PSS comes from the workspace's pinned `rsa`.
 [dependencies]
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+futures.workspace = true
+rsa.workspace = true
+rustdrive-application.workspace = true
+rustdrive-domain.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+# The WHATWG URL parser the egress guard uses, for the allowlist of the configured hosts.
+url = "2.5.9"
+zeroize.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
+rustdrive-egress.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
