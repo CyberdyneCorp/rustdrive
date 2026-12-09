@@ -15,6 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustdrive_domain::{TenantId, Timestamp};
 
+use super::report::{PassEnd, clear_reconcile_gauges, record_orphan_deleted};
 use super::{GcDeps, GcMode, MissingObject, ReconcileReport};
 use crate::content::naming::{BLOB_PREFIX, STAGING_PREFIX, staging_key, upload_blob_key};
 use crate::error::AppError;
@@ -52,10 +53,10 @@ impl BlobReconcile {
         self.pass(None).await
     }
 
-    /// Stops between tenants once `guard` reports the lock lost.
+    /// Walks every tenant and records how the walk ended.
     async fn pass(
         &self,
-        mut guard: Option<&mut dyn SingletonGuard>,
+        guard: Option<&mut dyn SingletonGuard>,
     ) -> Result<ReconcileReport, AppError> {
         let mut report = ReconcileReport {
             dry_run: self.deps.dry_run(),
@@ -64,17 +65,28 @@ impl BlobReconcile {
         if self.deps.settings.mode == GcMode::Off {
             return Ok(report);
         }
+        let walked = self.tenants(guard, &mut report).await;
+        report.record(PassEnd::of(&walked));
+        walked.map(|_| report)
+    }
+
+    /// `true` once every tenant is walked; `false` when it stopped between tenants because
+    /// `guard` reported the lock lost.
+    async fn tenants(
+        &self,
+        mut guard: Option<&mut dyn SingletonGuard>,
+        report: &mut ReconcileReport,
+    ) -> Result<bool, AppError> {
         let tenants = self.deps.uow.begin().await?.blobs().gc_tenants().await?;
         for tenant in &tenants {
-            self.tenant(tenant, &mut report).await?;
+            self.tenant(tenant, report).await?;
             if let Some(guard) = guard.as_deref_mut()
                 && !guard.still_held().await
             {
-                break;
+                return Ok(false);
             }
         }
-        report.record();
-        Ok(report)
+        Ok(true)
     }
 
     /// Walks the tenant's blob and staging prefixes, then forgets sightings this walk did not
@@ -230,6 +242,7 @@ impl BlobReconcile {
                 report.would_delete.push((tenant, key));
             } else if self.delete_orphan(tenant, &key).await? {
                 report.orphans_deleted += 1;
+                record_orphan_deleted();
             }
         }
         Ok(())
@@ -263,6 +276,13 @@ impl SingletonTask for BlobReconcile {
 
     async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
         self.pass(Some(guard)).await.map(drop)
+    }
+
+    /// Giving the lock up clears the missing-object gauge, which only the holder updates.
+    fn lock_changed(&self, held: bool) {
+        if !held {
+            clear_reconcile_gauges();
+        }
     }
 }
 

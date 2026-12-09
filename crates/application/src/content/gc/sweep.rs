@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use rustdrive_domain::{BlobState, Timestamp};
 
 use super::mark::claim_page;
+use super::report::{PassEnd, clear_gc_gauges, record_collected, record_revived};
 use super::{GcDeps, GcMode, GcReport};
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
@@ -25,9 +26,10 @@ const INTERVAL: Duration = Duration::from_mins(5);
 #[derive(Debug)]
 pub struct BlobGc {
     deps: GcDeps,
-    /// Where the next pass starts counting revivals: the previous finished pass on this node,
-    /// or the node's start. A node that takes the lock over may count again the revivals the
-    /// previous holder counted since then.
+    /// Where the next pass starts counting revivals: the previous count on this node, the
+    /// moment this node took the lock, or (for [`BlobGc::run_once`]) its construction. Opening
+    /// the window at the takeover never counts again what the previous holder counted; the
+    /// revivals between its last pass and the takeover go uncounted.
     revivals_from: Mutex<Timestamp>,
 }
 
@@ -49,45 +51,61 @@ impl BlobGc {
         self.run(None).await
     }
 
-    /// Pages through the candidates with a cursor, so held ones (which stay marked) are passed
-    /// over instead of filling every page. Stops after a short page, or once `guard` reports
-    /// the lock lost.
-    async fn run(&self, mut guard: Option<&mut dyn SingletonGuard>) -> Result<GcReport, AppError> {
+    /// Counts the revivals, then walks the candidates and records how the walk ended.
+    async fn run(&self, guard: Option<&mut dyn SingletonGuard>) -> Result<GcReport, AppError> {
         if self.deps.settings.mode == GcMode::Off {
             return Ok(GcReport::default());
         }
         let now = self.deps.clock.now();
         let mut report = GcReport {
             dry_run: self.deps.dry_run(),
-            revived: self.revivals(now).await?,
+            revived: self.count_revivals(now).await?,
             ..GcReport::default()
         };
+        let walked = self.walk(guard, now, &mut report).await;
+        report.record(PassEnd::of(&walked));
+        walked.map(|_| report)
+    }
+
+    /// Pages through the candidates with a cursor, so held ones (which stay marked) are passed
+    /// over instead of filling every page. Stops after a short page (`true`), or once `guard`
+    /// reports the lock lost (`false`).
+    async fn walk(
+        &self,
+        mut guard: Option<&mut dyn SingletonGuard>,
+        now: Timestamp,
+        report: &mut GcReport,
+    ) -> Result<bool, AppError> {
         let mut after = None;
         loop {
             let (page, next) = claim_page(&self.deps, now, after).await?;
             report.absorb(page);
             if !report.dry_run {
-                report.absorb(collect_all(&self.deps).await?);
+                collect_all(&self.deps, report).await?;
             }
             after = next;
-            let still_held = match guard.as_deref_mut() {
-                Some(guard) => guard.still_held().await,
-                None => true,
-            };
-            if after.is_none() || !still_held {
-                *self.revivals_from() = now;
-                report.record();
-                return Ok(report);
+            if let Some(guard) = guard.as_deref_mut()
+                && !guard.still_held().await
+            {
+                return Ok(false);
+            }
+            if after.is_none() {
+                return Ok(true);
             }
         }
     }
 
-    /// The blobs revived since the previous finished pass, up to `now`. A pass that fails
-    /// leaves the window open, so the next one counts them.
-    async fn revivals(&self, now: Timestamp) -> Result<u64, AppError> {
+    /// Counts the blobs revived since the previous count, up to `now`, and moves the window
+    /// to `now`. A failed lookup leaves the window open, so the next pass counts them.
+    async fn count_revivals(&self, now: Timestamp) -> Result<u64, AppError> {
         let from = *self.revivals_from();
-        let mut tx = self.deps.uow.begin().await?;
-        tx.blobs().revived_between(from, now).await
+        let revived = {
+            let mut tx = self.deps.uow.begin().await?;
+            tx.blobs().revived_between(from, now).await?
+        };
+        *self.revivals_from() = now;
+        record_revived(revived);
+        Ok(revived)
     }
 
     fn revivals_from(&self) -> MutexGuard<'_, Timestamp> {
@@ -110,32 +128,47 @@ impl SingletonTask for BlobGc {
     async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
         self.run(Some(guard)).await.map(drop)
     }
+
+    /// Taking the lock opens the revival window; giving it up clears the gauges, which only
+    /// the holder updates.
+    fn lock_changed(&self, held: bool) {
+        if held {
+            *self.revivals_from() = self.deps.clock.now();
+        } else {
+            clear_gc_gauges();
+        }
+    }
 }
 
 /// Finishes every `collecting` blob, batch by batch, until a batch is short or finishes none.
-async fn collect_all(deps: &GcDeps) -> Result<GcReport, AppError> {
-    let mut report = GcReport::default();
+/// Adds what it did to `report`, also when a later blob fails.
+async fn collect_all(deps: &GcDeps, report: &mut GcReport) -> Result<(), AppError> {
     loop {
-        let (batch, seen) = collect(deps).await?;
-        let progressed = batch.collected > 0;
-        report.absorb(batch);
-        if seen < u64::from(deps.settings.batch.get()) || !progressed {
-            return Ok(report);
+        let before = report.collected;
+        let seen = collect_into(deps, report).await?;
+        if seen < u64::from(deps.settings.batch.get()) || report.collected == before {
+            return Ok(());
         }
     }
 }
 
 /// Finishes one batch of `collecting` blobs. Returns the report and how many it saw.
 pub async fn collect(deps: &GcDeps) -> Result<(GcReport, u64), AppError> {
+    let mut report = GcReport::default();
+    let seen = collect_into(deps, &mut report).await?;
+    Ok((report, seen))
+}
+
+/// Finishes one batch of `collecting` blobs into `report`. Returns how many it saw.
+async fn collect_into(deps: &GcDeps, report: &mut GcReport) -> Result<u64, AppError> {
     let batch = {
         let mut tx = deps.uow.begin().await?;
         tx.blobs().collecting(deps.settings.batch.get()).await?
     };
-    let mut report = GcReport::default();
     for blob in &batch {
-        collect_one(deps, blob, &mut report).await?;
+        collect_one(deps, blob, report).await?;
     }
-    Ok((report, batch.len() as u64))
+    Ok(batch.len() as u64)
 }
 
 /// Deletes one claimed blob's object (unless an active blob shares it) and its row.
@@ -161,9 +194,11 @@ async fn collect_one(deps: &GcDeps, blob: &GcBlob, report: &mut GcReport) -> Res
     report.collected += 1;
     if shared {
         report.shared_objects_kept += 1;
+        record_collected(0);
     } else {
         report.deleted_objects += 1;
         report.reclaimed_bytes += blob.size;
+        record_collected(blob.size);
     }
     Ok(())
 }

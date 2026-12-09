@@ -7,7 +7,7 @@
 //! Each test runs in its own fresh database, dropped again afterwards (pass or fail).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -507,7 +507,13 @@ async fn pins_being_made_archives_pending_and_site_snapshots_hold_their_blobs() 
     let all: Vec<BlobId> = blobs.iter().map(|b| b.id).collect();
     let held = PgBlobHolds.held(tx.as_mut(), tenant, &all).await.unwrap();
     drop(tx);
-    assert_eq!(held, HashSet::from([id(1), id(3), id(5), id(6)]));
+    let expected = HashMap::from([
+        (id(1), HoldSource::IpfsPin),
+        (id(3), HoldSource::ArweaveArchive),
+        (id(5), HoldSource::SiteBuild),
+        (id(6), HoldSource::SiteSnapshot),
+    ]);
+    assert_eq!(held, expected);
 
     let dry = enforcing(uow.clone(), store.clone(), GcMode::DryRun);
     let report = dry.run_once().await.unwrap();
@@ -527,20 +533,20 @@ async fn pins_being_made_archives_pending_and_site_snapshots_hold_their_blobs() 
     for blob in &blobs {
         let row = tx.blobs().get(tenant, blob.id).await.unwrap();
         let object = store.object(&blob.object_key);
-        let kept = held.contains(&blob.id);
+        let kept = held.contains_key(&blob.id);
         assert_eq!(row.is_some(), kept, "row of {}", blob.id);
         assert_eq!(object.is_some(), kept, "object of {}", blob.id);
     }
     drop(tx);
-    // The direct lookup and both passes (dry run, enforce) each counted every held blob once,
-    // under one source.
+    // Both passes (dry run, enforce) counted every held blob once, under one source; the
+    // direct lookup counts nothing.
     for source in [
         HoldSource::IpfsPin,
         HoldSource::ArweaveArchive,
         HoldSource::SiteBuild,
         HoldSource::SiteSnapshot,
     ] {
-        assert_eq!(held_total(&metrics, source), 3.0, "{source:?}");
+        assert_eq!(held_total(&metrics, source), 2.0, "{source:?}");
     }
 }
 

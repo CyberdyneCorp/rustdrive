@@ -5,12 +5,14 @@
 //! [`super::BlobHolds`] which of them something still needs, and moves the rest to
 //! `collecting` without a locator, so no upload can dedup onto them any more. In dry-run mode
 //! it reports them instead and rolls back. Held candidates stay marked, so a run pages past
-//! them with a [`GcCursor`] instead of seeing them again.
+//! them with a [`GcCursor`] instead of seeing them again; they count in
+//! `rustdrive_gc_held_total` once the transaction has ended.
 
 use std::collections::BTreeMap;
 
 use rustdrive_domain::{BlobId, TenantId, Timestamp};
 
+use super::report::record_held;
 use super::{GcDeps, GcReport};
 use crate::error::AppError;
 use crate::ports::blob_repo::{GcBlob, GcCursor};
@@ -39,11 +41,13 @@ pub async fn claim_page(
         candidates: candidates.len() as u64,
         ..GcReport::default()
     };
+    let mut sources = Vec::new();
     for (tenant, blobs) in by_tenant(candidates) {
         let ids: Vec<BlobId> = blobs.iter().map(|b| b.id).collect();
         let held = deps.holds.held(tx.as_mut(), tenant, &ids).await?;
         report.held += held.len() as u64;
-        let free = blobs.into_iter().filter(|b| !held.contains(&b.id));
+        let free = blobs.into_iter().filter(|b| !held.contains_key(&b.id));
+        sources.extend(held.values().copied());
         if report.dry_run {
             report.would_collect.extend(free);
             continue;
@@ -57,6 +61,7 @@ pub async fn claim_page(
     } else {
         tx.commit().await?;
     }
+    record_held(sources);
     Ok((report, next))
 }
 

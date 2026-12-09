@@ -1,9 +1,12 @@
 //! What a GC or reconciliation pass did, or in dry-run mode would do, and the `rustdrive_gc_*`
 //! metrics derived from it (streams.md S12, `deploy/observability/metrics.yaml`).
 //!
-//! Each pass records its report once it ends ([`GcReport::record`],
-//! [`ReconcileReport::record`]); a hold's skip is recorded by the [`super::BlobHolds`]
-//! implementation that knows its source ([`record_held`]).
+//! Counters move as each change commits ([`record_collected`], [`record_orphan_deleted`],
+//! [`record_revived`]) or once a claim transaction ends ([`record_held`]), so a pass that fails
+//! halfway still counts what it did. Gauges describe the holder's last pass: each pass sets them
+//! when it ends ([`GcReport::record`], [`ReconcileReport::record`]), and a node that stops
+//! holding the lock resets them to zero ([`clear_gc_gauges`], [`clear_reconcile_gauges`]), so
+//! `max()` over the nodes reads the current holder's value.
 
 use metrics::{counter, describe_counter, describe_gauge, gauge};
 use rustdrive_domain::{BlobId, TenantId};
@@ -63,9 +66,67 @@ pub fn register_metrics() {
 }
 
 /// Counts candidates a hold kept, one per blob, under the source that held it.
-pub fn record_held(sources: impl IntoIterator<Item = HoldSource>) {
+pub(crate) fn record_held(sources: impl IntoIterator<Item = HoldSource>) {
     for source in sources {
         counter!(HELD, "source" => source.as_str()).increment(1);
+    }
+}
+
+/// Counts one collected blob and the stored bytes its object delete reclaimed (0 when an
+/// active blob shares the object).
+pub(crate) fn record_collected(reclaimed_bytes: u64) {
+    counter!(DELETED).increment(1);
+    counter!(RECLAIMED_BYTES).increment(reclaimed_bytes);
+}
+
+/// Counts the candidates revived since the previous count.
+pub(crate) fn record_revived(revived: u64) {
+    counter!(REVIVED).increment(revived);
+}
+
+/// Counts one orphan reconciliation deleted.
+pub(crate) fn record_orphan_deleted() {
+    counter!(ORPHANS_DELETED).increment(1);
+}
+
+/// A node that no longer holds `blob.gc` stops reporting its last pass.
+pub fn clear_gc_gauges() {
+    gauge!(CANDIDATES).set(0.0);
+    gauge!(DRY_RUN_BYTES).set(0.0);
+}
+
+/// A node that no longer holds `blob.reconcile` stops reporting missing objects.
+pub fn clear_reconcile_gauges() {
+    gauge!(MISSING_OBJECTS).set(0.0);
+}
+
+/// How a pass ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassEnd {
+    /// It walked everything.
+    Finished,
+    /// It stopped at a safe point because the node lost the lock.
+    LockLost,
+    /// It stopped at an error.
+    Failed,
+}
+
+impl PassEnd {
+    /// The end of a walk that returns whether the lock was still held when it finished.
+    pub(crate) fn of<E>(walked: &Result<bool, E>) -> Self {
+        match walked {
+            Ok(true) => Self::Finished,
+            Ok(false) => Self::LockLost,
+            Err(_) => Self::Failed,
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Finished => "finished",
+            Self::LockLost => "lock_lost",
+            Self::Failed => "failed",
+        }
     }
 }
 
@@ -112,27 +173,32 @@ impl GcReport {
         self.would_collect.extend(other.would_collect);
     }
 
-    /// Records the pass in the GC metrics and logs it. `rustdrive_gc_dry_run_bytes` changes on
-    /// dry runs only, so it keeps the last dry run's estimate.
+    /// Sets the gauges of a finished pass and logs the pass. `rustdrive_gc_dry_run_bytes`
+    /// changes on dry runs only, so it keeps the last dry run's estimate. A pass that lost the
+    /// lock clears them; one that failed leaves them as they were.
     #[allow(
         clippy::cast_precision_loss,
         reason = "gauges are f64; counts and byte totals stay far below 2^53"
     )]
-    pub fn record(&self) {
-        gauge!(CANDIDATES).set(self.candidates as f64);
-        counter!(DELETED).increment(self.collected);
-        counter!(RECLAIMED_BYTES).increment(self.reclaimed_bytes);
-        counter!(REVIVED).increment(self.revived);
-        if self.dry_run {
-            gauge!(DRY_RUN_BYTES).set(self.would_collect_bytes() as f64);
+    pub fn record(&self, end: PassEnd) {
+        match end {
+            PassEnd::Finished => {
+                gauge!(CANDIDATES).set(self.candidates as f64);
+                if self.dry_run {
+                    gauge!(DRY_RUN_BYTES).set(self.would_collect_bytes() as f64);
+                }
+            }
+            PassEnd::LockLost => clear_gc_gauges(),
+            PassEnd::Failed => {}
         }
-        self.log();
+        self.log(end);
     }
 
     /// One `info` line per pass; a dry run also logs each blob it would collect at `debug`.
-    fn log(&self) {
+    fn log(&self, end: PassEnd) {
         self.would_collect.iter().for_each(log_would_collect);
         tracing::info!(
+            end = end.as_str(),
             dry_run = self.dry_run,
             candidates = self.candidates,
             held = self.held,
@@ -182,26 +248,34 @@ pub struct ReconcileReport {
 }
 
 impl ReconcileReport {
-    /// Records the pass in the GC metrics and logs it, with every missing object and its blob
-    /// ID: the row stays, and the `rustdrive_gc_missing_objects` alert sends an operator to the
-    /// log.
+    /// Logs every missing object found, with its blob ID (the row stays, and the
+    /// `rustdrive_gc_missing_objects` alert sends an operator to the log), sets the gauge and
+    /// logs the pass. A finished pass sets the gauge to its count; a failed one only when it
+    /// found some (a lower bound that keeps the alert firing); a pass that lost the lock
+    /// clears it.
     #[allow(
         clippy::cast_precision_loss,
         reason = "gauges are f64; the count stays far below 2^53"
     )]
-    pub fn record(&self) {
-        counter!(ORPHANS_DELETED).increment(self.orphans_deleted);
-        gauge!(MISSING_OBJECTS).set(self.missing.len() as f64);
+    pub fn record(&self, end: PassEnd) {
         for missing in &self.missing {
             missing.log();
         }
-        self.log();
+        match end {
+            PassEnd::LockLost => clear_reconcile_gauges(),
+            PassEnd::Failed if self.missing.is_empty() => {}
+            PassEnd::Finished | PassEnd::Failed => {
+                gauge!(MISSING_OBJECTS).set(self.missing.len() as f64);
+            }
+        }
+        self.log(end);
     }
 
     /// One `info` line per pass; a dry run also logs each orphan it would delete at `debug`.
-    fn log(&self) {
+    fn log(&self, end: PassEnd) {
         self.would_delete.iter().for_each(log_would_delete);
         tracing::info!(
+            end = end.as_str(),
             dry_run = self.dry_run,
             objects = self.objects,
             orphans_seen = self.orphans_seen,

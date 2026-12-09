@@ -78,6 +78,13 @@ A blob that several sources hold counts once, under the first source in this ord
   published or not, keeps its blobs. A file deleted from a published folder therefore keeps
   being served by its site, and its storage is reclaimed only when the snapshot goes away. A
   snapshot retention policy is on the roadmap backlog.
+- **What permanent holds cost.** A held candidate stays marked, so every 5-minute pass, in
+  `dry_run` and in `enforce`, walks every candidate held by a site snapshot again, runs the hold
+  query for each page and counts it again in `rustdrive_gc_held_total`. A dry run also keeps
+  every blob it would collect in memory for the whole pass. Both grow with the number of files
+  deleted from published folders and never shrink until snapshot retention exists; watch the
+  pass duration in the `blob.gc pass` log lines and `rate(rustdrive_gc_held_total[1h])` on
+  installations that publish and delete a lot.
 - **Pins and archives hold only while their job reads the blob.** Once a pin is `pinned`, IPFS
   has its own copy; once an archive is `submitted`, Arweave has it. A `failed`, `unpinning` or
   `unpinned` pin and a `confirmed` or `failed` archive hold nothing. `ipfs.orphan_sweep` unpins
@@ -113,9 +120,18 @@ pass); the `Rustdrive / Blob GC` dashboard (`deploy/dashboards/gc.json`) shows t
 | `rustdrive_gc_missing_objects` | gauge | Blob rows without an object at the last reconciliation |
 | `rustdrive_gc_dry_run_bytes` | gauge | Bytes the last dry-run pass would have reclaimed |
 
-Each node counts the revivals since its own previous pass (or its start), so a node that takes
-the `blob.gc` lock over may count some revivals the previous holder already counted. A held blob
-is counted again on each pass that skips it.
+Counters move as each change commits, so a pass that fails halfway still counts the blobs and
+orphans it deleted; a held blob counts once its claim transaction ends, and again on each pass
+that skips it. Revivals are counted at the start of each pass, from the previous count on this
+node or from the moment it took the `blob.gc` lock: a takeover never counts again what the
+previous holder counted, and the revivals between the previous holder's last pass and the
+takeover go uncounted.
+
+The three gauges describe the last pass of the node that holds the lock. A node that releases
+the lock or finds it lost resets them to zero, so `max()` over the workers (the alert and the
+dashboard) follows the current holder after a failover. A pass that fails keeps the gauges of
+the previous pass, except that a reconciliation that found missing objects before failing sets
+`rustdrive_gc_missing_objects` to what it found.
 
 Each pass also logs one `info` line (`blob.gc pass`, `blob.reconcile pass`) with its counts. A
 dry run logs each blob it would collect, and each object it would delete, at `debug`.

@@ -2,7 +2,7 @@
 //! blob's object, such as phase-6 site snapshots, pins being made and archives pending. GC asks
 //! in its claim transaction and skips every held blob.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt;
 
 use async_trait::async_trait;
@@ -50,13 +50,14 @@ impl HoldSource {
 
 #[async_trait]
 pub trait BlobHolds: Send + Sync + fmt::Debug {
-    /// The subset of the tenant's `blob_ids` that something still holds.
+    /// The tenant's `blob_ids` that something still holds, each with the first source (in
+    /// [`HoldSource`] order) that holds it.
     async fn held(
         &self,
         tx: &mut dyn Tx,
         tenant: TenantId,
         blob_ids: &[BlobId],
-    ) -> Result<HashSet<BlobId>, AppError>;
+    ) -> Result<HashMap<BlobId, HoldSource>, AppError>;
 }
 
 /// Phases 1 to 5: every reference is in the reference count, so nothing else holds a blob.
@@ -70,7 +71,7 @@ impl BlobHolds for NoHolds {
         _tx: &mut dyn Tx,
         _tenant: TenantId,
         _blob_ids: &[BlobId],
-    ) -> Result<HashSet<BlobId>, AppError> {
-        Ok(HashSet::new())
+    ) -> Result<HashMap<BlobId, HoldSource>, AppError> {
+        Ok(HashMap::new())
     }
 }

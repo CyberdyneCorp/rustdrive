@@ -10,10 +10,10 @@
 //!
 //! The lookup runs in the GC's claim transaction, which has locked the candidate rows.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use async_trait::async_trait;
-use rustdrive_application::content::gc::{BlobHolds, HoldSource, record_held};
+use rustdrive_application::content::gc::{BlobHolds, HoldSource};
 use rustdrive_application::{AppError, Tx};
 use rustdrive_domain::{BlobId, TenantId};
 use uuid::Uuid;
@@ -32,17 +32,15 @@ impl BlobHolds for PgBlobHolds {
         tx: &mut dyn Tx,
         tenant: TenantId,
         blob_ids: &[BlobId],
-    ) -> Result<HashSet<BlobId>, AppError> {
+    ) -> Result<HashMap<BlobId, HoldSource>, AppError> {
         if blob_ids.is_empty() {
-            return Ok(HashSet::new());
+            return Ok(HashMap::new());
         }
         let tx = tx
             .as_any_mut()
             .and_then(|tx| tx.downcast_mut::<PgTx>())
             .ok_or_else(|| AppError::internal("blob holds: not a Postgres transaction"))?;
-        let held = holds(tx, tenant, blob_ids).await?;
-        record_held(held.values().copied());
-        Ok(held.into_keys().collect())
+        holds(tx, tenant, blob_ids).await
     }
 }
 

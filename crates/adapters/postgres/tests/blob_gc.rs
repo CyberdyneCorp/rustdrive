@@ -7,7 +7,7 @@
 //! Each test runs in its own fresh database, dropped at the end.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,8 +15,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use rustdrive_application::content::gc::{
-    BlobGc, BlobHolds, BlobReconcile, GcDeps, GcMode, GcSettings, NoHolds, ReconcileReport,
-    keep_new_object, mark, sweep,
+    BlobGc, BlobHolds, BlobReconcile, GcDeps, GcMode, GcSettings, HoldSource, NoHolds,
+    ReconcileReport, keep_new_object, mark, sweep,
 };
 use rustdrive_application::content::{ContentHash, StagedBlob};
 use rustdrive_application::fakes::{FakeBlobStore, FakeClock};
@@ -493,11 +493,11 @@ impl BlobHolds for HoldSome {
         _tx: &mut dyn Tx,
         _tenant: TenantId,
         blob_ids: &[BlobId],
-    ) -> Result<HashSet<BlobId>, AppError> {
+    ) -> Result<HashMap<BlobId, HoldSource>, AppError> {
         Ok(blob_ids
             .iter()
-            .copied()
             .filter(|id| self.0.contains(id))
+            .map(|id| (*id, HoldSource::SiteSnapshot))
             .collect())
     }
 }
