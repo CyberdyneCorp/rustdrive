@@ -139,7 +139,7 @@ fn json_contents(uri: &str, value: &Value) -> ResourceContents {
 /// The protocol error of a failed read. Not-found names nothing, so an unreadable node and a
 /// missing one look alike.
 fn rpc_error(err: &AppError) -> ErrorData {
-    let code = err.code();
+    let code = err.code().client_facing();
     let data = Some(json!({ "code": code.as_str() }));
     match code {
         ErrorCode::NotFound => ErrorData::resource_not_found("resource not found", None),
@@ -183,6 +183,20 @@ mod tests {
         assert_eq!(err.message, "resource not found");
         let err = rpc_error(&AppError::unavailable("graph down"));
         assert_eq!(err.code, RpcErrorCode::INTERNAL_ERROR);
+    }
+
+    #[test]
+    fn shard_errors_are_retryable_and_never_name_the_internal_code() {
+        for (err, wire) in [
+            (AppError::tenant_moving(), "tenant_moving"),
+            (AppError::shard_unavailable(), "shard_unavailable"),
+            (AppError::tenant_not_here(), "shard_unavailable"),
+        ] {
+            let rpc = rpc_error(&err);
+            assert_eq!(rpc.code, RpcErrorCode::INTERNAL_ERROR);
+            assert!(rpc.message.contains("retry"), "{}", rpc.message);
+            assert_eq!(rpc.data, Some(json!({ "code": wire })));
+        }
     }
 
     #[test]

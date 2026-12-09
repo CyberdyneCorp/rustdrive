@@ -177,6 +177,18 @@ impl ErrorCode {
 }
 
 impl ErrorCode {
+    /// The code a client sees: the internal codes become their public twin (`quarantined` is
+    /// `not_found`, decision B9; `tenant_not_here` is `shard_unavailable`, phase 8 T5). Every
+    /// interface that writes a code on the wire goes through this.
+    #[must_use]
+    pub fn client_facing(self) -> Self {
+        match self {
+            ErrorCode::Quarantined => ErrorCode::NotFound,
+            ErrorCode::TenantNotHere => ErrorCode::ShardUnavailable,
+            code => code,
+        }
+    }
+
     /// The 503s a client retries: a dependency, a stale token's roles, or the tenant's shard
     /// (fenced, down or refusing). Authorization never fails open, so the protocol gateways
     /// answer these as "unavailable", never as a denial.
@@ -629,6 +641,22 @@ mod tests {
             assert_eq!(e.code().as_str(), name);
             assert_eq!(e.retry_after(), Some(SHARD_RETRY_AFTER), "{name}");
             assert!(!e.detail().contains("shard"), "{name}: {}", e.detail());
+        }
+    }
+
+    #[test]
+    fn internal_codes_reach_clients_as_their_public_twin() {
+        assert_eq!(ErrorCode::Quarantined.client_facing(), ErrorCode::NotFound);
+        assert_eq!(
+            ErrorCode::TenantNotHere.client_facing(),
+            ErrorCode::ShardUnavailable
+        );
+        for code in ErrorCode::ALL {
+            let public = code.client_facing();
+            assert_eq!(public.client_facing(), public, "{code:?}");
+            if !matches!(code, ErrorCode::Quarantined | ErrorCode::TenantNotHere) {
+                assert_eq!(public, code);
+            }
         }
     }
 
