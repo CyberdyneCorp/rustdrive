@@ -20,7 +20,7 @@ docker build -f deploy/image/Dockerfile --target runtime -t rustdrive:0.1.0 .
 | `test-tools` | `runtime` plus the `test_issuer` example, for the kind test cluster only; never deploy it |
 
 The build context is an allowlist (`.dockerignore`): the workspace manifests, `crates/`,
-`migrations/`, `.sqlx/`, `wit/` and `docs/`. `rust-toolchain.toml` stays out because it would
+`migrations/`, `migrations-catalog/`, `.sqlx/`, `wit/` and `docs/`. `rust-toolchain.toml` stays out because it would
 make rustup fetch clippy and rustfmt; `helm.yml` checks that the builder tag matches its channel,
 and `scripts/check_image_pins.py deploy/image/Dockerfile` that every `FROM` has a tag and a
 digest. To move to a new toolchain or base image, change the tag and the digest together
