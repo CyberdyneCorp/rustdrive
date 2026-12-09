@@ -350,3 +350,84 @@ async fn the_purge_keeps_recent_and_unchained_audited_events() {
     let left = read(&uow, &query(tenant, EventSeq(0), up_to)).await;
     assert_eq!(left, [unchained, recent]);
 }
+
+/// Inserts an event of `tenant` as a tenant move imports it (`moved_in`), with `seq` if given.
+async fn import_event(db: &Database, tenant: TenantId, seq: Option<i64>, audited: bool) -> i64 {
+    sqlx::query_scalar(
+        r#"INSERT INTO events (seq, tenant_id, drive_id, actor_id, kind, payload, audited,
+                               moved_in)
+           VALUES (COALESCE($1, events_next_seq()), $2, $3, 'a', 'file.renamed',
+                   '{"name": {"old": "a", "new": "b"}}', $4, true)
+           RETURNING seq"#,
+    )
+    .bind(seq)
+    .bind(tenant.as_uuid())
+    .bind(drive(1).as_uuid())
+    .bind(audited)
+    .fetch_one(db.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn moved_in_events_reach_the_feed_but_not_the_bus_consumers() {
+    let Some(db) = fresh_db(5).await else { return };
+    let (moved, local) = (seed_tenant(&db, 1).await, seed_tenant(&db, 2).await);
+    let uow = PgUnitOfWork::new(&db);
+    let imported = EventSeq(import_event(&db, moved, None, false).await);
+    let written = write(&uow, &renamed(local, drive(1), "a")).await;
+    let up_to = watermark(&uow).await.unwrap();
+
+    let mut tx = uow.begin().await.unwrap();
+    let listed = tx
+        .event_reader()
+        .tenants_with_kinds(EventSeq(0), up_to, &[EventKind::FileRenamed])
+        .await
+        .unwrap();
+    drop(tx);
+    assert_eq!(
+        listed,
+        [local],
+        "the source shard already acted on imported events"
+    );
+    let feed = read(&uow, &query(moved, EventSeq(0), up_to)).await;
+    assert_eq!(feed, [imported], "the change feed spans the move");
+    assert_eq!(
+        read(&uow, &query(local, EventSeq(0), up_to)).await,
+        [written]
+    );
+}
+
+#[tokio::test]
+async fn the_purge_matches_audit_entries_by_tenant() {
+    // Two tenants hold the same `seq` once one has moved in; only the chained event may go.
+    let Some(db) = fresh_db(5).await else { return };
+    let (chained, unchained) = (seed_tenant(&db, 1).await, seed_tenant(&db, 2).await);
+    let seq = 1_000_000;
+    import_event(&db, chained, Some(seq), true).await;
+    import_event(&db, unchained, Some(seq), true).await;
+    sqlx::query(
+        "INSERT INTO audit_log (tenant_id, seq, event_seq, prev_hash, entry_hash, action, at)
+         VALUES ($1, 1, $2, decode(repeat('00', 32), 'hex'), '\\x01', 'file.renamed', now())",
+    )
+    .bind(chained.as_uuid())
+    .bind(seq)
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE events SET at = now() - interval '40 days'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let uow = PgUnitOfWork::new(&db);
+    let mut tx = uow.begin().await.unwrap();
+    let cutoff = Timestamp::now_utc() - Duration::from_hours(24 * 30);
+    assert_eq!(tx.event_reader().purge_before(cutoff, 10).await.unwrap(), 1);
+    tx.commit().await.unwrap();
+    let left: Vec<Uuid> = sqlx::query_scalar("SELECT tenant_id FROM events")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(left, [unchained.as_uuid()]);
+}

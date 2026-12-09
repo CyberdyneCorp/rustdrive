@@ -9,24 +9,32 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_application::UnitOfWork;
+use rustdrive_application::ports::Clock;
 use rustdrive_application::ports::clock::SystemClock;
+use rustdrive_application::ports::event_reader::EventQuery;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
-use rustdrive_application::usecases::webhooks::dispatch::Dispatcher;
-use rustdrive_domain::{DriveId, EventKind, NewEvent, TenantId};
+use rustdrive_application::usecases::webhooks::dispatch::{Dispatcher, new_delivery};
+use rustdrive_domain::{
+    DeliveryId, DriveId, EventKind, EventSeq, NewEvent, TenantId, WebhookDelivery,
+};
 use rustdrive_postgres::{Database, DbSettings, PgUnitOfWork};
 use sqlx::Connection;
 use uuid::Uuid;
 
 /// A fresh, migrated database, and its name and the admin URL to drop it with.
 async fn fresh_db() -> Option<(Database, String, String)> {
+    // Tests run in parallel and the clock may tick in microseconds, so a counter keeps two
+    // databases created in the same tick apart.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
     let name = format!(
-        "rd_test_dispatch_{}_{}",
+        "rd_test_dispatch_{}_{}_{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos(),
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     );
     let mut admin = sqlx::PgConnection::connect(&admin_url).await.unwrap();
     // `name` is a fixed prefix plus digits and underscores, so interpolating it is safe.
@@ -195,5 +203,80 @@ async fn a_killed_or_rewound_dispatcher_enqueues_each_job_once() {
     )
     .await;
     assert_eq!(orphans, 0, "every delivery has exactly one job");
+    drop_db(db, &name, &admin_url).await;
+}
+
+/// Inserts a `file.renamed` event of `tenant` as a tenant move imports it (`moved_in`).
+async fn import_event(db: &Database, tenant: TenantId, node: u128) -> i64 {
+    sqlx::query_scalar(
+        r#"INSERT INTO events (tenant_id, drive_id, node_id, kind, payload, moved_in)
+           VALUES ($1, $2, $3, 'file.renamed', '{"name": {"old": "a", "new": "b"}}', true)
+           RETURNING seq"#,
+    )
+    .bind(tenant.as_uuid())
+    .bind(Uuid::from_u128(1))
+    .bind(Uuid::from_u128(node))
+    .fetch_one(db.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn moved_in_events_are_not_dispatched_again_but_may_be_replayed() {
+    let Some((db, name, admin_url)) = fresh_db().await else {
+        return;
+    };
+    let uow = Arc::new(PgUnitOfWork::new(&db));
+    assert!(dispatcher(&uow).dispatch_batch().await.unwrap());
+    let tenant = seed_tenant(&db).await;
+    let start = count(&db, "SELECT COALESCE(max(seq), 0) FROM events").await;
+    seed_subscription(&db, tenant, start).await;
+    // The source shard dispatched these before the move; the tenant then writes a new event,
+    // so one dispatch window holds both and the dispatcher reads the tenant's events.
+    let imported = import_event(&db, tenant, 10).await;
+    import_event(&db, tenant, 11).await;
+    let mut tx = uow.begin().await.unwrap();
+    let new = NewEvent::new(tenant, EventKind::FileRenamed, None)
+        .drive(DriveId::from_uuid(Uuid::from_u128(1)))
+        .node_id(rustdrive_domain::NodeId::from_uuid(Uuid::from_u128(12)))
+        .change("name", "a", "b");
+    let local = tx.events().append(&new).await.unwrap();
+    tx.commit().await.unwrap();
+    dispatch_all(&dispatcher(&uow)).await;
+
+    let delivered: Vec<i64> = sqlx::query_scalar("SELECT event_seq FROM webhook_deliveries")
+        .fetch_all(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(delivered, [local.0], "only the event written on this shard");
+
+    let mut tx = uow.begin().await.unwrap();
+    let subscription = tx.webhooks().active(tenant).await.unwrap().remove(0);
+    let query = EventQuery {
+        tenant,
+        after: EventSeq(imported - 1),
+        up_to: EventSeq(imported),
+        drives: None,
+        visible_to: None,
+        limit: 1,
+    };
+    let event = tx.event_reader().read(&query).await.unwrap().remove(0);
+    let first = new_delivery(
+        DeliveryId::from_uuid(Uuid::now_v7()),
+        &subscription,
+        &event,
+        SystemClock.now(),
+    );
+    assert!(!tx.webhook_deliveries().insert_new(&first).await.unwrap());
+    let replay = WebhookDelivery {
+        id: DeliveryId::from_uuid(Uuid::now_v7()),
+        generation: 1,
+        ..first
+    };
+    assert!(
+        tx.webhook_deliveries().insert_new(&replay).await.unwrap(),
+        "an explicit replay"
+    );
+    tx.rollback().await.unwrap();
     drop_db(db, &name, &admin_url).await;
 }

@@ -295,6 +295,51 @@ async fn an_unknown_kind_or_odd_payload_does_not_stall_the_writer() {
     assert_chain_ok(&log, tenant, 2).await;
 }
 
+#[tokio::test]
+async fn the_writer_skips_moved_in_and_imported_events() {
+    // A tenant move copies events the source shard already chained: neither the rows it marks
+    // `moved_in` nor anything inserted under `rustdrive.tenant_import` may be chained again.
+    let Some(db) = fresh_db().await else { return };
+    let tenant = seed_tenant(&db, 0xA).await;
+    let insert = "INSERT INTO events (tenant_id, kind, audited, moved_in)
+                  VALUES ($1, 'authz.denied', true, $2)";
+    sqlx::query(insert)
+        .bind(tenant.as_uuid())
+        .bind(true)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let mut import = db.pool().begin().await.unwrap();
+    sqlx::query("SELECT set_config('rustdrive.tenant_import', 'on', true)")
+        .execute(&mut *import)
+        .await
+        .unwrap();
+    sqlx::query(insert)
+        .bind(tenant.as_uuid())
+        .bind(false)
+        .execute(&mut *import)
+        .await
+        .unwrap();
+    import.commit().await.unwrap();
+    assert_eq!(pending_rows(&db).await, 0, "nothing imported is queued");
+
+    let local = commit_event(&db, &denial(tenant, 1)).await;
+    let report = writer(&db, FakeSingletonLock::default(), 1000)
+        .tick()
+        .await
+        .unwrap();
+    assert_eq!(report.appended, 1);
+    let log = PgAuditLog::new(&db);
+    let chained: Vec<_> = all_entries(&log, tenant)
+        .await
+        .iter()
+        .map(|e| e.event_seq)
+        .collect();
+    assert_eq!(chained, [local]);
+    assert_chain_ok(&log, tenant, 1).await;
+    assert_eq!(pending_rows(&db).await, 0);
+}
+
 /// Runs `sql` on a connection acting as `role`; returns the SQLSTATE of the failure.
 async fn as_role(db: &Database, role: &str, sql: &str) -> Result<(), String> {
     let mut conn = db.pool().acquire().await.unwrap();

@@ -1,0 +1,17 @@
+-- no-transaction
+-- Phase 8 (tenant sharding, decision T9): the index the `events` primary key moves to (1102).
+--
+-- Every shard draws `events.seq` from its own sequence, and a moved tenant keeps its numbers,
+-- so a number is unique per tenant, not per shard. This builds the unique index on
+-- `(tenant_id, seq)` without blocking writers; 1102 swaps the primary key onto it.
+--
+-- `CREATE INDEX CONCURRENTLY` cannot run inside a transaction, so this file is marked
+-- `-- no-transaction` (its first line, read by sqlx) and holds this one statement only: a
+-- file of several statements would run as one implicit transaction.
+--
+-- Duration: like 1100, two scans of `events`, typically 10 to 30 seconds per 10 million events on SSD
+-- storage, without blocking reads or writes. Each of its phases first waits for every
+-- transaction older than the build to end, on any table of the database (a long `pg_dump` or
+-- reporting transaction holds it up). If it is interrupted it leaves an invalid index behind;
+-- 1102 then rebuilds it, blocking reads and writes of `events` for that build.
+CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS events_tenant_seq ON events (tenant_id, seq);
