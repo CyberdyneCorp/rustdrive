@@ -15,7 +15,7 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use rustdrive_application::metrics::{Interface, record_cache_lookups, register_interfaces};
 
-use crate::metrics::{HTTP_REQUEST_DURATION, HTTP_REQUESTS};
+use crate::metrics::{HTTP_REQUEST_DURATION, HTTP_REQUESTS, SSE_STREAMS};
 
 /// The `route` of a request no route matched.
 pub const FALLBACK_ROUTE: &str = "fallback";
@@ -51,14 +51,22 @@ impl ServedRole {
     }
 }
 
-/// `router` recording every request under `role`. Apply it last, after every route is merged:
-/// routes added afterwards are not measured. Also exposes the role's throughput counters and
-/// the decision-cache lookups at 0.
-pub fn layer(router: Router, role: ServedRole) -> Router {
+/// Exposes the series of `role` at 0, so a node's first scrape lists them before any traffic:
+/// its throughput counters, the decision-cache lookups and, on the api role, the open SSE
+/// streams. The binary calls it once per role, after installing the recorder.
+pub fn register(role: ServedRole) {
     register_interfaces(role.interfaces());
     // Every role that serves HTTP checks authorization; without a decision cache
     // (`authz.backend = "postgres"`) its lookups stay at 0.
     record_cache_lookups(0, 0);
+    if role == ServedRole::Api {
+        metrics::gauge!(SSE_STREAMS).set(0.0);
+    }
+}
+
+/// `router` recording every request under `role`. Apply it last, after every route is merged:
+/// routes added afterwards are not measured.
+pub fn layer(router: Router, role: ServedRole) -> Router {
     router.layer(middleware::from_fn(move |request: Request, next: Next| {
         record(role, request, next)
     }))
@@ -186,11 +194,39 @@ mod tests {
             1,
         );
         assert!(!text.contains("/v1/files/a"), "no raw paths");
+        assert!(text.contains(HTTP_REQUEST_DURATION), "{text}");
         assert!(
-            text.contains(r#"rustdrive_upload_bytes_total{interface="share"} 0"#),
+            !text.contains("rustdrive_upload_bytes_total"),
+            "layer() registers nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn register_exposes_the_series_of_a_role_at_zero() {
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        register(ServedRole::S3);
+        let text = handle.render();
+        assert!(
+            text.contains(r#"rustdrive_download_bytes_total{interface="s3"} 0"#),
             "{text}"
         );
-        assert!(text.contains(HTTP_REQUEST_DURATION), "{text}");
+        assert!(!text.contains(SSE_STREAMS), "only the api role streams");
+
+        register(ServedRole::Api);
+        let text = handle.render();
+        for line in [
+            r#"rustdrive_upload_bytes_total{interface="share"} 0"#,
+            r#"rustdrive_download_bytes_total{interface="api"} 0"#,
+            "rustdrive_sse_streams 0",
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
+        }
+        assert!(
+            text.contains("rustdrive_authz_cache_requests_total"),
+            "{text}"
+        );
     }
 
     #[test]

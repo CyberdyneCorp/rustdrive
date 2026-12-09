@@ -10,9 +10,8 @@ pub use rustdrive_application::usecases::changes::watch::{WatchHub, WatchSetting
 
 use crate::metrics::SSE_STREAMS;
 
-/// Makes `hub` available to the watch handler, and exposes `rustdrive_sse_streams` at 0.
+/// Makes `hub` available to the watch handler.
 pub fn layer(router: Router, hub: WatchHub) -> Router {
-    metrics::gauge!(SSE_STREAMS).set(0.0);
     router.layer(Extension(hub))
 }
 

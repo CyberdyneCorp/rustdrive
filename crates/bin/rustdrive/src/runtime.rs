@@ -11,6 +11,7 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use rustdrive_application::HealthProbe;
 use rustdrive_application::jobs::SingletonRunner;
+use rustdrive_application::metrics::{Interface, register_interfaces};
 use rustdrive_application::usecases::changes::watch::WatchHub;
 use rustdrive_auth_pyloros::DiscoveryProbe;
 use rustdrive_http::ApiState;
@@ -79,6 +80,7 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
     };
     // Metrics first, so the endpoint is up by the time the roles report ready.
     let metrics = run_metrics(&config, lifecycle.clone()).await?;
+    register_role_metrics(&roles);
     let mut tasks = match &db {
         Some(db) => start_roles(&config, &roles, db, &lifecycle).await?,
         None => JoinSet::new(),
@@ -300,6 +302,26 @@ async fn run_metrics(
             .await
             .context("metrics server")
     })
+}
+
+/// Exposes the series of each served role at 0 once the recorder is installed, so a node's
+/// first scrape lists them before any traffic (phase 7, S12). Worker series are registered by
+/// `wiring::jobs::export_metrics`, which knows the job kinds.
+fn register_role_metrics(roles: &RoleSet) {
+    for role in roles.iter() {
+        let served = match role {
+            Role::Api => ServedRole::Api,
+            Role::S3 => ServedRole::S3,
+            Role::Dav => ServedRole::Dav,
+            Role::Mcp => ServedRole::Mcp,
+            Role::Sites => {
+                register_interfaces(&[Interface::Sites]);
+                continue;
+            }
+            Role::Worker | Role::Hooks => continue,
+        };
+        rustdrive_http::metrics_layer::register(served);
+    }
 }
 
 /// Runs queued jobs and singleton tasks until stopped, then drains (see `worker`), and the
