@@ -370,15 +370,9 @@ async fn exhausted_retries_dead_letter_and_an_admin_requeues_on_any_node() {
     .await;
     assert!(!env.quarantined(&node));
     assert_eq!(env.events("file.created", &node), 1);
-    assert!(
-        env.admin(&a)
-            .list_jobs(&dead)
-            .await
-            .unwrap()
-            .jobs
-            .is_empty()
-    );
+    let still_dead = env.admin(&a).list_jobs(&dead).await.unwrap().jobs;
+    assert_eq!(still_dead.len(), 0, "{still_dead:?}");
     // The requeue is audited.
-    let requeues = env.query("SELECT count(*) FROM events WHERE kind = 'admin.job_requeued'");
-    assert_eq!(requeues, "1");
+    let audited = env.query("SELECT count(*) FROM events WHERE kind = 'admin.job_requeued'");
+    assert_eq!(audited, "1");
 }

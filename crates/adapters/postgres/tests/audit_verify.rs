@@ -576,5 +576,5 @@ async fn a_run_against_the_delayed_replica_verifies_every_chain() {
         assert_eq!(p.verified_seq, signed, "the newest checkpoint of {tenant}");
     }
     assert_eq!(failures.seen(), []);
-    assert!(failed_events(&db).await.is_empty());
+    assert_eq!(failed_events(&db).await.len(), 0);
 }
