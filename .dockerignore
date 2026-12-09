@@ -6,6 +6,7 @@
 !.sqlx
 !crates
 !migrations
+!migrations-catalog
 !wit
 # crypto's crate docs include docs/encryption.md.
 !docs

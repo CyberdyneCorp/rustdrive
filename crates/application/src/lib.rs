@@ -37,6 +37,7 @@ pub mod ports;
 pub mod publishing;
 #[cfg(any(test, feature = "fakes"))]
 pub mod rebac_contract;
+pub mod tenancy;
 pub mod trace_context;
 pub mod uow;
 pub mod usecases;

@@ -30,6 +30,7 @@ pub mod node;
 pub mod rate;
 pub mod rebac;
 pub mod search;
+pub mod shard;
 pub mod sharing;
 pub mod site;
 pub mod tenant;

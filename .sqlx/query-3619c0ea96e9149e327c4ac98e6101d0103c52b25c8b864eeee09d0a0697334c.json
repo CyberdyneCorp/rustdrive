@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT e.seq, e.tenant_id, e.drive_id, e.node_id, e.actor_id, e.kind, e.payload,\n                      e.at\n               FROM audit_pending p\n               JOIN events e ON e.seq = p.event_seq\n               ORDER BY p.event_seq\n               LIMIT $1",
+  "query": "SELECT e.seq, e.tenant_id, e.drive_id, e.node_id, e.actor_id, e.kind, e.payload,\n                      e.at\n               FROM audit_pending p\n               JOIN events e ON e.tenant_id = p.tenant_id AND e.seq = p.event_seq\n               ORDER BY p.event_seq, p.tenant_id\n               LIMIT $1",
   "describe": {
     "columns": [
       {
@@ -108,5 +108,5 @@
       false
     ]
   },
-  "hash": "1c64584f3409195de6b90e8f2b5e0e9b25a898bb005ddffaceecfa1d4192a8f6"
+  "hash": "3619c0ea96e9149e327c4ac98e6101d0103c52b25c8b864eeee09d0a0697334c"
 }

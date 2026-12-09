@@ -8,6 +8,12 @@
 //! start later draw higher numbers, and transactions that write no events are never waited for.
 //! Callers read in the same READ COMMITTED transaction afterwards, so the read's snapshot sees
 //! every committed event up to the watermark.
+//!
+//! **Moved tenants.** A sequence number is unique per tenant, not per database: a tenant moved
+//! from another shard keeps its numbers (`events` is keyed by `(tenant_id, seq)`, migrations
+//! 1100-1104). Its imported rows carry `moved_in`; [`EventReader::read`] returns them (the
+//! change feed spans the move), while [`EventReader::tenants_with_kinds`] skips them, because
+//! the source shard's consumers already acted on them.
 
 use std::time::Duration;
 
@@ -182,7 +188,7 @@ impl EventReader for PgTx {
         let kinds: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
         let tenants = sqlx::query_scalar!(
             "SELECT DISTINCT tenant_id FROM events
-             WHERE seq > $1 AND seq <= $2 AND kind = ANY($3)",
+             WHERE seq > $1 AND seq <= $2 AND kind = ANY($3) AND NOT moved_in",
             after.0,
             up_to.0,
             &kinds as &[&str],
@@ -207,11 +213,12 @@ impl EventReader for PgTx {
     /// Audited events stay until the audit writer has chained them.
     async fn purge_before(&mut self, before: Timestamp, limit: u32) -> Result<u64, AppError> {
         let done = sqlx::query!(
-            r#"DELETE FROM events WHERE seq IN (
-                   SELECT e.seq FROM events e
+            r#"DELETE FROM events WHERE (tenant_id, seq) IN (
+                   SELECT e.tenant_id, e.seq FROM events e
                    WHERE e.at < $1
                      AND (NOT e.audited
-                          OR EXISTS (SELECT 1 FROM audit_log a WHERE a.event_seq = e.seq))
+                          OR EXISTS (SELECT 1 FROM audit_log a
+                                     WHERE a.tenant_id = e.tenant_id AND a.event_seq = e.seq))
                    ORDER BY e.at
                    LIMIT $2)"#,
             before,

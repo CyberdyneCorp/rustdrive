@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT DISTINCT tenant_id FROM events\n             WHERE seq > $1 AND seq <= $2 AND kind = ANY($3)",
+  "query": "SELECT DISTINCT tenant_id FROM events\n             WHERE seq > $1 AND seq <= $2 AND kind = ANY($3) AND NOT moved_in",
   "describe": {
     "columns": [
       {
@@ -26,5 +26,5 @@
       false
     ]
   },
-  "hash": "00b7e2fe07651c81ef64f3b2a8909a58bfca86c11f56297e6928bb17da24c9ea"
+  "hash": "22b04a30e342c2dcb08450cf9e1c33ec2a09a5b6a17ee1348350b205024f1545"
 }
