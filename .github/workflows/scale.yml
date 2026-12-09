@@ -2,9 +2,11 @@ name: Scale
 
 # The nightly multi-node load and chaos run on kind (phase 7, task 5.4; docs/ops/chaos.md). It
 # builds the image from deploy/image/Dockerfile, starts the kind test cluster with its
-# dependencies (scripts/kind_up.sh), installs the chart with the reference topology (3 api,
-# 2 worker pods: deploy/helm/rustdrive/ci/reference.yaml) plus the chaos settings
-# (loadtest/chaos/values.yaml), then runs, against the api Service from inside the cluster:
+# dependencies (KIND_INSTALL=0 scripts/kind_up.sh), installs the chart with the reference
+# topology (3 api, 2 worker pods: deploy/helm/rustdrive/ci/reference.yaml), the kind values
+# (deploy/kind/helm/values.yaml) and the chaos settings (loadtest/chaos/values.yaml), with the test
+# issuer's address as identity issuer and role reader, runs the API smoke test
+# (deploy/kind/smoke.sh, task 4.8), then runs, against the api Service from inside the cluster:
 #
 #   1. the k6 listing and download scenarios with the kind thresholds (loadtest/thresholds/
 #      kind.json: p99 listing < 400 ms, download >= 60 MB/s; decision S18: a regression signal,
@@ -13,6 +15,8 @@ name: Scale
 #      pod, which is then force-deleted mid-chunk, and finished on another;
 #   2b. a rolling restart of the api Deployment under 4 minutes of the mixed scenario
 #      (loadtest/chaos/run.sh restart, task 1.7): not a single 5xx;
+#   2c. `helm upgrade` to a new image tag under half the mixed load (loadtest/chaos/run.sh
+#      upgrade, task 4.4): the migration Job completes before the first new pod, no failed request;
 #   3. the chaos harness (loadtest/chaos/run.sh chaos): mixed load and the upload ledger while an
 #      api pod, a worker pod, the audit.writer holder and a RustFS pod are killed and a kind node
 #      is paused; then zero lost uploads, exactly-once webhooks, audit verify for every tenant
@@ -60,9 +64,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Names of what the run creates on the runner's Docker: prefixed, deleted at the end.
-  KIND_CLUSTER_NAME: rustdrive-p7-scale
-  # scripts/kind_up.sh writes the test issuer's tokens here.
+  # scripts/kind_up.sh creates the cluster `rustdrive-p7` (scripts/kind_down.sh deletes it) and
+  # writes its kubeconfig, the test issuer's tokens (`token`, `admin-token`) and `env` here.
   KIND_STATE_DIR: ${{ github.workspace }}/.compat/kind
   CHAOS_NAMESPACE: rustdrive
   CHAOS_RELEASE: rustdrive
@@ -129,25 +132,34 @@ jobs:
       - name: Start the kind cluster and its dependencies
         id: kind
         run: |
-          scripts/kind_up.sh
-          for token in member admin; do
-            test -s "$KIND_STATE_DIR/$token.token" || { echo "kind_up.sh wrote no $token token" >&2; exit 1; }
+          KIND_INSTALL=0 scripts/kind_up.sh
+          for token in token admin-token; do
+            test -s "$KIND_STATE_DIR/$token" || { echo "kind_up.sh wrote no $token" >&2; exit 1; }
           done
+          # KUBECONFIG (the cluster's own) and the test issuer's URL for the later steps.
+          sed -n 's/^export //p' "$KIND_STATE_DIR/env" >> "$GITHUB_ENV"
       - name: Install the chart (reference topology and chaos settings)
         id: install
         run: |
           kubectl -n "$CHAOS_NAMESPACE" create secret generic rustdrive-p7-chaos \
             --from-literal=pyloros_client_secret="$(openssl rand -hex 16)"
+          # The test issuer signs the tokens and answers the role read in place of Pyloros.
           helm install "$CHAOS_RELEASE" deploy/helm/rustdrive -n "$CHAOS_NAMESPACE" \
-            -f deploy/helm/rustdrive/ci/reference.yaml -f loadtest/chaos/values.yaml \
+            -f deploy/helm/rustdrive/ci/reference.yaml -f deploy/kind/helm/values.yaml \
+            -f loadtest/chaos/values.yaml \
+            --set-string "config.identity.issuer=$RUSTDRIVE_KIND_ISSUER" \
+            --set-string "config.authz.pyloros.url=$RUSTDRIVE_KIND_ISSUER" \
             --wait --timeout 10m
           backend=$(helm get values "$CHAOS_RELEASE" -n "$CHAOS_NAMESPACE" --all -o json | jq -r .config.authz.backend)
           echo "Authorization backend: \`$backend\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: API smoke test and the delayed replica (task 4.8)
+        id: smoke
+        run: deploy/kind/smoke.sh
       - name: Chaos client pod and seed
         id: seed
         env:
-          CHAOS_TOKEN_FILE: ${{ env.KIND_STATE_DIR }}/member.token
-          CHAOS_ADMIN_TOKEN_FILE: ${{ env.KIND_STATE_DIR }}/admin.token
+          CHAOS_TOKEN_FILE: ${{ env.KIND_STATE_DIR }}/token
+          CHAOS_ADMIN_TOKEN_FILE: ${{ env.KIND_STATE_DIR }}/admin-token
           CHAOS_K6: ${{ github.workspace }}/.compat/tools/bin/k6
           CHAOS_RUSTDRIVE: ${{ github.workspace }}/.compat/scale/rustdrive
         run: loadtest/chaos/run.sh up
@@ -180,7 +192,7 @@ jobs:
             timeout 60 bash -c "until curl -fs -o /dev/null http://127.0.0.1:$port/readyz; do sleep 1; done"
           done
           RUSTDRIVE_RESUMABLE_ENDPOINTS=http://127.0.0.1:18081,http://127.0.0.1:18082 \
-          RUSTDRIVE_RESUMABLE_TOKEN=$(cat "$KIND_STATE_DIR/member.token") \
+          RUSTDRIVE_RESUMABLE_TOKEN=$(cat "$KIND_STATE_DIR/token") \
           RUSTDRIVE_RESUMABLE_KILL_CMD="kubectl -n $CHAOS_NAMESPACE delete pod $first --grace-period=0 --force --wait=false" \
             cargo test --locked --release -p rustdrive --test resumable_5gb -- \
             --ignored --exact resumable_upload_finishes_on_another_node_after_a_kill --nocapture \
@@ -189,6 +201,17 @@ jobs:
         id: restart
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
         run: loadtest/chaos/run.sh restart
+      - name: Helm upgrade to a new image tag under half the load (task 4.4)
+        id: upgrade
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        env:
+          CHAOS_UPGRADE_TAG: dev-upgrade
+        run: |
+          # The same binary under a new tag: the upgrade replaces every pod and reruns the
+          # pre-upgrade migration Job.
+          docker tag rustdrive:dev "rustdrive:$CHAOS_UPGRADE_TAG"
+          kind load docker-image --name rustdrive-p7 "rustdrive:$CHAOS_UPGRADE_TAG"
+          loadtest/chaos/run.sh upgrade
       - name: Chaos run
         id: chaos
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}

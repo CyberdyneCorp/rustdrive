@@ -37,8 +37,8 @@ The holder is not stored anywhere (decision S2). `leader.py` asks two sources: t
 
 | Path | What |
 | --- | --- |
-| `run.sh` | The harness on a Kubernetes cluster: `up`, `scenario NAME`, `chaos`, `down` |
-| `kube.sh` | The faults (pod deletions, node pause, holder lookup), sourced by `run.sh` |
+| `run.sh` | The harness on a Kubernetes cluster: `up`, `scenario NAME`, `chaos`, `restart`, `upgrade`, `down` |
+| `kube.sh` | The faults (pod deletions, node pause, holder lookup, rolling restart, `helm upgrade`), sourced by `run.sh` |
 | `local.sh` | The harness against processes on one machine |
 | `lib.sh` | Logging, polling and the fault timeline, shared by both |
 | `in_pod.sh` | What runs inside the client pod: k6 processes and the ledger, detached from `kubectl exec` |
@@ -51,16 +51,28 @@ The holder is not stored anywhere (decision S2). `leader.py` asks two sources: t
 
 ## Run it on a cluster
 
-The cluster runs the chart (`helm install rustdrive deploy/helm/rustdrive -f deploy/helm/rustdrive/ci/reference.yaml -f loadtest/chaos/values.yaml`) with a control-plane node the client pod may run on. `values.yaml` turns on the egress guard's development overrides (the receiver is a plain-HTTP ClusterIP Service), lets the test issuer answer the role read in place of Pyloros, and reads `authz.pyloros.client_secret` from the Secret `rustdrive-p7-chaos` (key `pyloros_client_secret`, any value), which you create first. These are test settings: never deploy them.
+The cluster runs the chart with a control-plane node the client pod may run on. On kind, start the dependencies without the chart (`KIND_INSTALL=0 scripts/kind_up.sh`), then install it with the chaos values and the test issuer's address, as `scale.yml` does:
 
 ```bash
-export CHAOS_TOKEN_FILE=.compat/kind/member.token CHAOS_ADMIN_TOKEN_FILE=.compat/kind/admin.token
+. .compat/kind/env    # KUBECONFIG and RUSTDRIVE_KIND_ISSUER
+kubectl -n rustdrive create secret generic rustdrive-p7-chaos --from-literal=pyloros_client_secret=any
+helm install rustdrive deploy/helm/rustdrive -n rustdrive -f deploy/helm/rustdrive/ci/reference.yaml \
+  -f deploy/kind/helm/values.yaml -f loadtest/chaos/values.yaml \
+  --set-string config.identity.issuer="$RUSTDRIVE_KIND_ISSUER" \
+  --set-string config.authz.pyloros.url="$RUSTDRIVE_KIND_ISSUER" --wait
+```
+
+`values.yaml` turns on the egress guard's development overrides (the receiver is a plain-HTTP ClusterIP Service), lets the test issuer answer the role read in place of Pyloros (hence its URL as `authz.pyloros.url`), and reads `authz.pyloros.client_secret` from the Secret `rustdrive-p7-chaos` (key `pyloros_client_secret`, any value). These are test settings: never deploy them.
+
+```bash
+export CHAOS_TOKEN_FILE=.compat/kind/token CHAOS_ADMIN_TOKEN_FILE=.compat/kind/admin-token
 export CHAOS_K6=.compat/tools/bin/k6            # scripts/fetch_ops_tools.sh k6 (linux-amd64)
 export CHAOS_RUSTDRIVE=.compat/scale/rustdrive  # the image's /usr/local/bin/rustdrive
 loadtest/chaos/run.sh up                # client pod, tools, seed
 loadtest/chaos/run.sh scenario listing  # optional: a k6 scenario with the profile's thresholds
 loadtest/chaos/run.sh chaos
 loadtest/chaos/run.sh restart        # optional: a rolling restart of the API under load
+CHAOS_UPGRADE_TAG=dev-upgrade loadtest/chaos/run.sh upgrade  # optional: helm upgrade under half the load
 loadtest/chaos/run.sh down
 ```
 
@@ -105,7 +117,7 @@ python3 -m unittest discover -s loadtest/chaos -p 'test_*.py'
 
 ## Reports
 
-`CHAOS_OUT` holds `chaos-report.json` (every verdict and `passed`), the verdicts (`ledger-verify.json`, `webhooks.json`, `audit.json`, `faults.json`, `budget.json`), the inputs they came from (`ledger.jsonl`, `ledger-stats.json`, `timeline.jsonl`, `audit.tsv` and `audit.txt`, `mixed.json` and each k6 process's report and log) and the k6 scenario reports of `run.sh scenario`; `run.sh restart` writes `restart/` (`restart.json`, its `mixed.json` and timeline) and exits nonzero when the restart answered a 5xx. `run.sh chaos` prints a summary and exits nonzero when the run failed:
+`CHAOS_OUT` holds `chaos-report.json` (every verdict and `passed`), the verdicts (`ledger-verify.json`, `webhooks.json`, `audit.json`, `faults.json`, `budget.json`), the inputs they came from (`ledger.jsonl`, `ledger-stats.json`, `timeline.jsonl`, `audit.tsv` and `audit.txt`, `mixed.json` and each k6 process's report and log) and the k6 scenario reports of `run.sh scenario`; `run.sh restart` writes `restart/` (`restart.json`, its `mixed.json` and timeline) and exits nonzero when a request failed during the restart. `run.sh upgrade` does the same in `upgrade/` (`upgrade.json`) for `helm upgrade --reuse-values --set-string image.tag=$CHAOS_UPGRADE_TAG` under the mixed scenario at half its virtual users (task 4.4); its `rollout-upgrade` event also fails when the pre-upgrade migration Job's `Completed` event is missing or later than the first api pod of the new tag. The tag must name an image the nodes already have (`kind load docker-image`). `run.sh chaos` prints a summary and exits nonzero when the run failed:
 
 ```text
 chaos run: FAILED
@@ -118,7 +130,7 @@ chaos run: FAILED
 
 ## The nightly run
 
-`.github/workflows/scale.yml` runs at 01:43 UTC and on demand (`faults` and `upload_bytes` inputs). It builds the runtime and test-tools images, starts kind with `scripts/kind_up.sh` (cluster `rustdrive-p7-scale`), installs the chart, runs the listing and download scenarios with the kind thresholds, a 1 GiB resumable upload that starts on one API pod, which is force-deleted mid-chunk, and finishes on another (`resumable_5gb.rs` through two `kubectl port-forward`s), the rolling restart (`run.sh restart`), and the chaos run with all five faults. Every report is in the `scale-reports` artifact, and the step summary lists each step's outcome and the chaos verdicts, so a red run names the step that failed. The cluster is deleted at the end (`scripts/kind_down.sh`). The nightly cluster always runs the `postgres` authorization backend (`ci/reference.yaml`; kind has no Pyloros, and the `PYLOROS_READ_TOKEN` secret is not read), and the summary prints the backend read from the release.
+`.github/workflows/scale.yml` runs at 01:43 UTC and on demand (`faults` and `upload_bytes` inputs). It builds the runtime and test-tools images, starts kind with `KIND_INSTALL=0 scripts/kind_up.sh` (cluster `rustdrive-p7`), installs the chart as above, runs the API smoke test (`deploy/kind/smoke.sh`, which also checks the replica), the listing and download scenarios with the kind thresholds, a 1 GiB resumable upload that starts on one API pod, which is force-deleted mid-chunk, and finishes on another (`resumable_5gb.rs` through two `kubectl port-forward`s), the rolling restart (`run.sh restart`), a `helm upgrade` to the same image under the tag `dev-upgrade` (`run.sh upgrade`), and the chaos run with all five faults. Every report is in the `scale-reports` artifact, and the step summary lists each step's outcome and the chaos verdicts, so a red run names the step that failed. The cluster is deleted at the end (`scripts/kind_down.sh`). The nightly cluster always runs the `postgres` authorization backend (`ci/reference.yaml`; kind has no Pyloros, and the `PYLOROS_READ_TOKEN` secret is not read), and the summary prints the backend read from the release.
 
 On pull requests that touch the harness, the same workflow runs only its `harness` job: the unit tests and `shellcheck`.
 

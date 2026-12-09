@@ -5,6 +5,8 @@
 #   loadtest/chaos/run.sh scenario NAME      a k6 scenario (listing, download) with the profile
 #   loadtest/chaos/run.sh chaos              mixed load + ledger + faults, then the verdicts
 #   loadtest/chaos/run.sh restart            mixed load and a rolling restart of the API: no 5xx
+#   loadtest/chaos/run.sh upgrade            half the mixed load and `helm upgrade` to
+#                                            CHAOS_UPGRADE_TAG: no failed request, migration first
 #   loadtest/chaos/run.sh down               removes the client pod and its Service
 #
 # `chaos` runs k6's mixed scenario and the upload ledger (ledger.py) in the client pod while it
@@ -198,16 +200,16 @@ chaos() {
   report
 }
 
-# restart_under_load: the rollout, only while the mixed load runs, and a `load-outlasted-rollout`
-# event saying whether the load still ran once the rollout had completed (a slow rollout that
-# restarts its last pods after k6 stopped proves nothing).
-restart_under_load() {
+# fault_under_load FAULT: FAULT (rollout or upgrade), only while the mixed load runs, and a
+# `load-outlasted-rollout` event saying whether the load still ran once the fault had completed
+# (a slow rollout that restarts its last pods after k6 stopped proves nothing).
+fault_under_load() {
   if in_client_done mixed; then
-    chaos_log "rollout skipped, the mixed load has ended"
-    chaos_event rollout-api false under_load false
+    chaos_log "$1 skipped, the mixed load has ended"
+    chaos_event "rollout-$1" false under_load false
     return
   fi
-  chaos_fault rollout
+  chaos_fault "$1"
   if in_client_done mixed; then
     chaos_event load-outlasted-rollout false under_load false
   else
@@ -215,24 +217,41 @@ restart_under_load() {
   fi
 }
 
-# restart: a rolling restart of the API Deployment under the mixed scenario alone (task 1.7), for
-# CHAOS_RESTART_LOAD (4m) with the profile's load; passes only without a single failed request.
-restart() {
-  local out=$CHAOS_OUT/restart pod_profile=/work/out/restart-profile.json
+# under_mixed NAME FILTER FAULT: the mixed scenario alone for CHAOS_RESTART_LOAD (4m), with the
+# profile passed through the jq FILTER, and FAULT injected while it runs; passes only without a
+# single failed request (verdict.py restart, CHAOS_OUT/NAME/NAME.json).
+under_mixed() {
+  local name=$1 filter=$2 fault=$3 out=$CHAOS_OUT/$1 pod_profile=/work/out/$1-profile.json
   mkdir -p "$out"
   rm -f "$CHAOS_EVENTS"
   chaos_until "${CHAOS_RECOVERY_SECONDS:-300}" chaos_cluster_recovered || chaos_fail "the release is not ready"
-  jq --arg load "${CHAOS_RESTART_LOAD:-4m}" '.load.mixed.duration = $load' "$profile" |
+  jq --arg load "${CHAOS_RESTART_LOAD:-4m}" ".load.mixed.duration = \$load | $filter" "$profile" |
     in_client sh -c "cat > $pod_profile"
   in_client env CHAOS_PROFILE="$pod_profile" bash /work/repo/loadtest/chaos/in_pod.sh mixed "$api" "$parts"
   sleep "${CHAOS_WARMUP_SECONDS:-60}"
-  restart_under_load
+  fault_under_load "$fault"
   chaos_log "waiting for the mixed scenario to end"
   chaos_until "${CHAOS_MIXED_TIMEOUT:-3600}" in_client_done mixed || chaos_log "the mixed scenario did not end"
   collect
   cp "$CHAOS_OUT/mixed.json" "$CHAOS_EVENTS" "$out/" 2> /dev/null || true
   python3 -I "$chaos_dir/verdict.py" restart --k6 "$out/mixed.json" --events "$CHAOS_EVENTS" \
-    --out "$out/restart.json"
+    --out "$out/$name.json"
+}
+
+# restart: a rolling restart of the API Deployment under the profile's mixed load (task 1.7).
+restart() {
+  under_mixed restart . rollout
+}
+
+# The mixed load at half its virtual users (task 4.4: 50% of the kind profile).
+HALF_LOAD='.load.mixed |= with_entries(if (.key | endswith("_vus")) then .value = ((.value / 2) | ceil) else . end)'
+
+# upgrade: `helm upgrade` to CHAOS_UPGRADE_TAG (an image already loaded into the nodes) under
+# half the profile's mixed load (task 4.4): no failed request, and the pre-upgrade migration Job
+# completed before the first new api pod was created (kube.sh chaos_upgrade).
+upgrade() {
+  : "${CHAOS_UPGRADE_TAG:?set CHAOS_UPGRADE_TAG}"
+  under_mixed upgrade "$HALF_LOAD" upgrade
 }
 
 down() {
@@ -245,9 +264,10 @@ case ${1:-} in
   scenario) scenario "${2:?scenario name}" ;;
   chaos) chaos ;;
   restart) restart ;;
+  upgrade) upgrade ;;
   down) down ;;
   *)
-    sed -n '2,9p' "$0" >&2
+    sed -n '2,11p' "$0" >&2
     exit 64
     ;;
 esac
