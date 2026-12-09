@@ -19,7 +19,7 @@
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::JobQueue;
-use rustdrive_application::ports::job_queue::{Claim, Job, JobKey, JobState, NewJob};
+use rustdrive_application::ports::job_queue::{Claim, Job, JobKey, JobState, KindStats, NewJob};
 use rustdrive_application::ports::page::{Page, PageCursor, PageRequest};
 use rustdrive_application::trace_context;
 use rustdrive_domain::{JobId, TenantId, Timestamp};
@@ -388,6 +388,44 @@ impl JobQueue for PgTx {
             items: jobs,
             next: next.flatten(),
         })
+    }
+
+    /// One grouped scan of the unfinished and dead jobs (the queue metrics refresh it at most
+    /// every 15 s per worker node).
+    async fn stats(&mut self, now: Timestamp) -> Result<Vec<KindStats>, AppError> {
+        let rows = sqlx::query!(
+            r#"SELECT kind AS "kind!",
+                      count(*) FILTER (WHERE (state = 'queued' AND run_at <= $1)
+                                          OR (state = 'running' AND locked_until < $1))
+                          AS "ready!",
+                      min(CASE WHEN state = 'queued' THEN run_at ELSE locked_until END)
+                          FILTER (WHERE (state = 'queued' AND run_at <= $1)
+                                     OR (state = 'running' AND locked_until < $1))
+                          AS oldest_ready,
+                      count(*) FILTER (WHERE state = 'running' AND locked_until >= $1)
+                          AS "running!",
+                      count(*) FILTER (WHERE state = 'dead') AS "dead!"
+               FROM jobs
+               WHERE state IN ('queued', 'running', 'dead')
+               GROUP BY kind
+               ORDER BY kind"#,
+            now,
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        let count = |n: i64| u64::try_from(n).unwrap_or(0);
+        Ok(rows
+            .into_iter()
+            .map(|row| KindStats {
+                kind: row.kind,
+                ready: count(row.ready),
+                oldest_ready: row.oldest_ready,
+                running: count(row.running),
+                dead: count(row.dead),
+            })
+            .filter(|s| s.ready + s.running + s.dead > 0)
+            .collect())
     }
 
     async fn requeue(

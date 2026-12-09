@@ -18,7 +18,7 @@ use rustdrive_application::ErrorCode;
 use rustdrive_application::usecases::upload::{self as uc, Chunk, CreateUpload, Progress};
 use rustdrive_domain::{CHUNK_MULTIPLE, NodeId, UploadId};
 
-use super::files_upload::{counted, mime_type};
+use super::files_upload::{Interface, counted, mime_type};
 use super::prelude::*;
 use crate::state::AppState;
 
@@ -155,7 +155,7 @@ pub(crate) async fn append_chunk(
             upload: UploadId::from_uuid(id),
             offset: number(&headers, tus::UPLOAD_OFFSET)?,
             len: number(&headers, CONTENT_LENGTH.as_str())?,
-            body: counted(body),
+            body: counted(Interface::Api, body),
         };
         Ok::<_, ApiError>(uc::append_chunk(&app.services, &ctx, chunk).await?)
     };

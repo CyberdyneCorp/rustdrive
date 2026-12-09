@@ -458,3 +458,27 @@ async fn extra_routes_carry_the_headers_too() {
         .is_err()
     );
 }
+
+/// Phase 7 (S12): a served file counts its bytes in
+/// `rustdrive_download_bytes_total{interface="sites"}`; a HEAD moves no body and counts nothing.
+#[tokio::test]
+async fn served_bytes_count_in_the_sites_download_series() {
+    let f = publish(&site_files(), Options::default()).await;
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    // `#[tokio::test]` runs on one thread, so the response body streams into this recorder.
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let series = r#"rustdrive_download_bytes_total{interface="sites"} "#;
+    let counted = || {
+        let text = handle.render();
+        let value = text.lines().find_map(|l| l.strip_prefix(series));
+        value.map(|v| v.trim().parse::<usize>().unwrap())
+    };
+
+    let head = send(&f.app, "HEAD", "blog.sites.localhost", "/", &[]).await;
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_eq!(counted().unwrap_or(0), 0, "HEAD counts nothing");
+
+    assert_eq!(body(get(&f.app, "/").await).await.as_bytes(), INDEX);
+    assert_eq!(counted(), Some(INDEX.len()));
+}

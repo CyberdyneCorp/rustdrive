@@ -10,9 +10,12 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use rustdrive_application::HealthProbe;
+use rustdrive_application::jobs::SingletonRunner;
+use rustdrive_application::metrics::{Interface, register_interfaces};
 use rustdrive_application::usecases::changes::watch::WatchHub;
 use rustdrive_auth_pyloros::DiscoveryProbe;
 use rustdrive_http::ApiState;
+use rustdrive_http::metrics_layer::ServedRole;
 use rustdrive_postgres::Database;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -77,6 +80,7 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
     };
     // Metrics first, so the endpoint is up by the time the roles report ready.
     let metrics = run_metrics(&config, lifecycle.clone()).await?;
+    register_role_metrics(&roles);
     let mut tasks = match &db {
         Some(db) => start_roles(&config, &roles, db, &lifecycle).await?,
         None => JoinSet::new(),
@@ -101,6 +105,7 @@ async fn open_database(
     }
     let db = wiring::postgres::database(config)?;
     check_schema(&db, migrate_on_start).await?;
+    wiring::postgres::export_pool_metrics(&db, "primary");
     Ok(Some(db))
 }
 
@@ -272,6 +277,7 @@ async fn run_api(
         Some(cors) => app.layer(cors),
         None => app,
     };
+    let app = rustdrive_http::metrics_layer::layer(app, ServedRole::Api);
     Ok(async move {
         rustdrive_http::serve(listener, app, lifecycle.stopped())
             .await
@@ -298,19 +304,43 @@ async fn run_metrics(
     })
 }
 
+/// Exposes the series of each served role at 0 once the recorder is installed, so a node's
+/// first scrape lists them before any traffic (phase 7, S12). Worker series are registered by
+/// `wiring::jobs::export_metrics`, which knows the job kinds.
+fn register_role_metrics(roles: &RoleSet) {
+    for role in roles.iter() {
+        let served = match role {
+            Role::Api => ServedRole::Api,
+            Role::S3 => ServedRole::S3,
+            Role::Dav => ServedRole::Dav,
+            Role::Mcp => ServedRole::Mcp,
+            Role::Sites => {
+                register_interfaces(&[Interface::Sites]);
+                continue;
+            }
+            Role::Worker | Role::Hooks => continue,
+        };
+        rustdrive_http::metrics_layer::register(served);
+    }
+}
+
 /// Runs queued jobs and singleton tasks until stopped, then drains (see `worker`), and the
-/// audit chain writer (decision A3), which takes its own singleton lock on every tick.
+/// audit chain writer (decision A3), a singleton of its own (`audit.writer`).
 fn run_worker(
     config: &Config,
     db: &Database,
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
     let runner = Arc::new(wiring::jobs::runner(config, db)?);
+    wiring::jobs::export_metrics(&runner, db);
     let lock = wiring::jobs::singleton_lock(config, runner.registry().singletons().len())?;
     let settings = wiring::jobs::loop_settings(config);
-    let writer = wiring::audit::audit_writer(config, lock.clone(), wiring::kms::kms(config))
-        .context("audit chain writer")?;
-    let writer_interval = Duration::from_millis(config.jobs.poll_interval_ms);
+    let writer = wiring::audit::WriterTask {
+        writer: wiring::audit::audit_writer(config, lock.clone(), wiring::kms::kms(config))
+            .context("audit chain writer")?,
+        interval: Duration::from_millis(config.jobs.poll_interval_ms),
+    };
+    let writer = SingletonRunner::new(lock.clone(), Arc::new(writer));
     let worker_id = &runner.settings().worker_id;
     let ipfs_heartbeat = wiring::ipfs_node::IpfsHeartbeatLoop::new(config, db, worker_id);
     let hold = ipfs_heartbeat.as_ref().map_or_else(
@@ -328,7 +358,7 @@ fn run_worker(
         tokio::join!(
             crate::worker::run(runner, lock, settings, hold, stop.clone()),
             wiring::ipfs_node::run_heartbeat(ipfs_heartbeat.as_ref(), stop.clone()),
-            wiring::audit::run_writer(writer, writer_interval, stop),
+            crate::worker::run_singleton(writer, crate::worker::Hold::none(), stop),
         );
         // Only once the drained jobs are done: a draining worker still counts.
         wiring::ipfs_node::forget_heartbeat(ipfs_heartbeat.as_ref()).await;

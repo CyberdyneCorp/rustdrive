@@ -91,7 +91,11 @@ pub(crate) async fn watch_changes(
     let positions = positions.map(|Extension(Positions(p))| p);
     Ok((
         headers,
-        Sse::new(messages(stream, Signer { app, tokens, ctx }, positions)),
+        Sse::new(crate::watch::counted(messages(
+            stream,
+            Signer { app, tokens, ctx },
+            positions,
+        ))),
     )
         .into_response())
 }

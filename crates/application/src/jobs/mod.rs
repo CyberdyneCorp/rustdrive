@@ -8,6 +8,7 @@
 //! - [`SingletonTask`] and [`SingletonRunner`]: periodic tasks that run on one node at a time
 //!   through the [`SingletonLock`](crate::ports::SingletonLock) port.
 //! - [`admin`]: list jobs and requeue dead ones (`drive.admin.jobs`).
+//! - [`metrics`]: queue gauges, outcome counters and the singleton-held gauge (phase 7).
 //!
 //! Use cases enqueue follow-up work with `tx.jobs().enqueue(..)` in the transaction of the
 //! change that causes it.
@@ -15,6 +16,7 @@
 pub mod admin;
 pub mod backoff;
 pub mod handler;
+pub mod metrics;
 pub mod pending;
 pub mod registry;
 pub mod runner;

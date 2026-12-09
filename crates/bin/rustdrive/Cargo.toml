@@ -68,6 +68,9 @@ figment = { workspace = true, features = ["test", "toml", "env"] }
 futures.workspace = true
 # The listing perf budget (tests/listing_perf.rs) drives the router in process.
 http-body-util.workspace = true
+# The worker's singleton-held gauge test records into a local Prometheus recorder.
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
 reqwest.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
 rustdrive-client.workspace = true

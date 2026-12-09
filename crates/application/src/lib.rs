@@ -12,6 +12,7 @@
 //! - `fakes` (feature `fakes`): in-memory implementations of every port.
 //! - `rebac_contract` (feature `fakes`): the contract suite every `RebacPort` adapter passes.
 //! - [`credentials`]: who an S3 or WebDAV credential acts as (phase 4a).
+//! - [`metrics`]: Prometheus metric names and recorders shared by the interfaces (phase 7).
 //! - [`webhooks`]: webhook signing secrets (phase 5).
 //! - [`publishing`]: what IPFS and Arweave ports may carry (phase 6, decision C27);
 //!   [`confirmations`]: two-step confirmation tokens (C8); [`ipfs`]: the local CID builder.
@@ -30,6 +31,7 @@ pub mod error;
 pub mod ipfs;
 pub mod jobs;
 pub mod metadata_schemas;
+pub mod metrics;
 pub mod outbox;
 pub mod ports;
 pub mod publishing;

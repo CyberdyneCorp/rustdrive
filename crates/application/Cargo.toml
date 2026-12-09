@@ -40,9 +40,13 @@ getrandom.workspace = true
 # Adopted by the `SchemaValidator` adapter (W2-SCHEMAS); locked here so parallel streams do not
 # edit Cargo.lock.
 jsonschema.workspace = true
+# Prometheus metrics of the core (phase 7, S12): the facade only; the binary installs the exporter.
+metrics.workspace = true
 
 [dev-dependencies]
 standardwebhooks.workspace = true
+# Renders what the metrics tests recorded.
+metrics-exporter-prometheus.workspace = true
 # The reference verifier reads `http` headers.
 http.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

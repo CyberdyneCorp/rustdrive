@@ -14,6 +14,7 @@ mod error;
 mod extract;
 mod health;
 pub mod metrics;
+pub mod metrics_layer;
 mod middleware;
 mod openapi;
 mod problem;

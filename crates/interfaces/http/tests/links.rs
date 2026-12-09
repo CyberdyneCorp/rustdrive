@@ -275,10 +275,18 @@ async fn downloads_stream_the_file_until_the_cap() {
             .await,
     );
     let path = format!("/v1/s/{t}/content?nodeId={}", api.report.id);
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    // `#[tokio::test]` runs on one thread, so the body streams into this recorder.
+    let guard = metrics::set_default_local_recorder(&recorder);
 
     let reply = api.public(&path, "198.51.100.1", &[]).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
     assert_eq!(reply.body, b"quarterly numbers");
+    drop(guard);
+    // Phase 7 (S12): link downloads count in the `share` series.
+    let line = r#"rustdrive_download_bytes_total{interface="share"} 17"#;
+    assert!(handle.render().lines().any(|l| l == line), "{line}");
     assert!(
         reply.headers["content-disposition"]
             .to_str()

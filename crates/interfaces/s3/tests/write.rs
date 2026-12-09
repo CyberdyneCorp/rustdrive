@@ -379,6 +379,24 @@ async fn a_folder_marker_is_an_empty_folder() {
     );
 }
 
+/// Phase 7 (S12): `PutObject` counts the body in `rustdrive_upload_bytes_total{interface="s3"}`;
+/// a server-side copy moves no client bytes and counts nothing.
+#[tokio::test]
+async fn put_object_counts_its_body_in_the_s3_upload_series() {
+    let h = harness().await;
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    // `#[tokio::test]` runs on one thread, so the request body streams into this recorder.
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    put(&h, "/personal/a.txt", &[], &[7; 1000]).await;
+    let headers = [("x-amz-copy-source", "/personal/a.txt")];
+    let answer = put(&h, "/personal/b.txt", &headers, b"").await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let text = handle.render();
+    let line = r#"rustdrive_upload_bytes_total{interface="s3"} 1000"#;
+    assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
+}
+
 #[tokio::test]
 async fn copy_object_reuses_the_source_blob() {
     let h = harness().await;
