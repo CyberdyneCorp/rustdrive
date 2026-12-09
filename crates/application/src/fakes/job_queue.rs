@@ -75,6 +75,15 @@ fn claimable(job: &Job, now: Timestamp) -> bool {
     }
 }
 
+/// Since when a claimable job has waited: its `run_at`, or for a running job whose lease
+/// expired, the lease's end.
+fn ready_since(job: &Job) -> Timestamp {
+    match job.state {
+        JobState::Running => job.locked_until.unwrap_or(job.run_at),
+        _ => job.run_at,
+    }
+}
+
 #[async_trait]
 impl JobQueue for FakeTx {
     async fn enqueue(&mut self, job: &NewJob) -> Result<JobId, AppError> {
@@ -223,7 +232,7 @@ impl JobQueue for FakeTx {
     async fn stats(&mut self, now: Timestamp) -> Result<Vec<KindStats>, AppError> {
         let mut by_kind: BTreeMap<String, KindStats> = BTreeMap::new();
         for job in self.state().jobs.jobs.values() {
-            let ready = job.state == JobState::Queued && job.run_at <= now;
+            let ready = claimable(job, now);
             let running = holds_lease(job, now);
             let dead = job.state == JobState::Dead;
             if !(ready || running || dead) {
@@ -239,9 +248,9 @@ impl JobQueue for FakeTx {
                     dead: 0,
                 });
             if ready {
+                let since = ready_since(job);
                 stats.ready += 1;
-                stats.oldest_ready =
-                    Some(stats.oldest_ready.map_or(job.run_at, |t| t.min(job.run_at)));
+                stats.oldest_ready = Some(stats.oldest_ready.map_or(since, |t| t.min(since)));
             }
             stats.running += u64::from(running);
             stats.dead += u64::from(dead);

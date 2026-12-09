@@ -1,0 +1,56 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kind AS \"kind!\",\n                      count(*) FILTER (WHERE (state = 'queued' AND run_at <= $1)\n                                          OR (state = 'running' AND locked_until < $1))\n                          AS \"ready!\",\n                      min(CASE WHEN state = 'queued' THEN run_at ELSE locked_until END)\n                          FILTER (WHERE (state = 'queued' AND run_at <= $1)\n                                     OR (state = 'running' AND locked_until < $1))\n                          AS oldest_ready,\n                      count(*) FILTER (WHERE state = 'running' AND locked_until >= $1)\n                          AS \"running!\",\n                      count(*) FILTER (WHERE state = 'dead') AS \"dead!\"\n               FROM jobs\n               WHERE state IN ('queued', 'running', 'dead')\n               GROUP BY kind\n               ORDER BY kind",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ready!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "oldest_ready",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "running!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "dead!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "8c585a4684ac2422a522be493f67afe163982fb1d27c932c8baec11e2896f75a"
+}

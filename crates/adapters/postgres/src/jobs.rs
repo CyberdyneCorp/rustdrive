@@ -387,8 +387,13 @@ impl JobQueue for PgTx {
     async fn stats(&mut self, now: Timestamp) -> Result<Vec<KindStats>, AppError> {
         let rows = sqlx::query!(
             r#"SELECT kind AS "kind!",
-                      count(*) FILTER (WHERE state = 'queued' AND run_at <= $1) AS "ready!",
-                      min(run_at) FILTER (WHERE state = 'queued' AND run_at <= $1) AS oldest_ready,
+                      count(*) FILTER (WHERE (state = 'queued' AND run_at <= $1)
+                                          OR (state = 'running' AND locked_until < $1))
+                          AS "ready!",
+                      min(CASE WHEN state = 'queued' THEN run_at ELSE locked_until END)
+                          FILTER (WHERE (state = 'queued' AND run_at <= $1)
+                                     OR (state = 'running' AND locked_until < $1))
+                          AS oldest_ready,
                       count(*) FILTER (WHERE state = 'running' AND locked_until >= $1)
                           AS "running!",
                       count(*) FILTER (WHERE state = 'dead') AS "dead!"

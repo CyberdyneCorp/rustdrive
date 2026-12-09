@@ -253,6 +253,26 @@ mod tests {
         assert_eq!(got.value(JOBS_RUNNING, &[("kind", "idle")]), Some(0.0));
     }
 
+    /// A job left running by a crashed worker is claimable once its lease ends: the gauges
+    /// count it as ready, waiting since the lease ended, not as an empty queue.
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_lease_counts_as_ready_since_it_ended() {
+        let world = FakeWorld::new();
+        let gauges = gauges(&world);
+        let r = runner(&world, Arc::new(RecordingHandler::new("k")));
+        let ((), got) = recorded(async {
+            enqueue(&world, "k", 3).await;
+            r.claim().await.unwrap().unwrap();
+            world.clock.advance(Duration::from_secs(30 + 20));
+            gauges.refresh().await.unwrap();
+        })
+        .await;
+        let kind = [("kind", "k")];
+        assert_eq!(got.value(JOBS_READY, &kind), Some(1.0));
+        assert_eq!(got.value(JOBS_RUNNING, &kind), Some(0.0));
+        assert_eq!(got.value(JOBS_OLDEST_READY, &kind), Some(20.0));
+    }
+
     #[tokio::test]
     async fn the_held_gauge_and_registered_outcomes() {
         let ((), got) = recorded(async {

@@ -98,9 +98,10 @@ pub struct KindLimit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KindStats {
     pub kind: String,
-    /// Queued and due.
+    /// Claimable: queued and due, or running under an expired lease (its worker died).
     pub ready: u64,
-    /// The `run_at` of the oldest ready job.
+    /// Since when the oldest ready job has waited: its `run_at`, or the end of an expired
+    /// lease.
     pub oldest_ready: Option<Timestamp>,
     /// Running under a lease that has not expired.
     pub running: u64,

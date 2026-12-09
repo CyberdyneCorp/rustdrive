@@ -5351,6 +5351,8 @@ dependencies = [
  "axum",
  "futures",
  "http-body-util",
+ "metrics",
+ "metrics-exporter-prometheus",
  "rustdrive-application",
  "rustdrive-domain",
  "tokio",

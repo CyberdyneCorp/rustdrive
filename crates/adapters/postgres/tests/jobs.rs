@@ -655,8 +655,9 @@ async fn advisory_locks_of_jobs_and_singletons_do_not_block_each_other() {
     assert!(job.is_some());
 }
 
-/// The queue metrics' grouped scan (phase 7, S12): ready and due, running under a live lease,
-/// dead; future, succeeded and expired-lease jobs count nowhere.
+/// The queue metrics' grouped scan (phase 7, S12): ready (due, or under an expired lease, as
+/// `claim` sees them), running under a live lease, dead; future and succeeded jobs count
+/// nowhere.
 #[tokio::test]
 async fn stats_group_ready_running_and_dead_jobs_by_kind_across_tenants() {
     let Some((db, _)) = fresh_db(4).await else {
@@ -705,8 +706,13 @@ async fn stats_group_ready_running_and_dead_jobs_by_kind_across_tenants() {
     let busy = get("busy");
     assert_eq!(
         (busy.ready, busy.running, busy.dead),
-        (0, 1, 0),
-        "the expired lease is not running"
+        (1, 1, 0),
+        "the expired lease is claimable work again, not running"
+    );
+    assert_eq!(
+        busy.oldest_ready.map(Timestamp::unix_timestamp),
+        Some(now.unix_timestamp()),
+        "it has waited since its lease ended"
     );
     let doomed = get("doomed");
     assert_eq!((doomed.ready, doomed.running, doomed.dead), (0, 0, 1));
