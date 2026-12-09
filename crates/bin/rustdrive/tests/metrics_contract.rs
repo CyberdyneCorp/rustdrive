@@ -31,7 +31,7 @@ use support::node::{Cluster, Node, TestDatabase};
 const CONTRACT: &str = include_str!("../../../../deploy/observability/metrics.yaml");
 
 /// Owners whose metrics are recorded on this branch.
-const LANDED: &[&str] = &["phase-5", "W2-METRICS"];
+const LANDED: &[&str] = &["phase-5", "W2-METRICS", "W2-GC-HOLDS"];
 
 /// One metric of the contract, as far as this test needs it.
 #[derive(Debug, Default)]

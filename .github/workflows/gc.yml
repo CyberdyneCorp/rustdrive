@@ -87,6 +87,15 @@ jobs:
             reconciliation_deletes_old_orphans_reports_missing_objects_and_spares_uploads
           scripts/run_named_tests.sh --require RUSTDRIVE_CONFORMANCE_ENDPOINT rustdrive-rustfs blob_gc \
             gc_and_reconciliation_against_the_backend
+      - name: Holds over the phase-6 tables (task 2.2, S11)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive-postgres blob_gc_holds \
+            a_published_snapshot_keeps_a_deleted_files_blob_and_the_site_still_serves_it \
+            pins_being_made_archives_pending_and_site_snapshots_hold_their_blobs \
+            a_hold_released_later_lets_the_next_pass_collect_the_blob \
+            the_holds_need_a_postgres_transaction \
+            the_hold_lookups_have_their_partial_indexes \
+            a_pass_counts_revivals_from_the_trigger
       - name: Fake-backed GC tests (every interleaving, each new-blob path)
         run: cargo test --locked -p rustdrive-application --lib content::gc
       - name: RustFS logs
