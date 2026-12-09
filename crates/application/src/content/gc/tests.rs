@@ -940,6 +940,51 @@ async fn a_pass_counts_the_revivals_since_the_previous_pass() {
     assert_eq!(off.run_once().await.unwrap().revived, 0);
 }
 
+/// Fails the first check, then holds nothing.
+#[derive(Debug, Default)]
+struct FailOnce(AtomicBool);
+
+#[async_trait]
+impl BlobHolds for FailOnce {
+    async fn held(
+        &self,
+        _tx: &mut dyn Tx,
+        _tenant: TenantId,
+        _blob_ids: &[BlobId],
+    ) -> Result<HashSet<BlobId>, AppError> {
+        if self.0.swap(true, Ordering::SeqCst) {
+            Ok(HashSet::new())
+        } else {
+            Err(AppError::unavailable("holds down"))
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_pass_leaves_its_revivals_to_the_next_one() {
+    let env = env().await;
+    let gc = BlobGc::new(deps_with(
+        &env.world,
+        GcMode::DryRun,
+        Arc::new(FailOnce::default()),
+    ));
+    let revived = seed(&env.world, 1, "t/a/1", 1, true).await;
+    release(&env.world, revived.id, 1).await;
+    env.world.clock.advance(DAY);
+    let mut tx = env.world.uow.begin().await.unwrap();
+    tx.blobs()
+        .add_refs(env.world.tenant(), revived.id, 1)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let candidate = seed(&env.world, 2, "t/a/2", 1, true).await;
+    release(&env.world, candidate.id, 1).await;
+    env.world.clock.advance(8 * DAY);
+
+    assert!(gc.run_once().await.is_err(), "the holds check fails");
+    assert_eq!(gc.run_once().await.unwrap().revived, 1);
+}
+
 #[tokio::test]
 async fn the_gc_metrics_follow_each_pass() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();

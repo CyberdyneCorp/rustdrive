@@ -5,7 +5,7 @@
 //! names the same key, and deletes the row. A crash after the object delete leaves the row
 //! `collecting` for the next pass; deleting a missing object again succeeds.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -25,8 +25,8 @@ const INTERVAL: Duration = Duration::from_mins(5);
 #[derive(Debug)]
 pub struct BlobGc {
     deps: GcDeps,
-    /// Where the next pass starts counting revivals: the previous pass on this node, or the
-    /// node's start. A node that takes the lock over may count again the revivals the
+    /// Where the next pass starts counting revivals: the previous finished pass on this node,
+    /// or the node's start. A node that takes the lock over may count again the revivals the
     /// previous holder counted since then.
     revivals_from: Mutex<Timestamp>,
 }
@@ -75,27 +75,25 @@ impl BlobGc {
                 None => true,
             };
             if after.is_none() || !still_held {
+                *self.revivals_from() = now;
                 report.record();
                 return Ok(report);
             }
         }
     }
 
-    /// The blobs revived since the previous pass, up to `now`.
+    /// The blobs revived since the previous finished pass, up to `now`. A pass that fails
+    /// leaves the window open, so the next one counts them.
     async fn revivals(&self, now: Timestamp) -> Result<u64, AppError> {
-        let from = *self
-            .revivals_from
+        let from = *self.revivals_from();
+        let mut tx = self.deps.uow.begin().await?;
+        tx.blobs().revived_between(from, now).await
+    }
+
+    fn revivals_from(&self) -> MutexGuard<'_, Timestamp> {
+        self.revivals_from
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let revived = {
-            let mut tx = self.deps.uow.begin().await?;
-            tx.blobs().revived_between(from, now).await?
-        };
-        *self
-            .revivals_from
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = now;
-        Ok(revived)
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
