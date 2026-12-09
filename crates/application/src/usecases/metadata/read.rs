@@ -1,8 +1,12 @@
 //! Read one namespace's document, or every document of a node.
+//!
+//! Pure reads: after the access check (on the primary) they run in a read transaction at the
+//! request's consistency, so they may read a replica (phase 7, decision S7).
 
 use rustdrive_domain::{Access, MetadataEntry, NodeId, Scope};
 
 use super::{load_node, parse_namespace};
+use crate::consistency;
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::usecases::{Services, access};
@@ -22,9 +26,10 @@ pub async fn get_metadata(
     if namespace.is_virtual() {
         return Err(AppError::not_found());
     }
-    let mut tx = s.uow.begin().await?;
-    load_node(tx.as_mut(), ctx.tenant, node).await?;
-    tx.metadata()
+    let mut read = s.uow.begin_read(consistency::current()).await?;
+    load_node(read.repos(), ctx.tenant, node).await?;
+    read.repos()
+        .metadata()
         .get(ctx.tenant, node, &namespace)
         .await?
         .ok_or_else(AppError::not_found)
@@ -39,7 +44,7 @@ pub async fn list_metadata(
 ) -> Result<Vec<MetadataEntry>, AppError> {
     ctx.require_scope(Scope::Read)?;
     access::authorize_node(s, ctx, node, Access::Read).await?;
-    let mut tx = s.uow.begin().await?;
-    load_node(tx.as_mut(), ctx.tenant, node).await?;
-    tx.metadata().list(ctx.tenant, node).await
+    let mut read = s.uow.begin_read(consistency::current()).await?;
+    load_node(read.repos(), ctx.tenant, node).await?;
+    read.repos().metadata().list(ctx.tenant, node).await
 }

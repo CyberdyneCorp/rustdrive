@@ -5,7 +5,7 @@ import { CALLBACK_PATH, SIGNED_OUT_PATH } from './models/auth/guard';
 import { PylorosAuthService } from './models/auth/PylorosAuthService';
 import { storageTransactionStore } from './models/auth/transactionStore';
 import { loadConfig, type AppConfig } from './models/config';
-import { createApiFetch, type ApiFetch } from './models/http/apiFetch';
+import { ConsistencyToken, createApiFetch, type ApiFetch } from './models/http/apiFetch';
 import { ChangeFeed } from './models/changes/ChangeFeed';
 import { httpChangesApi } from './models/changes/ChangesApi';
 import { httpDriveApi, type DriveApi } from './models/drive/DriveApi';
@@ -113,7 +113,8 @@ async function build(): Promise<Services> {
 		navigate: (url) => window.location.assign(url),
 		transactions: storageTransactionStore(window.sessionStorage)
 	});
-	const api = createApiFetch({ baseUrl: config.apiBaseUrl, tokens: auth });
+	const consistency = new ConsistencyToken();
+	const api = createApiFetch({ baseUrl: config.apiBaseUrl, tokens: auth, consistency });
 	current = {
 		config,
 		auth,
@@ -129,7 +130,7 @@ async function build(): Promise<Services> {
 			tokens: auth,
 			urlStorage: new UploadUrlStorage(window.sessionStorage)
 		}),
-		changes: new ChangeFeed(httpChangesApi(api)),
+		changes: new ChangeFeed(httpChangesApi(api, consistency)),
 		preview: { content: httpFileContent(api), loadPdf: createPdfLoader() },
 		metadata: httpMetadataApi(api),
 		labels: httpLabelsApi(api),

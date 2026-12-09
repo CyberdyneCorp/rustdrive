@@ -81,6 +81,13 @@ impl AuditWriter {
         result
     }
 
+    /// [`Self::tick`] on a node that already holds the writer lock through `guard`, which it
+    /// keeps: the worker runs the writer as a [`SingletonTask`](crate::jobs::SingletonTask),
+    /// so exactly one node reports holding `audit.writer` (phase 7, S2).
+    pub async fn tick_held(&self, guard: &mut dyn SingletonGuard) -> Result<TickReport, AppError> {
+        self.work(guard).await
+    }
+
     /// Batch by batch while the lock is held, signing the heads that are due after each
     /// batch. A tenant's unsigned tail therefore never exceeds `every_entries + batch` entries,
     /// the bound verification enforces ([`VerifyPolicy`](crate::audit::VerifyPolicy)).

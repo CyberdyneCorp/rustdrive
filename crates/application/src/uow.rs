@@ -38,8 +38,6 @@ use crate::ports::{
     WebhookRepo,
 };
 
-use crate::not_wired::NotWired;
-
 #[async_trait]
 pub trait UnitOfWork: Send + Sync + fmt::Debug {
     /// Begins a transaction.
@@ -120,42 +118,25 @@ pub trait Tx: Send {
     /// Per-tenant egress allowlists.
     fn egress_settings(&mut self) -> &mut dyn EgressSettingsRepo;
 
-    // Phase 6 (decision C22). The defaults answer "nothing" on reads and 501 on writes until
-    // the owning wave-2 stream implements the accessor on `PgTx`; task 7.6 removes them.
+    // Phase 6 (decision C22).
     /// Confirmation tokens of permanent or public actions (C8).
     fn confirmation_tokens(&mut self) -> &mut dyn ConfirmationTokenRepo;
     /// Per-file-version IPFS pins (C2).
-    fn ipfs_pins(&mut self) -> &mut dyn IpfsPinRepo {
-        NotWired::get()
-    }
+    fn ipfs_pins(&mut self) -> &mut dyn IpfsPinRepo;
     /// A tenant's remote Pinning Service API settings.
-    fn remote_pinning_settings(&mut self) -> &mut dyn RemotePinningSettingsRepo {
-        NotWired::get()
-    }
+    fn remote_pinning_settings(&mut self) -> &mut dyn RemotePinningSettingsRepo;
     /// Per-file-version Arweave archives (C10).
-    fn arweave_archives(&mut self) -> &mut dyn ArweaveArchiveRepo {
-        NotWired::get()
-    }
+    fn arweave_archives(&mut self) -> &mut dyn ArweaveArchiveRepo;
     /// Tenant credits and their ledger, in winston (C12).
-    fn credits(&mut self) -> &mut dyn CreditsRepo {
-        NotWired::get()
-    }
+    fn credits(&mut self) -> &mut dyn CreditsRepo;
     /// A tenant's checkpoint-anchoring setting (C13).
-    fn anchoring_settings(&mut self) -> &mut dyn AnchoringSettingsRepo {
-        NotWired::get()
-    }
+    fn anchoring_settings(&mut self) -> &mut dyn AnchoringSettingsRepo;
     /// Anchors of signed audit checkpoints (C13).
-    fn audit_anchors(&mut self) -> &mut dyn AuditAnchorRepo {
-        NotWired::get()
-    }
+    fn audit_anchors(&mut self) -> &mut dyn AuditAnchorRepo;
     /// Published sites (C15).
-    fn sites(&mut self) -> &mut dyn SiteRepo {
-        NotWired::get()
-    }
+    fn sites(&mut self) -> &mut dyn SiteRepo;
     /// Immutable site snapshots and their files (C15).
-    fn site_snapshots(&mut self) -> &mut dyn SiteSnapshotRepo {
-        NotWired::get()
-    }
+    fn site_snapshots(&mut self) -> &mut dyn SiteSnapshotRepo;
 
     /// The adapter's own transaction, for adapter code a use case hands this transaction to
     /// (the Postgres `BlobHolds` of phase 7, S11, queries the phase-6 tables in the GC's claim

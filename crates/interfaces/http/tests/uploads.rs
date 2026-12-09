@@ -440,7 +440,9 @@ async fn uploaded_bytes_are_counted() {
     let expected = 1000 + data.len();
     let text = handle.render();
     assert!(
-        text.contains(&format!("rustdrive_upload_bytes_total {expected}")),
+        text.contains(&format!(
+            r#"rustdrive_upload_bytes_total{{interface="api"}} {expected}"#
+        )),
         "{text}"
     );
 }

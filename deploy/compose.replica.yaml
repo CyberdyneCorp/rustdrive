@@ -1,0 +1,80 @@
+# A PostgreSQL primary and a streaming replica that applies WAL two seconds late
+# (recovery_min_apply_delay), for testing replica reads with real lag (phase 7, decision S7).
+# It is a file of its own: the dev stack's database (deploy/compose.yaml) has no replication
+# access and is not changed. Run it as its own project:
+#
+#   docker compose -p rustdrive-replica -f deploy/compose.replica.yaml up -d --wait
+#   export RUSTDRIVE_TEST_REPLICA_PRIMARY_URL=postgres://rustdrive:rustdrive@127.0.0.1:25442/rustdrive
+#   export RUSTDRIVE_TEST_REPLICA_URL=postgres://rustdrive:rustdrive@127.0.0.1:25443/rustdrive
+#   cargo test -p rustdrive --test replica_reads
+#   docker compose -p rustdrive-replica -f deploy/compose.replica.yaml down -v
+#
+# Same image as deploy/compose.yaml. Every port is bound to 127.0.0.1. Credentials here are for
+# local tests only: the replica clones and streams as the `rustdrive` superuser.
+name: rustdrive-replica
+
+x-postgres-image: &postgres-image postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+
+services:
+  postgres-primary:
+    image: *postgres-image
+    # The image's pg_hba.conf has no `replication` line for other hosts; this one adds it.
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
+    environment:
+      POSTGRES_USER: rustdrive
+      POSTGRES_PASSWORD: rustdrive
+      POSTGRES_DB: rustdrive
+    configs:
+      - source: primary_hba
+        target: /etc/postgresql/pg_hba.conf
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_REPLICA_PRIMARY_PORT:-25442}:5432"
+    volumes:
+      - primary:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U rustdrive -d rustdrive"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  postgres-replica:
+    image: *postgres-image
+    user: postgres
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+      PGPASSWORD: rustdrive
+    # Clones the primary once (an empty volume); a restart keeps streaming from where it left
+    # off. -R writes standby.signal and primary_conninfo.
+    entrypoint:
+      - sh
+      - -ec
+      - |
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+          rm -rf "$$PGDATA"
+          pg_basebackup -h postgres-primary -U rustdrive -D "$$PGDATA" -R -X stream --checkpoint=fast
+          chmod 0700 "$$PGDATA"
+        fi
+        exec postgres -c hot_standby=on -c recovery_min_apply_delay=2s
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_REPLICA_PORT:-25443}:5432"
+    volumes:
+      - replica:/var/lib/postgresql/data
+    depends_on:
+      postgres-primary: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U rustdrive -d rustdrive"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+configs:
+  primary_hba:
+    content: |
+      local all all trust
+      host all all 127.0.0.1/32 trust
+      host all all all scram-sha-256
+      host replication rustdrive all scram-sha-256
+
+volumes:
+  primary:
+  replica:

@@ -84,21 +84,33 @@ fn id_of(c: char) -> ArweaveId {
     ArweaveId::parse(c.to_string().repeat(43)).unwrap()
 }
 
-/// Items whose ID starts with `n` are unknown, with `p` not mined yet; every other item was
-/// mined at height 10.
-async fn graphql(axum::Json(body): axum::Json<serde_json::Value>) -> axum::Json<serde_json::Value> {
+/// Items this stub received were mined at height 10. Other IDs follow their first character:
+/// `n` unknown, `p` not mined yet, anything else mined at height 10. (A received item's ID is
+/// a randomized RSA-PSS signature, so it may start with any character.)
+async fn graphql(
+    State(stub): State<Stub>,
+    axum::Json(body): axum::Json<serde_json::Value>,
+) -> axum::Json<serde_json::Value> {
+    let received: Vec<String> = stub
+        .uploads()
+        .iter()
+        .filter_map(|upload| ans104::parse(&upload.body).ok())
+        .map(|item| item.id().as_str().to_owned())
+        .collect();
     let ids = body["variables"]["ids"]
         .as_array()
         .cloned()
         .unwrap_or_default();
     let edges: Vec<_> = ids
         .iter()
-        .filter(|id| !id.as_str().unwrap().starts_with('n'))
+        .map(|id| id.as_str().unwrap())
+        .filter(|id| received.iter().any(|r| r == id) || !id.starts_with('n'))
         .map(|id| {
-            let block = if id.as_str().unwrap().starts_with('p') {
-                json!(null)
-            } else {
+            let mined = received.iter().any(|r| r == id) || !id.starts_with('p');
+            let block = if mined {
                 json!({ "height": 10 })
+            } else {
+                json!(null)
             };
             json!({ "node": { "id": id, "block": block } })
         })

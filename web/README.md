@@ -37,12 +37,12 @@ Job `stack`, the drive and sharing flows against the compose stack ([below](#tes
 | `rustup target add wasm32-wasip2` | The WebAssembly target of upload hooks |
 | `cargo build --locked --release --target wasm32-wasip2 --manifest-path examples/hooks/reject-executables/Cargo.toml --target-dir .compat/hooks-target` | The `reject-executables` example hook that `hooks.spec.ts` uploads (`RUSTDRIVE_HOOK_COMPONENT` points the spec at it), built outside the `target/` the Rust cache restores |
 | `npm ci`, `npm run build`, `npx playwright install --with-deps chromium` | In `web/`: the app the `web` profile serves, and Chromium |
-| `docker compose -f deploy/compose.yaml up -d --wait postgres rustfs-single pyloros` | Postgres, one RustFS node and Pyloros (`COMPOSE_PROFILES=single,web`) |
+| `docker compose -f deploy/compose.yaml up -d --wait postgres rustfs-single pyloros kubo arlocal` | Postgres, one RustFS node, Pyloros, Kubo and arlocal (`COMPOSE_PROFILES=single,web,arweave`) |
 | `deploy/pyloros/seed-dev.sh` | Registers Rustdrive in Pyloros, seeds the dev users and writes `deploy/.env.local` |
 | `web/tests/stack/start-web.sh` | `docker compose ... up -d --wait --force-recreate web` with `deploy/.env.local` loaded: the built app on `http://127.0.0.1:28080`. Recreated on every run, because the container bind-mounts `web/build`, which `npm run build` replaces |
-| `web/tests/stack/serve-rustdrive.sh` | `rustdrive migrate`, then `rustdrive serve --role hooks` (on `127.0.0.1:8082`, with nothing but its hooks settings and a token kept in `STATE_DIR/hooks.token`) and `rustdrive serve --role api,worker,s3` (the API on `127.0.0.1:8080`, the S3 endpoint on `127.0.0.1:8081`), configured for the stack (`authz.backend = "pyloros"` with the seeded service client, the fake virus scanner, the hooks role as `hooks.endpoint`, and the egress development overrides `egress.allow_http` and `egress.allow_private_targets` for the webhook spec's loopback receiver), until `/readyz` answers 200. Its dev master key, log and pid file stay in `.stack-state` (`STATE_DIR`; git-ignored and outside `target/`, so `cargo clean` keeps the key): the stack's database keeps tenant keys wrapped with that key, so it must outlive the run |
+| `web/tests/stack/serve-rustdrive.sh` | `rustdrive migrate`, then `rustdrive serve --role hooks` (on `127.0.0.1:8082`, with nothing but its hooks settings and a token kept in `STATE_DIR/hooks.token`) and `rustdrive serve --role api,worker,s3` (the API on `127.0.0.1:8080`, the S3 endpoint on `127.0.0.1:8081`), configured for the stack (`authz.backend = "pyloros"` with the seeded service client, the fake virus scanner, the hooks role as `hooks.endpoint`, the egress development overrides `egress.allow_http` and `egress.allow_private_targets` for the webhook spec's loopback receiver and arlocal, `ipfs.mode = "sidecar"` on the compose Kubo and `arweave.mode = "direct"` on arlocal with the throwaway wallet of `crates/adapters/arweave/testdata/`, confirmed after one block), plus `rustdrive serve --role sites` (`sites.domain = "sites.localhost"` on `127.0.0.1:8091`, for the phase-6 `publish.spec.ts`), until `/readyz` answers 200 on the API and the sites process. Its dev master key, log and pid file stay in `.stack-state` (`STATE_DIR`; git-ignored and outside `target/`, so `cargo clean` keeps the key): the stack's database keeps tenant keys wrapped with that key, so it must outlive the run |
 | `npm run test:stack` | In `web/`: `playwright.stack.config.ts`, the specs in `tests/stack/` |
-| `web/tests/stack/stack-logs.sh` | After a failure: the compose services' state and logs, and rustdrive's logs (the node and the hooks role) |
+| `web/tests/stack/stack-logs.sh` | After a failure: the compose services' state and logs, and rustdrive's logs (the node, the hooks role and the sites role) |
 
 ## Local development
 
@@ -248,8 +248,8 @@ To run it locally (Docker, the Pyloros image and `cyberauth`; see `deploy/README
 (cd web && npm ci && npm run build && npx playwright install chromium)
 cargo build --locked -p rustdrive --bin rustdrive
 scripts/build_hooks.sh build/hooks      # the hook hooks.spec.ts uploads (needs the wasm32-wasip2 target)
-export COMPOSE_PROFILES=single,web
-docker compose -f deploy/compose.yaml up -d --wait postgres rustfs-single pyloros
+export COMPOSE_PROFILES=single,web,arweave
+docker compose -f deploy/compose.yaml up -d --wait postgres rustfs-single pyloros kubo arlocal
 deploy/pyloros/seed-dev.sh
 web/tests/stack/start-web.sh
 web/tests/stack/serve-rustdrive.sh      # prints the pid and log path of the background server

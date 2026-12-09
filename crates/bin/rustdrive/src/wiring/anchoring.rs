@@ -36,7 +36,7 @@ fn ports(config: &Config, db: &Database) -> anyhow::Result<AnchorPorts> {
     Ok(AnchorPorts {
         uow: super::postgres::unit_of_work(db),
         audit: Arc::new(PgAuditLog::new(db)),
-        arweave: super::publishing::arweave(config)?,
+        arweave: super::publishing::arweave_worker(config)?,
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
         settings: settings(config),
@@ -57,6 +57,28 @@ fn settings(config: &Config) -> AnchorSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: anchors were uploaded through the API node's wallet-less port and never
+    /// left `pending`. The anchor jobs load the installation wallet.
+    #[tokio::test]
+    async fn anchors_sign_with_the_installation_wallet() {
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://127.0.0.1:1/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let config = crate::wiring::publishing::direct_worker_config(None);
+        let err = ports(&config, &db).unwrap_err();
+        assert!(err.to_string().contains("arweave.wallet_file"), "{err}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::wiring::publishing::direct_worker_config(Some(dir.path()));
+        let arweave = ports(&config, &db).unwrap().arweave.expect("arweave is on");
+        assert_eq!(
+            arweave.wallet_address().as_deref(),
+            Some("qD5ZYn5uVZLrG3laONoq3S5kk7ONmrAe7CNOmbf8TNQ")
+        );
+    }
 
     #[test]
     fn anchors_follow_the_arweave_settings() {

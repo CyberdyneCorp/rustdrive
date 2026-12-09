@@ -13,7 +13,8 @@
 //!   and the token lookups of public links, which say so.
 //! - **Services** (`blob_store`, `kms`, `auth`, `authz`, `rebac`, `event_bus`, `rate_limiter`,
 //!   `virus_scan`, `audit_log`, `singleton_lock`, `hook_runner`, `egress_client`, `clock`,
-//!   `id_gen`, `health`, phase 6's `ipfs`, `remote_pinning` and `arweave`,
+//!   `id_gen`, `health`, phase 6's `ipfs`, `remote_pinning` and `arweave`, phase 7's
+//!   `wal_positions`,
 //!   `search_index`, `schema_validator`):
 //!   shared `Arc<dyn ..>` objects outside any transaction.
 //!
@@ -93,6 +94,8 @@ pub mod remote_pinning;
 pub mod remote_pinning_settings_repo;
 pub mod site_repo;
 pub mod site_snapshot_repo;
+// Phase 7 (read replicas, decision S7).
+pub mod wal_positions;
 
 pub use annotation_repo::{AnnotationFilter, AnnotationRepo};
 pub use audit_log::AuditLog;
@@ -178,3 +181,5 @@ pub use remote_pinning::{RemotePin, RemotePinningPort, RemoteService};
 pub use remote_pinning_settings_repo::RemotePinningSettingsRepo;
 pub use site_repo::SiteRepo;
 pub use site_snapshot_repo::SiteSnapshotRepo;
+
+pub use wal_positions::WalPositions;

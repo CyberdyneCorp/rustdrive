@@ -31,6 +31,7 @@ impl FromRequestParts<AppState> for Authenticated {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let request = auth_request(parts);
         let ctx = state.auth.authenticate(&request).await?;
+        crate::trace::record_tenant(ctx.tenant);
         Ok(Self(ctx))
     }
 }

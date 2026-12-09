@@ -235,6 +235,7 @@ impl Env {
             last_error: None,
             created_at: now,
             updated_at: now,
+            traceparent: None,
         }
     }
 

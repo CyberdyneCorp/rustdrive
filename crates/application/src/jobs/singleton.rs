@@ -10,6 +10,10 @@
 //! every [`SINGLETON_STANDBY_POLL`], and the holder re-checks that it still holds the lock at
 //! the same pace between ticks. A 15-minute task is therefore taken over at most one poll
 //! after its holder releases the lock or loses its database session.
+//!
+//! `rustdrive_singleton_held{task}` follows the lock itself, not the steps: it reads 1 from the
+//! moment this node takes the lock (before its first tick runs) and 0 from the moment the node
+//! releases it or a `still_held` check finds it lost, even in the middle of a long tick.
 
 use std::fmt;
 use std::sync::Arc;
@@ -19,6 +23,7 @@ use async_trait::async_trait;
 use tokio::time::Instant;
 
 use crate::error::AppError;
+use crate::jobs::metrics::record_singleton_held;
 use crate::ports::SingletonLock;
 use crate::ports::singleton_lock::SingletonGuard;
 
@@ -121,7 +126,10 @@ impl SingletonRunner {
         }
         if self.guard.is_none() {
             self.next_tick = None;
-            self.guard = self.lock.try_acquire(self.task.name()).await?;
+            let name = self.task.name();
+            let acquired = self.lock.try_acquire(name).await;
+            record_singleton_held(name, matches!(acquired, Ok(Some(_))));
+            self.guard = acquired?.map(|inner| Gauged::wrap(name, inner));
         }
         Ok(())
     }
@@ -129,10 +137,44 @@ impl SingletonRunner {
     /// Gives the lock up, so another node can take over at once (on shutdown).
     pub async fn release(&mut self) -> Result<(), AppError> {
         self.next_tick = None;
+        record_singleton_held(self.task.name(), false);
         match self.guard.take() {
             Some(guard) => guard.release().await,
             None => Ok(()),
         }
+    }
+}
+
+/// A held guard that drops `rustdrive_singleton_held{task}` to 0 as soon as a check finds the
+/// lock lost, so a holder stuck in a long tick stops counting as the holder at once.
+#[derive(Debug)]
+struct Gauged {
+    task: String,
+    inner: Box<dyn SingletonGuard>,
+}
+
+impl Gauged {
+    fn wrap(task: &str, inner: Box<dyn SingletonGuard>) -> Box<dyn SingletonGuard> {
+        Box::new(Self {
+            task: task.to_owned(),
+            inner,
+        })
+    }
+}
+
+#[async_trait]
+impl SingletonGuard for Gauged {
+    async fn still_held(&mut self) -> bool {
+        let held = self.inner.still_held().await;
+        if !held {
+            record_singleton_held(&self.task, false);
+        }
+        held
+    }
+
+    async fn release(self: Box<Self>) -> Result<(), AppError> {
+        record_singleton_held(&self.task, false);
+        self.inner.release().await
     }
 }
 
@@ -316,6 +358,73 @@ mod tests {
             "a retaken lock ticks without waiting out the interval"
         );
         assert_eq!(task.0.load(Ordering::SeqCst), 2);
+    }
+
+    /// A task whose tick waits for the test before and after it checks the lock.
+    #[derive(Debug, Default)]
+    struct Paused {
+        started: tokio::sync::Notify,
+        check: tokio::sync::Notify,
+        checked: tokio::sync::Notify,
+        finish: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl SingletonTask for Paused {
+        fn name(&self) -> &'static str {
+            "audit.writer"
+        }
+
+        fn interval(&self) -> Duration {
+            Duration::from_secs(1)
+        }
+
+        async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
+            self.started.notify_one();
+            self.check.notified().await;
+            let held = guard.still_held().await;
+            self.checked.notify_one();
+            self.finish.notified().await;
+            assert!(!held, "the test drops the lock before the check");
+            Ok(())
+        }
+    }
+
+    /// The gauge follows the lock, not the steps: 1 while the first tick after a takeover is
+    /// still running, 0 as soon as a check inside a long tick finds the lock lost.
+    #[tokio::test]
+    async fn the_held_gauge_follows_the_lock_inside_a_long_tick() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let held = || {
+            let text = handle.render();
+            let series = r#"rustdrive_singleton_held{task="audit.writer"} "#;
+            text.lines()
+                .find_map(|l| l.strip_prefix(series))
+                .map(|v| v.trim().to_owned())
+        };
+        let lock = Arc::new(Losable::default());
+        let task = Arc::new(Paused::default());
+        let mut a = SingletonRunner::new(lock.clone(), task.clone());
+
+        let probe = async {
+            task.started.notified().await;
+            assert_eq!(held().as_deref(), Some("1"), "held during the first tick");
+            lock.lost.store(true, Ordering::SeqCst);
+            task.check.notify_one();
+            task.checked.notified().await;
+            assert_eq!(held().as_deref(), Some("0"), "lost before the tick ends");
+            task.finish.notify_one();
+        };
+        let (stepped, ()) = tokio::join!(a.step(), probe);
+        assert_eq!(stepped.unwrap(), Step::Ran);
+        assert_eq!(held().as_deref(), Some("0"));
+
+        assert_eq!(a.step().await.unwrap(), Step::Standby);
+        assert_eq!(held().as_deref(), Some("0"), "standby");
+        a.release().await.unwrap();
+        assert_eq!(held().as_deref(), Some("0"));
     }
 
     #[tokio::test]

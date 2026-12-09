@@ -46,6 +46,8 @@ mod permissions;
 mod rate_limits;
 mod rebac_backfill;
 mod remote_pinning;
+// Phase 7.
+mod replica;
 mod s3_multipart;
 mod search;
 mod share_index;
@@ -74,6 +76,7 @@ pub use ipfs_heartbeats::{
     SEEN_WINDOW, topology_problem,
 };
 pub use rate_limits::PgRateLimiter;
+pub use replica::{POLL_INTERVAL, PgWalPositions, RETRY_AFTER, ReplicaPool};
 pub use search::PgSearchIndex;
 pub use singleton::{PgSingletonGuard, PgSingletonLock};
 pub use tx::{PgTx, PgUnitOfWork};

@@ -69,6 +69,7 @@ fn job(world: &FakeWorld, payload: serde_json::Value) -> Job {
         last_error: None,
         created_at: now,
         updated_at: now,
+        traceparent: None,
     }
 }
 

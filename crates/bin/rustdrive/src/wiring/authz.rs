@@ -4,12 +4,17 @@
 //!   `docs/authz.md`. Removed at the phase-2 exit gate.
 //! - `pyloros`: [`RebacAuthz`] over the Pyloros `ReBAC` graph, behind the decision cache. The
 //!   membership tables only name the candidate drives of a drive listing; the graph decides.
+//!
+//! Checks reaching either backend are timed in `rustdrive_authz_check_duration_seconds`
+//! (`TimedAuthz`, `TimedRebac` under the cache, so only misses count).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_application::UnitOfWork;
-use rustdrive_application::authz::{CacheInvalidator, CachedRebac, RebacAuthz};
+use rustdrive_application::authz::{
+    CacheInvalidator, CachedRebac, RebacAuthz, TimedAuthz, TimedRebac,
+};
 use rustdrive_application::ports::{AuthzPort, RebacPort};
 use rustdrive_auth_pyloros::{PylorosRebac, PylorosRebacConfig};
 use rustdrive_postgres::{Database, PgAuthz};
@@ -24,7 +29,11 @@ pub fn graph(config: &Config, db: &Database) -> anyhow::Result<Option<Arc<dyn Re
     let Some(rebac) = rebac(config)? else {
         return Ok(None);
     };
-    Ok(Some(decision_cache(config, db, rebac)))
+    Ok(Some(decision_cache(
+        config,
+        db,
+        Arc::new(TimedRebac(rebac)),
+    )))
 }
 
 /// The Pyloros adapter without a cache, for the worker's relay; `None` with
@@ -51,7 +60,7 @@ fn select(
     graph: Option<Arc<dyn RebacPort>>,
 ) -> Arc<dyn AuthzPort> {
     match graph {
-        None => memberships,
+        None => Arc::new(TimedAuthz(memberships)),
         Some(graph) => Arc::new(RebacAuthz::new(graph, uow, memberships)),
     }
 }

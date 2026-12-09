@@ -40,4 +40,4 @@ Every segment is authenticated before any of its bytes are sent. When a stored s
 
 ## Metrics
 
-`rustdrive_download_bytes_total` on the [metrics endpoint](../operations.md) counts plaintext bytes sent by this node; `rate()` over it gives the download throughput in bytes per second.
+`rustdrive_download_bytes_total{interface}` on the [metrics endpoint](../operations.md#metrics) counts plaintext bytes sent by this node, by interface (`api` for this endpoint, `share` for share links); `rate()` over it gives the download throughput in bytes per second.

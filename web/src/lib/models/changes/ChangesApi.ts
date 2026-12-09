@@ -1,6 +1,6 @@
 import type { Schema } from '$lib/api/generated';
 import { requestJson, withQuery } from '../drive/request';
-import type { ApiFetch } from '../http/apiFetch';
+import type { ApiFetch, ConsistencyToken } from '../http/apiFetch';
 
 export type Change = Schema<'Change'>;
 export type ChangeList = Schema<'ChangeList'>;
@@ -17,10 +17,17 @@ export interface ChangesApi {
 	 * rejects with 410 `cursor_expired` before the stream opens. Without it the feed only polls.
 	 */
 	watch?(cursor: string, signal: AbortSignal): Promise<ReadableStream<Uint8Array>>;
+	/**
+	 * Keeps a consistency token the stream sent, so the requests that follow (a listing reloaded
+	 * because of a change) read at least as far as the change (docs/api/conventions.md).
+	 */
+	observeConsistency?(token: string): void;
 }
 
-export function httpChangesApi(api: ApiFetch): ChangesApi {
+/** `consistency` is the token `api` echoes; the stream's tokens go to it. */
+export function httpChangesApi(api: ApiFetch, consistency?: ConsistencyToken): ChangesApi {
 	return {
+		observeConsistency: (token) => consistency?.offer(token),
 		async startCursor() {
 			return (await requestJson<Schema<'StartCursor'>>(api, '/v1/changes/start-cursor')).cursor;
 		},

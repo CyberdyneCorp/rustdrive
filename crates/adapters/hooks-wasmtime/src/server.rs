@@ -18,6 +18,7 @@ use rustdrive_hooks_protocol::{
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
+use tracing::Instrument;
 
 use crate::limits::clamp;
 use crate::link::BoxLink;
@@ -62,6 +63,14 @@ pub struct ServerSettings {
     pub compiled_cache_entries: usize,
     /// The most a caller may ask of one run; larger limits are lowered to these.
     pub ceilings: WireLimits,
+    /// The span a run executes in, given the caller's `traceparent` (phase 7, S13). The binary
+    /// makes it a child of the caller's span; the default ignores the caller's context.
+    pub run_span: fn(Option<&str>) -> tracing::Span,
+}
+
+/// The default [`ServerSettings::run_span`]: a span of its own.
+fn untraced_run_span(_traceparent: Option<&str>) -> tracing::Span {
+    tracing::info_span!("hook.execute")
 }
 
 impl fmt::Debug for ServerSettings {
@@ -84,6 +93,7 @@ impl ServerSettings {
             max_component_bytes: DEFAULT_MAX_COMPONENT_BYTES,
             compiled_cache_entries: DEFAULT_CACHE_ENTRIES,
             ceilings: DEFAULT_CEILINGS,
+            run_span: untraced_run_span,
         }
     }
 
@@ -173,6 +183,7 @@ where
             trigger,
             file,
             limits,
+            traceparent,
         }) => {
             let limits = clamp(limits, settings.ceilings);
             let input = RunInput {
@@ -180,7 +191,10 @@ where
                 file,
                 limits,
             };
-            run(link, settings, runtime, &sha256, input).await
+            let span = (settings.run_span)(traceparent.as_deref());
+            run(link, settings, runtime, &sha256, input)
+                .instrument(span)
+                .await
         }
         Some(_) => refuse(&mut link, "expected validate or run").await,
         None => Ok(()),
@@ -428,6 +442,7 @@ mod tests {
                 path: "/a".into(),
             },
             limits: DEFAULT_CEILINGS,
+            traceparent: None,
         };
         let answer = ask(addr, vec![hello("s3cret"), run]).await;
         let expected = WorkerMessage::Refused {
@@ -508,6 +523,7 @@ mod tests {
                 path: "/a".into(),
             },
             limits: DEFAULT_CEILINGS,
+            traceparent: None,
         };
         let no_component = go_silent(addr, vec![hello("s3cret"), run]).await;
         assert_eq!(

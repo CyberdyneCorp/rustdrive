@@ -25,13 +25,14 @@ use futures::StreamExt;
 use rustdrive_api_types::files::ContentQuery;
 use rustdrive_application::ErrorCode;
 use rustdrive_application::content::PlainStream;
+pub(crate) use rustdrive_application::metrics::Interface;
+use rustdrive_application::metrics::count_download;
 use rustdrive_application::usecases::download::{self as uc, FileContent, Selection};
 use rustdrive_domain::{NodeId, Version, VersionId};
 
 use super::prelude::*;
 use crate::conventions::EntityTag;
 use crate::conventions::etag::Condition;
-use crate::metrics::DOWNLOAD_BYTES;
 use crate::range;
 use crate::state::AppState;
 
@@ -72,9 +73,12 @@ pub(crate) async fn download(
     let selected = if method == Method::HEAD {
         uc::select(&content, wanted).map(|selection| (selection, Body::empty()))
     } else {
-        uc::open(s, &content, wanted)
-            .await
-            .map(|opened| (opened.selection, Body::from_stream(counted(opened.body))))
+        uc::open(s, &content, wanted).await.map(|opened| {
+            (
+                opened.selection,
+                Body::from_stream(counted(Interface::Api, opened.body)),
+            )
+        })
     };
     match selected {
         Ok((selection, body)) => Ok(respond(&content, &selection, body, &tag)),
@@ -152,16 +156,14 @@ pub(crate) fn respond(
     response
 }
 
-/// Counts sent bytes for the download metric and turns a failure into a body error, which
-/// aborts the response.
+/// Counts sent bytes for the download metric of `interface` and turns a failure into a body
+/// error, which aborts the response.
 pub(crate) fn counted(
+    interface: Interface,
     body: PlainStream,
 ) -> impl futures::Stream<Item = Result<axum::body::Bytes, io::Error>> {
-    body.map(|chunk| match chunk {
-        Ok(bytes) => {
-            metrics::counter!(DOWNLOAD_BYTES).increment(bytes.len() as u64);
-            Ok(bytes)
-        }
+    count_download(interface, body).map(|chunk| match chunk {
+        Ok(bytes) => Ok(bytes),
         Err(err) => {
             tracing::error!(code = %err.code(), error = ?err, "download aborted");
             Err(io::Error::other(err.code().as_str()))

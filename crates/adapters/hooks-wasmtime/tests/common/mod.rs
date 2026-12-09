@@ -166,6 +166,7 @@ pub async fn run(runtime: &Arc<Runtime>, run: Run<'_>, script: &Script) -> Seen 
         trigger: run.trigger,
         file: file(run.name, script.content.len() as u64),
         limits: run.limits,
+        traceparent: None,
     };
     framed.send(request).await.unwrap();
     let mut seen = Seen {

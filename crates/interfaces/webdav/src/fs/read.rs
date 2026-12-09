@@ -11,6 +11,7 @@ use dav_server::fs::{DavFile, DavMetaData, FsError, FsFuture};
 use futures::StreamExt;
 use rustdrive_application::content::{PlainStream, RangeSpec};
 use rustdrive_application::credentials::Principal;
+use rustdrive_application::metrics::{Interface, record_download};
 use rustdrive_application::usecases::download::{self, FileContent};
 use rustdrive_application::{AppError, Services};
 use rustdrive_domain::{Access, NodeKind};
@@ -74,6 +75,7 @@ impl Reader {
         }
         let n = count.min(self.buffered.len());
         self.pos += n as u64;
+        record_download(Interface::Dav, n);
         Ok(self.buffered.split_to(n))
     }
 

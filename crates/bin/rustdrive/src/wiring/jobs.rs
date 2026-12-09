@@ -9,6 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustdrive_application::jobs::metrics::{self, QueueGauges};
 use rustdrive_application::jobs::{Backoff, JobRegistry, JobRunner, KindOverrides, WorkerSettings};
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::{BlobStore, Clock, SingletonLock};
@@ -111,8 +112,35 @@ pub fn runner(config: &Config, db: &Database) -> anyhow::Result<JobRunner> {
     ))
 }
 
+/// The worker's metrics (phase 7, S12): the outcome counters of its kinds and the webhook
+/// counters at 0, and the queue gauges, refreshed by the metrics scrape (one grouped query at
+/// most every 15 s).
+pub fn export_metrics(runner: &JobRunner, db: &Database) {
+    let kinds: Vec<String> = runner
+        .registry()
+        .limits()
+        .into_iter()
+        .map(|l| l.kind)
+        .collect();
+    metrics::register_kinds(kinds.iter().map(String::as_str));
+    rustdrive_application::metrics::register_webhooks();
+    let gauges = QueueGauges::new(
+        super::postgres::unit_of_work(db),
+        Arc::new(SystemClock),
+        kinds,
+    );
+    rustdrive_http::metrics::on_scrape(move || {
+        let gauges = gauges.clone();
+        Box::pin(async move {
+            if let Err(err) = gauges.refresh().await {
+                tracing::warn!(error = ?err, "refreshing the job queue metrics failed");
+            }
+        })
+    });
+}
+
 /// Locks a node takes besides its registered singletons: the audit writer's `audit.writer`
-/// (taken on every tick) and one spare.
+/// (held by the node that leads it) and one spare.
 pub const LOCK_HEADROOM: usize = 2;
 
 /// Singleton locks on their own pool of `database.lock_connections` (phase 7, S3c): each lock a
@@ -138,6 +166,7 @@ pub fn singleton_lock(
         url: url.to_owned(),
         max_connections: size,
     })?;
+    super::postgres::export_pool_metrics(&pool, "lock");
     Ok(Arc::new(PgSingletonLock::with_pool(pool.pool().clone())))
 }
 

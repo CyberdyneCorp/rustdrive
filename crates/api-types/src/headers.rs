@@ -12,6 +12,9 @@ pub const FILE_ID: &str = "rustdrive-file-id";
 pub const CHUNK_MULTIPLE: &str = "rustdrive-chunk-multiple";
 /// The password of a password-protected share link, on every `/v1/s/{token}` request.
 pub const LINK_PASSWORD: &str = "rustdrive-link-password";
+/// The primary's WAL position after a request's writes, when read replicas are configured;
+/// sent back on reads for read-your-writes (phase 7, docs/api/conventions.md).
+pub const CONSISTENCY: &str = "x-rustdrive-consistency";
 
 /// tus protocol headers.
 pub mod tus {

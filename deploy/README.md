@@ -23,6 +23,8 @@ Run these from the repository root.
 
 A first start from a clean Docker state takes about 1–2 minutes plus image downloads.
 
+For read-replica tests, `deploy/compose.replica.yaml` runs a separate PostgreSQL primary (`127.0.0.1:25442`) and a streaming replica two seconds behind (`127.0.0.1:25443`) as its own project, `rustdrive-replica`; see [docs/ops/scaling.md](../docs/ops/scaling.md#trying-it-locally).
+
 Profiles: `deploy/.env` sets `COMPOSE_PROFILES=cluster`, so the 4-node cluster starts by default. Any `--profile` flag replaces that default, which is why the MinIO command names `cluster` again. Do not switch between `cluster` and `single` without a reset: they publish the same ports.
 
 Two one-shot containers run before Pyloros on every start and exit with status 0: `pyloros-keys` (creates Pyloros' RS256 signing keys and `MASTER_KEY` once, in the `pyloros-keys` volume) and `pyloros-migrate` (applies Pyloros' schema). `ps -a` shows them as `Exited (0)`; that is expected.

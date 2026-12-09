@@ -65,6 +65,9 @@ pub struct Job {
     pub last_error: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    /// The W3C `traceparent` of the span that enqueued the job (phase 7, S13), captured by the
+    /// queue adapter; the runner continues that trace. `None` when enqueued outside a trace.
+    pub traceparent: Option<String>,
 }
 
 impl Job {
@@ -92,6 +95,21 @@ pub struct KindLimit {
     pub kind: String,
     pub max_running: u32,
     pub max_attempts: u32,
+}
+
+/// The cluster-wide queue of one kind at a moment (the queue metrics, phase 7 S12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KindStats {
+    pub kind: String,
+    /// Claimable: queued and due, or running under an expired lease (its worker died).
+    pub ready: u64,
+    /// Since when the oldest ready job has waited: its `run_at`, or the end of an expired
+    /// lease.
+    pub oldest_ready: Option<Timestamp>,
+    /// Running under a lease that has not expired.
+    pub running: u64,
+    /// Dead-lettered.
+    pub dead: u64,
 }
 
 /// A worker's claim request.
@@ -152,6 +170,10 @@ pub trait JobQueue: Send {
         kind: Option<&str>,
         page: &PageRequest,
     ) -> Result<Page<Job>, AppError>;
+
+    /// Every tenant's ready, running and dead jobs at `now`, grouped by kind, in one query.
+    /// Kinds with none of them are left out.
+    async fn stats(&mut self, now: Timestamp) -> Result<Vec<KindStats>, AppError>;
 
     /// Moves a dead job back to queued with fresh attempts; `None` if not found or not dead.
     async fn requeue(

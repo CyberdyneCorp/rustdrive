@@ -189,7 +189,7 @@ impl Default for DatabaseConfig {
             replica_url_file: None,
             replica_max_wait_ms: 200,
             // A leading singleton keeps its connection: a worker runs 19 with phase 7 and a
-            // ReBAC backend, plus the audit writer's lock on each tick.
+            // ReBAC backend, plus the audit writer's (`audit.writer`).
             lock_connections: 32,
         }
     }

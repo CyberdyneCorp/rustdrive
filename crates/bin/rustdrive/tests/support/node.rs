@@ -142,6 +142,26 @@ impl Cluster {
         node
     }
 
+    /// Starts a `sites` node, listening on `sites.listen`, and waits until it is ready.
+    pub async fn start_sites(&self) -> Node {
+        let port = free_port();
+        let metrics = format!("127.0.0.1:{}", free_port());
+        let child = self
+            .command(&["serve", "--role", "sites"])
+            .env("RUSTDRIVE_SITES__LISTEN", format!("127.0.0.1:{port}"))
+            .env("RUSTDRIVE_OBSERVABILITY__METRICS_ADDR", &metrics)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn rustdrive");
+        let node = Node {
+            child,
+            port,
+            metrics,
+        };
+        node.wait_ready().await;
+        node
+    }
+
     /// Runs a one-shot command (`admin ...`, say) with the cluster's configuration.
     pub fn run(&self, args: &[&str]) -> std::process::Output {
         self.command(args).output().expect("run rustdrive")
@@ -213,20 +233,38 @@ impl Node {
         self.child.wait().expect("reap node");
     }
 
-    /// `rustdrive_upload_bytes_total` of this node: request-body bytes it has read.
+    /// `rustdrive_upload_bytes_total` of this node, over every interface: request-body bytes
+    /// it has read.
     pub async fn upload_bytes(&self) -> u64 {
-        let text = reqwest::get(format!("http://{}/metrics", self.metrics))
+        let text = self.scrape().await;
+        text.lines()
+            .filter(|line| line.starts_with("rustdrive_upload_bytes_total"))
+            .filter_map(|line| line.split_whitespace().last())
+            .filter_map(|value| value.parse::<u64>().ok())
+            .sum()
+    }
+
+    /// The value of the first series of this node's `/metrics` that starts with `series` (a
+    /// name, or a name and its labels such as `name{target="replica"}`); 0 when absent.
+    pub async fn metric(&self, series: &str) -> u64 {
+        self.scrape()
+            .await
+            .lines()
+            .find(|line| line.starts_with(series))
+            .and_then(|line| line.split_whitespace().last())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// This node's `/metrics` page.
+    pub async fn scrape(&self) -> String {
+        reqwest::get(format!("http://{}/metrics", self.metrics))
             .await
             .and_then(reqwest::Response::error_for_status)
             .expect("metrics")
             .text()
             .await
-            .expect("metrics body");
-        text.lines()
-            .find(|line| line.starts_with("rustdrive_upload_bytes_total"))
-            .and_then(|line| line.split_whitespace().last())
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0)
+            .expect("metrics body")
     }
 
     async fn wait_ready(&self) {
