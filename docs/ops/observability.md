@@ -1,0 +1,210 @@
+# Observability: traces, logs, error reports, metrics, dashboards and alerts
+
+What a Rustdrive node reports and how to wire it into a monitoring stack. The settings are in
+[operations](../operations.md#settings) (`observability.*`, `log.*`); the design is
+decision S13 (telemetry) and S12 (metrics) of `openspec/changes/phase-7-scale-ops/streams.md`.
+
+| Signal | Where it goes | Default |
+| --- | --- | --- |
+| Traces | OTLP over HTTP/protobuf to `observability.otlp_endpoint` | off |
+| Logs | stderr, one JSON object per line (`log.format = "pretty"` for development) | on |
+| Error reports | Sentry at `observability.sentry_dsn` | off |
+| Metrics | Prometheus `GET /metrics` on `observability.metrics_addr` | on (loopback) |
+| Health | `GET /healthz` and `GET /readyz` | on |
+
+Without a collector endpoint and a DSN a node sends nothing anywhere: telemetry leaves the
+process only to the endpoints an operator configures.
+
+## Traces
+
+Set `observability.otlp_endpoint` to a collector's OTLP/HTTP base URL
+(`http://otel-collector:4318`); spans are posted to `<endpoint>/v1/traces` in batches, without
+proxy environment variables (the collector is operator infrastructure, reached directly). gRPC
+is not supported. `service.name` is the role list of the process (`api`, `api,worker`),
+`service.namespace` is `observability.service_namespace` and `service.instance.id` the host name
+(the pod name on Kubernetes).
+
+Sampling is parent-based: `observability.trace_sample_ratio` (default `0.1`) of new traces are
+kept, and a trace that arrived sampled keeps that decision in every role it crosses. Set the
+ratio to `1` while investigating, back to a fraction under load.
+
+### What a trace holds
+
+| Span | Kind | Where | Attributes |
+| --- | --- | --- | --- |
+| `GET /v1/files` (method and route template) | server | every api request | `request_id`, `method`, `path` (the template), `tenant_id` once authenticated, `status`; a 5xx marks the span as an error |
+| `db.commit` | client | every committed transaction | |
+| `job <kind>` | consumer | the worker running a job | `job.kind`, `job.id`, `job.attempt`, `tenant_id` |
+| `hook.run` | client | the role calling the hooks role | `hook.trigger`, `hook.sha256` |
+| `hook.execute` | server | the hooks role running the component | |
+
+`/healthz`, `/readyz` and `/metrics` create no exported span. Spans never carry headers, the
+query string, path parameters (link and file-request tokens), request or response bodies, or
+decrypted metadata.
+
+### How a trace crosses roles
+
+1. **HTTP.** A `traceparent` header is accepted only when the peer is one of
+   `api.trusted_proxies` (an ingress or load balancer that starts or forwards traces). From any
+   other peer it is ignored and the request starts a new trace, so a client can neither join
+   the server's traces nor choose their IDs. Only `traceparent` is read; `tracestate` and
+   baggage are ignored.
+2. **Jobs.** When a use case enqueues a job inside a request (an upload's `hook.post_commit`,
+   say), the queue stores the request span's `traceparent` in
+   `jobs.traceparent` (migration 1030). The worker that runs the job continues that trace, on
+   whichever node it runs and however late. Jobs enqueued outside a trace (singletons, older
+   nodes) start their own.
+3. **Hooks.** The `Run` frame of the hooks protocol carries the caller's `hook.run` context in
+   an optional `traceparent` field; the hooks role's `hook.execute` span is its child. Callers
+   and hooks roles of different versions interoperate: the field is optional both ways.
+
+So one upload with a post-commit hook is one trace: the request, its commit, the
+`hook.post_commit` job and the hook run on the hooks role
+(`crates/bin/rustdrive/tests/telemetry_trace.rs` checks it against an in-test collector).
+
+**Webhook deliveries carry no trace header**, whatever the sampling: a receiver belongs to a
+tenant and must not learn internal trace IDs. Nothing injects trace context into outbound
+requests (webhooks, hook `http-fetch`, pinning, Arweave).
+
+## Logs
+
+Each line is one JSON object:
+
+```json
+{"timestamp":"2026-12-09T13:27:00.651758Z","level":"ERROR","target":"rustdrive_http::error",
+ "role":"api","node":"rustdrive-api-7c9f-x2","span":"request","request_id":"9b2f6c1e-...",
+ "method":"POST","path":"/v1/files","tenant_id":"0193...","code":"internal",
+ "message":"request failed","trace_id":"0af7651916cd43dd8448eb211c80319c",
+ "span_id":"b7ad6b7169203331"}
+```
+
+- `role` and `node` identify the process; the fields of every enclosing span (`request_id`,
+  `tenant_id`, `job.kind`, ...) are merged in, and `span` names the innermost one.
+- `trace_id` and `span_id` are present whenever the line was written inside a trace, **also
+  when no collector is configured**: they match the trace (when exported) and the Sentry report
+  of the same failure. Search the logs by `trace_id` to follow a request into its jobs and hook
+  runs on other nodes.
+- `log.level` (or `RUST_LOG`) filters; rmcp's `debug` and `trace` events are always dropped.
+
+## Error reports (Sentry)
+
+With `observability.sentry_dsn` (a secret: set it through `RUSTDRIVE_OBSERVABILITY__SENTRY_DSN`
+or `observability.sentry_dsn_file`) every `error` log event and every panic becomes a Sentry
+event. Each carries the tags `trace_id` and `span_id` and the trace context of the request or
+job it happened in, the release (the crate version) and the node as `server_name`. A failed
+request is reported once, by the error mapper, with its cause.
+
+Before an event is sent, `send_default_pii` is off and the event's request (body, headers,
+cookies, query string), user and breadcrumbs are dropped; its message, exception values, tags,
+extra data and field contexts pass the redaction below. Without a DSN the client is never
+started and nothing is sent.
+
+## Redaction
+
+One deny list applies to log fields, exported span attributes and events, and Sentry events
+(`crates/bin/rustdrive/src/telemetry/redact.rs`):
+
+- A field whose name contains a segment `authorization`, `cookie`, `secret`, `token`,
+  `password`, `dek`, `key`, `signature` or `presigned` (or its plural) is recorded as
+  `[redacted]`, whatever its value: `authorization`, `link_password`, `wrapped_dek`,
+  `object_key`.
+- In any other text, the word after `Bearer`, a JSON Web Token and an S3 secret access key or
+  app password (40 or 32 upper-case base32 characters) are replaced by `[redacted]`.
+
+Request bodies and file content are never recorded. The HTTP end-to-end suite
+(`scripts/smoke/run.sh`, the CI `smoke` job) runs with every span exported to a local collector
+and debug logs, then `scripts/scan_telemetry.py scan` searches the server log and the raw span
+exports for the suite's bearer tokens, signing key, master key, S3 secret, link password and
+fixture plaintext, and for anything shaped like a token or a credential secret. A finding fails
+the job and names the file and offset, never the value. To run the scan on your own captures:
+
+```sh
+python3 scripts/scan_telemetry.py receive --port 4318 --out /tmp/spans &   # a collector stand-in
+python3 scripts/scan_telemetry.py scan --needle "$TOKEN" server.log /tmp/spans
+```
+
+## Metrics
+
+Every role serves `GET /metrics` on `observability.metrics_addr` (default `127.0.0.1:9464`, a
+listener of its own; expose it only to the monitoring network). The authoritative list is the
+metrics contract [`deploy/observability/metrics.yaml`](../../deploy/observability/metrics.yaml);
+dashboards and alerts may name only metrics listed there (`scripts/check_metrics_contract.py`).
+
+| Metric | Type | Labels | Roles |
+| --- | --- | --- | --- |
+| `rustdrive_http_requests_total` | counter | `role`, `route`, `method`, `status_class` | api, s3, dav, mcp |
+| `rustdrive_http_request_duration_seconds` | histogram | `role`, `route`, `method` | api, s3, dav, mcp |
+| `rustdrive_upload_bytes_total` | counter | `interface` | api, s3, dav, mcp |
+| `rustdrive_download_bytes_total` | counter | `interface` | api, s3, dav, mcp |
+| `rustdrive_jobs_ready` | gauge | `kind` | worker |
+| `rustdrive_jobs_oldest_ready_seconds` | gauge | `kind` | worker |
+| `rustdrive_jobs_running` | gauge | `kind` | worker |
+| `rustdrive_jobs_dead` | gauge | `kind` | worker |
+| `rustdrive_jobs_finished_total` | counter | `kind`, `outcome` | worker |
+| `rustdrive_authz_check_duration_seconds` | histogram | `backend` | api, s3, dav, mcp |
+| `rustdrive_authz_cache_requests_total` | counter | `result` | api, s3, dav, mcp |
+| `rustdrive_sse_streams` | gauge | | api |
+| `rustdrive_webhook_deliveries_total` | counter | `outcome` | worker |
+| `rustdrive_webhook_auto_disabled_total` | counter | | worker |
+| `rustdrive_hook_runs_total` | counter | `trigger`, `outcome` | roles with `hooks.endpoint` |
+| `rustdrive_hook_run_duration_seconds` | summary | `trigger` | roles with `hooks.endpoint` |
+| `rustdrive_hook_fuel_consumed_total` | counter | `trigger` | roles with `hooks.endpoint` |
+| `rustdrive_hook_unavailable_total` | counter | `trigger` | roles with `hooks.endpoint` |
+| `rustdrive_singleton_held` | gauge | `task` | worker |
+| `rustdrive_gc_candidates` | gauge | | worker |
+| `rustdrive_gc_deleted_total` | counter | | worker |
+| `rustdrive_gc_reclaimed_bytes_total` | counter | | worker |
+| `rustdrive_gc_revived_total` | counter | | worker |
+| `rustdrive_gc_held_total` | counter | `source` | worker |
+| `rustdrive_gc_orphans_deleted_total` | counter | | worker |
+| `rustdrive_gc_missing_objects` | gauge | | worker |
+| `rustdrive_gc_dry_run_bytes` | gauge | | worker |
+| `rustdrive_db_pool_connections` | gauge | `pool`, `state` | api, s3, dav, mcp, worker |
+| `rustdrive_ready` | gauge | `dependency` | every role |
+| `rustdrive_audit_verify_failures_total` | counter | `reason` | worker |
+| `rustdrive_replica_reads_total` | counter | `target` | api |
+
+Throughput counters count plaintext bytes through the encrypting and decrypting streams of the
+node that served the transfer, by `interface` (`api`, `share`, `s3`, `dav`, `mcp`, `sites`). Queue
+gauges describe the whole cluster (every worker reports them; dashboards take the max), while
+`_total` counters are per node. `route` is always a route template, never a raw path.
+
+## Dashboards
+
+Grafana dashboards (JSON, Prometheus data source) are in
+[`deploy/dashboards/`](../../deploy/dashboards); provision the directory or import each file.
+
+| File | Title | Shows |
+| --- | --- | --- |
+| `api.json` | Rustdrive / API | Requests by role and status, 5xx ratio, top routes, requests by node, folder listing p50/p99 against the 150 ms target, p99 by route, SSE streams, database pools, readiness |
+| `workers.json` | Rustdrive / Workers | Singleton holders per task, webhook deliveries and auto-disables, hook runs, durations, fuel and unavailability, audit verify failures |
+| `storage.json` | Rustdrive / Storage throughput | Download and upload throughput by interface and by node, 24 h volume |
+| `authz.json` | Rustdrive / Authorization | Backend check duration and rate, decision-cache hit ratio, replica reads |
+| `jobs.json` | Rustdrive / Job queue | Ready, oldest ready and running jobs by kind, finished jobs by outcome, dead letters |
+| `gc.json` | Rustdrive / Blob GC | Candidates, reclaimed and dry-run bytes, deletions and revivals, holds by source, orphans and missing objects |
+
+## Alerts
+
+Prometheus rules are in [`deploy/alerts/rules.yaml`](../../deploy/alerts/rules.yaml), tested with
+`promtool test rules` (`deploy/alerts/tests/`). `severity` is `critical` (page) or `warning`.
+
+| Alert | Fires when | Severity | First look |
+| --- | --- | --- | --- |
+| `RustdriveListingLatencyHigh` | p99 of `GET /v1/files` on the api role above 150 ms for 10 min | warning | API dashboard: latency by node, database pools; traces of slow listings |
+| `RustdriveJobsDeadLettered` | the dead-letter count of a job kind grows | warning | `GET /v1/admin/jobs?state=dead`, the job's `last_error`; its trace through `jobs.traceparent` |
+| `RustdriveWebhookAutoDisabled` | a webhook subscription was disabled after repeated failures | warning | the subscription's delivery log; tell the tenant |
+| `RustdriveAuditVerifyFailed` | `audit.verify` found a broken chain | critical | `rustdrive admin audit verify --tenant <id>`; the `audit.verify_failed` event names the sequence |
+| `RustdriveSingletonUnheld` | no node holds a singleton for 60 s | critical | worker pods and their database sessions (lock pool) |
+| `RustdriveSingletonSplit` | more than one node holds a singleton for 30 s | critical | lock-pool sessions; network partitions between workers and Postgres |
+| `RustdriveSingletonMetricsAbsent` | no worker exports `rustdrive_singleton_held` for 2 min | critical | is any worker running and scraped? |
+| `RustdriveGcMissingObjects` | reconciliation found blob rows without a store object | critical | the GC dashboard; the store's health and lifecycle rules (`gc.md`) |
+| `RustdriveNotReady` | a node reports a dependency not ready for 2 min | critical | the node's `/readyz` names the failing dependency |
+
+## Health and readiness
+
+`GET /healthz` answers `200` while the process runs. `GET /readyz` answers `200` when every
+dependency of the node's roles answers (database, blob store, identity provider, and the IPFS
+node where configured) and `503` naming the failing ones, also while the node drains after a
+stop signal (`shutdown.readiness_grace_seconds`), so load balancers stop routing to it before
+the listener closes. Phase 7 also serves both on the metrics listener for every role and
+exports the answers as `rustdrive_ready{dependency}` (decision S10).

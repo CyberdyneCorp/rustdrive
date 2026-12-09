@@ -257,7 +257,7 @@ On SIGTERM or SIGINT:
 
 ## Logs
 
-Logs go to stderr, one JSON object per line by default, with timestamp, level, message, the role span and, for requests, the request ID. Every response carries an `x-request-id` header. A client may send its own (up to 64 characters of letters, digits, `-`, `_`, `.`); anything else is replaced. Logs never contain `Authorization` or `Cookie` header values, query strings, secrets or file content.
+Logs go to stderr, one JSON object per line by default, with timestamp, level, message, `role`, `node`, the fields of the enclosing spans (for requests the request ID and tenant) and, inside a trace, `trace_id` and `span_id` (see [observability](ops/observability.md#logs)). Every response carries an `x-request-id` header. A client may send its own (up to 64 characters of letters, digits, `-`, `_`, `.`); anything else is replaced. Logs never contain `Authorization` or `Cookie` header values, query strings, secrets or file content.
 
 ## KMS
 
