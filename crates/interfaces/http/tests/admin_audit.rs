@@ -1,7 +1,6 @@
 //! `/v1/admin/audit`: list, JSONL export and verify, behind `drive.admin.audit`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -13,6 +12,7 @@ use rustdrive_application::audit::{AuditWriter, CheckpointPolicy, WriterSettings
 use rustdrive_application::fakes::{FakeAuthenticator, FakeSingletonLock, FakeWorld};
 use rustdrive_application::ports::Clock;
 use rustdrive_application::ports::kms::KmsKeyId;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{Event, EventKind, EventSeq, NewEvent, Scope, SubjectId};
 use rustdrive_http::{ApiState, AppState, router};
 use serde_json::Value;

@@ -2,7 +2,6 @@
 //! authorization and 410 for cursors past the retention window.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -15,6 +14,7 @@ use rustdrive_application::UnitOfWork;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeSingletonLock, FakeWorld};
 use rustdrive_application::jobs::SingletonTask;
 use rustdrive_application::ports::SingletonLock;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::changes::purge::{EventPurge, GRACE};
 use rustdrive_domain::{EventKind, NewEvent, Node, Scope, SubjectId};
 use rustdrive_http::{ApiState, AppState, PageTokens, router_with_page_tokens};

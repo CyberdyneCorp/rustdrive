@@ -6,7 +6,6 @@
 //! (422 `egress_blocked`), its token is never returned, and a completed pin is submitted.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -18,6 +17,7 @@ use rustdrive_application::fakes::{FakeAuthenticator, FakeEgress, FakeWorld, Rem
 use rustdrive_application::jobs::JobHandler;
 use rustdrive_application::ports::job_queue::Job;
 use rustdrive_application::publishing::Publishing;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::download::testing::provision_keys;
 use rustdrive_application::usecases::ipfs::pin::{self, IpfsJobPorts, PinJob};
 use rustdrive_application::usecases::ipfs::unpin::{self, UnpinJob};

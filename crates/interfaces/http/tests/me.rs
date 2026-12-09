@@ -1,7 +1,6 @@
 //! `GET /v1/me` (phase 4b C9) and the api role's protected-resource document (C10).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -12,6 +11,7 @@ use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use rustdrive_api_types::oauth::ProtectedResourceMetadata;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::Scope;
 use rustdrive_http::{ApiState, AppState, protected_resource_router, router};
 use serde_json::Value;

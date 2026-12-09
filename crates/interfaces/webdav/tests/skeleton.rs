@@ -3,7 +3,6 @@
 //! is covered by `browse.rs`, `files.rs` and `props.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -13,6 +12,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use rustdrive_application::credentials::CredentialScope;
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::CredentialSecret;
 use rustdrive_webdav::{DavGateway, DavSettings, router};
 use tower::ServiceExt;

@@ -440,6 +440,13 @@ mod tests {
                 S3ErrorCode::SlowDown,
             ),
             (AppError::not_implemented("x"), S3ErrorCode::NotImplemented),
+            // Phase 8: a moving tenant or an unreachable shard is never a denial.
+            (AppError::tenant_moving(), S3ErrorCode::ServiceUnavailable),
+            (
+                AppError::shard_unavailable(),
+                S3ErrorCode::ServiceUnavailable,
+            ),
+            (AppError::tenant_not_here(), S3ErrorCode::ServiceUnavailable),
             (
                 AppError::new(ErrorCode::InvalidRequest, "bad"),
                 S3ErrorCode::InvalidArgument,

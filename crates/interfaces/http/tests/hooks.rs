@@ -5,7 +5,6 @@
 //! needs `rustdrive:admin` and `drive.admin.hooks`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,6 +16,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::hook_runner::{NoHooksRole, supported_component};
 use rustdrive_application::ports::{ComponentInfo, HookHost, HookRun, HookRunner, RunReport};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_application::{AppError, RequestContext, Services};
 use rustdrive_domain::{EventKind, HookComponentId, Node, Scope};

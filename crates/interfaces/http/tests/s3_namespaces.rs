@@ -4,7 +4,6 @@
 //! 403, leaving them unchanged.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -15,6 +14,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::UnitOfWork;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::metadata::{Change, WriteMetadata, write_metadata};
 use rustdrive_domain::{
     MetadataWriter, NewNode, Node, NodeId, NodeKind, NodeName, Protocol, SubjectId,

@@ -10,7 +10,6 @@
 //! sharing needs `rustdrive:share`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -27,6 +26,7 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld, TestAuthz};
 use rustdrive_application::ports::Clock;
 use rustdrive_application::ports::page::PageCursor;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::metadata::{Change, WriteMetadata, write_metadata};
 use rustdrive_application::usecases::tree::{CreateFolder, create_folder};
 use rustdrive_application::usecases::upload::testing::{provision_keys, upload_bytes};

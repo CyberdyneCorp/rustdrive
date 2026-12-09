@@ -7,7 +7,6 @@
     reason = "test code, each test target uses part of it"
 )]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -20,6 +19,7 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::page::PageCursor;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_application::usecases::upload::{SimpleUpload, simple_upload, target_from};
 use rustdrive_application::{AppError, ErrorCode, RequestContext};

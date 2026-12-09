@@ -5,7 +5,6 @@
 //! (tasks 2.2 and 2.3 over HTTP) need W2-METADATA's routes and are ignored until it merges.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -16,6 +15,7 @@ use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::metadata_schemas::JsonSchemaValidator;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::tree::{CreateFolder, create_folder};
 use rustdrive_domain::metadata::MAX_SCHEMA_BYTES;
 use rustdrive_domain::{EventKind, Scope};

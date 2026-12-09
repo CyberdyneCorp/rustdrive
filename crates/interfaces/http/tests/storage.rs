@@ -3,7 +3,6 @@
 //! non-readers get 404, and after a blob shred both report `shredded`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -13,6 +12,7 @@ use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::jobs::JobHandler;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::download::testing::provision_keys;
 use rustdrive_application::usecases::ipfs::pin::{self, IpfsJobPorts, PinJob};
 use rustdrive_application::usecases::keys::{self, ShredTarget};

@@ -3,7 +3,6 @@
 //! each stream's own tests cover its behavior).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -15,6 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::BodyExt;
 use rustdrive_application::RequestContext;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{Permission, Role, Scope, SubjectId, TenantId};
 use rustdrive_http::{ApiState, AppState, router};
 use serde_json::Value;

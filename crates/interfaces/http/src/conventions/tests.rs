@@ -1,6 +1,5 @@
 //! The conventions' middleware and extractors on a dummy router, with fake ports.
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -15,6 +14,7 @@ use http_body_util::BodyExt;
 use rustdrive_api_types::headers::IDEMPOTENCY_KEY;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::page::PageCursor;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::Scope;
 use serde::Deserialize;
 use serde_json::{Value, json};

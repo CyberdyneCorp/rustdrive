@@ -2,7 +2,6 @@
 //! thread-local subscriber only sees every event when no other test runs concurrently.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,6 +10,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::Request;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{HealthProbe, ProbeError};
 use rustdrive_http::{ApiState, AppState, REQUEST_ID_HEADER, router};
 use tower::ServiceExt;

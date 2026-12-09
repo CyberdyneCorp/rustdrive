@@ -243,6 +243,15 @@ mod tests {
     }
 
     #[test]
+    fn a_moving_tenant_or_an_unreachable_shard_is_a_retryable_503() {
+        for err in [AppError::tenant_moving(), AppError::shard_unavailable()] {
+            let res = error_response(&err);
+            assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE, "{err}");
+            assert_eq!(res.headers()[RETRY_AFTER], "5", "{err}");
+        }
+    }
+
+    #[test]
     fn filesystem_errors_never_turn_into_success() {
         assert_eq!(fs_error(&AppError::not_found()), FsError::NotFound);
         assert_eq!(fs_error(&AppError::forbidden("no")), FsError::Forbidden);

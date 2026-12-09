@@ -2,7 +2,6 @@
 //! file another user locked is `423` with code `locked`, and the lock owner's passes.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -12,6 +11,7 @@ use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::uow::UnitOfWork;
 use rustdrive_application::usecases::tree::{CreateFolder, create_folder};
 use rustdrive_domain::{DavLock, LockDepth, LockScope, LockToken, NodeId, SubjectId};

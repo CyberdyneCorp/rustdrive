@@ -5,7 +5,6 @@
 //! (`204`); one that does not is `423` before it.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +17,7 @@ use dav_server::davpath::DavPath;
 use rustdrive_application::credentials::{CredentialScope, Principal};
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::uow::UnitOfWork;
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_domain::{

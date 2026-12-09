@@ -2,7 +2,6 @@
 //! that a retried create makes one folder).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -12,6 +11,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{BlobCalls, FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{
     Blob, BlobId, BlobState, Cipher, DepthLimit, DriveRole, EventKind, KekVersion, NewNode, Node,
     NodeId, NodeKind, NodeName, SubjectId, Version, VersionId,

@@ -3,7 +3,6 @@
 //! size limit, schemas, the namespace write rule and the change feed.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -13,6 +12,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{RequestContext, UnitOfWork};
 use rustdrive_domain::{
     Access, Namespace, NewNode, Node, NodeId, NodeKind, NodeName, Scope, SubjectId,

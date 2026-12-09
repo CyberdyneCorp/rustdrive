@@ -14,7 +14,6 @@
 //! against either authorization fake (`RUSTDRIVE_TEST_AUTHZ=rebac`).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -27,6 +26,7 @@ use rustdrive_application::UnitOfWork;
 use rustdrive_application::credentials::CredentialScope;
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld, TestAuthz};
 use rustdrive_application::ports::Clock;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::sharing::grants::{self, NewGrant};
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_domain::{

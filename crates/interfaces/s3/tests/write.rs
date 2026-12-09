@@ -3,7 +3,6 @@
 //! object tagging, and the unsupported operations' `501`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -18,6 +17,7 @@ use rustdrive_application::content::naming::is_staging_key;
 use rustdrive_application::credentials::{CredentialScope, Principal};
 use rustdrive_application::error::ErrorCode;
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::Services;
 use rustdrive_application::usecases::download::{locate, open};
 use rustdrive_application::usecases::metadata::{

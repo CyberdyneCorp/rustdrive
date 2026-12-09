@@ -4,7 +4,6 @@
 //! list through rmcp's own client (C14).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 
 use rmcp::ServiceExt;
@@ -14,6 +13,7 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rustdrive_application::AppError;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::page::PageCursor;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{TenantId, Timestamp};
 use rustdrive_mcp::{McpSettings, McpState, PageTokenSigner, router};
 use serde_json::{Value, json};

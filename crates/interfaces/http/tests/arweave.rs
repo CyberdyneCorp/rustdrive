@@ -6,7 +6,6 @@
 //! read the balance and the ledger. Runs with either authorization backend.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -19,6 +18,7 @@ use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::jobs::JobHandler;
 use rustdrive_application::ports::arweave::Tag;
 use rustdrive_application::ports::job_queue::{Job, JobState};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::arweave::upload::{self, ArchiveJobPorts, UploadJob};
 use rustdrive_application::usecases::credits;
 use rustdrive_application::usecases::download::testing::{SeededFile, seed_file};

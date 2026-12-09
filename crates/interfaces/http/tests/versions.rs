@@ -3,7 +3,6 @@
 //! versions are seeded through the repositories over the in-memory fakes.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -13,6 +12,7 @@ use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{Tx, UnitOfWork};
 use rustdrive_domain::{
     Access, Blob, BlobId, BlobState, Cipher, EventKind, KekVersion, NewNode, Node, NodeId,

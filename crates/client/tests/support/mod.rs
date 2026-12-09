@@ -1,7 +1,6 @@
 //! Shared by the client's integration tests that run against the real `/v1` router: serving it
 //! in process and reading the committed OpenAPI document.
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -9,6 +8,7 @@ use std::time::Duration;
 
 use rustdrive_application::Services;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeEgress, FakeEventBus};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_http::watch::{WatchHub, WatchSettings};
 use rustdrive_http::{ApiState, AppState, router};
 

@@ -5,7 +5,6 @@
 //! every stream at shutdown.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -18,6 +17,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::UnitOfWork;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeEventBus, FakeWorld};
 use rustdrive_application::ports::EventBus;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{EventKind, NewEvent, Node, Scope, SubjectId};
 use rustdrive_http::watch::{WatchHub, WatchSettings};
 use rustdrive_http::{ApiState, AppState, PageTokens, router_with_page_tokens};

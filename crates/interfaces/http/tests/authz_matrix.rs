@@ -30,7 +30,6 @@
 //! without a row (or a documented exclusion) fails.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::AtomicBool;
@@ -49,6 +48,7 @@ use rustdrive_application::outbox::{DeliveryTiming, Relationships};
 use rustdrive_application::ports::{
     Decision, LookupPage, RebacError, RebacPort, ResourcePage, ShareEntry,
 };
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::download::testing::{SeededFile, seed_file};
 use rustdrive_application::usecases::keys::testing::provision_keys;
 use rustdrive_application::{RequestContext, UnitOfWork};

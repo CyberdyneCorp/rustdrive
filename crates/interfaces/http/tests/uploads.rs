@@ -2,7 +2,6 @@
 //! and blob store stand for two API nodes.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -14,6 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt;
 use rustdrive_application::content::ContentKeys;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_application::{Services, UnitOfWork as _};
 use rustdrive_domain::{Node, NodeId};

@@ -4,7 +4,6 @@
 //! does, and the WAL position comes from a stub.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -15,6 +14,7 @@ use axum::routing::get;
 use http_body_util::BodyExt;
 use rustdrive_application::consistency;
 use rustdrive_application::ports::WalPositions;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{AppError, ReadConsistency, WalPosition};
 use rustdrive_http::consistency::{HEADER, layer};
 use tower::ServiceExt;

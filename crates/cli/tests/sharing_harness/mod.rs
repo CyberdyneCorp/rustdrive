@@ -18,7 +18,6 @@
     reason = "each suite that includes this module uses part of it"
 )]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -31,6 +30,7 @@ use axum::routing::{get, post};
 use clap::Parser;
 use rustdrive_application::auth::{AuthRequest, RequestAuthenticator};
 use rustdrive_application::fakes::FakeWorld;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{AppError, ErrorCode, RequestContext};
 use rustdrive_cli::{ClientCommand, ClientGlobals, Environment, Exit, Io};
 use rustdrive_client::Client;

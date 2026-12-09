@@ -5,7 +5,6 @@
 //! feed cursor, and every change is audited.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -16,6 +15,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeEgress, FakeWorld};
 use rustdrive_application::jobs::JobHandler;
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::download::testing::provision_keys;
 use rustdrive_application::usecases::webhooks::replay::ReplayJob;
 use rustdrive_application::{RequestContext, UnitOfWork};

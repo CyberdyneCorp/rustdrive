@@ -13,13 +13,13 @@
     reason = "test support; not every test binary uses all of it"
 )]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use clap::Parser;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_cli::{ClientCommand, ClientGlobals, Environment, Exit, Io, execute_in};
 use rustdrive_client::Client;

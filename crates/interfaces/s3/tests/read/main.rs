@@ -10,7 +10,6 @@ mod objects;
 mod presigned;
 mod sign;
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -21,6 +20,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::credentials::{CredentialScope, Principal};
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{RequestContext, UnitOfWork};
 use rustdrive_domain::{
     BucketAlias, CredentialSecret, DriveSlug, EventKind, KeyId, NewNode, Node, NodeId, NodeKind,

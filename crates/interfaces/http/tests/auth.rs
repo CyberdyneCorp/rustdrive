@@ -5,7 +5,6 @@
 //! these tests start from an `Identity` whose roles are already mapped.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -20,6 +19,7 @@ use rustdrive_api_types::headers;
 use rustdrive_application::auth::Authenticator;
 use rustdrive_application::fakes::{FakeAuthPort, FakeEventBus, FakeTenantResolver, FakeWorld};
 use rustdrive_application::ports::auth::{Grants, Identity};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{EventKind, OrgId, Permission, Role, Scope, SubjectId};
 use rustdrive_http::auth::{
     Admin, AdminAudit, Authenticated, CreateSharedDrive, RequireScope, Write,

@@ -3,7 +3,6 @@
 //! not landed answers `501 NotImplemented`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -13,6 +12,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
 use rustdrive_application::credentials::CredentialScope;
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::CredentialSecret;
 use rustdrive_s3::{S3Gateway, S3Settings, router};
 use sha2::{Digest, Sha256};

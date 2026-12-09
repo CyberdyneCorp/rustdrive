@@ -2,7 +2,6 @@
 //! routes (`/v1/s/{token}`), over the in-memory fakes.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -14,6 +13,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::Clock;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::download::testing::seed_file;
 use rustdrive_application::usecases::tree::{CreateFolder, create_folder};
 use rustdrive_domain::{Access, Node};

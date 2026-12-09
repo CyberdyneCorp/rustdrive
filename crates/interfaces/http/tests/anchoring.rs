@@ -3,7 +3,6 @@
 //! anchors found on the (fake) gateway.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -18,6 +17,7 @@ use rustdrive_application::fakes::{FakeAuthenticator, FakeSingletonLock, FakeWor
 use rustdrive_application::ports::arweave::{DataItem, ItemData};
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::{ArweavePort, Clock};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{
     AnchorState, AuditAnchor, Event, EventKind, EventSeq, NewEvent, Permission, Role, SubjectId,
     Winston,

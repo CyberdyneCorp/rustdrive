@@ -6,7 +6,6 @@
     reason = "test support shared by several test binaries"
 )]
 
-use rustdrive_application::tenancy::TenantRouter;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -22,6 +21,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::Settings;
 use rustdrive_application::credentials::{CredentialScope, Principal};
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_domain::{CredentialSecret, EventKind, KeyId, Node, NodeId};
 use rustdrive_webdav::{DavGateway, DavSettings, router};
