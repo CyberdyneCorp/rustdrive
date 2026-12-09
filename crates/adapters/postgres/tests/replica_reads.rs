@@ -262,6 +262,31 @@ async fn a_token_the_replica_has_not_replayed_reads_the_primary_after_the_wait()
     }
 }
 
+/// One listing opens several read transactions; only the first waits for a lagging replica.
+#[tokio::test]
+async fn a_request_waits_for_the_replica_once() {
+    let Some(scratch) = scratch().await else {
+        return;
+    };
+    let wait = Duration::from_millis(150);
+    let uow = PgUnitOfWork::new(&scratch.db.clone().with_replica(scratch.replica(wait)));
+    let token = ReadConsistency::AtLeast(WalPosition::new(1));
+    let started = Instant::now();
+    let (targets, _) = consistency::scope(token, async {
+        let mut targets = Vec::new();
+        for _ in 0..3 {
+            let read = uow.begin_read(consistency::current()).await.unwrap();
+            targets.push(read.target());
+            read.finish().await.unwrap();
+        }
+        targets
+    })
+    .await;
+    assert_eq!(targets, [ReadTarget::Primary; 3]);
+    let waited = started.elapsed();
+    assert!(waited >= wait && waited < wait * 2, "{waited:?}");
+}
+
 #[tokio::test]
 async fn an_unreachable_replica_sends_reads_to_the_primary() {
     let Some(scratch) = scratch().await else {

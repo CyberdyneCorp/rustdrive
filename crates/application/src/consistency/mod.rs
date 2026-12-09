@@ -10,7 +10,9 @@
 //! The scope also notes whether the request committed a transaction ([`note_commit`], called by
 //! the database adapter). The rest of that request then reads the primary, and the layer stamps
 //! a token on every response that wrote, whatever its method: a `GET` that provisions a tenant
-//! included.
+//! included. Once the replica could not serve a read ([`note_replica_skipped`]: behind the token
+//! after the wait, or unreachable), the request's later reads go straight to the primary instead
+//! of waiting again.
 //!
 //! [`UnitOfWork::begin_read`]: crate::UnitOfWork::begin_read
 
@@ -22,6 +24,7 @@ use crate::uow::ReadConsistency;
 struct RequestScope {
     read: ReadConsistency,
     committed: AtomicBool,
+    replica_skipped: AtomicBool,
 }
 
 tokio::task_local! {
@@ -41,6 +44,7 @@ pub async fn scope<F: Future>(read: ReadConsistency, request: F) -> (F::Output, 
     let state = RequestScope {
         read,
         committed: AtomicBool::new(false),
+        replica_skipped: AtomicBool::new(false),
     };
     REQUEST
         .scope(state, async {
@@ -52,11 +56,14 @@ pub async fn scope<F: Future>(read: ReadConsistency, request: F) -> (F::Output, 
 }
 
 /// The consistency reads of the current request may use: [`ReadConsistency::Primary`] outside
-/// a [`scope`], and once the request has committed a transaction (it reads its own writes).
+/// a [`scope`], once the request has committed a transaction (it reads its own writes), and
+/// once the replica could not serve one of its reads.
 pub fn current() -> ReadConsistency {
     REQUEST
         .try_with(|s| {
-            if s.committed.load(Ordering::Relaxed) {
+            let primary_only =
+                s.committed.load(Ordering::Relaxed) || s.replica_skipped.load(Ordering::Relaxed);
+            if primary_only {
                 ReadConsistency::Primary
             } else {
                 s.read
@@ -68,6 +75,12 @@ pub fn current() -> ReadConsistency {
 /// Records that the current request committed a transaction (a no-op outside a [`scope`]).
 pub fn note_commit() {
     let _ = REQUEST.try_with(|s| s.committed.store(true, Ordering::Relaxed));
+}
+
+/// Records that the replica could not serve a read of the current request: it had not replayed
+/// the token within the wait, or it was unreachable (a no-op outside a [`scope`]).
+pub fn note_replica_skipped() {
+    let _ = REQUEST.try_with(|s| s.replica_skipped.store(true, Ordering::Relaxed));
 }
 
 #[cfg(test)]
@@ -97,6 +110,18 @@ mod tests {
         assert_eq!(seen, (ReadConsistency::Eventual, ReadConsistency::Primary));
         assert!(outcome.committed);
         assert_eq!(current(), ReadConsistency::Primary);
+    }
+
+    #[tokio::test]
+    async fn after_the_replica_was_skipped_the_request_reads_the_primary() {
+        let at = ReadConsistency::AtLeast(WalPosition::new(9));
+        let (seen, outcome) = scope(at, async {
+            note_replica_skipped();
+            current()
+        })
+        .await;
+        assert_eq!(seen, ReadConsistency::Primary);
+        assert!(!outcome.committed);
     }
 
     #[tokio::test]

@@ -10,7 +10,8 @@
 //!   never taken as caught up.
 //!
 //! A replica that cannot be reached is skipped: the read goes to the primary and a warning is
-//! logged. Replica sessions are read-only (`default_transaction_read_only`), so a write sent to
+//! logged. Either way the request's later reads go straight to the primary
+//! ([`consistency::note_replica_skipped`]), so one listing waits at most once. Replica sessions are read-only (`default_transaction_read_only`), so a write sent to
 //! one fails even on a server that would accept it. Each read counts in
 //! `rustdrive_replica_reads_total{target}`.
 //!
@@ -19,6 +20,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rustdrive_application::consistency;
 use rustdrive_application::ports::WalPositions;
 use rustdrive_application::{
     AppError, PrimaryRead, ReadConsistency, ReadTarget, ReadTx, Tx, UnitOfWork, WalPosition,
@@ -70,17 +72,21 @@ impl ReplicaPool {
     }
 
     /// A transaction on the replica at `consistency`, or `None` when the read belongs on the
-    /// primary.
+    /// primary. When the replica cannot serve it, the request's later reads skip it too.
     async fn begin(&self, consistency: ReadConsistency) -> Option<Transaction<'static, Postgres>> {
         let found = match consistency {
             ReadConsistency::Primary => return None,
             ReadConsistency::Eventual => self.pool.begin().await.map(Some),
             ReadConsistency::AtLeast(position) => self.begin_caught_up(position).await,
         };
-        found.unwrap_or_else(|err| {
+        let tx = found.unwrap_or_else(|err| {
             tracing::warn!(error = %redact(&err), "replica unavailable; reading the primary");
             None
-        })
+        });
+        if tx.is_none() {
+            consistency::note_replica_skipped();
+        }
+        tx
     }
 
     /// A transaction on the replica once it has replayed `position`; `None` if it has not
