@@ -141,12 +141,21 @@ fn parse_log_cursor(cursor: &PageCursor) -> Result<(Timestamp, Uuid, i32), AppEr
 
 #[async_trait]
 impl WebhookDeliveryRepo for PgTx {
+    /// Generation 0 of an event a tenant move imported (`events.moved_in`) is never inserted:
+    /// the source shard dispatched it before the move. A dispatch window can hold such events
+    /// next to the tenant's new ones, and subscriptions or node facts may have changed since,
+    /// so this check, not the copied deliveries, keeps them from being sent again. Replays
+    /// (generation 1 and later) are explicit and allowed.
     async fn insert_new(&mut self, delivery: &WebhookDelivery) -> Result<bool, AppError> {
         let inserted = sqlx::query!(
             "INSERT INTO webhook_deliveries (tenant_id, id, subscription_id, event_seq,
                  event_kind, node_id, generation, webhook_id, state, attempts, next_attempt_at,
                  created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
+             SELECT $1::uuid, $2::uuid, $3::uuid, $4::bigint, $5::text, $6::uuid, $7::int,
+                    $8::text, $9::text, $10::int, $11::timestamptz, $12::timestamptz,
+                    $12::timestamptz
+             WHERE $7 > 0 OR NOT EXISTS (
+                 SELECT 1 FROM events e WHERE e.tenant_id = $1 AND e.seq = $4 AND e.moved_in)
              ON CONFLICT (tenant_id, subscription_id, event_seq, generation) DO NOTHING",
             delivery.tenant.as_uuid(),
             delivery.id.as_uuid(),

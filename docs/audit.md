@@ -27,7 +27,7 @@ If the transaction rolls back, its event never existed, so no entry is ever writ
 
 ## How entries are written
 
-1. The commit transaction inserts the event with `audited = true`. A trigger (`migrations/0101_audit_pending.sql`) adds the event's sequence to the `audit_pending` queue in the same transaction, so the queue row commits or rolls back with the event.
+1. The commit transaction inserts the event with `audited = true`. A trigger (`migrations/0101_audit_pending.sql`, `1104_audit_pending_tenant.sql`) adds the event's tenant and sequence to the `audit_pending` queue in the same transaction, so the queue row commits or rolls back with the event. Events a tenant move imported from another shard (`moved_in`), and anything inserted while `rustdrive.tenant_import` is `on`, are not queued: the source shard chained them already.
 2. A singleton **audit writer** (the `audit.writer` lock; one node in the cluster holds it) reads the committed queue rows in sequence order, in batches of 500. For each event it appends the next entry of that tenant's chain. It deletes the batch's queue rows in the transaction that appends the entries.
 3. After each batch the writer signs the checkpoints that are due (see below).
 

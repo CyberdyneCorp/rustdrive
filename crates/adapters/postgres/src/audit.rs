@@ -4,8 +4,11 @@
 //! `pending_events`, `append` and `add_checkpoint`; the database refuses those inserts to
 //! anyone else, refuses every update and delete, and checks that each entry links to its
 //! predecessor (`migrations/0100_audit_roles.sql`). Pending events come from the
-//! `audit_pending` queue a trigger fills (`migrations/0101_audit_pending.sql`). The other
-//! reads work with the API role too.
+//! `audit_pending` queue a trigger fills (`migrations/0101_audit_pending.sql`), keyed by
+//! `(tenant_id, event_seq)` because a moved tenant keeps its event numbers on another shard
+//! (`migrations/1104_audit_pending_tenant.sql`). Events a move imported (`moved_in`) are never
+//! queued: the source shard chained them before the move. The other reads work with the API
+//! role too.
 
 use async_trait::async_trait;
 use rustdrive_application::AppError;
@@ -150,8 +153,8 @@ impl AuditLog for PgAuditLog {
             r#"SELECT e.seq, e.tenant_id, e.drive_id, e.node_id, e.actor_id, e.kind, e.payload,
                       e.at
                FROM audit_pending p
-               JOIN events e ON e.seq = p.event_seq
-               ORDER BY p.event_seq
+               JOIN events e ON e.tenant_id = p.tenant_id AND e.seq = p.event_seq
+               ORDER BY p.event_seq, p.tenant_id
                LIMIT $1"#,
             i64::from(limit),
         )
@@ -198,9 +201,12 @@ impl AuditLog for PgAuditLog {
             .await
             .map_err(append_err)?;
         }
+        let tenants: Vec<Uuid> = entries.iter().map(|e| e.tenant.as_uuid()).collect();
         let chained: Vec<i64> = entries.iter().map(|e| e.event_seq.0).collect();
         sqlx::query!(
-            "DELETE FROM audit_pending WHERE event_seq = ANY($1)",
+            "DELETE FROM audit_pending
+             WHERE (tenant_id, event_seq) IN (SELECT * FROM unnest($1::uuid[], $2::bigint[]))",
+            &tenants,
             &chained,
         )
         .execute(&mut *tx)
