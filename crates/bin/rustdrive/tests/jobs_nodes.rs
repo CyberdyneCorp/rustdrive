@@ -5,8 +5,14 @@
 //! release of the quarantined file (`file.created` and `file_request.upload_received`, once).
 //! clamd is a stub in this test, so a scan can be held open, answered clean or cut off.
 //!
-//! - A worker killed with `SIGKILL` while it scans: another worker runs the job again once the
-//!   lease has expired (not before), and the file is released exactly once.
+//! - A worker killed with `SIGKILL` while it scans: another worker claims the job again only
+//!   once the lease has expired (the claim is not earlier than the dead worker's `locked_until`),
+//!   and the rerun releases the file.
+//! - A worker killed after its release committed and before it acknowledged the job (the ack is
+//!   held back by a row lock on the job): the release and the ack are separate transactions, so
+//!   the job runs again after its lease; the rerun finds the file released and does nothing, so
+//!   the file is released exactly once (`virus_scan` reads the node `FOR UPDATE` and settles only
+//!   a still-quarantined one).
 //! - Every attempt failing: the job is dead-lettered after `jobs.max_attempts`. The dead letter
 //!   is listed on any API node, only to an admin (a member gets 403 on every node, for the list
 //!   and the requeue); an admin requeues it on another node, and the next run releases the file.
@@ -18,9 +24,9 @@
 
 mod support;
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -216,6 +222,13 @@ impl Env {
         )
     }
 
+    /// A timestamp column of the `virus_scan` job, in seconds since the epoch.
+    fn job_epoch(&self, column: &str) -> f64 {
+        let sql =
+            format!("SELECT extract(epoch FROM {column}) FROM jobs WHERE kind = 'virus_scan'");
+        self.query(&sql).parse().unwrap()
+    }
+
     /// How often `kind` was written for `node`.
     fn events(&self, kind: &str, node: &str) -> u32 {
         let sql =
@@ -227,6 +240,40 @@ impl Env {
         self.query(&format!(
             "SELECT quarantined FROM nodes WHERE id = '{node}'"
         )) == "t"
+    }
+}
+
+/// A `psql` session holding the `virus_scan` job's row lock: a worker's heartbeat and its
+/// acknowledgement of the job wait until [`JobRowLock::release`].
+struct JobRowLock(Child);
+
+impl JobRowLock {
+    fn take(env: &Env) -> Self {
+        let mut psql = Command::new("psql")
+            .arg(env.cluster.database_url())
+            .arg("-XqtA")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("psql is needed");
+        let stdin = psql.stdin.as_mut().unwrap();
+        stdin
+            .write_all(b"BEGIN;\nSELECT 'locked' FROM jobs WHERE kind = 'virus_scan' FOR UPDATE;\n")
+            .unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        BufReader::new(psql.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line.trim(), "locked");
+        Self(psql)
+    }
+
+    fn release(mut self) {
+        let mut stdin = self.0.stdin.take().unwrap();
+        stdin.write_all(b"ROLLBACK;\n").unwrap();
+        drop(stdin);
+        assert!(self.0.wait().unwrap().success());
     }
 }
 
@@ -297,21 +344,67 @@ async fn a_job_killed_mid_run_reruns_after_its_lease_and_takes_effect_once() {
     let (state, attempts, node) = env.scan_job();
     assert_eq!((state.as_str(), attempts), ("running", 1));
     first.kill();
-    let killed = Instant::now();
-    env.clamd.set(Verdict::Clean);
+    // The dead worker renews nothing more: this is where its lease ends.
+    let lease_end = env.job_epoch("locked_until");
     let _second = env.worker().await;
 
-    until(LEASE * 4, "the rerun", || env.scan_job().0 == "succeeded").await;
-    let scans = env.clamd.scans();
-    assert_eq!(scans.len(), 2, "one scan per attempt");
-    // The lease was renewed at most a third of it before the kill.
-    let waited = scans[1].duration_since(killed);
+    // The second worker's scan is held too, so the job is still running on its claim.
+    until(LEASE * 4, "the rerun", || env.clamd.scans().len() == 2).await;
+    let (state, attempts, _) = env.scan_job();
+    assert_eq!((state.as_str(), attempts), ("running", 2));
+    // A claim sets `updated_at`; a heartbeat does not.
+    let reclaimed = env.job_epoch("updated_at");
     assert!(
-        waited >= LEASE * 2 / 3,
-        "rerun after {waited:?}, before the lease expired"
+        reclaimed >= lease_end,
+        "reclaimed at {reclaimed}, before the lease ended at {lease_end}"
     );
+    env.clamd.set(Verdict::Clean);
+    until(LEASE * 4, "the rerun's success", || {
+        env.scan_job().0 == "succeeded"
+    })
+    .await;
+    assert_eq!(env.clamd.scans().len(), 2, "one scan per attempt");
     assert_eq!(env.scan_job().1, 2, "the second attempt succeeded");
     assert!(!env.quarantined(&node), "released");
+    assert_eq!(env.events("file.created", &node), 1, "released once");
+    assert_eq!(env.events("file_request.upload_received", &node), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_killed_after_its_effect_and_before_its_ack_does_not_take_effect_twice() {
+    let Some(env) = Env::new(Verdict::Hold, 5).await else {
+        return;
+    };
+    let api = env.cluster.start("api").await;
+    let mut first = env.worker().await;
+    upload_through_a_request(&env.member(&api), &api).await;
+    until(Duration::from_secs(30), "the first scan", || {
+        env.clamd.scans().len() == 1
+    })
+    .await;
+    let node = env.scan_job().2;
+
+    // The scan answers clean: the release commits, the acknowledgement waits on the lock.
+    let lock = JobRowLock::take(&env);
+    env.clamd.set(Verdict::Clean);
+    until(Duration::from_secs(30), "the release", || {
+        env.events("file.created", &node) == 1
+    })
+    .await;
+    assert!(!env.quarantined(&node));
+    first.kill();
+    lock.release();
+    let (state, attempts, _) = env.scan_job();
+    assert_eq!(
+        (state.as_str(), attempts),
+        ("running", 1),
+        "never acknowledged"
+    );
+
+    let _second = env.worker().await;
+    until(LEASE * 4, "the rerun", || env.scan_job().0 == "succeeded").await;
+    assert_eq!(env.scan_job().1, 2, "the job ran again");
+    assert_eq!(env.clamd.scans().len(), 1, "the rerun had nothing to scan");
     assert_eq!(env.events("file.created", &node), 1, "released once");
     assert_eq!(env.events("file_request.upload_received", &node), 1);
 }

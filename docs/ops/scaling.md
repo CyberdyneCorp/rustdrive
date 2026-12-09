@@ -86,9 +86,11 @@ and runs on another worker; handlers are idempotent. Caps per kind hold across t
 Dead-lettered jobs are listed and requeued through `GET /v1/admin/jobs` and
 `POST /v1/admin/jobs/{jobId}/requeue` (permission `drive.admin.jobs`) on any API node; a member
 gets 403. `crates/bin/rustdrive/tests/jobs_nodes.rs` checks this across processes: a worker
-killed with `SIGKILL` mid-job, the job rerun by another worker once the lease has expired with
-its effect applied once, and a job whose attempts all fail dead-lettered, listed and requeued on
-another API node.
+killed with `SIGKILL` mid-job, the job claimed by another worker no earlier than the dead
+worker's lease end; a worker killed after its effect committed and before it acknowledged the job
+(the effect and the acknowledgement are separate transactions), the job rerun after the lease
+without applying the effect a second time; and a job whose attempts all fail dead-lettered,
+listed and requeued on another API node.
 
 ### Rolling restarts
 

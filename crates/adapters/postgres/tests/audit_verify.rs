@@ -534,13 +534,18 @@ async fn a_run_against_the_delayed_replica_verifies_every_chain() {
     })
     .reading_from(on_replica.clone());
 
-    // Just written: the replica is two seconds behind the chains and their positions.
+    // Just written and just recorded as the position (a run on the primary): the replica,
+    // two seconds behind, has neither the new entries nor the position's checkpoint yet.
     chain(&db, a, 8).await;
+    tick(&verifier(&db, failures.clone())).await;
     tick(&task).await;
     assert!(on_replica.take() > 0, "the replica is read first");
+    assert!(
+        on_primary.take() > 0,
+        "the primary decides while the replica is behind"
+    );
     assert_eq!(progress_of(&db, a).await.status, VerifyStatus::Ok);
     assert_eq!(failures.seen(), [], "lag is no failure");
-    on_primary.take();
 
     // Caught up (it has replayed the positions that run recorded), the replica serves the
     // whole run.
