@@ -10,9 +10,10 @@
 //! because the shard's own residency gate refuses a transaction for a tenant it does not own
 //! (T5), and the router then drops the entry ([`DirectoryCache::invalidate`]) and asks again.
 //!
-//! A read that was in flight while an entry was dropped does not store its answer, which may
-//! predate the change: every drop bumps a generation counter, and an answer is kept only if
-//! the generation did not move while it was read.
+//! A read that was in flight while an entry was dropped does not keep its answer, which may
+//! predate the change: every drop bumps a generation counter before it removes the entry, and
+//! a read checks the generation before and after it inserts, removing its insert when the
+//! generation moved since the read began.
 //!
 //! Routing keys and the shard registry are not cached.
 
@@ -104,19 +105,25 @@ impl DirectoryCache {
     }
 
     /// Keeps what the catalog answered for `tenant`, unless an entry was dropped meanwhile.
+    ///
+    /// A drop bumps the generation before it removes the entry, so a drop that lands between
+    /// the check and the insert is seen by the second check, which removes the insert again (at
+    /// worst a fresh entry of another reader goes too: a cache miss).
     fn store(&self, tenant: TenantId, found: Option<&Placement>, read_at: u64) {
+        let Some(placement) = found else {
+            self.placements.invalidate(&tenant);
+            return;
+        };
         if self.generation() != read_at {
             return;
         }
-        match found {
-            Some(placement) => self.placements.insert(
-                tenant,
-                Cached {
-                    placement: placement.clone(),
-                    fetched: Instant::now(),
-                },
-            ),
-            None => self.placements.invalidate(&tenant),
+        let cached = Cached {
+            placement: placement.clone(),
+            fetched: Instant::now(),
+        };
+        self.placements.insert(tenant, cached);
+        if self.generation() != read_at {
+            self.placements.invalidate(&tenant);
         }
     }
 }
@@ -329,5 +336,33 @@ mod tests {
         cache.invalidate(placement.tenant);
         cache.store(placement.tenant, Some(&placement), read_at);
         assert!(cache.placements.get(&placement.tenant).is_none());
+    }
+
+    /// A drop that lands between a read's generation check and its insert still wins: the
+    /// reader, with its generation read before the drop, never leaves an entry behind.
+    #[tokio::test]
+    async fn a_drop_racing_a_store_from_another_thread_leaves_no_entry() {
+        let (_fake, cache, placement) = setup(TTL).await;
+        for _ in 0..500 {
+            let read_at = cache.generation();
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let reader = {
+                let (cache, placement, start) = (cache.clone(), placement.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    for _ in 0..200 {
+                        cache.store(placement.tenant, Some(&placement), read_at);
+                    }
+                })
+            };
+            start.wait();
+            std::thread::yield_now();
+            cache.invalidate(placement.tenant);
+            reader.join().unwrap();
+            assert!(
+                cache.placements.get(&placement.tenant).is_none(),
+                "a read from before the drop stayed cached"
+            );
+        }
     }
 }
