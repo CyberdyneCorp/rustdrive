@@ -207,6 +207,10 @@ impl VerifyFailures for CountedFailures {
         let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         seen.push(broken.reason);
     }
+
+    fn unverified(&self, tenant: TenantId, error: &AppError) {
+        panic!("tenant {tenant} could not be verified: {error}");
+    }
 }
 
 /// The singleton over `db`, as one worker process builds it.
@@ -349,22 +353,72 @@ async fn progress_survives_a_restart_and_the_next_run_starts_there() {
     tick(&verifier(&db, failures.clone())).await;
     assert_eq!(progress_of(&db, tenant).await.verified_seq, 10);
 
-    // An entry before the recorded position is not read again by the next process; the full
-    // check of `rustdrive admin audit verify` still finds it.
+    // A restarted process starts with a full sweep, then resumes from the recorded position:
+    // an entry edited before it is not read again by its incremental runs.
+    let restarted = connect(&db.url);
+    let task = verifier(&restarted, failures.clone());
+    chain(&db, tenant, 5).await;
+    tick(&task).await;
+    assert_eq!(progress_of(&restarted, tenant).await.verified_seq, 15);
+    edit_payload(&db, 3).await;
+    chain(&db, tenant, 5).await;
+    tick(&task).await;
+    let p = progress_of(&restarted, tenant).await;
+    assert_eq!(p.status, VerifyStatus::Ok);
+    assert_eq!(p.verified_seq, 20);
+    assert_eq!(failures.seen(), []);
+
+    // The next process's full sweep finds it.
+    tick(&verifier(&connect(&db.url), failures.clone())).await;
+    let expected = VerifyStatus::Failed {
+        seq: 3,
+        reason: FailureReason::Hash,
+    };
+    assert_eq!(progress_of(&db, tenant).await.status, expected);
+    assert_eq!(failures.seen(), [FailureReason::Hash]);
+}
+
+#[tokio::test]
+async fn a_position_rewritten_in_the_table_to_an_unsigned_entry_fails() {
+    let Some(db) = fresh_db().await else { return };
+    let tenant = seed_tenant(&db, 0xA).await;
+    chain(&db, tenant, 12).await;
+    let failures = Arc::new(CountedFailures::default());
+    let task = verifier(&db, failures.clone());
+    tick(&task).await;
+    assert_eq!(progress_of(&db, tenant).await.verified_seq, 10);
+
+    // Whoever can write the table (the API role) moves the position to the unsigned head,
+    // with its real hash: no checkpoint signs it.
     execute_all(
         &db,
+        &["UPDATE audit_verify_progress
+           SET verified_seq = 12,
+               verified_hash = (SELECT entry_hash FROM audit_log WHERE seq = 12)"],
+    )
+    .await;
+    tick(&task).await;
+    let expected = VerifyStatus::Failed {
+        seq: 12,
+        reason: FailureReason::Checkpoint,
+    };
+    assert_eq!(progress_of(&db, tenant).await.status, expected);
+    assert_eq!(failures.seen(), [FailureReason::Checkpoint]);
+    assert_eq!(failed_events(&db).await.len(), 1);
+}
+
+/// Edits entry `seq`'s payload without fixing its hash, as the table owner can.
+async fn edit_payload(db: &Database, seq: i64) {
+    let update = format!(
+        r#"UPDATE audit_log SET payload = payload || '{{"target":"n-other"}}' WHERE seq = {seq}"#
+    );
+    execute_all(
+        db,
         &[
             "ALTER TABLE audit_log DISABLE TRIGGER audit_log_immutable",
-            r#"UPDATE audit_log SET payload = payload || '{"target":"n-other"}' WHERE seq = 3"#,
+            update.as_str(),
             "ALTER TABLE audit_log ENABLE TRIGGER audit_log_immutable",
         ],
     )
     .await;
-    chain(&db, tenant, 5).await;
-    let restarted = connect(&db.url);
-    tick(&verifier(&restarted, failures.clone())).await;
-    let p = progress_of(&restarted, tenant).await;
-    assert_eq!(p.status, VerifyStatus::Ok);
-    assert_eq!(p.verified_seq, 15);
-    assert_eq!(failures.seen(), []);
 }

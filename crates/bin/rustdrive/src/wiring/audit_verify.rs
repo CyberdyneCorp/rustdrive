@@ -3,10 +3,16 @@
 //! `audit.verify` reads the chain over `database.url` (the API role may read the audit tables,
 //! never write them), records its position in `audit_verify_progress` through the same role,
 //! and checks checkpoint signatures with the keys `Config::audit_verify_policy` trusts. A
-//! failed run is logged and counted in `rustdrive_audit_verify_failures_total{reason}`.
+//! failed run is logged and counted in `rustdrive_audit_verify_failures_total{reason}`; a
+//! tenant that could not be verified (an error, not a verdict) is logged as a warning.
+//!
+//! S14 reads the chain over the read pool. Until W2-REPLICA's pool is wired here the chain is
+//! read over the primary (tracked in the phase-7 tasks, 1.5); the progress rows and the
+//! `audit.verify_failed` events stay on the primary either way.
 
 use std::sync::Arc;
 
+use rustdrive_application::AppError;
 use rustdrive_application::audit::{
     Broken, FailureReason, PeriodicVerify, PeriodicVerifyPorts, VerifyFailures,
 };
@@ -69,6 +75,10 @@ impl VerifyFailures for FailureMetrics {
             detail = %broken.detail,
             "audit chain verification failed"
         );
+    }
+
+    fn unverified(&self, tenant: TenantId, error: &AppError) {
+        tracing::warn!(tenant = %tenant, error = %error, "audit chain could not be verified");
     }
 }
 

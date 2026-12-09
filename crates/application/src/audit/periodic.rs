@@ -4,19 +4,27 @@
 //! its previous run reached, recorded through [`AuditVerifyProgress`] so it survives restarts
 //! and leader changes. The position is the newest verified entry a signed checkpoint covers:
 //! entries not yet signed are verified again on every run until a checkpoint covers them, so
-//! the checkpoint-age rule keeps applying to them. Before each run the entry at the position is
-//! compared with the hash recorded with it, so an edit of the entry the run links to is caught
-//! too. Anchors (phase 6, C14) are not checked here: that needs a gateway round trip and stays
-//! in `rustdrive admin audit verify`.
+//! the checkpoint-age rule keeps applying to them.
+//!
+//! The position is only trusted as far as a signature backs it. Each run starts *at* the
+//! position: the entry there must still have the recorded hash, a checkpoint at it must sign
+//! that hash, and the run re-checks the entry's hash and the checkpoint's signature. A position
+//! rewritten in the table (by the API role, the owner or a superuser) to a forged entry
+//! therefore fails, since nobody without the signing key can sign it. An edit *before* the
+//! position is not re-read by an incremental run; a full sweep from sequence 1 finds it. A
+//! process runs one on its first tick as holder (after a restart or a leader change) and then
+//! every [`FULL_SWEEP_INTERVAL`]; `rustdrive admin audit verify` and the anchors (phase 6, C14,
+//! which need a gateway round trip and are not checked here) cover the time in between.
 //!
 //! A failed run is counted through [`VerifyFailures`] (the binary feeds
 //! `rustdrive_audit_verify_failures_total{reason}`) on every run while the chain stays broken,
 //! so the alert keeps firing. The hidden, audited `audit.verify_failed` event naming the
 //! tenant's failing sequence is written once per distinct failure, not on every run. The
-//! position does not move past a failure.
+//! position does not move past a failure. A tenant whose run ends in an error (not a verdict)
+//! is reported through [`VerifyFailures::unverified`] and does not stop the other tenants.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -36,6 +44,8 @@ use crate::uow::UnitOfWork;
 pub const VERIFY_NAME: &str = "audit.verify";
 /// Pause between two runs.
 pub const VERIFY_INTERVAL: Duration = Duration::from_mins(15);
+/// How often a run re-reads every chain from its first entry; a new holder starts with one.
+pub const FULL_SWEEP_INTERVAL: Duration = Duration::from_hours(24);
 
 /// Why a chain failed: the `reason` label of `rustdrive_audit_verify_failures_total`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,7 +56,8 @@ pub enum FailureReason {
     Link,
     /// An entry is missing: a gap, a checkpoint past the head, or a verified entry deleted.
     Missing,
-    /// A checkpoint does not match its entry, names an untrusted key or does not verify.
+    /// A checkpoint does not match its entry, names an untrusted key or does not verify, or
+    /// the recorded position has no checkpoint signing it.
     Checkpoint,
     /// Too many or too old entries have no signed checkpoint.
     Coverage,
@@ -80,6 +91,8 @@ impl FailureReason {
     }
 
     /// Classifies the reason text of a failed [`VerifyReport`](crate::audit::VerifyReport).
+    /// The tests drive the verifier through every failure path, so a reworded message that
+    /// would fall through to [`FailureReason::Other`] fails them.
     pub fn of_report(reason: &str) -> Self {
         if reason.contains("no signed checkpoint") {
             Self::Coverage
@@ -150,6 +163,9 @@ pub trait AuditVerifyProgress: Send + Sync + fmt::Debug {
 /// `rustdrive_audit_verify_failures_total{reason}`.
 pub trait VerifyFailures: Send + Sync + fmt::Debug {
     fn failed(&self, tenant: TenantId, broken: &Broken);
+
+    /// A tenant whose run ended in an error rather than a verdict; the others still run.
+    fn unverified(&self, tenant: TenantId, error: &AppError);
 }
 
 /// What the singleton reads and writes.
@@ -175,23 +191,61 @@ pub struct Broken {
     pub detail: String,
 }
 
+/// Where a run starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sweep {
+    /// At the recorded position.
+    Incremental,
+    /// At sequence 1: every entry is read again.
+    Full,
+}
+
 /// The `audit.verify` singleton.
 #[derive(Debug)]
 pub struct PeriodicVerify {
     ports: PeriodicVerifyPorts,
+    /// When this process last finished a full sweep; `None` before its first, so a new holder
+    /// (a restart, a leader change) starts with one.
+    last_full: Mutex<Option<Timestamp>>,
 }
 
 impl PeriodicVerify {
     pub const fn new(ports: PeriodicVerifyPorts) -> Self {
-        Self { ports }
+        Self {
+            ports,
+            last_full: Mutex::new(None),
+        }
     }
 
-    /// Verifies one tenant from its recorded position and records the outcome.
-    pub async fn verify_tenant(&self, current: &VerifyProgress) -> Result<VerifyStatus, AppError> {
+    fn sweep_due(&self, now: Timestamp) -> Sweep {
+        let last = *self
+            .last_full
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match last {
+            Some(at) if now - at < FULL_SWEEP_INTERVAL => Sweep::Incremental,
+            _ => Sweep::Full,
+        }
+    }
+
+    /// Verifies one tenant and records the outcome.
+    async fn verify_tenant(
+        &self,
+        current: &VerifyProgress,
+        sweep: Sweep,
+    ) -> Result<VerifyStatus, AppError> {
         let now = self.ports.clock.now();
-        let outcome = match self.anchor_broken(current).await? {
+        let from = match sweep {
+            Sweep::Full => 1,
+            Sweep::Incremental => current.verified_seq.max(1),
+        };
+        // Read before `verify_chain` reads its own: checkpoints are append-only, so the run
+        // checks every one of these up to the last entry it verifies, and only those may
+        // become the next position.
+        let checkpoints = self.ports.audit.checkpoints(current.tenant, from).await?;
+        let outcome = match self.position_broken(current, &checkpoints).await? {
             Some(broken) => Err(broken),
-            None => self.run(current, now).await?,
+            None => self.run(current, from, &checkpoints, now).await?,
         };
         match outcome {
             Ok(next) => {
@@ -202,9 +256,13 @@ impl PeriodicVerify {
         }
     }
 
-    /// The entry at the recorded position must still be there with the recorded hash: the
-    /// run trusts it as the link of its first entry.
-    async fn anchor_broken(&self, current: &VerifyProgress) -> Result<Option<Broken>, AppError> {
+    /// The entry at the recorded position must still be there with the recorded hash, and a
+    /// checkpoint at it must sign that hash (the run then checks the signature).
+    async fn position_broken(
+        &self,
+        current: &VerifyProgress,
+        checkpoints: &[Checkpoint],
+    ) -> Result<Option<Broken>, AppError> {
         let Some(hash) = &current.verified_hash else {
             return Ok(None);
         };
@@ -223,19 +281,20 @@ impl PeriodicVerify {
                 reason: FailureReason::Hash,
                 detail: format!("entry {seq} changed after it was verified"),
             }),
-            Some(_) => None,
+            Some(_) => unsigned_position(seq, hash, checkpoints),
         })
     }
 
-    /// Verifies from the position on; the next position on success.
+    /// Verifies from `from` on; the next position on success.
     async fn run(
         &self,
         current: &VerifyProgress,
+        from: i64,
+        checkpoints: &[Checkpoint],
         now: Timestamp,
     ) -> Result<Result<VerifyProgress, Broken>, AppError> {
         let p = &self.ports;
-        let (tenant, from) = (current.tenant, current.verified_seq + 1);
-        let report = verify_chain(&*p.audit, &*p.kms, &p.policy, tenant, from, now).await?;
+        let report = verify_chain(&*p.audit, &*p.kms, &p.policy, current.tenant, from, now).await?;
         if let Some(seq) = report.first_failed_seq {
             let detail = report.reason.unwrap_or_default();
             let reason = FailureReason::of_report(&detail);
@@ -250,31 +309,11 @@ impl PeriodicVerify {
             status: VerifyStatus::Ok,
             ..current.clone()
         };
-        if let Some(signed) = self
-            .newest_signed(tenant, from, report.checked_through)
-            .await?
-        {
+        if let Some(signed) = newest_verified(checkpoints, report.checked_through) {
             next.verified_seq = signed.seq;
-            next.verified_hash = Some(signed.entry_hash);
+            next.verified_hash = Some(signed.entry_hash.clone());
         }
         Ok(Ok(next))
-    }
-
-    /// The newest checkpoint among the entries this run verified.
-    async fn newest_signed(
-        &self,
-        tenant: TenantId,
-        from: i64,
-        through: Option<i64>,
-    ) -> Result<Option<Checkpoint>, AppError> {
-        let Some(through) = through else {
-            return Ok(None);
-        };
-        let checkpoints = self.ports.audit.checkpoints(tenant, from).await?;
-        Ok(checkpoints
-            .into_iter()
-            .filter(|c| c.seq <= through)
-            .max_by_key(|c| c.seq))
     }
 
     /// Counts the failure, writes `audit.verify_failed` unless this failure was already
@@ -310,6 +349,31 @@ impl PeriodicVerify {
     }
 }
 
+/// A failure unless a checkpoint at the position signs the recorded hash.
+fn unsigned_position(seq: i64, hash: &[u8], checkpoints: &[Checkpoint]) -> Option<Broken> {
+    let detail = match checkpoints.iter().find(|c| c.seq == seq) {
+        None => format!("verified entry {seq} has no checkpoint"),
+        Some(c) if c.entry_hash != hash => {
+            format!("the checkpoint of verified entry {seq} does not sign the recorded hash")
+        }
+        Some(_) => return None,
+    };
+    Some(Broken {
+        seq,
+        reason: FailureReason::Checkpoint,
+        detail,
+    })
+}
+
+/// The newest checkpoint of the snapshot among the entries the run verified.
+fn newest_verified(checkpoints: &[Checkpoint], through: Option<i64>) -> Option<&Checkpoint> {
+    let through = through?;
+    checkpoints
+        .iter()
+        .filter(|c| c.seq <= through)
+        .max_by_key(|c| c.seq)
+}
+
 #[async_trait]
 impl SingletonTask for PeriodicVerify {
     fn name(&self) -> &str {
@@ -320,15 +384,29 @@ impl SingletonTask for PeriodicVerify {
         VERIFY_INTERVAL
     }
 
-    /// One run over every tenant; stops between tenants once the lock is lost.
+    /// One run over every tenant; stops between tenants once the lock is lost. A tenant that
+    /// cannot be verified (an unreachable KMS, an unreadable row) does not stop the others: it
+    /// is reported, and the tick fails with the first such error once all were tried.
     async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
+        let started = self.ports.clock.now();
+        let sweep = self.sweep_due(started);
+        let mut first_error = None;
         for progress in self.ports.progress.all().await? {
             if !guard.still_held().await {
-                break;
+                return first_error.map_or(Ok(()), Err);
             }
-            self.verify_tenant(&progress).await?;
+            if let Err(error) = self.verify_tenant(&progress, sweep).await {
+                self.ports.failures.unverified(progress.tenant, &error);
+                first_error.get_or_insert(error);
+            }
         }
-        Ok(())
+        if sweep == Sweep::Full {
+            *self
+                .last_full
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(started);
+        }
+        first_error.map_or(Ok(()), Err)
     }
 }
 
