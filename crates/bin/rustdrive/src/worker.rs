@@ -19,7 +19,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_application::AppError;
-use rustdrive_application::jobs::metrics::record_singleton_held;
 use rustdrive_application::jobs::{Finished, JobError, JobRunner, SingletonRunner};
 use rustdrive_application::ports::SingletonLock;
 use rustdrive_application::ports::job_queue::{Job, JobKey};
@@ -199,8 +198,8 @@ fn log_heartbeat_failed(job: JobKey, err: &AppError) {
 /// runner's pause: the time to the next tick on the holder, at most one standby poll (10 s),
 /// so a standby takes over within a poll of the holder's release (phase 7, S3a). While `hold`
 /// holds it, the singleton does not step and gives up its lock; it steps again as soon as the
-/// hold lifts. After every step, `rustdrive_singleton_held{task}` says whether this node holds
-/// the lock (0 once stopped).
+/// hold lifts. The runner keeps `rustdrive_singleton_held{task}` in step with the lock (0 once
+/// stopped).
 pub async fn run_singleton(
     mut singleton: SingletonRunner,
     mut hold: Hold,
@@ -218,7 +217,6 @@ pub async fn run_singleton(
                 released.err(),
             );
         }
-        record_singleton_held(singleton.task().name(), singleton.is_active());
         tokio::select! {
             () = tokio::time::sleep(singleton.pause()) => {}
             // A lifted hold must not wait out a standby poll (up to 10 s).
@@ -227,7 +225,6 @@ pub async fn run_singleton(
         }
     }
     let released = singleton.release().await;
-    record_singleton_held(singleton.task().name(), false);
     log_singleton(
         &singleton,
         "releasing the singleton lock failed",
