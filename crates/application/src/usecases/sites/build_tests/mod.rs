@@ -16,10 +16,10 @@ use rustdrive_domain::{
 use serde_json::{Value, json};
 
 use super::{BuildJob, PollDecision, SiteBuildSettings, SiteJobPorts, decide};
-use crate::fakes::FakeWorld;
+use crate::fakes::{Before, FakeWorld, HookedIpfs};
 use crate::jobs::{JobError, JobHandler};
 use crate::ports::job_queue::{Job, JobState};
-use crate::ports::{Clock, IdGen};
+use crate::ports::{BlobStore, Clock, IdGen};
 use crate::uow::UnitOfWork;
 use crate::usecases::sites::ipns::{IpnsRepublish, UnpublishJob};
 use crate::usecases::upload::testing::{provision_keys, upload_bytes};
@@ -33,6 +33,7 @@ const FILES: [(&str, &[u8]); 3] = [
     ("docs/guide.html", b"<p>Guide</p>"),
 ];
 
+#[derive(Clone)]
 struct Env {
     world: FakeWorld,
     root: Node,
@@ -56,6 +57,37 @@ impl Env {
         ports.publishing.arweave = None;
         env.ports = Arc::new(ports);
         env
+    }
+
+    /// Routes this env's IPFS calls through a [`HookedIpfs`] that runs `step` once,
+    /// just before the first `op`.
+    fn hook_ipfs(
+        &mut self,
+        op: Before,
+        step: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let hooked = HookedIpfs::new(self.world.ipfs.clone(), op, step);
+        let mut ports = ports(&self.world);
+        ports.publishing.ipfs = Some(Arc::new(hooked));
+        self.ports = Arc::new(ports);
+    }
+
+    /// Flips a bit in the last byte (an AEAD tag) of the stored ciphertext of `site`'s
+    /// snapshot file `path`.
+    async fn corrupt(&self, site: &Site, path: &str) {
+        let tenant = self.world.tenant();
+        let path = SitePath::from_request(path).unwrap();
+        let mut tx = self.world.uow.begin().await.unwrap();
+        let snapshot = site.current_snapshot.unwrap();
+        let file = tx.site_snapshots().file(tenant, snapshot, &path).await;
+        let blob = tx.blobs().get(tenant, file.unwrap().unwrap().blob).await;
+        tx.rollback().await.unwrap();
+        let key = blob.unwrap().unwrap().object_key;
+        let mut bytes = self.world.blobs.object(&key).unwrap().to_vec();
+        *bytes.last_mut().unwrap() ^= 0x01;
+        let len = bytes.len() as u64;
+        let body = Box::pin(futures::stream::iter([Ok(bytes::Bytes::from(bytes))]));
+        self.world.blobs.put(&key, body, len).await.unwrap();
     }
 
     /// Seeds `files` and a `building` site of `target` whose current snapshot lists them.
@@ -320,16 +352,22 @@ fn polls_wait_for_the_threshold_and_fail_only_unmined_items_past_the_window() {
     };
     let at = time::OffsetDateTime::UNIX_EPOCH;
     let late = at + settings.confirm_window;
-    let mined = |n| Some(ItemStatus::Confirmed { confirmations: n });
-    assert_eq!(decide(mined(3), at, at, &settings), PollDecision::Confirmed);
-    assert_eq!(decide(mined(2), at, late, &settings), PollDecision::Wait);
+    let mined = |n| ItemStatus::Confirmed { confirmations: n };
     assert_eq!(
-        decide(Some(ItemStatus::Pending), at, at, &settings),
+        decide(&mined(3), at, at, &settings),
+        PollDecision::Confirmed
+    );
+    assert_eq!(decide(&mined(2), at, late, &settings), PollDecision::Wait);
+    assert_eq!(
+        decide(&ItemStatus::Pending, at, at, &settings),
         PollDecision::Wait
     );
-    assert_eq!(decide(None, at, late, &settings), PollDecision::Failed);
     assert_eq!(
-        decide(Some(ItemStatus::NotFound), at, late, &settings),
+        decide(&ItemStatus::Pending, at, late, &settings),
+        PollDecision::Failed
+    );
+    assert_eq!(
+        decide(&ItemStatus::NotFound, at, late, &settings),
         PollDecision::Failed
     );
 }

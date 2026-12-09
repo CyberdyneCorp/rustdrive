@@ -24,11 +24,20 @@
 //!
 //! Content that is shredded or fails its integrity check, or an Arweave snapshot without a
 //! root `index.html`, fails the build at once: the site becomes `failed`, the reservation is
-//! refunded and an audited `site.publish_failed` names the reason. Anything else (a node or
-//! gateway down, `ipfs.mode` or `arweave.mode` off on this worker) is retried.
+//! refunded and an audited `site.publish_failed` names the reason. Adapters see a failing
+//! file stream only as a transport error, so the build keeps the first error its plaintext
+//! streams hit ([`StreamFailure`]) and classifies that one. Anything else (a node or gateway
+//! down, `ipfs.mode` or `arweave.mode` off on this worker) is retried. A gateway that cannot
+//! report a submission's status never fails it: the poll is retried with backoff, and only a
+//! definite "not mined" past the window refunds the reservation.
+//!
+//! The wallet pays when `submit_site` returns; the poll job that records the submission is
+//! queued right after, in its own transaction. A worker that dies between the two, or a
+//! failed enqueue, makes the retried build submit (and pay) again: an accepted risk recorded
+//! in design.md.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -210,18 +219,19 @@ pub enum PollDecision {
     Wait,
 }
 
-/// Decides from one status answer (`None` when the gateway could not be asked) whether a
-/// submission made at `submitted_at` is confirmed, failed or still waiting at `now`. An item
-/// mined with fewer confirmations than the threshold is permanent already: it keeps waiting.
+/// Decides from the gateway's answer whether a submission made at `submitted_at` is
+/// confirmed, failed or still waiting at `now`. An item mined with fewer confirmations than the
+/// threshold is permanent already: it keeps waiting. A gateway that could not answer is no
+/// answer: [`BuildJob`] retries the poll instead of asking this.
 pub fn decide(
-    status: Option<ItemStatus>,
+    status: &ItemStatus,
     submitted_at: Timestamp,
     now: Timestamp,
     settings: &SiteBuildSettings,
 ) -> PollDecision {
     let seen = match status {
-        Some(ItemStatus::Confirmed { confirmations }) => confirmations,
-        _ => 0,
+        ItemStatus::Confirmed { confirmations } => *confirmations,
+        ItemStatus::NotFound | ItemStatus::Pending => 0,
     };
     if seen > 0 && seen >= settings.confirmations {
         PollDecision::Confirmed
@@ -230,6 +240,15 @@ pub fn decide(
     } else {
         PollDecision::Wait
     }
+}
+
+/// A status query that failed, whatever its cause: retried, never a reason to fail the
+/// submission and refund what the wallet may have paid for.
+fn gateway_unavailable(err: &AppError) -> AppError {
+    AppError::unavailable(format!(
+        "the Arweave gateway could not report a site submission: {}",
+        err.detail()
+    ))
 }
 
 /// Failures retrying cannot fix: the build fails at once.
@@ -244,11 +263,33 @@ fn is_permanent(err: &AppError) -> bool {
     )
 }
 
+/// The first error the plaintext streams of one build hit. An adapter sees a failing stream
+/// only as a [`BlobError::Transport`], which it reports as `unavailable`; the build answers
+/// this error instead, so shredded or corrupted content fails rather than retrying forever.
+#[derive(Debug, Clone, Default)]
+struct StreamFailure(Arc<Mutex<Option<AppError>>>);
+
+impl StreamFailure {
+    fn record(&self, err: &AppError) {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(AppError::new(err.code(), err.detail().to_owned()));
+        }
+    }
+
+    /// The recorded stream error if there is one, else the adapter's `err`.
+    fn or(&self, err: AppError) -> AppError {
+        let recorded = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        recorded.unwrap_or(err)
+    }
+}
+
 /// A snapshot file's plaintext: the one [`PlaintextSource`] (decision C27).
 struct SnapshotPlaintext {
     blobs: Arc<dyn BlobStore>,
     blob: Blob,
     dek: Arc<Dek>,
+    failure: StreamFailure,
 }
 
 impl fmt::Debug for SnapshotPlaintext {
@@ -267,8 +308,16 @@ impl PlaintextSource for SnapshotPlaintext {
     }
 
     async fn open(&self) -> Result<ByteStream, AppError> {
-        let plain = read_range(&*self.blobs, &self.blob, &self.dek, 0..self.blob.size).await?;
-        Ok(plain.map_err(|e| blob_error(&e)).boxed())
+        let range = 0..self.blob.size;
+        let plain = read_range(&*self.blobs, &self.blob, &self.dek, range)
+            .await
+            .inspect_err(|e| self.failure.record(e))?;
+        let failure = self.failure.clone();
+        let plain = plain.map_err(move |e| {
+            failure.record(&e);
+            blob_error(&e)
+        });
+        Ok(plain.boxed())
     }
 }
 
@@ -341,8 +390,13 @@ impl BuildJob {
         tx.commit().await
     }
 
-    /// The snapshot's files with their keys, read in one transaction.
-    async fn published_files(&self, t: &BuildTarget) -> Result<Vec<PublishedFile>, AppError> {
+    /// The snapshot's files with their keys, read in one transaction. Their streams record
+    /// their first error in `failure`.
+    async fn published_files(
+        &self,
+        t: &BuildTarget,
+        failure: &StreamFailure,
+    ) -> Result<Vec<PublishedFile>, AppError> {
         let mut tx = self.ports.uow.begin().await?;
         let snapshot = tx.site_snapshots().get(t.tenant, t.snapshot).await?;
         let snapshot =
@@ -363,6 +417,7 @@ impl BuildJob {
                 blobs: self.ports.blobs.clone(),
                 blob,
                 dek: Arc::new(dek),
+                failure: failure.clone(),
             };
             files.push(PublishedFile {
                 path: row.path,
@@ -381,9 +436,13 @@ impl BuildJob {
         };
         let name = ipns::key_name(site.id);
         ipfs.import_key(&name, &key).await?;
-        let files = self.published_files(t).await?;
+        let failure = StreamFailure::default();
+        let files = self.published_files(t, &failure).await?;
         let entries = files.into_iter().map(PublishedFile::into_entry).collect();
-        let root = ipfs.add_directory(entries).await?;
+        let root = ipfs
+            .add_directory(entries)
+            .await
+            .map_err(|e| failure.or(e))?;
         ipfs.pin(&root).await?;
         if self.ports.current(t).await?.is_none() {
             return self.discard_root(&*ipfs, t, &root).await;
@@ -449,16 +508,23 @@ impl BuildJob {
         }
     }
 
-    /// The site moved on while this build ran: drop its root and, if the site was unpublished
-    /// meanwhile, make sure the name no longer points at it.
+    /// The site moved on while this build ran: drop its root (unless the site still serves
+    /// it) and, if the site was unpublished meanwhile, make sure the name no longer points at
+    /// it.
     async fn discard_root(
         &self,
         ipfs: &dyn IpfsPort,
         t: &BuildTarget,
         root: &Cid,
     ) -> Result<(), AppError> {
-        self.release_root(ipfs, root, t.site).await?;
-        match self.ports.load(t.tenant, t.site).await? {
+        let site = self.ports.load(t.tenant, t.site).await?;
+        let serves_root = site
+            .as_ref()
+            .is_some_and(|s| s.ipfs_root_cid.as_ref() == Some(root));
+        if !serves_root {
+            self.release_root(ipfs, root, t.site).await?;
+        }
+        match site {
             Some(site) if site.state == SiteState::Unpublished => {
                 ipns::retire(&self.ports, ipfs, &site).await
             }
@@ -481,7 +547,8 @@ impl BuildJob {
 
     async fn build_arweave(&self, t: &BuildTarget, site: &Site) -> Result<(), AppError> {
         let arweave = self.ports.publishing.arweave()?.clone();
-        let files = self.published_files(t).await?;
+        let failure = StreamFailure::default();
+        let files = self.published_files(t, &failure).await?;
         let index = SitePath::root().index()?;
         if !files.iter().any(|f| f.path == index) {
             return Err(AppError::invalid(
@@ -493,7 +560,10 @@ impl BuildJob {
             index,
             fallback: site.spa_fallback,
         };
-        let submitted = arweave.submit_site(items, manifest).await?;
+        let submitted = arweave
+            .submit_site(items, manifest)
+            .await
+            .map_err(|e| failure.or(e))?;
         let now = self.ports.clock.now();
         let poll = PollState {
             manifest: submitted.manifest_id,
@@ -530,9 +600,12 @@ impl BuildJob {
 
     async fn poll(&self, t: &BuildTarget, poll: &PollState) -> Result<(), AppError> {
         let arweave = self.ports.publishing.arweave()?.clone();
-        let status = arweave.status(&poll.submission()).await.ok();
+        let status = arweave
+            .status(&poll.submission())
+            .await
+            .map_err(|e| gateway_unavailable(&e))?;
         let now = self.ports.clock.now();
-        match decide(status, poll.submitted_at, now, &self.ports.settings) {
+        match decide(&status, poll.submitted_at, now, &self.ports.settings) {
             PollDecision::Confirmed => self.confirm_arweave(t, poll, now).await,
             PollDecision::Failed => self.fail(t, "not_confirmed").await,
             PollDecision::Wait => self.enqueue_poll(t, poll, now).await,

@@ -7,6 +7,7 @@ use rustdrive_domain::{EventKind, SiteState, SiteTarget, Winston};
 use serde_json::Value;
 
 use super::{Env, FILES};
+use crate::jobs::JobHandler;
 use crate::ports::Clock;
 use crate::ports::arweave::Tag;
 use crate::uow::UnitOfWork;
@@ -101,7 +102,6 @@ async fn an_unmined_site_fails_after_the_window_and_is_refunded() {
     let site = env.site(SiteTarget::Arweave, "handbook", &FILES).await;
     env.reserve(&site, 1_000, 300).await;
     env.build(&site).await.unwrap();
-    env.world.arweave.go_down();
     env.world.clock.advance(Duration::from_hours(49));
     env.run_queued_builds().await;
 
@@ -180,4 +180,45 @@ async fn a_gateway_down_or_arweave_off_retries_the_build() {
     let off = Env::without_publishing().await;
     let site = off.site(SiteTarget::Arweave, "offline", &FILES).await;
     assert!(off.build(&site).await.unwrap_err().retryable);
+}
+
+#[tokio::test]
+async fn a_gateway_outage_at_the_window_end_keeps_polling_without_a_refund() {
+    let env = Env::new().await;
+    let site = env.site(SiteTarget::Arweave, "handbook", &FILES).await;
+    env.reserve(&site, 1_000, 300).await;
+    env.build(&site).await.unwrap();
+    let arweave = &env.world.arweave;
+    arweave.go_down();
+    env.world.clock.advance(Duration::from_hours(49));
+
+    let poll = env.queued_builds().await.remove(0);
+    let err = env.builder().run(&poll).await.unwrap_err();
+    assert!(err.retryable, "{err}");
+    assert_eq!(env.site_row(site.id).await.state, SiteState::Building);
+    assert_eq!(env.balance().await, Winston::new(700));
+    assert_eq!(env.events(EventKind::SitePublishFailed).await.len(), 0);
+
+    // Mined after all: the retried poll publishes it and settles the reservation.
+    arweave.come_back();
+    arweave.confirm(&arweave.submissions()[0], 1);
+    env.builder().run(&poll).await.unwrap();
+    assert_eq!(env.site_row(site.id).await.state, SiteState::Published);
+    assert_eq!(env.balance().await, Winston::new(700));
+}
+
+#[tokio::test]
+async fn corrupted_content_fails_the_build_as_an_integrity_error_and_is_refunded() {
+    let env = Env::new().await;
+    let site = env.site(SiteTarget::Arweave, "handbook", &FILES).await;
+    env.reserve(&site, 1_000, 300).await;
+    env.corrupt(&site, "docs/guide.html").await;
+    env.build(&site).await.unwrap();
+
+    assert_eq!(env.world.arweave.submissions().len(), 0);
+    assert_eq!(env.site_row(site.id).await.state, SiteState::Failed);
+    assert_eq!(env.balance().await, Winston::new(1_000));
+    let failed = env.events(EventKind::SitePublishFailed).await;
+    assert_eq!(failed[0].payload["reason"], "integrity");
+    assert_eq!(failed[0].payload["refunded"], true);
 }

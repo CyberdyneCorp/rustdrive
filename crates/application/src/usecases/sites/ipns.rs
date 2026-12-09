@@ -11,7 +11,10 @@
 //!   published IPFS site has the same root, and removes the key from Kubo. The old record may
 //!   still resolve until it expires; nothing can delete it from the DHT.
 //! - `sites.ipns_republish` (every 12 hours) republishes every published IPFS site's record
-//!   with `ipfs.ipns_lifetime_hours`, re-importing the keys Kubo lacks (a replaced node).
+//!   with `ipfs.ipns_lifetime_hours`, re-importing the keys Kubo lacks (a replaced node). It
+//!   reads the site again after each publish: a site unpublished meanwhile is retired again
+//!   (so the empty-directory record and the key removal win), and a site published with a new
+//!   root meanwhile gets that root.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -176,13 +179,13 @@ impl UnpublishJob {
     }
 
     async fn unpublish(&self, tenant: TenantId, id: SiteId) -> Result<(), AppError> {
-        let ipfs = self.ports.publishing.ipfs()?.clone();
         let Some(site) = self.ports.load(tenant, id).await? else {
             return Ok(());
         };
         if site.state != SiteState::Unpublished || site.target != SiteTarget::Ipfs {
             return Ok(());
         }
+        let ipfs = self.ports.publishing.ipfs()?.clone();
         retire(&self.ports, &*ipfs, &site).await
     }
 }
@@ -282,7 +285,27 @@ impl IpnsRepublish {
         }
         let lifetime = self.ports.settings.ipns_lifetime;
         ipfs.name_publish(&name, root, lifetime).await?;
+        self.recheck(ipfs, site).await?;
         Ok(missing)
+    }
+
+    /// Reads `site` again after its record was republished from a page read earlier: an
+    /// unpublish or a republish may have finished in between, and this record must not
+    /// outlive it.
+    async fn recheck(&self, ipfs: &dyn IpfsPort, site: &Site) -> Result<(), AppError> {
+        let Some(now) = self.ports.load(site.tenant, site.id).await? else {
+            return Ok(());
+        };
+        match (now.state, &now.ipfs_root_cid) {
+            (SiteState::Unpublished, _) => retire(&self.ports, ipfs, &now).await,
+            (SiteState::Published, Some(root)) if now.ipfs_root_cid != site.ipfs_root_cid => {
+                let lifetime = self.ports.settings.ipns_lifetime;
+                ipfs.name_publish(&key_name(site.id), root, lifetime)
+                    .await
+                    .map(drop)
+            }
+            _ => Ok(()),
+        }
     }
 }
 
