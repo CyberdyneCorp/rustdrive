@@ -142,6 +142,26 @@ impl Cluster {
         node
     }
 
+    /// Starts a `sites` node, listening on `sites.listen`, and waits until it is ready.
+    pub async fn start_sites(&self) -> Node {
+        let port = free_port();
+        let metrics = format!("127.0.0.1:{}", free_port());
+        let child = self
+            .command(&["serve", "--role", "sites"])
+            .env("RUSTDRIVE_SITES__LISTEN", format!("127.0.0.1:{port}"))
+            .env("RUSTDRIVE_OBSERVABILITY__METRICS_ADDR", &metrics)
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn rustdrive");
+        let node = Node {
+            child,
+            port,
+            metrics,
+        };
+        node.wait_ready().await;
+        node
+    }
+
     /// Runs a one-shot command (`admin ...`, say) with the cluster's configuration.
     pub fn run(&self, args: &[&str]) -> std::process::Output {
         self.command(args).output().expect("run rustdrive")

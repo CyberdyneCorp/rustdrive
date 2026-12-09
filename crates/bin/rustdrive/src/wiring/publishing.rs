@@ -2,9 +2,9 @@
 //! and Arweave, with the confirmation-token lifetime. Phase-6 use cases take them as one
 //! [`Publishing`] value, so `Services` gains no field.
 //!
-//! A port that is off makes the routes that need it answer 503 `unavailable`. Each adapter
-//! stream fills its own function: [`ipfs`] and [`remote_pinning`] W2-IPFS-NODE (built in
-//! `wiring::ipfs_node`), [`arweave`] and [`arweave_worker`] W2-ARWEAVE-NODE.
+//! A port that is off makes the routes that need it answer 503 `unavailable`. API nodes use
+//! [`publishing`], whose Arweave port holds no wallet; the worker's jobs use
+//! [`publishing_worker`], whose port signs with the installation wallet (decision C11).
 
 use std::sync::Arc;
 
@@ -25,6 +25,16 @@ pub fn publishing(config: &Config) -> anyhow::Result<Publishing> {
         arweave: arweave(config)?,
         confirmations: config.publishing.confirmations(),
         arweave_settings: config.arweave.settings(),
+    })
+}
+
+/// A worker's publishing ports: those of [`publishing`], with the Arweave port signing with the
+/// installation wallet ([`arweave_worker`]). Every job that submits to Arweave (archives,
+/// anchors, site builds) takes its port from here.
+pub fn publishing_worker(config: &Config) -> anyhow::Result<Publishing> {
+    Ok(Publishing {
+        arweave: arweave_worker(config)?,
+        ..publishing(config)?
     })
 }
 
@@ -53,10 +63,6 @@ pub fn arweave(config: &Config) -> anyhow::Result<Option<Arc<dyn ArweavePort>>> 
 /// The worker's `ArweavePort`: it also signs with the installation wallet
 /// (`arweave.wallet_file`), whose address must equal `arweave.wallet_address` when both are
 /// set (decision C11). `None` when `arweave.mode` is `off`.
-#[allow(
-    dead_code,
-    reason = "W2-ARCHIVE's arweave.upload handler (wiring/arweave.rs) builds its port with it"
-)]
 pub fn arweave_worker(config: &Config) -> anyhow::Result<Option<Arc<dyn ArweavePort>>> {
     if config.arweave.mode == ArweaveMode::Off {
         return Ok(None);
@@ -106,6 +112,25 @@ fn arweave_port(
     Ok(Some(Arc::new(adapter)))
 }
 
+/// A worker's configuration with blob storage and `arweave.mode = "direct"`; with `wallet_dir`,
+/// the test wallet is written there and named by `arweave.wallet_file`.
+#[cfg(test)]
+pub(crate) fn direct_worker_config(wallet_dir: Option<&std::path::Path>) -> Config {
+    let mut config = Config::default();
+    config.blob.endpoint = Some("http://127.0.0.1:9".into());
+    config.blob.allow_http = true;
+    config.blob.access_key_id = Some("test".into());
+    config.blob.secret_access_key = Some("test".to_owned().into());
+    config.arweave.mode = ArweaveMode::Direct;
+    config.arweave.gateway_url = Some("https://arweave.example.com".into());
+    if let Some(dir) = wallet_dir {
+        let path = dir.join("wallet.json");
+        std::fs::write(&path, tests::TEST_WALLET).expect("write the test wallet");
+        config.arweave.wallet_file = Some(path);
+    }
+    config
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -122,7 +147,7 @@ mod tests {
         assert_eq!(ports.confirmations.ttl(), Duration::from_secs(300));
     }
 
-    const TEST_WALLET: &[u8] =
+    pub(super) const TEST_WALLET: &[u8] =
         include_bytes!("../../../../adapters/arweave/testdata/test-wallet.json");
     const TEST_ADDRESS: &str = "qD5ZYn5uVZLrG3laONoq3S5kk7ONmrAe7CNOmbf8TNQ";
 

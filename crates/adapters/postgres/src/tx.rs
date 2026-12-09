@@ -212,8 +212,7 @@ impl Tx for PgTx {
         self
     }
 
-    // Phase 6: the other accessors keep their `NotWired` defaults until their wave-2 stream
-    // implements them here (decision C22).
+    // Phase 6 (decision C22).
     fn confirmation_tokens(
         &mut self,
     ) -> &mut dyn rustdrive_application::ports::ConfirmationTokenRepo {
