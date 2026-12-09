@@ -274,8 +274,18 @@ async fn a_request_waits_for_the_replica_once() {
     let Some(scratch) = scratch().await else {
         return;
     };
-    let wait = Duration::from_millis(150);
+    // Long enough that three waits (1.2 s) can never pass for one plus a loaded runner's overhead.
+    let wait = Duration::from_millis(400);
     let uow = PgUnitOfWork::new(&scratch.db.clone().with_replica(scratch.replica(wait)));
+    // Open the pools' connections first, so the timing below counts waits, not connects.
+    for consistency in [ReadConsistency::Eventual, ReadConsistency::Primary] {
+        uow.begin_read(consistency)
+            .await
+            .unwrap()
+            .finish()
+            .await
+            .unwrap();
+    }
     let token = ReadConsistency::AtLeast(WalPosition::new(1));
     let started = Instant::now();
     let (targets, _) = consistency::scope(token, async {
