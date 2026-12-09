@@ -8,7 +8,8 @@ STATE is a JSON file: `pods` (name, ip, node, uid, labels), `holder` (the pod ho
 audit.writer), `replicas` (per Deployment component), `replace` (whether a deleted pod comes
 back) and `log` (the mutating calls). A deleted Deployment pod is replaced by a new name, a
 StatefulSet pod (no `component` label) by the same name with a new UID; a deleted holder hands
-the lock to another worker.
+the lock to another worker. `rollout restart deployment.apps/rustdrive-<component>` replaces
+every pod of the component; `rollout status` fails while `rollout_stuck` is set.
 """
 
 import json
@@ -58,6 +59,8 @@ def get(state, args):
     output = option(args, "-o")
     if args[1] == "deploy":
         component = (option(args, "-l") or "").rsplit("=", 1)[-1]
+        if output == "name":
+            return f"deployment.apps/rustdrive-{component}\n" if component in state["replicas"] else ""
         return str(state["replicas"][component])
     if output == "name":
         return "".join(f"pod/{p['name']}\n" for p in pods)
@@ -72,6 +75,18 @@ def holder_notice(state):
     return f"NOTICE:  chaos-holder|{pod['ip']}|rustdrive\n" if pod else "DO\n"
 
 
+def rollout(state, args):
+    action, name = args[1], args[2]
+    if action == "status":
+        return None if state.get("rollout_stuck") else ""
+    state["log"].append(f"rollout restart {name}")
+    component = name.rsplit("rustdrive-", 1)[-1]
+    for old in [p for p in state["pods"] if p["labels"].get("app.kubernetes.io/component") == component]:
+        state["pods"].remove(old)
+        replace(state, old)
+    return ""
+
+
 def kubectl(state, args):
     if args[:2] == ["-n", state.get("namespace", "rustdrive")]:
         args = args[2:]
@@ -84,6 +99,8 @@ def kubectl(state, args):
         return ""
     if args[0] == "exec":
         return holder_notice(state)
+    if args[0] == "rollout":
+        return rollout(state, args)
     raise SystemExit(f"fake kubectl: unexpected {args}")
 
 

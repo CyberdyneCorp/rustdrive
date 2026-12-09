@@ -1,5 +1,9 @@
 //! `serve`: starts the selected roles and coordinates shutdown.
 //!
+//! Every role reports readiness on the observability listener (`observability.metrics_addr`,
+//! decision S10 of phase 7): `/healthz` and `/readyz` there run the probes of every role of
+//! the process (`crate::health`). The api and mcp roles also answer them on their own listener.
+//!
 //! On SIGTERM or SIGINT: `/readyz` turns 503 at once, the listeners keep serving for
 //! `shutdown.readiness_grace_seconds` so load balancers stop routing here, then they stop
 //! accepting and in-flight work gets up to `shutdown.drain_seconds` to finish.
@@ -13,15 +17,15 @@ use rustdrive_application::HealthProbe;
 use rustdrive_application::jobs::SingletonRunner;
 use rustdrive_application::metrics::{Interface, register_interfaces};
 use rustdrive_application::usecases::changes::watch::WatchHub;
-use rustdrive_auth_pyloros::DiscoveryProbe;
-use rustdrive_http::ApiState;
 use rustdrive_http::metrics_layer::ServedRole;
+use rustdrive_http::{ApiState, PrometheusHandle};
 use rustdrive_postgres::Database;
 use tokio::sync::watch;
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::Instrument;
 
 use crate::config::Config;
+use crate::health::NodeProbes;
 use crate::roles::{Role, RoleSet};
 use crate::wiring;
 
@@ -78,19 +82,32 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
         draining: Arc::new(AtomicBool::new(false)),
         stop: stop_rx,
     };
-    // Metrics first, so the endpoint is up by the time the roles report ready.
-    let metrics = run_metrics(&config, lifecycle.clone()).await?;
+    let mut probes = NodeProbes::new(&config, &roles, db.as_ref())?;
+    // The recorder first, so the roles' metrics are recorded from the start.
+    let recorder = rustdrive_http::metrics::install_recorder().map_err(|e| anyhow!(e))?;
     register_role_metrics(&roles);
     let mut tasks = match &db {
-        Some(db) => start_roles(&config, &roles, db, &lifecycle).await?,
+        Some(db) => start_roles(&config, &roles, db, &mut probes, &lifecycle).await?,
         None => JoinSet::new(),
     };
     if roles.contains(Role::Hooks) {
         start_hooks(&config, &lifecycle, &mut tasks).await?;
     }
-    tasks.spawn(metrics.instrument(tracing::info_span!("metrics")));
-    wait_for_stop(&mut tasks).await?;
-    shut_down(&config, &lifecycle, &stop_tx, tasks).await
+    // The observability listener last, so its `/readyz` answers once every role listens. It
+    // has a stop signal of its own, sent once the drain is over: `/readyz` answers 503 and
+    // `/metrics` keeps serving until the process exits.
+    let (observed_tx, observed_rx) = watch::channel(false);
+    let observed = Lifecycle {
+        draining: lifecycle.draining.clone(),
+        stop: observed_rx,
+    };
+    let metrics = run_metrics(&config, recorder, probes.all(), observed).await?;
+    let mut observability = tokio::spawn(metrics.instrument(tracing::info_span!("metrics")));
+    wait_for_stop(&mut tasks, &mut observability).await?;
+    let drained = shut_down(&config, &lifecycle, &stop_tx, tasks).await;
+    let _ = observed_tx.send(true);
+    let observed = observability.await.context("metrics task panicked")?;
+    drained.and(observed)
 }
 
 /// The database, checked or migrated. The hooks role alone holds none (decision C14 of
@@ -133,6 +150,7 @@ async fn start_roles(
     config: &Config,
     roles: &RoleSet,
     db: &Database,
+    probes: &mut NodeProbes,
     lifecycle: &Lifecycle,
 ) -> anyhow::Result<RoleTasks> {
     let mut tasks = JoinSet::new();
@@ -140,11 +158,12 @@ async fn start_roles(
         let span = tracing::info_span!("role", role = role.name());
         match role {
             Role::Api => {
-                let fut = run_api(config, db.clone(), lifecycle.clone()).await?;
+                let health = health_state(config, probes.of(role), &lifecycle.draining);
+                let fut = run_api(config, db.clone(), health, lifecycle.clone()).await?;
                 tasks.spawn(fut.instrument(span));
             }
             Role::Worker => {
-                let fut = run_worker(config, db, lifecycle.clone())?;
+                let fut = run_worker(config, db, probes, lifecycle.clone())?;
                 tasks.spawn(fut.instrument(span));
             }
             Role::S3 => {
@@ -159,14 +178,14 @@ async fn start_roles(
             }
             Role::Mcp => {
                 let stop = lifecycle.clone().stopped();
-                let draining = lifecycle.draining.clone();
-                let fut = crate::mcp::run_mcp(config, db.clone(), draining, stop).await?;
+                let health = health_state(config, probes.of(role), &lifecycle.draining);
+                let fut = crate::mcp::run_mcp(config, db.clone(), health, stop).await?;
                 tasks.spawn(fut.instrument(span));
             }
             Role::Sites => {
                 let stop = lifecycle.clone().stopped();
-                let draining = lifecycle.draining.clone();
-                let fut = crate::sites::run_sites(config, db.clone(), draining, stop).await?;
+                let health = health_state(config, probes.of(role), &lifecycle.draining);
+                let fut = crate::sites::run_sites(config, db.clone(), health, stop).await?;
                 tasks.spawn(fut.instrument(span));
             }
             // Started by `serve`, with or without a database.
@@ -177,13 +196,21 @@ async fn start_roles(
     Ok(tasks)
 }
 
-/// Returns on SIGTERM/SIGINT. A role that ends before that is a failure.
-async fn wait_for_stop(tasks: &mut RoleTasks) -> anyhow::Result<()> {
+/// Returns on SIGTERM/SIGINT. A role or the observability listener that ends before that is
+/// a failure.
+async fn wait_for_stop(
+    tasks: &mut RoleTasks,
+    observability: &mut JoinHandle<anyhow::Result<()>>,
+) -> anyhow::Result<()> {
     tokio::select! {
         () = wait_for_signal() => Ok(()),
         Some(result) = tasks.join_next() => {
             result.context("role task panicked")??;
             bail!("a role stopped unexpectedly")
+        }
+        result = observability => {
+            result.context("metrics task panicked")??;
+            bail!("the observability listener stopped unexpectedly")
         }
     }
 }
@@ -230,26 +257,30 @@ fn end_streams_at_stop(hub: WatchHub, lifecycle: Lifecycle) -> tokio::task::Join
     })
 }
 
+/// `/healthz` and `/readyz` over `probes`, 503 once `draining` is set.
+fn health_state(
+    config: &Config,
+    probes: Vec<Arc<dyn HealthProbe>>,
+    draining: &Arc<AtomicBool>,
+) -> ApiState {
+    ApiState {
+        probes,
+        draining: draining.clone(),
+        probe_timeout: Duration::from_millis(config.api.probe_timeout_ms),
+    }
+}
+
 async fn run_api(
     config: &Config,
     db: Database,
+    health: ApiState,
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
     let blob = Arc::new(wiring::blob::blob_store(config)?);
-    let issuer = config.identity.issuer.as_deref().unwrap_or_default();
-    let identity = DiscoveryProbe::new(issuer).context("identity probe")?;
-    let app = wiring::app_state(config, &db, blob.clone())?;
+    let app = wiring::app_state(config, &db, blob)?;
     let bus = wiring::event_bus::event_bus(&db);
     let hub = WatchHub::new(bus, config.changes.watch_settings());
     end_streams_at_stop(hub.clone(), lifecycle.clone());
-    let mut probes: Vec<Arc<dyn HealthProbe>> =
-        vec![Arc::new(db.clone()), blob, Arc::new(identity)];
-    probes.extend(wiring::ipfs_node::readiness_probe(config, &db).map(|p| Arc::new(p) as _));
-    let health = ApiState {
-        probes,
-        draining: lifecycle.draining.clone(),
-        probe_timeout: Duration::from_millis(config.api.probe_timeout_ms),
-    };
     let listener = tokio::net::TcpListener::bind(config.api.listen)
         .await
         .with_context(|| format!("bind api listener on {}", config.api.listen))?;
@@ -285,22 +316,31 @@ async fn run_api(
     })
 }
 
-/// Prometheus `/metrics` on `observability.metrics_addr`, for every role (decision A10).
+/// The observability listener on `observability.metrics_addr`, for every role: Prometheus
+/// `/metrics` (decision A10) with `/healthz` and `/readyz` over `probes` (decision S10). The
+/// readiness gauges are also refreshed every [`READY_REFRESH`], so `/metrics` reports them
+/// where nothing polls `/readyz`.
 async fn run_metrics(
     config: &Config,
+    recorder: PrometheusHandle,
+    probes: Vec<Arc<dyn HealthProbe>>,
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
-    let handle = rustdrive_http::metrics::install_recorder().map_err(|e| anyhow!(e))?;
     let addr = config.observability.metrics_addr;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("bind metrics listener on {addr}"))?;
     tracing::info!(%addr, "metrics listening");
-    let app = rustdrive_http::metrics::router(handle);
+    let health = health_state(config, probes, &lifecycle.draining);
+    let app = rustdrive_http::observability_router(recorder, health.clone());
     Ok(async move {
-        rustdrive_http::serve(listener, app, lifecycle.stopped())
-            .await
-            .context("metrics server")
+        // The refresh never ends: the task ends with the server, stopped or failed.
+        tokio::select! {
+            served = rustdrive_http::serve(listener, app, lifecycle.stopped()) => {
+                served.context("metrics server")
+            }
+            never = refresh_readiness(health) => match never {},
+        }
     })
 }
 
@@ -324,11 +364,26 @@ fn register_role_metrics(roles: &RoleSet) {
     }
 }
 
+/// How often the readiness gauges are refreshed without a `/readyz` request.
+const READY_REFRESH: Duration = Duration::from_secs(15);
+
+/// Runs the probes every [`READY_REFRESH`], for as long as it is polled.
+async fn refresh_readiness(health: ApiState) -> std::convert::Infallible {
+    loop {
+        rustdrive_http::check_readiness(&health).await;
+        tokio::time::sleep(READY_REFRESH).await;
+    }
+}
+
 /// Runs queued jobs and singleton tasks until stopped, then drains (see `worker`), and the
 /// audit chain writer (decision A3), a singleton of its own (`audit.writer`).
+///
+/// With IPFS on, adds the worker's `ipfs` readiness probe to `probes`: it fails while the
+/// heartbeat holds IPFS work back.
 fn run_worker(
     config: &Config,
     db: &Database,
+    probes: &mut NodeProbes,
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
     let runner = Arc::new(wiring::jobs::runner(config, db)?);
@@ -347,6 +402,9 @@ fn run_worker(
         crate::worker::Hold::none,
         wiring::ipfs_node::IpfsHeartbeatLoop::hold,
     );
+    if let Some(beat) = &ipfs_heartbeat {
+        probes.add(Role::Worker, Arc::new(beat.readiness_probe()));
+    }
     tracing::info!(
         worker = %runner.settings().worker_id,
         kinds = runner.registry().limits().len(),

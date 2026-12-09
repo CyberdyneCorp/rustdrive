@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # The faults run.sh injects into a Kubernetes cluster (decision S17: `kubectl delete pod
 # --grace-period=0 --force` for process loss, `docker pause` on a kind node container for a
-# partition). Sourced after lib.sh. Each fault appends one line to the timeline (CHAOS_EVENTS).
+# partition, `kubectl rollout restart` for a rolling restart). Sourced after lib.sh. Each fault
+# appends one line to the timeline (CHAOS_EVENTS).
 #
 # Needs CHAOS_NAMESPACE, CHAOS_RELEASE, CHAOS_RUSTFS_SELECTOR, CHAOS_CLIENT (the client pod) and
 # CHAOS_WORK (a scratch directory); kubectl, jq, python3, and docker for the partition.
@@ -147,13 +148,31 @@ chaos_partition() {
   chaos_event partition "$ok" node "$node" recovered_s "$(($(date +%s) - start))"
 }
 
-# chaos_fault NAME: api, worker, leader, rustfs or partition.
+# chaos_rollout ROLE: a rolling restart of the role's Deployment (`kubectl rollout restart`: the
+# chart's surge rollout, preStop sleep and readiness drain, task 1.7), until it has completed.
+chaos_rollout() {
+  local selector deploy start ok=true
+  selector=$(chaos_role "$1")
+  deploy=$(kc get deploy -l "$selector" -o name | head -n 1)
+  if [ -z "$deploy" ]; then
+    chaos_event "rollout-$1" false error "no Deployment matches $selector"
+    return
+  fi
+  chaos_log "rolling restart of $deploy"
+  start=$(date +%s)
+  kc rollout restart "$deploy" > /dev/null || ok=false
+  kc rollout status "$deploy" --timeout="${CHAOS_RECOVERY_SECONDS:-300}s" > /dev/null || ok=false
+  chaos_event "rollout-$1" "$ok" deployment "$deploy" recovered_s "$(($(date +%s) - start))"
+}
+
+# chaos_fault NAME: api, worker, leader, rustfs, partition or rollout (of the api role).
 chaos_fault() {
   case $1 in
     api | worker) chaos_kill "kill-$1" "$(chaos_role "$1")" ;;
     leader) chaos_kill_leader ;;
     rustfs) chaos_kill kill-rustfs "$CHAOS_RUSTFS_SELECTOR" ;;
     partition) chaos_partition ;;
+    rollout) chaos_rollout api ;;
     *) chaos_fail "unknown fault $1" ;;
   esac
 }

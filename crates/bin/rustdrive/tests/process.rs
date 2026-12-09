@@ -215,9 +215,26 @@ fn stub_issuer(control: Arc<IssuerControl>) -> String {
 /// Below the default 2 s probe timeout, so the slow request still succeeds.
 const SLOW_DISCOVERY: Duration = Duration::from_millis(1500);
 
+/// A local KMS key for the served roles, which check the KMS for readiness (phase 7, S10).
+/// One per test process, kept for its lifetime.
+fn kms_key_file() -> &'static str {
+    use std::os::unix::fs::PermissionsExt as _;
+    static KEY: std::sync::OnceLock<(tempfile::TempDir, String)> = std::sync::OnceLock::new();
+    &KEY.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("master.key");
+        std::fs::write(&path, format!("{}\n", "cd".repeat(32))).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let path = path.to_str().unwrap().to_owned();
+        (dir, path)
+    })
+    .1
+}
+
 fn service_env(db: &str, s3: &str, issuer: &str, port: u16) -> Vec<(String, String)> {
     let metrics = format!("127.0.0.1:{}", free_port());
     [
+        ("RUSTDRIVE_KMS__LOCAL_KEY_FILE", kms_key_file()),
         ("RUSTDRIVE_DATABASE__URL", db),
         ("RUSTDRIVE_BLOB__ENDPOINT", s3),
         ("RUSTDRIVE_BLOB__ALLOW_HTTP", "true"),

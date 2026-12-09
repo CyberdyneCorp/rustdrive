@@ -4,6 +4,7 @@
 #   loadtest/chaos/run.sh up                 client pod, tools, seed (loadtest/seed/seed.py)
 #   loadtest/chaos/run.sh scenario NAME      a k6 scenario (listing, download) with the profile
 #   loadtest/chaos/run.sh chaos              mixed load + ledger + faults, then the verdicts
+#   loadtest/chaos/run.sh restart            mixed load and a rolling restart of the API: no 5xx
 #   loadtest/chaos/run.sh down               removes the client pod and its Service
 #
 # `chaos` runs k6's mixed scenario and the upload ledger (ledger.py) in the client pod while it
@@ -197,6 +198,43 @@ chaos() {
   report
 }
 
+# restart_under_load: the rollout, only while the mixed load runs, and a `load-outlasted-rollout`
+# event saying whether the load still ran once the rollout had completed (a slow rollout that
+# restarts its last pods after k6 stopped proves nothing).
+restart_under_load() {
+  if in_client_done mixed; then
+    chaos_log "rollout skipped, the mixed load has ended"
+    chaos_event rollout-api false under_load false
+    return
+  fi
+  chaos_fault rollout
+  if in_client_done mixed; then
+    chaos_event load-outlasted-rollout false under_load false
+  else
+    chaos_event load-outlasted-rollout true under_load true
+  fi
+}
+
+# restart: a rolling restart of the API Deployment under the mixed scenario alone (task 1.7), for
+# CHAOS_RESTART_LOAD (4m) with the profile's load; passes only without a single failed request.
+restart() {
+  local out=$CHAOS_OUT/restart pod_profile=/work/out/restart-profile.json
+  mkdir -p "$out"
+  rm -f "$CHAOS_EVENTS"
+  chaos_until "${CHAOS_RECOVERY_SECONDS:-300}" chaos_cluster_recovered || chaos_fail "the release is not ready"
+  jq --arg load "${CHAOS_RESTART_LOAD:-4m}" '.load.mixed.duration = $load' "$profile" |
+    in_client sh -c "cat > $pod_profile"
+  in_client env CHAOS_PROFILE="$pod_profile" bash /work/repo/loadtest/chaos/in_pod.sh mixed "$api" "$parts"
+  sleep "${CHAOS_WARMUP_SECONDS:-60}"
+  restart_under_load
+  chaos_log "waiting for the mixed scenario to end"
+  chaos_until "${CHAOS_MIXED_TIMEOUT:-3600}" in_client_done mixed || chaos_log "the mixed scenario did not end"
+  collect
+  cp "$CHAOS_OUT/mixed.json" "$CHAOS_EVENTS" "$out/" 2> /dev/null || true
+  python3 -I "$chaos_dir/verdict.py" restart --k6 "$out/mixed.json" --events "$CHAOS_EVENTS" \
+    --out "$out/restart.json"
+}
+
 down() {
   kc delete pod "$CHAOS_CLIENT" --ignore-not-found --wait=false > /dev/null
   kc delete service rustdrive-p7-chaos-receiver --ignore-not-found > /dev/null
@@ -206,9 +244,10 @@ case ${1:-} in
   up) up ;;
   scenario) scenario "${2:?scenario name}" ;;
   chaos) chaos ;;
+  restart) restart ;;
   down) down ;;
   *)
-    sed -n '2,8p' "$0" >&2
+    sed -n '2,9p' "$0" >&2
     exit 64
     ;;
 esac

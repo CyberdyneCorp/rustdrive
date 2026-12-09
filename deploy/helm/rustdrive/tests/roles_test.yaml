@@ -51,6 +51,74 @@ tests:
           value: hooks
         documentIndex: 6
 
+  - it: probes every role's readiness and liveness on the metrics port (decision S10)
+    template: templates/deployment.yaml
+    set:
+      hosts.sites: rustdrive-sites.example
+      roles.s3.enabled: true
+      roles.dav.enabled: true
+      roles.mcp.enabled: true
+      roles.sites.enabled: true
+      roles.hooks.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 7
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value: {path: /readyz, port: metrics}
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet
+          value: {path: /healthz, port: metrics}
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content: {name: metrics, containerPort: 9464, protocol: TCP}
+      # Above api.probe_timeout_ms: a slow dependency is a named 503, not a kubelet timeout.
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.timeoutSeconds
+          value: 3
+
+  - it: rolls every role one pod at a time by default
+    template: templates/deployment.yaml
+    set:
+      config.ipfs.mode: cluster
+    asserts:
+      - equal:
+          path: spec.strategy
+          value: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+
+  - it: recreates a sidecar worker, whose surge would never turn ready (phase 6, C7)
+    template: templates/deployment.yaml
+    set:
+      config.ipfs.mode: sidecar
+    asserts:
+      - equal:
+          path: spec.strategy
+          value: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+        documentIndex: 0
+      - equal:
+          path: spec.strategy
+          value: {type: Recreate}
+        documentIndex: 1
+
+  - it: refuses a surge strategy for a sidecar worker
+    template: templates/deployment.yaml
+    set:
+      config.ipfs.mode: sidecar
+      roles.worker.strategy: {type: RollingUpdate}
+    asserts:
+      - failedTemplate:
+          errorMessage: roles.worker.strategy must be Recreate while config.ipfs.mode is sidecar (one IPFS sidecar worker at a time)
+
+  - it: takes a role's strategy from its values
+    template: templates/deployment.yaml
+    set:
+      roles.api.strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+    asserts:
+      - equal:
+          path: spec.strategy
+          value: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+        documentIndex: 0
+
   - it: pulls by tag and digest when a digest is set
     template: templates/deployment.yaml
     set:

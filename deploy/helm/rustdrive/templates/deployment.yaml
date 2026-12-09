@@ -6,6 +6,14 @@
 {{- $ctx := dict "root" $ "role" $role }}
 {{- $secrets := include "rustdrive.roleSecrets" $ctx | fromJson }}
 {{- $grace := int (include "rustdrive.readinessGrace" $) }}
+{{- /* A sidecar worker must stop before its successor starts (phase 6, decision C7): a surge
+  would hold the IPFS work of both and keep the new pod unready, so the rollout never ends. */ -}}
+{{- $sidecar := and (eq $role "worker") (eq (dig "ipfs" "mode" "off" $.Values.config) "sidecar") }}
+{{- $rolling := dict "type" "RollingUpdate" "rollingUpdate" (dict "maxSurge" 1 "maxUnavailable" 0) }}
+{{- $strategy := $spec.strategy | default (ternary (dict "type" "Recreate") $rolling $sidecar) }}
+{{- if and $sidecar (ne $strategy.type "Recreate") }}
+{{- fail "roles.worker.strategy must be Recreate while config.ipfs.mode is sidecar (one IPFS sidecar worker at a time)" }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -19,10 +27,7 @@ spec:
   {{- end }}
   revisionHistoryLimit: 5
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
+    {{- toYaml $strategy | nindent 4 }}
   selector:
     matchLabels:
       {{- include "rustdrive.selectorLabels" $ctx | nindent 6 }}

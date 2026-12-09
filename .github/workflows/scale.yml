@@ -11,6 +11,8 @@ name: Scale
 #      not proof of the ROADMAP targets, which the reference cluster gives);
 #   2. a 1 GiB resumable upload (crates/bin/rustdrive/tests/resumable_5gb.rs) started on one api
 #      pod, which is then force-deleted mid-chunk, and finished on another;
+#   2b. a rolling restart of the api Deployment under 4 minutes of the mixed scenario
+#      (loadtest/chaos/run.sh restart, task 1.7): not a single 5xx;
 #   3. the chaos harness (loadtest/chaos/run.sh chaos): mixed load and the upload ledger while an
 #      api pod, a worker pod, the audit.writer holder and a RustFS pod are killed and a kind node
 #      is paused; then zero lost uploads, exactly-once webhooks, audit verify for every tenant
@@ -183,6 +185,10 @@ jobs:
             cargo test --locked --release -p rustdrive --test resumable_5gb -- \
             --ignored --exact resumable_upload_finishes_on_another_node_after_a_kill --nocapture \
             2>&1 | tee "$CHAOS_OUT/resumable.log"
+      - name: Rolling restart of the API under load, no 5xx (task 1.7)
+        id: restart
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        run: loadtest/chaos/run.sh restart
       - name: Chaos run
         id: chaos
         if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
