@@ -5281,6 +5281,8 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures",
+ "metrics",
+ "metrics-exporter-prometheus",
  "rustdrive-application",
  "rustdrive-crypto",
  "rustdrive-domain",
