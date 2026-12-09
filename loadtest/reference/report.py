@@ -13,11 +13,16 @@
 - `holders`: from samples of `rustdrive_singleton_held{task}` on every worker (one JSON line per
   sample: `{"at": seconds, "held": {"<pod>": 0 or 1}}`), whether the task never had two holders
   and every gap without a holder was shorter than `--limit` seconds (decision S3: takeover within
-  30 s). A gap is measured from the last sample with a holder to the first one with a holder again.
+  30 s). A gap is measured from the last sample with a holder to the first one with a holder again,
+  and from the first sample to the first holder and from the last holder to the last sample. A
+  sample in which no worker could be scraped is missing data and fails the verdict, as does a run
+  in which no sample shows a holder.
 - `summary`: the targets of `thresholds/reference.json` against the run's files in OUT (listing
   and download reports of `loadtest/chaos/run.sh scenario`, `resumable.json`,
-  `chaos-report.json`, `holders.json`, and `playwright.json` when the web suite ran), one verdict
-  each, `passed` when all passed. Prints a summary and exits 1 when the run failed.
+  `chaos-report.json`, `holders.json`, `playwright.json`, and the node partition: the operator's
+  `partition.txt` or a passed `partition` fault in `timeline.jsonl`), one verdict each, `passed`
+  when all passed. A missing file fails its check: a run without the web suite or the partition
+  is not a gate pass. Prints a summary and exits 1 when the run failed.
 """
 
 from __future__ import annotations
@@ -59,21 +64,22 @@ def node_rates(before: dict[str, float], after: dict[str, float], seconds: float
 
 
 def holders(samples: list[dict], limit: float) -> dict:
-    most, gap, longest, last_held = 0, 0.0, 0.0, None
-    for sample in sorted(samples, key=lambda s: s["at"]):
-        count = sum(sample["held"].values())
-        most = max(most, count)
-        if count:
-            if last_held is not None:
-                gap = sample["at"] - last_held
-                longest = max(longest, gap)
-            last_held = sample["at"]
+    """Fails closed: no samples, a sample in which no worker could be scraped (an empty `held`),
+    a run without any holder, two holders at once, or a gap without a holder (counted from the
+    first sample and up to the last one too) of `limit` seconds or more."""
+    ordered = sorted(samples, key=lambda s: s["at"])
+    counts = [(s["at"], sum(s["held"].values())) for s in ordered]
+    most = max((count for _, count in counts), default=0)
+    unscraped = sum(1 for s in ordered if not s["held"])
+    edges = [ordered[0]["at"], *(at for at, count in counts if count), ordered[-1]["at"]] if ordered else []
+    longest = max((later - earlier for earlier, later in zip(edges, edges[1:])), default=0.0)
     return {
         "samples": len(samples),
+        "unscraped_samples": unscraped,
         "most_holders": most,
         "longest_gap_s": round(longest, 1),
         "limit_s": limit,
-        "ok": bool(samples) and most <= 1 and longest < limit,
+        "ok": bool(samples) and unscraped == 0 and most == 1 and longest < limit,
     }
 
 
@@ -86,6 +92,20 @@ def read(path: Path) -> dict | None:
         return json.loads(path.read_text())
     except (OSError, ValueError):
         return None
+
+
+def partitioned(out: Path) -> bool:
+    """Whether the run partitioned a node: the operator's non-empty `partition.txt` (real
+    hardware), or a passed `partition` fault in the chaos timeline (kind's `docker pause`)."""
+    record = out / "partition.txt"
+    if record.is_file() and record.read_text().strip():
+        return True
+    try:
+        lines = (out / "timeline.jsonl").read_text().splitlines()
+        events = [json.loads(line) for line in lines if line.strip()]
+    except (OSError, ValueError):
+        return False
+    return any(event.get("fault") == "partition" and event.get("ok") is True for event in events)
 
 
 def summary(out: Path, profile: dict) -> dict:
@@ -108,9 +128,10 @@ def summary(out: Path, profile: dict) -> dict:
         "chaos": target("chaos run", chaos.get("passed"), True, chaos.get("passed") is True),
         "holders": target("most audit.writer holders", held.get("most_holders"), 1, held.get("ok") is True),
     }
-    web = read(out / "playwright.json")
-    if web is not None:
-        checks["web"] = target("Playwright stack suite", web.get("ok"), True, web.get("ok") is True)
+    web = read(out / "playwright.json") or {}
+    checks["web"] = target("Playwright stack suite", web.get("ok"), True, web.get("ok") is True)
+    partition = partitioned(out)
+    checks["partition"] = target("node partition recorded", partition, True, partition)
     return {"profile": profile["name"], "checks": checks, "passed": all(c["ok"] for c in checks.values())}
 
 

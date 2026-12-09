@@ -51,7 +51,7 @@ export CHAOS_TOKEN_FILE=member.token CHAOS_ADMIN_TOKEN_FILE=admin.token  # one o
 export CHAOS_K6=.compat/tools/k6-v2.4.0/k6        # linux-amd64, for the client pod
 export CHAOS_RUSTDRIVE=rustdrive                  # the image's /usr/local/bin/rustdrive
 export REFERENCE_API_URL=https://drive.example.com          # through the load balancer
-export REFERENCE_WEB_URL=https://drive.example.com          # optional: the web suite (task 6.3)
+export REFERENCE_WEB_URL=https://drive.example.com          # the web suite (task 6.3)
 loadtest/reference/run.sh --dry-run docs/ops/reference-runs/$(date -u +%Y-%m-%d)-$(git rev-parse --short HEAD)
 loadtest/reference/run.sh docs/ops/reference-runs/$(date -u +%Y-%m-%d)-$(git rev-parse --short HEAD)
 ```
@@ -66,7 +66,11 @@ node is not a container. During the chaos run, partition one node that runs a wo
 dependency for 45 seconds (for example with a firewall rule dropping its traffic, or by detaching
 its network interface), then restore it, and record the start, the end and the node in the run's
 `partition.txt`. The holder samples cover the partition, so `holders.json` shows whether a second
-writer appeared and how long the takeover took.
+writer appeared and how long the takeover took. The report fails without `partition.txt` (or a
+passed `partition` fault in the chaos timeline, on kind): a run without the partition is not a
+gate pass. The holder verdict fails closed too: on a sample in which no worker could be scraped,
+on a run that never shows a holder, and on a gap without a holder at the start or the end of the
+run as well as between two holders.
 
 ## What a run directory holds
 
@@ -79,7 +83,7 @@ writer appeared and how long the takeover took.
 | `restart/` | The rolling restart of the API under the mixed load (task 1.7) |
 | `chaos-report.json` and the chaos verdicts | `docs/ops/chaos.md`, "Reports" |
 | `holders.jsonl`, `holders.json` | `audit.writer` holder samples and their verdict |
-| `playwright.log`, `playwright.json` | The web suite, when it ran |
+| `playwright.log`, `playwright.json` | The web suite (without `REFERENCE_WEB_URL` it does not run, and the report fails) |
 | `partition.txt` | The operator's record of the node partition |
 | `report.json` | Every verdict (`loadtest/reference/report.py summary`) and `passed` |
 

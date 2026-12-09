@@ -204,9 +204,14 @@ chaos() {
 # `load-outlasted-rollout` event saying whether the load still ran once the fault had completed
 # (a slow rollout that restarts its last pods after k6 stopped proves nothing).
 fault_under_load() {
+  local event
+  case $1 in
+    rollout) event=rollout-api ;; # the names chaos_rollout and chaos_upgrade (kube.sh) emit
+    *) event=rollout-$1 ;;
+  esac
   if in_client_done mixed; then
     chaos_log "$1 skipped, the mixed load has ended"
-    chaos_event "rollout-$1" false under_load false
+    chaos_event "$event" false under_load false
     return
   fi
   chaos_fault "$1"

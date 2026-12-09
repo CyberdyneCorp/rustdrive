@@ -64,6 +64,26 @@ class HoldersTest(unittest.TestCase):
     def test_no_samples_fail(self):
         self.assertFalse(report.holders([], 30)["ok"])
 
+    def test_a_run_without_any_holder_fails(self):
+        self.assertFalse(report.holders([sample(0, a=0), sample(300, a=0)], 30)["ok"])
+
+    def test_a_sample_with_no_worker_scraped_fails(self):
+        result = report.holders([sample(0, a=1), sample(5), sample(10, a=1)], 30)
+        self.assertEqual(result["unscraped_samples"], 1)
+        self.assertFalse(result["ok"])
+        # A run where nothing was ever scraped is not a pass either.
+        self.assertFalse(report.holders([sample(0), sample(300)], 30)["ok"])
+
+    def test_a_holder_lost_at_the_end_counts_as_a_gap(self):
+        result = report.holders([sample(0, a=1), sample(5, a=0), sample(400, a=0)], 30)
+        self.assertEqual(result["longest_gap_s"], 400)
+        self.assertFalse(result["ok"])
+
+    def test_a_late_first_holder_counts_as_a_gap(self):
+        result = report.holders([sample(0, a=0), sample(40, a=1), sample(45, a=1)], 30)
+        self.assertEqual(result["longest_gap_s"], 40)
+        self.assertFalse(result["ok"])
+
 
 class SummaryTest(unittest.TestCase):
     def write(self, out, name, document):
@@ -75,6 +95,8 @@ class SummaryTest(unittest.TestCase):
         self.write(out, "resumable.json", {"ok": True, "bytes": 5 * 2**30})
         self.write(out, "chaos-report.json", {"passed": True})
         self.write(out, "holders.json", {"ok": True, "most_holders": 1})
+        self.write(out, "playwright.json", {"ok": True})
+        (out / "partition.txt").write_text("node-4 2026-12-01T10:00:00Z..10:00:45Z\n")
 
     def test_a_run_meeting_every_target_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -82,7 +104,26 @@ class SummaryTest(unittest.TestCase):
             self.passing_run(out)
             result = report.summary(out, PROFILE)
         self.assertTrue(result["passed"])
-        self.assertNotIn("web", result["checks"])
+        self.assertTrue(result["checks"]["web"]["ok"])
+        self.assertTrue(result["checks"]["partition"]["ok"])
+
+    def test_a_run_without_the_web_suite_or_the_partition_fails(self):
+        for name in ("playwright.json", "partition.txt"):
+            with self.subTest(missing=name), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                self.passing_run(out)
+                (out / name).unlink()
+                self.assertFalse(report.summary(out, PROFILE)["passed"])
+
+    def test_a_passed_partition_fault_in_the_timeline_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            self.passing_run(out)
+            (out / "partition.txt").unlink()
+            (out / "timeline.jsonl").write_text('{"fault": "partition", "ok": false}\n')
+            self.assertFalse(report.summary(out, PROFILE)["checks"]["partition"]["ok"])
+            (out / "timeline.jsonl").write_text('{"fault": "api", "ok": true}\n{"fault": "partition", "ok": true}\n')
+            self.assertTrue(report.summary(out, PROFILE)["passed"])
 
     def test_each_missed_target_fails_the_run(self):
         misses = {
@@ -99,7 +140,7 @@ class SummaryTest(unittest.TestCase):
                 self.write(out, name, document)
                 self.assertFalse(report.summary(out, PROFILE)["passed"])
 
-    def test_a_missing_report_fails_and_a_web_run_is_judged_when_present(self):
+    def test_a_missing_report_fails_and_a_failed_web_run_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             self.passing_run(out)

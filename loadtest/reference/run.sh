@@ -11,19 +11,21 @@
 #      force-deleted mid-chunk (crates/bin/rustdrive/tests/resumable_5gb.rs);
 #   4. the chaos run (api, worker, the audit.writer holder twice, RustFS), while every worker's
 #      rustdrive_singleton_held{task="audit.writer"} is sampled every 5 s;
-#   5. with REFERENCE_WEB_URL, the Playwright stack suite against the deployed web app;
-#   6. the report (loadtest/reference/report.py summary): OUT/report.json, exit 1 on a miss.
+#   5. the Playwright stack suite against the deployed web app (REFERENCE_WEB_URL);
+#   6. the report (loadtest/reference/report.py summary): OUT/report.json, exit 1 on a miss. The
+#      report also needs the operator's OUT/partition.txt (the node partition, see the README);
+#      a run without it or without the web suite fails.
 #
 #   loadtest/reference/run.sh [--dry-run] OUT
 #
 # --dry-run checks the tools, the files and the settings, and prints every command without
 # running any. Required (besides the chaos harness's CHAOS_TOKEN_FILE, CHAOS_ADMIN_TOKEN_FILE,
 # CHAOS_K6, CHAOS_RUSTDRIVE): REFERENCE_API_URL, the API as this machine reaches it through the
-# load balancer. Optional: CHAOS_NAMESPACE and CHAOS_RELEASE (rustdrive), REFERENCE_K6_PARTS (6
-# k6 processes), REFERENCE_FAULTS ("api worker leader leader rustfs"; the kind-only `partition`
-# pauses a Docker node, so on real hardware the node partition is the operator's step, see the
-# README), REFERENCE_UPLOAD_BYTES (5368709120), REFERENCE_WEB_URL and the stack suite's variables
-# (web/tests/stack/env.ts). Needs kubectl, helm, jq, python3 and cargo (npx for the web suite).
+# load balancer, and REFERENCE_WEB_URL, the web app. Optional: CHAOS_NAMESPACE and CHAOS_RELEASE
+# (rustdrive), REFERENCE_K6_PARTS (6 k6 processes), REFERENCE_FAULTS ("api worker leader leader
+# rustfs"; the kind-only `partition` pauses a Docker node, so on real hardware the node partition
+# is the operator's step, see the README), REFERENCE_UPLOAD_BYTES (5368709120) and the stack
+# suite's variables (web/tests/stack/env.ts). Needs kubectl, helm, jq, python3 and cargo (npx for the web suite).
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -34,7 +36,7 @@ if [ "${1:-}" = --dry-run ]; then
   shift
 fi
 if [ "$#" -ne 1 ]; then
-  sed -n '2,30p' "$0" >&2
+  awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0" >&2
   exit 64
 fi
 mkdir -p "$1"
@@ -62,7 +64,7 @@ preflight() {
   for name in kubectl helm jq python3 cargo; do
     command -v "$name" > /dev/null || missing+=("$name (tool)")
   done
-  for name in REFERENCE_API_URL CHAOS_TOKEN_FILE CHAOS_ADMIN_TOKEN_FILE CHAOS_K6 CHAOS_RUSTDRIVE; do
+  for name in REFERENCE_API_URL REFERENCE_WEB_URL CHAOS_TOKEN_FILE CHAOS_ADMIN_TOKEN_FILE CHAOS_K6 CHAOS_RUSTDRIVE; do
     [ -n "${!name:-}" ] || missing+=("$name")
   done
   for name in "$chaos" "$CHAOS_PROFILE" "$here/report.py" "$repo_root/crates/bin/rustdrive/tests/resumable_5gb.rs"; do
@@ -76,9 +78,13 @@ preflight() {
 # facts: what the run ran on, and the topology and backend the targets need (decision S18).
 facts() {
   log "cluster facts"
-  run kubectl get nodes -o json > "$out/nodes.json"
-  run helm get values "$CHAOS_RELEASE" -n "$CHAOS_NAMESPACE" --all -o json > "$out/values.json"
-  [ "$dry" = 1 ] && return
+  if [ "$dry" = 1 ]; then
+    run kubectl get nodes -o json
+    run helm get values "$CHAOS_RELEASE" -n "$CHAOS_NAMESPACE" --all -o json
+    return
+  fi
+  kubectl get nodes -o json > "$out/nodes.json"
+  helm get values "$CHAOS_RELEASE" -n "$CHAOS_NAMESPACE" --all -o json > "$out/values.json"
   jq -e '.roles.api.replicas == 3 and .roles.worker.replicas == 2 and .config.authz.backend == "pyloros"' \
     "$out/values.json" > /dev/null || log "WARNING: not the reference topology (3 api, 2 worker, pyloros)"
 }
@@ -157,15 +163,17 @@ chaos_run() {
 # web: the Playwright stack suite (upload, share, file request, publish) against the deployment.
 web() {
   [ -n "${REFERENCE_WEB_URL:-}" ] || {
-    log "REFERENCE_WEB_URL unset: the web suite (task 6.3) does not run"
+    log "REFERENCE_WEB_URL unset: the web suite (task 6.3) does not run and the report fails"
     return
   }
-  local ok=false
-  if (cd "$repo_root/web" && run env RUSTDRIVE_WEB_URL="$REFERENCE_WEB_URL" RUSTDRIVE_API_URL="${REFERENCE_API_URL:-}" \
-    npx playwright test -c playwright.stack.config.ts > "$out/playwright.log" 2>&1); then
-    ok=true
+  local ok=false suite=(env RUSTDRIVE_WEB_URL="$REFERENCE_WEB_URL" RUSTDRIVE_API_URL="${REFERENCE_API_URL:-}"
+    npx playwright test -c playwright.stack.config.ts)
+  if [ "$dry" = 1 ]; then
+    run "${suite[@]}"
+    return
   fi
-  [ "$dry" = 1 ] || jq -n --argjson ok "$ok" '{ok: $ok}' > "$out/playwright.json"
+  (cd "$repo_root/web" && "${suite[@]}" > "$out/playwright.log" 2>&1) && ok=true
+  jq -n --argjson ok "$ok" '{ok: $ok}' > "$out/playwright.json"
 }
 
 preflight
