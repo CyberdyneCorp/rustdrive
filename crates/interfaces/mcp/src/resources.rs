@@ -146,7 +146,7 @@ fn rpc_error(err: &AppError) -> ErrorData {
             tracing::error!(error = %err, "mcp resource read failed");
             ErrorData::internal_error("internal error", data)
         }
-        ErrorCode::Unavailable | ErrorCode::RoleClaimsMissing => ErrorData::new(
+        code if code.is_unavailable() => ErrorData::new(
             RpcErrorCode::INTERNAL_ERROR,
             format!("temporarily unavailable, retry: {}", err.detail()),
             data,

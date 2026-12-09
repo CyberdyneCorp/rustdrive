@@ -12,8 +12,9 @@ use rustdrive_domain::{DomainError, LinkGone, QueryError, RequestGone, SubjectId
 
 use crate::ports::blob_store::BlobError;
 
-/// Every error code of phases 1 to 6. The wire names are stable. [`ErrorCode::Quarantined`]
-/// is internal: it never reaches a client, which sees `not_found` instead (decision B9).
+/// Every error code of phases 1 to 8. The wire names are stable. [`ErrorCode::Quarantined`]
+/// is internal: it never reaches a client, which sees `not_found` instead (decision B9);
+/// [`ErrorCode::TenantNotHere`] is internal too (`shard_unavailable` on the wire).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
     InvalidRequest,
@@ -65,10 +66,20 @@ pub enum ErrorCode {
     ConfirmationInvalid,
     /// A site slug another live site uses, in any tenant (409, phase 6 C15).
     SlugTaken,
+    /// The tenant is being moved between shards and its writes are fenced (503 with
+    /// `Retry-After`, phase 8 T5). Reads keep working; nothing was written.
+    TenantMoving,
+    /// The shard that holds the tenant cannot be reached or is not ready (503 with
+    /// `Retry-After`, phase 8 T13 and T23). Other tenants are unaffected.
+    ShardUnavailable,
+    /// The shard does not own the tenant (its residency is not `active` or `fenced`, phase 8
+    /// T5): the router re-reads the placement and retries once. Internal: a client sees
+    /// `shard_unavailable` instead.
+    TenantNotHere,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 41] = [
+    pub const ALL: [ErrorCode; 44] = [
         ErrorCode::InvalidRequest,
         ErrorCode::Unauthenticated,
         ErrorCode::InsufficientScope,
@@ -110,6 +121,9 @@ impl ErrorCode {
         ErrorCode::InsufficientCredits,
         ErrorCode::ConfirmationInvalid,
         ErrorCode::SlugTaken,
+        ErrorCode::TenantMoving,
+        ErrorCode::ShardUnavailable,
+        ErrorCode::TenantNotHere,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -155,7 +169,26 @@ impl ErrorCode {
             ErrorCode::InsufficientCredits => "insufficient_credits",
             ErrorCode::ConfirmationInvalid => "confirmation_invalid",
             ErrorCode::SlugTaken => "slug_taken",
+            ErrorCode::TenantMoving => "tenant_moving",
+            ErrorCode::ShardUnavailable => "shard_unavailable",
+            ErrorCode::TenantNotHere => "tenant_not_here",
         }
+    }
+}
+
+impl ErrorCode {
+    /// The 503s a client retries: a dependency, a stale token's roles, or the tenant's shard
+    /// (fenced, down or refusing). Authorization never fails open, so the protocol gateways
+    /// answer these as "unavailable", never as a denial.
+    pub fn is_unavailable(self) -> bool {
+        matches!(
+            self,
+            ErrorCode::Unavailable
+                | ErrorCode::RoleClaimsMissing
+                | ErrorCode::TenantMoving
+                | ErrorCode::ShardUnavailable
+                | ErrorCode::TenantNotHere
+        )
     }
 }
 
@@ -166,6 +199,9 @@ impl fmt::Display for ErrorCode {
 }
 
 type Source = Box<dyn std::error::Error + Send + Sync>;
+
+/// The `Retry-After` of `tenant_moving` and `shard_unavailable` (design: fenced move).
+pub const SHARD_RETRY_AFTER: Duration = Duration::from_secs(5);
 
 /// One way a metadata document breaks its namespace's JSON Schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,6 +310,36 @@ impl AppError {
             ErrorCode::Locked,
             "the item is locked by another user; retry once the lock is released",
         )
+    }
+
+    /// 503 `tenant_moving` with `Retry-After`: the tenant's writes are fenced while it moves
+    /// to another shard (phase 8 T5, T16). The detail names no shard.
+    pub fn tenant_moving() -> Self {
+        Self::new(
+            ErrorCode::TenantMoving,
+            "the organization's data is being moved; writes resume shortly, retry later",
+        )
+        .with_retry_after(SHARD_RETRY_AFTER)
+    }
+
+    /// 503 `shard_unavailable` with `Retry-After`: the database that holds the tenant is down
+    /// or not ready (phase 8 T13, T23). The detail names no shard.
+    pub fn shard_unavailable() -> Self {
+        Self::new(
+            ErrorCode::ShardUnavailable,
+            "the organization's data is temporarily unavailable; retry later",
+        )
+        .with_retry_after(SHARD_RETRY_AFTER)
+    }
+
+    /// `tenant_not_here`: the shard refused a transaction for a tenant it does not own (phase
+    /// 8 T5). Internal: the router retries once, and a client sees `shard_unavailable`.
+    pub fn tenant_not_here() -> Self {
+        Self::new(
+            ErrorCode::TenantNotHere,
+            "the organization's data is temporarily unavailable; retry later",
+        )
+        .with_retry_after(SHARD_RETRY_AFTER)
     }
 
     /// 429 with `Retry-After`.
@@ -551,6 +617,19 @@ mod tests {
         .into();
         assert_eq!(e.code(), ErrorCode::InvalidRoleForSubject);
         assert!(e.detail().contains("viewer"), "names the allowed roles");
+    }
+
+    #[test]
+    fn shard_codes_are_retryable_and_name_no_shard() {
+        for (e, name) in [
+            (AppError::tenant_moving(), "tenant_moving"),
+            (AppError::shard_unavailable(), "shard_unavailable"),
+            (AppError::tenant_not_here(), "tenant_not_here"),
+        ] {
+            assert_eq!(e.code().as_str(), name);
+            assert_eq!(e.retry_after(), Some(SHARD_RETRY_AFTER), "{name}");
+            assert!(!e.detail().contains("shard"), "{name}: {}", e.detail());
+        }
     }
 
     #[test]

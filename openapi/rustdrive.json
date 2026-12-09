@@ -8578,7 +8578,9 @@
           "invalid_component",
           "insufficient_credits",
           "confirmation_invalid",
-          "slug_taken"
+          "slug_taken",
+          "tenant_moving",
+          "shard_unavailable"
         ]
       },
       "File": {

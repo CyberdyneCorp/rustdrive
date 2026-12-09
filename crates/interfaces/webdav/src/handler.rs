@@ -170,7 +170,7 @@ pub fn error_response(err: &AppError) -> Response {
         ErrorCode::NotFound | ErrorCode::Quarantined => StatusCode::NOT_FOUND,
         ErrorCode::NotImplemented => StatusCode::NOT_IMPLEMENTED,
         ErrorCode::Locked => StatusCode::LOCKED,
-        ErrorCode::Unavailable | ErrorCode::RoleClaimsMissing => StatusCode::SERVICE_UNAVAILABLE,
+        code if code.is_unavailable() => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     let detail = if status == StatusCode::INTERNAL_SERVER_ERROR {

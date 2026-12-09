@@ -181,7 +181,11 @@ pub fn s3_error(err: &AppError) -> S3Error {
         C::RangeNotSatisfiable => S3ErrorCode::InvalidRange,
         C::PayloadTooLarge => S3ErrorCode::EntityTooLarge,
         C::RateLimited => S3ErrorCode::SlowDown,
-        C::Unavailable | C::RoleClaimsMissing => S3ErrorCode::ServiceUnavailable,
+        C::Unavailable
+        | C::RoleClaimsMissing
+        | C::TenantMoving
+        | C::ShardUnavailable
+        | C::TenantNotHere => S3ErrorCode::ServiceUnavailable,
         C::NotImplemented => S3ErrorCode::NotImplemented,
         C::NameConflict
         | C::Cycle

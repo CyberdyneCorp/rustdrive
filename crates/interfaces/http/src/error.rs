@@ -118,6 +118,11 @@ pub(crate) fn status_of(code: ErrorCode) -> (StatusCode, WireCode) {
         C::InsufficientCredits => (StatusCode::PAYMENT_REQUIRED, WireCode::InsufficientCredits),
         C::ConfirmationInvalid => (StatusCode::CONFLICT, WireCode::ConfirmationInvalid),
         C::SlugTaken => (StatusCode::CONFLICT, WireCode::SlugTaken),
+        C::TenantMoving => (StatusCode::SERVICE_UNAVAILABLE, WireCode::TenantMoving),
+        // A refused transaction the router could not retry elsewhere (phase 8 T5): internal.
+        C::ShardUnavailable | C::TenantNotHere => {
+            (StatusCode::SERVICE_UNAVAILABLE, WireCode::ShardUnavailable)
+        }
     }
 }
 
@@ -188,7 +193,7 @@ mod tests {
     #[test]
     fn every_code_has_its_own_wire_name() {
         for code in ErrorCode::ALL {
-            if code == ErrorCode::Quarantined {
+            if matches!(code, ErrorCode::Quarantined | ErrorCode::TenantNotHere) {
                 continue;
             }
             let (_, wire) = status_of(code);
@@ -261,6 +266,36 @@ mod tests {
                 .unwrap()
                 .starts_with("Bearer")
         );
+    }
+
+    /// Phase 8: both shard codes are 503 problem documents with `Retry-After`; a refused
+    /// transaction (`tenant_not_here`) reaches the client as `shard_unavailable`.
+    #[tokio::test]
+    async fn shard_codes_are_retryable_problems() {
+        let cases = [
+            (AppError::tenant_moving(), "tenant_moving"),
+            (AppError::shard_unavailable(), "shard_unavailable"),
+            (AppError::tenant_not_here(), "shard_unavailable"),
+        ];
+        for (err, wire) in cases {
+            let res = ApiError(err).into_response();
+            assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE, "{wire}");
+            assert_eq!(res.headers()[header::RETRY_AFTER], "5", "{wire}");
+            assert_eq!(
+                res.headers()[header::CONTENT_TYPE],
+                "application/problem+json",
+                "{wire}"
+            );
+            use http_body_util::BodyExt;
+            let body = res.into_body().collect().await.unwrap().to_bytes();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["code"], wire);
+            assert_eq!(body["status"], 503);
+            assert!(
+                !body["detail"].as_str().unwrap().contains("shard"),
+                "{body}"
+            );
+        }
     }
 
     async fn body_of(err: AppError) -> (StatusCode, serde_json::Value) {

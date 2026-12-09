@@ -104,7 +104,7 @@ impl Exchange {
 /// How much a failure must decide the answer: 0 for failures dav-server reports faithfully.
 fn severity(code: ErrorCode) -> u8 {
     match code {
-        ErrorCode::Unavailable | ErrorCode::RoleClaimsMissing => 3,
+        code if code.is_unavailable() => 3,
         ErrorCode::Locked => 2,
         ErrorCode::HookRejected => 1,
         _ => 0,
