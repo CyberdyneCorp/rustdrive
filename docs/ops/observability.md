@@ -22,7 +22,8 @@ Set `observability.otlp_endpoint` to a collector's OTLP/HTTP base URL
 proxy environment variables (the collector is operator infrastructure, reached directly). gRPC
 is not supported. `service.name` is the role list of the process (`api`, `api,worker`),
 `service.namespace` is `observability.service_namespace` and `service.instance.id` the host name
-(the pod name on Kubernetes).
+(the pod name on Kubernetes): `HOSTNAME`, else the kernel's host name on Linux
+(`/proc/sys/kernel/hostname`, `/etc/hostname`), else `unknown`.
 
 Sampling is parent-based: `observability.trace_sample_ratio` (default `0.1`) of new traces are
 kept, and a trace that arrived sampled keeps that decision in every role it crosses. Set the
@@ -38,9 +39,11 @@ ratio to `1` while investigating, back to a fraction under load.
 | `hook.run` | client | the role calling the hooks role | `hook.trigger`, `hook.sha256` |
 | `hook.execute` | server | the hooks role running the component | |
 
-`/healthz`, `/readyz` and `/metrics` create no exported span. Spans never carry headers, the
-query string, path parameters (link and file-request tokens), request or response bodies, or
-decrypted metadata.
+A request no route matched (a scanner, a typo) is named `<METHOD> unmatched`, so client text
+never names a span. `/healthz`, `/readyz` and `/metrics` create no exported span. Spans never
+carry headers, the query string, path parameters (link and file-request tokens), request or
+response bodies, or decrypted metadata; span names, attributes, events and error statuses pass
+the [redaction](#redaction) before export.
 
 ### How a trace crosses roles
 
@@ -49,6 +52,27 @@ decrypted metadata.
    other peer it is ignored and the request starts a new trace, so a client can neither join
    the server's traces nor choose their IDs. Only `traceparent` is read; `tracestate` and
    baggage are ignored.
+
+   **A trusted proxy must not pass a client's `traceparent` through.** Most ingresses forward
+   request headers unchanged, and the node believes whatever its trusted proxy sends: a client
+   could then join the server's traces, and, because sampling follows the parent, force every
+   one of its requests to be sampled (`-01`), defeating `trace_sample_ratio` and flooding the
+   collector. Configure each proxy in `api.trusted_proxies` to either start the trace itself
+   (overwriting `traceparent`) or drop the client's `traceparent` and `tracestate`. With nginx,
+   without tracing in the proxy:
+
+   ```nginx
+   location / {
+       proxy_set_header traceparent "";   # an empty value is not sent upstream
+       proxy_set_header tracestate "";
+       proxy_pass http://rustdrive-api;
+   }
+   ```
+
+   With the nginx OpenTelemetry module (`otel_trace on; otel_trace_context inject;`) or an
+   ingress controller's tracing enabled (ingress-nginx `enable-opentelemetry: "true"`), the
+   proxy replaces the header with its own span's context, which is what you want. Without
+   trusted proxies (the default) no `traceparent` is ever believed.
 2. **Jobs.** When a use case enqueues a job inside a request (an upload's `hook.post_commit`,
    say), the queue stores the request span's `traceparent` in
    `jobs.traceparent` (migration 1030). The worker that runs the job continues that trace, on
@@ -78,8 +102,11 @@ Each line is one JSON object:
  "span_id":"b7ad6b7169203331"}
 ```
 
-- `role` and `node` identify the process; the fields of every enclosing span (`request_id`,
-  `tenant_id`, `job.kind`, ...) are merged in, and `span` names the innermost one.
+- `node` identifies the process and `role` the role at work: the process's role list
+  (`api,worker`), narrowed to one role (`worker`) for lines written inside that role's task.
+  The fields of every enclosing span (`request_id`, `tenant_id`, `job.kind`, ...) are merged in,
+  and `span` names the innermost one; none of them can overwrite `timestamp`, `level`,
+  `target`, `node`, `trace_id` or `span_id`.
 - `trace_id` and `span_id` are present whenever the line was written inside a trace, **also
   when no collector is configured**: they match the trace (when exported) and the Sentry report
   of the same failure. Search the logs by `trace_id` to follow a request into its jobs and hook
@@ -105,18 +132,23 @@ One deny list applies to log fields, exported span attributes and events, and Se
 (`crates/bin/rustdrive/src/telemetry/redact.rs`):
 
 - A field whose name contains a segment `authorization`, `cookie`, `secret`, `token`,
-  `password`, `dek`, `key`, `signature` or `presigned` (or its plural) is recorded as
-  `[redacted]`, whatever its value: `authorization`, `link_password`, `wrapped_dek`,
-  `object_key`.
-- In any other text, the word after `Bearer`, a JSON Web Token and an S3 secret access key or
-  app password (40 or 32 upper-case base32 characters) are replaced by `[redacted]`.
+  `password`, `passphrase`, `credential`, `dek`, `key`, `signature`, `presigned` or `dsn` (or
+  its plural) is recorded as `[redacted]`, whatever its value: `authorization`,
+  `link_password`, `wrapped_dek`, `object_key`, `sentry_dsn`.
+- In any other text (including span names and error statuses), the word after `Bearer` or
+  `Basic`, the value after `signature=`, `X-Amz-Signature=` or `X-Amz-Credential=` (presigned
+  URLs), a JSON Web Token and an S3 secret access key or app password (40 or 32 upper-case
+  base32 characters) are replaced by `[redacted]`.
 
 Request bodies and file content are never recorded. The HTTP end-to-end suite
 (`scripts/smoke/run.sh`, the CI `smoke` job) runs with every span exported to a local collector
 and debug logs, then `scripts/scan_telemetry.py scan` searches the server log and the raw span
 exports for the suite's bearer tokens, signing key, master key, S3 secret, link password and
-fixture plaintext, and for anything shaped like a token or a credential secret. A finding fails
-the job and names the file and offset, never the value. To run the scan on your own captures:
+fixture plaintext, for every share-link token, file-request token, S3 secret and app password
+the server handed out during the run (`scripts/smoke/recording-curl.sh` records them), and for
+anything shaped like a token or a credential secret. A finding fails the job and names the file
+and offset, never the value; so does a missing capture (no span exported). To run the scan on
+your own captures:
 
 ```sh
 python3 scripts/scan_telemetry.py receive --port 4318 --out /tmp/spans &   # a collector stand-in
@@ -206,5 +238,6 @@ Prometheus rules are in [`deploy/alerts/rules.yaml`](../../deploy/alerts/rules.y
 dependency of the node's roles answers (database, blob store, identity provider, and the IPFS
 node where configured) and `503` naming the failing ones, also while the node drains after a
 stop signal (`shutdown.readiness_grace_seconds`), so load balancers stop routing to it before
-the listener closes. Phase 7 also serves both on the metrics listener for every role and
-exports the answers as `rustdrive_ready{dependency}` (decision S10).
+the listener closes. Serving both on the metrics listener of every role and exporting the
+answers as `rustdrive_ready{dependency}` (decision S10) come with the phase-7 health stream
+(W2-HEALTH).

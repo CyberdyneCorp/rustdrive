@@ -150,7 +150,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `virus_scan.quarantine_max_age_hours` | `72` | | Age at which the `virus_scan.sweep` singleton deletes an upload that is still quarantined (its scan job dead-lettered and not requeued); at least 1 |
 | `observability.metrics_addr` | `127.0.0.1:9464` | | Address of the Prometheus `/metrics` listener, served by every role |
 | `observability.otlp_endpoint` | | | OpenTelemetry collector that receives traces over OTLP/HTTP with protobuf (`http://otel-collector:4318`; gRPC is not supported). Unset, no traces are exported. Must be an `http://` or `https://` URL |
-| `observability.trace_sample_ratio` | `0.1` | | Share of new traces that are sampled, from `0` to `1`. A request that arrives with a sampled `traceparent` from a trusted proxy keeps the caller's decision |
+| `observability.trace_sample_ratio` | `0.1` | | Share of new traces that are sampled, from `0` to `1`. A request that arrives with a sampled `traceparent` from a trusted proxy keeps the caller's decision, so a trusted proxy must drop or overwrite a client's `traceparent` ([observability](ops/observability.md#how-a-trace-crosses-roles)) |
 | `observability.service_namespace` | `rustdrive` | | `service.namespace` of exported traces; `service.name` is the role. Must not be blank |
 | `observability.sentry_dsn` | | | Sentry (or Sentry-compatible) DSN that receives errors and panics (secret). Unset, nothing is sent. Reports carry the trace ID and no personal data, request bodies or credentials |
 | `observability.sentry_dsn_file` | | | File holding `observability.sentry_dsn` |
