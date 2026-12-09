@@ -11,14 +11,18 @@ Every role SHALL keep no request state in local memory or disk that another node
 - **AND** the committed file's SHA-256 SHALL match the source
 
 ### Requirement: Replica reads with read-your-writes
-The system SHALL serve folder listings and metadata reads from read replicas when replicas are configured. After a client's own write, a read that carries the consistency token returned by the write SHALL reflect that write, waiting for the replica or falling back to the primary.
+The system SHALL serve folder listings and metadata reads from read replicas when replicas are configured. Replicas SHALL be optional and off by default. After a client's own write, a read that carries the consistency token returned by the write SHALL reflect that write, waiting for the replica or falling back to the primary. Writes and authorization checks SHALL always use the primary.
 
 #### Scenario: Read after create
 - **WHEN** a client creates a file and immediately lists the parent folder with the returned consistency token
 - **THEN** the listing SHALL include the new file even when replica lag is 2 seconds
 
+#### Scenario: No replica configured
+- **WHEN** no replica is configured
+- **THEN** every read SHALL run on the primary and behave as without replica support
+
 ### Requirement: Leader election for singleton tasks
-Every singleton task, including trash purge, blob GC, the audit chain writer (which also signs checkpoints) and the cluster-wide webhook dispatcher, SHALL run on at most one node at a time. If the leader stops or loses its database session, another node SHALL take over within 30 seconds, whatever the task's interval.
+Every singleton task, including trash purge, blob GC, periodic audit verification, the audit chain writer (which also signs checkpoints) and the cluster-wide webhook dispatcher, SHALL run on at most one node at a time. If the leader stops or loses its database session, another node SHALL take over within 30 seconds, whatever the task's interval. Leadership SHALL NOT compete with request or job work for database connections.
 
 #### Scenario: Single audit writer
 - **WHEN** three nodes run the worker role
@@ -26,8 +30,12 @@ Every singleton task, including trash purge, blob GC, the audit chain writer (wh
 - **AND** audit verify SHALL pass after a 30-minute multi-node load run
 
 #### Scenario: Leader failover
-- **WHEN** the node holding the blob GC lease is killed
-- **THEN** another node SHALL acquire the lease and resume GC within 30 seconds
+- **WHEN** the node holding the blob GC lock is killed
+- **THEN** another node SHALL acquire the lock and resume GC within 30 seconds
+
+#### Scenario: Every singleton led with a small work pool
+- **WHEN** one worker node leads every singleton task and its request and job connection pool is smaller than the number of singletons
+- **THEN** it SHALL still hold every singleton lock and run its job slots
 
 ### Requirement: Multi-worker job processing
 Workers SHALL claim jobs with leases and heartbeats so that a job runs on one worker at a time. A job whose lease expires SHALL become claimable again. Each job kind SHALL have a configurable cluster-wide concurrency cap, and each node a configurable number of job slots. A job that exhausts its retries SHALL move to a dead-letter state, visible and requeueable by holders of the `drive.admin.jobs` permission (tenant admins by default) and blocked for everyone else.
@@ -59,7 +67,7 @@ On termination, a node SHALL stop accepting new requests, let in-flight requests
 - **THEN** no client request SHALL fail with a 5xx caused by the restart
 
 ### Requirement: Load targets
-On a reference deployment of 3 API nodes and 2 worker nodes, the system SHALL meet: p99 folder listing under 150 ms; a 5 GB resumable upload that survives a node restart; and an aggregate encrypted download throughput of at least 500 MB/s across the 3 API nodes.
+On a reference deployment of 3 API nodes and 2 worker nodes, the system SHALL meet: p99 folder listing under 150 ms; a 5 GB resumable upload that survives a node restart; and an aggregate download throughput of at least 500 MB/s across the 3 API nodes, counted as plaintext bytes through the decrypting pipeline.
 
 #### Scenario: Load test passes
 - **WHEN** the load test suite runs against the reference deployment

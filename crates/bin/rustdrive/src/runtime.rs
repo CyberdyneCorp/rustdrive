@@ -267,6 +267,7 @@ async fn run_api(
     let app = rustdrive_http::watch::layer(app, hub);
     let app = rustdrive_http::egress::layer(app, wiring::egress::egress_client(config));
     let app = rustdrive_http::publishing::layer(app, wiring::publishing::publishing(config)?);
+    let app = wiring::replica::consistency_layer(app, config);
     let app = match cors {
         Some(cors) => app.layer(cors),
         None => app,
@@ -305,7 +306,7 @@ fn run_worker(
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
     let runner = Arc::new(wiring::jobs::runner(config, db)?);
-    let lock = wiring::jobs::singleton_lock(db);
+    let lock = wiring::jobs::singleton_lock(config, runner.registry().singletons().len())?;
     let settings = wiring::jobs::loop_settings(config);
     let writer = wiring::audit::audit_writer(config, lock.clone(), wiring::kms::kms(config))
         .context("audit chain writer")?;

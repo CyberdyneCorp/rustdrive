@@ -352,7 +352,13 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pyyaml==6.0.2
-      - run: python3 scripts/check_image_pins.py deploy/compose.yaml
+      # Phase 7 (S15, S17): also the image's FROM lines and the kind manifests, once they exist.
+      - run: |
+          files=(deploy/compose.yaml)
+          for file in deploy/image/Dockerfile deploy/kind/*.yaml; do
+            if [ -f "$file" ]; then files+=("$file"); fi
+          done
+          python3 scripts/check_image_pins.py "${files[@]}"
 
   dependency-direction:
     runs-on: ubuntu-24.04

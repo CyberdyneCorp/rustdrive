@@ -47,4 +47,6 @@ pub use ports::blob_store::{
 };
 pub use ports::health::{HealthProbe, ProbeError};
 pub use uow::{Tx, UnitOfWork};
+// Phase 7 (S7): read transactions that may run on a replica.
+pub use uow::{InvalidWalPosition, PrimaryRead, ReadConsistency, ReadTarget, ReadTx, WalPosition};
 pub use usecases::{Services, Settings};

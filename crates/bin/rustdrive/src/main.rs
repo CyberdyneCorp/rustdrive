@@ -12,6 +12,13 @@ mod sites;
 mod wiring;
 mod worker;
 
+// TODO(phase 7, W2-TELEMETRY): delete these once `telemetry/` uses the crates. They are pinned
+// as one matching set (Cargo.toml) with the `observability.*` settings, ahead of the pipeline.
+use opentelemetry as _;
+use opentelemetry_otlp as _;
+use opentelemetry_sdk as _;
+use tracing_opentelemetry as _;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 

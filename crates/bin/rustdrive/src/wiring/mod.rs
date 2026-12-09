@@ -30,6 +30,10 @@ pub mod ipfs;
 pub mod ipfs_node;
 pub mod publishing;
 pub mod sites;
+// Phase 7: placeholders each wave-2 stream fills in its own file (streams.md section 2.1).
+pub mod audit_verify;
+pub mod blob_gc;
+pub mod replica;
 
 use std::sync::Arc;
 

@@ -173,6 +173,13 @@ impl rustdrive_tui::remote::Remote for PanickingRemote {
         self.0.load_queue().await
     }
 
+    async fn list_local(
+        &self,
+        dir: Option<std::path::PathBuf>,
+    ) -> remote::RemoteResult<remote::LocalFolder> {
+        self.0.list_local(dir).await
+    }
+
     async fn list_folder(
         &self,
         _folder: uuid::Uuid,

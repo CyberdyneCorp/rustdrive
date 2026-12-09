@@ -47,6 +47,12 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["full"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["json", "env-filter"] }
+# Phase 7 (S13): traces over OTLP/HTTP and Sentry error reports, both off unless configured.
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
+opentelemetry-otlp.workspace = true
+tracing-opentelemetry.workspace = true
+sentry.workspace = true
 
 [dev-dependencies]
 # The test issuer (tests/support/issuer.rs): RSA keys and JWT encoding, versions already locked.
