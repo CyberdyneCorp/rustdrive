@@ -19,8 +19,8 @@ use serde_json::{Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::Database;
 use crate::error::db_err;
+use crate::{Database, ReplicaPool};
 
 /// The audit tables over their own pool.
 #[derive(Debug, Clone)]
@@ -33,6 +33,14 @@ impl PgAuditLog {
     pub fn new(db: &Database) -> Self {
         Self {
             pool: db.pool().clone(),
+        }
+    }
+
+    /// Reads over `replica`'s pool (phase 7, S14): for `audit.verify`'s chain reads. The
+    /// sessions are read-only, so appends fail.
+    pub fn on_replica(replica: &ReplicaPool) -> Self {
+        Self {
+            pool: replica.pool().clone(),
         }
     }
 

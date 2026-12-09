@@ -5,6 +5,7 @@
 //! the audit roles); skipped otherwise. Each test runs in its own fresh database.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -17,13 +18,19 @@ use rustdrive_application::audit::{
 };
 use rustdrive_application::fakes::{FakeKms, FakeSingletonLock};
 use rustdrive_application::jobs::SingletonTask;
+use rustdrive_application::ports::audit_log::{
+    AuditEntry, ChainHead, Checkpoint, PendingEvent, UnsignedHead,
+};
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::kms::{KeyMaterial, KmsKeyId};
+use rustdrive_application::ports::page::{Page, PageRequest};
 use rustdrive_application::ports::singleton_lock::SingletonGuard;
-use rustdrive_application::ports::{Kms, SingletonLock};
+use rustdrive_application::ports::{AuditLog, Kms, SingletonLock};
 use rustdrive_application::{AppError, UnitOfWork};
 use rustdrive_domain::{EventKind, NewEvent, SubjectId, TenantId};
-use rustdrive_postgres::{Database, DbSettings, PgAuditLog, PgAuditVerifyProgress, PgUnitOfWork};
+use rustdrive_postgres::{
+    Database, DbSettings, PgAuditLog, PgAuditVerifyProgress, PgUnitOfWork, ReplicaPool,
+};
 use sqlx::Connection;
 use uuid::Uuid;
 
@@ -75,8 +82,13 @@ fn connect(url: &str) -> Database {
 }
 
 async fn fresh_db() -> Option<TestDb> {
-    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
+    Some(fresh_db_on(admin_url).await)
+}
+
+/// A fresh, migrated database on the server `admin_url` names.
+async fn fresh_db_on(admin_url: String) -> TestDb {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let name = format!(
         "rd_test_audit_verify_{}_{}_{}",
         std::time::SystemTime::now()
@@ -101,7 +113,7 @@ async fn fresh_db() -> Option<TestDb> {
         name,
     };
     db.migrate().await.unwrap();
-    Some(db)
+    db
 }
 
 async fn seed_tenant(db: &Database, n: u128) -> TenantId {
@@ -421,4 +433,148 @@ async fn edit_payload(db: &Database, seq: i64) {
         ],
     )
     .await;
+}
+
+/// An [`AuditLog`] that counts the chain reads it serves.
+#[derive(Debug)]
+struct Counted {
+    inner: PgAuditLog,
+    reads: AtomicUsize,
+}
+
+impl Counted {
+    fn new(inner: PgAuditLog) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            reads: AtomicUsize::new(0),
+        })
+    }
+
+    fn take(&self) -> usize {
+        self.reads.swap(0, Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl AuditLog for Counted {
+    async fn pending_events(&self, limit: u16) -> Result<Vec<PendingEvent>, AppError> {
+        self.inner.pending_events(limit).await
+    }
+
+    async fn head(&self, tenant: TenantId) -> Result<Option<ChainHead>, AppError> {
+        self.inner.head(tenant).await
+    }
+
+    async fn append(&self, entries: &[AuditEntry]) -> Result<(), AppError> {
+        self.inner.append(entries).await
+    }
+
+    async fn entries(
+        &self,
+        tenant: TenantId,
+        from: i64,
+        page: &PageRequest,
+    ) -> Result<Page<AuditEntry>, AppError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.entries(tenant, from, page).await
+    }
+
+    async fn add_checkpoint(&self, checkpoint: &Checkpoint) -> Result<(), AppError> {
+        self.inner.add_checkpoint(checkpoint).await
+    }
+
+    async fn unsigned_heads(&self) -> Result<Vec<UnsignedHead>, AppError> {
+        self.inner.unsigned_heads().await
+    }
+
+    async fn checkpoints(&self, tenant: TenantId, from: i64) -> Result<Vec<Checkpoint>, AppError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.checkpoints(tenant, from).await
+    }
+}
+
+/// Task 1.9: with the pair of `deploy/compose.replica.yaml` (`RUSTDRIVE_TEST_REPLICA_PRIMARY_URL`
+/// and `RUSTDRIVE_TEST_REPLICA_URL`, a replica applying WAL two seconds late), `audit.verify`
+/// reads the chain on the replica. While the replica has not replayed the recorded position
+/// yet, the primary decides and nothing fails; once it has, the replica alone serves the run,
+/// and every chain verifies.
+#[tokio::test]
+async fn a_run_against_the_delayed_replica_verifies_every_chain() {
+    let (Ok(primary_url), Ok(replica_url)) = (
+        std::env::var("RUSTDRIVE_TEST_REPLICA_PRIMARY_URL"),
+        std::env::var("RUSTDRIVE_TEST_REPLICA_URL"),
+    ) else {
+        eprintln!("skipped: RUSTDRIVE_TEST_REPLICA_PRIMARY_URL and RUSTDRIVE_TEST_REPLICA_URL");
+        return;
+    };
+    let db = fresh_db_on(primary_url).await;
+    let (a, b) = (seed_tenant(&db, 0xA).await, seed_tenant(&db, 0xB).await);
+    chain(&db, a, 12).await;
+    chain(&db, b, 7).await;
+    let failures = Arc::new(CountedFailures::default());
+    tick(&verifier(&db, failures.clone())).await;
+
+    let (base, _) = replica_url.rsplit_once('/').unwrap();
+    let settings = DbSettings {
+        url: format!("{base}/{}", db.name),
+        max_connections: 2,
+    };
+    let replica = ReplicaPool::connect_lazy(&settings, Duration::from_millis(200)).unwrap();
+    let on_primary = Counted::new(PgAuditLog::new(&db));
+    let on_replica = Counted::new(PgAuditLog::on_replica(&replica));
+    let s = writer_settings();
+    let task = PeriodicVerify::new(PeriodicVerifyPorts {
+        audit: on_primary.clone(),
+        kms: kms(),
+        uow: Arc::new(PgUnitOfWork::new(&db)),
+        progress: Arc::new(PgAuditVerifyProgress::new(&db)),
+        failures: failures.clone(),
+        clock: Arc::new(SystemClock),
+        policy: VerifyPolicy::for_writer(s.checkpoints, s.batch, [KEY.to_owned()]),
+    })
+    .reading_from(on_replica.clone());
+
+    // Just written: the replica is two seconds behind the chains and their positions.
+    chain(&db, a, 8).await;
+    tick(&task).await;
+    assert!(on_replica.take() > 0, "the replica is read first");
+    assert_eq!(progress_of(&db, a).await.status, VerifyStatus::Ok);
+    assert_eq!(failures.seen(), [], "lag is no failure");
+    on_primary.take();
+
+    // Caught up (it has replayed the positions that run recorded), the replica serves the
+    // whole run.
+    let position = progress_of(&db, a).await.verified_seq;
+    let replayed = "SELECT verified_seq FROM audit_verify_progress WHERE tenant_id = $1";
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let seen: Option<i64> = sqlx::query_scalar(replayed)
+            .bind(a.as_uuid())
+            .fetch_one(replica.pool())
+            .await
+            .ok();
+        if seen == Some(position) {
+            break;
+        }
+    }
+    tick(&task).await;
+    assert!(on_replica.take() > 0);
+    assert_eq!(
+        on_primary.take(),
+        0,
+        "nothing left for the primary to confirm"
+    );
+    for tenant in [a, b] {
+        let signed: i64 =
+            sqlx::query_scalar("SELECT max(seq) FROM audit_checkpoints WHERE tenant_id = $1")
+                .bind(tenant.as_uuid())
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        let p = progress_of(&db, tenant).await;
+        assert_eq!(p.status, VerifyStatus::Ok);
+        assert_eq!(p.verified_seq, signed, "the newest checkpoint of {tenant}");
+    }
+    assert_eq!(failures.seen(), []);
+    assert!(failed_events(&db).await.is_empty());
 }
