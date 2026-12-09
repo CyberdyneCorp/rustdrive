@@ -23,6 +23,7 @@ Uploads stay in Rust: k6's JavaScript runtime cannot hold a 5 GB body.
 | `thresholds/*.json` | One profile per environment: the limits (`thresholds`), the load (`load`: VUs and duration per scenario) and what to seed (`seed`) |
 | `local/cluster.sh`, `local/lb.py` | A cluster of API nodes behind a round-robin balancer on this machine, on the compose stack's Postgres and RustFS |
 | `local/run-scenarios.sh` | Seeds a server and runs the scenarios against it, one report each |
+| `reference/run.sh`, `reference/report.py` | The exit gate on the reference cluster: scenarios, per-node rates, the 5 GiB upload, chaos with holder samples, the web suite, and the verdict ([../docs/ops/reference-runs/README.md](../docs/ops/reference-runs/README.md)) |
 
 ## Run locally
 

@@ -99,10 +99,9 @@ Secret settings: `database.url`, `database.audit_url`, `database.replica_url`,
 `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`,
 `kms.vault_token`, `kms.local_key` (the `kms.local_key_file` key file, tests only),
 `authz.pyloros.client_secret`, `hooks.token`, `ipfs.cluster_token`, `arweave.wallet` (the
-`arweave.wallet_file` JWK file) and `observability.sentry_dsn`. A setting the running binary does
-not know yet (`database.replica_url`, `observability.sentry_dsn` before phase 7's configuration
-lands; `ipfs.*` and `arweave.*` before phase 6's) stops it at startup, so reference only what your
-release supports. Rendering fails when `config` holds one of these settings or its `_file` form,
+`arweave.wallet_file` JWK file) and `observability.sentry_dsn`. Each is passed as
+`RUSTDRIVE_<SETTING>_FILE`, a setting the binary reads (`scripts/test_chart_secret_settings.py`
+checks the list against the binary's configuration both ways). Rendering fails when `config` holds one of these settings or its `_file` form,
 when `secrets` names anything else, when `config` sets a value the chart derives (`*.listen`,
 `observability.metrics_addr`, `sites.domain`, `hooks.endpoint`), and when a `config` key is not
 lower case: settings are snake_case, and the loader lower-cases variable names, so

@@ -10,7 +10,9 @@ name: Read replicas
 #   two-second replica: a token waits for it or reads the primary, a read without one sees the lag;
 # - rustdrive/replica_reads: a served api node with database.replica_url, driven by the client
 #   crate: a client reads its own writes and what the change feed showed it through the lagging
-#   replica, a tokenless client reads the replica, and without a replica nothing changes.
+#   replica, a tokenless client reads the replica, and without a replica nothing changes;
+# - rustdrive-postgres/audit_verify: the audit.verify singleton reads the chains on the lagging
+#   replica, with the primary deciding while the replica is behind (task 1.9).
 
 on:
   pull_request:
@@ -90,6 +92,13 @@ jobs:
             rustdrive replica_reads \
             without_a_replica_nothing_changes \
             a_client_reads_its_own_writes_through_a_lagging_replica
+      - name: audit.verify reads the chains on the two-second replica (task 1.9)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_TEST_REPLICA_PRIMARY_URL \
+            --require RUSTDRIVE_TEST_REPLICA_URL \
+            rustdrive-postgres audit_verify \
+            a_run_against_the_delayed_replica_verifies_every_chain
       - name: Replica stack logs
         if: failure()
         run: |

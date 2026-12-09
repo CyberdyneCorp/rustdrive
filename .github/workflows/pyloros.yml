@@ -25,6 +25,7 @@ on:
       - crates/application/src/outbox/**
       - crates/application/src/usecases/sharing/**
       - crates/bin/rustdrive/tests/sharing_nodes.rs
+      - crates/bin/rustdrive/tests/revocation_under_load.rs
       - web/tests/stack/clone-pyloros.sh
       - .github/actions/setup-rust/**
       - .github/workflows/pyloros.yml
@@ -134,6 +135,12 @@ jobs:
           RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive
           RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:29000
         run: python3 tests/pyloros/rebac_contract.py --package rustdrive --test sharing_nodes
+      # Phase-7 task 1.6: the same revocation while listing load runs on both nodes; no 5xx.
+      - name: Two-node revocation under listing load
+        env:
+          RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive
+          RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:29000
+        run: python3 tests/pyloros/rebac_contract.py --package rustdrive --test revocation_under_load
       - name: The installed model matches the repo copy
         run: deploy/pyloros/setup.sh --check
       # Its own compose project on other ports: idempotency, --check after drift, role catalog.

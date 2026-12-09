@@ -849,3 +849,88 @@ fn failure_reason_labels_round_trip() {
     }
     assert_eq!(FailureReason::parse("nope"), None);
 }
+
+/// A replica that has replayed the chain up to entry `through`: later entries and their
+/// checkpoints are not there yet.
+fn lagging(h: &Harness, through: i64) -> ScriptedLog {
+    let mut log = ScriptedLog::new(h.log.clone());
+    log.entry = Box::new(move |e| (e.seq <= through).then_some(e));
+    log.checkpoint = Box::new(move |c| (c.seq <= through).then_some(c));
+    log
+}
+
+/// A fresh singleton reading the chain from `replica` first (task 1.9).
+fn on_replica(h: &Harness, replica: ScriptedLog) -> PeriodicVerify {
+    h.verifier().reading_from(Arc::new(replica))
+}
+
+#[tokio::test]
+async fn a_replica_behind_the_position_is_checked_on_the_primary_and_raises_nothing() {
+    let a = tenant(0xA);
+    let h = Harness::new(&[a]);
+    h.chain(a, 12).await;
+    h.tick().await;
+    let position = h.progress(a).verified_seq;
+    assert!(position > 3, "{position}");
+
+    // The replica has not replayed the verified entry yet: on it, that entry is missing.
+    let task = on_replica(&h, lagging(&h, 3));
+    task.tick(&mut LostAfter(usize::MAX)).await.unwrap();
+    assert_eq!(h.progress(a).status, VerifyStatus::Ok);
+    assert_eq!(
+        h.progress(a).verified_seq,
+        position,
+        "the primary's verdict"
+    );
+    assert_eq!(h.failures.seen(), []);
+    assert_eq!(h.failed_events().await.len(), 0);
+}
+
+#[tokio::test]
+async fn a_passing_replica_run_records_the_prefix_it_verified() {
+    let a = tenant(0xA);
+    let h = Harness::new(&[a]);
+    h.chain(a, 12).await;
+    let task = on_replica(&h, lagging(&h, 9));
+    task.tick(&mut LostAfter(usize::MAX)).await.unwrap();
+    let p = h.progress(a);
+    assert_eq!(p.status, VerifyStatus::Ok);
+    let signed = h.signed_seqs(a).into_iter().filter(|s| *s <= 9).max();
+    assert_eq!(
+        p.verified_seq,
+        signed.unwrap(),
+        "the newest checkpoint on the replica"
+    );
+
+    // Once caught up, the next run moves on from there.
+    let caught_up = on_replica(&h, lagging(&h, i64::MAX));
+    caught_up.tick(&mut LostAfter(usize::MAX)).await.unwrap();
+    assert_eq!(h.progress(a).status, VerifyStatus::Ok);
+    assert!(h.progress(a).verified_seq >= p.verified_seq);
+}
+
+#[tokio::test]
+async fn a_broken_chain_fails_once_the_primary_confirms_it() {
+    let a = tenant(0xA);
+    let h = Harness::new(&[a]);
+    h.chain(a, 8).await;
+    h.edit(a, 3);
+    let task = on_replica(&h, lagging(&h, i64::MAX));
+    task.tick(&mut LostAfter(usize::MAX)).await.unwrap();
+    assert_eq!(h.progress(a).status, failed(3, FailureReason::Hash));
+    assert_eq!(h.failures.seen(), [FailureReason::Hash], "counted once");
+    assert_eq!(h.failed_events().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_unreadable_replica_falls_back_to_the_primary() {
+    let a = tenant(0xA);
+    let h = Harness::new(&[a]);
+    h.chain(a, 8).await;
+    let mut replica = ScriptedLog::new(h.log.clone());
+    replica.unavailable = Some(a);
+    let task = on_replica(&h, replica);
+    task.tick(&mut LostAfter(usize::MAX)).await.unwrap();
+    assert_eq!(h.progress(a).status, VerifyStatus::Ok);
+    assert_eq!(h.failures.unverified(), []);
+}

@@ -15,7 +15,6 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use rustdrive_application::HealthProbe;
 use rustdrive_application::jobs::SingletonRunner;
-use rustdrive_application::metrics::{Interface, register_interfaces};
 use rustdrive_application::usecases::changes::watch::WatchHub;
 use rustdrive_http::metrics_layer::ServedRole;
 use rustdrive_http::{ApiState, PrometheusHandle};
@@ -354,10 +353,7 @@ fn register_role_metrics(roles: &RoleSet) {
             Role::S3 => ServedRole::S3,
             Role::Dav => ServedRole::Dav,
             Role::Mcp => ServedRole::Mcp,
-            Role::Sites => {
-                register_interfaces(&[Interface::Sites]);
-                continue;
-            }
+            Role::Sites => ServedRole::Sites,
             Role::Worker | Role::Hooks => continue,
         };
         rustdrive_http::metrics_layer::register(served);

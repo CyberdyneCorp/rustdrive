@@ -1,11 +1,14 @@
 # shellcheck shell=bash
 # The faults run.sh injects into a Kubernetes cluster (decision S17: `kubectl delete pod
 # --grace-period=0 --force` for process loss, `docker pause` on a kind node container for a
-# partition, `kubectl rollout restart` for a rolling restart). Sourced after lib.sh. Each fault
-# appends one line to the timeline (CHAOS_EVENTS).
+# partition, `kubectl rollout restart` for a rolling restart, `helm upgrade` to another image tag
+# for an upgrade). Sourced after lib.sh. Each fault appends one line to the timeline
+# (CHAOS_EVENTS).
 #
 # Needs CHAOS_NAMESPACE, CHAOS_RELEASE, CHAOS_RUSTFS_SELECTOR, CHAOS_CLIENT (the client pod) and
-# CHAOS_WORK (a scratch directory); kubectl, jq, python3, and docker for the partition.
+# CHAOS_WORK (a scratch directory); kubectl, jq, python3, docker for the partition, and helm and
+# CHAOS_UPGRADE_TAG for the upgrade (CHAOS_CHART, the chart directory, defaults to this
+# repository's deploy/helm/rustdrive).
 
 chaos_dir=${chaos_dir:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
 # The node container `chaos_partition` paused, for the exit trap to resume.
@@ -165,7 +168,43 @@ chaos_rollout() {
   chaos_event "rollout-$1" "$ok" deployment "$deploy" recovered_s "$(($(date +%s) - start))"
 }
 
-# chaos_fault NAME: api, worker, leader, rustfs, partition or rollout (of the api role).
+# chaos_migrated_since SINCE: when the release's migration Job last completed at or after SINCE
+# (its `Completed` event: helm deletes the hook Job once it succeeded), or nothing.
+chaos_migrated_since() {
+  kc get events -o json | jq -r --arg job "${CHAOS_MIGRATE_JOB:-$CHAOS_RELEASE-migrate}" --arg since "$1" '
+    [.items[] | select(.involvedObject.kind == "Job" and .involvedObject.name == $job)
+      | select(.reason == "Completed") | (.lastTimestamp // .eventTime) | select(. >= $since)]
+    | max // empty'
+}
+
+# chaos_first_pod_of TAG: the creation time of the first api pod running image tag TAG.
+chaos_first_pod_of() {
+  kc get pods -l "$(chaos_role api)" -o json | jq -r --arg tag ":$1" '
+    [.items[] | select(any(.spec.containers[]; .image | endswith($tag)))
+      | .metadata.creationTimestamp] | min // empty'
+}
+
+# chaos_upgrade TAG: `helm upgrade` of the release to image tag TAG with the values it runs with,
+# waiting for every Deployment (task 4.4). The pre-upgrade migration Job must have completed
+# before the first api pod of the new tag was created.
+chaos_upgrade() {
+  local tag=$1 since start migrated first ok=true
+  since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  start=$(date +%s)
+  chaos_log "helm upgrade to image tag $tag"
+  helm upgrade "$CHAOS_RELEASE" "${CHAOS_CHART:-$chaos_dir/../../deploy/helm/rustdrive}" \
+    -n "$CHAOS_NAMESPACE" --reuse-values --set-string "image.tag=$tag" --wait \
+    --timeout "${CHAOS_RECOVERY_SECONDS:-300}s" > /dev/null || ok=false
+  migrated=$(chaos_migrated_since "$since")
+  first=$(chaos_first_pod_of "$tag")
+  # RFC 3339 times in UTC compare as strings.
+  { [ -n "$migrated" ] && [ -n "$first" ] && [[ ! "$first" < "$migrated" ]]; } || ok=false
+  chaos_event rollout-upgrade "$ok" tag "$tag" migrated_at "${migrated:-none}" \
+    first_pod_at "${first:-none}" recovered_s "$(($(date +%s) - start))"
+}
+
+# chaos_fault NAME: api, worker, leader, rustfs, partition, rollout (of the api role) or upgrade
+# (to CHAOS_UPGRADE_TAG).
 chaos_fault() {
   case $1 in
     api | worker) chaos_kill "kill-$1" "$(chaos_role "$1")" ;;
@@ -173,6 +212,7 @@ chaos_fault() {
     rustfs) chaos_kill kill-rustfs "$CHAOS_RUSTFS_SELECTOR" ;;
     partition) chaos_partition ;;
     rollout) chaos_rollout api ;;
+    upgrade) chaos_upgrade "${CHAOS_UPGRADE_TAG:?set CHAOS_UPGRADE_TAG}" ;;
     *) chaos_fail "unknown fault $1" ;;
   esac
 }
