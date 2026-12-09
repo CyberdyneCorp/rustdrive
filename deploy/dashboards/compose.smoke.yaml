@@ -1,0 +1,24 @@
+# Grafana provisioning smoke test for deploy/dashboards (phase 7, task 3.6): run by
+# scripts/smoke_grafana_dashboards.py, which starts this project, checks that Grafana loaded every
+# dashboard and removes it. The image is pinned by tag and digest (the dashboard JSON schema
+# changes between Grafana versions); scripts/check_image_pins.py checks it.
+name: rustdrive-p7-grafana-smoke
+
+services:
+  grafana:
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    container_name: rustdrive-p7-grafana-smoke
+    ports:
+      - "127.0.0.1:${DASHBOARDS_SMOKE_PORT:-23300}:3000"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - .:/var/lib/grafana/dashboards/rustdrive:ro

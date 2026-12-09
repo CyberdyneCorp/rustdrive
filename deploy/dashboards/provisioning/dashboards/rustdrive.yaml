@@ -1,0 +1,14 @@
+# Grafana dashboard provider: loads deploy/dashboards/*.json into the "Rustdrive" folder.
+# Mount deploy/dashboards at the path below (compose.smoke.yaml does). Grafana reads only *.json
+# files there, so this provisioning directory alongside them is ignored.
+apiVersion: 1
+
+providers:
+  - name: rustdrive
+    folder: Rustdrive
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /var/lib/grafana/dashboards/rustdrive

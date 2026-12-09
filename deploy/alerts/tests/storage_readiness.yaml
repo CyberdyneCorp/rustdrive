@@ -1,0 +1,61 @@
+# promtool test rules: GC missing objects and readiness.
+rule_files:
+  - ../rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: missing objects fire at once
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_gc_missing_objects{instance="worker-0"}'
+        values: '0x5 3x5'
+      - series: 'rustdrive_gc_missing_objects{instance="worker-1"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RustdriveGcMissingObjects
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RustdriveGcMissingObjects
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "3 blob objects are missing from the store"
+              description: "blob.reconcile found blob rows without a store object; their rows are kept for investigation."
+
+  - name: a dependency down for 2 minutes fires
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_ready{dependency="identity_provider", instance="s3-0"}'
+        values: '1x3 0x6'
+      - series: 'rustdrive_ready{dependency="database", instance="s3-0"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RustdriveNotReady
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RustdriveNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              dependency: identity_provider
+              instance: s3-0
+            exp_annotations:
+              summary: "s3-0 is not ready: identity_provider"
+              description: "The identity_provider check of s3-0 has failed for 2 minutes."
+
+  - name: a dependency failing for one minute does not fire
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_ready{dependency="kms", instance="worker-0"}'
+        values: '1x3 0 1x6'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RustdriveNotReady
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RustdriveNotReady
+        exp_alerts: []

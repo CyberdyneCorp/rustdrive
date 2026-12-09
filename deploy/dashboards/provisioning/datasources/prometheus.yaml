@@ -1,0 +1,13 @@
+# Grafana data source for the dashboards: point `url` at the Prometheus that scrapes the nodes'
+# observability listeners (observability.metrics_addr). Every dashboard picks its data source
+# through a `datasource` variable, so any Prometheus data source works; this one is the default.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
