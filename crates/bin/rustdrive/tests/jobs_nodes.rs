@@ -327,8 +327,14 @@ async fn until(within: Duration, what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// The tests in this file run one at a time: each starts API and worker processes whose pools
+/// (a worker holds one lock connection per singleton) together exceed CI Postgres's default
+/// `max_connections = 100` when the three run at once ("sorry, too many clients already").
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_killed_mid_run_reruns_after_its_lease_and_takes_effect_once() {
+    let _serial = ONE_AT_A_TIME.lock().await;
     let Some(env) = Env::new(Verdict::Hold, 5).await else {
         return;
     };
@@ -372,6 +378,7 @@ async fn a_job_killed_mid_run_reruns_after_its_lease_and_takes_effect_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_killed_after_its_effect_and_before_its_ack_does_not_take_effect_twice() {
+    let _serial = ONE_AT_A_TIME.lock().await;
     let Some(env) = Env::new(Verdict::Hold, 5).await else {
         return;
     };
@@ -411,6 +418,7 @@ async fn a_job_killed_after_its_effect_and_before_its_ack_does_not_take_effect_t
 
 #[tokio::test(flavor = "multi_thread")]
 async fn exhausted_retries_dead_letter_and_an_admin_requeues_on_any_node() {
+    let _serial = ONE_AT_A_TIME.lock().await;
     let Some(env) = Env::new(Verdict::Drop, 2).await else {
         return;
     };
