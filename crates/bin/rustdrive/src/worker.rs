@@ -60,6 +60,14 @@ impl Hold {
     pub fn admits(&self, name: &str) -> bool {
         !self.names.contains(&name) || !*self.held.borrow()
     }
+
+    /// Waits until the hold is set or lifted. A hold that can no longer change (its sender is
+    /// gone, as for [`Hold::none`]) never returns.
+    pub async fn changed(&mut self) {
+        if self.held.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 /// Runs jobs and singletons until `stop` turns true, then drains.
@@ -189,10 +197,11 @@ fn log_heartbeat_failed(job: JobKey, err: &AppError) {
 /// Steps one singleton until stopped, then releases its lock. Between steps it waits the
 /// runner's pause: the time to the next tick on the holder, at most one standby poll (10 s),
 /// so a standby takes over within a poll of the holder's release (phase 7, S3a). While `hold`
-/// holds it, the singleton does not step and gives up its lock.
+/// holds it, the singleton does not step and gives up its lock; it steps again as soon as the
+/// hold lifts.
 pub async fn run_singleton(
     mut singleton: SingletonRunner,
-    hold: Hold,
+    mut hold: Hold,
     mut stop: watch::Receiver<bool>,
 ) {
     while !*stop.borrow() {
@@ -209,6 +218,8 @@ pub async fn run_singleton(
         }
         tokio::select! {
             () = tokio::time::sleep(singleton.pause()) => {}
+            // A lifted hold must not wait out a standby poll (up to 10 s).
+            () = hold.changed() => {}
             _ = stop.changed() => {}
         }
     }
