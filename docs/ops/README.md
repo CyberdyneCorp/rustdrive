@@ -11,6 +11,7 @@ Kubernetes installation, and load and chaos testing. Configuration keys are list
 | [`observability.md`](observability.md) | Health and readiness, tracing, metrics, logs, Sentry, dashboards and alerts |
 | `helm.md` | Installing the chart, sizing the reference deployment, upgrades |
 | `chaos.md` | The chaos harness and what it asserts |
+| `reference-runs/` | The exit gate on the reference cluster: how to run it, and each run's reports |
 | `loadtest/README.md` | Running the k6 load scenarios and the 5 GB resumable upload test |
 
 Each guide is added by the phase-7 stream that builds what it describes

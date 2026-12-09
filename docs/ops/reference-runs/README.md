@@ -1,0 +1,91 @@
+# Reference-cluster runs
+
+The phase-7 exit gate (tasks 6.1, 6.2 and 6.3 of `openspec/changes/phase-7-scale-ops`) proves the
+ROADMAP load targets on a **reference cluster**, not on a laptop or a CI runner (decision S18).
+Each run's reports are committed here, one directory per run. The nightly kind job
+(`.github/workflows/scale.yml`) runs the same scenarios with scaled thresholds as a regression
+signal; it proves nothing about these targets.
+
+**Status: no run yet.** The reference cluster has not been provisioned (open question 1 of the
+phase-7 plan needs an owner and a budget). Until a run below passes, tasks 6.1, 6.2 and 6.3 stay
+open and phase 7 is not marked done in `ROADMAP.md`.
+
+## The targets
+
+| Target | Limit | Where it is measured |
+| --- | --- | --- |
+| p99 folder listing | < 150 ms | `loadtest/k6/listing.js`, 50 VUs for 10 minutes, 1,000 children per folder, 100 per page |
+| Aggregate encrypted download | ≥ 500 MB/s over the 3 API pods | `loadtest/k6/download.js`, 48 VUs for 10 minutes on 12 files of 1 GiB; per-pod rates from `rustdrive_download_bytes_total` |
+| 5 GB resumable upload across a restart | 5 GiB, SHA-256 matches | `crates/bin/rustdrive/tests/resumable_5gb.rs` through the load balancer, every API pod force-deleted mid-chunk |
+| No server errors under load | 0 5xx, 0 failed checks | every scenario |
+| Chaos (ROADMAP security note) | zero lost uploads, exactly-once webhooks, `audit verify` passes for every tenant, error budget 0.1 % | `loadtest/chaos/run.sh chaos` with an API pod, a worker pod, the `audit.writer` holder twice and a RustFS pod killed, plus one node partition |
+| One audit writer | `rustdrive_singleton_held{task="audit.writer"}` never sums above 1; every takeover < 30 s | sampled every 5 s on every worker during the chaos run |
+| Web flows on the deployment | the Playwright stack suite passes (upload, share, file request, publish to the Rustdrive target) | `web/playwright.stack.config.ts` against the deployed web app |
+
+The limits are `loadtest/thresholds/reference.json`; the load and seed sizes too.
+
+## The cluster
+
+Record the hardware in `docs/ops/scaling.md` and in each run's `nodes.json`. What the targets
+assume:
+
+- 3 nodes for the `api` role and 2 for `worker` (`deploy/helm/rustdrive/ci/reference.yaml`'s
+  topology, with the real dependencies instead of the kind ones), one pod per node;
+- a 4-node RustFS set on local NVMe;
+- PostgreSQL sized for the pools of every node (`docs/ops/scaling.md`, "Connection poolers"), and
+  measured first **without** a replica (`database.replica_url` unset), as the plan asks;
+- 10 Gbit networking between the k6 client nodes, the load balancer, the API nodes and RustFS;
+- Pyloros as the authorization backend (`authz.backend = "pyloros"`), so ReBAC latency is in the
+  numbers (open question 5);
+- k6 client nodes able to pull 500 MB/s: the download scenario runs as several k6 processes
+  (`REFERENCE_K6_PARTS`, 6 by default) inside the client pod; give that pod a node of its own.
+
+## Running it
+
+`loadtest/reference/run.sh` drives everything against the installed chart, through the chaos
+harness's client pod (`loadtest/chaos/run.sh`, see `docs/ops/chaos.md`):
+
+```bash
+scripts/fetch_ops_tools.sh k6 kubectl helm
+export CHAOS_TOKEN_FILE=member.token CHAOS_ADMIN_TOKEN_FILE=admin.token  # one organization
+export CHAOS_K6=.compat/tools/k6-v2.4.0/k6        # linux-amd64, for the client pod
+export CHAOS_RUSTDRIVE=rustdrive                  # the image's /usr/local/bin/rustdrive
+export REFERENCE_API_URL=https://drive.example.com          # through the load balancer
+export REFERENCE_WEB_URL=https://drive.example.com          # optional: the web suite (task 6.3)
+loadtest/reference/run.sh --dry-run docs/ops/reference-runs/$(date -u +%Y-%m-%d)-$(git rev-parse --short HEAD)
+loadtest/reference/run.sh docs/ops/reference-runs/$(date -u +%Y-%m-%d)-$(git rev-parse --short HEAD)
+```
+
+`--dry-run` checks the tools, files and variables and prints every command without running one.
+The web suite reads its users from the variables of `web/tests/stack/env.ts`
+(`RUSTDRIVE_DEV_*_EMAIL` and `_PASSWORD`, `RUSTDRIVE_PYLOROS_URL`), and its publish flow needs
+the `sites` role with `hosts.sites` set.
+
+**The node partition.** On kind the harness pauses a node container (`docker pause`); a real
+node is not a container. During the chaos run, partition one node that runs a worker pod and no
+dependency for 45 seconds (for example with a firewall rule dropping its traffic, or by detaching
+its network interface), then restore it, and record the start, the end and the node in the run's
+`partition.txt`. The holder samples cover the partition, so `holders.json` shows whether a second
+writer appeared and how long the takeover took.
+
+## What a run directory holds
+
+| File | What |
+| --- | --- |
+| `nodes.json`, `values.json` | The nodes (instance types, capacity) and the release's values: the hardware and configuration of the run |
+| `listing.json`, `download.json` | The k6 reports (`loadtest/README.md`, "Reports") with the reference thresholds |
+| `scrape-before/`, `scrape-after/`, `node-rates.json` | Every API pod's metrics around the download scenario, and the per-pod download rates |
+| `resumable.log`, `resumable.json` | The 5 GiB upload across the restart |
+| `restart/` | The rolling restart of the API under the mixed load (task 1.7) |
+| `chaos-report.json` and the chaos verdicts | `docs/ops/chaos.md`, "Reports" |
+| `holders.jsonl`, `holders.json` | `audit.writer` holder samples and their verdict |
+| `playwright.log`, `playwright.json` | The web suite, when it ran |
+| `partition.txt` | The operator's record of the node partition |
+| `report.json` | Every verdict (`loadtest/reference/report.py summary`) and `passed` |
+
+Commit the directory (without the bulky `*.log` files if they exceed a few MB; keep them as a CI
+or release artifact instead) and link it from the phase-7 row of `ROADMAP.md`.
+
+## Runs
+
+None yet.

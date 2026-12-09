@@ -39,10 +39,12 @@ on:
       upload_bytes:
         description: Size of the resumable upload in bytes (at least 10485760)
         default: "1073741824"
-  # Pull requests touching the harness run its unit tests and lints only (job `harness`).
+  # Pull requests touching the harness run its unit tests and lints only (job `harness`), the
+  # reference-cluster harness's (loadtest/reference) included.
   pull_request:
     paths:
       - loadtest/chaos/**
+      - loadtest/reference/**
       - tests/events/receiver.py
       - deploy/compose.yaml
       - docs/api/webhooks.md
@@ -82,8 +84,10 @@ jobs:
           python-version: "3.12"
       - name: Unit tests of the chaos tools (fake kubectl, API stub, the phase-5 receiver)
         run: python3 -m unittest discover -s loadtest/chaos -p 'test_*.py' -v
+      - name: Unit tests of the reference-run report (tasks 6.1, 6.2)
+        run: python3 -m unittest discover -s loadtest/reference -p 'test_*.py' -v
       - name: shellcheck
-        run: shellcheck -x loadtest/chaos/*.sh
+        run: shellcheck -x loadtest/chaos/*.sh loadtest/reference/*.sh
 
   kind:
     if: github.event_name != 'pull_request'
