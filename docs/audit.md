@@ -69,6 +69,8 @@ Migration `0100_audit_roles.sql` creates two group roles if they do not exist ye
 
 `rustdrive_api` has no access to `audit_pending`; the queue trigger runs with its owner's rights.
 
+The catalog database (phase 8) has the same model: catalog migration `1153_catalog_roles.sql` creates `rustdrive_api` if missing and grants it read and write on every table of schema `rustdrive_catalog`, later ones included, and read-only access to the catalog's `_sqlx_migrations`.
+
 The triggers fire for every role, the owner and superusers included:
 
 - Only members of `rustdrive_audit_writer` (and superusers) may insert into the audit tables.

@@ -38,7 +38,10 @@ struct TestDb {
 impl TestDb {
     async fn create(admin_var: &str) -> Option<Self> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let admin_url = std::env::var(admin_var).ok()?;
+        let Ok(admin_url) = std::env::var(admin_var) else {
+            eprintln!("skipping: {admin_var} not set");
+            return None;
+        };
         let name = format!(
             "rd_test_catalog_{}_{}_{}",
             std::time::SystemTime::now()
@@ -291,10 +294,12 @@ async fn the_catalog_and_a_shard_in_two_databases_stay_apart() {
         return;
     };
     let second = "RUSTDRIVE_TEST_CATALOG_DATABASE_URL";
-    let catalog_db = match TestDb::create(second).await {
-        Some(db) => db,
-        None => TestDb::create(ADMIN).await.unwrap(),
+    let server = if std::env::var(second).is_ok() {
+        second
+    } else {
+        ADMIN
     };
+    let catalog_db = TestDb::create(server).await.unwrap();
     let (shard, catalog) = (shard_db.shard(), catalog_db.catalog());
     shard.migrate().await.unwrap();
     catalog.migrate().await.unwrap();
@@ -327,6 +332,75 @@ async fn the_catalog_and_a_shard_in_two_databases_stay_apart() {
     catalog.pool().close().await;
     shard_db.drop_db().await;
     catalog_db.drop_db().await;
+}
+
+/// `url` with its credentials replaced by `user` and `password`.
+fn url_as(url: &str, user: &str, password: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap();
+    let (_, host) = rest.rsplit_once('@').unwrap();
+    format!("{scheme}://{user}:{password}@{host}")
+}
+
+/// Nodes reach the catalog as a member of `rustdrive_api` (1153), not as the schema owner:
+/// the directory and the readiness probe work, the migration history stays read-only.
+#[tokio::test]
+async fn a_rustdrive_api_member_uses_the_catalog_but_cannot_change_its_history() {
+    let Some((db, owner)) = migrated_catalog().await else {
+        return;
+    };
+    // `db.name` is `rd_test_catalog_` plus digits and underscores, so the role name is safe.
+    let login = format!("{}_api", db.name);
+    let create = format!("CREATE ROLE {login} LOGIN PASSWORD 'catalog-test' IN ROLE rustdrive_api");
+    sqlx::query(sqlx::AssertSqlSafe(create))
+        .execute(owner.pool())
+        .await
+        .unwrap();
+    let member = CatalogDb::connect_lazy(&DbSettings {
+        url: url_as(&db.url, &login, "catalog-test"),
+        max_connections: 4,
+    })
+    .unwrap();
+
+    member.check().await.unwrap();
+    let directory = PgTenantDirectory::new(&member, Arc::new(ScriptedIds::default()));
+    directory
+        .register_shard(&Shard::open(shard_id("s0")))
+        .await
+        .unwrap();
+    let placed = directory
+        .provision(&OrgId::new("acme"), &PlacementPolicy::LeastTenants)
+        .await
+        .unwrap();
+    assert_eq!(
+        directory.placement(placed.tenant).await.unwrap(),
+        Some(placed.clone())
+    );
+    let slug = rustdrive_domain::shard::RoutingKeyKind::SiteSlug;
+    directory
+        .reserve_route(slug, "docs", placed.tenant)
+        .await
+        .unwrap();
+    assert_eq!(
+        directory.route(slug, "docs").await.unwrap(),
+        Some(placed.tenant)
+    );
+    let rewrite = sqlx::query("DELETE FROM _sqlx_migrations")
+        .execute(member.pool())
+        .await
+        .unwrap_err();
+    let sqlx::Error::Database(denied) = rewrite else {
+        panic!("{rewrite}")
+    };
+    assert_eq!(denied.code().as_deref(), Some("42501"));
+
+    member.pool().close().await;
+    owner.pool().close().await;
+    db.drop_db().await;
+    let mut admin = sqlx::PgConnection::connect(&db.admin_url).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP ROLE {login}")))
+        .execute(&mut admin)
+        .await
+        .unwrap();
 }
 
 fn placement(n: u128, org: &str, short_id: &str, shard: &str) -> Placement {
