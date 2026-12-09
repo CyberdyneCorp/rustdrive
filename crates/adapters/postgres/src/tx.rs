@@ -18,8 +18,10 @@ use rustdrive_application::ports::{
     RebacBackfillRepo, RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo, TenantRepo,
     TreeRepo, UploadRepo, VersionHistory, VersionWriter,
 };
+use rustdrive_application::tenancy::TenantBinding;
 use rustdrive_application::{AppError, PrimaryRead, ReadConsistency, ReadTx, Tx, UnitOfWork};
-use rustdrive_domain::EventSeq;
+use rustdrive_domain::shard::PlacementEpoch;
+use rustdrive_domain::{EventSeq, TenantId};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tracing::Instrument;
 
@@ -50,6 +52,21 @@ impl PgUnitOfWork {
     pub fn with_bus(mut self, bus: Arc<dyn EventBus>) -> Self {
         self.bus = Some(bus);
         self
+    }
+
+    /// This shard's transactions for `tenant` at placement `epoch` (phase 8, decision T5): the
+    /// router's binding of a tenant to its shard. Until the tenant gate is wired (W2-GATE's
+    /// `PgTenantUnitOfWork`, which calls `rustdrive_enter_tenant` after `BEGIN`), the
+    /// transactions are the shard's own.
+    pub fn for_tenant(&self, tenant: TenantId, epoch: PlacementEpoch) -> Arc<dyn UnitOfWork> {
+        let _ = (tenant, epoch);
+        Arc::new(self.clone())
+    }
+}
+
+impl TenantBinding for PgUnitOfWork {
+    fn bind(&self, tenant: TenantId, epoch: PlacementEpoch) -> Arc<dyn UnitOfWork> {
+        self.for_tenant(tenant, epoch)
     }
 }
 
