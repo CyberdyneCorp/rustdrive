@@ -1,6 +1,6 @@
 //! Per-route request metrics (phase 7, S12): `rustdrive_http_requests_total` and
 //! `rustdrive_http_request_duration_seconds`, mounted on the router of every role that serves
-//! HTTP (`api`, `s3`, `dav`, `mcp`).
+//! HTTP (`api`, `s3`, `dav`, `mcp`, `sites`).
 //!
 //! Label cardinality is bounded: `route` is the matched path template (`/v1/files/{id}`), never
 //! the raw path, and `fallback` for requests no route matched (S3 dispatches everything through
@@ -27,6 +27,7 @@ pub enum ServedRole {
     S3,
     Dav,
     Mcp,
+    Sites,
 }
 
 impl ServedRole {
@@ -36,6 +37,7 @@ impl ServedRole {
             ServedRole::S3 => "s3",
             ServedRole::Dav => "dav",
             ServedRole::Mcp => "mcp",
+            ServedRole::Sites => "sites",
         }
     }
 
@@ -47,15 +49,20 @@ impl ServedRole {
             ServedRole::S3 => &[Interface::S3],
             ServedRole::Dav => &[Interface::Dav],
             ServedRole::Mcp => &[Interface::Mcp],
+            ServedRole::Sites => &[Interface::Sites],
         }
     }
 }
 
 /// Exposes the series of `role` at 0, so a node's first scrape lists them before any traffic:
 /// its throughput counters, the decision-cache lookups and, on the api role, the open SSE
-/// streams. The binary calls it once per role, after installing the recorder.
+/// streams. The binary calls it once per role, after installing the recorder. The sites role
+/// serves published snapshots with no authorization, so it has no cache lookups.
 pub fn register(role: ServedRole) {
     register_interfaces(role.interfaces());
+    if role == ServedRole::Sites {
+        return;
+    }
     // Every role that serves HTTP checks authorization; without a decision cache
     // (`authz.backend = "postgres"`) its lookups stay at 0.
     record_cache_lookups(0, 0);

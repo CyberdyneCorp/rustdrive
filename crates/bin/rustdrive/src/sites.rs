@@ -12,6 +12,7 @@ use rustdrive_application::content::ContentKeys;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::usecases::sites::serve::SiteServer;
 use rustdrive_http::ApiState;
+use rustdrive_http::metrics_layer::ServedRole;
 use rustdrive_postgres::Database;
 use rustdrive_sites::SitesState;
 
@@ -42,6 +43,7 @@ pub async fn run_sites(
     );
     let state = SitesState::new(server, domain, &config.sites.default_csp)?;
     let app = rustdrive_sites::router(state, rustdrive_http::health_router(health));
+    let app = rustdrive_http::metrics_layer::layer(app, ServedRole::Sites);
     let addr = config.sites.listen;
     let listener = tokio::net::TcpListener::bind(addr)
         .await

@@ -37,15 +37,15 @@ metrics:
   # serves HTTP: the api, s3, dav and mcp routers each mount the layer, and `role` names the
   # listener that answered (one process may run several roles). `route` is the matched path
   # template, never the raw path (WebDAV's is `/dav/{*path}`); S3 dispatches every request through
-  # a fallback, so its route is the constant `fallback`. The sites role is added by the phase-7
-  # exit gate after phase 6 merges.
+  # a fallback, so its route is the constant `fallback`, and so does the sites role (its probes
+  # aside).
   - name: rustdrive_http_requests_total
     type: counter
     unit: none
     labels: [role, route, method, status_class]
     label_values:
       status_class: [1xx, 2xx, 3xx, 4xx, 5xx]
-    roles: [api, s3, dav, mcp]
+    roles: [api, s3, dav, mcp, sites]
     owner: W2-METRICS
     help: HTTP requests answered, by role, route template, method and status class
   - name: rustdrive_http_request_duration_seconds
@@ -53,7 +53,7 @@ metrics:
     unit: seconds
     labels: [role, route, method]
     buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.15, 0.25, 0.5, 1, 2.5, 5, 10]
-    roles: [api, s3, dav, mcp]
+    roles: [api, s3, dav, mcp, sites]
     owner: W2-METRICS
     help: HTTP request duration until the response head, by role, route template and method
 
@@ -73,11 +73,9 @@ metrics:
     labels: [interface]
     label_values:
       interface: [api, share, s3, dav, mcp, sites]
-    roles: [api, s3, dav, mcp]
+    roles: [api, s3, dav, mcp, sites]
     owner: W2-METRICS
-    help: >-
-      Plaintext bytes sent by downloads on this node, through the decrypting stream (the sites
-      interface and role are added by the phase-7 exit gate after phase 6 merges)
+    help: Plaintext bytes sent by downloads on this node, through the decrypting stream
 
   # Job queue (application/src/jobs/metrics.rs). Gauges are refreshed by the scrape on worker
   # nodes with one grouped query, at most every 15 s.
@@ -284,11 +282,9 @@ metrics:
     type: gauge
     unit: none
     labels: [dependency]
-    roles: [api, s3, dav, mcp, worker, hooks]
+    roles: [api, s3, dav, mcp, sites, worker, hooks]
     owner: W2-HEALTH
-    help: >-
-      1 while the named dependency of this node's roles is reachable, 0 otherwise (the sites role
-      is added by the phase-7 exit gate after phase 6 merges)
+    help: 1 while the named dependency of this node's roles is reachable, 0 otherwise
 
   # Audit chain verification (the audit.verify singleton).
   - name: rustdrive_audit_verify_failures_total
@@ -307,5 +303,6 @@ metrics:
     label_values:
       target: [replica, primary]
     roles: [api]
+    condition: database.replica_url is set
     owner: W2-REPLICA
     help: Read transactions by the database that served them
