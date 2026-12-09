@@ -81,6 +81,17 @@ class Command(unittest.TestCase):
         status, _ = run(["scan", str(self.dir / "missing")])
         self.assertEqual(status, 2)
 
+    def test_a_missing_path_fails_even_beside_a_clean_file(self):
+        status, err = run(["scan", str(self.dir / "server.log"), str(self.dir / "missing")])
+        self.assertEqual(status, 2)
+        self.assertIn("missing: no file to scan", err)
+
+    def test_an_empty_span_directory_fails_even_beside_a_clean_file(self):
+        (self.dir / "empty").mkdir()
+        status, err = run(["scan", str(self.dir / "server.log"), str(self.dir / "empty")])
+        self.assertEqual(status, 2)
+        self.assertIn("empty: no file to scan", err)
+
     def test_short_needles_are_refused(self):
         with self.assertRaises(SystemExit):
             run(["scan", "--needle", "abc", str(self.dir)])

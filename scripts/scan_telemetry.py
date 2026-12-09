@@ -13,7 +13,8 @@ Two commands, used by scripts/smoke/run.sh around the HTTP end-to-end suite:
       each needle (the suite's tokens, keys, passwords and fixture plaintext) and for anything
       shaped like a credential: a JSON Web Token, a bearer token, an S3 secret access key or an
       app password (40 or 32 upper-case base32 characters). Exits 1 naming the file, the kind
-      and the offset of each finding, never the value; exits 2 when no file was scanned.
+      and the offset of each finding, never the value; exits 2 when a PATH is missing or a
+      directory among them holds no file (an exporter that never exported).
 
 Span files are protobuf, but every attribute string is stored as plain UTF-8, so a byte search
 finds a leaked value without decoding. Redacted values are `[redacted]`, which matches nothing.
@@ -58,11 +59,21 @@ def _offsets(data: bytes, needle: bytes):
 
 
 def files_under(paths: list[str]) -> list[Path]:
-    """Every regular file named or under a named directory, sorted."""
+    """Every regular file named or under a named directory, sorted. A named path that does not
+    exist, is not a regular file or directory, or is a directory without a file is an error
+    (`NothingToScan`): a capture that never arrived must not pass as clean."""
     out: list[Path] = []
     for path in map(Path, paths):
-        out.extend(sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path])
-    return [p for p in out if p.is_file()]
+        found = sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
+        found = [p for p in found if p.is_file()]
+        if not found:
+            raise NothingToScan(f"{path}: no file to scan")
+        out.extend(found)
+    return out
+
+
+class NothingToScan(Exception):
+    """A named path held nothing to scan."""
 
 
 def load_needles(values: list[str], needles_file: str | None) -> list[bytes]:
@@ -76,9 +87,10 @@ def load_needles(values: list[str], needles_file: str | None) -> list[bytes]:
 
 def scan(args: argparse.Namespace) -> int:
     needles = load_needles(args.needle, args.needles_file)
-    files = files_under(args.paths)
-    if not files:
-        print("scan_telemetry: no telemetry file to scan", file=sys.stderr)
+    try:
+        files = files_under(args.paths)
+    except NothingToScan as err:
+        print(f"scan_telemetry: {err}", file=sys.stderr)
         return 2
     total = 0
     for path in files:

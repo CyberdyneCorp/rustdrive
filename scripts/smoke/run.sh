@@ -15,8 +15,9 @@
 # Optional: SMOKE_BIN_DIR (default target/debug), SMOKE_API_PORT (18080), SMOKE_ISSUER_PORT
 #   (18090), SMOKE_METRICS_PORT (18464), SMOKE_OTLP_PORT (18318).
 # The server exports every span to a local collector (scripts/scan_telemetry.py) and logs at
-# `debug`; at the end both are scanned for the suite's tokens, keys, passwords and file content
-# (phase 7, task 3.3).
+# `debug`; at the end both are scanned for the suite's tokens, keys, passwords and file content,
+# and for every link token, file-request token, S3 secret and app password the server handed
+# out (recorded by recording-curl.sh) (phase 7, task 3.3).
 # Needs bash, curl (7.75+ for --aws-sigv4), openssl, jq, base64, dd, cmp and python3.
 set -euo pipefail
 
@@ -106,6 +107,13 @@ wait_for 60 "the server to be ready" curl -fs -m 2 -o /dev/null "$RUSTDRIVE_URL/
 RUSTDRIVE_TOKEN=$(cat "$work/token")
 RUSTDRIVE_ADMIN_TOKEN=$(cat "$work/admin-token")
 export RUSTDRIVE_TOKEN RUSTDRIVE_ADMIN_TOKEN
+# Every credential the server hands out (link and file-request tokens, S3 secrets, app
+# passwords) is recorded on the way, for the telemetry scan below.
+mkdir "$work/bin"
+ln -s "$here/recording-curl.sh" "$work/bin/curl"
+SMOKE_REAL_CURL=$(command -v curl)
+export SMOKE_REAL_CURL SMOKE_NEEDLES=$work/needles PATH="$work/bin:$PATH"
+: > "$SMOKE_NEEDLES"
 "$here/files.sh"
 "$here/changes.sh"
 "$here/links.sh"
@@ -119,9 +127,10 @@ export RUSTDRIVE_TOKEN RUSTDRIVE_ADMIN_TOKEN
 "$here/access-keys.sh"
 
 # The server exports its last spans as it stops; then nothing it logged or traced may hold a
-# token, a key, a password or a fixture's content.
+# token, a key, a password or a fixture's content. The scan fails when no span arrived.
 kill -TERM "$server" && wait "$server" || true
-python3 "$here/../scan_telemetry.py" scan \
+[ -s "$SMOKE_NEEDLES" ] || { echo "no credential was recorded for the telemetry scan" >&2; exit 1; }
+python3 "$here/../scan_telemetry.py" scan --needles-file "$SMOKE_NEEDLES" \
   --needle "$RUSTDRIVE_TOKEN" --needle "$RUSTDRIVE_ADMIN_TOKEN" \
   --needle "$RUSTDRIVE_API__SIGNING_KEY" --needle "$(cat "$work/master.key")" \
   --needle rustdrive-dev-secret --needle 'twelve bytes' --needle 'hello through a link' \
