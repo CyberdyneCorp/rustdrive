@@ -22,6 +22,8 @@ rustdrive-domain.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true
+# Spans around jobs (phase 7, S13); the binary installs the W3C propagator.
+tracing.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 uuid = { workspace = true, features = ["v7"] }
 rustdrive-crypto.workspace = true
@@ -38,9 +40,13 @@ getrandom.workspace = true
 # Adopted by the `SchemaValidator` adapter (W2-SCHEMAS); locked here so parallel streams do not
 # edit Cargo.lock.
 jsonschema.workspace = true
+# Prometheus metrics of the core (phase 7, S12): the facade only; the binary installs the exporter.
+metrics.workspace = true
 
 [dev-dependencies]
 standardwebhooks.workspace = true
+# Renders what the metrics tests recorded.
+metrics-exporter-prometheus.workspace = true
 # The reference verifier reads `http` headers.
 http.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

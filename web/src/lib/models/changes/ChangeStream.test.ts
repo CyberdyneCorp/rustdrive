@@ -26,6 +26,17 @@ describe('SseParser', () => {
 		expect(messages).toEqual([{ id: null, data: 'one\ntwo\n' }]);
 	});
 
+	it('keeps the last consistency token comment and ignores other comments', () => {
+		const parser = new SseParser();
+		expect(parser.consistency).toBeNull();
+		parser.push(': consistency 0/7\nid: c1\ndata: x\n\n');
+		expect(parser.consistency).toBe('0/7');
+		parser.push(':\n: consistency\n: other 1/1\n\n');
+		expect(parser.consistency).toBe('0/7');
+		parser.push(':consistency 1/A\n\n');
+		expect(parser.consistency).toBe('1/A');
+	});
+
 	it('assembles messages split across chunks, whatever the line ending', () => {
 		const parser = new SseParser();
 		const all: SseMessage[] = [];

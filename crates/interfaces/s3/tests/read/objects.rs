@@ -243,3 +243,23 @@ async fn user_metadata_comes_from_the_s3_meta_namespace() {
         .await;
     assert_eq!(head.header("x-amz-meta-project"), Some("apollo"));
 }
+
+/// Phase 7 (S12): a `GetObject` counts its plaintext in
+/// `rustdrive_download_bytes_total{interface="s3"}`.
+#[tokio::test]
+async fn get_counts_its_plaintext_in_the_s3_download_series() {
+    let h = Harness::new().await;
+    let (_, data) = big_file(&h).await;
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    // `#[tokio::test]` runs on one thread, so the body streams into this recorder.
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let reply = h.get(&h.alice, "/personal/big.bin", &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let line = format!(
+        r#"rustdrive_download_bytes_total{{interface="s3"}} {}"#,
+        data.len()
+    );
+    let text = handle.render();
+    assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
+}

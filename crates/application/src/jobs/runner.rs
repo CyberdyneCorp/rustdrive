@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_domain::Timestamp;
+use tracing::Instrument;
 
 use crate::error::AppError;
 use crate::jobs::backoff::Backoff;
@@ -16,6 +17,7 @@ use crate::jobs::handler::JobError;
 use crate::jobs::registry::JobRegistry;
 use crate::ports::Clock;
 use crate::ports::job_queue::{Claim, Job, JobKey, JobState};
+use crate::trace_context;
 use crate::uow::UnitOfWork;
 
 /// How a worker identifies itself and paces retries.
@@ -120,8 +122,13 @@ impl JobRunner {
         Ok(held)
     }
 
-    /// Runs the job's handler. A kind without a handler fails permanently.
+    /// Runs the job's handler in a `job` span that continues the trace the job was enqueued
+    /// in (phase 7, S13). A kind without a handler fails permanently.
     pub async fn execute(&self, job: &Job) -> Result<(), JobError> {
+        self.run_handler(job).instrument(job_span(job)).await
+    }
+
+    async fn run_handler(&self, job: &Job) -> Result<(), JobError> {
         match self.registry.handler(&job.kind) {
             Some(handler) => handler.run(job).await,
             None => Err(JobError::permanent(format!(
@@ -165,6 +172,7 @@ impl JobRunner {
             }
         };
         tx.commit().await?;
+        super::metrics::record_finished(&job.kind, &finished);
         Ok(finished)
     }
 
@@ -174,6 +182,21 @@ impl JobRunner {
         let outcome = self.execute(job).await;
         self.finish(job, outcome).await
     }
+}
+
+/// The span of one attempt, a child of the enqueuing span when the job carries its context.
+fn job_span(job: &Job) -> tracing::Span {
+    let span = tracing::info_span!(
+        "job",
+        otel.name = %format!("job {}", job.kind),
+        otel.kind = "consumer",
+        job.kind = %job.kind,
+        job.id = %job.id,
+        job.attempt = job.attempts,
+        tenant_id = %job.tenant,
+    );
+    trace_context::set_parent(&span, job.traceparent.as_deref());
+    span
 }
 
 #[cfg(test)]

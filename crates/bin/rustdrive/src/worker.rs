@@ -198,7 +198,8 @@ fn log_heartbeat_failed(job: JobKey, err: &AppError) {
 /// runner's pause: the time to the next tick on the holder, at most one standby poll (10 s),
 /// so a standby takes over within a poll of the holder's release (phase 7, S3a). While `hold`
 /// holds it, the singleton does not step and gives up its lock; it steps again as soon as the
-/// hold lifts.
+/// hold lifts. The runner keeps `rustdrive_singleton_held{task}` in step with the lock (0 once
+/// stopped).
 pub async fn run_singleton(
     mut singleton: SingletonRunner,
     mut hold: Hold,
@@ -614,6 +615,36 @@ mod tests {
         until("the held singleton to tick", async || sweep.ticks() > 0).await;
         stop_tx.send(true).unwrap();
         worker.await.unwrap();
+    }
+
+    /// `rustdrive_singleton_held{task}`: 0 while another node holds the lock, 1 once this node
+    /// takes it, 0 again after it stops (phase 7, S2).
+    #[tokio::test]
+    async fn the_held_gauge_follows_the_lock() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let held = || {
+            let text = handle.render();
+            let series = r#"rustdrive_singleton_held{task="trash.purge"} "#;
+            let line = text.lines().find_map(|l| l.strip_prefix(series));
+            line.map(str::to_owned)
+        };
+        let lock: Arc<dyn SingletonLock> = Arc::new(FakeSingletonLock::default());
+        let other = lock.try_acquire("trash.purge").await.unwrap().unwrap();
+        let task = Arc::new(CountingTask::new("trash.purge"));
+        let runner = SingletonRunner::new(lock.clone(), task.clone())
+            .with_standby_poll(Duration::from_millis(5));
+        let (stop_tx, stop) = watch::channel(false);
+        let node = tokio::spawn(run_singleton(runner, Hold::none(), stop));
+
+        until("a standby step", async || held().is_some()).await;
+        assert_eq!(held().as_deref(), Some("0"));
+        other.release().await.unwrap();
+        until("the takeover", async || held().as_deref() == Some("1")).await;
+        stop_tx.send(true).unwrap();
+        node.await.unwrap();
+        assert_eq!(held().as_deref(), Some("0"), "released on stop");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE jobs SET state = 'queued', attempts = 0, run_at = $3, updated_at = $3\n               WHERE tenant_id = $1 AND id = $2 AND state = 'dead'\n               RETURNING tenant_id, id, kind, payload, state, attempts, max_attempts, run_at,\n                         locked_by, locked_until, last_error, created_at, updated_at",
+  "query": "UPDATE jobs SET state = 'queued', attempts = 0, run_at = $3, updated_at = $3\n               WHERE tenant_id = $1 AND id = $2 AND state = 'dead'\n               RETURNING tenant_id, id, kind, payload, state, attempts, max_attempts, run_at,\n                         locked_by, locked_until, last_error, created_at, updated_at,\n                         traceparent",
   "describe": {
     "columns": [
       {
@@ -145,6 +145,17 @@
             "name": "updated_at"
           }
         }
+      },
+      {
+        "ordinal": 13,
+        "name": "traceparent",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "traceparent"
+          }
+        }
       }
     ],
     "parameters": {
@@ -167,8 +178,9 @@
       true,
       true,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "855e85039cd8a27b00e0eccb1d9653303726f6551d30fc183588e7fde6de692e"
+  "hash": "c9be89e5d0181bc96a11bf9231d7b7bb8e3569ad1a75d7cee12337e1c3359ce5"
 }

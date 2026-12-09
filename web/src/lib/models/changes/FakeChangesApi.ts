@@ -49,6 +49,8 @@ export class FakeLiveChangesApi extends FakeChangesApi {
 	refuse: unknown[] = [];
 	/** How many of the next streams open and then close at once, sending nothing. */
 	closeAtOnce = 0;
+	/** The consistency tokens handed back by the feed, in order. */
+	readonly consistency: string[] = [];
 	#stream: ReadableStreamDefaultController<Uint8Array> | null = null;
 
 	/** Whether a stream is open. */
@@ -79,6 +81,10 @@ export class FakeLiveChangesApi extends FakeChangesApi {
 				});
 			}
 		});
+	}
+
+	observeConsistency(token: string): void {
+		this.consistency.push(token);
 	}
 
 	/** Appends an event and sends it on the open stream, if any. */

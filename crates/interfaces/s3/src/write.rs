@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use futures::TryStreamExt;
 use rustdrive_application::content::PlainStream;
 use rustdrive_application::credentials::Principal;
+use rustdrive_application::metrics::{Interface, count_upload};
 use rustdrive_application::ports::blob_store::{BlobError, ByteStream};
 use rustdrive_application::usecases::object_paths::{self, Bucket};
 use rustdrive_application::usecases::s3_multipart::{
@@ -372,11 +373,15 @@ pub(crate) fn content_length(declared: Option<i64>, body: Option<&StreamingBlob>
     len.ok_or_else(|| S3Error::new(S3ErrorCode::MissingContentLength))
 }
 
-/// The request body as the upload use cases read it; an empty one without a body.
+/// The request body as the upload use cases read it, counted in
+/// `rustdrive_upload_bytes_total{interface="s3"}`; an empty one without a body.
 pub(crate) fn request_body(body: Option<StreamingBlob>) -> ByteStream {
     match body {
-        Some(body) => Box::pin(
-            body.map_err(|e| BlobError::Transport(format!("reading the request body: {e}"))),
+        Some(body) => count_upload(
+            Interface::S3,
+            Box::pin(
+                body.map_err(|e| BlobError::Transport(format!("reading the request body: {e}"))),
+            ),
         ),
         None => Box::pin(futures::stream::empty()),
     }

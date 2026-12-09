@@ -23,6 +23,9 @@
 //! Dropping a whole tenant on a write is deliberately coarse: a `parent` or grant change
 //! affects every descendant's decisions, which the cache cannot enumerate, and writes are rare
 //! next to checks.
+//!
+//! Every looked-up check counts in `rustdrive_authz_cache_requests_total{result="hit"|"miss"}`
+//! (phase 7, S12).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +36,7 @@ use async_trait::async_trait;
 use moka::sync::Cache;
 use rustdrive_domain::{BulkCheck, Check, Lookup, RelationshipBatch, TenantId};
 
+use crate::metrics;
 use crate::ports::{Decision, LookupPage, RebacError, RebacPort, ResourcePage};
 
 /// Entries kept per process before the least recently used are evicted.
@@ -175,8 +179,10 @@ impl CachedRebac {
 impl RebacPort for CachedRebac {
     async fn check(&self, check: &Check) -> Result<Decision, RebacError> {
         if let Some(hit) = self.decisions.get(check) {
+            metrics::record_cache_lookups(1, 0);
             return Ok(hit);
         }
+        metrics::record_cache_lookups(0, 1);
         let ticket = self.ticket(check.tenant());
         let decision = self.inner.check(check).await?;
         self.remember(check, decision, ticket);
@@ -193,6 +199,7 @@ impl RebacPort for CachedRebac {
             .filter(|(_, hit)| hit.is_none())
             .map(|(item, _)| *item)
             .collect();
+        metrics::record_cache_lookups(all.len() - misses.len(), misses.len());
         if misses.is_empty() {
             return Ok(cached.into_iter().flatten().collect());
         }
@@ -516,5 +523,28 @@ mod tests {
         assert_eq!(fake.calls(), 3);
         cache.check_bulk(&bulk).await.unwrap();
         assert_eq!(fake.calls(), 3, "all hits");
+    }
+
+    /// `rustdrive_authz_cache_requests_total{result}` counts each check, bulk items included.
+    #[tokio::test]
+    async fn lookups_count_hits_and_misses() {
+        use crate::metrics::{AUTHZ_CACHE_REQUESTS, testing::recorded};
+        let (fake, cache) = cached();
+        fake.write(&viewer("u")).await.unwrap();
+        let bulk = BulkCheck::new(
+            T,
+            SubjectId::new("u"),
+            vec![(file(), Access::Read), (file(), Access::Write)],
+        )
+        .unwrap();
+        let ((), got) = recorded(async {
+            cache.check(&read("u")).await.unwrap();
+            cache.check(&read("u")).await.unwrap();
+            cache.check_bulk(&bulk).await.unwrap();
+        })
+        .await;
+        let hits = got.value(AUTHZ_CACHE_REQUESTS, &[("result", "hit")]);
+        let misses = got.value(AUTHZ_CACHE_REQUESTS, &[("result", "miss")]);
+        assert_eq!((hits, misses), (Some(2.0), Some(2.0)));
     }
 }

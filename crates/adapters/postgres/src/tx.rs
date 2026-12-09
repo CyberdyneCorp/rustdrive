@@ -18,17 +18,21 @@ use rustdrive_application::ports::{
     RebacBackfillRepo, RelationshipOutbox, ShareIndex, ShareLinkRepo, StarRepo, TenantRepo,
     TreeRepo, UploadRepo, VersionHistory, VersionWriter,
 };
-use rustdrive_application::{AppError, Tx, UnitOfWork};
+use rustdrive_application::{AppError, PrimaryRead, ReadConsistency, ReadTx, Tx, UnitOfWork};
 use rustdrive_domain::EventSeq;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use tracing::Instrument;
 
 use crate::Database;
 use crate::error::db_err;
+use crate::replica::{self, ReplicaPool};
 
-/// Begins transactions on the shared pool.
+/// Begins transactions on the shared pool, and read transactions on the database's replica
+/// pool when it has one (phase 7, decision S7).
 #[derive(Debug, Clone)]
 pub struct PgUnitOfWork {
     pool: PgPool,
+    replica: Option<ReplicaPool>,
     bus: Option<Arc<dyn EventBus>>,
 }
 
@@ -36,6 +40,7 @@ impl PgUnitOfWork {
     pub fn new(db: &Database) -> Self {
         Self {
             pool: db.pool().clone(),
+            replica: db.replica().cloned(),
             bus: None,
         }
     }
@@ -58,6 +63,13 @@ impl UnitOfWork for PgUnitOfWork {
             last_event: None,
         }))
     }
+
+    async fn begin_read(&self, consistency: ReadConsistency) -> Result<Box<dyn ReadTx>, AppError> {
+        match &self.replica {
+            Some(pool) => replica::begin_read(self, pool, consistency).await,
+            None => Ok(Box::new(PrimaryRead::new(self.begin().await?))),
+        }
+    }
 }
 
 /// An open READ COMMITTED transaction.
@@ -75,6 +87,15 @@ impl std::fmt::Debug for PgTx {
 }
 
 impl PgTx {
+    /// A transaction on a replica: it appends no events, so it wakes no subscriber.
+    pub(crate) fn read_only(tx: Transaction<'static, Postgres>) -> Self {
+        Self {
+            tx,
+            bus: None,
+            last_event: None,
+        }
+    }
+
     /// The connection the repository files run their queries on.
     pub(crate) fn conn(&mut self) -> &mut PgConnection {
         &mut self.tx
@@ -279,7 +300,11 @@ impl Tx for PgTx {
     }
 
     async fn commit(self: Box<Self>) -> Result<(), AppError> {
-        self.tx.commit().await.map_err(db_err)?;
+        // A span per commit, so a trace shows the transaction a request or job committed.
+        let span = tracing::info_span!("db.commit", otel.kind = "client");
+        self.tx.commit().instrument(span).await.map_err(db_err)?;
+        // The API's consistency layer stamps a token on the response of a request that wrote.
+        rustdrive_application::consistency::note_commit();
         if let (Some(bus), Some(seq)) = (self.bus, self.last_event)
             && let Err(err) = bus.publish(seq).await
         {

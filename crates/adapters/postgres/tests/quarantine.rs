@@ -201,6 +201,7 @@ impl World {
             last_error: None,
             created_at: now,
             updated_at: now,
+            traceparent: None,
         };
         handler.run(&job).await.unwrap();
     }

@@ -16,9 +16,9 @@ pub type Origin = HeaderValue;
 /// How long a browser may cache a preflight answer.
 const PREFLIGHT_MAX_AGE: Duration = Duration::from_mins(10);
 
-/// Request headers the web app sends: auth, conventions, ranges, tus, link passwords and the
-/// change stream's `Last-Event-ID`.
-const ALLOWED_HEADERS: [&str; 17] = [
+/// Request headers the web app sends: auth, conventions, ranges, tus, link passwords, the
+/// change stream's `Last-Event-ID` and the consistency token.
+const ALLOWED_HEADERS: [&str; 18] = [
     "authorization",
     "content-type",
     "idempotency-key",
@@ -35,11 +35,12 @@ const ALLOWED_HEADERS: [&str; 17] = [
     "upload-metadata",
     "upload-offset",
     "x-request-id",
+    "x-rustdrive-consistency",
     "x-rustdrive-tenant",
 ];
 
 /// Response headers the web app reads besides the CORS-safelisted ones.
-const EXPOSED_HEADERS: [&str; 15] = [
+const EXPOSED_HEADERS: [&str; 16] = [
     "content-disposition",
     "content-range",
     "etag",
@@ -55,6 +56,7 @@ const EXPOSED_HEADERS: [&str; 15] = [
     "upload-length",
     "upload-offset",
     "x-request-id",
+    "x-rustdrive-consistency",
 ];
 
 const METHODS: [Method; 7] = [

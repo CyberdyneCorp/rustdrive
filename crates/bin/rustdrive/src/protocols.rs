@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use anyhow::Context;
+use rustdrive_http::metrics_layer::ServedRole;
 use rustdrive_postgres::Database;
 use rustdrive_s3::S3Gateway;
 use rustdrive_webdav::DavGateway;
@@ -32,7 +33,7 @@ pub async fn run_s3(
         .await
         .with_context(|| format!("bind s3 listener on {addr}"))?;
     tracing::info!(%addr, "s3 listening");
-    let app = rustdrive_s3::router(gateway);
+    let app = rustdrive_http::metrics_layer::layer(rustdrive_s3::router(gateway), ServedRole::S3);
     Ok(Box::pin(async move {
         rustdrive_http::serve(listener, app, stopped)
             .await
@@ -81,7 +82,8 @@ pub async fn run_dav(
         .await
         .with_context(|| format!("bind dav listener on {addr}"))?;
     tracing::info!(%addr, "dav listening");
-    let app = rustdrive_webdav::router(gateway);
+    let app =
+        rustdrive_http::metrics_layer::layer(rustdrive_webdav::router(gateway), ServedRole::Dav);
     Ok(Box::pin(async move {
         rustdrive_http::serve(listener, app, stopped)
             .await

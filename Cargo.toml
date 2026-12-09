@@ -168,6 +168,9 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
 opentelemetry-otlp = { version = "=0.33.1", default-features = false, features = ["http-proto", "reqwest-rustls", "trace"] }
 tracing-opentelemetry = { version = "=0.34.0", default-features = false }
 sentry = { version = "=0.49.6", default-features = false, features = ["backtrace", "contexts", "panic", "reqwest", "rustls", "tracing"] }
+# Tests decode the OTLP requests an in-test collector receives (same set as the exporter).
+opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "trace"] }
+prost = "0.14.6"
 
 [workspace.lints.cargo]
 # Phase-1 dependencies are declared up front so parallel streams never edit this file; crates

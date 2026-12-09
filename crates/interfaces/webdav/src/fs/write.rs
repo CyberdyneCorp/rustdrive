@@ -18,6 +18,7 @@ use dav_server::davpath::DavPath;
 use dav_server::fs::{DavFile, DavMetaData, FsError, FsFuture};
 use rustdrive_application::content::MIN_PART_SIZE;
 use rustdrive_application::credentials::Principal;
+use rustdrive_application::metrics::{Interface, record_upload};
 use rustdrive_application::usecases::object_paths;
 use rustdrive_application::usecases::upload::{
     self, Chunk, CreateUpload, SimpleUpload, terminate_upload,
@@ -132,6 +133,7 @@ impl fmt::Debug for Writer {
 impl Writer {
     async fn write(&mut self, data: Bytes) -> Result<(), AppError> {
         self.received += data.len() as u64;
+        record_upload(Interface::Dav, data.len());
         self.pending.extend_from_slice(&data);
         match self.sink {
             Sink::Memory => self.check_memory_limit(),

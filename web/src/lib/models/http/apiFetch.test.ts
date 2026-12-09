@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SessionExpiredError, type TokenSource } from '../auth/AuthService';
 import { ApiError } from '../problem';
-import { apiUrl, createApiFetch } from './apiFetch';
+import { apiUrl, CONSISTENCY_HEADER, ConsistencyToken, createApiFetch } from './apiFetch';
 
 class FakeTokens implements TokenSource {
 	calls: Array<{ forceRefresh?: boolean }> = [];
@@ -130,6 +130,55 @@ describe('createApiFetch', () => {
 
 		expect(requests).toHaveLength(2);
 		expect(await requests[1]!.text()).toBe('data');
+	});
+
+	it('echoes the greatest consistency token received on every later request', async () => {
+		const tokens = new FakeTokens();
+		const answers: Array<{ status: number; token?: string }> = [
+			{ status: 201, token: '0/10' },
+			{ status: 200 },
+			{ status: 201, token: '0/5' },
+			{ status: 404, token: '1/0' },
+			{ status: 200, token: 'not-a-position' },
+			{ status: 200 }
+		];
+		const { requests, fetchFn } = recordingFetch(() => {
+			const { status, token } = answers.shift()!;
+			const headers = token === undefined ? undefined : { [CONSISTENCY_HEADER]: token };
+			return new Response(status === 404 ? null : '{}', { status, headers });
+		});
+		const api = createApiFetch({ baseUrl: 'https://api.example.com', tokens, fetch: fetchFn });
+
+		for (let i = 0; i < 6; i += 1) await api('/v1/files').catch(() => undefined);
+
+		const sent = requests.map((r) => r.headers.get(CONSISTENCY_HEADER));
+		// An older token does not replace a later one; an error response's token still counts.
+		expect(sent).toEqual([null, '0/10', '0/10', '0/10', '1/0', '1/0']);
+	});
+
+	it('sends no consistency token when the server never sends one', async () => {
+		const tokens = new FakeTokens();
+		const { requests, fetchFn } = recordingFetch(() => new Response('{}', { status: 200 }));
+		const api = createApiFetch({ baseUrl: 'https://api.example.com', tokens, fetch: fetchFn });
+
+		await api('/v1/files', { method: 'POST', body: '{}' });
+		await api('/v1/files');
+
+		expect(requests.map((r) => r.headers.has(CONSISTENCY_HEADER))).toEqual([false, false]);
+	});
+});
+
+describe('ConsistencyToken', () => {
+	it('compares both halves of a WAL position', () => {
+		const token = new ConsistencyToken();
+		const respond = (value: string) =>
+			token.observe(new Response(null, { headers: { [CONSISTENCY_HEADER]: value } }));
+		respond('1/FFFFFFFF');
+		respond('0/FFFFFFFF');
+		respond('1/1');
+		expect(token.current).toBe('1/FFFFFFFF');
+		respond('2/0');
+		expect(token.current).toBe('2/0');
 	});
 });
 

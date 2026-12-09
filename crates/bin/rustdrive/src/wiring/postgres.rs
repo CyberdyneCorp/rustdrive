@@ -29,3 +29,12 @@ pub fn unit_of_work(db: &Database) -> Arc<dyn UnitOfWork> {
 pub fn search_index(db: &Database) -> Arc<dyn SearchIndex> {
     Arc::new(PgSearchIndex::new(db))
 }
+
+/// Reports `db`'s pool as `pool` in `rustdrive_db_pool_connections` at every metrics scrape.
+pub fn export_pool_metrics(db: &Database, pool: &'static str) {
+    let db = db.clone();
+    rustdrive_http::metrics::on_scrape(move || {
+        db.record_pool_metrics(pool);
+        Box::pin(std::future::ready(()))
+    });
+}

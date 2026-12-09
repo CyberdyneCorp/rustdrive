@@ -22,6 +22,11 @@ const FORWARDED_FOR: &str = "x-forwarded-for";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientIp(pub IpAddr);
 
+/// Set by [`layer`] when the peer is one of `api.trusted_proxies`: only then is the request's
+/// `traceparent` believed (phase 7, S13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FromTrustedProxy;
+
 /// Parses one `api.trusted_proxies` entry: a CIDR block or a single address.
 pub fn parse_proxy(entry: &str) -> Result<IpNet, String> {
     entry
@@ -78,6 +83,9 @@ fn with_client_ip(mut request: Request, trusted: &[IpNet]) -> Request {
     if let Some(peer) = peer {
         let ip = resolve(peer, request.headers(), trusted);
         request.extensions_mut().insert(ClientIp(ip));
+        if trusted.iter().any(|net| net.contains(&peer)) {
+            request.extensions_mut().insert(FromTrustedProxy);
+        }
     }
     request
 }
@@ -133,6 +141,22 @@ mod tests {
             resolve(ip("10.0.0.1"), &HeaderMap::new(), &trusted),
             ip("10.0.0.1")
         );
+    }
+
+    #[test]
+    fn only_a_trusted_peer_is_marked_as_a_proxy() {
+        let trusted = [parse_proxy("10.0.0.0/8").unwrap()];
+        let from = |peer: &str| {
+            let mut request = Request::new(axum::body::Body::empty());
+            let addr = SocketAddr::new(ip(peer), 443);
+            request.extensions_mut().insert(ConnectInfo(addr));
+            with_client_ip(request, &trusted)
+                .extensions()
+                .get::<FromTrustedProxy>()
+                .is_some()
+        };
+        assert!(from("10.1.2.3"));
+        assert!(!from("203.0.113.9"));
     }
 
     #[test]

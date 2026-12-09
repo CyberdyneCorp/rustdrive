@@ -7,13 +7,14 @@ use axum::http::HeaderMap;
 use axum::http::header::CONTENT_TYPE;
 use futures::TryStreamExt;
 use rustdrive_api_types::files::{File, FileKind, SimpleUploadQuery};
+pub(crate) use rustdrive_application::metrics::Interface;
+use rustdrive_application::metrics::count_upload;
 use rustdrive_application::ports::blob_store::{BlobError, ByteStream};
 use rustdrive_application::usecases::upload::{self as uc, SimpleUpload, Uploaded};
 use rustdrive_domain::{Node, NodeId, NodeKind};
 
 use super::prelude::*;
 use crate::conventions::{EntityTag, Tagged};
-use crate::metrics::UPLOAD_BYTES;
 use crate::state::AppState;
 
 /// MIME type of content sent without a `Content-Type`.
@@ -34,7 +35,7 @@ pub(crate) async fn upload_file(
     let cmd = SimpleUpload {
         target,
         mime_type: mime_type(headers.get(CONTENT_TYPE)),
-        body: counted(body),
+        body: counted(Interface::Api, body),
     };
     let uploaded = uc::simple_upload(&app.services, &ctx, cmd).await?;
     let tag = EntityTag::for_revision(uploaded.node.id.as_uuid(), uploaded.node.revision);
@@ -51,13 +52,13 @@ pub(crate) fn mime_type(value: Option<&axum::http::HeaderValue>) -> String {
         .to_owned()
 }
 
-/// The request body as a blob stream, counting the bytes read in `rustdrive_upload_bytes_total`.
-pub(crate) fn counted(body: Body) -> ByteStream {
-    Box::pin(
-        body.into_data_stream()
-            .inspect_ok(|chunk| metrics::counter!(UPLOAD_BYTES).increment(chunk.len() as u64))
-            .map_err(|e| BlobError::Transport(format!("reading the request body: {e}"))),
-    )
+/// The request body as a blob stream, counting the bytes read in
+/// `rustdrive_upload_bytes_total{interface}`.
+pub(crate) fn counted(interface: Interface, body: Body) -> ByteStream {
+    let body = body
+        .into_data_stream()
+        .map_err(|e| BlobError::Transport(format!("reading the request body: {e}")));
+    count_upload(interface, Box::pin(body))
 }
 
 /// The file an upload wrote, as the API shows it.

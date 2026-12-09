@@ -26,6 +26,7 @@ use bytes::Bytes;
 use futures::Stream;
 use rustdrive_application::content::{PlainStream, RangeSpec};
 use rustdrive_application::credentials::Principal;
+use rustdrive_application::metrics::{Interface, count_download};
 use rustdrive_application::usecases::download::{self, FileContent, Selection};
 use rustdrive_application::usecases::metadata::get_metadata;
 use rustdrive_application::usecases::object_paths::{self, Bucket, Resolved};
@@ -112,7 +113,10 @@ pub async fn get_object(
     let metadata = user_metadata(services, &located).await?;
     let selection = &opened.selection;
     Ok(S3Response::new(GetObjectOutput {
-        body: Some(StreamingBlob::wrap(SyncBody(Mutex::new(opened.body)))),
+        body: Some(StreamingBlob::wrap(SyncBody(Mutex::new(count_download(
+            Interface::S3,
+            opened.body,
+        ))))),
         content_length: Some(length(selection)),
         content_range: content_range(selection),
         accept_ranges: Some("bytes".into()),

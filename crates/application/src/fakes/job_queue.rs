@@ -6,7 +6,7 @@ use rustdrive_domain::{JobId, TenantId, Timestamp};
 use super::{FakeTx, paginate};
 use crate::error::AppError;
 use crate::ports::JobQueue;
-use crate::ports::job_queue::{Claim, Job, JobKey, JobState, KindLimit, NewJob};
+use crate::ports::job_queue::{Claim, Job, JobKey, JobState, KindLimit, KindStats, NewJob};
 use crate::ports::page::{Page, PageRequest};
 
 #[derive(Debug, Clone, Default)]
@@ -75,6 +75,15 @@ fn claimable(job: &Job, now: Timestamp) -> bool {
     }
 }
 
+/// Since when a claimable job has waited: its `run_at`, or for a running job whose lease
+/// expired, the lease's end.
+fn ready_since(job: &Job) -> Timestamp {
+    match job.state {
+        JobState::Running => job.locked_until.unwrap_or(job.run_at),
+        _ => job.run_at,
+    }
+}
+
 #[async_trait]
 impl JobQueue for FakeTx {
     async fn enqueue(&mut self, job: &NewJob) -> Result<JobId, AppError> {
@@ -104,6 +113,7 @@ impl JobQueue for FakeTx {
                 last_error: None,
                 created_at: now,
                 updated_at: now,
+                traceparent: crate::trace_context::current_valid(),
             },
         );
         Ok(job.id)
@@ -218,6 +228,35 @@ impl JobQueue for FakeTx {
             .cloned()
             .collect();
         Ok(paginate(jobs, page))
+    }
+
+    async fn stats(&mut self, now: Timestamp) -> Result<Vec<KindStats>, AppError> {
+        let mut by_kind: BTreeMap<String, KindStats> = BTreeMap::new();
+        for job in self.state().jobs.jobs.values() {
+            let ready = claimable(job, now);
+            let running = holds_lease(job, now);
+            let dead = job.state == JobState::Dead;
+            if !(ready || running || dead) {
+                continue;
+            }
+            let stats = by_kind
+                .entry(job.kind.clone())
+                .or_insert_with(|| KindStats {
+                    kind: job.kind.clone(),
+                    ready: 0,
+                    oldest_ready: None,
+                    running: 0,
+                    dead: 0,
+                });
+            if ready {
+                let since = ready_since(job);
+                stats.ready += 1;
+                stats.oldest_ready = Some(stats.oldest_ready.map_or(since, |t| t.min(since)));
+            }
+            stats.running += u64::from(running);
+            stats.dead += u64::from(dead);
+        }
+        Ok(by_kind.into_values().collect())
     }
 
     async fn requeue(

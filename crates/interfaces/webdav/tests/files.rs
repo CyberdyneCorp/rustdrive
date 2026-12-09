@@ -56,6 +56,31 @@ async fn put_over_an_existing_file_adds_a_version_and_keeps_its_id() {
     assert_eq!(res.body.as_ref(), b"two!");
 }
 
+/// Phase 7 (S12): PUT bodies and GET content count in the `dav` throughput series.
+#[tokio::test]
+async fn transfers_count_in_the_dav_throughput_series() {
+    let (dav, alice) = alice().await;
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    // `#[tokio::test]` runs on one thread, so the bodies stream into this recorder.
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let res = dav
+        .send(put("/dav/personal/notes.md", &alice, b"twelve bytes"))
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.text());
+    let res = dav
+        .send(empty("GET", "/dav/personal/notes.md", &alice))
+        .await;
+    assert_eq!(res.body.as_ref(), b"twelve bytes");
+    let text = handle.render();
+    for line in [
+        r#"rustdrive_upload_bytes_total{interface="dav"} 12"#,
+        r#"rustdrive_download_bytes_total{interface="dav"} 12"#,
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
+    }
+}
+
 #[tokio::test]
 async fn put_stores_the_requests_media_type() {
     let (dav, alice) = alice().await;

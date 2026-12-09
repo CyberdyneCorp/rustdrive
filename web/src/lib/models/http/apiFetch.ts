@@ -8,6 +8,8 @@ export interface ApiFetchOptions {
 	tokens: TokenSource;
 	fetch?: typeof fetch;
 	now?: () => number;
+	/** The token to echo; pass one to also feed it tokens from elsewhere (the change stream). */
+	consistency?: ConsistencyToken;
 }
 
 /**
@@ -23,6 +25,52 @@ export function apiUrl(baseUrl: string, path: string): URL {
 	return url;
 }
 
+/**
+ * The read-your-writes token (docs/api/conventions.md, "Consistency tokens"). A server with a read
+ * replica answers a request that wrote with the primary's WAL position, `XXXXXXXX/XXXXXXXX` in hex.
+ */
+export const CONSISTENCY_HEADER = 'X-Rustdrive-Consistency';
+
+const WAL_POSITION = /^([0-9A-Fa-f]{1,8})\/([0-9A-Fa-f]{1,8})$/;
+
+/** A WAL position as `[high, low]`, or `null` for anything else. */
+function walPosition(token: string): [number, number] | null {
+	const match = WAL_POSITION.exec(token);
+	return match ? [parseInt(match[1]!, 16), parseInt(match[2]!, 16)] : null;
+}
+
+/**
+ * The greatest consistency token seen, kept per `ApiFetch` (one per tab). Responses can arrive out
+ * of order, and an older token would weaken the next read, so only a later position replaces it.
+ */
+export class ConsistencyToken {
+	#token: string | null = null;
+	#position: [number, number] | null = null;
+
+	get current(): string | null {
+		return this.#token;
+	}
+
+	observe(response: Response): void {
+		const token = response.headers.get(CONSISTENCY_HEADER);
+		if (token !== null) this.offer(token);
+	}
+
+	/** Keeps `token` if it is a later position than the current one; ignores anything else. */
+	offer(token: string): void {
+		const position = walPosition(token);
+		if (position === null || !this.#isLater(position)) return;
+		this.#token = token;
+		this.#position = position;
+	}
+
+	#isLater([high, low]: [number, number]): boolean {
+		if (this.#position === null) return true;
+		const [currentHigh, currentLow] = this.#position;
+		return high > currentHigh || (high === currentHigh && low > currentLow);
+	}
+}
+
 /** A stream body is consumed by the first send, so such a request cannot be replayed. */
 function isReplayable(init: RequestInit | undefined): boolean {
 	return !(init?.body instanceof ReadableStream);
@@ -30,7 +78,8 @@ function isReplayable(init: RequestInit | undefined): boolean {
 
 /**
  * Fetch for the Rustdrive API: sends the in-memory access token as a bearer token, renews it once
- * on 401, and turns any non-2xx response into an ApiError. Network failures reject with the
+ * on 401, echoes the greatest consistency token received, and turns any non-2xx response into an
+ * ApiError. Network failures reject with the
  * underlying TypeError; an unrenewable session rejects with SessionExpiredError.
  *
  * The 401 retry re-sends `init`. A ReadableStream body cannot be re-sent, so such a request is not
@@ -39,11 +88,15 @@ function isReplayable(init: RequestInit | undefined): boolean {
 export function createApiFetch(options: ApiFetchOptions): ApiFetch {
 	const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
 	const now = options.now ?? Date.now;
+	const consistency = options.consistency ?? new ConsistencyToken();
 
-	const send = (url: URL, init: RequestInit | undefined, token: string) => {
+	const send = async (url: URL, init: RequestInit | undefined, token: string) => {
 		const headers = new Headers(init?.headers);
 		headers.set('Authorization', `Bearer ${token}`);
-		return fetchFn(url, { ...init, headers });
+		if (consistency.current !== null) headers.set(CONSISTENCY_HEADER, consistency.current);
+		const response = await fetchFn(url, { ...init, headers });
+		consistency.observe(response);
+		return response;
 	};
 
 	return async (path, init) => {

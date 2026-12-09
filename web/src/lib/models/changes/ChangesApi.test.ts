@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TokenSource } from '../auth/AuthService';
-import { createApiFetch } from '../http/apiFetch';
+import { CONSISTENCY_HEADER, ConsistencyToken, createApiFetch } from '../http/apiFetch';
 import { ApiError } from '../problem';
 import { ChangeFeed } from './ChangeFeed';
 import { httpChangesApi } from './ChangesApi';
@@ -32,6 +32,23 @@ describe('httpChangesApi.watch', () => {
 		expect(request.headers.get('accept')).toBe('text/event-stream');
 		expect(request.cache).toBe('no-store');
 		expect(await new Response(body).text()).toBe('retry: 2000\n\n');
+	});
+
+	it('passes a stream token to the shared token, so the next request (a reloaded listing) sends it', async () => {
+		const requests: Request[] = [];
+		const fetchFn = async (input: RequestInfo | URL, init?: RequestInit) => {
+			requests.push(new Request(input, init));
+			return new Response('{}', { status: 200 });
+		};
+		const consistency = new ConsistencyToken();
+		const fetchApi = createApiFetch({ baseUrl: 'https://api.example.com', tokens, fetch: fetchFn, consistency });
+		const api = httpChangesApi(fetchApi, consistency);
+
+		api.observeConsistency!('0/7');
+		api.observeConsistency!('not-a-position');
+		await fetchApi('/v1/files?parentId=p');
+
+		expect(requests[0]!.headers.get(CONSISTENCY_HEADER)).toBe('0/7');
 	});
 
 	it('makes the app feed (di.ts builds it over this API) stream rather than poll', () => {

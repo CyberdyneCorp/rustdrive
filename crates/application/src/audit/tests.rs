@@ -191,6 +191,26 @@ async fn only_the_lock_holder_writes() {
     assert_eq!(report.appended, 1);
 }
 
+/// The worker's singleton loop holds `audit.writer` across ticks (phase 7, S2): the guard
+/// stays with the holder, and another node's own tick finds the lock taken.
+#[tokio::test]
+async fn a_tick_under_a_held_guard_keeps_the_lock() {
+    let log = Arc::new(FakeAuditLog::default());
+    let lock = FakeSingletonLock::default();
+    let mut guard = lock.try_acquire(WRITER_LOCK).await.unwrap().unwrap();
+    let w = writer(&log, &lock, Arc::new(FakeKms), 1000);
+    log.push_event(event(1, tenant(0xA)));
+    assert_eq!(w.tick_held(guard.as_mut()).await.unwrap().appended, 1);
+    log.push_event(event(2, tenant(0xA)));
+    assert_eq!(w.tick_held(guard.as_mut()).await.unwrap().appended, 1);
+    assert!(guard.still_held().await);
+    assert!(
+        !w.tick().await.unwrap().leader,
+        "another tick finds the lock held"
+    );
+    assert_contiguous(&log.entries(), tenant(0xA));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_writers_keep_the_chain_contiguous() {
     let log = Arc::new(FakeAuditLog::default());

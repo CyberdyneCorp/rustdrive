@@ -24,8 +24,17 @@ fn server_settings(hooks: &HooksConfig, token: &str) -> ServerSettings {
             budget_ms: hooks.pre_commit_budget_ms.max(hooks.post_commit_budget_ms),
             max_read_bytes: hooks.max_read_bytes,
         },
+        run_span,
         ..ServerSettings::new(token)
     }
+}
+
+/// A run's span, a child of the caller's `hook.run` span when the `Run` frame carries its
+/// trace context (phase 7, S13).
+pub(crate) fn run_span(traceparent: Option<&str>) -> tracing::Span {
+    let span = tracing::info_span!("hook.execute", otel.kind = "server");
+    rustdrive_application::trace_context::set_parent(&span, traceparent);
+    span
 }
 
 /// Binds `hooks.listen`; the returned future serves until `stopped` completes.

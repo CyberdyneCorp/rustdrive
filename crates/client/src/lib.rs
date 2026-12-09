@@ -18,6 +18,7 @@ pub mod auth;
 mod changes;
 mod client;
 mod comments;
+mod consistency;
 mod content;
 mod drives;
 mod error;
