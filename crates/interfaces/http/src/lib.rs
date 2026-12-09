@@ -36,6 +36,8 @@ use tokio::net::TcpListener;
 
 pub use conventions::PageTokens;
 pub use error::{ApiError, ApiResult};
+pub use health::{READY, check_all as check_readiness};
+pub use metrics_exporter_prometheus::PrometheusHandle;
 pub use middleware::REQUEST_ID_HEADER;
 pub use openapi::{openapi, openapi_json};
 pub use state::{ApiState, AppState};
@@ -76,6 +78,13 @@ pub fn router_with_page_tokens(health: ApiState, app: AppState, page_tokens: Pag
 /// `/healthz` and `/readyz` alone, for the listeners of other roles (the mcp role, phase 4b).
 pub fn health_router(health: ApiState) -> Router {
     health::routes(health)
+}
+
+/// The observability listener of every role (decision S10 of phase 7): `/metrics` with
+/// `/healthz` and `/readyz` over the probes of every role the process runs.
+pub fn observability_router(metrics: PrometheusHandle, health: ApiState) -> Router {
+    health::describe();
+    metrics::router(metrics).merge(health::routes(health))
 }
 
 /// The scopes REST routes ask for: `rustdrive:share` is an MCP-only scope (phase 4b C4).
