@@ -207,21 +207,17 @@ async fn publishing_boundary_plaintext_leaves_only_through_a_redeemed_publish() 
         "pins and archives carry ciphertext only"
     );
 
-    // Every way to publish without a redeemed token of a permitted principal fails.
+    // Every way to publish without a redeemed token of a permitted principal fails. The
+    // permission is checked first: without drive.site.publish bob is refused outright.
     let mut bob = env.world.ctx("bob");
     env.world.join("bob").await;
     let cmd = env.request("site", None);
     let err = env.publish(&bob, cmd.clone()).await.unwrap_err();
-    assert!(matches!(
-        err.code(),
-        ErrorCode::NotFound | ErrorCode::Forbidden
-    ));
+    assert_eq!(err.code(), ErrorCode::Forbidden);
+    // With the permission, the folder bob cannot read stays hidden (an access check).
     bob.permissions.insert(Permission::PublishSite);
     let err = env.publish(&bob, cmd).await.unwrap_err();
-    assert!(matches!(
-        err.code(),
-        ErrorCode::NotFound | ErrorCode::Forbidden
-    ));
+    assert_eq!(err.code(), ErrorCode::NotFound);
     let made_up = Some("A".repeat(43));
     let err = env.publish(&env.alice, env.request("site", made_up)).await;
     assert_eq!(err.unwrap_err().code(), ErrorCode::ConfirmationInvalid);
