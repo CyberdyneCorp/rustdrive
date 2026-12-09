@@ -44,6 +44,7 @@ mod share_index;
 mod share_link_repo;
 mod singleton_lock;
 mod star_repo;
+pub mod tenant_directory;
 mod tenant_repo;
 mod tree_repo;
 mod upload_repo;

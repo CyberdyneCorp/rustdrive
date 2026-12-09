@@ -1,0 +1,333 @@
+//! The placement cache (decision T6): a [`TenantDirectory`] decorator.
+//!
+//! Placements are kept for [`TTL`] (30 s) and up to [`MAX_ENTRIES`]; the mapping from an
+//! organization to its tenant never changes, so it is kept until evicted. A placement change
+//! anywhere drops the entry here as soon as the catalog's notification arrives
+//! ([`DirectoryCache::follow`]); a lost notification is covered by the TTL, and a reconnect of
+//! the listener drops everything.
+//!
+//! When the catalog fails, an expired entry is served instead of the error. That is safe
+//! because the shard's own residency gate refuses a transaction for a tenant it does not own
+//! (T5), and the router then drops the entry ([`DirectoryCache::invalidate`]) and asks again.
+//!
+//! A read that was in flight while an entry was dropped does not store its answer, which may
+//! predate the change: every drop bumps a generation counter, and an answer is kept only if
+//! the generation did not move while it was read.
+//!
+//! Routing keys and the shard registry are not cached.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use moka::sync::Cache;
+use rustdrive_domain::shard::{Placement, PlacementPolicy, RoutingKeyKind, Shard};
+use rustdrive_domain::{OrgId, TenantId};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use crate::error::AppError;
+use crate::ports::tenant_directory::{PlacementChange, PlacementChanges, TenantDirectory};
+
+/// How long a placement is served without asking the catalog again.
+pub const TTL: Duration = Duration::from_secs(30);
+/// Entries kept per process before the least recently used are evicted.
+const MAX_ENTRIES: u64 = 100_000;
+
+#[derive(Debug, Clone)]
+struct Cached {
+    placement: Placement,
+    fetched: Instant,
+}
+
+/// A cache of placements in front of another `TenantDirectory`. Clones share the cache.
+#[derive(Debug, Clone)]
+pub struct DirectoryCache {
+    inner: Arc<dyn TenantDirectory>,
+    placements: Cache<TenantId, Cached>,
+    orgs: Cache<OrgId, TenantId>,
+    /// Bumped by every drop; shared by clones.
+    generation: Arc<AtomicU64>,
+    ttl: Duration,
+}
+
+impl DirectoryCache {
+    pub fn new(inner: Arc<dyn TenantDirectory>) -> Self {
+        Self::with_ttl(inner, TTL)
+    }
+
+    pub fn with_ttl(inner: Arc<dyn TenantDirectory>, ttl: Duration) -> Self {
+        Self {
+            inner,
+            placements: Cache::new(MAX_ENTRIES),
+            orgs: Cache::new(MAX_ENTRIES),
+            generation: Arc::default(),
+            ttl,
+        }
+    }
+
+    /// Drops `tenant`'s placement: a change notification, or a shard that refused the tenant.
+    pub fn invalidate(&self, tenant: TenantId) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.placements.invalidate(&tenant);
+    }
+
+    /// Drops every placement.
+    pub fn invalidate_all(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.placements.invalidate_all();
+    }
+
+    pub fn apply(&self, change: PlacementChange) {
+        match change {
+            PlacementChange::Tenant(tenant) => self.invalidate(tenant),
+            PlacementChange::Resync => self.invalidate_all(),
+        }
+    }
+
+    /// Starts following the catalog's notifications. Listening has started when this returns;
+    /// the task runs until the notification stream ends or the handle is aborted.
+    pub async fn follow(&self) -> Result<JoinHandle<()>, AppError> {
+        let mut changes = self.inner.subscribe().await?;
+        let cache = self.clone();
+        Ok(tokio::spawn(async move {
+            while let Some(change) = changes.next().await {
+                cache.apply(change);
+            }
+        }))
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Keeps what the catalog answered for `tenant`, unless an entry was dropped meanwhile.
+    fn store(&self, tenant: TenantId, found: Option<&Placement>, read_at: u64) {
+        if self.generation() != read_at {
+            return;
+        }
+        match found {
+            Some(placement) => self.placements.insert(
+                tenant,
+                Cached {
+                    placement: placement.clone(),
+                    fetched: Instant::now(),
+                },
+            ),
+            None => self.placements.invalidate(&tenant),
+        }
+    }
+}
+
+#[async_trait]
+impl TenantDirectory for DirectoryCache {
+    async fn placement(&self, tenant: TenantId) -> Result<Option<Placement>, AppError> {
+        let cached = self.placements.get(&tenant);
+        if let Some(hit) = &cached
+            && hit.fetched.elapsed() < self.ttl
+        {
+            return Ok(Some(hit.placement.clone()));
+        }
+        let read_at = self.generation();
+        match self.inner.placement(tenant).await {
+            Ok(found) => {
+                self.store(tenant, found.as_ref(), read_at);
+                Ok(found)
+            }
+            // Stale beats nothing: the shard's gate refuses a tenant it does not own.
+            Err(err) => cached.map(|stale| Some(stale.placement)).ok_or(err),
+        }
+    }
+
+    async fn by_org(&self, org: &OrgId) -> Result<Option<Placement>, AppError> {
+        if let Some(tenant) = self.orgs.get(org) {
+            if let Some(placement) = self.placement(tenant).await? {
+                return Ok(Some(placement));
+            }
+            // The placement is gone (an abandoned provisioning): ask by organization again.
+            self.orgs.invalidate(org);
+        }
+        let read_at = self.generation();
+        let found = self.inner.by_org(org).await?;
+        if let Some(placement) = &found {
+            self.orgs.insert(org.clone(), placement.tenant);
+            self.store(placement.tenant, Some(placement), read_at);
+        }
+        Ok(found)
+    }
+
+    async fn route(&self, kind: RoutingKeyKind, key: &str) -> Result<Option<TenantId>, AppError> {
+        self.inner.route(kind, key).await
+    }
+
+    async fn reserve_route(
+        &self,
+        kind: RoutingKeyKind,
+        key: &str,
+        tenant: TenantId,
+    ) -> Result<(), AppError> {
+        self.inner.reserve_route(kind, key, tenant).await
+    }
+
+    async fn release_route(
+        &self,
+        kind: RoutingKeyKind,
+        key: &str,
+        tenant: TenantId,
+    ) -> Result<(), AppError> {
+        self.inner.release_route(kind, key, tenant).await
+    }
+
+    async fn provision(
+        &self,
+        org: &OrgId,
+        policy: &PlacementPolicy,
+    ) -> Result<Placement, AppError> {
+        self.inner.provision(org, policy).await
+    }
+
+    async fn shards(&self) -> Result<Vec<Shard>, AppError> {
+        self.inner.shards().await
+    }
+
+    async fn subscribe(&self) -> Result<PlacementChanges, AppError> {
+        self.inner.subscribe().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fakes::FakeIds;
+    use crate::fakes::tenant_directory::FakeTenantDirectory;
+    use crate::tenancy::directory_contract::Harness;
+    use rustdrive_domain::shard::{PlacementEpoch, Shard, ShardId};
+
+    // The cache passes the directory contract in front of the fake.
+    crate::tenant_directory_contract_tests!(async {
+        Some(Harness::fake_with(|inner| {
+            Arc::new(DirectoryCache::new(inner))
+        }))
+    });
+
+    fn s(id: &str) -> ShardId {
+        ShardId::parse(id).unwrap()
+    }
+
+    /// A fake catalog with shards `s0` and `s1`, one tenant on `s0`, and a cache over it.
+    async fn setup(ttl: Duration) -> (Arc<FakeTenantDirectory>, DirectoryCache, Placement) {
+        let fake = Arc::new(FakeTenantDirectory::new(Arc::new(FakeIds::default())));
+        fake.add_shard(Shard::open(s("s0")));
+        let placement = fake
+            .provision(&OrgId::new("acme"), &PlacementPolicy::LeastTenants)
+            .await
+            .unwrap();
+        fake.add_shard(Shard::open(s("s1")));
+        let cache = DirectoryCache::with_ttl(fake.clone(), ttl);
+        (fake, cache, placement)
+    }
+
+    fn moved(placement: &Placement) -> Placement {
+        Placement {
+            shard: s("s1"),
+            epoch: placement.epoch.next(),
+            ..placement.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cached_placement_is_served_until_the_ttl_without_a_notification() {
+        tokio::time::pause();
+        let (fake, cache, placement) = setup(TTL).await;
+        assert_eq!(
+            cache.placement(placement.tenant).await.unwrap(),
+            Some(placement.clone())
+        );
+        // Changed behind the cache's back, with nobody following the notifications.
+        fake.put_placement(moved(&placement));
+        let seen = cache.placement(placement.tenant).await.unwrap().unwrap();
+        assert_eq!(seen.shard, s("s0"));
+        tokio::time::advance(TTL).await;
+        let seen = cache.placement(placement.tenant).await.unwrap().unwrap();
+        assert_eq!(seen.shard, s("s1"));
+        assert_eq!(seen.epoch, PlacementEpoch(2));
+    }
+
+    #[tokio::test]
+    async fn a_notification_drops_the_entry() {
+        let (fake, cache, placement) = setup(TTL).await;
+        let follower = cache.follow().await.unwrap();
+        cache.placement(placement.tenant).await.unwrap();
+        fake.put_placement(moved(&placement));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let seen = cache.placement(placement.tenant).await.unwrap().unwrap();
+            if seen.shard == s("s1") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the entry was not dropped within 2 s"
+            );
+            tokio::task::yield_now().await;
+        }
+        follower.abort();
+    }
+
+    #[tokio::test]
+    async fn a_resync_drops_every_entry() {
+        let (fake, cache, placement) = setup(TTL).await;
+        cache.placement(placement.tenant).await.unwrap();
+        fake.put_placement(moved(&placement));
+        cache.apply(PlacementChange::Resync);
+        let seen = cache.placement(placement.tenant).await.unwrap().unwrap();
+        assert_eq!(seen.shard, s("s1"));
+    }
+
+    #[tokio::test]
+    async fn an_expired_entry_is_served_while_the_catalog_fails() {
+        tokio::time::pause();
+        let (fake, cache, placement) = setup(TTL).await;
+        cache.by_org(&placement.org).await.unwrap();
+        fake.set_unavailable(true);
+        tokio::time::advance(TTL * 3).await;
+        assert_eq!(
+            cache.placement(placement.tenant).await.unwrap(),
+            Some(placement.clone())
+        );
+        assert_eq!(
+            cache.by_org(&placement.org).await.unwrap(),
+            Some(placement.clone())
+        );
+        // A tenant never cached has nothing to fall back on.
+        let unknown = TenantId::from_uuid(uuid::Uuid::from_u128(9));
+        let err = cache.placement(unknown).await.unwrap_err();
+        assert_eq!(err.code(), crate::ErrorCode::Unavailable);
+        // Back up: fresh answers again.
+        fake.set_unavailable(false);
+        fake.put_placement(moved(&placement));
+        let seen = cache.placement(placement.tenant).await.unwrap().unwrap();
+        assert_eq!(seen.shard, s("s1"));
+    }
+
+    #[tokio::test]
+    async fn an_invalidated_entry_is_not_served_stale() {
+        let (fake, cache, placement) = setup(TTL).await;
+        cache.placement(placement.tenant).await.unwrap();
+        cache.invalidate(placement.tenant);
+        fake.set_unavailable(true);
+        let err = cache.placement(placement.tenant).await.unwrap_err();
+        assert_eq!(err.code(), crate::ErrorCode::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn a_read_racing_a_drop_does_not_store_its_answer() {
+        let (_fake, cache, placement) = setup(TTL).await;
+        let read_at = cache.generation();
+        cache.invalidate(placement.tenant);
+        cache.store(placement.tenant, Some(&placement), read_at);
+        assert!(cache.placements.get(&placement.tenant).is_none());
+    }
+}
