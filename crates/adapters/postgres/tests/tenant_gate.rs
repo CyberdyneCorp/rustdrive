@@ -1,4 +1,4 @@
-//! The shard's tenant gate (migrations 1105 to 1107, decisions T5 and T13): the residency
+//! The shard's tenant gate (migrations 1105 to 1108, decisions T5 and T13): the residency
 //! back-fill, `rustdrive_enter_tenant` and `rustdrive_gate_tenant` with their shared lock, and
 //! the shard identity claim. The SQL functions only; the unit of work that calls them is
 //! W2-GATE's.
@@ -15,7 +15,7 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 /// The migrations this stream adds.
-const GATE: [i64; 3] = [1105, 1106, 1107];
+const GATE: [i64; 4] = [1105, 1106, 1107, 1108];
 
 /// The gate lock's advisory namespace (0x52440005).
 const GATE_NAMESPACE: i32 = 0x5244_0005;
@@ -305,6 +305,56 @@ async fn a_fenced_tenant_reads_but_its_first_write_is_refused() {
         Err("25006".into()),
         "tenant_moving"
     );
+}
+
+/// Runs `sql` (binding `tenant`) as `role` in a rolled-back transaction: the SQLSTATE of a
+/// failure.
+async fn as_role(db: &Database, role: &str, sql: &'static str, tenant: Uuid) -> Result<(), String> {
+    let mut tx = db.pool().begin().await.unwrap();
+    // `role` is one of the fixed role names below.
+    sqlx::query(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE {role}")))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let result = sqlx::query(sql).bind(tenant).execute(&mut *tx).await;
+    tx.rollback().await.unwrap();
+    result.map(|_| ()).map_err(|e| sqlstate(&e))
+}
+
+/// The gate runs with the caller's rights, so the roles nodes connect as must read what it
+/// reads: the audit writer (a drain task, `database.audit_url`) and the API.
+#[tokio::test]
+async fn the_audit_writer_and_the_api_roles_pass_the_gate() {
+    let db = db_or_skip!(empty_db());
+    migrator_before(1108).run(db.pool()).await.unwrap();
+    let tenant = seed_tenant(&db).await;
+    let gate_sql = "SELECT rustdrive_gate_tenant($1, true)";
+    let refused = as_role(&db, "rustdrive_audit_writer", gate_sql, tenant).await;
+    assert_eq!(refused, Err("42501".into()), "before 1108");
+    db.migrate().await.unwrap();
+    let writer = [
+        gate_sql,
+        "SELECT * FROM rustdrive_shard_identity() WHERE $1::uuid IS NOT NULL",
+    ];
+    for sql in writer {
+        as_role(&db, "rustdrive_audit_writer", sql, tenant)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    let api = [
+        "SELECT rustdrive_enter_tenant($1, 1)",
+        "SELECT rustdrive_gate_tenant($1, false)",
+        // A new tenant's residency row comes from the `tenants` trigger, as the API's role.
+        "INSERT INTO tenants (id, org_id, name, short_id, kms_key_id, convergence_secret_wrapped,
+                              locator_secret_wrapped, object_secret_wrapped)
+         SELECT gen_random_uuid(), 'org-api', 'Org', 'apiorg', 'k', '\\x00', '\\x00', '\\x00'
+         WHERE $1::uuid IS NOT NULL",
+    ];
+    for sql in api {
+        as_role(&db, "rustdrive_api", sql, tenant)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
 }
 
 #[tokio::test]

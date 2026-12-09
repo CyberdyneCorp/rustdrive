@@ -1,0 +1,11 @@
+-- Phase 8 (tenant sharding, decisions T5 and T13): what the audit writer reads of the gate.
+--
+-- The audit writer is one of the drain tasks: it calls `rustdrive_gate_tenant(tenant, true)`
+-- (1106) per tenant, which reads `tenant_residency` (1105) with the caller's rights, and its
+-- pool checks the shard's identity (`rustdrive_shard_identity`, 1107) at connect, which reads
+-- `schema_meta`. It connects as `rustdrive_audit_writer` (0100), which reads only what a
+-- migration grants it, as 0101 does for `audit_pending`. `rustdrive_api` reads and writes both
+-- tables through 0100's default privileges.
+--
+-- Duration: grants only; milliseconds.
+GRANT SELECT ON tenant_residency, schema_meta TO rustdrive_audit_writer;
