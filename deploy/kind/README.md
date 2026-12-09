@@ -42,8 +42,9 @@ these steps:
    is not touched.
 2. It loads both images into the nodes.
 3. It generates the Secrets in namespace `rustdrive` once: `postgres-credentials`,
-   `rustfs-credentials`, `vault-credentials`, and the four that `ci/reference.yaml` names
-   (`rustdrive-database`, `rustdrive-blob`, `rustdrive-api`, `rustdrive-kms`).
+   `rustfs-credentials`, `vault-credentials`, the four that `ci/reference.yaml` names
+   (`rustdrive-database`, `rustdrive-blob`, `rustdrive-api`, `rustdrive-kms`), and
+   `rustdrive-database-replica` (key `url`, pointing at `postgres-replica`).
 4. It applies the dependencies and waits until they are ready.
 5. It checks that the replica is in recovery with a 2 s apply delay.
 6. It reads the issuer's address and tokens.
@@ -53,9 +54,15 @@ The output in `.compat/kind/` is `token` (a member) and `admin-token` (an admin 
 fresh organization), and `env`, which sets `KUBECONFIG`, `RUSTDRIVE_KIND_NAMESPACE` and
 `RUSTDRIVE_KIND_ISSUER`.
 
-`smoke.sh` port-forwards every api pod and checks `/readyz` on each. It then spreads one flow
-over the pods: it creates a folder, uploads 1 MiB into it, lists the folder, and downloads the
-file, which must match byte for byte.
+`kind_up.sh` refuses `kind`, `kubectl` and `helm` versions other than the pins of
+`deploy/ops-tools.env` (decision S20), so a tool found on `PATH` instead of `.compat/tools/bin`
+fails the run. `KIND_ALLOW_SYSTEM_TOOLS=1` accepts other versions.
+
+`smoke.sh` checks that as many api pods run as the Deployment's `replicas` and port-forwards
+each, checking `/readyz`. It then spreads one flow over the pods: it creates a folder, uploads
+1 MiB into it, lists the folder, and downloads the file, which must match byte for byte. The
+list and the download send the upload's `X-Rustdrive-Consistency` token (decision S7), so they
+read their own write even once reads go to the delayed replica.
 
 ## Notes
 
@@ -66,6 +73,11 @@ file, which must match byte for byte.
 - **Vault** keeps its keys in memory (dev mode), so its pod must not be restarted while the
   release holds data. The chaos scenarios kill api, worker and RustFS pods, never Vault or
   Postgres.
+- **Replica reads.** The replica runs, but the release does not read from it yet: the binary
+  has no `database.replica_url` until W2-REPLICA (decision S7). W2-REPLICA adds one line to
+  `helm/values.yaml`, `secrets: {database.replica_url: {secretName: rustdrive-database-replica,
+  key: url}}`; the Secret already exists. Until then the 2 s delay is only checked by
+  `kind_up.sh` (`t|2s`), not exercised by reads.
 - **Authorization** uses the `postgres` backend (`ci/reference.yaml`). Pyloros in kind is
   optional (open question 5) and not provided here.
 - **Memory.** Resource limits total about 10 GiB (Postgres ×2, RustFS ×4, 5 rustdrive pods) and

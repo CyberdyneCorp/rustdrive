@@ -17,6 +17,8 @@
 #   KIND_CHART            the chart directory (default deploy/helm/rustdrive)
 #   KIND_STATE_DIR        kubeconfig, tokens and env file (default .compat/kind; git-ignored)
 #   KIND_TIMEOUT          readiness timeout per step (default 600s)
+#   KIND_ALLOW_SYSTEM_TOOLS=1  accept kind, kubectl and helm versions other than the pins of
+#                         deploy/ops-tools.env (refused by default)
 #
 # Output in $KIND_STATE_DIR: `kubeconfig` (the cluster's own; ~/.kube/config is not touched),
 # `token` and `admin-token` (a member and an admin of one organization, from the test issuer),
@@ -48,6 +50,20 @@ require_tools() {
   for tool in docker kind kubectl helm openssl base64; do
     command -v "$tool" >/dev/null || die "$tool not found (scripts/fetch_ops_tools.sh kind kubectl helm)"
   done
+  [ "${KIND_ALLOW_SYSTEM_TOOLS:-0}" = 1 ] && return
+  require_pin kind OPS_KIND_VERSION "$(kind version)"
+  require_pin kubectl OPS_KUBECTL_VERSION "$(kubectl version --client 2>/dev/null)"
+  require_pin helm OPS_HELM_VERSION "$(helm version --short)"
+}
+
+# require_pin TOOL KEY OUTPUT: fails unless TOOL's version OUTPUT names the version pinned as KEY
+# in deploy/ops-tools.env (decision S20; an environment variable of the same name wins).
+require_pin() {
+  local want=${!2:-}
+  [ -n "$want" ] || want=$(sed -n "s/^$2=//p" "$root/deploy/ops-tools.env")
+  [ -n "$want" ] || die "$2 is not pinned in deploy/ops-tools.env"
+  printf '%s\n' "$3" | grep -Eq "(^|[^0-9.])${want//./\\.}([^0-9.]|$)" \
+    || die "$1 is not $want, the pinned version: run scripts/fetch_ops_tools.sh kind kubectl helm, or set KIND_ALLOW_SYSTEM_TOOLS=1"
 }
 
 create_cluster() {
@@ -105,6 +121,9 @@ create_secrets() {
   ensure_secret vault-credentials root_token "$(random)"
   ensure_secret rustdrive-database url \
     "postgres://rustdrive:$(secret_value postgres-credentials password)@postgres:5432/rustdrive"
+  # For database.replica_url (decision S7), which W2-REPLICA adds to helm/values.yaml.
+  ensure_secret rustdrive-database-replica url \
+    "postgres://rustdrive:$(secret_value postgres-credentials password)@postgres-replica:5432/rustdrive"
   ensure_secret rustdrive-blob secret_access_key "$(secret_value rustfs-credentials secret_key)"
   ensure_secret rustdrive-api signing_key "$(openssl rand -hex 32)"
   ensure_secret rustdrive-kms vault_token "$(secret_value vault-credentials root_token)"
