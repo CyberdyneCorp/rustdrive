@@ -7,6 +7,7 @@
 - [ ] 1.3 Verify the shipped job queue across processes (leases, heartbeats, reclaim, cluster-wide per-kind caps, dead letters; S5): kill a worker process with `SIGKILL` mid-job and check that the job runs again after the lease with its effect applied once, and that retry exhaustion dead-letters it
 - [ ] 1.4 Keep `GET /v1/admin/jobs?state=dead` and `POST /v1/admin/jobs/{jobId}/requeue` (shipped behind `drive.admin.jobs`) covered in the multi-node suite; verify a tenant admin can requeue on any API node and a member gets 403
 - [ ] 1.5 Add the optional replica pool, `UnitOfWork::begin_read` and `X-Rustdrive-Consistency` LSN tokens for listing and metadata reads, echoed by the web app and the client crate (S7); verify read-after-create with a replica delayed by `recovery_min_apply_delay = 2s`, and identical behaviour with no replica configured
+  - Also switch the `audit.verify` chain reads (`wiring/audit_verify.rs`, S14) to the read pool once it exists; its progress writes and `audit.verify_failed` events stay on the primary
 - [ ] 1.6 Verify the shipped decision-cache invalidator across API pods under load; no metadata cache is added (S6); verify that a permission removed on pod B is denied on pod A within 2 s while the listing scenario runs
 - [ ] 1.7 Extend the shipped graceful shutdown to every role through the observability listener's readiness (S10); verify a rolling restart of API pods under load produces no 5xx
 - [ ] 1.8 Document the multi-node topology and failover behavior in `docs/ops/scaling.md`

@@ -1,9 +1,12 @@
 -- Periodic audit-chain verification (phase 7, decision S14): how far the `audit.verify`
 -- singleton has verified each tenant's chain, so each run starts where the last one stopped.
 --
--- Written by the API role over `database.url`; like `audit_anchoring` it has no foreign key
--- into the append-only audit tables, and verification never trusts it beyond the position:
--- `verified_hash` pins the entry the next run links to, so an edit of that entry is caught.
+-- Written by the API role over `database.url` (which therefore may also update and delete it);
+-- like `audit_anchoring` it has no foreign key into the append-only audit tables. An
+-- incremental run trusts the position and skips the entries before it, but only once a signed
+-- checkpoint at that entry still signs `verified_hash`, so a position moved to a forged entry
+-- fails. Edits before the position are found by the singleton's full sweep (on a new holder's
+-- first run and daily), `rustdrive admin audit verify` and the Arweave anchors.
 CREATE TABLE audit_verify_progress (
     tenant_id      uuid PRIMARY KEY REFERENCES tenants (id),
     -- The newest entry verified that a signed checkpoint covers; 0 before the first one.
