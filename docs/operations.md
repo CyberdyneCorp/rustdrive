@@ -297,6 +297,8 @@ Migrations 1100–1104 re-key the event log, the audit log's event key and the a
 
 Migrations 1105–1108 add the shard's tenant gate (phase-8 tenant sharding): `tenant_residency`, back-filled `active` for every tenant (one row per tenant, milliseconds), the functions `rustdrive_enter_tenant` and `rustdrive_gate_tenant`, the shard identity functions, and read grants on `tenant_residency` and `schema_meta` for `rustdrive_audit_writer`. They take no lock beyond creating the table and its `tenants` trigger. See [sharding](ops/sharding/README.md).
 
+Migrations 1120–1122 add the tenant mover's database side (phase-8 tenant sharding): the checksum and sequence helpers `rustdrive_move_checksum` and `rustdrive_advance_sequence`, `rustdrive_purge_departed_audit` with the audit tables' `DELETE` triggers that admit only it ([audit.md](audit.md#tenant-moves)), and a multipart-part trigger that records no orphan object for a tenant the shard does not serve. Function definitions only, milliseconds; recreating the audit triggers takes a short ACCESS EXCLUSIVE lock on `audit_log` and `audit_checkpoints` under a 10 s `lock_timeout`.
+
 Create the database with a UTF-8 collation (`en_US.UTF-8` or similar; the default of the official PostgreSQL images). Search's `name ~ "..."` folds case as the collation does: under `C` or `POSIX` only ASCII letters fold, so `name ~ "ÉTÉ"` would miss `été.txt`.
 
 ## Shutdown
