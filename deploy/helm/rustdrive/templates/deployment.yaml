@@ -1,0 +1,125 @@
+{{- /* One Deployment per enabled role, all from the same image with `serve --role <role>`. */ -}}
+{{- $hooks := .Values.roles.hooks }}
+{{- $configData := include "rustdrive.configData" . }}
+{{- range $role := include "rustdrive.enabledRoles" . | fromJsonArray }}
+{{- $spec := get $.Values.roles $role }}
+{{- $ctx := dict "root" $ "role" $role }}
+{{- $secrets := include "rustdrive.roleSecrets" $ctx | fromJson }}
+{{- $grace := int (include "rustdrive.readinessGrace" $) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rustdrive.roleName" $ctx }}
+  labels:
+    {{- include "rustdrive.roleLabels" $ctx | nindent 4 }}
+spec:
+  {{- if not $spec.autoscaling.enabled }}
+  replicas: {{ $spec.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "rustdrive.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "rustdrive.roleLabels" $ctx | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%s%s" $configData $.Values.configToml | sha256sum }}
+        {{- with $spec.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "rustdrive.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ include "rustdrive.terminationGrace" $ }}
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: rustdrive
+          image: {{ include "rustdrive.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: ["serve", "--role", {{ $role | quote }}]
+          envFrom:
+            - configMapRef:
+                name: {{ include "rustdrive.fullname" $ }}-config
+          env:
+            {{- if and $hooks.enabled (has $role $hooks.networkPolicy.callers) }}
+            - name: RUSTDRIVE_HOOKS__ENDPOINT
+              value: {{ printf "%s:%v" (include "rustdrive.roleName" (dict "root" $ "role" "hooks")) $hooks.port | quote }}
+            {{- end }}
+            {{- with include "rustdrive.secretEnv" $secrets | trim }}{{ . | nindent 12 }}{{ end }}
+            {{- with $spec.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            {{- if $spec.port }}
+            - name: http
+              containerPort: {{ $spec.port }}
+              protocol: TCP
+            {{- end }}
+            - name: metrics
+              containerPort: {{ $.Values.ports.metrics }}
+              protocol: TCP
+          lifecycle:
+            # Endpoints drop the pod before the process starts its own readiness grace.
+            preStop:
+              sleep:
+                seconds: {{ $grace }}
+          {{- with $spec.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $spec.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml $spec.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- with include "rustdrive.secretMount" $secrets | trim }}{{ . | nindent 12 }}{{ end }}
+            {{- if $.Values.configToml }}
+            - name: config-file
+              mountPath: /etc/rustdrive
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- with include "rustdrive.secretVolume" $secrets | trim }}{{ . | nindent 8 }}{{ end }}
+        {{- if $.Values.configToml }}
+        - name: config-file
+          configMap:
+            name: {{ include "rustdrive.fullname" $ }}-config
+            items:
+              - key: rustdrive.toml
+                path: rustdrive.toml
+        {{- end }}
+      {{- with $spec.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $spec.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $spec.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

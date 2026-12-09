@@ -14,11 +14,12 @@ Run these from the repository root.
 | Start with a single RustFS node (laptops) | `docker compose -f deploy/compose.yaml --profile single up -d --wait` |
 | Add MinIO for the blob-store conformance suite | `docker compose -f deploy/compose.yaml --profile cluster --profile conformance up -d --wait` |
 | Add the web app on `http://127.0.0.1:28080` (see [Web app](#web-app)) | `docker compose -f deploy/compose.yaml --profile cluster --profile web up -d --wait` |
+| Add IPFS Cluster and arlocal (phase 6) | `docker compose -f deploy/compose.yaml --profile cluster --profile ipfs-cluster --profile arweave up -d --wait` |
 | Status | `docker compose -f deploy/compose.yaml ps -a` |
 | Logs of one service | `docker compose -f deploy/compose.yaml logs -f pyloros` |
 | Stop, keep data | `docker compose -f deploy/compose.yaml stop` |
-| Remove containers, keep data | `docker compose -f deploy/compose.yaml --profile cluster --profile single --profile conformance --profile web down` |
-| Reset: remove containers and all data | `docker compose -f deploy/compose.yaml --profile cluster --profile single --profile conformance --profile web down -v` |
+| Remove containers, keep data | `docker compose -f deploy/compose.yaml --profile cluster --profile single --profile conformance --profile web --profile ipfs-cluster --profile arweave down` |
+| Reset: remove containers and all data | `docker compose -f deploy/compose.yaml --profile cluster --profile single --profile conformance --profile web --profile ipfs-cluster --profile arweave down -v` |
 
 A first start from a clean Docker state takes about 1–2 minutes plus image downloads.
 
@@ -40,10 +41,12 @@ Two one-shot containers run before Pyloros on every start and exit with status 0
 | ClamAV (clamd) | `127.0.0.1:23310` | Signatures are kept in the `clamav` volume |
 | MinIO (profile `conformance`) | `http://127.0.0.1:29100` | Same credentials as RustFS. The conformance suite creates its own bucket |
 | Web app (profile `web`) | `http://127.0.0.1:28080` | Caddy serving `web/build` with the strict CSP; see [web/README.md](web/README.md) |
+| IPFS Cluster REST API (profile `ipfs-cluster`) | `http://127.0.0.1:29094` | One peer in front of `kubo` (`ipfs.mode = "cluster"`, `ipfs.cluster_url`); no auth, dev cluster secret; never publish this port |
+| arlocal (profile `arweave`) | `http://127.0.0.1:21984` | Arweave gateway emulator for `arweave.mode = "direct"` (`arweave.gateway_url`). In memory: a restart starts an empty chain. `GET /mine` mines a block, `GET /mint/<address>/<winston>` funds a wallet |
 
 The 4 RustFS nodes (`rustfs1`…`rustfs4`) each hold one drive (erasure coding 2+2). Only `rustfs1` is published on the host. Inside the compose network it is also reachable as `rustfs:9000` (an alias on `rustfs1`, or on `rustfs-single` with `--profile single`).
 
-Every host port can be changed with an environment variable when you start the stack: `RUSTDRIVE_PG_PORT`, `RUSTDRIVE_S3_PORT`, `RUSTDRIVE_S3_CONSOLE_PORT`, `RUSTDRIVE_PYLOROS_PORT`, `RUSTDRIVE_VAULT_PORT`, `RUSTDRIVE_KUBO_API_PORT`, `RUSTDRIVE_KUBO_GATEWAY_PORT`, `RUSTDRIVE_CLAMAV_PORT`, `RUSTDRIVE_MINIO_PORT`, `RUSTDRIVE_WEB_HOST_PORT`. Pyloros' issuer follows `RUSTDRIVE_PYLOROS_PORT`, so use the same port in `identity.issuer`. `RUSTDRIVE_PYLOROS_ADMINS` (comma-separated emails) and `RUSTDRIVE_PYLOROS_PROTECTED_RESOURCES` (Pyloros' `OAUTH_PROTECTED_RESOURCES` JSON) are passed through to Pyloros. `RUSTDRIVE_PYLOROS_CORS_ORIGINS` replaces Pyloros' `CORS_ALLOWED_ORIGINS` (default `http://127.0.0.1:5173,http://127.0.0.1:${RUSTDRIVE_WEB_HOST_PORT:-28080}`, so the default follows a moved web app); if you move the web app to another port, also register its callback with `setup.sh --web-redirect-uri`.
+Every host port can be changed with an environment variable when you start the stack: `RUSTDRIVE_PG_PORT`, `RUSTDRIVE_S3_PORT`, `RUSTDRIVE_S3_CONSOLE_PORT`, `RUSTDRIVE_PYLOROS_PORT`, `RUSTDRIVE_VAULT_PORT`, `RUSTDRIVE_KUBO_API_PORT`, `RUSTDRIVE_KUBO_GATEWAY_PORT`, `RUSTDRIVE_CLUSTER_API_PORT`, `RUSTDRIVE_ARLOCAL_PORT`, `RUSTDRIVE_CLAMAV_PORT`, `RUSTDRIVE_MINIO_PORT`, `RUSTDRIVE_WEB_HOST_PORT`. Pyloros' issuer follows `RUSTDRIVE_PYLOROS_PORT`, so use the same port in `identity.issuer`. `RUSTDRIVE_PYLOROS_ADMINS` (comma-separated emails) and `RUSTDRIVE_PYLOROS_PROTECTED_RESOURCES` (Pyloros' `OAUTH_PROTECTED_RESOURCES` JSON) are passed through to Pyloros. `RUSTDRIVE_PYLOROS_CORS_ORIGINS` replaces Pyloros' `CORS_ALLOWED_ORIGINS` (default `http://127.0.0.1:5173,http://127.0.0.1:${RUSTDRIVE_WEB_HOST_PORT:-28080}`, so the default follows a moved web app); if you move the web app to another port, also register its callback with `setup.sh --web-redirect-uri`.
 
 ### Why the issuer is `127.0.0.1`
 
@@ -60,6 +63,8 @@ Pyloros puts its configured issuer into tokens and its discovery document, and R
 | pyloros, pyloros-keys, pyloros-migrate | `ghcr.io/cyberdynecorp/pyloros:0.1.0` | tag only (see below) |
 | vault | `hashicorp/vault:2.2.2` | `sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6` |
 | kubo | `ipfs/kubo:v0.43.2` | `sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b` |
+| ipfs-cluster | `ipfs/ipfs-cluster:v1.1.6` | `sha256:a83266c524f1c0bc81d14fe3c8b46c5b83a7b2d8432fb8a50300f27d3c863dcd` |
+| arlocal | `textury/arlocal:v1.1.66` | `sha256:eab6469c7a5fef7ea30a7eb302e1dc564c4fab5b790d42ee89cecc87005bae39` (amd64 only; runs emulated on Apple silicon) |
 | clamav | `clamav/clamav:1.5.5-debian` | `sha256:5d5e5c417136d53eb326985c8cb7b39427e8cd70f1d8d1ab039622d80322e7cf` |
 | minio | `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` | `sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372` |
 | web | `caddy:2.11.9-alpine` | `sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0` |
@@ -214,3 +219,15 @@ It takes about 20 s and leaves nothing behind. The test starts its own compose p
 - decodes each seeded user's token and checks its audience, role and `org_permissions`.
 
 Finally it removes the project with `down -v`.
+
+## Decentralized storage (phase 6)
+
+The `ipfs-cluster` and `arweave` profiles add IPFS Cluster (in front of the `kubo` service) and arlocal. CI (`.github/workflows/decentral.yml`) runs the same Kubo and Cluster images, the Kubo CLI `v0.43.2` (`kubo_v0.43.2_linux-amd64.tar.gz`, SHA-256 `94b3199660350530438be8bebf51e1e995d0bfae57184294c2f35b9a128378ca`) and arlocal `1.1.66` installed with `npm ci` from `tests/arweave/package-lock.json`. Tests named `ipfs_kubo_*` and `arlocal_*` run against them when these variables are set:
+
+```sh
+export RUSTDRIVE_KUBO_URL=http://127.0.0.1:25001
+export RUSTDRIVE_CLUSTER_URL=http://127.0.0.1:29094
+export RUSTDRIVE_ARLOCAL_URL=http://127.0.0.1:21984
+```
+
+The Kubo node keeps the private `test` profile: dev content is never announced. arlocal listens on loopback over plain HTTP, so a node using it needs `egress.allow_private_targets` and `egress.allow_http` (development only).

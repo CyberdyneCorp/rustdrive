@@ -27,6 +27,11 @@ pub mod bucket_aliases;
 pub mod egress;
 pub mod hooks;
 pub mod webhooks;
+// Phase 6.
+pub mod anchoring;
+pub mod credits;
+pub mod sites;
+pub mod storage;
 
 pub use problem::{ErrorCode, Problem, SchemaViolation};
 

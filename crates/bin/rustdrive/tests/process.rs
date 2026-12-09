@@ -41,12 +41,18 @@ fn empty_role_list_fails() {
     assert!(stderr(&out).contains("no role given"), "{}", stderr(&out));
 }
 
+/// Task 1.1: the sites role refuses to start without `sites.domain` (it has no default), and
+/// needs the database and blob storage but no identity settings.
 #[test]
-fn later_phase_role_is_unavailable() {
+fn the_sites_role_needs_its_domain() {
     let out = run(&["serve", "--role", "sites"], &[]);
     assert!(!out.status.success());
     let err = stderr(&out);
-    assert!(err.contains("sites") && err.contains("phase 6"), "{err}");
+    assert!(
+        err.contains("sites.domain") && err.contains("database.url"),
+        "{err}"
+    );
+    assert!(!err.contains("identity.issuer"), "{err}");
 }
 
 #[test]
@@ -116,7 +122,26 @@ fn audit_verify_needs_the_database_url() {
 
 // ---- cases with services ----
 
-fn fresh_database() -> Option<String> {
+/// A test's database, dropped (with its connections) when the test ends, pass or fail.
+/// Declare it before any `Server` using it, so the server is killed first.
+struct TestDb {
+    admin_url: String,
+    url: String,
+}
+
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        let (_, name) = self.url.rsplit_once('/').unwrap();
+        // `name` comes from `fresh_database`: a fixed prefix plus digits and underscores.
+        let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+        let _ = Command::new("psql")
+            .arg(&self.admin_url)
+            .args(["-q", "-c", &sql])
+            .status();
+    }
+}
+
+fn fresh_database() -> Option<TestDb> {
     // The clock alone can repeat between tests started together; add pid and a counter.
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let admin = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
@@ -136,7 +161,11 @@ fn fresh_database() -> Option<String> {
         .expect("psql is needed for process tests");
     assert!(status.success(), "create database");
     let (base, _) = admin.rsplit_once('/').unwrap();
-    Some(format!("{base}/{name}"))
+    let url = format!("{base}/{name}");
+    Some(TestDb {
+        admin_url: admin,
+        url,
+    })
 }
 
 fn free_port() -> u16 {
@@ -213,7 +242,7 @@ fn service_env(db: &str, s3: &str, issuer: &str, port: u16) -> Vec<(String, Stri
 
 const BUCKET: &str = "rustdrive-conformance";
 
-fn services() -> Option<(String, String)> {
+fn services() -> Option<(TestDb, String)> {
     let s3 = std::env::var("RUSTDRIVE_CONFORMANCE_ENDPOINT").ok()?;
     let db = fresh_database()?;
     ensure_bucket(&s3);
@@ -315,7 +344,7 @@ fn migrate_twice_then_serve_ready_then_drain_on_sigterm() {
     let control = Arc::new(IssuerControl::default());
     let issuer = stub_issuer(control.clone());
     let port = free_port();
-    let env = service_env(&db, &s3, &issuer, port);
+    let env = service_env(&db.url, &s3, &issuer, port);
     let env_ref: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
     // Schema behind: serve refuses to start.
@@ -396,6 +425,50 @@ fn check_metrics_and_api_contract(env: &[(String, String)], port: u16) {
     });
 }
 
+/// Task 1.1: with `sites.domain` set the sites role starts on `sites.listen`, reports ready
+/// and answers 404 to site requests until the role's lookups land (W2-SITES-ROLE).
+#[test]
+fn the_sites_role_starts_with_its_domain() {
+    let Some((db, s3)) = services() else { return };
+    let issuer = stub_issuer(Arc::default());
+    let api_port = free_port();
+    let mut env = service_env(&db.url, &s3, &issuer, api_port);
+    let env_ref: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert!(run(&["migrate"], &env_ref).status.success());
+    let port = free_port();
+    env.push(("RUSTDRIVE_SITES__DOMAIN".into(), "sites.localhost".into()));
+    env.push((
+        "RUSTDRIVE_SITES__LISTEN".into(),
+        format!("127.0.0.1:{port}"),
+    ));
+    let child = spawn(&["serve", "--role", "sites"], &env);
+    let body = wait_for(port, 200, Duration::from_secs(15));
+    assert!(body.contains("\"ready\""), "{body}");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (status, cookie) = rt.block_on(async {
+        let res = http()
+            .get(format!("http://127.0.0.1:{port}/index.html"))
+            .header("host", "blog.sites.localhost")
+            .send()
+            .await
+            .unwrap();
+        (
+            res.status().as_u16(),
+            res.headers().contains_key("set-cookie"),
+        )
+    });
+    assert_eq!(status, 404);
+    assert!(!cookie, "the sites role never sets cookies");
+    Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(child.wait().success());
+}
+
 #[test]
 fn database_down_reports_not_ready_but_alive() {
     let Some((_, s3)) = services() else { return };
@@ -425,13 +498,13 @@ fn database_down_reports_not_ready_but_alive() {
 #[test]
 fn audit_verify_reports_on_a_tenant_chain() {
     let Some(db) = fresh_database() else { return };
-    let env = [("RUSTDRIVE_DATABASE__URL", db.as_str())];
+    let env = [("RUSTDRIVE_DATABASE__URL", db.url.as_str())];
     assert!(run(&["migrate"], &env).status.success());
     let seed = "INSERT INTO tenants (id, org_id, name, short_id, kms_key_id,
                     convergence_secret_wrapped, locator_secret_wrapped, object_secret_wrapped)
                 VALUES (gen_random_uuid(), 'org-a', 'Org', 'a', 'k', '\\x00', '\\x00', '\\x00')";
     let status = Command::new("psql")
-        .arg(&db)
+        .arg(&db.url)
         .args(["-q", "-c", seed])
         .status()
         .unwrap();
@@ -463,7 +536,7 @@ fn admin_keys_rotate_status_abort_and_shred_a_tenant() {
     std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let key_file = key_file.to_str().unwrap();
     let env = [
-        ("RUSTDRIVE_DATABASE__URL", db.as_str()),
+        ("RUSTDRIVE_DATABASE__URL", db.url.as_str()),
         ("RUSTDRIVE_KMS__LOCAL_KEY_FILE", key_file),
     ];
     assert!(run(&["migrate"], &env).status.success());
@@ -476,7 +549,7 @@ fn admin_keys_rotate_status_abort_and_shred_a_tenant() {
                 INSERT INTO tenant_keks (tenant_id, version, wrapped, kms_key_id, state)
                 SELECT id, 1, '\\x01', 'rustdrive-master', 'active' FROM t";
     let status = Command::new("psql")
-        .arg(&db)
+        .arg(&db.url)
         .args(["-q", "-c", seed])
         .status()
         .unwrap();

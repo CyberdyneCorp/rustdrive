@@ -2,6 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { ADMIN_HOOKS } from '$lib/models/hooks/types';
+	import { PUBLISH_SITE } from '$lib/models/sites/types';
 	import type { ShellVM } from '$lib/viewmodels/ShellVM.svelte';
 	import ErrorPanel from './ErrorPanel.svelte';
 	import SessionBar from './SessionBar.svelte';
@@ -22,6 +23,9 @@
 			<a href={resolve('/settings/webhooks')}>Webhooks</a>
 			{#if shell.holds(ADMIN_HOOKS)}
 				<a href={resolve('/admin/hooks')}>Hooks</a>
+			{/if}
+			{#if shell.holds(PUBLISH_SITE)}
+				<a href={resolve('/sites')}>Sites</a>
 			{/if}
 		</nav>
 		<SessionBar user={shell.user} onSignOut={() => void shell.signOut()} />

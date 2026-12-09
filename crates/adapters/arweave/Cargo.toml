@@ -1,0 +1,16 @@
+[package]
+name = "rustdrive-arweave"
+description = "Arweave behind ArweavePort: ANS-104 data items signed with the installation wallet, direct and bundler transports, GraphQL, all over the egress guard."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# W2-ARWEAVE-NODE adds its dependencies (`rustdrive-application`, `rustdrive-domain`, and the
+# workspace's pinned `rsa` and `sha2` for RSA-PSS signatures and the SHA-384 deep hash; decision
+# C10, task 1.2). Wave 1 is the skeleton.
+[dependencies]

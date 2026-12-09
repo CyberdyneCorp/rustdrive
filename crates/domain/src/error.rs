@@ -106,6 +106,24 @@ pub enum DomainError {
     /// An egress allowlist entry that is not a host name or `*.suffix` (400, C6).
     #[error("invalid egress allowlist: {0}")]
     InvalidAllowlist(&'static str),
+    /// A CID or IPNS name that is not lower-case base32 CIDv1 (or base36 for IPNS; phase 6).
+    #[error("invalid CID")]
+    InvalidCid,
+    /// An amount of winston that is not a non-negative integer (phase 6).
+    #[error("invalid amount of winston")]
+    InvalidAmount,
+    /// An Arweave transaction or data-item ID that is not 43 base64url characters.
+    #[error("invalid Arweave ID")]
+    InvalidArweaveId,
+    /// A checkpoint-anchoring interval outside its bounds (400, phase 6 C13).
+    #[error("the anchoring interval is between {min} and {max} minutes")]
+    InvalidAnchoringInterval { min: u32, max: u32 },
+    /// A site slug that breaks the slug rules or is reserved (400, phase 6 C15).
+    #[error("invalid site slug: {0}")]
+    InvalidSiteSlug(&'static str),
+    /// A site path that is malformed or would leave the snapshot (400, phase 6 C15).
+    #[error("invalid site path: {0}")]
+    InvalidSitePath(&'static str),
 }
 
 /// Why an anchor is invalid (annotations spec): each is 422 `invalid_anchor`.

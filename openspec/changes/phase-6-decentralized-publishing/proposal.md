@@ -42,8 +42,8 @@ None. Phase 1–5 capabilities are not archived yet; this change only adds capab
 
 - New adapters: `adapters/ipfs-kubo` (`IpfsPort`), `adapters/arweave` (`ArweavePort`); new interface: `interfaces/sites` (the `sites` role).
 - Worker job kinds: `ipfs.pin`, `ipfs.unpin`, `arweave.upload`, `arweave.poll`, `audit.anchor`, `site.build`.
-- Tables: `blobs` gains the IPFS and Arweave columns already in the data model; new `sites` and `site_snapshots`.
-- RBAC permissions used: `storage.pin_ipfs`, `storage.arweave_upload`, `site.publish`.
+- Tables (migrations 0900–0904): per-file-version `ipfs_pins` and `arweave_archives` (a blob is shared by every file with the same content, so nothing is stored on `blobs`), `ipfs_remote_pinning`, `ipfs_worker_heartbeats`, `tenant_credits` and `credit_ledger`, `confirmation_tokens`, `audit_anchoring` and `audit_anchors`, `sites`, `site_snapshots` and `site_snapshot_files` (streams.md C1, C2).
+- RBAC permissions used: `drive.storage.pin_ipfs`, `drive.storage.arweave_upload`, `drive.site.publish`, held by the admin role and granted to members through organization permissions (streams.md C3).
 - Deploy: Kubo sidecar or IPFS Cluster and arlocal added to the compose stack; a sites domain and wildcard TLS for production.
-- Secrets: a per-tenant Arweave wallet key in the secret store.
+- Secrets: one installation Arweave wallet (`arweave.wallet_file`), read only by the worker role (streams.md C11).
 - Docs: the privacy policy section on crypto-shredding for permanent copies.

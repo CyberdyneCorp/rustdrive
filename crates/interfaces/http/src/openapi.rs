@@ -49,6 +49,8 @@ use crate::routes;
         (name = "account", description = "The caller"),
         (name = "webhooks", description = "Signed webhook subscriptions and their delivery log"),
         (name = "hooks", description = "WebAssembly upload hook components and bindings"),
+        (name = "storage", description = "IPFS pins, Arweave archives and per-file storage state"),
+        (name = "sites", description = "Folders published as static websites"),
     ),
 )]
 pub(crate) struct ApiDoc;

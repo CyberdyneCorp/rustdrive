@@ -56,6 +56,7 @@ mod tests {
             checked_through: Some(41),
             first_failed_seq: Some(42),
             reason: Some("hash mismatch".into()),
+            anchors: None,
         });
         assert_eq!(
             report,

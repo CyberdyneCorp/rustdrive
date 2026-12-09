@@ -76,10 +76,18 @@ pub enum Permission {
     ManageWebhooks,
     /// Upload, test and bind upload hooks (phase 5 C7).
     AdminHooks,
+    /// Pin and unpin files on IPFS (phase 6 C3). Admins hold it; organizations grant it to
+    /// members through `org_permissions`.
+    PinIpfs,
+    /// Archive files to Arweave, a permanent upload charged to tenant credits (phase 6 C3).
+    ArweaveUpload,
+    /// Publish, republish and unpublish a folder as a public website: the one way plaintext
+    /// leaves Rustdrive (phase 6 C3).
+    PublishSite,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 8] = [
+    pub const ALL: [Permission; 11] = [
         Permission::CreateSharedDrive,
         Permission::AdminAudit,
         Permission::AdminKeys,
@@ -88,6 +96,9 @@ impl Permission {
         Permission::AdminMetadataSchemas,
         Permission::ManageWebhooks,
         Permission::AdminHooks,
+        Permission::PinIpfs,
+        Permission::ArweaveUpload,
+        Permission::PublishSite,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -100,6 +111,9 @@ impl Permission {
             Permission::AdminMetadataSchemas => "drive.admin.metadata_schemas",
             Permission::ManageWebhooks => "drive.webhooks.manage",
             Permission::AdminHooks => "drive.admin.hooks",
+            Permission::PinIpfs => "drive.storage.pin_ipfs",
+            Permission::ArweaveUpload => "drive.storage.arweave_upload",
+            Permission::PublishSite => "drive.site.publish",
         }
     }
 }
@@ -195,6 +209,13 @@ mod tests {
             "drive.admin.hooks".parse::<Permission>(),
             Ok(Permission::AdminHooks)
         );
+        for (name, permission) in [
+            ("drive.storage.pin_ipfs", Permission::PinIpfs),
+            ("drive.storage.arweave_upload", Permission::ArweaveUpload),
+            ("drive.site.publish", Permission::PublishSite),
+        ] {
+            assert_eq!(name.parse::<Permission>(), Ok(permission));
+        }
     }
 
     #[test]

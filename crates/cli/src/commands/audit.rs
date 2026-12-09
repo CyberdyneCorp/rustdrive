@@ -24,7 +24,10 @@ async fn verify(args: AuditVerifyArgs, ctx: Context<'_>, io: &mut Io<'_>) -> Res
     let remote = ctx.connect().await?;
     let report = remote
         .client
-        .verify_audit(&VerifyAuditRequest { from })
+        .verify_audit(&VerifyAuditRequest {
+            from,
+            anchors: None,
+        })
         .await?;
     ctx.output.print(io, &report, render)?;
     match verdict(&report) {
@@ -74,6 +77,7 @@ mod tests {
             checked_through: Some(3),
             first_failed_seq: failed,
             reason: failed.map(|_| "entry hash mismatch".to_owned()),
+            anchors: None,
         }
     }
 

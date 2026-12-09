@@ -24,6 +24,10 @@ Rules, read from `cargo metadata`:
   storage or keys. rustdrive-hooks-client and rustdrive-egress use only rustdrive-application,
   rustdrive-domain and (the client) the protocol. Only rustdrive-hooks-wasmtime depends on
   wasmtime, so API nodes never parse untrusted WebAssembly.
+- Phase 6 (streams.md section 2.1): rustdrive-ipfs-kubo and rustdrive-arweave use only
+  rustdrive-application and rustdrive-domain. rustdrive-sites (the sites role) uses only
+  rustdrive-application and rustdrive-domain and never rustdrive-http: published sites share
+  no routes, middleware or cookies with the app.
 
 Usage: scripts/check_dependency_direction.py [--manifest-path Cargo.toml]
 """
@@ -55,6 +59,9 @@ ALLOWED_CORE = {
         "rustdrive-hooks-protocol",
     },
     "rustdrive-egress": {"rustdrive-application", "rustdrive-domain"},
+    "rustdrive-ipfs-kubo": {"rustdrive-application", "rustdrive-domain"},
+    "rustdrive-arweave": {"rustdrive-application", "rustdrive-domain"},
+    "rustdrive-sites": {"rustdrive-application", "rustdrive-domain"},
 }
 
 

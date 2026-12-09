@@ -11,7 +11,7 @@ import { DriveOperationsVM } from '$lib/viewmodels/drive/DriveOperationsVM.svelt
 import { UploadQueueVM } from '$lib/viewmodels/upload/UploadQueueVM.svelte';
 import DriveBrowserView from './DriveBrowserView.svelte';
 
-async function setup() {
+async function setup(extra: Record<string, unknown> = {}) {
 	const api = new FakeDriveApi();
 	const drive = api.addDrive('My Drive');
 	const docs = api.addFolder(drive.rootId, 'Docs');
@@ -29,7 +29,8 @@ async function setup() {
 		createPicker: () => new DriveFolderTreeVM(api, browser.errors),
 		versions: null,
 		onOpenVersions: () => undefined,
-		onCloseVersions: () => undefined
+		onCloseVersions: () => undefined,
+		...extra
 	});
 	return { api, drive, docs, browser, uploads };
 }
@@ -116,5 +117,27 @@ describe('DriveBrowserView', () => {
 		const { browser } = await setup();
 		await browser.open('nope');
 		expect(await screen.findByTestId('not-found')).toBeInTheDocument();
+	});
+
+	it('offers the phase-6 storage panel and publish dialog only when the page wires them', async () => {
+		const onOpenStorage = vi.fn();
+		const onOpenPublish = vi.fn();
+		await setup({ onOpenStorage, onOpenPublish });
+		await userEvent.click(screen.getByRole('button', { name: 'Storage of a.txt' }));
+		expect(onOpenStorage).toHaveBeenCalledWith(expect.objectContaining({ name: 'a.txt' }));
+		await userEvent.click(screen.getByRole('button', { name: 'Publish site' }));
+		expect(onOpenPublish).toHaveBeenCalledOnce();
+	});
+
+	it('mounts the storage panel and the publish dialog', async () => {
+		await setup({ storage: { fileId: 'f1' }, publish: { folderId: 'd1', folderName: 'Docs' } });
+		expect(screen.getByRole('region', { name: 'Storage' })).toBeInTheDocument();
+		expect(screen.getByRole('dialog', { name: 'Publish Docs' })).toBeInTheDocument();
+	});
+
+	it('has no storage or publish actions without them', async () => {
+		await setup();
+		expect(screen.queryByRole('button', { name: 'Storage of a.txt' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Publish site' })).toBeNull();
 	});
 });

@@ -8,6 +8,7 @@ mod mcp;
 mod protocols;
 mod roles;
 mod runtime;
+mod sites;
 mod wiring;
 mod worker;
 

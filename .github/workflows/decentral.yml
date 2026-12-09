@@ -1,0 +1,137 @@
+name: Decentralized storage
+
+# Phase 6 (openspec/changes/phase-6-decentralized-publishing, decision C21): the IPFS and Arweave
+# integration tests against real nodes, no secret needed.
+# - `ipfs`: Kubo (the compose image, by digest) and an IPFS Cluster peer in front of it, plus the
+#   Kubo CLI, whose `ipfs add --cid-version=1 --raw-leaves` CIDs the local UnixFS builder must
+#   reproduce (offline, against its own repo in .compat/ipfs-repo). Runs every test named
+#   `ipfs_kubo_*`.
+# - `arweave`: arlocal installed with `npm ci` from tests/arweave/package-lock.json (every
+#   package checked by its lockfile integrity, except one git dependency check-lock.cjs holds to
+#   its commit). Runs every test named `arlocal_*`.
+# With RUSTDRIVE_KUBO_URL or RUSTDRIVE_ARLOCAL_URL set, a test whose service is missing fails
+# instead of skipping, so streams add tests without editing this workflow. Every download lives
+# in .compat/, outside target/ (the Rust cache restores target/).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: decentral-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  # The Kubo CLI of the compose image's release (deploy/compose.yaml), by SHA-256.
+  DECENTRAL_KUBO_RELEASE: v0.43.2
+  DECENTRAL_KUBO_SHA256: 94b3199660350530438be8bebf51e1e995d0bfae57184294c2f35b9a128378ca
+  # arlocal's npm integrity, which tests/arweave/package-lock.json must record.
+  DECENTRAL_ARLOCAL_VERSION: 1.1.66
+  DECENTRAL_ARLOCAL_INTEGRITY: sha512-RXuE/NGnKxZln5kI//Fj9qRJHq9WsQ4A8B/UV8+3gAbWGUKXfHNe+2cW225Vd/NZd4EQ9/FMf2qNE/vREk5tEQ==
+
+jobs:
+  ipfs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      kubo:
+        image: ipfs/kubo:v0.43.2@sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b
+        env:
+          # Private node: no bootstrap peers, no public DHT.
+          IPFS_PROFILE: test
+        ports: ["5001:5001", "8080:8080"]
+        options: >-
+          --health-cmd "ipfs --api=/ip4/127.0.0.1/tcp/5001 diag healthy"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+      ipfs-cluster:
+        image: ipfs/ipfs-cluster:v1.1.6@sha256:a83266c524f1c0bc81d14fe3c8b46c5b83a7b2d8432fb8a50300f27d3c863dcd
+        env:
+          CLUSTER_PEERNAME: cluster0
+          CLUSTER_SECRET: "7275737464726976652d6465762d636c75737465722d7365637265742d303030"
+          CLUSTER_IPFSHTTP_NODEMULTIADDRESS: /dns4/kubo/tcp/5001
+          CLUSTER_CRDT_TRUSTEDPEERS: "*"
+          CLUSTER_RESTAPI_HTTPLISTENMULTIADDRESS: /ip4/0.0.0.0/tcp/9094
+          CLUSTER_MONITORPINGINTERVAL: 2s
+        ports: ["9094:9094"]
+        options: >-
+          --health-cmd "ipfs-cluster-ctl --host /ip4/127.0.0.1/tcp/9094 id"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    env:
+      RUSTDRIVE_KUBO_URL: http://127.0.0.1:5001
+      RUSTDRIVE_CLUSTER_URL: http://127.0.0.1:9094
+      RUSTDRIVE_KUBO_CLI: ${{ github.workspace }}/.compat/tools/kubo/ipfs
+      # The CLI needs an initialised repo even for `add --only-hash`; it never runs a daemon.
+      IPFS_PATH: ${{ github.workspace }}/.compat/ipfs-repo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the Kubo CLI
+        run: |
+          mkdir -p .compat/tools && cd .compat/tools
+          tarball="kubo_${DECENTRAL_KUBO_RELEASE}_linux-amd64.tar.gz"
+          curl -fsSLO "https://github.com/ipfs/kubo/releases/download/$DECENTRAL_KUBO_RELEASE/$tarball"
+          echo "$DECENTRAL_KUBO_SHA256  $tarball" | sha256sum -c -
+          tar xzf "$tarball" kubo/ipfs
+          ./kubo/ipfs version
+          ./kubo/ipfs init --profile=test > /dev/null
+      - name: The CLI, the node and the cluster agree on a CID
+        run: |
+          printf 'rustdrive' > .compat/probe.txt
+          local=$("$RUSTDRIVE_KUBO_CLI" add --only-hash --cid-version=1 --raw-leaves -Q .compat/probe.txt)
+          node=$(curl -fsS -X POST -F file=@.compat/probe.txt \
+            "$RUSTDRIVE_KUBO_URL/api/v0/add?cid-version=1&raw-leaves=true&pin=false" | jq -r .Hash)
+          cluster=$(curl -fsS -X POST -F file=@.compat/probe.txt \
+            "$RUSTDRIVE_CLUSTER_URL/add?cid-version=1&raw-leaves=true" | jq -r .cid)
+          echo "cli=$local node=$node cluster=$cluster"
+          test "$local" = "$node" && test "$node" = "$cluster"
+      - uses: ./.github/actions/setup-rust
+      - name: Tests named ipfs_kubo_*
+        run: cargo test --locked --workspace --no-fail-fast -- ipfs_kubo_
+      - name: Service logs
+        if: failure()
+        run: |
+          docker logs "${{ job.services.kubo.id }}" 2>&1 | tail -100
+          docker logs "${{ job.services.ipfs-cluster.id }}" 2>&1 | tail -100
+
+  arweave:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RUSTDRIVE_ARLOCAL_URL: http://127.0.0.1:1984
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.3"
+      - name: The lockfile pins arlocal by its integrity
+        run: node tests/arweave/check-lock.cjs
+      - name: Install arlocal
+        run: |
+          mkdir -p .compat/arlocal
+          cp tests/arweave/package.json tests/arweave/package-lock.json .compat/arlocal/
+          # One dependency (avsc) is locked to a git commit over ssh; fetch it over https.
+          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+          # sqlite3's install script builds or fetches its native module; it runs only here.
+          npm ci --prefix .compat/arlocal --no-audit --no-fund
+      - name: Start arlocal
+        run: |
+          nohup .compat/arlocal/node_modules/.bin/arlocal 1984 > .compat/arlocal.log 2>&1 &
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null "$RUSTDRIVE_ARLOCAL_URL/info" && exit 0
+            sleep 1
+          done
+          cat .compat/arlocal.log
+          exit 1
+      - uses: ./.github/actions/setup-rust
+      - name: Tests named arlocal_*
+        run: cargo test --locked --workspace --no-fail-fast -- arlocal_
+      - name: arlocal log
+        if: failure()
+        run: tail -200 .compat/arlocal.log

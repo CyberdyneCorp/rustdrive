@@ -15,6 +15,8 @@
 		onShare: (file: DriveFile) => void;
 		/** Opens the item's labels for attaching and detaching. */
 		onLabels?: (file: DriveFile) => void;
+		/** Opens the file's storage panel: IPFS pins and Arweave archives (phase 6). */
+		onStorage?: (file: DriveFile) => void;
 	}
 
 	interface Props {
@@ -78,6 +80,9 @@
 	{#if file.kind === 'file'}
 		<button type="button" onclick={() => actions.onDownload(file)}>Download</button>
 		<button type="button" onclick={() => actions.onVersions(file)}>Versions</button>
+		{#if actions.onStorage}
+			<button type="button" aria-label={`Storage of ${file.name}`} onclick={() => actions.onStorage?.(file)}>Storage</button>
+		{/if}
 	{/if}
 {/snippet}
 

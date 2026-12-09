@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use support::issuer::TestIssuer;
-use support::node::{Cluster, free_port, fresh_database};
+use support::node::{Cluster, TestDatabase, free_port};
 
 const ORG: &str = "org-mcp-tools";
 const AUDIENCE: &str = "rustdrive-mcp";
@@ -103,7 +103,8 @@ async fn the_tools_read_and_write_through_a_served_node() {
     };
     let dir = tempfile::tempdir().unwrap();
     let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
-    let mut cluster = Cluster::new(&fresh_database(&admin_url), &s3, &issuer.url, dir.path()).await;
+    let mut cluster =
+        Cluster::new(TestDatabase::new(&admin_url), &s3, &issuer.url, dir.path()).await;
     let mcp_port = free_port();
     let url = format!("http://127.0.0.1:{mcp_port}/mcp");
     cluster.set("RUSTDRIVE_MCP__LISTEN", &format!("127.0.0.1:{mcp_port}"));

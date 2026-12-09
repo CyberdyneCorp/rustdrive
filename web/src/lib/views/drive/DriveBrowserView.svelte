@@ -21,6 +21,8 @@
 	import { droppedFiles } from '../upload/uploadDrop';
 	import UploadQueue from '../upload/UploadQueue.svelte';
 	import VersionHistory from '../versions/VersionHistory.svelte';
+	import StoragePanel from '../storage/StoragePanel.svelte';
+	import PublishDialog from '../sites/PublishDialog.svelte';
 	import DriveBreadcrumbs from './DriveBreadcrumbs.svelte';
 	import DriveFolderPicker from './DriveFolderPicker.svelte';
 	import DriveFolderTree from './DriveFolderTree.svelte';
@@ -52,6 +54,15 @@
 		labels?: { vm: FileLabelsVM; fileName: string } | null;
 		onOpenLabels?: (file: DriveFile) => void;
 		onCloseLabels?: () => void;
+		/** The open storage panel of a file, if any (phase 6). */
+		storage?: { fileId: string } | null;
+		onOpenStorage?: (file: DriveFile) => void;
+		onCloseStorage?: () => void;
+		/** The open publish dialog of the current folder, if any (phase 6). */
+		publish?: { folderId: string; folderName: string } | null;
+		/** Passed only to holders of drive.site.publish; offered on drives the caller manages. */
+		onOpenPublish?: () => void;
+		onClosePublish?: () => void;
 	}
 
 	const noop = () => undefined;
@@ -72,7 +83,13 @@
 		search = null,
 		labels = null,
 		onOpenLabels,
-		onCloseLabels = noop
+		onCloseLabels = noop,
+		storage = null,
+		onOpenStorage,
+		onCloseStorage = noop,
+		publish = null,
+		onOpenPublish,
+		onClosePublish = noop
 	}: Props = $props();
 
 	const actions: ItemActions = $derived({
@@ -81,7 +98,8 @@
 		onDownload: (file) => void ops.download(file),
 		onVersions: (file) => onOpenVersions(file),
 		onShare: (file) => onOpenShare(file),
-		onLabels: onOpenLabels
+		onLabels: onOpenLabels,
+		onStorage: onOpenStorage
 	});
 
 	/** On results, a rename or star goes through the search, which reruns once it succeeded. */
@@ -166,6 +184,10 @@
 					<!-- Creating a file request needs write on the folder. -->
 					<button type="button" onclick={onOpenRequests}>File requests</button>
 				{/if}
+				{#if onOpenPublish && drive.access === 'manage'}
+					<!-- The page passes onOpenPublish only to holders of drive.site.publish. -->
+					<button type="button" onclick={onOpenPublish}>Publish site</button>
+				{/if}
 				<label class="upload">
 					Upload files
 					<input type="file" multiple onchange={(event) => choose(event.currentTarget)} />
@@ -231,12 +253,18 @@
 		{#if labels}
 			<LabelsPanel vm={labels.vm} fileName={labels.fileName} onClose={onCloseLabels} />
 		{/if}
+		{#if storage}
+			<StoragePanel fileId={storage.fileId} onClose={onCloseStorage} />
+		{/if}
 	</div>
 	{#if sharing}
 		<ShareDialog vm={sharing.vm} links={sharing.links} onClose={onCloseShare} />
 	{/if}
 	{#if requests && browser.folder}
 		<FileRequestManager vm={requests} folderName={browser.folder.name} onClose={onCloseRequests} />
+	{/if}
+	{#if publish}
+		<PublishDialog folderId={publish.folderId} folderName={publish.folderName} onClose={onClosePublish} />
 	{/if}
 {/if}
 

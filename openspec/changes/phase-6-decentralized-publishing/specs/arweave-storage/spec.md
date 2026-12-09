@@ -4,7 +4,7 @@
 `POST /v1/files/{id}/arweave` without a confirmation token SHALL NOT upload anything. It SHALL return the estimated cost in tenant credits, the byte size, the mode, a statement that the upload is permanent, and a single-use confirmation token that expires after 10 minutes.
 
 #### Scenario: Estimate returned
-- **WHEN** a user with `storage.arweave_upload` requests an archive without a confirmation token
+- **WHEN** a user with `drive.storage.arweave_upload` requests an archive without a confirmation token
 - **THEN** the response SHALL contain the cost, size, a permanence notice and a confirmation token
 - **AND** no data item SHALL be sent to Arweave
 
@@ -17,7 +17,7 @@ With a valid confirmation token, the system SHALL build an ANS-104 data item of 
 - **AND** the uploaded data item SHALL carry the tag `Encrypted: true` and contain no plaintext
 
 #### Scenario: Missing permission
-- **WHEN** a user without `storage.arweave_upload` requests an estimate or an archive
+- **WHEN** a user without `drive.storage.arweave_upload` requests an estimate or an archive
 - **THEN** the system SHALL respond `403`
 
 #### Scenario: Insufficient credits
@@ -40,7 +40,7 @@ The system SHALL poll the bundler or gateway until the transaction is confirmed,
 
 #### Scenario: Confirmed
 - **WHEN** the data item reaches the confirmation threshold
-- **THEN** the blob SHALL record the transaction ID and state `confirmed`, and an `arweave.confirmed` event SHALL be written
+- **THEN** the file version's archive record SHALL hold the transaction ID and state `confirmed`, and an `arweave.confirmed` event SHALL be written
 
 #### Scenario: Never confirmed
 - **WHEN** an upload is not confirmed within the window

@@ -1,0 +1,40 @@
+{{- /* Decision S16: the hooks pods have no egress at all (DNS included) and accept connections
+on their port only from the roles that run hooks; `metricsFrom` may open the metrics port. */ -}}
+{{- $hooks := .Values.roles.hooks }}
+{{- if and $hooks.enabled $hooks.networkPolicy.enabled }}
+{{- /* An ingress rule without `from` admits every pod of the cluster: never render one. The
+schema refuses an empty list too; this guard holds under --skip-schema-validation. */ -}}
+{{- if not $hooks.networkPolicy.callers }}
+{{- fail "roles.hooks.networkPolicy.callers is empty: name the roles that run hooks (an ingress rule with no peers would admit the whole cluster)" }}
+{{- end }}
+{{- $ctx := dict "root" . "role" "hooks" }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "rustdrive.roleName" $ctx }}
+  labels:
+    {{- include "rustdrive.roleLabels" $ctx | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "rustdrive.selectorLabels" $ctx | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  egress: []
+  ingress:
+    - from:
+        {{- range $caller := $hooks.networkPolicy.callers }}
+        - podSelector:
+            matchLabels:
+              {{- include "rustdrive.selectorLabels" (dict "root" $ "role" $caller) | nindent 14 }}
+        {{- end }}
+      ports:
+        - port: http
+          protocol: TCP
+    {{- with $hooks.networkPolicy.metricsFrom }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: metrics
+          protocol: TCP
+    {{- end }}
+{{- end }}

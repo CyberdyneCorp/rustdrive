@@ -1,0 +1,311 @@
+# Metrics contract (phase 7, decision S12; openspec/changes/phase-7-scale-ops/streams.md).
+#
+# Every metric a node exposes on /metrics (observability.metrics_addr) that dashboards, alerts or
+# tests rely on. scripts/check_metrics_contract.py validates this file and fails when a dashboard
+# (deploy/dashboards) or rule file (deploy/alerts) names a metric that is not listed here; the
+# W2-METRICS scrape test checks that a node exposes every metric listed for its roles.
+#
+# Fields per metric:
+#   name          rustdrive_ prefix; counters end in _total; the unit is the last word before it
+#   type          counter, gauge, histogram (with buckets) or summary (quantiles, per node only)
+#   unit          bytes, seconds or none (a count)
+#   labels        label names; label_values lists the allowed values of enumerated labels
+#   roles         roles whose nodes expose the metric (api, s3, dav, mcp, sites, worker, hooks)
+#   condition     optional: the configuration without which the metric is absent
+#   owner         the stream (or shipped phase) that records it; one of `owners` below
+#   help          the HELP text
+#
+# Throughput counters count plaintext bytes through the encrypting and decrypting streams:
+# every byte crosses the AEAD pipeline, and the plaintext count is what a 1 GB download moves.
+# Histogram buckets are the exporter's per-metric buckets; a metric without buckets renders as a
+# summary, which cannot be aggregated across nodes.
+
+version: 1
+
+roles: [api, s3, dav, mcp, sites, worker, hooks]
+
+owners:
+  phase-5: shipped by phase 5 (hook metrics, crates/adapters/hooks-client/src/metrics.rs)
+  W2-METRICS: request, throughput, queue, authz, SSE, webhook, singleton and pool metrics
+  W2-HEALTH: readiness per dependency
+  W2-GC-HOLDS: blob GC metrics (content/gc/report.rs)
+  W2-AUDIT-VERIFY: the audit.verify singleton
+  W2-REPLICA: replica read routing
+
+metrics:
+  # HTTP requests (the layer in interfaces/http/src/metrics_layer.rs), recorded on every role that
+  # serves HTTP: the api, s3, dav and mcp routers each mount the layer, and `role` names the
+  # listener that answered (one process may run several roles). `route` is the matched path
+  # template, never the raw path (WebDAV's is `/dav/{*path}`); S3 dispatches every request through
+  # a fallback, so its route is the constant `fallback`. The sites role is added by the phase-7
+  # exit gate after phase 6 merges.
+  - name: rustdrive_http_requests_total
+    type: counter
+    unit: none
+    labels: [role, route, method, status_class]
+    label_values:
+      status_class: [1xx, 2xx, 3xx, 4xx, 5xx]
+    roles: [api, s3, dav, mcp]
+    owner: W2-METRICS
+    help: HTTP requests answered, by role, route template, method and status class
+  - name: rustdrive_http_request_duration_seconds
+    type: histogram
+    unit: seconds
+    labels: [role, route, method]
+    buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.15, 0.25, 0.5, 1, 2.5, 5, 10]
+    roles: [api, s3, dav, mcp]
+    owner: W2-METRICS
+    help: HTTP request duration until the response head, by role, route template and method
+
+  # Throughput through the encryption pipeline (plaintext bytes per node and interface).
+  - name: rustdrive_upload_bytes_total
+    type: counter
+    unit: bytes
+    labels: [interface]
+    label_values:
+      interface: [api, share, s3, dav, mcp]
+    roles: [api, s3, dav, mcp]
+    owner: W2-METRICS
+    help: Plaintext bytes received by uploads on this node, through the encrypting stream
+  - name: rustdrive_download_bytes_total
+    type: counter
+    unit: bytes
+    labels: [interface]
+    label_values:
+      interface: [api, share, s3, dav, mcp, sites]
+    roles: [api, s3, dav, mcp]
+    owner: W2-METRICS
+    help: >-
+      Plaintext bytes sent by downloads on this node, through the decrypting stream (the sites
+      interface and role are added by the phase-7 exit gate after phase 6 merges)
+
+  # Job queue (application/src/jobs/metrics.rs). Gauges are refreshed by the scrape on worker
+  # nodes with one grouped query, at most every 15 s.
+  - name: rustdrive_jobs_ready
+    type: gauge
+    unit: none
+    labels: [kind]
+    roles: [worker]
+    owner: W2-METRICS
+    help: Jobs ready to run, by kind
+  - name: rustdrive_jobs_oldest_ready_seconds
+    type: gauge
+    unit: seconds
+    labels: [kind]
+    roles: [worker]
+    owner: W2-METRICS
+    help: Age of the oldest ready job, by kind
+  - name: rustdrive_jobs_running
+    type: gauge
+    unit: none
+    labels: [kind]
+    roles: [worker]
+    owner: W2-METRICS
+    help: Jobs claimed and running in the cluster, by kind
+  - name: rustdrive_jobs_dead
+    type: gauge
+    unit: none
+    labels: [kind]
+    roles: [worker]
+    owner: W2-METRICS
+    help: Dead-lettered jobs, by kind
+  - name: rustdrive_jobs_finished_total
+    type: counter
+    unit: none
+    labels: [kind, outcome]
+    roles: [worker]
+    owner: W2-METRICS
+    help: Jobs this node finished, by kind and outcome
+
+  # Authorization (application/src/authz/cache.rs and the AuthzPort adapters).
+  - name: rustdrive_authz_check_duration_seconds
+    type: histogram
+    unit: seconds
+    labels: [backend]
+    label_values:
+      backend: [postgres, pyloros]
+    buckets: [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1]
+    roles: [api, s3, dav, mcp]
+    owner: W2-METRICS
+    help: Duration of authorization checks that reached the backend (cache misses), by backend
+  - name: rustdrive_authz_cache_requests_total
+    type: counter
+    unit: none
+    labels: [result]
+    label_values:
+      result: [hit, miss]
+    roles: [api, s3, dav, mcp]
+    owner: W2-METRICS
+    help: Decision-cache lookups, by result
+
+  # Events and webhooks.
+  - name: rustdrive_sse_streams
+    type: gauge
+    unit: none
+    labels: []
+    roles: [api]
+    owner: W2-METRICS
+    help: Open change-feed SSE streams on this node
+  - name: rustdrive_webhook_deliveries_total
+    type: counter
+    unit: none
+    labels: [outcome]
+    label_values:
+      outcome: [succeeded, failed, blocked, skipped, abandoned]
+    roles: [worker]
+    owner: W2-METRICS
+    help: Webhook delivery attempts, by outcome (the outcomes of usecases/webhooks/deliver.rs)
+  - name: rustdrive_webhook_auto_disabled_total
+    type: counter
+    unit: none
+    labels: []
+    roles: [worker]
+    owner: W2-METRICS
+    help: Webhook subscriptions disabled automatically after repeated failures
+
+  # Upload hooks (shipped in phase 5; recorded by the caller of every run).
+  - name: rustdrive_hook_runs_total
+    type: counter
+    unit: none
+    labels: [trigger, outcome]
+    roles: [api, s3, dav, mcp, worker]
+    condition: hooks.endpoint is set
+    owner: phase-5
+    help: Upload hook runs by trigger and outcome
+  - name: rustdrive_hook_run_duration_seconds
+    type: summary
+    unit: seconds
+    labels: [trigger]
+    roles: [api, s3, dav, mcp, worker]
+    condition: hooks.endpoint is set
+    owner: phase-5
+    help: Wall-clock duration of upload hook runs, seen by the caller
+  - name: rustdrive_hook_fuel_consumed_total
+    type: counter
+    unit: none
+    labels: [trigger]
+    roles: [api, s3, dav, mcp, worker]
+    condition: hooks.endpoint is set
+    owner: phase-5
+    help: Fuel consumed by upload hook runs
+  - name: rustdrive_hook_unavailable_total
+    type: counter
+    unit: none
+    labels: [trigger]
+    roles: [api, s3, dav, mcp, worker]
+    condition: hooks.endpoint is set
+    owner: phase-5
+    help: Upload hook runs that could not start because no hooks role answered
+
+  # Leader election (SingletonLock, bin/rustdrive/src/worker.rs). The sum over nodes per task
+  # must be 1: 0 for 60 s or above 1 fires the alert.
+  - name: rustdrive_singleton_held
+    type: gauge
+    unit: none
+    labels: [task]
+    roles: [worker]
+    owner: W2-METRICS
+    help: 1 while this node holds the singleton lock of the task, 0 otherwise
+
+  # Blob GC (application/src/content/gc/report.rs).
+  - name: rustdrive_gc_candidates
+    type: gauge
+    unit: none
+    labels: []
+    roles: [worker]
+    owner: W2-GC-HOLDS
+    help: Blobs marked as GC candidates at the last sweep
+  - name: rustdrive_gc_deleted_total
+    type: counter
+    unit: none
+    labels: []
+    roles: [worker]
+    owner: W2-GC-HOLDS
+    help: Blobs deleted by the GC
+  - name: rustdrive_gc_reclaimed_bytes_total
+    type: counter
+    unit: bytes
+    labels: []
+    roles: [worker]
+    owner: W2-GC-HOLDS
+    help: Stored bytes reclaimed by the GC
+  - name: rustdrive_gc_revived_total
+    type: counter
+    unit: none
+    labels: []
+    roles: [worker]
+    owner: W2-GC-HOLDS
+    help: GC candidates referenced again before collection
+  - name: rustdrive_gc_held_total
+    type: counter
+    unit: none
+    labels: [source]
+    label_values:
+      source: [site_snapshot, ipfs_pin, arweave_archive, site_build]
+    roles: [worker]
+    owner: W2-GC-HOLDS
+    help: GC candidates kept past the grace period by a hold, by hold source
+  - name: rustdrive_gc_orphans_deleted_total
+    type: counter
+    unit: none
+    labels: []
+    roles: [worker]
+    owner: W2-GC-HOLDS
+    help: Store objects without a blob row deleted by reconciliation
+  - name: rustdrive_gc_missing_objects
+    type: gauge
+    unit: none
+    labels: []
+    roles: [worker]
+    owner: W2-GC-HOLDS
+    help: Blob rows whose store object was missing at the last reconciliation
+  - name: rustdrive_gc_dry_run_bytes
+    type: gauge
+    unit: bytes
+    labels: []
+    roles: [worker]
+    owner: W2-GC-HOLDS
+    help: Bytes the last dry-run sweep would have reclaimed
+
+  # Database pools (postgres/src/db.rs).
+  - name: rustdrive_db_pool_connections
+    type: gauge
+    unit: none
+    labels: [pool, state]
+    label_values:
+      pool: [primary, replica, lock]
+      state: [idle, in_use]
+    roles: [api, s3, dav, mcp, worker]
+    owner: W2-METRICS
+    help: Database pool connections, by pool and state
+
+  # Readiness (the observability listener's /readyz).
+  - name: rustdrive_ready
+    type: gauge
+    unit: none
+    labels: [dependency]
+    roles: [api, s3, dav, mcp, worker, hooks]
+    owner: W2-HEALTH
+    help: >-
+      1 while the named dependency of this node's roles is reachable, 0 otherwise (the sites role
+      is added by the phase-7 exit gate after phase 6 merges)
+
+  # Audit chain verification (the audit.verify singleton).
+  - name: rustdrive_audit_verify_failures_total
+    type: counter
+    unit: none
+    labels: [reason]
+    roles: [worker]
+    owner: W2-AUDIT-VERIFY
+    help: Audit chain verification failures, by reason
+
+  # Replica reads (postgres/src/replica.rs).
+  - name: rustdrive_replica_reads_total
+    type: counter
+    unit: none
+    labels: [target]
+    label_values:
+      target: [replica, primary]
+    roles: [api]
+    owner: W2-REPLICA
+    help: Read transactions by the database that served them

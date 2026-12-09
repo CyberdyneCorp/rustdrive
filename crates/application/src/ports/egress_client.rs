@@ -9,12 +9,20 @@
 //! ignores proxy environment variables, times out after `egress.timeout_seconds` and reads at
 //! most `egress.max_response_bytes`. Resolved addresses are never returned to tenants: an error
 //! names only its class.
+//!
+//! Phase 6 (decision C9) adds [`EgressClient::send_stream`] for large uploads (Arweave data
+//! items, hundreds of MiB): the same rules, a streamed request body, and per-call limits
+//! instead of the `egress.*` timeout and response cap. W2-ARWEAVE-NODE implements it in the
+//! adapter; until then the default answers [`EgressError::Network`].
 
 use std::fmt;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use rustdrive_domain::{BlockClass, EgressAllowlist};
+
+use crate::ports::blob_store::ByteStream;
 
 /// The methods hooks and webhooks may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,6 +75,40 @@ pub struct EgressRequest {
     pub body: Bytes,
 }
 
+/// Per-call limits of [`EgressClient::send_stream`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EgressLimits {
+    /// Total time for the call: DNS, connection, the streamed body and the answer.
+    pub timeout: Duration,
+    /// Most bytes of the answer's body read; more is [`EgressError::TooLarge`].
+    pub max_response_bytes: u64,
+}
+
+/// One outbound request with a streamed body (phase 6 C9).
+pub struct EgressStreamRequest {
+    /// Checked before DNS: the tenant's allowlist for remote pinning, exactly the configured
+    /// gateway and bundler hosts for Arweave.
+    pub allowlist: EgressAllowlist,
+    pub method: EgressMethod,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: ByteStream,
+    /// Sent as `Content-Length` when known; the body must then have exactly this many bytes.
+    pub content_length: Option<u64>,
+    pub limits: EgressLimits,
+}
+
+impl fmt::Debug for EgressStreamRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EgressStreamRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("content_length", &self.content_length)
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Any answer, 3xx and errors included: the caller decides what counts as success.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EgressResponse {
@@ -111,6 +153,16 @@ pub trait EgressClient: Send + Sync + fmt::Debug {
     /// subscription's target at creation and on every URL change (422 `egress_blocked`).
     async fn check_target(&self, url: &str, allowlist: &EgressAllowlist)
     -> Result<(), EgressError>;
+
+    /// Checks and sends `request` with its streamed body, under its own limits (C9). The
+    /// default answers [`EgressError::Network`] until the adapter implements it.
+    async fn send_stream(
+        &self,
+        request: EgressStreamRequest,
+    ) -> Result<EgressResponse, EgressError> {
+        let _ = request;
+        Err(EgressError::Network)
+    }
 }
 
 #[cfg(test)]

@@ -33,7 +33,7 @@ One binary runs every role. Each node is stateless, so roles scale independently
 | `dav` | Available, in progress (phase 4a) | WebDAV under `/dav` on `dav.listen`, HTTP Basic with an app password (Class 1: browse, GET with `Range`, PUT as a new version, DELETE to the trash, MKCOL, COPY, MOVE, dead properties in `dav.props`; `Depth: infinity` refused). MOVE and COPY are checked whole before an existing destination is replaced (it goes to the trash as one entry), so a refused request changes nothing; COPY of a folder copies its subtree in one step and keeps its confidential flag (a `Depth: 0` COPY of a confidential folder is `403`). The request ID follows the API rule: a plain client `X-Request-Id` of up to 64 characters, else a generated one. A request must arrive through an `api.trusted_proxies` peer with `X-Forwarded-Proto: https`, else `403`, unless `dav.allow_insecure_http` is set. Until app passwords land, a request with Basic credentials gets `503`; LOCK is not offered until WebDAV locks land |
 | `mcp` | Available | MCP at `/mcp` (streamable HTTP, stateless) and its protected-resource document, `/healthz`, `/readyz`, on `mcp.listen` (see [MCP](#mcp)) |
 | `hooks` | Available, in progress (phase 5) | The WebAssembly sandbox for upload hooks on `hooks.listen`. It needs only `hooks.*` (no database, blob store, KMS or identity) and refuses to start without `hooks.token`. Until the runtime lands every request is refused. Without a reachable hooks role, an upload that a pre-commit hook is bound to is rejected unless the binding fails open; uploads without bindings are unaffected |
-| `sites` | Phase 6 | Published static sites |
+| `sites` | Available, in progress (phase 6) | Folders published as static websites at `<slug>.<sites.domain>` on `sites.listen`, with `/healthz` and `/readyz`. It needs `database.*`, `blob.*` and `kms.*` but no identity or authorization settings, and refuses to start without `sites.domain`. Until the role's lookups land every site request answers 404. It never sets cookies; serve it from a registrable domain other than the app's (see [Sites](#sites)) |
 
 An unknown role, an empty list, or a role from a later phase stops the process before it binds any port.
 
@@ -49,7 +49,7 @@ Unknown keys are rejected. Configuration errors name the setting, never its valu
 
 ### Secrets
 
-`database.url`, `database.audit_url`, `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`, `kms.vault_token` and `authz.pyloros.client_secret` hold secrets. They are accepted only:
+`database.url`, `database.audit_url`, `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`, `kms.vault_token`, `authz.pyloros.client_secret`, `hooks.token` and `ipfs.cluster_token` hold secrets. They are accepted only:
 
 - from the environment (`RUSTDRIVE_DATABASE__URL`, `RUSTDRIVE_BLOB__SECRET_ACCESS_KEY`, ...), or
 - from a file named by the matching `*_file` setting, e.g. `database.url_file` (a trailing newline is removed).
@@ -169,6 +169,31 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `egress.max_response_bytes` | `1048576` | | Largest response body an outbound request reads; a longer one fails. From `1` to `67108864` |
 | `egress.allow_private_targets` | `false` | | Lets outbound requests reach private, loopback and link-local addresses. Development only: it opens an SSRF path; the roles log a warning at startup while it is set |
 | `egress.allow_http` | `false` | | Lets outbound requests use plain `http`. Development only, warned at startup like `egress.allow_private_targets` |
+| `ipfs.mode` | `off` | | `off`: the pin routes and the IPFS site target answer 503 `unavailable`. `sidecar`: one Kubo per worker at `ipfs.rpc_url`; readiness fails while another worker is seen, since only IPFS Cluster replicates the pin set. `cluster`: adds and pins through IPFS Cluster at `ipfs.cluster_url`, IPNS through `ipfs.rpc_url` |
+| `ipfs.rpc_url` | | worker with `ipfs.mode` `sidecar` or `cluster` | The Kubo RPC (`http://kubo:5001`). Admin-level: keep it on a private network. Reached outside the egress guard, without proxies or redirects |
+| `ipfs.cluster_url` | | worker with `ipfs.mode` `cluster` | The IPFS Cluster REST API (`http://ipfs-cluster:9094`), on a private network |
+| `ipfs.cluster_token` | | | Credential of the Cluster REST API (secret) |
+| `ipfs.cluster_token_file` | | | File holding `ipfs.cluster_token` |
+| `ipfs.timeout_seconds` | `300` | | Deadline of one Kubo or Cluster call; adds stream whole blobs. From `1` to `3600` |
+| `ipfs.ipns_lifetime_hours` | `48` | | Lifetime of the IPNS records of IPFS sites; the `sites.ipns_republish` singleton republishes them every 12 hours. From `1` to `720` |
+| `arweave.mode` | `off` | | `off`: archives, checkpoint anchoring and the Arweave site target answer 503 `unavailable`. `direct`: items in one ANS-104 bundle posted as a layer-1 transaction to `arweave.gateway_url` (arlocal in development and CI). `bundler`: one streamed data item per upload to `arweave.bundler_url` (Turbo-compatible; production) |
+| `arweave.gateway_url` | | api and worker with `arweave.mode` not `off` | Arweave gateway for prices, statuses, item fetches and GraphQL (`https://arweave.net`). Reached through the egress guard; its host and the bundler's are the only allowed targets |
+| `arweave.bundler_url` | | worker with `arweave.mode` `bundler` | Bundler that accepts signed data items (`https://upload.ardrive.io`) |
+| `arweave.wallet_file` | | worker with `arweave.mode` not `off` | The installation's Arweave wallet (a JWK). Read only by the worker role, never logged; tenants never see or supply a key. Fund it as the operator; tenants pay through credits |
+| `arweave.wallet_address` | | api with `arweave.mode` not `off` | The wallet's address: API nodes find checkpoint anchors by this owner. The worker checks it against `arweave.wallet_file` at startup |
+| `arweave.confirmations` | `10` | | Confirmations after which an upload counts as confirmed and its credits are settled. From `1` to `1000` |
+| `arweave.confirm_window_hours` | `48` | | An upload not confirmed this long after submission fails and its credits are refunded. From `1` to `720` |
+| `arweave.poll_interval_seconds` | `60` | | Pause between two confirmation checks of one submission. From `1` to `3600` |
+| `arweave.price_margin_percent` | `10` | | Added to the gateway's price for the estimate charged to tenant credits. From `0` to `1000` |
+| `arweave.max_item_bytes` | `1073741824` | | Largest archive (1 GiB); a larger file is 413 at the estimate. From `1` to 10 GiB |
+| `sites.listen` | `0.0.0.0:8090` | | Address the sites role listens on |
+| `sites.domain` | | sites | Sites are served at `<slug>.<sites.domain>`. No default: the sites role refuses to start without it. Must be a lower-case DNS name of another registrable domain than every app host (cookies are shared within a registrable domain). The placeholder `rustdrive-sites.example` is used in these docs; development and CI use `sites.localhost`. Production needs a registered domain with wildcard DNS and a wildcard certificate |
+| `sites.cache_seconds` | `30` | | How long a sites node caches slug, site and snapshot lookups; an unpublished site stops serving within this delay. From `0` to `60` |
+| `sites.max_files` | `10000` | | Most files of one IPFS or Arweave snapshot; a larger publish is 413. From `1` to `1000000` |
+| `sites.max_total_bytes` | `1073741824` | | Most bytes of one IPFS or Arweave snapshot (1 GiB); a larger publish is 413. From `1` to 100 GiB |
+| `sites.default_csp` | `default-src 'self'` | | `Content-Security-Policy` of sites that set none; must not be blank |
+| `sites.reserved_slugs` | `[]` | | Slugs refused on top of the built-in `www`, `api`, `app`, `admin`, `mail` and `static` |
+| `publishing.confirmation_ttl_seconds` | `600` | | How long the confirmation token of an Arweave estimate or a publish preview stays valid; it is single-use. From `60` to `3600` |
 | `hooks.listen` | `127.0.0.1:7070` | | Address the hooks role listens on. Keep it on a private network: `hooks.token` is its only guard |
 | `hooks.endpoint` | | | `host:port` where the other roles reach the hooks role. Unset, no hook runs: registering a component answers 503 and an upload a pre-commit hook is bound to is rejected unless the binding fails open |
 | `hooks.token` | | hooks; any role with `hooks.endpoint` | Shared secret callers present to the hooks role (secret), at least 32 bytes; a blank value counts as unset. The hooks role refuses to start without it |
@@ -271,6 +296,7 @@ Worker nodes (`--role worker`) run durable jobs from the `jobs` table and the pe
 - **Trash purge.** The `trash.purge` singleton runs every 15 minutes. It permanently deletes what was trashed more than `drive.trash_retention_days` ago, oldest first and one trashed item (with its subtree) per transaction, releases the deleted versions' blob references, and records an audited `file.deleted` with no actor and `reason: trash_retention`. An item restored in the meantime is skipped. An item inside a purged folder that was trashed on its own is not deleted with the folder: it stays in the trash, moved to the drive root, until its own retention expires.
 - **Relationship delivery.** The `rebac.outbox_relay` singleton (every second, only with a ReBAC backend) retries relationship writes the request path could not deliver, the `rebac.backfill` singleton (every 5 minutes) enqueues the relationships of phase-1 data, resumably, and the `rebac.outbox_prune` singleton (hourly) deletes delivered and cancelled entries after 7 days ([relationship delivery](authz.md#relationship-delivery-outbox)). Alert on the relay's `singleton tick failed` warning: it means Pyloros rejected batches, now `failed` in `relationship_outbox`, which an operator must look at. Switching `authz.backend` from `postgres` to `pyloros` delivers a backlog first; see the same section for how long that takes.
 - **Protocol cleanup (phase 4a).** The `dav.lock_sweep` singleton (every 5 minutes) deletes expired WebDAV locks; expired locks are already ignored when read, so it only bounds the table. The `s3.multipart_expiry` singleton (every 15 minutes) aborts S3 multipart uploads older than `s3.multipart_expiry_hours` and deletes their staged parts. It also deletes the staged objects of parts whose rows went another way: a trigger records every deleted part (`s3_multipart_orphans`), including those dropped when a bucket's root folder is deleted for good, and the singleton deletes each recorded object, then the record. Both run on every worker and count among the singletons in the `database.max_connections` sizing above: two more held connections.
+- **Decentralized storage and publishing (phase 6).** The job kinds `ipfs.pin`, `ipfs.unpin`, `arweave.upload`, `arweave.poll`, `audit.anchor`, `site.build` and `site.unpublish` and the singletons `ipfs.orphan_sweep` (hourly), `audit.anchor_scan` (every minute), `sites.ipns_republish` (every 12 hours) and `confirmations.purge` (hourly; deletes confirmation tokens a day past expiry) are registered on every worker. Until their streams land the jobs are retried and the singletons do nothing, except `confirmations.purge`. The four singletons count among the `database.max_connections` sizing above.
 - **Shutdown.** On a stop signal a worker claims nothing more, lets running jobs and ticks finish within `shutdown.drain_seconds`, and releases its singleton locks. A job cut off by the drain deadline is picked up by another worker after its lease expires.
 
 ## Event bus
@@ -322,3 +348,12 @@ The mcp role serves MCP over streamable HTTP at `POST /mcp` on `mcp.listen`, for
 - **Proxy.** On a host shared with the api role, route `/mcp` and `/.well-known/oauth-protected-resource/mcp` to the mcp role, and `/.well-known/oauth-protected-resource` (and the rest) to the api role: each document must come from its own role, or an MCP client following the 401 finds the other resource's document and refuses it.
 
 The api role serves its own protected-resource document at `GET /.well-known/oauth-protected-resource` when `identity.resource_url` is set, naming `identity.issuer` and the CLI's client (`identity.cli_client_id`); `rustdrive login --server <url>` reads it. `GET /v1/me` describes the caller (subject, tenant, roles, permissions, scopes).
+
+## Sites
+
+The `sites` role serves published folder snapshots at `https://<slug>.<sites.domain>` (phase 6). Serve it from another registrable domain than the app (the public suffix list decides: `sites.example.com` next to `app.example.com` shares `example.com` and is refused, `rustdrive-sites.example` next to `drive.example.com` is not), so a site's scripts can never read or set the app's cookies. Development and CI use `sites.localhost`: browsers resolve every `*.localhost` name to the loopback address, and it is another registrable domain than `localhost`.
+
+- **DNS and TLS.** Production needs a registered domain with a wildcard record (`*.rustdrive-sites.example`) pointing at the role and a wildcard certificate, terminated by the reverse proxy. Choosing and registering that domain is a ROADMAP follow-up; until it is done the role is for development and CI only.
+- **Headers.** No `Set-Cookie`, ever; each site's `Content-Security-Policy` (`sites.default_csp` by default), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy: same-site`.
+- **Unpublishing.** Lookups are cached for `sites.cache_seconds`, so an unpublished site stops serving on every node within that delay (60 s at most).
+- **Plaintext.** Files are decrypted and streamed for each request; RustFS holds only ciphertext, so no presigned URL can serve a site. Publishing is the one way plaintext leaves Rustdrive: it needs `drive.site.publish`, manage access to the folder and a confirmation token from a preview.

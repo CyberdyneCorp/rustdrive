@@ -12,7 +12,7 @@ use rustdrive_domain::{DomainError, LinkGone, QueryError, RequestGone, SubjectId
 
 use crate::ports::blob_store::BlobError;
 
-/// Every error code of phases 1 to 5. The wire names are stable. [`ErrorCode::Quarantined`]
+/// Every error code of phases 1 to 6. The wire names are stable. [`ErrorCode::Quarantined`]
 /// is internal: it never reaches a client, which sees `not_found` instead (decision B9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
@@ -58,10 +58,17 @@ pub enum ErrorCode {
     EgressBlocked,
     /// An uploaded hook component does not implement the supported world (422).
     InvalidComponent,
+    /// The tenant's credits are below an Arweave upload's estimate (402, phase 6 C12).
+    InsufficientCredits,
+    /// A confirmation token that is reused, expired or bound to another actor, target or
+    /// parameters (409, phase 6 C8). Nothing happened.
+    ConfirmationInvalid,
+    /// A site slug another live site uses, in any tenant (409, phase 6 C15).
+    SlugTaken,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 38] = [
+    pub const ALL: [ErrorCode; 41] = [
         ErrorCode::InvalidRequest,
         ErrorCode::Unauthenticated,
         ErrorCode::InsufficientScope,
@@ -100,6 +107,9 @@ impl ErrorCode {
         ErrorCode::HookRejected,
         ErrorCode::EgressBlocked,
         ErrorCode::InvalidComponent,
+        ErrorCode::InsufficientCredits,
+        ErrorCode::ConfirmationInvalid,
+        ErrorCode::SlugTaken,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -142,6 +152,9 @@ impl ErrorCode {
             ErrorCode::HookRejected => "hook_rejected",
             ErrorCode::EgressBlocked => "egress_blocked",
             ErrorCode::InvalidComponent => "invalid_component",
+            ErrorCode::InsufficientCredits => "insufficient_credits",
+            ErrorCode::ConfirmationInvalid => "confirmation_invalid",
+            ErrorCode::SlugTaken => "slug_taken",
         }
     }
 }
@@ -176,6 +189,8 @@ pub enum ProblemExtra {
     Reason(String),
     /// `invalid_component`: how the component differs from the supported world.
     Mismatch(String),
+    /// `insufficient_credits`: the tenant's balance and the estimate, in winston.
+    Credits { balance: u64, required: u64 },
 }
 
 /// A failed use case or port call.
@@ -324,6 +339,37 @@ impl AppError {
         e
     }
 
+    /// 402 `insufficient_credits`: the balance is below the estimate (phase 6 C12). Nothing
+    /// was reserved or uploaded.
+    pub fn insufficient_credits(
+        balance: rustdrive_domain::Winston,
+        required: rustdrive_domain::Winston,
+    ) -> Self {
+        let mut e = Self::new(
+            ErrorCode::InsufficientCredits,
+            "the tenant's Arweave credits are below the estimated cost",
+        );
+        e.extra = Some(ProblemExtra::Credits {
+            balance: balance.get(),
+            required: required.get(),
+        });
+        e
+    }
+
+    /// 409 `confirmation_invalid`: the token was used, expired, or confirms another request
+    /// (phase 6 C8). The detail never says which, so a token cannot be probed.
+    pub fn confirmation_invalid() -> Self {
+        Self::new(
+            ErrorCode::ConfirmationInvalid,
+            "the confirmation token is invalid, used or expired; request a new preview",
+        )
+    }
+
+    /// 409 `slug_taken`: another live site uses the slug (phase 6 C15).
+    pub fn slug_taken() -> Self {
+        Self::new(ErrorCode::SlugTaken, "another site uses this slug")
+    }
+
     /// An unexpected failure. The client sees a generic message; `source` goes to the logs.
     pub fn internal(source: impl Into<Source>) -> Self {
         Self::new(ErrorCode::Internal, "internal error").with_source(source)
@@ -399,7 +445,13 @@ impl From<DomainError> for AppError {
             | DomainError::InvalidWebhook(_)
             | DomainError::UndeliverableKind(_)
             | DomainError::InvalidHookBinding(_)
-            | DomainError::InvalidAllowlist(_) => ErrorCode::InvalidRequest,
+            | DomainError::InvalidAllowlist(_)
+            | DomainError::InvalidCid
+            | DomainError::InvalidAmount
+            | DomainError::InvalidArweaveId
+            | DomainError::InvalidAnchoringInterval { .. }
+            | DomainError::InvalidSiteSlug(_)
+            | DomainError::InvalidSitePath(_) => ErrorCode::InvalidRequest,
         };
         let detail = match &err {
             // The node ID is the caller's own; still, keep details generic.
@@ -606,6 +658,27 @@ mod tests {
                 "missing export rustdrive:hooks/upload-hook".into()
             ))
         );
+    }
+
+    #[test]
+    fn phase_six_codes_carry_their_problem_members() {
+        use rustdrive_domain::Winston;
+        let e = AppError::insufficient_credits(Winston::new(5), Winston::new(8));
+        assert_eq!(e.code().as_str(), "insufficient_credits");
+        assert_eq!(
+            e.extra(),
+            Some(&ProblemExtra::Credits {
+                balance: 5,
+                required: 8
+            })
+        );
+        assert_eq!(
+            AppError::confirmation_invalid().code().as_str(),
+            "confirmation_invalid"
+        );
+        assert_eq!(AppError::slug_taken().code().as_str(), "slug_taken");
+        let e: AppError = DomainError::InvalidSiteSlug("this slug is reserved").into();
+        assert_eq!(e.code(), ErrorCode::InvalidRequest);
     }
 
     #[test]

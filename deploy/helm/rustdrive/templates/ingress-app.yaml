@@ -1,0 +1,85 @@
+{{- /* The app domain (task 4.3): api, dav and mcp on hosts.app, s3 on hosts.s3. A disabled role
+gets no route, and hosts.app gets no rule when it would have no path (the API server refuses a
+rule with an empty path list). Published sites never share this Ingress (ingress-sites.yaml). */ -}}
+{{- $r := .Values.roles }}
+{{- $paths := list }}
+{{- if $r.api.enabled }}
+{{- $paths = concat $paths (list
+  (dict "path" "/v1" "type" "Prefix" "role" "api")
+  (dict "path" "/openapi.json" "type" "Exact" "role" "api")
+  (dict "path" "/.well-known/oauth-protected-resource" "type" "Exact" "role" "api")) }}
+{{- end }}
+{{- if $r.mcp.enabled }}
+{{- $paths = concat $paths (list
+  (dict "path" "/mcp" "type" "Prefix" "role" "mcp")
+  (dict "path" "/.well-known/oauth-protected-resource/mcp" "type" "Exact" "role" "mcp")) }}
+{{- end }}
+{{- if $r.dav.enabled }}
+{{- $paths = append $paths (dict "path" "/dav" "type" "Prefix" "role" "dav") }}
+{{- end }}
+{{- $app := and .Values.hosts.app (or $paths .Values.ingress.app.defaultBackend) }}
+{{- $s3 := and $r.s3.enabled .Values.hosts.s3 }}
+{{- if and .Values.ingress.enabled (or $app $s3) }}
+{{- $name := include "rustdrive.fullname" . }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}-app
+  labels:
+    {{- include "rustdrive.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.app.tlsSecretName }}
+  tls:
+    - secretName: {{ . }}
+      hosts:
+        {{- if $app }}
+        - {{ $.Values.hosts.app | quote }}
+        {{- end }}
+        {{- if $s3 }}
+        - {{ $.Values.hosts.s3 | quote }}
+        {{- end }}
+  {{- end }}
+  rules:
+    {{- if $app }}
+    - host: {{ .Values.hosts.app | quote }}
+      http:
+        paths:
+          {{- range $p := $paths }}
+          - path: {{ $p.path }}
+            pathType: {{ $p.type }}
+            backend:
+              service:
+                name: {{ include "rustdrive.roleName" (dict "root" $ "role" $p.role) }}
+                port:
+                  name: http
+          {{- end }}
+          {{- with .Values.ingress.app.defaultBackend }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .name }}
+                port:
+                  number: {{ .port }}
+          {{- end }}
+    {{- end }}
+    {{- if $s3 }}
+    - host: {{ .Values.hosts.s3 | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "rustdrive.roleName" (dict "root" $ "role" "s3") }}
+                port:
+                  name: http
+    {{- end }}
+{{- end }}

@@ -23,6 +23,9 @@ members = [
     "crates/adapters/hooks-wasmtime",
     "crates/adapters/hooks-client",
     "crates/adapters/egress",
+    "crates/adapters/ipfs-kubo",
+    "crates/adapters/arweave",
+    "crates/interfaces/sites",
 ]
 # WebAssembly hook components (wasm32-wasip2), built one by one by scripts/build_hooks.sh.
 exclude = ["examples/hooks", "crates/adapters/hooks-wasmtime/tests/fixtures"]
@@ -144,6 +147,17 @@ wasmtime-wasi = { version = "=49.0.7", default-features = false, features = ["p2
 tokio-util = { version = "0.7.20", features = ["codec"] }
 # Dev-only: checks the webhook signatures against the reference implementation.
 standardwebhooks = "1.4.2"
+# Phase 6 (decentralized storage and publishing, decisions C16 and C21). `psl` compiles the
+# public suffix list in (no I/O), for the sites role's registrable-domain check. `rsa` signs
+# ANS-104 data items with the installation's Arweave wallet (RSA-PSS, signature type 1); the
+# ANS-104 encoding (tags in Avro, deep hash over SHA-384) and the UnixFS builder (dag-pb and
+# UnixFS protobuf, SHA-256, base32) are written in-house over `sha2` unless the task-1.2 and
+# task-1.4 spikes pick a crate, which their stream then declares in its own crate.
+rustdrive-ipfs-kubo = { version = "0.1.0", path = "crates/adapters/ipfs-kubo" }
+rustdrive-arweave = { version = "0.1.0", path = "crates/adapters/arweave" }
+rustdrive-sites = { version = "0.1.0", path = "crates/interfaces/sites" }
+psl = "2.1.273"
+rsa = "0.10.0"
 
 [workspace.lints.cargo]
 # Phase-1 dependencies are declared up front so parallel streams never edit this file; crates

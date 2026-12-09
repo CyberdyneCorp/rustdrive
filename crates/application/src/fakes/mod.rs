@@ -68,6 +68,21 @@ mod hook_run_repo;
 mod phase5_tests;
 mod webhook_delivery_repo;
 mod webhook_repo;
+// Phase 6.
+mod anchoring_settings_repo;
+mod arweave;
+mod arweave_archive_repo;
+mod audit_anchor_repo;
+mod confirmation_token_repo;
+mod credits_repo;
+mod ipfs;
+mod ipfs_pin_repo;
+#[cfg(test)]
+mod phase6_tests;
+mod remote_pinning;
+mod remote_pinning_settings_repo;
+mod site_repo;
+mod site_snapshot_repo;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -129,13 +144,26 @@ pub use dav_lock_repo::DavLockTable;
 pub use multipart_repo::MultipartTable;
 pub use role_directory::FakeRoleDirectory;
 // Phase 5.
-pub use egress_client::{FakeEgress, response};
+pub use egress_client::{FakeEgress, StreamedRequest, response};
 pub use egress_settings_repo::EgressSettingsTable;
 pub use hook_binding_repo::HookBindingTable;
 pub use hook_component_repo::HookComponentTable;
 pub use hook_run_repo::HookRunTable;
 pub use webhook_delivery_repo::WebhookDeliveryTable;
 pub use webhook_repo::WebhookTable;
+// Phase 6.
+pub use anchoring_settings_repo::AnchoringSettingsTable;
+pub use arweave::{FAKE_WALLET, FakeArweave, StoredItem};
+pub use arweave_archive_repo::ArweaveArchiveTable;
+pub use audit_anchor_repo::AuditAnchorTable;
+pub use confirmation_token_repo::ConfirmationTokenTable;
+pub use credits_repo::CreditTable;
+pub use ipfs::FakeIpfs;
+pub use ipfs_pin_repo::IpfsPinTable;
+pub use remote_pinning::{FakeRemotePinning, RemoteCall};
+pub use remote_pinning_settings_repo::RemotePinningTable;
+pub use site_repo::SiteTable;
+pub use site_snapshot_repo::SiteSnapshotTable;
 
 use crate::context::RequestContext;
 use crate::error::AppError;
@@ -189,6 +217,16 @@ pub struct FakeState {
     pub hook_bindings: HookBindingTable,
     pub hook_runs: HookRunTable,
     pub egress_settings: EgressSettingsTable,
+    // Phase 6.
+    pub ipfs_pins: IpfsPinTable,
+    pub remote_pinning: RemotePinningTable,
+    pub arweave_archives: ArweaveArchiveTable,
+    pub credits: CreditTable,
+    pub confirmation_tokens: ConfirmationTokenTable,
+    pub anchoring_settings: AnchoringSettingsTable,
+    pub audit_anchors: AuditAnchorTable,
+    pub sites: SiteTable,
+    pub site_snapshots: SiteSnapshotTable,
 }
 
 /// The fake database.
@@ -399,6 +437,33 @@ impl Tx for FakeTx {
     fn egress_settings(&mut self) -> &mut dyn crate::ports::EgressSettingsRepo {
         self
     }
+    fn confirmation_tokens(&mut self) -> &mut dyn crate::ports::ConfirmationTokenRepo {
+        self
+    }
+    fn ipfs_pins(&mut self) -> &mut dyn crate::ports::IpfsPinRepo {
+        self
+    }
+    fn remote_pinning_settings(&mut self) -> &mut dyn crate::ports::RemotePinningSettingsRepo {
+        self
+    }
+    fn arweave_archives(&mut self) -> &mut dyn crate::ports::ArweaveArchiveRepo {
+        self
+    }
+    fn credits(&mut self) -> &mut dyn crate::ports::CreditsRepo {
+        self
+    }
+    fn anchoring_settings(&mut self) -> &mut dyn crate::ports::AnchoringSettingsRepo {
+        self
+    }
+    fn audit_anchors(&mut self) -> &mut dyn crate::ports::AuditAnchorRepo {
+        self
+    }
+    fn sites(&mut self) -> &mut dyn crate::ports::SiteRepo {
+        self
+    }
+    fn site_snapshots(&mut self) -> &mut dyn crate::ports::SiteSnapshotRepo {
+        self
+    }
 
     async fn commit(mut self: Box<Self>) -> Result<(), AppError> {
         if self.fail_commit.swap(false, Ordering::SeqCst) {
@@ -474,6 +539,10 @@ pub struct FakeWorld {
     pub ids: Arc<FakeIds>,
     /// The graph the use cases' relationship writes are delivered to.
     pub rebac: Arc<FakeRebac>,
+    /// Phase 6: the publishing ports behind [`FakeWorld::publishing`].
+    pub ipfs: Arc<FakeIpfs>,
+    pub remote_pinning: Arc<FakeRemotePinning>,
+    pub arweave: Arc<FakeArweave>,
     tenant: TenantId,
 }
 
@@ -541,7 +610,20 @@ impl FakeWorld {
             clock,
             ids,
             rebac,
+            ipfs: Arc::default(),
+            remote_pinning: Arc::default(),
+            arweave: Arc::default(),
             tenant: tenant.id,
+        }
+    }
+
+    /// Every publishing port on, backed by this world's fakes (phase 6).
+    pub fn publishing(&self) -> crate::publishing::Publishing {
+        crate::publishing::Publishing {
+            ipfs: Some(self.ipfs.clone()),
+            remote_pinning: Some(self.remote_pinning.clone()),
+            arweave: Some(self.arweave.clone()),
+            confirmations: crate::confirmations::Confirmations::default(),
         }
     }
 

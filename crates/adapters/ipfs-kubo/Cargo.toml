@@ -1,0 +1,15 @@
+[package]
+name = "rustdrive-ipfs-kubo"
+description = "IPFS behind IpfsPort and RemotePinningPort: the Kubo RPC, the IPFS Cluster REST API and the Pinning Service API over the egress guard."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# W2-IPFS-NODE adds its dependencies (`rustdrive-application`, `rustdrive-domain`, the HTTP
+# client). Wave 1 is the skeleton.
+[dependencies]

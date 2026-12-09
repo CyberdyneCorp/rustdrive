@@ -35,6 +35,16 @@ describe('AppShell', () => {
 		expect(screen.getByRole('link', { name: 'Hooks' })).toHaveAttribute('href', '/admin/hooks');
 	});
 
+	it('links Sites only for drive.site.publish', () => {
+		render(AppShell, { shell: shell(true), children });
+		expect(screen.queryByRole('link', { name: 'Sites' })).toBeNull();
+	});
+
+	it('links Sites for drive.site.publish', () => {
+		render(AppShell, { shell: shell(true, ['drive.site.publish']), children });
+		expect(screen.getByRole('link', { name: 'Sites' })).toHaveAttribute('href', '/sites');
+	});
+
 	it('shows no navigation without a user', () => {
 		render(AppShell, { shell: shell(false), children });
 		expect(screen.queryByRole('link', { name: 'Settings' })).toBeNull();

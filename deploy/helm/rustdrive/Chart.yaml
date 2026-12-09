@@ -1,0 +1,12 @@
+apiVersion: v2
+name: rustdrive
+description: Rustdrive, a self-hosted file backend; one Deployment per role from one image.
+type: application
+# Chart version; bumped with any template or values change.
+version: 0.7.0
+# The rustdrive release the chart deploys by default (image tag when image.tag is empty).
+appVersion: "0.1.0"
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/CyberdyneCorp/rustdrive
+sources:
+  - https://github.com/CyberdyneCorp/rustdrive

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE confirmation_tokens SET used_at = $2\n             WHERE token_hash = $1 AND used_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7db9d3b4d0d24b26899af604f1437a45231b813be053700c4db55e73f8e2f10b"
+}

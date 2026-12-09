@@ -13,6 +13,7 @@ mod audit;
 mod blobs;
 mod bucket_aliases;
 mod comments;
+mod confirmation_tokens;
 mod credentials;
 mod dav_locks;
 mod drives;

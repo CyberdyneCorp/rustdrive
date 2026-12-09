@@ -33,6 +33,12 @@ import type { HooksApi } from './models/hooks/HooksApi';
 import { httpHooksApi } from './models/hooks/httpHooksApi';
 import { httpWebhooksApi } from './models/webhooks/httpWebhooksApi';
 import type { WebhooksApi } from './models/webhooks/WebhooksApi';
+import type { CreditsApi } from './models/credits/CreditsApi';
+import { httpCreditsApi } from './models/credits/httpCreditsApi';
+import { httpSitesApi } from './models/sites/httpSitesApi';
+import type { SitesApi } from './models/sites/SitesApi';
+import { httpStorageApi } from './models/storage/httpStorageApi';
+import type { StorageApi } from './models/storage/StorageApi';
 
 /** Everything view models get injected with, built once per page load. */
 export interface Services {
@@ -61,6 +67,10 @@ export interface Services {
 	/** Phase 5: webhook subscriptions and upload hooks. */
 	webhooks: WebhooksApi;
 	hooks: HooksApi;
+	/** Phase 6: a file's IPFS pins and Arweave archives, published sites, the tenant's credits. */
+	storage: StorageApi;
+	sites: SitesApi;
+	credits: CreditsApi;
 }
 
 /**
@@ -128,7 +138,10 @@ async function build(): Promise<Services> {
 		search: httpSearchApi(api),
 		accessKeys: httpAccessKeysService(api),
 		webhooks: httpWebhooksApi(api),
-		hooks: httpHooksApi(api)
+		hooks: httpHooksApi(api),
+		storage: httpStorageApi(api),
+		sites: httpSitesApi(api),
+		credits: httpCreditsApi(api)
 	};
 	return current;
 }

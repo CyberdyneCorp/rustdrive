@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Publish requires permission and explicit confirmation
-`POST /v1/folders/{id}/site` SHALL require the `site.publish` permission and manage access on the folder. A request without a confirmation token SHALL publish nothing. It SHALL return a preview: the number of files, total size, target, the public URL, a statement that the content becomes public in plaintext (and permanent on Arweave), and a single-use confirmation token valid for 10 minutes.
+`POST /v1/folders/{id}/site` SHALL require the `drive.site.publish` permission and manage access on the folder. A request without a confirmation token SHALL publish nothing. It SHALL return a preview: the number of files, total size, target, the public URL, a statement that the content becomes public in plaintext (and permanent on Arweave), and a single-use confirmation token valid for 10 minutes.
 
 #### Scenario: Preview before publish
 - **WHEN** an authorized user requests a publish without a confirmation token
@@ -9,7 +9,7 @@
 - **AND** no snapshot SHALL be created and nothing SHALL be served
 
 #### Scenario: Missing permission
-- **WHEN** a user without `site.publish`, or without manage access to the folder, requests a publish
+- **WHEN** a user without `drive.site.publish`, or without manage access to the folder, requests a publish
 - **THEN** the system SHALL respond `403`
 
 #### Scenario: Arweave permanence notice

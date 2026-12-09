@@ -65,7 +65,7 @@ async fn store(tx: &mut dyn IdempotencyStore, k: &IdempotencyKey, stored: &Store
 
 #[tokio::test]
 async fn a_claim_is_in_flight_until_completed_then_done_until_it_expires() {
-    let Some((uow, tenant)) = setup().await else {
+    let Some((_db, uow, tenant)) = setup().await else {
         return;
     };
     let k = key(tenant, "alice", "k1");
@@ -106,7 +106,7 @@ async fn a_claim_is_in_flight_until_completed_then_done_until_it_expires() {
 
 #[tokio::test]
 async fn complete_needs_the_claim_with_the_same_hash() {
-    let Some((uow, tenant)) = setup().await else {
+    let Some((_db, uow, tenant)) = setup().await else {
         return;
     };
     let k = key(tenant, "alice", "k1");
@@ -124,7 +124,7 @@ async fn complete_needs_the_claim_with_the_same_hash() {
 
 #[tokio::test]
 async fn release_frees_a_claim_but_not_a_finished_response() {
-    let Some((uow, tenant)) = setup().await else {
+    let Some((_db, uow, tenant)) = setup().await else {
         return;
     };
     let k = key(tenant, "alice", "k1");
@@ -151,7 +151,7 @@ async fn release_frees_a_claim_but_not_a_finished_response() {
 
 #[tokio::test]
 async fn a_lapsed_claim_can_be_taken_over() {
-    let Some((uow, tenant)) = setup().await else {
+    let Some((_db, uow, tenant)) = setup().await else {
         return;
     };
     let k = key(tenant, "alice", "k1");
@@ -170,7 +170,7 @@ async fn a_lapsed_claim_can_be_taken_over() {
 
 #[tokio::test]
 async fn oversized_bodies_are_refused() {
-    let Some((uow, tenant)) = setup().await else {
+    let Some((_db, uow, tenant)) = setup().await else {
         return;
     };
     let k = key(tenant, "alice", "k");
@@ -189,7 +189,7 @@ async fn oversized_bodies_are_refused() {
 
 #[tokio::test]
 async fn purge_deletes_only_expired_keys_up_to_the_limit() {
-    let Some((uow, tenant)) = setup().await else {
+    let Some((_db, uow, tenant)) = setup().await else {
         return;
     };
     let mut tx = uow.begin().await.unwrap();
@@ -227,8 +227,8 @@ async fn purge_deletes_only_expired_keys_up_to_the_limit() {
     assert!(matches!(still, Claim::InFlight { .. }));
 }
 
-/// A migrated fresh database with one tenant.
-async fn setup() -> Option<(PgUnitOfWork, TenantId)> {
+/// A migrated fresh database with one tenant; keep the `TestDb` until the test ends.
+async fn setup() -> Option<(TestDb, PgUnitOfWork, TenantId)> {
     let db = fresh_db().await?;
     db.migrate().await.unwrap();
     let id = Uuid::from_u128(0xA);
@@ -241,10 +241,47 @@ async fn setup() -> Option<(PgUnitOfWork, TenantId)> {
     .execute(db.pool())
     .await
     .unwrap();
-    Some((PgUnitOfWork::new(&db), TenantId::from_uuid(id)))
+    let uow = PgUnitOfWork::new(&db);
+    Some((db, uow, TenantId::from_uuid(id)))
 }
 
-async fn fresh_db() -> Option<Database> {
+/// A fresh database, dropped again when the test ends (pass or fail).
+struct TestDb {
+    db: Database,
+    admin_url: String,
+    name: String,
+}
+
+impl std::ops::Deref for TestDb {
+    type Target = Database;
+    fn deref(&self) -> &Database {
+        &self.db
+    }
+}
+
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        let (url, name) = (self.admin_url.clone(), self.name.clone());
+        // Drop runs inside the test's runtime, so the cleanup gets a runtime of its own.
+        let cleanup = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+                let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut admin)
+                    .await
+                    .unwrap();
+            });
+        });
+        let _ = cleanup.join();
+    }
+}
+
+async fn fresh_db() -> Option<TestDb> {
     // The clock alone collides when tests start in the same microsecond (macOS clock
     // resolution); the process id and a counter make the name unique.
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -270,5 +307,10 @@ async fn fresh_db() -> Option<Database> {
         max_connections: 2,
     })
     .unwrap();
+    let db = TestDb {
+        db,
+        admin_url,
+        name,
+    };
     Some(db)
 }

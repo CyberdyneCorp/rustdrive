@@ -41,11 +41,14 @@ mod access_keys;
 // Phase 5.
 mod hooks;
 mod webhooks;
+// Phase 6.
+mod publishing;
 
 pub use client::Client;
 pub use content::{ByteRange, ByteStream, DownloadOptions, UploadTarget};
 pub use error::{ApiError, Error, Result};
 pub use files::{PartialFile, PartialFileList};
 pub use pagination::{Page, collect_all};
+pub use publishing::{ArchiveOutcome, PublishOutcome};
 pub use rustdrive_api_types as types;
 pub use uploads::{ChunkAck, NewUpload, TusCapabilities, UploadOffset};
