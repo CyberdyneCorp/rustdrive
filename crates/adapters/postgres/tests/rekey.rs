@@ -18,6 +18,7 @@ const REKEY: [i64; 5] = [1100, 1101, 1102, 1103, 1104];
 /// A fresh database without any migration, dropped again when the test ends (pass or fail).
 struct TestDb {
     db: Database,
+    url: String,
     admin_url: String,
     name: String,
 }
@@ -70,16 +71,22 @@ async fn empty_db() -> Option<TestDb> {
         .await
         .unwrap();
     let (base, _) = admin_url.rsplit_once('/').unwrap();
-    let db = Database::connect_lazy(&DbSettings {
-        url: format!("{base}/{name}"),
-        max_connections: 4,
-    })
-    .unwrap();
+    let url = format!("{base}/{name}");
+    let db = connect(&url);
     Some(TestDb {
         db,
+        url,
         admin_url,
         name,
     })
+}
+
+fn connect(url: &str) -> Database {
+    Database::connect_lazy(&DbSettings {
+        url: url.to_owned(),
+        max_connections: 4,
+    })
+    .unwrap()
 }
 
 async fn migrated_db() -> Option<TestDb> {
@@ -216,7 +223,8 @@ async fn the_rekey_applies_over_phase_7_data_and_a_second_run_applies_nothing() 
     );
     assert_eq!(
         keys(&db, "audit_pending").await,
-        ["PRIMARY KEY (tenant_id, event_seq)"]
+        ["PRIMARY KEY (event_seq, tenant_id)"],
+        "led by event_seq, the order the audit writer reads the queue in"
     );
     let invalid = strings(
         &db,
@@ -252,8 +260,10 @@ async fn an_interrupted_concurrent_build_is_rebuilt_before_the_key_swap() {
     // so 1101's `IF NOT EXISTS` skips it.
     for sql in [
         "CREATE UNIQUE INDEX events_tenant_seq ON events (tenant_id, seq)",
+        "CREATE UNIQUE INDEX audit_log_tenant_event_seq_key ON audit_log (tenant_id, event_seq)",
         "UPDATE pg_index SET indisvalid = false
-         WHERE indexrelid IN ('events_tenant_seq'::regclass, 'events_by_seq'::regclass)",
+         WHERE indexrelid IN ('events_tenant_seq'::regclass, 'events_by_seq'::regclass,
+                              'audit_log_tenant_event_seq_key'::regclass)",
     ] {
         sqlx::query(sql).execute(db.pool()).await.unwrap();
     }
@@ -262,11 +272,51 @@ async fn an_interrupted_concurrent_build_is_rebuilt_before_the_key_swap() {
     let invalid = strings(
         &db,
         "SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-         WHERE i.indrelid = 'events'::regclass AND NOT i.indisvalid",
+         WHERE i.indrelid IN ('events'::regclass, 'audit_log'::regclass) AND NOT i.indisvalid",
     )
     .await;
     assert!(invalid.is_empty(), "{invalid:?}");
     assert_eq!(keys(&db, "events").await, ["PRIMARY KEY (tenant_id, seq)"]);
+    assert!(
+        keys(&db, "audit_log")
+            .await
+            .contains(&"UNIQUE (tenant_id, event_seq)".to_owned())
+    );
+}
+
+/// Regression: 1102 and 1104 take ACCESS EXCLUSIVE locks. Behind a long transaction the
+/// request must fail after `lock_timeout` (so later readers do not queue behind it), and a
+/// retry applies the rest once the transaction ended.
+#[tokio::test]
+async fn a_held_events_lock_fails_the_key_swap_instead_of_queueing_and_a_retry_applies_it() {
+    let Some(db) = empty_db().await else { return };
+    // The concurrent builds wait for older transactions, so they run before the lock is held.
+    migrator_before(1102).run(db.pool()).await.unwrap();
+    let mut reader = db.pool().begin().await.unwrap();
+    sqlx::query("SELECT count(*) FROM events")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    let err = db.migrate().await.unwrap_err().to_string();
+    assert!(err.contains("lock timeout"), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    let column = strings(
+        &db,
+        "SELECT attname::text FROM pg_attribute
+         WHERE attrelid = 'events'::regclass AND attname = 'moved_in'",
+    )
+    .await;
+    assert!(column.is_empty(), "the failed migration applied nothing");
+
+    reader.rollback().await.unwrap();
+    // sqlx keeps its migration advisory lock on the failed run's connection, so a retry is a
+    // new `rustdrive migrate` process: here, a new pool after closing the old one.
+    db.pool().close().await;
+    let retry = connect(&db.url);
+    assert_eq!(retry.migrate().await.unwrap(), REKEY[2..]);
+    assert!(retry.status().await.unwrap().is_current());
 }
 
 #[tokio::test]
@@ -326,8 +376,18 @@ async fn imported_and_moved_in_events_are_not_queued() {
     .await
     .unwrap();
     assert!(pending(&db).await.is_empty(), "nothing imported is queued");
+    // Regression: the import's insert did not project `moved_in`; the trigger marked it, so
+    // the dispatcher and the followers do not treat the copied event as new.
+    let moved_in = strings(&db, "SELECT moved_in::text FROM events").await;
+    assert_eq!(moved_in, ["true"; 2], "every imported event is moved_in");
 
     // The setting was transaction-local: the next audited event is queued as before.
     let local = insert_event(&db, tenant, None, true).await.unwrap();
     assert_eq!(pending(&db).await, [(tenant, local)]);
+    let local_moved_in: bool = sqlx::query_scalar("SELECT moved_in FROM events WHERE seq = $1")
+        .bind(local)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    assert!(!local_moved_in);
 }

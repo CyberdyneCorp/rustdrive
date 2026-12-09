@@ -11,7 +11,8 @@
 -- file of several statements would run as one implicit transaction.
 --
 -- Duration: two scans of `events`, typically 10 to 30 seconds per 10 million events on SSD
--- storage, without blocking reads or writes. The build first waits for the transactions
--- already writing `events` to end. If it is interrupted it leaves an invalid index behind;
--- 1102 then rebuilds it (blocking writes for that build).
+-- storage, without blocking reads or writes. Each of its phases first waits for every
+-- transaction older than the build to end, on any table of the database (a long `pg_dump` or
+-- reporting transaction holds it up). If it is interrupted it leaves an invalid index behind;
+-- 1102 then rebuilds it, blocking reads and writes of `events` for that build.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS events_by_seq ON events (seq);

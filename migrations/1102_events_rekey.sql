@@ -11,10 +11,18 @@
 -- shard keeps its own.
 --
 -- Duration: milliseconds. The new column has a constant default, stored in the catalog
--- (PostgreSQL 11+), so no row is rewritten; the key swap holds an ACCESS EXCLUSIVE lock on
--- `events` only briefly. Only when a concurrent build of 1100 or 1101 was interrupted (its
--- index is missing or invalid) is that index built here instead, which blocks writes to
--- `events` for the build (see 1101 for its duration).
+-- (PostgreSQL 11+), so no row is rewritten. `ADD COLUMN` takes an ACCESS EXCLUSIVE lock on
+-- `events`, held until this migration commits, so reads and writes of `events` (the change
+-- feed, SSE, the webhook dispatcher) wait for the whole file. Only when a concurrent build of
+-- 1100 or 1101 was interrupted (its index is missing or invalid) is that index built here
+-- instead, which then blocks every read and write of `events` for the build (see 1101 for
+-- its duration).
+--
+-- `lock_timeout`: if a long transaction holds `events`, the lock request would queue behind
+-- it and every later reader and writer behind the request. After 10 s the migration fails
+-- instead (nothing applied, `rustdrive migrate` can be retried), as the fenced move does.
+SET LOCAL lock_timeout = '10s';
+
 ALTER TABLE events ADD COLUMN moved_in boolean NOT NULL DEFAULT false;
 
 DO $$
