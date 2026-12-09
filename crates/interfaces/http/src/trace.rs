@@ -33,10 +33,24 @@ const PROBES: [&str; 2] = ["/healthz", "/readyz"];
 /// The path to record: the route template when a route matched (`/v1/s/{token}`), so no path
 /// parameter is ever recorded; otherwise the raw path with any public token segment redacted.
 fn loggable_path<B>(request: &Request<B>) -> String {
-    if let Some(matched) = request.extensions().get::<MatchedPath>() {
-        return matched.as_str().to_owned();
+    match matched_route(request) {
+        Some(route) => route.to_owned(),
+        None => redact_token_segment(request.uri().path()),
     }
-    redact_token_segment(request.uri().path())
+}
+
+fn matched_route<B>(request: &Request<B>) -> Option<&str> {
+    request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(MatchedPath::as_str)
+}
+
+/// The exported span name: method and route template. A request no route matched (scanners,
+/// 404s) is `<METHOD> unmatched`, so client text never names a span and names stay few.
+fn span_name<B>(request: &Request<B>) -> String {
+    let route = matched_route(request).unwrap_or("unmatched");
+    format!("{} {route}", request.method())
 }
 
 pub(crate) fn redact_token_segment(path: &str) -> String {
@@ -71,7 +85,7 @@ pub(crate) fn request_span(request: &Request<Body>) -> Span {
     let method = request.method();
     let span = tracing::info_span!(
         "request",
-        otel.name = %format!("{method} {path}"),
+        otel.name = %span_name(request),
         otel.kind = "server",
         otel.status_code = Empty,
         request_id = %id,
@@ -119,6 +133,29 @@ mod tests {
             "/v1/r/[redacted]/uploads"
         );
         assert_eq!(redact_token_segment("/v1/files/abc"), "/v1/files/abc");
+    }
+
+    #[tokio::test]
+    async fn spans_are_named_by_route_template_or_as_unmatched() {
+        use http_body_util::BodyExt as _;
+        use tower::ServiceExt as _;
+
+        // Inside a handler the request carries its `MatchedPath`, as in `TraceLayer`.
+        let app = axum::Router::new().route(
+            "/v1/s/{token}",
+            axum::routing::get(|request: Request<Body>| async move { span_name(&request) }),
+        );
+        let request = Request::get("/v1/s/secret-token")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, "GET /v1/s/{token}");
+
+        let unmatched = Request::post("/wp-admin/secret")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(span_name(&unmatched), "POST unmatched");
     }
 
     fn with_traceparent(trusted: bool) -> Request<Body> {
