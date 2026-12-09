@@ -43,6 +43,27 @@ class BudgetTest(unittest.TestCase):
         self.assertFalse(verdict.budget(None, empty, 0.001)["ok"])
 
 
+class RestartTest(unittest.TestCase):
+    ROLLOUT = {"fault": "rollout-api", "ok": True}
+
+    def test_a_rolling_restart_without_5xx_passes(self):
+        result = verdict.restart({"requests": 5000, "http_5xx": 0, "checks_failed": 2}, [self.ROLLOUT])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["failed_checks"], 2)
+
+    def test_a_single_5xx_fails(self):
+        self.assertFalse(verdict.restart({"requests": 5000, "http_5xx": 1}, [self.ROLLOUT])["ok"])
+
+    def test_the_rollout_must_have_run_and_completed(self):
+        load = {"requests": 5000, "http_5xx": 0}
+        self.assertFalse(verdict.restart(load, [])["ok"])
+        self.assertFalse(verdict.restart(load, [dict(self.ROLLOUT, ok=False)])["ok"])
+        self.assertFalse(verdict.restart(load, [{"fault": "kill-api", "ok": True}])["ok"])
+
+    def test_no_load_fails(self):
+        self.assertFalse(verdict.restart(None, [self.ROLLOUT])["ok"])
+
+
 class TimelineAndAuditTest(unittest.TestCase):
     def test_every_fault_must_have_gone_as_planned(self):
         self.assertTrue(verdict.timeline([{"fault": "kill-api", "ok": True}])["ok"])
