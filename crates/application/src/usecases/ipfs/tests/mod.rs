@@ -688,6 +688,7 @@ fn job_payloads_name_the_pin_and_the_poll() {
         last_error: None,
         created_at: Timestamp::UNIX_EPOCH,
         updated_at: Timestamp::UNIX_EPOCH,
+        traceparent: None,
     };
     let parsed = job_target(&job(json!({ "pin": pin.to_string() }))).unwrap();
     assert_eq!(parsed, (pin, None));

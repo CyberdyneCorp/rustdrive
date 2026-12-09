@@ -93,6 +93,7 @@ mod tests {
             last_error: None,
             created_at: Timestamp::UNIX_EPOCH,
             updated_at: Timestamp::UNIX_EPOCH,
+            traceparent: None,
         };
         let err = handler.run(&job).await.unwrap_err();
         assert!(err.retryable);

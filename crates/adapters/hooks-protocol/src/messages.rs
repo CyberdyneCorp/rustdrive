@@ -18,6 +18,10 @@ pub enum CallerMessage {
         trigger: WireTrigger,
         file: WireFile,
         limits: WireLimits,
+        /// The caller's W3C trace context (phase 7, S13), so the run joins the caller's trace.
+        /// Optional both ways: an older caller sends none and an older hooks role ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        traceparent: Option<String>,
     },
     /// The component's bytes, after `NeedComponent`: `size` bytes in `ComponentPart`s.
     Component { size: u64 },
@@ -245,6 +249,51 @@ mod tests {
             serde_json::from_str::<CallerMessage>(&text).unwrap(),
             fetched
         );
+    }
+
+    fn run(traceparent: Option<&str>) -> CallerMessage {
+        CallerMessage::Run {
+            sha256: "ab".repeat(32),
+            trigger: WireTrigger::PostCommit,
+            file: WireFile {
+                node_id: "n".into(),
+                version_id: "v".into(),
+                name: "a.txt".into(),
+                mime: "text/plain".into(),
+                size: 1,
+                path: "/a.txt".into(),
+            },
+            limits: WireLimits {
+                fuel: 1,
+                memory_bytes: 1,
+                budget_ms: 1,
+                max_read_bytes: 1,
+            },
+            traceparent: traceparent.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn the_run_traceparent_is_optional_both_ways() {
+        let tp = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+        let with = serde_json::to_value(run(Some(tp))).unwrap();
+        assert_eq!(with["traceparent"], tp);
+        let text = with.to_string();
+        assert_eq!(
+            serde_json::from_str::<CallerMessage>(&text).unwrap(),
+            run(Some(tp))
+        );
+        // A caller without trace context sends the frame of protocol version 1 unchanged.
+        let mut without = serde_json::to_value(run(None)).unwrap();
+        assert!(without.get("traceparent").is_none(), "{without}");
+        let text = without.to_string();
+        assert_eq!(
+            serde_json::from_str::<CallerMessage>(&text).unwrap(),
+            run(None)
+        );
+        // A hooks role reading an older frame, or a field it does not know, still parses it.
+        without["unknown"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<CallerMessage>(without).is_ok());
     }
 
     #[test]

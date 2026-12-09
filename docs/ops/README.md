@@ -8,7 +8,7 @@ Kubernetes installation, and load and chaos testing. Configuration keys are list
 | --- | --- |
 | [`scaling.md`](scaling.md) | Multi-node topology, singleton failover, the optional read replica and consistency tokens |
 | `gc.md` | Blob garbage collection: modes (`off`, `dry_run`, `enforce`), grace period, holds, the missing-object alert |
-| `observability.md` | Health and readiness, tracing, metrics, logs, Sentry, dashboards and alerts |
+| [`observability.md`](observability.md) | Health and readiness, tracing, metrics, logs, Sentry, dashboards and alerts |
 | `helm.md` | Installing the chart, sizing the reference deployment, upgrades |
 | `chaos.md` | The chaos harness and what it asserts |
 | `loadtest/README.md` | Running the k6 load scenarios and the 5 GB resumable upload test |

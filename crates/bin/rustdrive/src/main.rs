@@ -9,15 +9,9 @@ mod protocols;
 mod roles;
 mod runtime;
 mod sites;
+mod telemetry;
 mod wiring;
 mod worker;
-
-// TODO(phase 7, W2-TELEMETRY): delete these once `telemetry/` uses the crates. They are pinned
-// as one matching set (Cargo.toml) with the `observability.*` settings, ahead of the pipeline.
-use opentelemetry as _;
-use opentelemetry_otlp as _;
-use opentelemetry_sdk as _;
-use tracing_opentelemetry as _;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -102,18 +96,38 @@ fn main() -> ExitCode {
         Ok(c) => c,
         Err(err) => return fail(&err),
     };
-    logging::init(&config.log);
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(r) => r,
         Err(err) => return fail(&err),
     };
-    match runtime.block_on(run(config, cli.command)) {
+    // The span exporter runs on the runtime, so telemetry starts inside it.
+    let telemetry = {
+        let _entered = runtime.enter();
+        telemetry::init(&config, &service_name(&cli.command))
+    };
+    let telemetry = match telemetry {
+        Ok(t) => t,
+        Err(err) => return fail(&format!("{err:#}")),
+    };
+    let status = match runtime.block_on(run(config, cli.command)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             tracing::error!(error = %format!("{err:#}"), "exiting");
             let status = fail(&format!("{err:#}"));
             admin::audit::exit_status(&err).unwrap_or(status)
         }
+    };
+    telemetry.shutdown();
+    status
+}
+
+/// The `service.name` of traces and the `role` of log lines: the roles a `serve` runs, else the
+/// command.
+fn service_name(command: &Command) -> String {
+    match command {
+        Command::Serve { roles, .. } => roles.replace(' ', ""),
+        Command::Migrate => "migrate".into(),
+        _ => "admin".into(),
     }
 }
 

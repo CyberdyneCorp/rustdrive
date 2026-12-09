@@ -21,6 +21,7 @@ pub mod publishing;
 pub mod range;
 mod routes;
 mod state;
+mod trace;
 pub mod watch;
 
 use std::future::Future;
@@ -37,6 +38,7 @@ pub use error::{ApiError, ApiResult};
 pub use middleware::REQUEST_ID_HEADER;
 pub use openapi::{openapi, openapi_json};
 pub use state::{ApiState, AppState};
+pub use trace::TRACEPARENT_HEADER;
 
 /// The api role's router, with middleware applied. Page tokens are signed with a random
 /// per-process key, so they do not verify on other nodes or after a restart: for tests and

@@ -20,9 +20,12 @@ rustdrive-domain.workspace = true
 rustdrive-hooks-protocol.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "time"] }
+tracing.workspace = true
 
 [dev-dependencies]
 metrics-exporter-prometheus.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time"] }
+# tests/trace_context.rs: spans need a subscriber to exist.
+tracing-subscriber.workspace = true
 uuid.workspace = true

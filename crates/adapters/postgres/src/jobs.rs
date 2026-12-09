@@ -13,12 +13,15 @@
 //! - **Acknowledgements** (`heartbeat`, `succeed`, `fail`) only touch a job still `running`
 //!   under the caller's `worker` name, so a worker whose lease expired and was reclaimed cannot
 //!   overwrite the new holder's state.
+//! - **Trace context** (phase 7, S13): `enqueue` stores the current span's `traceparent`, so the
+//!   worker that runs the job continues the request's trace.
 
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::JobQueue;
 use rustdrive_application::ports::job_queue::{Claim, Job, JobKey, JobState, NewJob};
 use rustdrive_application::ports::page::{Page, PageCursor, PageRequest};
+use rustdrive_application::trace_context;
 use rustdrive_domain::{JobId, TenantId, Timestamp};
 use serde_json::Value;
 use uuid::Uuid;
@@ -42,6 +45,7 @@ struct JobRow {
     last_error: Option<String>,
     created_at: Timestamp,
     updated_at: Timestamp,
+    traceparent: Option<String>,
 }
 
 impl TryFrom<JobRow> for Job {
@@ -62,6 +66,7 @@ impl TryFrom<JobRow> for Job {
             last_error: row.last_error,
             created_at: row.created_at,
             updated_at: row.updated_at,
+            traceparent: row.traceparent,
         })
     }
 }
@@ -119,8 +124,8 @@ impl PgTx {
     ) -> Result<Option<JobId>, AppError> {
         let id = sqlx::query_scalar!(
             r#"INSERT INTO jobs (tenant_id, id, kind, payload, max_attempts, run_at, dedup_key,
-                                 created_at, updated_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+                                 created_at, updated_at, traceparent)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9)
                ON CONFLICT (tenant_id, kind, dedup_key)
                    WHERE dedup_key IS NOT NULL AND state IN ('queued', 'running')
                    DO NOTHING
@@ -133,6 +138,8 @@ impl PgTx {
             job.run_at,
             job.dedup_key,
             now,
+            // Well formed only: the column's `CHECK` must never fail a commit over telemetry.
+            trace_context::current_valid(),
         )
         .fetch_optional(self.conn())
         .await
@@ -249,7 +256,8 @@ impl JobQueue for PgTx {
                WHERE jobs.tenant_id = next.tenant_id AND jobs.id = next.id
                RETURNING jobs.tenant_id, jobs.id, jobs.kind, jobs.payload, jobs.state,
                          jobs.attempts, jobs.max_attempts, jobs.run_at, jobs.locked_by,
-                         jobs.locked_until, jobs.last_error, jobs.created_at, jobs.updated_at"#,
+                         jobs.locked_until, jobs.last_error, jobs.created_at, jobs.updated_at,
+                         jobs.traceparent"#,
             &kinds,
             &caps,
             claim.now,
@@ -352,7 +360,7 @@ impl JobQueue for PgTx {
         let rows = sqlx::query_as!(
             JobRow,
             r#"SELECT tenant_id, id, kind, payload, state, attempts, max_attempts, run_at,
-                      locked_by, locked_until, last_error, created_at, updated_at
+                      locked_by, locked_until, last_error, created_at, updated_at, traceparent
                FROM jobs
                WHERE tenant_id = $1 AND state = $2
                  AND ($3::text IS NULL OR kind = $3)
@@ -393,7 +401,8 @@ impl JobQueue for PgTx {
             r#"UPDATE jobs SET state = 'queued', attempts = 0, run_at = $3, updated_at = $3
                WHERE tenant_id = $1 AND id = $2 AND state = 'dead'
                RETURNING tenant_id, id, kind, payload, state, attempts, max_attempts, run_at,
-                         locked_by, locked_until, last_error, created_at, updated_at"#,
+                         locked_by, locked_until, last_error, created_at, updated_at,
+                         traceparent"#,
             tenant.as_uuid(),
             id.as_uuid(),
             now,

@@ -53,8 +53,13 @@ opentelemetry_sdk.workspace = true
 opentelemetry-otlp.workspace = true
 tracing-opentelemetry.workspace = true
 sentry.workspace = true
+# The OTLP exporter's HTTP client (no proxy environment).
+reqwest.workspace = true
 
 [dev-dependencies]
+# The trace test's in-test OTLP/HTTP collector decodes what the node exports.
+opentelemetry-proto.workspace = true
+prost.workspace = true
 # The test issuer (tests/support/issuer.rs): RSA keys and JWT encoding, versions already locked.
 aws-lc-rs = "1.19.0"
 axum.workspace = true
