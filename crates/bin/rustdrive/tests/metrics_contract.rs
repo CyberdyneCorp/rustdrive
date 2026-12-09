@@ -2,8 +2,7 @@
 //! decisions S2 and S12).
 //!
 //! - An `api,worker` node exposes on `/metrics` every metric `deploy/observability/metrics.yaml`
-//!   lists for those roles, without a `condition`, owned by a stream that has landed
-//!   ([`LANDED`]; each wave-2 stream adds its owner, the exit gate makes it every owner).
+//!   lists for those roles without a `condition`, whatever its owner.
 //! - A download through the API raises `rustdrive_download_bytes_total{interface="api"}` by at
 //!   least its size: 4 MiB here, 1 GiB in the ignored variant (`RUSTDRIVE_METRICS_DOWNLOAD_BYTES`
 //!   overrides it).
@@ -30,20 +29,16 @@ use support::node::{Cluster, Node, TestDatabase};
 
 const CONTRACT: &str = include_str!("../../../../deploy/observability/metrics.yaml");
 
-/// Owners whose metrics are recorded on this branch.
-const LANDED: &[&str] = &["phase-5", "W2-METRICS", "W2-GC-HOLDS"];
-
 /// One metric of the contract, as far as this test needs it.
 #[derive(Debug, Default)]
 struct Metric {
     name: String,
     roles: Vec<String>,
-    owner: String,
     conditional: bool,
 }
 
 /// The `metrics:` list of the contract. A small line reader: every entry starts with
-/// `  - name:` and its `roles`, `owner` and `condition` keys are one-line values.
+/// `  - name:` and its `roles` and `condition` keys are one-line values.
 fn contract() -> Vec<Metric> {
     let mut metrics: Vec<Metric> = Vec::new();
     for line in CONTRACT.lines() {
@@ -60,8 +55,6 @@ fn contract() -> Vec<Metric> {
         if let Some(roles) = line.strip_prefix("roles:") {
             let roles = roles.trim().trim_start_matches('[').trim_end_matches(']');
             metric.roles = roles.split(',').map(|r| r.trim().to_owned()).collect();
-        } else if let Some(owner) = line.strip_prefix("owner:") {
-            owner.trim().clone_into(&mut metric.owner);
         } else if line.starts_with("condition:") {
             metric.conditional = true;
         }
@@ -74,7 +67,7 @@ fn expected(roles: &[&str]) -> BTreeSet<String> {
     contract()
         .into_iter()
         .filter(|m| m.roles.iter().any(|r| roles.contains(&r.as_str())))
-        .filter(|m| !m.conditional && LANDED.contains(&m.owner.as_str()))
+        .filter(|m| !m.conditional)
         .map(|m| m.name)
         .collect()
 }
@@ -214,6 +207,34 @@ async fn upload(client: &Client, size: u64) -> Uuid {
         file = stored.file_id.or(file);
     }
     file.expect("the last chunk commits the file")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sites_node_exposes_every_contract_metric_of_its_role() {
+    let Some(mut env) = Env::new().await else {
+        return;
+    };
+    env.cluster
+        .set("RUSTDRIVE_SITES__DOMAIN", "sites.localhost");
+    // Waiting for it to be ready sends requests through its router.
+    let node = env.cluster.start_sites().await;
+    let text = node.scrape().await;
+    let missing: Vec<_> = expected(&["sites"])
+        .difference(&exposed(&text))
+        .cloned()
+        .collect();
+    assert!(missing.is_empty(), "missing {missing:?} in\n{text}");
+    assert!(
+        text.contains(r#"role="sites""#),
+        "requests carry the sites role"
+    );
+    assert_eq!(
+        value(
+            &text,
+            r#"rustdrive_download_bytes_total{interface="sites"}"#
+        ),
+        Some(0.0)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

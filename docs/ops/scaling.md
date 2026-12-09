@@ -47,6 +47,9 @@ Nothing another node needs. Any node may serve any request:
 - **Caches.** The only cache is the ReBAC decision cache. Each node drops affected entries when
   an event commits on any node (the `rustdrive_events` `NOTIFY` bus), within 2 seconds
   ([../authz.md](../authz.md#decision-cache)). There is no metadata cache.
+  `crates/bin/rustdrive/tests/revocation_under_load.rs` revokes a grant through one API node
+  while listing load runs on two, over a live Pyloros: the other node refuses the grantee within
+  2 seconds, and the load meets no 5xx.
 - **Change streams.** `GET /v1/changes/watch` resumes on another node with `Last-Event-ID`.
 - **WebDAV locks and S3 multipart uploads** are rows, so any `dav` or `s3` node continues them.
 
@@ -81,7 +84,13 @@ Workers claim jobs with `FOR UPDATE SKIP LOCKED` and a lease (`jobs.lease_second
 every third of the lease. When a worker dies, its job is claimable again once the lease expires
 and runs on another worker; handlers are idempotent. Caps per kind hold across the cluster.
 Dead-lettered jobs are listed and requeued through `GET /v1/admin/jobs` and
-`POST /v1/admin/jobs/{jobId}/requeue` (permission `drive.admin.jobs`).
+`POST /v1/admin/jobs/{jobId}/requeue` (permission `drive.admin.jobs`) on any API node; a member
+gets 403. `crates/bin/rustdrive/tests/jobs_nodes.rs` checks this across processes: a worker
+killed with `SIGKILL` mid-job, the job claimed by another worker no earlier than the dead
+worker's lease end; a worker killed after its effect committed and before it acknowledged the job
+(the effect and the acknowledgement are separate transactions), the job rerun after the lease
+without applying the effect a second time; and a job whose attempts all fail dead-lettered,
+listed and requeued on another API node.
 
 ### Rolling restarts
 
@@ -116,7 +125,9 @@ listings and metadata from a streaming replica:
 
 | Reads from the replica | Always on the primary |
 | --- | --- |
-| `GET /v1/files/{fileId}` (with `fields=metadata` too), `GET /v1/files?parentId=...` (live or trashed children), `GET /v1/trash`, `GET /v1/shared-with-me`, `GET /v1/files/{fileId}/metadata/{namespace}` | Every write; every authorization check (the decision is made before the read, through the authorization port); search (`GET /v1/files?q=...`); versions; everything served by `s3`, `dav`, `mcp`, `sites` and `worker`; any read after the request's own write |
+| `GET /v1/files/{fileId}` (with `fields=metadata` too), `GET /v1/files?parentId=...` (live or trashed children), `GET /v1/trash`, `GET /v1/shared-with-me`, `GET /v1/files/{fileId}/metadata/{namespace}` | Every write; every authorization check (the decision is made before the read, through the authorization port); search (`GET /v1/files?q=...`); versions; everything served by `s3`, `dav`, `mcp`, `sites` and `worker` (except `audit.verify`'s chain reads, below); any read after the request's own write |
+
+The worker's `audit.verify` singleton also reads the audit chains on the replica when `database.replica_url` is set. A run that passes there stands; a failure or an error there is checked again on the primary, so replication lag never raises an audit alert ([periodic verification](../audit.md#periodic-verification)).
 
 Replica sessions are read-only (`default_transaction_read_only`), and the replica is a hot
 standby, so a write sent there by mistake fails rather than diverging. A replica that cannot be

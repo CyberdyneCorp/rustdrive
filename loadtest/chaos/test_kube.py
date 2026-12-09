@@ -40,7 +40,7 @@ class KubeFaultsTest(unittest.TestCase):
         self.state = self.work / "state.json"
         bin_dir = self.work / "bin"
         bin_dir.mkdir()
-        for tool in ("kubectl", "docker"):
+        for tool in ("kubectl", "docker", "helm"):
             shim = bin_dir / tool
             shim.write_text(f'#!/bin/sh\nexec python3 "{HERE / "fake_kube.py"}" "{self.state}" {tool} "$@"\n')
             shim.chmod(0o755)
@@ -55,6 +55,7 @@ class KubeFaultsTest(unittest.TestCase):
             CHAOS_EVENTS=str(self.work / "events.jsonl"),
             CHAOS_RECOVERY_SECONDS="5",
             CHAOS_PARTITION_SECONDS="0",
+            CHAOS_UPGRADE_TAG="next",
         )
 
     def run_fault(self, fault, state=None):
@@ -131,6 +132,28 @@ class KubeFaultsTest(unittest.TestCase):
         events, after = self.run_fault("rollout", state)
         self.assertEqual((events[0]["fault"], events[0]["ok"]), ("rollout-api", False))
         self.assertEqual(after["log"], [])
+
+    def upgraded(self, migrated_at, pods_at="2099-01-01T00:00:10Z"):
+        state = cluster()
+        state.update(migrated_at=migrated_at, pods_at=pods_at)
+        events, after = self.run_fault("upgrade", state)
+        return events[0], after
+
+    def test_the_upgrade_moves_the_api_pods_to_the_new_tag_after_the_migration(self):
+        event, state = self.upgraded("2099-01-01T00:00:05Z")
+        self.assertEqual((event["fault"], event["ok"], event["tag"]), ("rollout-upgrade", True, "next"))
+        self.assertEqual((event["migrated_at"], event["first_pod_at"]), ("2099-01-01T00:00:05Z", "2099-01-01T00:00:10Z"))
+        self.assertEqual(state["log"], ["helm upgrade rustdrive image.tag=next"])
+        images = {p.get("image") for p in state["pods"] if p["labels"].get("app.kubernetes.io/component") == "api"}
+        self.assertEqual(images, {"rustdrive:next"})
+
+    def test_a_pod_started_before_the_migration_completed_fails_the_upgrade(self):
+        event, _ = self.upgraded("2099-01-01T00:00:15Z")
+        self.assertFalse(event["ok"])
+
+    def test_an_upgrade_without_a_completed_migration_fails(self):
+        event, _ = self.upgraded(None)
+        self.assertEqual((event["ok"], event["migrated_at"]), (False, "none"))
 
     def test_no_eligible_node_fails_the_partition_and_pauses_nothing(self):
         state = cluster()

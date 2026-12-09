@@ -164,10 +164,10 @@ dashboards and alerts may name only metrics listed there (`scripts/check_metrics
 
 | Metric | Type | Labels | Roles |
 | --- | --- | --- | --- |
-| `rustdrive_http_requests_total` | counter | `role`, `route`, `method`, `status_class` | api, s3, dav, mcp |
-| `rustdrive_http_request_duration_seconds` | histogram | `role`, `route`, `method` | api, s3, dav, mcp |
+| `rustdrive_http_requests_total` | counter | `role`, `route`, `method`, `status_class` | api, s3, dav, mcp, sites |
+| `rustdrive_http_request_duration_seconds` | histogram | `role`, `route`, `method` | api, s3, dav, mcp, sites |
 | `rustdrive_upload_bytes_total` | counter | `interface` | api, s3, dav, mcp |
-| `rustdrive_download_bytes_total` | counter | `interface` | api, s3, dav, mcp |
+| `rustdrive_download_bytes_total` | counter | `interface` | api, s3, dav, mcp, sites |
 | `rustdrive_jobs_ready` | gauge | `kind` | worker |
 | `rustdrive_jobs_oldest_ready_seconds` | gauge | `kind` | worker |
 | `rustdrive_jobs_running` | gauge | `kind` | worker |
@@ -194,7 +194,7 @@ dashboards and alerts may name only metrics listed there (`scripts/check_metrics
 | `rustdrive_db_pool_connections` | gauge | `pool`, `state` | api, s3, dav, mcp, worker |
 | `rustdrive_ready` | gauge | `dependency` | every role |
 | `rustdrive_audit_verify_failures_total` | counter | `reason` | worker |
-| `rustdrive_replica_reads_total` | counter | `target` | api |
+| `rustdrive_replica_reads_total` | counter | `target` | api with `database.replica_url` |
 
 Throughput counters count plaintext bytes through the encrypting and decrypting streams of the
 node that served the transfer, by `interface` (`api`, `share`, `s3`, `dav`, `mcp`, `sites`). Queue

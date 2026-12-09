@@ -6,9 +6,10 @@
 //! failed run is logged and counted in `rustdrive_audit_verify_failures_total{reason}`; a
 //! tenant that could not be verified (an error, not a verdict) is logged as a warning.
 //!
-//! S14 reads the chain over the read pool. Until W2-REPLICA's pool is wired here the chain is
-//! read over the primary (tracked in the phase-7 tasks, 1.5); the progress rows and the
-//! `audit.verify_failed` events stay on the primary either way.
+//! With `database.replica_url` set, the chain is read over the replica first (S14, task 1.9):
+//! a run that passes there stands, and a failure or error there is checked again on the
+//! primary, so replication lag never raises an alert. The progress rows and the
+//! `audit.verify_failed` events stay on the primary.
 
 use std::sync::Arc;
 
@@ -34,7 +35,7 @@ pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> a
 }
 
 fn verifier(config: &Config, db: &Database) -> PeriodicVerify {
-    PeriodicVerify::new(PeriodicVerifyPorts {
+    let verify = PeriodicVerify::new(PeriodicVerifyPorts {
         audit: Arc::new(PgAuditLog::new(db)),
         kms: super::kms::kms(config),
         uow: super::postgres::unit_of_work(db),
@@ -42,7 +43,11 @@ fn verifier(config: &Config, db: &Database) -> PeriodicVerify {
         failures: Arc::new(FailureMetrics::new()),
         clock: Arc::new(SystemClock),
         policy: config.audit_verify_policy(),
-    })
+    });
+    match db.replica() {
+        Some(replica) => verify.reading_from(Arc::new(PgAuditLog::on_replica(replica))),
+        None => verify,
+    }
 }
 
 /// Logs a failed run and counts it in [`FAILURES`].

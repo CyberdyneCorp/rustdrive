@@ -1,7 +1,9 @@
 # Helm values for a chaos run, layered over the chart's ci/reference.yaml (3 api, 2 worker pods):
 #
 #   helm install rustdrive deploy/helm/rustdrive -f deploy/helm/rustdrive/ci/reference.yaml \
-#     -f loadtest/chaos/values.yaml
+#     -f deploy/kind/helm/values.yaml -f loadtest/chaos/values.yaml \
+#     --set-string config.identity.issuer=$RUSTDRIVE_KIND_ISSUER \
+#     --set-string config.authz.pyloros.url=$RUSTDRIVE_KIND_ISSUER
 #
 # Test settings only; never deploy them.
 config:
@@ -17,13 +19,15 @@ config:
   # The test issuer answers the role read (an admin's drive.webhooks.manage) in place of Pyloros,
   # as in tests/events/lib.sh; the client ID must be `rustdrive-test`
   # (crates/bin/rustdrive/tests/support/issuer.rs), and its tokens carry the audience
-  # `rustdrive-api`.
+  # `rustdrive-api`. Its URL (the control-plane node's address, deploy/kind/test-issuer.yaml) is
+  # known only once it runs: install with
+  # `--set-string config.identity.issuer=$RUSTDRIVE_KIND_ISSUER` and
+  # `--set-string config.authz.pyloros.url=$RUSTDRIVE_KIND_ISSUER` (.compat/kind/env).
   identity:
     audience: rustdrive-api
     roles_client_id: rustdrive-test
   authz:
     pyloros:
-      url: http://test-issuer:9000
       client_id: chaos
 
 secrets:

@@ -2,9 +2,11 @@ name: Nightly
 
 # Checks too slow for every pull request. Task 14.1: a 5 GiB resumable upload through two API
 # nodes on one PostgreSQL and one RustFS, with node 1 killed mid-chunk and node 2 finishing the
-# upload (crates/bin/rustdrive/tests/resumable_5gb.rs). Phase-3 task 6.6: the search latency
-# budget on a 1,000,000-node tenant (crates/bin/rustdrive/tests/search_perf.rs; ci.yml runs it
-# with 100,000 nodes).
+# upload (crates/bin/rustdrive/tests/resumable_5gb.rs). Phase-7 task 3.4, in the same job: a
+# 1 GiB download through an API node raises rustdrive_download_bytes_total{interface="api"} by at
+# least 1 GiB (crates/bin/rustdrive/tests/metrics_contract.rs). Phase-3 task 6.6: the search
+# latency budget on a 1,000,000-node tenant (crates/bin/rustdrive/tests/search_perf.rs; ci.yml
+# runs it with 100,000 nodes).
 
 on:
   schedule:
@@ -74,6 +76,10 @@ jobs:
         run: >-
           cargo test --locked --release -p rustdrive --test resumable_5gb --
           --ignored --exact resumable_upload_finishes_on_another_node_after_a_kill --nocapture
+      - name: A 1 GiB download counts in the api throughput series (task 3.4)
+        run: >-
+          cargo test --locked --release -p rustdrive --test metrics_contract --
+          --ignored --exact a_one_gib_download_raises_the_api_series_by_one_gib --nocapture
       - name: Disk and RustFS logs
         if: failure()
         run: |
@@ -130,5 +136,5 @@ jobs:
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "Failed again: $RUN_URL"
           else
-            gh issue create --title "$title" --body "A nightly check (the task 14.1 resumable upload, crates/bin/rustdrive/tests/resumable_5gb.rs, or the search latency budget, crates/bin/rustdrive/tests/search_perf.rs) failed: $RUN_URL"
+            gh issue create --title "$title" --body "A nightly check (the task 14.1 resumable upload, crates/bin/rustdrive/tests/resumable_5gb.rs, the 1 GiB download counter, crates/bin/rustdrive/tests/metrics_contract.rs, or the search latency budget, crates/bin/rustdrive/tests/search_perf.rs) failed: $RUN_URL"
           fi

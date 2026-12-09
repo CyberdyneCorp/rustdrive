@@ -204,6 +204,8 @@ enum Sweep {
 #[derive(Debug)]
 pub struct PeriodicVerify {
     ports: PeriodicVerifyPorts,
+    /// The chain on the read pool, tried before [`PeriodicVerifyPorts::audit`].
+    replica: Option<Arc<dyn AuditLog>>,
     /// When this process last finished a full sweep; `None` before its first, so a new holder
     /// (a restart, a leader change) starts with one.
     last_full: Mutex<Option<Timestamp>>,
@@ -213,8 +215,16 @@ impl PeriodicVerify {
     pub const fn new(ports: PeriodicVerifyPorts) -> Self {
         Self {
             ports,
+            replica: None,
             last_full: Mutex::new(None),
         }
+    }
+
+    /// Reads the chain from `replica` first; failures there are checked on the primary.
+    #[must_use]
+    pub fn reading_from(mut self, replica: Arc<dyn AuditLog>) -> Self {
+        self.replica = Some(replica);
+        self
     }
 
     fn sweep_due(&self, now: Timestamp) -> Sweep {
@@ -239,13 +249,13 @@ impl PeriodicVerify {
             Sweep::Full => 1,
             Sweep::Incremental => current.verified_seq.max(1),
         };
-        // Read before `verify_chain` reads its own: checkpoints are append-only, so the run
-        // checks every one of these up to the last entry it verifies, and only those may
-        // become the next position.
-        let checkpoints = self.ports.audit.checkpoints(current.tenant, from).await?;
-        let outcome = match self.position_broken(current, &checkpoints).await? {
-            Some(broken) => Err(broken),
-            None => self.run(current, from, &checkpoints, now).await?,
+        let on_replica = match &self.replica {
+            Some(replica) => Some(self.check(&**replica, current, from, now).await),
+            None => None,
+        };
+        let outcome = match on_replica {
+            Some(Ok(Ok(next))) => Ok(next),
+            _ => self.check(&*self.ports.audit, current, from, now).await?,
         };
         match outcome {
             Ok(next) => {
@@ -256,45 +266,35 @@ impl PeriodicVerify {
         }
     }
 
-    /// The entry at the recorded position must still be there with the recorded hash, and a
-    /// checkpoint at it must sign that hash (the run then checks the signature).
-    async fn position_broken(
+    /// Verifies the chain `audit` reads from `from` on: the next position, or what broke.
+    async fn check(
         &self,
+        audit: &dyn AuditLog,
         current: &VerifyProgress,
-        checkpoints: &[Checkpoint],
-    ) -> Result<Option<Broken>, AppError> {
-        let Some(hash) = &current.verified_hash else {
-            return Ok(None);
-        };
-        let seq = current.verified_seq;
-        let page = PageRequest::first(1);
-        let found = self.ports.audit.entries(current.tenant, seq, &page).await?;
-        let found = found.items.into_iter().find(|e| e.seq == seq);
-        Ok(match found {
-            None => Some(Broken {
-                seq,
-                reason: FailureReason::Missing,
-                detail: format!("verified entry {seq} is missing"),
-            }),
-            Some(entry) if entry.entry_hash != *hash => Some(Broken {
-                seq,
-                reason: FailureReason::Hash,
-                detail: format!("entry {seq} changed after it was verified"),
-            }),
-            Some(_) => unsigned_position(seq, hash, checkpoints),
-        })
+        from: i64,
+        now: Timestamp,
+    ) -> Result<Result<VerifyProgress, Broken>, AppError> {
+        // Read before `verify_chain` reads its own: checkpoints are append-only, so the run
+        // checks every one of these up to the last entry it verifies, and only those may
+        // become the next position.
+        let checkpoints = audit.checkpoints(current.tenant, from).await?;
+        match position_broken(audit, current, &checkpoints).await? {
+            Some(broken) => Ok(Err(broken)),
+            None => self.run(audit, current, from, &checkpoints, now).await,
+        }
     }
 
     /// Verifies from `from` on; the next position on success.
     async fn run(
         &self,
+        audit: &dyn AuditLog,
         current: &VerifyProgress,
         from: i64,
         checkpoints: &[Checkpoint],
         now: Timestamp,
     ) -> Result<Result<VerifyProgress, Broken>, AppError> {
         let p = &self.ports;
-        let report = verify_chain(&*p.audit, &*p.kms, &p.policy, current.tenant, from, now).await?;
+        let report = verify_chain(audit, &*p.kms, &p.policy, current.tenant, from, now).await?;
         if let Some(seq) = report.first_failed_seq {
             let detail = report.reason.unwrap_or_default();
             let reason = FailureReason::of_report(&detail);
@@ -347,6 +347,35 @@ impl PeriodicVerify {
         tx.events().append(&event).await?;
         tx.commit().await
     }
+}
+
+/// The entry at the recorded position must still be there with the recorded hash, and a
+/// checkpoint at it must sign that hash (the run then checks the signature).
+async fn position_broken(
+    audit: &dyn AuditLog,
+    current: &VerifyProgress,
+    checkpoints: &[Checkpoint],
+) -> Result<Option<Broken>, AppError> {
+    let Some(hash) = &current.verified_hash else {
+        return Ok(None);
+    };
+    let seq = current.verified_seq;
+    let page = PageRequest::first(1);
+    let found = audit.entries(current.tenant, seq, &page).await?;
+    let found = found.items.into_iter().find(|e| e.seq == seq);
+    Ok(match found {
+        None => Some(Broken {
+            seq,
+            reason: FailureReason::Missing,
+            detail: format!("verified entry {seq} is missing"),
+        }),
+        Some(entry) if entry.entry_hash != *hash => Some(Broken {
+            seq,
+            reason: FailureReason::Hash,
+            detail: format!("entry {seq} changed after it was verified"),
+        }),
+        Some(_) => unsigned_position(seq, hash, checkpoints),
+    })
 }
 
 /// A failure unless a checkpoint at the position signs the recorded hash.
