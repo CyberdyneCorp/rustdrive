@@ -14,16 +14,25 @@
 //! - **Shutdown**: on stop the worker claims nothing more, lets running jobs and ticks finish
 //!   (bounded by the runtime's drain period), then releases its singleton locks so another node
 //!   takes over at once. A job cut off by the drain deadline is reclaimed after its lease.
+//! - **Shards** (phase 8, T11): a worker runs one [`ShardRuntime`] per shard it serves
+//!   (`worker.shards`, every shard by default): the shard's job runner, its singletons on its
+//!   own lock pool and its audit chain writer. Advisory locks live in each shard's database, so
+//!   the singletons keep their names and each shard elects its own holders. The runtimes are
+//!   independent: a shard that is down fails its own claims and ticks, which are retried at
+//!   the poll interval, while the others keep ticking. Catalog singletons run once per
+//!   installation on the catalog's lock ([`CatalogRuntime`]).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_application::AppError;
-use rustdrive_application::jobs::{Finished, JobError, JobRunner, SingletonRunner};
+use rustdrive_application::jobs::{Finished, JobError, JobRunner, SingletonRunner, SingletonTask};
 use rustdrive_application::ports::SingletonLock;
 use rustdrive_application::ports::job_queue::{Job, JobKey};
+use rustdrive_domain::shard::ShardId;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tracing::Instrument;
 
 /// How the job loop paces itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +77,55 @@ impl Hold {
             std::future::pending::<()>().await;
         }
     }
+}
+
+/// One shard's background work.
+#[derive(Debug)]
+pub struct ShardRuntime {
+    pub shard: ShardId,
+    /// The shard's job runner, with its registered singletons.
+    pub runner: Arc<JobRunner>,
+    /// The shard's singleton locks.
+    pub lock: Arc<dyn SingletonLock>,
+    /// The shard's audit chain writer (`audit.writer`), on `lock`.
+    pub writer: SingletonRunner,
+}
+
+/// The installation-wide singletons, on the catalog's lock.
+#[derive(Debug)]
+pub struct CatalogRuntime {
+    pub lock: Arc<dyn SingletonLock>,
+    pub tasks: Vec<Arc<dyn SingletonTask>>,
+}
+
+/// Runs every shard's runtime and the catalog's singletons until `stop` turns true, then
+/// drains each. `hold` applies to every shard.
+pub async fn run_shards(
+    shards: Vec<ShardRuntime>,
+    catalog: Option<CatalogRuntime>,
+    settings: LoopSettings,
+    hold: &Hold,
+    stop: &watch::Receiver<bool>,
+) {
+    let mut runtimes = JoinSet::new();
+    for shard in shards {
+        let span = tracing::info_span!("shard", shard = %shard.shard);
+        let (hold, stop) = (hold.clone(), stop.clone());
+        let work = async move {
+            tokio::join!(
+                run(shard.runner, shard.lock, settings, hold, stop.clone()),
+                run_singleton(shard.writer, Hold::none(), stop),
+            );
+        };
+        runtimes.spawn(work.instrument(span));
+    }
+    if let Some(catalog) = catalog {
+        for task in catalog.tasks {
+            let singleton = SingletonRunner::new(catalog.lock.clone(), task);
+            runtimes.spawn(run_singleton(singleton, hold.clone(), stop.clone()));
+        }
+    }
+    while runtimes.join_next().await.is_some() {}
 }
 
 /// Runs jobs and singletons until `stop` turns true, then drains.
@@ -656,5 +714,144 @@ mod tests {
         lift.send(false).unwrap();
         assert!(hold.admits("ipfs.pin"));
         assert!(Hold::none().admits("ipfs.pin"));
+    }
+
+    /// A shard's runtime over `uow` (its database) and `lock` (its advisory locks), with a
+    /// `trash.purge` instance of its own and job kind `k`.
+    fn shard_runtime(
+        id: &str,
+        (world, uow): (&FakeWorld, Arc<dyn UnitOfWork>),
+        lock: &Arc<dyn SingletonLock>,
+        node: &str,
+    ) -> (ShardRuntime, Arc<CountingTask>, Arc<RecordingHandler>) {
+        let purge = Arc::new(CountingTask::new("trash.purge"));
+        let jobs = Arc::new(RecordingHandler::new("k"));
+        let mut registry = registry(&jobs, 1);
+        registry.register_singleton(purge.clone()).unwrap();
+        let audit = Arc::new(CountingTask::new("audit.writer"));
+        let settings = WorkerSettings {
+            worker_id: node.into(),
+            lease: Duration::from_secs(30),
+            backoff: Backoff::default(),
+        };
+        let runner = JobRunner::new(uow, world.clock.clone(), Arc::new(registry), settings);
+        let runtime = ShardRuntime {
+            shard: ShardId::parse(id).unwrap(),
+            runner: Arc::new(runner),
+            lock: lock.clone(),
+            writer: SingletonRunner::new(lock.clone(), audit),
+        };
+        (runtime, purge, jobs)
+    }
+
+    /// Two worker nodes serving `s0` and `s1`: each shard's singleton runs on one node only,
+    /// elected on that shard's own locks (phase 8, T11).
+    #[tokio::test]
+    async fn each_shard_elects_one_holder_per_singleton() {
+        let worlds = [FakeWorld::new(), FakeWorld::new()];
+        let locks: [Arc<dyn SingletonLock>; 2] = [
+            Arc::new(FakeSingletonLock::default()),
+            Arc::new(FakeSingletonLock::default()),
+        ];
+        let (stop_tx, stop) = watch::channel(false);
+        let mut purges = Vec::new();
+        let mut nodes = Vec::new();
+        for node in ["n0", "n1"] {
+            let mut runtimes = Vec::new();
+            for (n, id) in ["s0", "s1"].into_iter().enumerate() {
+                let world = (&worlds[n], worlds[n].uow.clone() as Arc<dyn UnitOfWork>);
+                let (runtime, purge, _) = shard_runtime(id, world, &locks[n], node);
+                purges.push((id, purge));
+                runtimes.push(runtime);
+            }
+            let stop = stop.clone();
+            nodes.push(tokio::spawn(async move {
+                run_shards(runtimes, None, FAST, &Hold::none(), &stop).await;
+            }));
+        }
+        let ticking = |id: &str| {
+            purges
+                .iter()
+                .filter(|(s, p)| *s == id && p.ticks() > 0)
+                .count()
+        };
+        until("both shards to tick", async || {
+            ticking("s0") > 0 && ticking("s1") > 0
+        })
+        .await;
+        assert_eq!(
+            (ticking("s0"), ticking("s1")),
+            (1, 1),
+            "one holder per shard"
+        );
+        stop_tx.send(true).unwrap();
+        for node in nodes {
+            node.await.unwrap();
+        }
+    }
+
+    /// A lock that cannot reach its database.
+    #[derive(Debug)]
+    struct DownLock;
+
+    #[async_trait::async_trait]
+    impl SingletonLock for DownLock {
+        async fn try_acquire(
+            &self,
+            _name: &str,
+        ) -> Result<
+            Option<Box<dyn rustdrive_application::ports::singleton_lock::SingletonGuard>>,
+            AppError,
+        > {
+            Err(AppError::unavailable("the database is unavailable"))
+        }
+    }
+
+    /// `s1` down: `s0`'s jobs and singletons keep running (T23).
+    #[tokio::test]
+    async fn a_shard_that_is_down_does_not_stop_the_others() {
+        let (up, down) = (FakeWorld::new(), FakeWorld::new());
+        enqueue(&up, "k", 3).await;
+        enqueue(&down, "k", 3).await;
+        let up_lock: Arc<dyn SingletonLock> = Arc::new(FakeSingletonLock::default());
+        let (s0, purge0, jobs0) = shard_runtime("s0", (&up, up.uow.clone()), &up_lock, "n0");
+        let down_lock: Arc<dyn SingletonLock> = Arc::new(DownLock);
+        let unreachable = Arc::new(Flaky {
+            inner: down.uow.clone(),
+            down: AtomicBool::new(true),
+        });
+        let (s1, purge1, jobs1) = shard_runtime("s1", (&down, unreachable), &down_lock, "n0");
+        let (stop_tx, stop) = watch::channel(false);
+        let node = tokio::spawn(async move {
+            run_shards(vec![s0, s1], None, FAST, &Hold::none(), &stop).await;
+        });
+        until("s0 to work", async || {
+            jobs0.runs() == 1 && purge0.ticks() > 0
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!((jobs1.runs(), purge1.ticks()), (0, 0), "s1 is down");
+        stop_tx.send(true).unwrap();
+        node.await.unwrap();
+    }
+
+    /// Catalog singletons run on the catalog's lock, once per installation.
+    #[tokio::test]
+    async fn catalog_singletons_tick_on_the_catalog_lock() {
+        let lock: Arc<dyn SingletonLock> = Arc::new(FakeSingletonLock::default());
+        let task = Arc::new(CountingTask::new("catalog.routes_reconcile"));
+        let catalog = CatalogRuntime {
+            lock: lock.clone(),
+            tasks: vec![task.clone()],
+        };
+        let (stop_tx, stop) = watch::channel(false);
+        let node = tokio::spawn(async move {
+            run_shards(Vec::new(), Some(catalog), FAST, &Hold::none(), &stop).await;
+        });
+        until("the catalog task to tick", async || task.ticks() > 0).await;
+        let taken = lock.try_acquire("catalog.routes_reconcile").await.unwrap();
+        assert!(taken.is_none(), "held by the catalog runtime");
+        stop_tx.send(true).unwrap();
+        node.await.unwrap();
     }
 }

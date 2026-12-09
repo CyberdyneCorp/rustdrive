@@ -1,8 +1,16 @@
-//! Read replicas and consistency tokens (phase 7, decision S7; docs/ops/scaling.md).
+//! Read replicas and consistency tokens (phase 7, decision S7; docs/ops/scaling.md), one
+//! optional replica per shard (phase 8, T14).
 //!
-//! With `database.replica_url` set, the database gets a replica pool, so listings and metadata
-//! reads may run on the replica, and the api role mounts the `X-Rustdrive-Consistency` layer.
-//! Unset, neither happens: every read runs on the primary and no token is sent.
+//! With `database.replica_url` (or `database.shards.<id>.replica_url`) set, that shard's
+//! database gets a replica pool, so listings and metadata reads of its tenants may run on the
+//! replica, and the api role mounts the `X-Rustdrive-Consistency` layer. Unset, neither
+//! happens: every read runs on the primary and no token is sent.
+//!
+//! Tokens are WAL positions of one database. Until they name the tenant's placement (W2-TOKENS,
+//! T10) the layer is mounted only while at most one served shard has a replica: a token of
+//! another shard is harmless on a shard without one (its reads go to the primary), but would
+//! be compared with the wrong WAL on a second replica. With several, every read runs on the
+//! primary.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,6 +19,7 @@ use rustdrive_application::ports::WalPositions;
 use rustdrive_postgres::{Database, DbSettings, PgWalPositions, ReplicaPool};
 use secrecy::ExposeSecret;
 
+use super::postgres::NodeShards;
 use crate::config::ShardConnection;
 
 /// The database with its replica pool, when the served shard has a replica
@@ -28,11 +37,19 @@ pub fn attach(db: Database, shard: &ShardConnection) -> anyhow::Result<Database>
     Ok(db.with_replica(ReplicaPool::connect_lazy(&settings, max_wait)?))
 }
 
-/// The source of `X-Rustdrive-Consistency` tokens for the api role's layer, when `db` has a
-/// replica.
-pub fn wal_positions(db: &Database) -> Option<Arc<dyn WalPositions>> {
-    db.replica()?;
-    Some(Arc::new(PgWalPositions::new(db)))
+/// The source of `X-Rustdrive-Consistency` tokens for the api role's layer: the positions of
+/// the one served shard with a replica (module docs).
+pub fn wal_positions(shards: &NodeShards) -> Option<Arc<dyn WalPositions>> {
+    let mut replicated = shards.shards().iter().filter(|s| s.db.replica().is_some());
+    let first = replicated.next()?;
+    if replicated.next().is_some() {
+        tracing::warn!(
+            "more than one shard has a replica: reads run on the primaries until consistency \
+             tokens name the shard"
+        );
+        return None;
+    }
+    Some(Arc::new(PgWalPositions::new(&first.db)))
 }
 
 #[cfg(test)]
@@ -65,7 +82,7 @@ mod tests {
     async fn without_a_replica_url_nothing_changes() {
         let db = attach(primary(), &served(&single())).unwrap();
         assert!(db.replica().is_none());
-        assert!(wal_positions(&db).is_none());
+        assert!(wal_positions(&NodeShards::open(&single()).unwrap()).is_none());
     }
 
     #[tokio::test]
@@ -74,7 +91,7 @@ mod tests {
         config.database.replica_url = Some(SecretString::from("postgres://r:pw@127.0.0.1:1/rd"));
         let db = attach(primary(), &served(&config)).unwrap();
         assert!(db.replica().is_some());
-        assert!(wal_positions(&db).is_some());
+        assert!(wal_positions(&NodeShards::open(&config).unwrap()).is_some());
     }
 
     /// In the shard form the served shard's own replica is attached (it was ignored once).
@@ -89,6 +106,30 @@ mod tests {
         config.database.shards.insert("s0".into(), shard);
         let db = super::super::postgres::database(&config).unwrap();
         assert!(db.replica().is_some());
-        assert!(wal_positions(&db).is_some());
+        assert!(wal_positions(&NodeShards::open(&config).unwrap()).is_some());
+    }
+
+    fn shard(replica: bool) -> ShardConfig {
+        ShardConfig {
+            url: Some(SecretString::from("postgres://rd:pw@127.0.0.1:1/rd")),
+            replica_url: replica.then(|| SecretString::from("postgres://r:pw@127.0.0.1:1/rd")),
+            ..ShardConfig::default()
+        }
+    }
+
+    /// A delayed replica on `s0` and none on `s1`: tokens come from `s0` (T14).
+    #[tokio::test]
+    async fn tokens_come_from_the_one_shard_with_a_replica() {
+        let mut config = Config::default();
+        config.database.shards.insert("s0".into(), shard(true));
+        config.database.shards.insert("s1".into(), shard(false));
+        assert!(wal_positions(&NodeShards::open(&config).unwrap()).is_some());
+        config.database.shards.insert("s1".into(), shard(true));
+        let shards = NodeShards::open(&config).unwrap();
+        assert!(shards.shards().iter().all(|s| s.db.replica().is_some()));
+        assert!(
+            wal_positions(&shards).is_none(),
+            "another shard's WAL would be compared"
+        );
     }
 }

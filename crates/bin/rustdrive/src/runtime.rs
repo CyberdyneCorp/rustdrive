@@ -15,8 +15,10 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use rustdrive_application::HealthProbe;
 use rustdrive_application::jobs::SingletonRunner;
+use rustdrive_application::ports::BlobStore;
 use rustdrive_application::usecases::changes::watch::WatchHub;
 use rustdrive_http::metrics_layer::ServedRole;
+use rustdrive_http::watch::ShardHubs;
 use rustdrive_http::{ApiState, PrometheusHandle};
 use rustdrive_postgres::Database;
 use tokio::sync::watch;
@@ -27,6 +29,9 @@ use crate::config::Config;
 use crate::health::NodeProbes;
 use crate::roles::{Role, RoleSet};
 use crate::wiring;
+use crate::wiring::postgres::{NodeShards, ServedShard};
+use crate::wiring::routing::NodeRouting;
+use crate::worker::ShardRuntime;
 
 /// Shared shutdown state.
 #[derive(Debug, Clone)]
@@ -41,52 +46,24 @@ impl Lifecycle {
     }
 }
 
-/// Refuses to start on an outdated schema, unless told to migrate. An unreachable database does
-/// not stop startup: `/readyz` reports it, and the probe re-checks the schema once it is back.
-#[allow(
-    clippy::cognitive_complexity,
-    reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 3"
-)]
-async fn check_schema(db: &Database, migrate_on_start: bool) -> anyhow::Result<()> {
-    if migrate_on_start {
-        let applied = db.migrate().await.context("migrate on start")?;
-        tracing::info!(?applied, "migrations applied on start");
-        return Ok(());
-    }
-    let status = match db.status().await {
-        Ok(status) => status,
-        Err(err) => {
-            tracing::warn!(error = %err, "database unreachable at startup; schema not checked yet");
-            return Ok(());
-        }
-    };
-    if !status.is_current() {
-        bail!(
-            "database schema is behind this binary (pending migrations {:?}); run `rustdrive migrate`",
-            status.pending
-        );
-    }
-    Ok(())
-}
-
 type RoleTasks = JoinSet<anyhow::Result<()>>;
 
 pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> anyhow::Result<()> {
     roles.ensure_available()?;
     config.validate_for(&roles)?;
-    let db = open_database(&config, &roles, migrate_on_start).await?;
+    let shards = open_shards(&config, &roles, migrate_on_start).await?;
 
     let (stop_tx, stop_rx) = watch::channel(false);
     let lifecycle = Lifecycle {
         draining: Arc::new(AtomicBool::new(false)),
         stop: stop_rx,
     };
-    let mut probes = NodeProbes::new(&config, &roles, db.as_ref())?;
+    let mut probes = NodeProbes::new(&config, &roles, shards.as_ref())?;
     // The recorder first, so the roles' metrics are recorded from the start.
     let recorder = rustdrive_http::metrics::install_recorder().map_err(|e| anyhow!(e))?;
     register_role_metrics(&roles);
-    let mut tasks = match &db {
-        Some(db) => start_roles(&config, &roles, db, &mut probes, &lifecycle).await?,
+    let mut tasks = match &shards {
+        Some(shards) => start_roles(&config, &roles, shards, &mut probes, &lifecycle).await?,
         None => JoinSet::new(),
     };
     if roles.contains(Role::Hooks) {
@@ -109,20 +86,20 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
     drained.and(observed)
 }
 
-/// The database, checked or migrated. The hooks role alone holds none (decision C14 of
-/// phase 5).
-async fn open_database(
+/// Every shard's database (and the catalog of a node with several), checked or migrated
+/// (`NodeShards::check_schema`). The hooks role alone holds none (decision C14 of phase 5).
+async fn open_shards(
     config: &Config,
     roles: &RoleSet,
     migrate_on_start: bool,
-) -> anyhow::Result<Option<Database>> {
+) -> anyhow::Result<Option<NodeShards>> {
     if roles.iter().all(|role| role == Role::Hooks) {
         return Ok(None);
     }
-    let db = wiring::postgres::database(config)?;
-    check_schema(&db, migrate_on_start).await?;
-    wiring::postgres::export_pool_metrics(&db, "primary");
-    Ok(Some(db))
+    let shards = NodeShards::open(config)?;
+    shards.check_schema(config, migrate_on_start).await?;
+    shards.export_pool_metrics();
+    Ok(Some(shards))
 }
 
 /// Starts the hooks role, which needs no database.
@@ -148,7 +125,7 @@ async fn start_hooks(
 async fn start_roles(
     config: &Config,
     roles: &RoleSet,
-    db: &Database,
+    shards: &NodeShards,
     probes: &mut NodeProbes,
     lifecycle: &Lifecycle,
 ) -> anyhow::Result<RoleTasks> {
@@ -158,33 +135,35 @@ async fn start_roles(
         match role {
             Role::Api => {
                 let health = health_state(config, probes.of(role), &lifecycle.draining);
-                let fut = run_api(config, db.clone(), health, lifecycle.clone()).await?;
+                let fut = run_api(config, shards, health, lifecycle.clone()).await?;
                 tasks.spawn(fut.instrument(span));
             }
             Role::Worker => {
-                let fut = run_worker(config, db, probes, lifecycle.clone())?;
+                let fut = run_worker(config, shards, probes, lifecycle.clone())?;
                 tasks.spawn(fut.instrument(span));
             }
             Role::S3 => {
                 let stopped = lifecycle.clone().stopped();
-                let fut = crate::protocols::run_s3(config, db, stopped).await?;
+                let fut = crate::protocols::run_s3(config, shards, stopped).await?;
                 tasks.spawn(fut.instrument(span));
             }
             Role::Dav => {
                 let stopped = lifecycle.clone().stopped();
-                let fut = crate::protocols::run_dav(config, db, stopped).await?;
+                let fut = crate::protocols::run_dav(config, shards, stopped).await?;
                 tasks.spawn(fut.instrument(span));
             }
             Role::Mcp => {
                 let stop = lifecycle.clone().stopped();
                 let health = health_state(config, probes.of(role), &lifecycle.draining);
-                let fut = crate::mcp::run_mcp(config, db.clone(), health, stop).await?;
+                let fut = crate::mcp::run_mcp(config, shards, health, stop).await?;
                 tasks.spawn(fut.instrument(span));
             }
             Role::Sites => {
                 let stop = lifecycle.clone().stopped();
                 let health = health_state(config, probes.of(role), &lifecycle.draining);
-                let fut = crate::sites::run_sites(config, db.clone(), health, stop).await?;
+                // Sites resolve by slug on the first shard until slugs route (W2-ROUTES).
+                let db = shards.first().db.clone();
+                let fut = crate::sites::run_sites(config, db, health, stop).await?;
                 tasks.spawn(fut.instrument(span));
             }
             // Started by `serve`, with or without a database.
@@ -249,11 +228,30 @@ async fn shut_down(
 }
 
 /// Ends every change stream when the listener stops accepting, so they never hold the drain.
-fn end_streams_at_stop(hub: WatchHub, lifecycle: Lifecycle) -> tokio::task::JoinHandle<()> {
+fn end_streams_at_stop(hubs: ShardHubs, lifecycle: Lifecycle) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         lifecycle.stopped().await;
-        hub.shutdown();
+        hubs.shutdown();
     })
+}
+
+/// One change-stream hub per shard, over that shard's event bus (phase 8, T12). On a node that
+/// routes through the catalog, the hubs follow placement changes, so a tenant's streams end
+/// when it moves to another shard and its clients reconnect there.
+fn watch_hubs(config: &Config, shards: &NodeShards, routing: &NodeRouting) -> ShardHubs {
+    let settings = config.changes.watch_settings();
+    let hubs = ShardHubs::new(shards.shards().iter().map(|shard| {
+        let bus = wiring::event_bus::event_bus(&shard.db);
+        (shard.id().clone(), WatchHub::new(bus, settings))
+    }));
+    if let Some(catalog) = &routing.catalog {
+        let (follower, catalog) = (hubs.clone(), catalog.clone());
+        wiring::routing::keep_following("change streams", move || {
+            let (hubs, catalog) = (follower.clone(), catalog.clone());
+            async move { hubs.follow(catalog).await }
+        });
+    }
+    hubs
 }
 
 /// `/healthz` and `/readyz` over `probes`, 503 once `draining` is set.
@@ -271,15 +269,15 @@ fn health_state(
 
 async fn run_api(
     config: &Config,
-    db: Database,
+    shards: &NodeShards,
     health: ApiState,
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
-    let blob = Arc::new(wiring::blob::blob_store(config)?);
-    let app = wiring::app_state(config, &db, blob)?;
-    let bus = wiring::event_bus::event_bus(&db);
-    let hub = WatchHub::new(bus, config.changes.watch_settings());
-    end_streams_at_stop(hub.clone(), lifecycle.clone());
+    let blob: Arc<dyn BlobStore> = Arc::new(wiring::blob::blob_store(config)?);
+    let routing = wiring::routing::routing(config, shards, &blob)?;
+    let app = wiring::app_state(config, &routing);
+    let hubs = watch_hubs(config, shards, &routing);
+    end_streams_at_stop(hubs.clone(), lifecycle.clone());
     let listener = tokio::net::TcpListener::bind(config.api.listen)
         .await
         .with_context(|| format!("bind api listener on {}", config.api.listen))?;
@@ -299,10 +297,10 @@ async fn run_api(
         _ => app,
     };
     let app = rustdrive_http::client_ip::layer(app, trusted_proxies);
-    let app = rustdrive_http::watch::layer(app, hub);
+    let app = rustdrive_http::watch::layer_shards(app, hubs);
     let app = rustdrive_http::egress::layer(app, wiring::egress::egress_client(config));
     let app = rustdrive_http::publishing::layer(app, wiring::publishing::publishing(config)?);
-    let app = rustdrive_http::consistency::layer(app, wiring::replica::wal_positions(&db));
+    let app = rustdrive_http::consistency::layer(app, wiring::replica::wal_positions(shards));
     let app = match cors {
         Some(cors) => app.layer(cors),
         None => app,
@@ -372,28 +370,32 @@ async fn refresh_readiness(health: ApiState) -> std::convert::Infallible {
 }
 
 /// Runs queued jobs and singleton tasks until stopped, then drains (see `worker`), and the
-/// audit chain writer (decision A3), a singleton of its own (`audit.writer`).
+/// audit chain writer (decision A3), a singleton of its own (`audit.writer`): one runtime per
+/// shard the worker serves (`worker.shards`; phase 8, T11).
 ///
 /// With IPFS on, adds the worker's `ipfs` readiness probe to `probes`: it fails while the
-/// heartbeat holds IPFS work back.
+/// heartbeat holds IPFS work back. The heartbeat lives in the first served shard.
 fn run_worker(
     config: &Config,
-    db: &Database,
+    shards: &NodeShards,
     probes: &mut NodeProbes,
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
-    let runner = Arc::new(wiring::jobs::runner(config, db)?);
-    wiring::jobs::export_metrics(&runner, db);
-    let lock = wiring::jobs::singleton_lock(config, runner.registry().singletons().len())?;
+    let served = shards.for_worker(config);
+    let first = served.first().context("the worker serves no shard")?;
+    let mut runtimes = Vec::new();
+    let mut lock_pools = Vec::new();
+    for shard in &served {
+        let (runtime, pool) = shard_runtime(config, shard)?;
+        runtimes.push(runtime);
+        lock_pools.push(pool);
+    }
+    wiring::postgres::export_pool_metrics(lock_pools, "lock");
+    // Queue gauges from the first served shard (per-shard labels are W2-GATE's).
+    wiring::jobs::export_metrics(&runtimes[0].runner, &first.db);
     let settings = wiring::jobs::loop_settings(config);
-    let writer = wiring::audit::WriterTask {
-        writer: wiring::audit::audit_writer(config, lock.clone(), wiring::kms::kms(config))
-            .context("audit chain writer")?,
-        interval: Duration::from_millis(config.jobs.poll_interval_ms),
-    };
-    let writer = SingletonRunner::new(lock.clone(), Arc::new(writer));
-    let worker_id = &runner.settings().worker_id;
-    let ipfs_heartbeat = wiring::ipfs_node::IpfsHeartbeatLoop::new(config, db, worker_id);
+    let worker_id = runtimes[0].runner.settings().worker_id.clone();
+    let ipfs_heartbeat = wiring::ipfs_node::IpfsHeartbeatLoop::new(config, &first.db, &worker_id);
     let hold = ipfs_heartbeat.as_ref().map_or_else(
         crate::worker::Hold::none,
         wiring::ipfs_node::IpfsHeartbeatLoop::hold,
@@ -401,23 +403,40 @@ fn run_worker(
     if let Some(beat) = &ipfs_heartbeat {
         probes.add(Role::Worker, Arc::new(beat.readiness_probe()));
     }
-    tracing::info!(
-        worker = %runner.settings().worker_id,
-        kinds = runner.registry().limits().len(),
-        singletons = runner.registry().singletons().len(),
-        "worker started"
-    );
+    let shard_ids: Vec<String> = served.iter().map(|s| s.id().to_string()).collect();
+    tracing::info!(worker = %worker_id, shards = ?shard_ids, "worker started");
     Ok(async move {
         let stop = lifecycle.stop;
         tokio::join!(
-            crate::worker::run(runner, lock, settings, hold, stop.clone()),
+            crate::worker::run_shards(runtimes, None, settings, &hold, &stop),
             wiring::ipfs_node::run_heartbeat(ipfs_heartbeat.as_ref(), stop.clone()),
-            crate::worker::run_singleton(writer, crate::worker::Hold::none(), stop),
         );
         // Only once the drained jobs are done: a draining worker still counts.
         wiring::ipfs_node::forget_heartbeat(ipfs_heartbeat.as_ref()).await;
         Ok(())
     })
+}
+
+/// `shard`'s job runner, singleton locks and audit chain writer, and its lock pool (for the
+/// pool metrics).
+fn shard_runtime(config: &Config, shard: &ServedShard) -> anyhow::Result<(ShardRuntime, Database)> {
+    let runner = Arc::new(wiring::jobs::runner(config, &shard.db)?);
+    let singletons = runner.registry().singletons().len();
+    let (lock, pool) = wiring::jobs::singleton_lock(config, &shard.conn, singletons)?;
+    let kms = wiring::kms::kms(config);
+    let writer = wiring::audit::WriterTask {
+        writer: wiring::audit::audit_writer(config, &shard.conn, lock.clone(), kms)
+            .with_context(|| format!("audit chain writer of shard {}", shard.id()))?,
+        interval: Duration::from_millis(config.jobs.poll_interval_ms),
+    };
+    let writer = SingletonRunner::new(lock.clone(), Arc::new(writer));
+    let runtime = ShardRuntime {
+        shard: shard.id().clone(),
+        runner,
+        lock,
+        writer,
+    };
+    Ok((runtime, pool))
 }
 
 async fn wait_for_signal() {
@@ -457,7 +476,7 @@ mod tests {
         let services = Arc::new(world.services.clone());
         let open = hub.open(services, world.ctx("alice"), WatchRequest::default());
         let mut stream = open.await.unwrap();
-        let task = end_streams_at_stop(hub, lifecycle);
+        let task = end_streams_at_stop(ShardHubs::single(hub), lifecycle);
 
         stop_tx.send(true).unwrap();
         let end = tokio::time::timeout(Duration::from_secs(2), stream.next()).await;
