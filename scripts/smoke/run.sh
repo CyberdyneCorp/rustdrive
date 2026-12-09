@@ -13,8 +13,11 @@
 # SMOKE_S3_ENDPOINT: an S3 store with access key `rustdrive` and secret `rustdrive-dev-secret`;
 #   the bucket `rustdrive-smoke` is created when missing.
 # Optional: SMOKE_BIN_DIR (default target/debug), SMOKE_API_PORT (18080), SMOKE_ISSUER_PORT
-#   (18090), SMOKE_METRICS_PORT (18464).
-# Needs bash, curl (7.75+ for --aws-sigv4), openssl, jq, base64, dd and cmp.
+#   (18090), SMOKE_METRICS_PORT (18464), SMOKE_OTLP_PORT (18318).
+# The server exports every span to a local collector (scripts/scan_telemetry.py) and logs at
+# `debug`; at the end both are scanned for the suite's tokens, keys, passwords and file content
+# (phase 7, task 3.3).
+# Needs bash, curl (7.75+ for --aws-sigv4), openssl, jq, base64, dd, cmp and python3.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -23,6 +26,7 @@ bin_dir=${SMOKE_BIN_DIR:-$here/../../target/debug}
 api_port=${SMOKE_API_PORT:-18080}
 issuer_port=${SMOKE_ISSUER_PORT:-18090}
 metrics_port=${SMOKE_METRICS_PORT:-18464}
+otlp_port=${SMOKE_OTLP_PORT:-18318}
 bucket=rustdrive-smoke
 work=$(mktemp -d)
 pids=()
@@ -85,10 +89,17 @@ export RUSTDRIVE_OBSERVABILITY__METRICS_ADDR="127.0.0.1:$metrics_port"
 # No clamd here: the fake scanner flags only the EICAR test string, which is all
 # requests.sh sends it.
 export RUSTDRIVE_VIRUS_SCAN__BACKEND=fake RUSTDRIVE_VIRUS_SCAN__ALLOW_FAKE=true
+# Every span to the local collector, debug logs, and no readiness grace at the final stop.
+python3 "$here/../scan_telemetry.py" receive --port "$otlp_port" --out "$work/spans" &
+pids+=($!)
+export RUSTDRIVE_OBSERVABILITY__OTLP_ENDPOINT="http://127.0.0.1:$otlp_port"
+export RUSTDRIVE_OBSERVABILITY__TRACE_SAMPLE_RATIO=1 RUSTDRIVE_LOG__LEVEL=debug
+export RUSTDRIVE_SHUTDOWN__READINESS_GRACE_SECONDS=0
 
 "$bin_dir/rustdrive" migrate 2> "$work/migrate.log" || { cat "$work/migrate.log" >&2; exit 1; }
 "$bin_dir/rustdrive" serve --role api,worker 2> "$work/server.log" &
-pids+=($!)
+server=$!
+pids+=("$server")
 export RUSTDRIVE_URL="http://127.0.0.1:$api_port"
 wait_for 60 "the server to be ready" curl -fs -m 2 -o /dev/null "$RUSTDRIVE_URL/readyz"
 
@@ -106,4 +117,13 @@ export RUSTDRIVE_TOKEN RUSTDRIVE_ADMIN_TOKEN
 "$here/comments.sh"
 "$here/search.sh"
 "$here/access-keys.sh"
+
+# The server exports its last spans as it stops; then nothing it logged or traced may hold a
+# token, a key, a password or a fixture's content.
+kill -TERM "$server" && wait "$server" || true
+python3 "$here/../scan_telemetry.py" scan \
+  --needle "$RUSTDRIVE_TOKEN" --needle "$RUSTDRIVE_ADMIN_TOKEN" \
+  --needle "$RUSTDRIVE_API__SIGNING_KEY" --needle "$(cat "$work/master.key")" \
+  --needle rustdrive-dev-secret --needle 'twelve bytes' --needle 'hello through a link' \
+  --needle 'open sesame' "$work/server.log" "$work/spans"
 echo "all smoke tests passed"
