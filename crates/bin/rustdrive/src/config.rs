@@ -66,6 +66,11 @@ mod telemetry;
 
 pub use gc::GcConfig;
 
+// Phase 8: the catalog and the shards, per-shard workers, placement and tenant moves (T15).
+mod shards;
+
+pub use shards::{CatalogConfig, MoveConfig, ShardConfig, TenancyConfig, WorkerConfig};
+
 /// Settings that hold secrets. They may not appear in the TOML file.
 const SECRET_KEYS: &[&str] = &[
     "database.url",
@@ -79,6 +84,7 @@ const SECRET_KEYS: &[&str] = &[
     "ipfs.cluster_token",
     "database.replica_url",
     "observability.sentry_dsn",
+    "database.catalog.url",
 ];
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -115,6 +121,10 @@ pub struct Config {
     pub sites: SitesConfig,
     pub publishing: PublishingConfig,
     pub gc: GcConfig,
+    pub worker: WorkerConfig,
+    pub tenancy: TenancyConfig,
+    #[serde(rename = "move")]
+    pub moves: MoveConfig,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -173,6 +183,10 @@ pub struct DatabaseConfig {
     pub replica_max_wait_ms: u64,
     /// Size of the pool that holds singleton locks, apart from `max_connections` (S3c).
     pub lock_connections: u32,
+    /// The catalog database (phase 8, T2); unset, it lives in shard `s0`'s database.
+    pub catalog: CatalogConfig,
+    /// The shards by ID (phase 8, T15), instead of the single-database settings above.
+    pub shards: BTreeMap<String, ShardConfig>,
 }
 
 impl Default for DatabaseConfig {
@@ -191,6 +205,8 @@ impl Default for DatabaseConfig {
             // A leading singleton keeps its connection: a worker runs 19 with phase 7 and a
             // ReBAC backend, plus the audit writer's (`audit.writer`).
             lock_connections: 32,
+            catalog: CatalogConfig::default(),
+            shards: BTreeMap::new(),
         }
     }
 }
@@ -745,9 +761,9 @@ pub enum ConfigError {
     #[error(
         "{key} holds a secret and may not be set in the config file; use RUSTDRIVE_{env} or {key}_file"
     )]
-    SecretInFile { key: &'static str, env: String },
+    SecretInFile { key: String, env: String },
     #[error("cannot read {key}_file: {reason}")]
-    SecretFile { key: &'static str, reason: String },
+    SecretFile { key: String, reason: String },
     #[error("missing required settings for the selected roles: {}", .0.join(", "))]
     Missing(Vec<&'static str>),
 }
@@ -763,11 +779,14 @@ impl Config {
         let mut figment = Figment::new();
         if let Some(path) = file {
             let from_file = Figment::from(Toml::file_exact(path));
-            for key in SECRET_KEYS {
-                if from_file.contains(key) {
-                    let env = key.replace('.', "__").to_uppercase();
-                    return Err(ConfigError::SecretInFile { key, env });
-                }
+            let in_file = SECRET_KEYS
+                .iter()
+                .find(|key| from_file.contains(key))
+                .map(|key| (*key).to_owned())
+                .or_else(|| shards::shard_secret_in_file(&from_file));
+            if let Some(key) = in_file {
+                let env = key.replace('.', "__").to_uppercase();
+                return Err(ConfigError::SecretInFile { key, env });
             }
             figment = figment.merge(Toml::file_exact(path));
         }
@@ -777,6 +796,7 @@ impl Config {
             .map_err(|e| ConfigError::Invalid(describe(&e)))?;
         config.resolve_secret_files()?;
         config.resolve_phase7_secret_files()?;
+        config.database.resolve_shard_secret_files()?;
         Ok(config)
     }
 
@@ -918,11 +938,17 @@ impl Config {
             .collect()
     }
 
-    /// The audit writer's connection: `database.audit_url`, else `database.url`.
+    /// The audit writer's connection: `database.audit_url`, else `database.url` (in the shard
+    /// form, the first shard's `audit_url`, else its `url`).
     pub fn audit_database_url(&self) -> Option<&str> {
+        let first = self
+            .database
+            .first_shard()
+            .and_then(|(_, s)| s.audit_url.as_ref());
         self.database
             .audit_url
             .as_ref()
+            .or(first)
             .map(ExposeSecret::expose_secret)
             .or_else(|| self.database_url())
     }
@@ -937,7 +963,7 @@ impl Config {
         // The sites role decrypts published snapshots: the database and blob storage, no
         // identity or authorization service (phase 6 C16).
         let needs_storage = needs_db || roles.contains(Role::Sites);
-        if needs_storage && self.database.url.is_none() {
+        if needs_storage && !self.database.is_configured() {
             missing.push("database.url");
         }
         // The worker needs blob storage too: the upload expiry task deletes staged objects.
@@ -975,6 +1001,7 @@ impl Config {
         self.ensure_protocol_limits_in_range()?;
         self.ensure_publishing_settings()?;
         self.ensure_phase7_settings()?;
+        self.ensure_phase8_settings()?;
         self.ensure_resource_settings(roles)
     }
 
@@ -1196,8 +1223,40 @@ impl Config {
         Ok(())
     }
 
+    /// The database this node connects to: `database.url`, or in the shard form the first
+    /// shard's (`DatabaseConfig::first_shard`) until per-shard runtimes serve every shard.
     pub fn database_url(&self) -> Option<&str> {
-        self.database.url.as_ref().map(ExposeSecret::expose_secret)
+        let first = self
+            .database
+            .first_shard()
+            .and_then(|(_, s)| s.url.as_ref());
+        self.database
+            .url
+            .as_ref()
+            .or(first)
+            .map(ExposeSecret::expose_secret)
+    }
+
+    /// Phase 8: one database form, valid shards, the move bounds and `worker.shards`.
+    fn ensure_phase8_settings(&self) -> Result<(), ConfigError> {
+        self.database.ensure_valid_shards()?;
+        for (key, value, min, max) in self.moves.limits() {
+            if !(min..=max).contains(&value) {
+                return Err(ConfigError::Invalid(format!(
+                    "{key} must be between {min} and {max}, not {value}"
+                )));
+            }
+        }
+        let served = self.database.shard_connections()?;
+        let unknown = self.worker.shards.iter().find(|id| {
+            !rustdrive_domain::shard::ShardId::parse(id).is_ok_and(|id| served.contains_key(&id))
+        });
+        match unknown {
+            Some(id) => Err(ConfigError::Invalid(format!(
+                "worker.shards names {id:?}, which is not a configured shard"
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// The `authz.pyloros` settings a Pyloros backend needs, when they are absent.
@@ -1247,7 +1306,7 @@ impl Config {
 }
 
 fn fill_secret(
-    key: &'static str,
+    key: &str,
     value: &mut Option<SecretString>,
     file: Option<&Path>,
 ) -> Result<(), ConfigError> {
@@ -1259,11 +1318,11 @@ fn fill_secret(
     Ok(())
 }
 
-fn read_secret(key: &'static str, path: &Path) -> Result<SecretString, ConfigError> {
+fn read_secret(key: &str, path: &Path) -> Result<SecretString, ConfigError> {
     std::fs::read_to_string(path)
         .map(|s| SecretString::from(s.trim_end_matches(['\n', '\r']).to_owned()))
         .map_err(|e| ConfigError::SecretFile {
-            key,
+            key: key.to_owned(),
             reason: e.kind().to_string(),
         })
 }
