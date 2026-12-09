@@ -35,6 +35,25 @@ impl HealthProbe for Switch {
     }
 }
 
+/// A probe that reports without gating readiness.
+#[derive(Debug)]
+struct Reported(Switch);
+
+#[async_trait]
+impl HealthProbe for Reported {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+
+    async fn check(&self) -> Result<(), ProbeError> {
+        self.0.check().await
+    }
+
+    fn gates_readiness(&self) -> bool {
+        false
+    }
+}
+
 async fn get(app: &axum::Router, path: &str) -> (StatusCode, String) {
     let req = Request::get(path).body(Body::empty()).unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
@@ -62,7 +81,7 @@ async fn readiness_is_served_and_recorded_next_to_the_metrics() {
         draining: Arc::new(AtomicBool::new(false)),
         probe_timeout: Duration::from_secs(1),
     };
-    let app = observability_router(recorder, state.clone());
+    let app = observability_router(recorder.clone(), state.clone());
 
     let (status, body) = get(&app, "/readyz").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -99,6 +118,33 @@ async fn readiness_is_served_and_recorded_next_to_the_metrics() {
         metrics.contains("rustdrive_ready{dependency=\"kms\"} 1"),
         "{metrics}"
     );
+
+    // A failing dependency that does not gate readiness is reported, the node stays ready.
+    let hooks = Arc::new(AtomicBool::new(false));
+    let mut partial = state.clone();
+    partial.probes.push(Arc::new(Reported(Switch {
+        name: "hooks",
+        up: hooks.clone(),
+    })));
+    let app = observability_router(recorder, partial);
+    let (status, body) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("\"hooks\":\"degraded\""), "{body}");
+    assert!(body.contains("\"degraded\":[\"hooks\"]"), "{body}");
+    assert!(!body.contains("failing"), "{body}");
+    let (_, metrics) = get(&app, "/metrics").await;
+    assert!(
+        metrics.contains("rustdrive_ready{dependency=\"hooks\"} 0"),
+        "{metrics}"
+    );
+    kms.store(false, Ordering::SeqCst);
+    let (status, body) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("\"failing\":[\"kms\"]"), "{body}");
+    kms.store(true, Ordering::SeqCst);
+    hooks.store(true, Ordering::SeqCst);
+    let (_, body) = get(&app, "/readyz").await;
+    assert!(body.contains("\"hooks\":\"ok\""), "{body}");
 
     state.draining.store(true, Ordering::SeqCst);
     let (status, body) = get(&app, "/readyz").await;

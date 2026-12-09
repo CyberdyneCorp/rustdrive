@@ -45,48 +45,50 @@ async fn healthz() -> Json<Health> {
     Json(Health { status: "alive" })
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct Readiness {
     status: &'static str,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     checks: BTreeMap<&'static str, &'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     failing: Vec<&'static str>,
+    /// Failing dependencies that do not gate readiness ([`HealthProbe::gates_readiness`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    degraded: Vec<&'static str>,
 }
 
 async fn readyz(State(state): State<ApiState>) -> Response {
     if state.draining.load(Ordering::Acquire) {
         let body = Readiness {
             status: "draining",
-            checks: BTreeMap::new(),
-            failing: Vec::new(),
+            ..Readiness::default()
         };
         return (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
     }
     let results = check_all(&state).await;
-    let failing: Vec<_> = results
-        .iter()
-        .filter(|(_, ok)| !ok)
-        .map(|(n, _)| *n)
-        .collect();
-    let checks = results
-        .iter()
-        .map(|(n, ok)| (*n, if *ok { "ok" } else { "failing" }))
-        .collect();
-    let (code, status) = if failing.is_empty() {
-        (StatusCode::OK, "ready")
-    } else {
-        (StatusCode::SERVICE_UNAVAILABLE, "not_ready")
+    let mut body = Readiness {
+        status: "ready",
+        ..Readiness::default()
     };
-    (
-        code,
-        Json(Readiness {
-            status,
-            checks,
-            failing,
-        }),
-    )
-        .into_response()
+    for (probe, (name, ok)) in state.probes.iter().zip(results) {
+        let outcome = match (ok, probe.gates_readiness()) {
+            (true, _) => "ok",
+            (false, true) => {
+                body.failing.push(name);
+                "failing"
+            }
+            (false, false) => {
+                body.degraded.push(name);
+                "degraded"
+            }
+        };
+        body.checks.insert(name, outcome);
+    }
+    if body.failing.is_empty() {
+        return (StatusCode::OK, Json(body)).into_response();
+    }
+    body.status = "not_ready";
+    (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
 }
 
 /// Runs every probe of `state` at once, each bounded by its timeout, and records [`READY`]

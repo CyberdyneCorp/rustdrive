@@ -21,7 +21,7 @@ use rustdrive_http::metrics_layer::ServedRole;
 use rustdrive_http::{ApiState, PrometheusHandle};
 use rustdrive_postgres::Database;
 use tokio::sync::watch;
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::Instrument;
 
 use crate::config::Config;
@@ -82,22 +82,32 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
         draining: Arc::new(AtomicBool::new(false)),
         stop: stop_rx,
     };
-    let probes = NodeProbes::new(&config, &roles, db.as_ref())?;
+    let mut probes = NodeProbes::new(&config, &roles, db.as_ref())?;
     // The recorder first, so the roles' metrics are recorded from the start.
     let recorder = rustdrive_http::metrics::install_recorder().map_err(|e| anyhow!(e))?;
     register_role_metrics(&roles);
     let mut tasks = match &db {
-        Some(db) => start_roles(&config, &roles, db, &probes, &lifecycle).await?,
+        Some(db) => start_roles(&config, &roles, db, &mut probes, &lifecycle).await?,
         None => JoinSet::new(),
     };
     if roles.contains(Role::Hooks) {
         start_hooks(&config, &lifecycle, &mut tasks).await?;
     }
-    // The observability listener last: its `/readyz` answers once every role listens.
-    let metrics = run_metrics(&config, recorder, probes.all(), lifecycle.clone()).await?;
-    tasks.spawn(metrics.instrument(tracing::info_span!("metrics")));
-    wait_for_stop(&mut tasks).await?;
-    shut_down(&config, &lifecycle, &stop_tx, tasks).await
+    // The observability listener last, so its `/readyz` answers once every role listens. It
+    // has a stop signal of its own, sent once the drain is over: `/readyz` answers 503 and
+    // `/metrics` keeps serving until the process exits.
+    let (observed_tx, observed_rx) = watch::channel(false);
+    let observed = Lifecycle {
+        draining: lifecycle.draining.clone(),
+        stop: observed_rx,
+    };
+    let metrics = run_metrics(&config, recorder, probes.all(), observed).await?;
+    let mut observability = tokio::spawn(metrics.instrument(tracing::info_span!("metrics")));
+    wait_for_stop(&mut tasks, &mut observability).await?;
+    let drained = shut_down(&config, &lifecycle, &stop_tx, tasks).await;
+    let _ = observed_tx.send(true);
+    let observed = observability.await.context("metrics task panicked")?;
+    drained.and(observed)
 }
 
 /// The database, checked or migrated. The hooks role alone holds none (decision C14 of
@@ -140,7 +150,7 @@ async fn start_roles(
     config: &Config,
     roles: &RoleSet,
     db: &Database,
-    probes: &NodeProbes,
+    probes: &mut NodeProbes,
     lifecycle: &Lifecycle,
 ) -> anyhow::Result<RoleTasks> {
     let mut tasks = JoinSet::new();
@@ -153,7 +163,7 @@ async fn start_roles(
                 tasks.spawn(fut.instrument(span));
             }
             Role::Worker => {
-                let fut = run_worker(config, db, lifecycle.clone())?;
+                let fut = run_worker(config, db, probes, lifecycle.clone())?;
                 tasks.spawn(fut.instrument(span));
             }
             Role::S3 => {
@@ -174,8 +184,8 @@ async fn start_roles(
             }
             Role::Sites => {
                 let stop = lifecycle.clone().stopped();
-                let draining = lifecycle.draining.clone();
-                let fut = crate::sites::run_sites(config, db.clone(), draining, stop).await?;
+                let health = health_state(config, probes.of(role), &lifecycle.draining);
+                let fut = crate::sites::run_sites(config, db.clone(), health, stop).await?;
                 tasks.spawn(fut.instrument(span));
             }
             // Started by `serve`, with or without a database.
@@ -186,13 +196,21 @@ async fn start_roles(
     Ok(tasks)
 }
 
-/// Returns on SIGTERM/SIGINT. A role that ends before that is a failure.
-async fn wait_for_stop(tasks: &mut RoleTasks) -> anyhow::Result<()> {
+/// Returns on SIGTERM/SIGINT. A role or the observability listener that ends before that is
+/// a failure.
+async fn wait_for_stop(
+    tasks: &mut RoleTasks,
+    observability: &mut JoinHandle<anyhow::Result<()>>,
+) -> anyhow::Result<()> {
     tokio::select! {
         () = wait_for_signal() => Ok(()),
         Some(result) = tasks.join_next() => {
             result.context("role task panicked")??;
             bail!("a role stopped unexpectedly")
+        }
+        result = observability => {
+            result.context("metrics task panicked")??;
+            bail!("the observability listener stopped unexpectedly")
         }
     }
 }
@@ -316,10 +334,13 @@ async fn run_metrics(
     let health = health_state(config, probes, &lifecycle.draining);
     let app = rustdrive_http::observability_router(recorder, health.clone());
     Ok(async move {
-        let refresh = refresh_readiness(health, lifecycle.clone());
-        let serve = rustdrive_http::serve(listener, app, lifecycle.stopped());
-        let (served, ()) = tokio::join!(serve, refresh);
-        served.context("metrics server")
+        // The refresh never ends: the task ends with the server, stopped or failed.
+        tokio::select! {
+            served = rustdrive_http::serve(listener, app, lifecycle.stopped()) => {
+                served.context("metrics server")
+            }
+            never = refresh_readiness(health) => match never {},
+        }
     })
 }
 
@@ -346,24 +367,23 @@ fn register_role_metrics(roles: &RoleSet) {
 /// How often the readiness gauges are refreshed without a `/readyz` request.
 const READY_REFRESH: Duration = Duration::from_secs(15);
 
-/// Runs the probes every [`READY_REFRESH`] until the stop signal.
-async fn refresh_readiness(health: ApiState, lifecycle: Lifecycle) {
-    let stopped = lifecycle.stopped();
-    tokio::pin!(stopped);
+/// Runs the probes every [`READY_REFRESH`], for as long as it is polled.
+async fn refresh_readiness(health: ApiState) -> std::convert::Infallible {
     loop {
         rustdrive_http::check_readiness(&health).await;
-        tokio::select! {
-            () = &mut stopped => return,
-            () = tokio::time::sleep(READY_REFRESH) => {}
-        }
+        tokio::time::sleep(READY_REFRESH).await;
     }
 }
 
 /// Runs queued jobs and singleton tasks until stopped, then drains (see `worker`), and the
 /// audit chain writer (decision A3), a singleton of its own (`audit.writer`).
+///
+/// With IPFS on, adds the worker's `ipfs` readiness probe to `probes`: it fails while the
+/// heartbeat holds IPFS work back.
 fn run_worker(
     config: &Config,
     db: &Database,
+    probes: &mut NodeProbes,
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
     let runner = Arc::new(wiring::jobs::runner(config, db)?);
@@ -382,6 +402,9 @@ fn run_worker(
         crate::worker::Hold::none,
         wiring::ipfs_node::IpfsHeartbeatLoop::hold,
     );
+    if let Some(beat) = &ipfs_heartbeat {
+        probes.add(Role::Worker, Arc::new(beat.readiness_probe()));
+    }
     tracing::info!(
         worker = %runner.settings().worker_id,
         kinds = runner.registry().limits().len(),

@@ -228,28 +228,28 @@ Both endpoints are unauthenticated. Every role serves them on the observability 
 | Endpoint | Answers |
 | --- | --- |
 | `GET /healthz` | `200 {"status":"alive"}` while the process runs |
-| `GET /readyz` | `200` when every dependency is ready; `503` with `"failing": [...]` naming each failing dependency; `503 {"status":"draining"}` from the stop signal on (see [Shutdown](#shutdown)) |
+| `GET /readyz` | `200` when every gating dependency is ready; `503` with `"failing": [...]` naming each failing one; `503 {"status":"draining"}` from the stop signal until the process exits (see [Shutdown](#shutdown)). A failing dependency that does not gate (`hooks`) is listed in `"degraded": [...]` with the status unchanged |
 
 Dependencies checked, by role (each probe is bounded by `api.probe_timeout_ms`):
 
 | Role | Dependencies |
 | --- | --- |
-| `api`, `mcp` | `database`, `blob_store`, `identity_provider`, `hooks` |
-| `s3`, `dav` | `database`, `blob_store`, `identity_provider` (only with `identity.issuer` set; access keys and app passwords need no issuer), `hooks` |
+| `api`, `mcp` | `database`, `blob_store`, `identity_provider`, `kms`, `hooks` |
+| `s3`, `dav` | `database`, `blob_store`, `identity_provider` (only with `identity.issuer` set; access keys and app passwords need no issuer), `kms`, `hooks` |
 | `worker` | `database`, `blob_store`, `kms`, `hooks`, `ipfs` |
-| `sites` | `database`, `blob_store` |
+| `sites` | `database`, `blob_store`, `kms` |
 | `hooks` | none: a running process is ready |
 
 - `database`: reachable and schema current.
 - `blob_store`: bucket reachable with the configured credentials.
 - `identity_provider`: the Pyloros discovery document names the configured issuer.
-- `kms`: the KMS returns random bytes (Vault: `transit/random`, which the documented policy allows); an unusable KMS configuration fails it.
-- `hooks`: only with `hooks.endpoint` set; the hooks role accepts a TCP connection there.
-- `ipfs`: only with `ipfs.mode` `sidecar`; fails while more than one worker node has heartbeated within 60 s (the log names IPFS Cluster), exactly while the workers hold their IPFS work back.
+- `kms`: the KMS returns random bytes (Vault: `transit/random`, which the documented policy allows); an unusable KMS configuration fails it. Every upload and download decrypts or encrypts through it, so it gates every role that serves or processes content.
+- `hooks`: only with `hooks.endpoint` set; the hooks role accepts a TCP connection there. It is reported but does not gate readiness: without the hooks role only uploads bound to a fail-closed pre-commit hook are refused, and gating on it would take every caller out of rotation at once.
+- `ipfs`: only with `ipfs.mode` other than `off`, on workers; fails exactly while the worker holds its IPFS work back (below): until its first heartbeat clears it and, in `sidecar` mode, while another worker node has heartbeated within 60 s (the log names IPFS Cluster).
 
 Every check also sets the gauge `rustdrive_ready{dependency}` (1 ready, 0 not) on `/metrics`; the observability listener re-runs its checks every 15 s, so the gauge stays current where nothing polls `/readyz`.
 
-With `ipfs.mode` other than `off`, every worker records a heartbeat every 15 s keyed by its node ID (the `HOSTNAME` environment variable, else its worker ID, so worker processes sharing one host and its Kubo count once). In `sidecar` mode a worker runs no IPFS work (the `ipfs.pin`, `ipfs.unpin`, `site.build` and `site.unpublish` jobs, the `ipfs.orphan_sweep` and `sites.ipns_republish` singletons) until its first beat finds it the only worker, and holds that work back, logging the same error, whenever another worker is seen; its other jobs keep running. The row stays while the worker drains and is removed after a clean stop. Sidecar mode means one worker: deploy it with a stop-before-start strategy (Kubernetes `Recreate`, not a surge rollout) and a stable `HOSTNAME` (systemd units must set it), since a restart under a new node ID counts as a second worker until the old row is 60 s old. Responses never include versions, hostnames or error details; those go to the logs.
+With `ipfs.mode` other than `off`, every worker records a heartbeat every 15 s keyed by its node ID (the `HOSTNAME` environment variable, else its worker ID, so worker processes sharing one host and its Kubo count once). In `sidecar` mode a worker runs no IPFS work (the `ipfs.pin`, `ipfs.unpin`, `site.build` and `site.unpublish` jobs, the `ipfs.orphan_sweep` and `sites.ipns_republish` singletons) until its first beat finds it the only worker, and holds that work back, logging the same error, whenever another worker is seen; its other jobs keep running. The row stays while the worker drains and is removed after a clean stop. Sidecar mode means one worker: deploy it with a stop-before-start strategy (Kubernetes `Recreate`, not a surge rollout; the Helm chart renders `Recreate` for the worker in this mode) and a stable `HOSTNAME` (systemd units must set it), since a restart under a new node ID counts as a second worker until the old row is 60 s old. Responses never include versions, hostnames or error details; those go to the logs.
 
 ## Metrics
 
@@ -284,7 +284,7 @@ On SIGTERM or SIGINT:
 1. `/readyz` answers 503 at once, for every role (on the observability listener and on the api, mcp and sites listeners).
 2. Listeners keep serving for `shutdown.readiness_grace_seconds`, so load balancers stop sending traffic. With the Helm chart, a pod first sleeps in `preStop` for the same time, so its endpoints are removed before the process sees the signal and a rolling restart sends no new request to a stopping pod (checked by the chaos harness's `rollout` fault, [chaos.md](ops/chaos.md)).
 3. Listeners stop accepting; in-flight requests get up to `shutdown.drain_seconds` to finish. Open change streams (`GET /v1/changes/watch`) end at this point instead of holding the drain; clients reconnect to another node with `Last-Event-ID`.
-4. The process exits with status 0, or 1 if the drain period ran out.
+4. The process exits with status 0, or 1 if the drain period ran out. The observability listener (`/metrics`, `/healthz`, `/readyz` at 503) serves until then.
 
 ## Logs
 

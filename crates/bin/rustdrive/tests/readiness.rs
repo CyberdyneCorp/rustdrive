@@ -25,6 +25,15 @@ async fn cluster(dir: &std::path::Path, issuer: &str) -> Option<Cluster> {
         std::env::var("RUSTDRIVE_TEST_DATABASE_URL"),
         std::env::var("RUSTDRIVE_CONFORMANCE_ENDPOINT"),
     ) else {
+        for name in [
+            "RUSTDRIVE_REQUIRE_DATABASE",
+            "RUSTDRIVE_REQUIRE_CONFORMANCE",
+        ] {
+            assert!(
+                std::env::var_os(name).is_none(),
+                "{name} is set but the database or the object store is not"
+            );
+        }
         eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL or RUSTDRIVE_CONFORMANCE_ENDPOINT unset");
         return None;
     };
@@ -185,4 +194,52 @@ async fn every_role_turns_unready_at_the_stop_signal() {
     for (role, mut node) in nodes {
         assert!(node.wait_exit().success(), "{role} exits cleanly");
     }
+}
+
+/// Task 1.7, drain: past the grace period, while a request still drains, the observability
+/// listener keeps answering `/readyz` with 503 (and `/metrics`) until the process exits.
+#[tokio::test(flavor = "multi_thread")]
+async fn readiness_stays_503_while_a_request_drains_past_the_grace() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
+    let Some(mut cluster) = cluster(dir.path(), &issuer.url).await else {
+        return;
+    };
+    cluster.set("RUSTDRIVE_SHUTDOWN__READINESS_GRACE_SECONDS", "1");
+    let mut node = cluster.spawn("api", &[]);
+    node.readiness(200, READY_WITHIN).await;
+
+    // A request whose body is still arriving: the api drains it.
+    let token = issuer.member_token("drain-user", "org-drain", Duration::from_hours(1));
+    let mut request = tokio::net::TcpStream::connect(("127.0.0.1", node.port))
+        .await
+        .unwrap();
+    let head = format!(
+        "POST /v1/access-keys HTTP/1.1\r\nhost: 127.0.0.1\r\nauthorization: Bearer {token}\r\n\
+         content-type: application/json\r\ncontent-length: 64\r\n\r\n{{\"name\""
+    );
+    request.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = [0; 512];
+    let read = tokio::time::timeout(Duration::from_millis(800), request.read(&mut answer)).await;
+    assert!(
+        read.is_err(),
+        "the request is still in flight, not answered"
+    );
+
+    node.terminate();
+    // Past the 1 s grace: the api listener is closed, the request still drains.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let (status, body) = node
+        .observe("/readyz")
+        .await
+        .expect("the observability listener serves while the node drains");
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("\"draining\""), "{body}");
+    let (status, _) = node.observe("/metrics").await.expect("metrics answer");
+    assert_eq!(status, 200);
+
+    drop(request);
+    assert!(node.wait_exit().success(), "the node exits once drained");
 }

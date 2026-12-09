@@ -3,14 +3,21 @@
 //!
 //! | Role | Probes |
 //! | --- | --- |
-//! | `api`, `mcp` | `database`, `blob_store`, `identity_provider`, `hooks`¹ |
-//! | `s3`, `dav` | `database`, `blob_store`, `identity_provider`², `hooks`¹ |
+//! | `api`, `mcp` | `database`, `blob_store`, `identity_provider`, `kms`, `hooks`¹ |
+//! | `s3`, `dav` | `database`, `blob_store`, `identity_provider`², `kms`, `hooks`¹ |
 //! | `worker` | `database`, `blob_store`, `kms`, `hooks`¹, `ipfs`³ |
-//! | `sites` | `database`, `blob_store` |
+//! | `sites` | `database`, `blob_store`, `kms` |
 //! | `hooks` | none: alive is ready |
 //!
-//! ¹ with `hooks.endpoint` set. ² with `identity.issuer` set. ³ with `ipfs.mode = "sidecar"`
-//! (phase 6, decision C7).
+//! ¹ with `hooks.endpoint` set; reported but not gating (below). ² with `identity.issuer`
+//! set. ³ with `ipfs.mode` on: added by the worker, it fails while the worker holds its IPFS
+//! work back (phase 6, decision C7; `wiring::ipfs_node::HeldProbe`).
+//!
+//! A dependency gates readiness when the role cannot serve its traffic without it: every
+//! upload and download goes through the KMS, so `kms` gates every role that serves or
+//! processes content. `hooks` does not: without the hooks role only uploads bound to a
+//! fail-closed pre-commit hook are refused, so it is named in `/readyz` (`degraded`) and in
+//! `rustdrive_ready`, and a hooks outage never takes every caller out of rotation at once.
 //!
 //! Each dependency is probed through one instance, shared by every role that needs it.
 
@@ -38,27 +45,22 @@ enum Dependency {
     IdentityProvider,
     Kms,
     Hooks,
-    Ipfs,
 }
 
 /// The dependencies `role` checks under `config`.
 fn dependencies(role: Role, config: &Config) -> Vec<Dependency> {
-    use Dependency::{BlobStore, Database, Hooks, IdentityProvider, Ipfs, Kms};
+    use Dependency::{BlobStore, Database, Hooks, IdentityProvider, Kms};
     let mut deps = match role {
-        Role::Api | Role::Mcp => vec![Database, BlobStore, IdentityProvider],
+        Role::Api | Role::Mcp => vec![Database, BlobStore, IdentityProvider, Kms],
         // Access keys and app passwords need no issuer; with one set, it is checked too.
         Role::S3 | Role::Dav if config.identity.issuer.is_some() => {
-            vec![Database, BlobStore, IdentityProvider]
+            vec![Database, BlobStore, IdentityProvider, Kms]
         }
-        Role::S3 | Role::Dav | Role::Sites => vec![Database, BlobStore],
-        Role::Worker => vec![Database, BlobStore, Kms],
+        Role::S3 | Role::Dav | Role::Sites | Role::Worker => vec![Database, BlobStore, Kms],
         Role::Hooks => Vec::new(),
     };
     if config.hooks.endpoint.is_some() && !matches!(role, Role::Sites | Role::Hooks) {
         deps.push(Hooks);
-    }
-    if role == Role::Worker && wiring::ipfs_node::sidecar(config) {
-        deps.push(Ipfs);
     }
     deps
 }
@@ -89,7 +91,12 @@ impl NodeProbes {
         Ok(Self { by_role })
     }
 
-    /// The probes of `role`, for a role's own listener (`api`, `mcp`).
+    /// Adds a probe a role builds itself (the worker's `ipfs`), before [`Self::all`] is read.
+    pub fn add(&mut self, role: Role, probe: Arc<dyn HealthProbe>) {
+        self.by_role.entry(role).or_default().push(probe);
+    }
+
+    /// The probes of `role`, for a role's own listener (`api`, `mcp`, `sites`).
     pub fn of(&self, role: Role) -> Vec<Arc<dyn HealthProbe>> {
         self.by_role.get(&role).cloned().unwrap_or_default()
     }
@@ -123,7 +130,6 @@ fn build(
         Dependency::Hooks => Arc::new(HooksProbe {
             endpoint: config.hooks.endpoint.clone().unwrap_or_default(),
         }),
-        Dependency::Ipfs => Arc::new(wiring::ipfs_node::readiness_probe(db()?)),
     })
 }
 
@@ -151,7 +157,7 @@ impl HealthProbe for KmsProbe {
 const HOOKS_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// `hooks`: the hooks role at `hooks.endpoint` accepts a connection. It sends nothing, so it
-/// never runs or validates a component.
+/// never runs or validates a component, and it does not gate readiness (module docs).
 #[derive(Debug)]
 struct HooksProbe {
     endpoint: String,
@@ -171,6 +177,10 @@ impl HealthProbe for HooksProbe {
             Err(_) => Err(ProbeError("connecting to the hooks role timed out".into())),
         }
     }
+
+    fn gates_readiness(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -179,7 +189,6 @@ mod tests {
     use secrecy::SecretString;
 
     use super::*;
-    use crate::config::IpfsMode;
 
     fn lazy_db() -> Database {
         Database::connect_lazy(&DbSettings {
@@ -213,23 +222,23 @@ mod tests {
     async fn each_role_checks_its_own_dependencies() {
         let config = configured();
         let probes = node(&config, "api,s3,dav,mcp,sites,worker,hooks");
-        let request = ["database", "blob_store", "identity_provider"];
+        let request = ["database", "blob_store", "identity_provider", "kms"];
         for role in [Role::Api, Role::S3, Role::Dav, Role::Mcp] {
             assert_eq!(names(&probes.of(role)), request, "{role}");
         }
-        assert_eq!(
-            names(&probes.of(Role::Worker)),
-            ["database", "blob_store", "kms"]
-        );
-        assert_eq!(names(&probes.of(Role::Sites)), ["database", "blob_store"]);
+        // Content is encrypted: every role that serves or processes it checks the KMS.
+        let content = ["database", "blob_store", "kms"];
+        assert_eq!(names(&probes.of(Role::Worker)), content);
+        assert_eq!(names(&probes.of(Role::Sites)), content);
         assert!(probes.of(Role::Hooks).is_empty());
+        assert!(probes.all().iter().all(|p| p.gates_readiness()));
 
         // Without an issuer the protocol gateways do not check one.
         let mut config = configured();
         config.identity.issuer = None;
         let probes = node(&config, "s3,dav");
-        assert_eq!(names(&probes.of(Role::S3)), ["database", "blob_store"]);
-        assert_eq!(names(&probes.of(Role::Dav)), ["database", "blob_store"]);
+        assert_eq!(names(&probes.of(Role::S3)), content);
+        assert_eq!(names(&probes.of(Role::Dav)), content);
     }
 
     #[tokio::test]
@@ -244,28 +253,50 @@ mod tests {
         assert!(Arc::ptr_eq(&api[0], &s3[0]), "one probe per dependency");
     }
 
+    /// A hooks outage must not take every caller out of rotation: `hooks` is reported only.
     #[tokio::test]
-    async fn hook_callers_check_the_hooks_role_and_sidecar_workers_check_ipfs() {
+    async fn hook_callers_report_the_hooks_role_without_gating_on_it() {
         let mut config = configured();
         config.hooks.endpoint = Some("127.0.0.1:1".into());
         config.hooks.token = Some(SecretString::from("t".repeat(32)));
-        config.ipfs.mode = IpfsMode::Sidecar;
-        config.ipfs.rpc_url = Some("http://127.0.0.1:1".into());
         let probes = node(&config, "api,sites,worker");
         assert_eq!(
             names(&probes.of(Role::Api)),
-            ["database", "blob_store", "identity_provider", "hooks"]
+            [
+                "database",
+                "blob_store",
+                "identity_provider",
+                "kms",
+                "hooks"
+            ]
         );
         assert_eq!(
             names(&probes.of(Role::Worker)),
-            ["database", "blob_store", "kms", "hooks", "ipfs"]
+            ["database", "blob_store", "kms", "hooks"]
         );
-        assert_eq!(names(&probes.of(Role::Sites)), ["database", "blob_store"]);
+        assert_eq!(
+            names(&probes.of(Role::Sites)),
+            ["database", "blob_store", "kms"]
+        );
+        let hooks = probes.of(Role::Api).pop().unwrap();
+        assert!(!hooks.gates_readiness());
+    }
 
-        // Cluster mode replicates pins: no single-sidecar rule.
-        config.ipfs.mode = IpfsMode::Cluster;
-        let probes = node(&config, "worker");
-        assert!(!names(&probes.of(Role::Worker)).contains(&"ipfs"));
+    #[tokio::test]
+    async fn a_role_adds_its_own_probe_to_the_observability_listener() {
+        let mut probes = node(&configured(), "api,worker");
+        let extra: Arc<dyn HealthProbe> = Arc::new(HooksProbe {
+            endpoint: "127.0.0.1:1".into(),
+        });
+        probes.add(Role::Worker, extra.clone());
+        assert!(
+            probes
+                .of(Role::Worker)
+                .iter()
+                .any(|p| Arc::ptr_eq(p, &extra))
+        );
+        assert!(!probes.of(Role::Api).iter().any(|p| Arc::ptr_eq(p, &extra)));
+        assert_eq!(names(&probes.all()).last(), Some(&"hooks"));
     }
 
     #[tokio::test]

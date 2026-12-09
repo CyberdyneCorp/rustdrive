@@ -8,6 +8,7 @@ use std::time::Duration;
 use rustdrive_application::ports::{IpfsPort, RemotePinningPort};
 use rustdrive_application::usecases::ipfs::{pin, sweep, unpin};
 use rustdrive_application::usecases::sites::{build, ipns};
+use rustdrive_application::{HealthProbe, ProbeError};
 use rustdrive_domain::IpfsMode as NodeMode;
 use rustdrive_ipfs_kubo::{
     ClusterIpfs, ClusterSettings, KuboIpfs, KuboSettings, NoIpfsEndpoint, RemotePinningClient,
@@ -177,16 +178,33 @@ pub async fn forget_heartbeat(heartbeat: Option<&IpfsHeartbeatLoop>) {
     }
 }
 
-/// Whether the single-sidecar rule applies: `ipfs.mode = "sidecar"`.
-pub fn sidecar(config: &Config) -> bool {
-    config.ipfs.mode == IpfsMode::Sidecar
+/// The worker's `ipfs` readiness probe (`crate::health`, decision S10 of phase 7): it fails
+/// exactly while its heartbeat loop holds [`IPFS_WORK`] back (the loop's log names IPFS
+/// Cluster), so readiness and the hold never disagree.
+#[derive(Debug)]
+pub struct HeldProbe(watch::Receiver<bool>);
+
+impl IpfsHeartbeatLoop {
+    /// This loop's readiness probe.
+    pub fn readiness_probe(&self) -> HeldProbe {
+        HeldProbe(self.held.subscribe())
+    }
 }
 
-/// The `ipfs` readiness probe of a worker in `sidecar` mode (`crate::health`, decision S10
-/// of phase 7): it fails, and the log names IPFS Cluster, while more than one worker has
-/// heartbeated within 60 s, as the worker holds its IPFS jobs back.
-pub fn readiness_probe(db: &Database) -> IpfsTopologyProbe {
-    IpfsTopologyProbe::new(PgIpfsHeartbeats::new(db), NodeMode::Sidecar, None)
+#[async_trait::async_trait]
+impl HealthProbe for HeldProbe {
+    fn name(&self) -> &'static str {
+        "ipfs"
+    }
+
+    async fn check(&self) -> Result<(), ProbeError> {
+        if *self.0.borrow() {
+            return Err(ProbeError(
+                "IPFS work is held: the IPFS topology is not ready (see the heartbeat log)".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn node_id(hostname: Option<String>, worker_id: &str) -> String {
@@ -287,7 +305,6 @@ mod tests {
         let db = lazy_db();
         let off = config(IpfsMode::Off, None, None);
         assert!(IpfsHeartbeatLoop::new(&off, &db, "w1").is_none());
-        assert!(!sidecar(&off));
 
         let cluster = config(
             IpfsMode::Cluster,
@@ -297,12 +314,26 @@ mod tests {
         let beat = IpfsHeartbeatLoop::for_node(&cluster, &db, "host-a".into()).unwrap();
         assert_eq!(beat.beat.mode, NodeMode::Cluster);
         assert_eq!(beat.beat.endpoint.as_deref(), Some("http://c:9094"));
-        assert!(!sidecar(&cluster));
 
         let sidecar = config(IpfsMode::Sidecar, Some("http://k:5001"), None);
         let beat = IpfsHeartbeatLoop::for_node(&sidecar, &db, "host-a".into()).unwrap();
         assert_eq!(beat.beat.endpoint.as_deref(), Some("http://k:5001"));
-        assert!(super::sidecar(&sidecar));
+    }
+
+    /// Readiness follows the hold: a sidecar worker is unready until a beat clears it, and
+    /// again whenever the loop holds IPFS work back.
+    #[tokio::test]
+    async fn the_readiness_probe_fails_exactly_while_ipfs_work_is_held() {
+        let sidecar = config(IpfsMode::Sidecar, Some("http://k:5001"), None);
+        let beat = IpfsHeartbeatLoop::for_node(&sidecar, &lazy_db(), "host-a".into()).unwrap();
+        let probe = beat.readiness_probe();
+        assert_eq!(probe.name(), "ipfs");
+        assert!(probe.check().await.is_err(), "held until the first beat");
+        beat.held.send_replace(false);
+        probe.check().await.unwrap();
+        beat.held.send_replace(true);
+        let err = probe.check().await.unwrap_err();
+        assert!(err.0.contains("held"), "{err}");
     }
 
     #[test]

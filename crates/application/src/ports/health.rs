@@ -15,4 +15,11 @@ pub trait HealthProbe: Send + Sync + std::fmt::Debug {
 
     /// Succeeds when the dependency is reachable and usable.
     async fn check(&self) -> Result<(), ProbeError>;
+
+    /// Whether a failure makes `/readyz` answer 503. A dependency only part of the traffic
+    /// needs is reported (by name, and in `rustdrive_ready`) without taking the node out of
+    /// rotation: a shared dependency of that kind would otherwise turn every node unready.
+    fn gates_readiness(&self) -> bool {
+        true
+    }
 }

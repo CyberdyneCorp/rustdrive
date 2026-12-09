@@ -23,9 +23,6 @@ use crate::error::db_err;
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 /// How long a beat counts as a running worker.
 pub const SEEN_WINDOW: Duration = Duration::from_secs(60);
-/// How long the api's `ipfs` probe lets a problem last before failing: two beats, so a brief
-/// overlap (a worker replaced) does not take the api out of rotation.
-pub const READINESS_GRACE: Duration = Duration::from_secs(30);
 /// Rows of workers gone this long are deleted by the next beat of any worker.
 const FORGET_AFTER: Duration = Duration::from_hours(24);
 
