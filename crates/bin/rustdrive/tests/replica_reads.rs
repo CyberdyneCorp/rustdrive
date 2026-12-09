@@ -8,7 +8,8 @@
 //!   `RUSTDRIVE_TEST_REPLICA_URL`; the replica applies WAL two seconds late) the node reads its
 //!   listings from the replica: the client that created a folder lists it at once (through the
 //!   primary within the 200 ms wait, then through the caught-up replica), while a client without
-//!   a token reads the lagging replica.
+//!   a token reads the lagging replica. A client that saw the folder in the change feed got a
+//!   token with it and lists the folder at once too, and an idempotent create carries a token.
 //!
 //! Each case skips when its variables are unset.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant};
 use rustdrive_client::Client;
 
 use rustdrive_client::types::PageQuery;
+use rustdrive_client::types::changes::ListChangesQuery;
 use rustdrive_client::types::drives::DriveKind;
 use rustdrive_client::types::files::{CreateFileRequest, CreateKind, ListFilesQuery};
 use uuid::Uuid;
@@ -138,6 +140,9 @@ async fn a_client_reads_its_own_writes_through_a_lagging_replica() {
     assert!(writer.consistency_token().is_some());
     // Let the replica replay the provisioning, so only the next write is missing there.
     tokio::time::sleep(Duration::from_secs(3)).await;
+    // A third tab follows the change feed from here.
+    let feed_tab = Client::new(&node.url()).unwrap().with_token(token());
+    let cursor = feed_tab.start_cursor().await.unwrap().cursor;
 
     create_folder(&writer, root, "fresh").await;
     let started = Instant::now();
@@ -155,6 +160,27 @@ async fn a_client_reads_its_own_writes_through_a_lagging_replica() {
     let after = counts(&node).await;
     assert!(after.replica > before.replica && after.primary == before.primary);
 
+    // The feed tab sees the new folder in the change feed, whose page carries a token (it wrote
+    // nothing), so the listing it reloads for the change reads the primary and shows it.
+    let query = ListChangesQuery {
+        cursor,
+        drive_id: None,
+        page_size: None,
+    };
+    let changes = feed_tab.list_changes(&query).await.unwrap().changes;
+    assert!(
+        changes.iter().any(|c| c.kind == "file.created"),
+        "{changes:?}"
+    );
+    assert!(feed_tab.consistency_token().is_some());
+    let before = after;
+    assert_eq!(names(&feed_tab, root).await, ["fresh"]);
+    let after = counts(&node).await;
+    assert!(
+        after.primary > before.primary,
+        "the replica had caught up already"
+    );
+
     // Once the replica has replayed the write, both read it there.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     let before = after;
@@ -162,6 +188,23 @@ async fn a_client_reads_its_own_writes_through_a_lagging_replica() {
     assert_eq!(names(&other_tab, root).await, ["fresh"]);
     let after = counts(&node).await;
     assert!(after.replica > before.replica && after.primary == before.primary);
+
+    // An idempotent create runs its handler on a task of its own; its answer still carries a
+    // token, past its commit.
+    let keyed = Client::new(&node.url()).unwrap().with_token(token());
+    let request = CreateFileRequest {
+        name: "keyed".into(),
+        parent_id: root,
+        kind: CreateKind::Folder,
+        shortcut_target_id: None,
+        description: None,
+    };
+    keyed
+        .create_file(&request, Some("replica-key-1"))
+        .await
+        .unwrap();
+    assert!(keyed.consistency_token().is_some());
+    assert!(names(&keyed, root).await.contains(&"keyed".to_owned()));
 }
 
 /// `rustdrive_replica_reads_total` by target.

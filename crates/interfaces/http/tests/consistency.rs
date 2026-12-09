@@ -131,3 +131,138 @@ async fn a_position_the_database_cannot_give_leaves_the_write_answer_unchanged()
     let (status, token, _) = send(app(None), Method::POST, "/write", None).await;
     assert_eq!((status, token), (StatusCode::CREATED, None));
 }
+
+/// A handler that answers with primary state, as the change feed does.
+async fn showed_primary_state() -> String {
+    consistency::note_primary_read();
+    seen().await
+}
+
+#[tokio::test]
+async fn a_read_of_primary_state_gets_a_token_and_keeps_its_consistency() {
+    let router = Router::new().route("/feed", get(showed_primary_state));
+    let app = layer(router, Some(Arc::new(Positions(Some(0x2A)))));
+    let (_, token, body) = send(app, Method::GET, "/feed", None).await;
+    assert_eq!(token.as_deref(), Some("0/2A"));
+    assert_eq!(body, format!("{:?}", ReadConsistency::Eventual));
+}
+
+/// The change feed over a fake world, behind the layer, as the api role mounts it.
+mod change_feed {
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    use futures::StreamExt;
+    use rustdrive_application::UnitOfWork;
+    use rustdrive_application::fakes::{FakeAuthenticator, FakeEventBus, FakeWorld};
+    use rustdrive_application::ports::EventBus;
+    use rustdrive_domain::{EventKind, NewEvent, SubjectId};
+    use rustdrive_http::watch::{WatchHub, WatchSettings};
+    use rustdrive_http::{ApiState, AppState, PageTokens, router_with_page_tokens};
+
+    use super::*;
+
+    const ALICE: &str = "alice-token";
+
+    struct Feed {
+        world: FakeWorld,
+        bus: Arc<FakeEventBus>,
+        app: Router,
+    }
+
+    fn feed() -> Feed {
+        let world = FakeWorld::new();
+        let auth = FakeAuthenticator::default();
+        auth.insert(ALICE, world.ctx("alice"));
+        let health = ApiState {
+            probes: Vec::new(),
+            draining: Arc::new(AtomicBool::new(false)),
+            probe_timeout: Duration::from_secs(1),
+        };
+        let state = AppState {
+            auth: Arc::new(auth),
+            services: Arc::new(world.services.clone()),
+        };
+        let router = router_with_page_tokens(health, state, PageTokens::new(b"consistency-key"));
+        let bus = Arc::new(FakeEventBus::default());
+        let hub = WatchHub::new(bus.clone(), WatchSettings::default());
+        let app = rustdrive_http::watch::layer(router, hub);
+        let app = layer(app, Some(Arc::new(Positions(Some(0x7)))));
+        Feed { world, bus, app }
+    }
+
+    impl Feed {
+        async fn get(&self, path: &str) -> axum::response::Response {
+            let request = Request::get(path)
+                .header("authorization", format!("Bearer {ALICE}"))
+                .body(Body::empty())
+                .unwrap();
+            self.app.clone().oneshot(request).await.unwrap()
+        }
+
+        /// Commits a change outside any request, as another client's write does.
+        async fn change(&self) {
+            let (_, root) = self.world.personal_drive("alice").await;
+            let actor = Some(SubjectId::new("alice"));
+            let event = NewEvent::new(self.world.tenant(), EventKind::FileRenamed, actor)
+                .node(&root)
+                .change("name", "old", "new");
+            let mut tx = self.world.uow.begin().await.unwrap();
+            let seq = tx.events().append(&event).await.unwrap();
+            tx.commit().await.unwrap();
+            self.bus.publish(seq).await.unwrap();
+        }
+    }
+
+    fn token(response: &axum::response::Response) -> Option<&str> {
+        response.headers().get(HEADER).map(|v| v.to_str().unwrap())
+    }
+
+    /// Reviewer finding: a client reloads its listings when the feed shows a change, so a feed
+    /// page carries the primary's position though its request wrote nothing; the reload then
+    /// waits for the replica or reads the primary.
+    #[tokio::test]
+    async fn feed_pages_and_start_cursors_carry_a_token() {
+        let feed = feed();
+        feed.world.personal_drive("alice").await;
+        let start = feed.get("/v1/changes/start-cursor").await;
+        assert_eq!(start.status(), StatusCode::OK);
+        assert_eq!(token(&start), Some("0/7"));
+        let body = start.into_body().collect().await.unwrap().to_bytes();
+        let cursor: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        feed.change().await;
+
+        let path = format!("/v1/changes?cursor={}", cursor["cursor"].as_str().unwrap());
+        let page = feed.get(&path).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        assert_eq!(token(&page), Some("0/7"));
+    }
+
+    /// The stream's headers are long gone when a change arrives: the token comes as a comment
+    /// before the change.
+    #[tokio::test]
+    async fn the_change_stream_sends_a_token_before_each_change() {
+        let feed = feed();
+        feed.world.personal_drive("alice").await;
+        let response = feed.get("/v1/changes/watch").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut body = response.into_body().into_data_stream();
+        let mut text = String::new();
+        let mut changed = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !text.contains("data:") {
+            if !changed && text.contains("retry:") {
+                feed.change().await;
+                changed = true;
+            }
+            let chunk = tokio::time::timeout_at(deadline, body.next())
+                .await
+                .expect("a change in time")
+                .expect("the stream is open")
+                .unwrap();
+            text.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+        let comment = text.find(": consistency 0/7\n").expect("a token comment");
+        assert!(comment < text.find("data:").unwrap(), "{text}");
+    }
+}

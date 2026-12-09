@@ -20,6 +20,11 @@ export interface SseMessage {
 export class SseParser {
 	/** The last `retry` field, in milliseconds, or null before any. */
 	retryMs: number | null = null;
+	/**
+	 * The last consistency token, from a `: consistency <position>` comment, or null before any.
+	 * A server with a read replica sends one before each batch of changes (docs/api/conventions.md).
+	 */
+	consistency: string | null = null;
 	#lastEventId: string | null = null;
 	#buffer = '';
 	#data: string[] = [];
@@ -41,7 +46,10 @@ export class SseParser {
 
 	#line(line: string): SseMessage | null {
 		if (line === '') return this.#dispatch();
-		if (line.startsWith(':')) return null;
+		if (line.startsWith(':')) {
+			this.#comment(line.slice(1).replace(/^ /, ''));
+			return null;
+		}
 		const colon = line.indexOf(':');
 		const field = colon < 0 ? line : line.slice(0, colon);
 		const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '');
@@ -53,6 +61,11 @@ export class SseParser {
 		if (field === 'data') this.#data.push(value);
 		else if (field === 'id' && !value.includes('\0')) this.#lastEventId = value;
 		else if (field === 'retry' && /^\d+$/.test(value)) this.retryMs = Number(value);
+	}
+
+	#comment(text: string): void {
+		const token = /^consistency (\S+)$/.exec(text)?.[1];
+		if (token !== undefined) this.consistency = token;
 	}
 
 	#dispatch(): SseMessage | null {

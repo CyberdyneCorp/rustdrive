@@ -8,6 +8,8 @@ export interface ApiFetchOptions {
 	tokens: TokenSource;
 	fetch?: typeof fetch;
 	now?: () => number;
+	/** The token to echo; pass one to also feed it tokens from elsewhere (the change stream). */
+	consistency?: ConsistencyToken;
 }
 
 /**
@@ -51,7 +53,12 @@ export class ConsistencyToken {
 
 	observe(response: Response): void {
 		const token = response.headers.get(CONSISTENCY_HEADER);
-		const position = token === null ? null : walPosition(token);
+		if (token !== null) this.offer(token);
+	}
+
+	/** Keeps `token` if it is a later position than the current one; ignores anything else. */
+	offer(token: string): void {
+		const position = walPosition(token);
 		if (position === null || !this.#isLater(position)) return;
 		this.#token = token;
 		this.#position = position;
@@ -81,7 +88,7 @@ function isReplayable(init: RequestInit | undefined): boolean {
 export function createApiFetch(options: ApiFetchOptions): ApiFetch {
 	const fetchFn = options.fetch ?? globalThis.fetch.bind(globalThis);
 	const now = options.now ?? Date.now;
-	const consistency = new ConsistencyToken();
+	const consistency = options.consistency ?? new ConsistencyToken();
 
 	const send = async (url: URL, init: RequestInit | undefined, token: string) => {
 		const headers = new Headers(init?.headers);

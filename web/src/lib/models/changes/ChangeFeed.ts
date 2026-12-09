@@ -172,6 +172,8 @@ export class ChangeFeed implements ChangeSource {
 		if (messages.length === 0) return parser.retryMs !== null;
 		const changes = messages.map((message) => JSON.parse(message.data) as Change);
 		this.#cursor = messages.at(-1)!.id ?? this.#cursor;
+		// Before the subscribers reload anything: their reads must see these changes.
+		if (parser.consistency !== null) this.#api.observeConsistency?.(parser.consistency);
 		this.#emit({ changes, resync: false });
 		return true;
 	}

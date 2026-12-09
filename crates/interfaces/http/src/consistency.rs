@@ -5,7 +5,15 @@
 //! token is sent and every read goes to the primary, as before.
 //!
 //! - A response whose request committed a transaction carries the primary's WAL position after
-//!   the commit, whatever the method or status.
+//!   the commit, whatever the method or status. So does a change-feed page
+//!   ([`consistency::note_primary_read`]): a client that reloads a listing because of a change
+//!   must not read a replica that has not replayed it. The change stream cannot add headers once
+//!   open, so it sends the token as a `: consistency <position>` comment before each batch
+//!   ([`comment`]), read from the [`Positions`] extension this layer adds to every request.
+//! - Idempotent writes (`Idempotency-Key`) run their handler on a spawned task, outside the
+//!   scope, so the handler's own commit is not seen here. The key's claim commits inside the
+//!   scope first, and the position is read after the handler has finished, so the response
+//!   still carries a token at or past the handler's commit.
 //! - A `GET` or `HEAD` with a token reads a replica that has replayed it, or the primary once
 //!   `database.replica_max_wait_ms` has passed. Without a token it reads the replica as it is.
 //!   A malformed token reads the primary.
@@ -25,8 +33,13 @@ use rustdrive_application::{ReadConsistency, WalPosition};
 /// The request and response header.
 pub const HEADER: &str = rustdrive_api_types::headers::CONSISTENCY;
 
-/// Runs every request at its read consistency and stamps the token on responses that wrote.
-/// Without `positions` (no replica) the router is returned unchanged.
+/// The primary's WAL positions, as a request extension where the layer is mounted (a node with
+/// a replica). Handlers that stream use it to send tokens after the headers have gone out.
+#[derive(Debug, Clone)]
+pub struct Positions(pub Arc<dyn WalPositions>);
+
+/// Runs every request at its read consistency and stamps the token on responses that wrote or
+/// showed primary state. Without `positions` (no replica) the router is returned unchanged.
 pub fn layer(router: Router, positions: Option<Arc<dyn WalPositions>>) -> Router {
     match positions {
         Some(positions) => router.layer(middleware::from_fn_with_state(positions, stamp_and_scope)),
@@ -36,15 +49,23 @@ pub fn layer(router: Router, positions: Option<Arc<dyn WalPositions>>) -> Router
 
 async fn stamp_and_scope(
     State(positions): State<Arc<dyn WalPositions>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let read = read_consistency(request.method(), request.headers());
+    request
+        .extensions_mut()
+        .insert(Positions(Arc::clone(&positions)));
     let (mut response, outcome) = consistency::scope(read, next.run(request)).await;
-    if outcome.committed {
+    if outcome.needs_token() {
         stamp(positions.as_ref(), &mut response).await;
     }
     response
+}
+
+/// The change stream's token comment, without its leading `:`: `consistency 16/B374D848`.
+pub fn comment(position: WalPosition) -> String {
+    format!("consistency {position}")
 }
 
 /// The consistency a request's reads may use.
@@ -72,7 +93,7 @@ async fn stamp(positions: &dyn WalPositions, response: &mut Response) {
                 response.headers_mut().insert(HEADER, value);
             }
         }
-        Err(err) => tracing::warn!(error = %err, "no consistency token for a write"),
+        Err(err) => tracing::warn!(error = %err, "no consistency token for a response"),
     }
 }
 

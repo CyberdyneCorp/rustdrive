@@ -14,6 +14,10 @@
 //! after the wait, or unreachable), the request's later reads go straight to the primary instead
 //! of waiting again.
 //!
+//! A request that wrote nothing but answered with primary state the client acts on (the change
+//! feed: a client reloads a listing when a change arrives) calls [`note_primary_read`], so its
+//! response carries a token too, and the reload sees at least what the feed showed.
+//!
 //! [`UnitOfWork::begin_read`]: crate::UnitOfWork::begin_read
 
 use std::future::Future;
@@ -25,6 +29,7 @@ struct RequestScope {
     read: ReadConsistency,
     committed: AtomicBool,
     replica_skipped: AtomicBool,
+    primary_read: AtomicBool,
 }
 
 tokio::task_local! {
@@ -36,6 +41,16 @@ tokio::task_local! {
 pub struct ScopeOutcome {
     /// A transaction committed while the scope ran.
     pub committed: bool,
+    /// The request answered with primary state its client may act on ([`note_primary_read`]).
+    pub primary_read: bool,
+}
+
+impl ScopeOutcome {
+    /// Whether the response needs a consistency token: its request wrote, or showed primary
+    /// state.
+    pub fn needs_token(self) -> bool {
+        self.committed || self.primary_read
+    }
 }
 
 /// Runs `request` with reads at `read`. Work `request` spawns onto other tasks is outside the
@@ -45,12 +60,16 @@ pub async fn scope<F: Future>(read: ReadConsistency, request: F) -> (F::Output, 
         read,
         committed: AtomicBool::new(false),
         replica_skipped: AtomicBool::new(false),
+        primary_read: AtomicBool::new(false),
     };
     REQUEST
         .scope(state, async {
             let output = request.await;
-            let committed = REQUEST.with(|s| s.committed.load(Ordering::Relaxed));
-            (output, ScopeOutcome { committed })
+            let outcome = REQUEST.with(|s| ScopeOutcome {
+                committed: s.committed.load(Ordering::Relaxed),
+                primary_read: s.primary_read.load(Ordering::Relaxed),
+            });
+            (output, outcome)
         })
         .await
 }
@@ -75,6 +94,12 @@ pub fn current() -> ReadConsistency {
 /// Records that the current request committed a transaction (a no-op outside a [`scope`]).
 pub fn note_commit() {
     let _ = REQUEST.try_with(|s| s.committed.store(true, Ordering::Relaxed));
+}
+
+/// Records that the current request answers with primary state its client may act on, such as
+/// a change-feed page, so the response carries a token (a no-op outside a [`scope`]).
+pub fn note_primary_read() {
+    let _ = REQUEST.try_with(|s| s.primary_read.store(true, Ordering::Relaxed));
 }
 
 /// Records that the replica could not serve a read of the current request: it had not replayed
@@ -110,6 +135,20 @@ mod tests {
         assert_eq!(seen, (ReadConsistency::Eventual, ReadConsistency::Primary));
         assert!(outcome.committed);
         assert_eq!(current(), ReadConsistency::Primary);
+    }
+
+    #[tokio::test]
+    async fn a_primary_read_asks_for_a_token_without_changing_later_reads() {
+        let (seen, outcome) = scope(ReadConsistency::Eventual, async {
+            note_primary_read();
+            current()
+        })
+        .await;
+        assert_eq!(seen, ReadConsistency::Eventual);
+        assert!(outcome.primary_read && !outcome.committed);
+        assert!(outcome.needs_token());
+        let ((), outcome) = scope(ReadConsistency::Eventual, async {}).await;
+        assert!(!outcome.needs_token());
     }
 
     #[tokio::test]
