@@ -2,7 +2,6 @@
 //! decision C2 of phase 6): `rustdrive:read` and read access (404 otherwise). `shredded` is
 //! derived from the blob's state and its tenant key.
 
-use axum::extract::State;
 use rustdrive_api_types::storage::{
     ArchiveMode, ArchiveState, ArweaveArchive, FileStorage, RustfsState,
 };
@@ -11,7 +10,6 @@ use rustdrive_domain::{self as domain, NodeId};
 
 use super::files_ipfs::pin_view;
 use super::prelude::*;
-use crate::state::AppState;
 
 /// Where the file is stored: RustFS, its IPFS pins and its Arweave archives.
 #[utoipa::path(
@@ -27,12 +25,11 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_file_storage(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     ApiPath(file_id): ApiPath<Uuid>,
 ) -> ApiResult<Json<FileStorage>> {
     let file = NodeId::from_uuid(file_id);
-    let storage = status::file_storage(&app.services, &ctx, file).await?;
+    let storage = status::file_storage(&services, &ctx, file).await?;
     Ok(Json(FileStorage {
         file_id: storage.file.as_uuid(),
         version_id: storage.version.as_uuid(),

@@ -11,6 +11,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{BlobCalls, FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{
     Blob, BlobId, BlobState, Cipher, DepthLimit, DriveRole, EventKind, KekVersion, NewNode, Node,
     NodeId, NodeKind, NodeName, SubjectId, Version, VersionId,
@@ -66,7 +67,7 @@ fn api_with(max_depth: DepthLimit) -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     Api {
         world,

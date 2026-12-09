@@ -195,6 +195,13 @@ dashboards and alerts may name only metrics listed there (`scripts/check_metrics
 | `rustdrive_ready` | gauge | `dependency` | every role |
 | `rustdrive_audit_verify_failures_total` | counter | `reason` | worker |
 | `rustdrive_replica_reads_total` | counter | `target` | api with `database.replica_url` |
+| `rustdrive_shard_ready` | gauge | `shard` | every role with a database (phase 8) |
+| `rustdrive_catalog_ready` | gauge | | every role with a database (phase 8) |
+| `rustdrive_routing_cache_requests_total` | counter | `result` | every role with a database (phase 8) |
+| `rustdrive_routing_retries_total` | counter | | every role with a database (phase 8) |
+| `rustdrive_tenant_moves` | gauge | `state` | worker (phase 8) |
+| `rustdrive_tenant_move_step_seconds` | histogram | `step` | worker (phase 8) |
+| `rustdrive_tenant_fenced_seconds` | histogram | | worker (phase 8) |
 
 Throughput counters count plaintext bytes through the encrypting and decrypting streams of the
 node that served the transfer, by `interface` (`api`, `share`, `s3`, `dav`, `mcp`, `sites`). Queue

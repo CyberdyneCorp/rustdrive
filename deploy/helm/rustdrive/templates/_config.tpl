@@ -8,7 +8,7 @@ RUSTDRIVE_<SETTING>_FILE. The config loader (crates/bin/rustdrive/src/config.rs)
 and the two key files. Each is passed as `<setting>_file`. */}}
 {{- define "rustdrive.secretSettings" -}}
 {{- toJson (list
-  "database.url" "database.audit_url" "database.replica_url"
+  "database.url" "database.audit_url" "database.replica_url" "database.catalog.url"
   "blob.secret_access_key" "api.signing_key" "identity.introspection_client_secret"
   "kms.vault_token" "kms.local_key" "authz.pyloros.client_secret" "hooks.token"
   "ipfs.cluster_token" "arweave.wallet" "observability.sentry_dsn") -}}
@@ -21,7 +21,7 @@ and needs no identity, authorization or signing secret; the worker alone writes 
 (database.audit_url), pins to IPFS Cluster and signs with the Arweave wallet (phase-6 C11). The
 hooks pods get hooks.token only, which the roles that call hooks get too (rustdrive.roleSecrets). */}}
 {{- define "rustdrive.roleSecretSettings" -}}
-{{- $base := list "database.url" "database.replica_url" "blob.secret_access_key"
+{{- $base := list "database.url" "database.replica_url" "database.catalog.url" "blob.secret_access_key"
   "kms.vault_token" "kms.local_key" "observability.sentry_dsn" -}}
 {{- $request := concat $base (list
   "api.signing_key" "identity.introspection_client_secret" "authz.pyloros.client_secret") -}}

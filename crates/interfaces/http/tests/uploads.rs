@@ -13,6 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt;
 use rustdrive_application::content::ContentKeys;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_application::{Services, UnitOfWork as _};
 use rustdrive_domain::{Node, NodeId};
@@ -49,7 +50,7 @@ fn node(env: &Env, services: Services) -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(services),
+        router: Arc::new(TenantRouter::single(services)),
     };
     router(health, state)
 }

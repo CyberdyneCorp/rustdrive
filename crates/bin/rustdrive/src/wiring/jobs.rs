@@ -21,6 +21,7 @@ use rustdrive_application::usecases::upload::UploadExpiry;
 use rustdrive_application::usecases::dav_locks::LockSweep;
 use rustdrive_application::usecases::s3_multipart::MultipartExpiry;
 use rustdrive_postgres::{Database, DbSettings, PgSingletonLock};
+use secrecy::ExposeSecret;
 
 use crate::admin;
 use crate::config::{Config, JobsConfig};
@@ -151,19 +152,21 @@ pub fn singleton_lock(
     config: &Config,
     singletons: usize,
 ) -> anyhow::Result<Arc<dyn SingletonLock>> {
-    let size = config.database.lock_connections;
+    let shard = config
+        .database
+        .served_shard()
+        .ok_or_else(|| anyhow::anyhow!("database.url is not set"))?;
+    let size = shard.lock_connections;
     let needed = singletons + LOCK_HEADROOM;
     if usize::try_from(size).is_ok_and(|size| size < needed) {
+        let key = config.database.served_key("lock_connections");
         anyhow::bail!(
-            "database.lock_connections = {size} is below the {singletons} registered singletons \
-             plus {LOCK_HEADROOM}; set it to at least {needed}"
+            "{key} = {size} is below the {singletons} registered singletons plus \
+             {LOCK_HEADROOM}; set it to at least {needed}"
         );
     }
-    let url = config
-        .database_url()
-        .ok_or_else(|| anyhow::anyhow!("database.url is not set"))?;
     let pool = Database::connect_lazy(&DbSettings {
-        url: url.to_owned(),
+        url: shard.url.expose_secret().to_owned(),
         max_connections: size,
     })?;
     super::postgres::export_pool_metrics(&pool, "lock");
@@ -343,6 +346,27 @@ mod tests {
         assert!(err.contains("database.lock_connections = 18"), "{err}");
         assert!(err.contains("at least 19"), "{err}");
         singleton_lock(&config, 16).unwrap();
+    }
+
+    /// In the shard form the lock pool is the served shard's `lock_connections`, not the
+    /// single-database default.
+    #[tokio::test]
+    async fn the_lock_pool_is_the_served_shards() {
+        use crate::config::ShardConfig;
+        let mut config = worker_config();
+        config.database.url = None;
+        let shard = ShardConfig {
+            url: Some("postgres://127.0.0.1:1/unused".to_owned().into()),
+            lock_connections: 5,
+            ..ShardConfig::default()
+        };
+        config.database.shards.insert("s0".into(), shard);
+        let err = singleton_lock(&config, 4).err().unwrap().to_string();
+        assert!(
+            err.contains("database.shards.s0.lock_connections = 5"),
+            "{err}"
+        );
+        singleton_lock(&config, 3).unwrap();
     }
 
     /// A worker with the Pyloros backend; nothing connects to it while registering.

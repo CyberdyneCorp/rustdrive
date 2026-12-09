@@ -48,6 +48,7 @@ use rustdrive_application::outbox::{DeliveryTiming, Relationships};
 use rustdrive_application::ports::{
     Decision, LookupPage, RebacError, RebacPort, ResourcePage, ShareEntry,
 };
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::download::testing::{SeededFile, seed_file};
 use rustdrive_application::usecases::keys::testing::provision_keys;
 use rustdrive_application::{RequestContext, UnitOfWork};
@@ -379,7 +380,7 @@ fn app_for(world: &FakeWorld, auth: FakeAuthenticator) -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     router(health, state)
 }

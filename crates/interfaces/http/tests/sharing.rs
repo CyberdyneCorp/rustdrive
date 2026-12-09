@@ -14,6 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::BodyExt;
 use rustdrive_application::RequestContext;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{Permission, Role, Scope, SubjectId, TenantId};
 use rustdrive_http::{ApiState, AppState, router};
 use serde_json::Value;
@@ -39,7 +40,7 @@ fn app() -> axum::Router {
     };
     let app = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(FakeWorld::new().services),
+        router: Arc::new(TenantRouter::single(FakeWorld::new().services)),
     };
     router(health, app)
 }

@@ -11,6 +11,7 @@ use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::uow::UnitOfWork;
 use rustdrive_application::usecases::tree::{CreateFolder, create_folder};
 use rustdrive_domain::{DavLock, LockDepth, LockScope, LockToken, NodeId, SubjectId};
@@ -30,7 +31,7 @@ fn app(world: &FakeWorld) -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     router(health, state)
 }

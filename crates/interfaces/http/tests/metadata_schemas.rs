@@ -15,6 +15,7 @@ use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::metadata_schemas::JsonSchemaValidator;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::tree::{CreateFolder, create_folder};
 use rustdrive_domain::metadata::MAX_SCHEMA_BYTES;
 use rustdrive_domain::{EventKind, Scope};
@@ -50,7 +51,7 @@ fn app(world: &FakeWorld) -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     // A fresh router per request: page tokens must verify across them, as across api nodes.
     router_with_page_tokens(health, state, PageTokens::new(b"metadata-schemas-test-key"))

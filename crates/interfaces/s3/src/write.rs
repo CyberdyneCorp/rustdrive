@@ -35,7 +35,7 @@ use s3s::stream::ByteStream as _;
 use s3s::{S3Error, S3ErrorCode, S3Request, S3Response, S3Result, s3_error};
 
 use crate::auth;
-use crate::service::{S3Gateway, s3_error};
+use crate::service::{Routed, S3Gateway, s3_error};
 use crate::unsupported::{refuse_acl, requested_acl};
 
 /// The MIME type of an object sent without `Content-Type`.
@@ -52,6 +52,7 @@ pub async fn put_object(
     req: S3Request<PutObjectInput>,
 ) -> S3Result<S3Response<PutObjectOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     refuse_acl(requested_acl!(input))?;
     let bucket = bucket(gateway, &principal, &input.bucket).await?;
@@ -89,7 +90,7 @@ pub async fn put_object(
 
 /// A folder marker: creates the folder (and its parents); its body must be empty.
 async fn put_folder(
-    gateway: &S3Gateway,
+    gateway: &Routed<'_>,
     principal: &Principal,
     bucket: &Bucket,
     key: &str,
@@ -114,7 +115,7 @@ async fn put_folder(
 /// Applies the object's metadata after a write: replaced for a new version, set for a new
 /// file. The content is stored by then, so a failure is logged, not answered.
 async fn finish_write(
-    gateway: &S3Gateway,
+    gateway: &Routed<'_>,
     principal: &Principal,
     uploaded: &Uploaded,
     metadata: &ObjectMetadata,
@@ -146,6 +147,7 @@ pub async fn copy_object(
     req: S3Request<CopyObjectInput>,
 ) -> S3Result<S3Response<CopyObjectOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     refuse_unsupported_copy(&input)?;
     let source = copy_source(gateway, &principal, &input.copy_source, "s3.copy_object").await?;
@@ -188,7 +190,7 @@ pub async fn copy_object(
 
 /// The metadata a copy gets: the request's for a `REPLACE` directive, else the source's.
 async fn copied_metadata(
-    gateway: &S3Gateway,
+    gateway: &Routed<'_>,
     principal: &Principal,
     source: &Node,
     input: &CopyObjectInput,
@@ -257,7 +259,7 @@ fn refuse_unsupported_copy(input: &CopyObjectInput) -> S3Result<()> {
 /// The file `x-amz-copy-source` names, once the caller may read it (404 `NoSuchKey`
 /// otherwise, recorded as `operation`).
 pub(crate) async fn copy_source(
-    gateway: &S3Gateway,
+    gateway: &Routed<'_>,
     principal: &Principal,
     source: &CopySource,
     operation: &'static str,
@@ -290,6 +292,7 @@ pub async fn delete_object(
     req: S3Request<DeleteObjectInput>,
 ) -> S3Result<S3Response<DeleteObjectOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let bucket = bucket(gateway, &principal, &input.bucket).await?;
     let s = gateway.services();
@@ -305,6 +308,7 @@ pub async fn delete_objects(
     req: S3Request<DeleteObjectsInput>,
 ) -> S3Result<S3Response<DeleteObjectsOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     if input.delete.objects.len() > MAX_DELETE_KEYS {
         return Err(s3_error!(
@@ -346,7 +350,7 @@ fn delete_error(key: String, err: &AppError) -> Error {
 /// The bucket `name` names for the caller: `404 NoSuchBucket` when it does not exist or they
 /// cannot read it, never telling the two apart.
 pub(crate) async fn bucket(
-    gateway: &S3Gateway,
+    gateway: &Routed<'_>,
     principal: &Principal,
     name: &str,
 ) -> S3Result<Bucket> {

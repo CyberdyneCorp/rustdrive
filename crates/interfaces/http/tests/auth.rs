@@ -19,6 +19,7 @@ use rustdrive_api_types::headers;
 use rustdrive_application::auth::Authenticator;
 use rustdrive_application::fakes::{FakeAuthPort, FakeEventBus, FakeTenantResolver, FakeWorld};
 use rustdrive_application::ports::auth::{Grants, Identity};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{EventKind, OrgId, Permission, Role, Scope, SubjectId};
 use rustdrive_http::auth::{
     Admin, AdminAudit, Authenticated, CreateSharedDrive, RequireScope, Write,
@@ -106,7 +107,7 @@ impl Harness {
         let auth = Authenticator::new(Arc::new(port), Arc::new(FakeTenantResolver::default()));
         let state = AppState {
             auth: Arc::new(auth),
-            services: Arc::new(world.services.clone()),
+            router: Arc::new(TenantRouter::single(world.services.clone())),
         };
         Self { world, state }
     }

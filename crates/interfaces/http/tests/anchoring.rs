@@ -17,6 +17,7 @@ use rustdrive_application::fakes::{FakeAuthenticator, FakeSingletonLock, FakeWor
 use rustdrive_application::ports::arweave::{DataItem, ItemData};
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::{ArweavePort, Clock};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{
     AnchorState, AuditAnchor, Event, EventKind, EventSeq, NewEvent, Permission, Role, SubjectId,
     Winston,
@@ -90,7 +91,7 @@ async fn fixture() -> Fixture {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let off = router(health, state);
     let app = rustdrive_http::publishing::layer(off.clone(), world.publishing());

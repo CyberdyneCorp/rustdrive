@@ -1,7 +1,6 @@
 //! Drives and shared-drive membership (owned by W2-TENANCY). The rules live in
 //! `rustdrive_application::usecases::drives`; this file maps HTTP to them.
 
-use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::drives::{
     self as dto, CreateDriveRequest, Drive, DriveList, DriveMember, DriveMemberList,
@@ -14,7 +13,6 @@ use rustdrive_domain::{self as domain, DriveId, SubjectId, Timestamp};
 
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// Items per page when the client does not say.
 const DEFAULT_PAGE_SIZE: u16 = 100;
@@ -33,12 +31,11 @@ const DEFAULT_PAGE_SIZE: u16 = 100;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_drives(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     ApiQuery(_query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<DriveList>> {
     // A caller reads a handful of drives, so the list is always one page.
-    let views = uc::list_drives(&app.services, &ctx).await?;
+    let views = uc::list_drives(&services, &ctx).await?;
     Ok(Json(DriveList {
         drives: views.into_iter().map(drive_dto).collect(),
         next_page_token: None,
@@ -59,11 +56,10 @@ pub(crate) async fn list_drives(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn create_drive(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write, crate::auth::CreateSharedDrive>,
+    RequireScope { ctx, services, .. }: RequireScope<Write, crate::auth::CreateSharedDrive>,
     ApiJson(request): ApiJson<CreateDriveRequest>,
 ) -> ApiResult<(StatusCode, Json<Drive>)> {
-    let view = uc::create_shared_drive(&app.services, &ctx, request.name).await?;
+    let view = uc::create_shared_drive(&services, &ctx, request.name).await?;
     Ok((StatusCode::CREATED, Json(drive_dto(view))))
 }
 
@@ -81,11 +77,10 @@ pub(crate) async fn create_drive(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_drive(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Json<Drive>> {
-    let view = uc::get_drive(&app.services, &ctx, DriveId::from_uuid(id)).await?;
+    let view = uc::get_drive(&services, &ctx, DriveId::from_uuid(id)).await?;
     Ok(Json(drive_dto(view)))
 }
 
@@ -104,15 +99,14 @@ pub(crate) async fn get_drive(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn update_drive(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(request): ApiJson<UpdateDriveRequest>,
 ) -> ApiResult<Json<Drive>> {
     let id = DriveId::from_uuid(id);
     let view = match request.name {
-        Some(name) => uc::rename_drive(&app.services, &ctx, id, name).await?,
-        None => uc::get_drive(&app.services, &ctx, id).await?,
+        Some(name) => uc::rename_drive(&services, &ctx, id, name).await?,
+        None => uc::get_drive(&services, &ctx, id).await?,
     };
     Ok(Json(drive_dto(view)))
 }
@@ -131,16 +125,15 @@ pub(crate) async fn update_drive(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_members(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<DriveMemberList>> {
     let binding = QueryBinding::new("drives.members.list").param("driveId", &id.to_string());
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
-    let members = uc::list_members(&app.services, &ctx, DriveId::from_uuid(id), &page).await?;
+    let members = uc::list_members(&services, &ctx, DriveId::from_uuid(id), &page).await?;
     Ok(Json(DriveMemberList {
         next_page_token: members
             .next
@@ -165,8 +158,7 @@ pub(crate) async fn list_members(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn put_member(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath((id, subject)): ApiPath<(Uuid, String)>,
     ApiJson(request): ApiJson<PutDriveMemberRequest>,
 ) -> ApiResult<Json<DriveMember>> {
@@ -175,7 +167,7 @@ pub(crate) async fn put_member(
         dto::DriveRole::Organizer => domain::DriveRole::Organizer,
     };
     let id = DriveId::from_uuid(id);
-    let member = uc::put_member(&app.services, &ctx, id, SubjectId::new(subject), role).await?;
+    let member = uc::put_member(&services, &ctx, id, SubjectId::new(subject), role).await?;
     Ok(Json(member_dto(member)))
 }
 
@@ -193,12 +185,11 @@ pub(crate) async fn put_member(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn remove_member(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath((id, subject)): ApiPath<(Uuid, String)>,
 ) -> ApiResult<StatusCode> {
     let id = DriveId::from_uuid(id);
-    uc::remove_member(&app.services, &ctx, id, &SubjectId::new(subject)).await?;
+    uc::remove_member(&services, &ctx, id, &SubjectId::new(subject)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

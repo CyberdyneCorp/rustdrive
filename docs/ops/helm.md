@@ -95,7 +95,7 @@ role, both ingresses, autoscaling) are complete examples.
 | `ports.metrics` | Port of every pod's `/metrics` listener (`observability.metrics_addr`), default 9464 |
 | `podSecurityContext`, `containerSecurityContext` | Applied to every pod: non-root UID 65532, `RuntimeDefault` seccomp, read-only root filesystem, no capabilities, no privilege escalation |
 
-Secret settings: `database.url`, `database.audit_url`, `database.replica_url`,
+Secret settings: `database.url`, `database.audit_url`, `database.replica_url`, `database.catalog.url`,
 `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`,
 `kms.vault_token`, `kms.local_key` (the `kms.local_key_file` key file, tests only),
 `authz.pyloros.client_secret`, `hooks.token`, `ipfs.cluster_token`, `arweave.wallet` (the
@@ -112,9 +112,9 @@ Each pod mounts only the configured secrets its role needs:
 
 | Role | Secrets it mounts |
 | --- | --- |
-| api, s3, dav, mcp | `database.url`, `database.replica_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `api.signing_key`, `identity.introspection_client_secret`, `authz.pyloros.client_secret` |
-| worker | `database.url`, `database.replica_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `authz.pyloros.client_secret`, `database.audit_url` (the audit chain writer), `ipfs.cluster_token`, `arweave.wallet` (phase-6 C11: only the worker signs with the wallet) |
-| sites | `database.url`, `database.replica_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn` (phase-6 C16: no identity, authorization or signing secret) |
+| api, s3, dav, mcp | `database.url`, `database.replica_url`, `database.catalog.url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `api.signing_key`, `identity.introspection_client_secret`, `authz.pyloros.client_secret` |
+| worker | `database.url`, `database.replica_url`, `database.catalog.url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `authz.pyloros.client_secret`, `database.audit_url` (the audit chain writer), `ipfs.cluster_token`, `arweave.wallet` (phase-6 C11: only the worker signs with the wallet) |
+| sites | `database.url`, `database.replica_url`, `database.catalog.url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn` (phase-6 C16: no identity, authorization or signing secret) |
 | hooks | `hooks.token` |
 | migrate Job | the `database.*` secrets |
 

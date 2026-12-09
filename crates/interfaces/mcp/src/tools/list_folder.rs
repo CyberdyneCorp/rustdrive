@@ -12,7 +12,7 @@ use rustdrive_domain::NodeId;
 use serde::Serialize;
 
 use super::{NodeSummary, ToolResult, app_error, to_value};
-use crate::McpState;
+use crate::Routed;
 use crate::inputs::ListFolderInput;
 
 /// Children per page without `pageSize`.
@@ -31,7 +31,7 @@ pub(crate) struct FolderPage {
 }
 
 pub(super) async fn run(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     input: ListFolderInput,
 ) -> ToolResult {
@@ -48,7 +48,7 @@ pub(super) async fn run(
 
 /// One page of `folder`'s readable children after the cursor `token` (the first without one).
 pub(crate) async fn folder_page(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     folder: NodeId,
     size: u16,
@@ -83,7 +83,7 @@ pub(crate) async fn folder_page(
 }
 
 /// The root folder of the caller's personal drive; guests have none (decision A12).
-async fn personal_root(state: &McpState, ctx: &RequestContext) -> Result<NodeId, AppError> {
+async fn personal_root(state: &Routed, ctx: &RequestContext) -> Result<NodeId, AppError> {
     let drives = list_drives(&state.services, ctx).await?;
     drives
         .iter()

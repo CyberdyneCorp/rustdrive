@@ -17,6 +17,7 @@ use rustdrive_api_types::links::{PublicContentQuery, PublicNode, PublicShare, Pu
 use rustdrive_application::usecases::links::{
     self as uc, LinkDownload, LinkRequest, OpenedLink, Token,
 };
+use rustdrive_domain::shard::RoutingKeyKind;
 use rustdrive_domain::{Node, NodeId, NodeKind};
 use uuid::Uuid;
 
@@ -50,7 +51,9 @@ pub(crate) async fn open_link(
     token: PublicToken,
     ApiQuery(query): ApiQuery<PublicShareQuery>,
 ) -> ApiResult<Response> {
-    let s = &app.services;
+    let s = &app
+        .services_for_token(RoutingKeyKind::ShareLink, token.secret())
+        .await?;
     let opened = uc::open_link(s, &link_request(token, query.node_id)).await?;
     let tenant = opened.link.tenant;
     let binding = QueryBinding::new("links.open")
@@ -96,7 +99,9 @@ pub(crate) async fn download_link_content(
     token: PublicToken,
     ApiQuery(query): ApiQuery<PublicContentQuery>,
 ) -> ApiResult<Response> {
-    let s = &app.services;
+    let s = &app
+        .services_for_token(RoutingKeyKind::ShareLink, token.secret())
+        .await?;
     let LinkDownload { content, opened } =
         uc::download_through_link(s, &link_request(token, query.node_id)).await?;
     let body = axum::body::Body::from_stream(counted(Interface::Share, opened.body));

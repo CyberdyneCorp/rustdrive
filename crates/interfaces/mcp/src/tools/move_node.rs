@@ -8,10 +8,10 @@ use rustdrive_domain::NodeId;
 use serde_json::json;
 
 use super::{NodeSummary, ToolResult, app_error};
-use crate::McpState;
+use crate::Routed;
 use crate::inputs::MoveInput;
 
-pub(super) async fn run(state: &McpState, ctx: &RequestContext, input: MoveInput) -> ToolResult {
+pub(super) async fn run(state: &Routed, ctx: &RequestContext, input: MoveInput) -> ToolResult {
     let cmd = command(input).map_err(|e| app_error(&e))?;
     let view = uc::update_node(&state.services, ctx, cmd, |_| Ok(()))
         .await

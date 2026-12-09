@@ -26,6 +26,7 @@ pub async fn list_buckets(
     req: S3Request<ListBucketsInput>,
 ) -> S3Result<S3Response<ListBucketsOutput>> {
     let principal = principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let buckets = object_paths::list_buckets(gateway.services(), &principal, Protocol::S3)
         .await
         .map_err(|err| s3_error(&err))?;
@@ -45,6 +46,7 @@ pub async fn head_bucket(
     req: S3Request<HeadBucketInput>,
 ) -> S3Result<S3Response<HeadBucketOutput>> {
     let principal = principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     resolve(gateway.services(), &principal, &req.input.bucket).await?;
     Ok(S3Response::new(HeadBucketOutput {
         bucket_region: Some(gateway.settings().region.clone()),
@@ -57,6 +59,7 @@ pub async fn get_bucket_location(
     req: S3Request<GetBucketLocationInput>,
 ) -> S3Result<S3Response<GetBucketLocationOutput>> {
     let principal = principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     resolve(gateway.services(), &principal, &req.input.bucket).await?;
     let region = &gateway.settings().region;
     let location_constraint =

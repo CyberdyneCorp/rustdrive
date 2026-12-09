@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_cli::{ClientCommand, ClientGlobals, Environment, Exit, Io, execute_in};
 use rustdrive_client::Client;
@@ -244,7 +245,7 @@ async fn serve(world: &FakeWorld, auth: FakeAuthenticator) -> String {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let app = router(health, state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

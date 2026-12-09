@@ -16,6 +16,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::download::testing::seed_file;
 use rustdrive_domain::{DriveRole, EventKind, Node, Permission, Scope};
 use rustdrive_http::{ApiState, AppState, router};
@@ -66,7 +67,7 @@ async fn api_with(configure: impl FnOnce(&mut FakeWorld)) -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let app = rustdrive_http::publishing::layer(router(health, state), world.publishing());
     Api {
@@ -341,7 +342,7 @@ async fn ipfs_and_arweave_need_their_mode() {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     // No publishing layer: every mode is off, and this node has no sites domain.
     let api = Api {

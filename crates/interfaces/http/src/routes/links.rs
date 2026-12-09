@@ -3,7 +3,6 @@
 //! `manage` on the linked node; responses never contain a link's token, except the one
 //! creating it.
 
-use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::links::{self as dto, CreateLinkRequest, CreatedShareLink, ShareLinkList};
 use rustdrive_application::usecases::links::{self as uc, CreateLink};
@@ -12,7 +11,6 @@ use rustdrive_domain::{self as domain, LinkId, NodeId};
 use super::files::page_request;
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// List a node's share links, newest first.
 #[utoipa::path(
@@ -28,17 +26,16 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_links(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<ShareLinkList>> {
     let binding = QueryBinding::new("links.list").param("fileId", &id.to_string());
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let after = tokens.verify_opt(ctx.tenant, &binding, query.page_token.as_deref(), now)?;
     let page = page_request(after, query.page_size);
-    let links = uc::list_links(&app.services, &ctx, NodeId::from_uuid(id), &page).await?;
+    let links = uc::list_links(&services, &ctx, NodeId::from_uuid(id), &page).await?;
     Ok(Json(ShareLinkList {
         next_page_token: links
             .next
@@ -63,8 +60,7 @@ pub(crate) async fn list_links(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn create_link(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(body): ApiJson<CreateLinkRequest>,
 ) -> ApiResult<(StatusCode, Json<CreatedShareLink>)> {
@@ -75,7 +71,7 @@ pub(crate) async fn create_link(
         password: body.password,
         max_downloads: body.max_downloads,
     };
-    let created = uc::create_link(&app.services, &ctx, cmd).await?;
+    let created = uc::create_link(&services, &ctx, cmd).await?;
     Ok((
         StatusCode::CREATED,
         Json(CreatedShareLink {
@@ -100,11 +96,10 @@ pub(crate) async fn create_link(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn revoke_link(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<StatusCode> {
-    uc::revoke_link(&app.services, &ctx, LinkId::from_uuid(id)).await?;
+    uc::revoke_link(&services, &ctx, LinkId::from_uuid(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

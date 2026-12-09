@@ -79,6 +79,22 @@ fn switchable_issuer(down: Arc<AtomicBool>) -> String {
     url
 }
 
+/// Waits up to [`READY_WITHIN`] for the node's scrape to list `series`.
+async fn gauge_reads(node: &Node, series: &str) {
+    let deadline = std::time::Instant::now() + READY_WITHIN;
+    loop {
+        let (_, metrics) = node.observe("/metrics").await.unwrap();
+        if metrics.contains(series) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{series} not in\n{metrics}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 /// Task 3.1: an s3 node names `identity_provider` while the identity provider is down, and
 /// stays alive; it is ready again once the provider is back.
 #[tokio::test(flavor = "multi_thread")]
@@ -98,11 +114,9 @@ async fn an_s3_node_names_the_identity_provider_while_it_is_down() {
     let body = node.readiness(503, READY_WITHIN).await;
     assert_eq!(failing(&body), ["identity_provider"], "{body}");
     assert_eq!(healthz(&node).await, 200);
-    let (_, metrics) = node.observe("/metrics").await.unwrap();
-    assert!(
-        metrics.contains("rustdrive_ready{dependency=\"identity_provider\"} 0"),
-        "{metrics}"
-    );
+    // The 15 s background refresh may have started its probe before the provider went down and
+    // record its stale 1 after the 503 above; the next probe records the 0.
+    gauge_reads(&node, "rustdrive_ready{dependency=\"identity_provider\"} 0").await;
 
     down.store(false, Ordering::SeqCst);
     node.readiness(200, READY_WITHIN).await;

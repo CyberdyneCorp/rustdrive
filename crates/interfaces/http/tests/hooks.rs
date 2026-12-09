@@ -16,6 +16,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::hook_runner::{NoHooksRole, supported_component};
 use rustdrive_application::ports::{ComponentInfo, HookHost, HookRun, HookRunner, RunReport};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_application::{AppError, RequestContext, Services};
 use rustdrive_domain::{EventKind, HookComponentId, Node, Scope};
@@ -78,7 +79,7 @@ async fn api_with(world: FakeWorld, services: Services) -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(services),
+        router: Arc::new(TenantRouter::single(services)),
     };
     Api {
         app: router(health, state),

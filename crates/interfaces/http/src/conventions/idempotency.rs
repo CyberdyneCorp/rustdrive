@@ -149,12 +149,12 @@ async fn run(
         .await
         .map_err(|_| too_large().into_response())?;
     let hash = request_hash(&parts, &body);
+    let services = state.services_for(&ctx).await.map_err(err_response)?;
     let key = IdempotencyKey {
         tenant: ctx.tenant,
         actor: ctx.subject,
         key,
     };
-    let services = state.services.clone();
     match claim(&services, &key, &hash).await.map_err(err_response)? {
         Claim::Done(stored) => return replay(&stored, &hash).map_err(IntoResponse::into_response),
         Claim::InFlight { request_hash } => return Err(in_flight(&request_hash, &hash)),

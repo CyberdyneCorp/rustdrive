@@ -1,7 +1,6 @@
 //! Trash, restore and empty the trash (owned by W3-TREE). The rules live in
 //! `rustdrive_application::usecases::tree`; this file maps HTTP to them.
 
-use axum::extract::State;
 use rustdrive_api_types::files::{File, FileList, TrashQuery};
 use rustdrive_application::usecases::tree as uc;
 use rustdrive_domain::{DriveId, NodeId};
@@ -9,7 +8,6 @@ use rustdrive_domain::{DriveId, NodeId};
 use super::files::{file_list, page_request, tagged};
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding, Tagged};
-use crate::state::AppState;
 
 /// Move a file or folder (with its subtree) to the trash.
 #[utoipa::path(
@@ -25,11 +23,10 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn trash_file(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Tagged<Json<File>>> {
-    let view = uc::trash_node(&app.services, &ctx, NodeId::from_uuid(id)).await?;
+    let view = uc::trash_node(&services, &ctx, NodeId::from_uuid(id)).await?;
     Ok(tagged(&view))
 }
 
@@ -51,11 +48,10 @@ pub(crate) async fn trash_file(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn restore_file(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Tagged<Json<File>>> {
-    let view = uc::restore_node(&app.services, &ctx, NodeId::from_uuid(id)).await?;
+    let view = uc::restore_node(&services, &ctx, NodeId::from_uuid(id)).await?;
     Ok(tagged(&view))
 }
 
@@ -73,17 +69,16 @@ pub(crate) async fn restore_file(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_trash(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<TrashQuery>,
 ) -> ApiResult<Json<FileList>> {
     let binding = QueryBinding::new("trash.list").param("driveId", &query.drive_id.to_string());
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let after = tokens.verify_opt(ctx.tenant, &binding, query.page_token.as_deref(), now)?;
     let page = page_request(after, query.page_size);
     let drive = DriveId::from_uuid(query.drive_id);
-    let listed = uc::list_trash(&app.services, &ctx, drive, &page).await?;
+    let listed = uc::list_trash(&services, &ctx, drive, &page).await?;
     let list = file_list(listed, |cursor| {
         tokens.sign(ctx.tenant, &binding, cursor, now)
     })?;
@@ -104,10 +99,9 @@ pub(crate) async fn list_trash(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn empty_trash(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiQuery(query): ApiQuery<TrashQuery>,
 ) -> ApiResult<StatusCode> {
-    uc::empty_trash(&app.services, &ctx, DriveId::from_uuid(query.drive_id)).await?;
+    uc::empty_trash(&services, &ctx, DriveId::from_uuid(query.drive_id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }

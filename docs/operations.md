@@ -51,7 +51,7 @@ Unknown keys are rejected. Configuration errors name the setting, never its valu
 
 ### Secrets
 
-`database.url`, `database.audit_url`, `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`, `kms.vault_token`, `authz.pyloros.client_secret`, `hooks.token`, `ipfs.cluster_token`, `database.replica_url` and `observability.sentry_dsn` hold secrets. They are accepted only:
+`database.url`, `database.audit_url`, `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`, `kms.vault_token`, `authz.pyloros.client_secret`, `hooks.token`, `ipfs.cluster_token`, `database.replica_url`, `observability.sentry_dsn`, `database.catalog.url` and each shard's `database.shards.<id>.url`, `database.shards.<id>.audit_url` and `database.shards.<id>.replica_url` hold secrets. They are accepted only:
 
 - from the environment (`RUSTDRIVE_DATABASE__URL`, `RUSTDRIVE_BLOB__SECRET_ACCESS_KEY`, ...), or
 - from a file named by the matching `*_file` setting, e.g. `database.url_file` (a trailing newline is removed).
@@ -78,6 +78,18 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `database.replica_url` | | | A streaming replica that serves folder listings and metadata reads (secret). Unset, every read goes to the primary. Writes, authorization checks and locks always use `database.url`. Must be a `postgres://` or `postgresql://` URL |
 | `database.replica_url_file` | | | File holding `database.replica_url` |
 | `database.replica_max_wait_ms` | `200` | | How long a read carrying an `X-Rustdrive-Consistency` token waits for the replica to replay the client's last write before it reads the primary instead. From `0` to `5000` |
+| `database.catalog.url` | shard `s0`'s database | | The catalog database of a sharded installation: tenant placements, routing keys, the shard registry and tenant moves (secret; [sharding](ops/sharding/README.md)). Unset, the catalog schema `rustdrive_catalog` lives in shard `s0`'s database, as it does in the single-database form |
+| `database.catalog.url_file` | | | File holding `database.catalog.url` |
+| `database.catalog.max_connections` | `8` | | Size of the catalog pool per process |
+| `database.shards.<id>.url` | | api, worker (shard form) | Shard `<id>`'s PostgreSQL connection string (secret). The shard form replaces `database.url`, `database.audit_url` and `database.replica_url`: setting both forms stops startup naming one setting of each. `<id>` is 1 to 16 characters of `a-z` and `0-9` starting with a letter, so `RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE` names shard `s1`. Until per-shard runtimes land (phase 8), a node serves the first shard by ID |
+| `database.shards.<id>.url_file` | | | File holding `database.shards.<id>.url` |
+| `database.shards.<id>.audit_url` | `database.shards.<id>.url` | | The shard's audit-writer connection (secret), as `database.audit_url` |
+| `database.shards.<id>.audit_url_file` | | | File holding `database.shards.<id>.audit_url` |
+| `database.shards.<id>.replica_url` | | | The shard's streaming replica (secret), as `database.replica_url` |
+| `database.shards.<id>.replica_url_file` | | | File holding `database.shards.<id>.replica_url` |
+| `database.shards.<id>.max_connections` | `24` | | The shard's work pool per process, as `database.max_connections`. From `2` to `10000` |
+| `database.shards.<id>.lock_connections` | `32` | | The shard's singleton lock pool per worker, as `database.lock_connections`. From `2` to `1000` |
+| `database.shards.<id>.replica_max_wait_ms` | `200` | | As `database.replica_max_wait_ms`, for the shard's replica. From `0` to `5000` |
 | `blob.endpoint` | | api, worker | S3 endpoint of RustFS (or another S3-compatible store). Must be `https://` unless `blob.allow_http` is set |
 | `blob.region` | `us-east-1` | | S3 region |
 | `blob.bucket` | `rustdrive` | | Bucket holding blobs |
@@ -220,6 +232,12 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `gc.mode` | `dry_run` | | What the `blob.gc` and `blob.reconcile` singletons do with unreferenced blobs and orphan objects: `off` (nothing), `dry_run` (report what would be reclaimed, delete nothing) or `enforce` (delete once the grace period has passed) |
 | `gc.grace_hours` | `168` | | How long a blob stays unreferenced, or an object without a blob row, before it may be deleted. From `1` to `8760`; `gc.mode = "enforce"` needs at least `24` |
 | `gc.batch` | `500` | | Blobs claimed per sweep transaction. From `1` to `10000` |
+| `worker.shards` | `[]` | | The shards whose jobs and singletons this worker runs; empty runs every configured shard. Each must be a configured shard. Env form: `RUSTDRIVE_WORKER__SHARDS='["s1"]'` |
+| `tenancy.placement` | `least_tenants` | | How a new organization's tenant is placed: `least_tenants` picks, among active shards that accept tenants, the one with the fewest tenants per unit of weight (ties by ID). `rustdrive admin tenant place` pre-places an organization |
+| `move.max_fenced_seconds` | `300` | | The longest a tenant move may keep the tenant's writes fenced; a move estimated longer needs `--force`. From `1` to `86400` |
+| `move.drain_timeout_seconds` | `120` | | How long a move waits for the tenant's running jobs and queues to drain before it aborts. From `1` to `3600` |
+| `move.source_retention_hours` | `24` | | How long a moved tenant's rows stay inert on the source shard before `tenants.departed_purge` deletes them. From `0` to `2160` |
+| `move.copy_batch_rows` | `10000` | | Rows per transaction when a move copies or purges. From `1` to `1000000` |
 
 ## Health and readiness
 
@@ -276,6 +294,8 @@ The api role serves the REST API under `/v1` and its OpenAPI 3.1 document at `GE
 Both `rustdrive migrate` and `--migrate-on-start` connect with `database.url`, and the role that runs the migrations owns the tables. In production `database.url` is the `rustdrive_api` login, which must not own the tables: an owner is not bound by grants and can disable the audit triggers ([audit.md](audit.md#database-roles)). Run `rustdrive migrate` with `RUSTDRIVE_DATABASE__URL` set to a separate schema-owner credential, and do not use `--migrate-on-start` there.
 
 Migrations 1100–1104 re-key the event log, the audit log's event key and the audit queue by tenant (phase-8 tenant sharding). 1100 and 1101 build two indexes on `events`, and 1103 one on `audit_log`, with `CREATE INDEX CONCURRENTLY` (typically 10–30 s per 10 million events each, 5–15 s per 10 million audit entries), without blocking reads or writes; each build first waits for every transaction older than it, on any table, so avoid running them next to a long `pg_dump` or reporting query. 1102 and 1104 take ACCESS EXCLUSIVE locks on `events` and `audit_log` (blocking their reads and writes) for milliseconds; they set a 10 s `lock_timeout`, so behind a long transaction they fail instead of stalling every later query, and `rustdrive migrate` can simply be run again. If a concurrent build was interrupted, 1102 or 1104 rebuilds that index under its exclusive lock, blocking reads and writes of the table for the build. Each file's header states its cost.
+
+Migrations 1105–1108 add the shard's tenant gate (phase-8 tenant sharding): `tenant_residency`, back-filled `active` for every tenant (one row per tenant, milliseconds), the functions `rustdrive_enter_tenant` and `rustdrive_gate_tenant`, the shard identity functions, and read grants on `tenant_residency` and `schema_meta` for `rustdrive_audit_writer`. They take no lock beyond creating the table and its `tenants` trigger. See [sharding](ops/sharding/README.md).
 
 Create the database with a UTF-8 collation (`en_US.UTF-8` or similar; the default of the official PostgreSQL images). Search's `name ~ "..."` folds case as the collation does: under `C` or `POSIX` only ASCII letters fold, so `name ~ "ÉTÉ"` would miss `été.txt`.
 

@@ -14,6 +14,7 @@ use axum::routing::get;
 use http_body_util::BodyExt;
 use rustdrive_application::consistency;
 use rustdrive_application::ports::WalPositions;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{AppError, ReadConsistency, WalPosition};
 use rustdrive_http::consistency::{HEADER, layer};
 use tower::ServiceExt;
@@ -181,7 +182,7 @@ mod change_feed {
         };
         let state = AppState {
             auth: Arc::new(auth),
-            services: Arc::new(world.services.clone()),
+            router: Arc::new(TenantRouter::single(world.services.clone())),
         };
         let router = router_with_page_tokens(health, state, PageTokens::new(b"consistency-key"));
         let bus = Arc::new(FakeEventBus::default());

@@ -2,7 +2,6 @@
 //! `rustdrive:read`. A tenant admin sees every site of the tenant, anyone else the sites they
 //! published, newest first, unpublished ones included.
 
-use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::sites::SiteList;
 use rustdrive_application::usecases::sites::list as uc;
@@ -11,7 +10,6 @@ use super::folders_site::site_dto;
 use super::permissions::page_request;
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// Published (and unpublished) sites, newest first.
 #[utoipa::path(
@@ -27,15 +25,14 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_sites(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<SiteList>> {
     let binding = QueryBinding::new("sites.list");
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
-    let sites = uc::list_sites(&app.services, &ctx, &page).await?;
+    let sites = uc::list_sites(&services, &ctx, &page).await?;
     Ok(Json(SiteList {
         next_page_token: sites
             .next

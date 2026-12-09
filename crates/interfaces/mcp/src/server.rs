@@ -67,11 +67,15 @@ impl RustdriveMcp {
         let spec = catalog::find(&request.name).ok_or_else(|| {
             ErrorData::invalid_params(format!("unknown tool `{}`", request.name), None)
         })?;
-        if let Err(denied) = gate::admit(&self.state.services, ctx, spec).await {
+        let routed = match self.state.route(ctx).await {
+            Ok(routed) => routed,
+            Err(err) => return Ok(tools::app_error(&err).into()),
+        };
+        if let Err(denied) = gate::admit(&routed.services, ctx, spec).await {
             return Ok(denied.into());
         }
         let arguments = request.arguments.unwrap_or_default();
-        Ok(tools::call(&self.state, ctx, spec, arguments).await.into())
+        Ok(tools::call(&routed, ctx, spec, arguments).await.into())
     }
 }
 

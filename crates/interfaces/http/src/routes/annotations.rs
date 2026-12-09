@@ -4,7 +4,6 @@
 //! reopens; the author or a manager deletes. A folder or shortcut answers 400; a bad anchor 422
 //! `invalid_anchor`.
 
-use axum::extract::State;
 use rustdrive_api_types::annotations::{
     Anchor as AnchorDto, Annotation, AnnotationList, CreateAnnotationRequest, ListAnnotationsQuery,
     Resolution, UpdateAnnotationRequest,
@@ -18,7 +17,6 @@ use rustdrive_domain::{Anchor, AnnotationId, NodeId, VersionId};
 
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// Annotations per page when the client does not say.
 const DEFAULT_PAGE_SIZE: u16 = 100;
@@ -37,14 +35,13 @@ const DEFAULT_PAGE_SIZE: u16 = 100;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_annotations(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<ListAnnotationsQuery>,
 ) -> ApiResult<Json<AnnotationList>> {
     let binding = list_binding(id, &query);
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let after = tokens.verify_opt(ctx.tenant, &binding, query.page_token.as_deref(), now)?;
     let page = PageRequest {
         after,
@@ -54,8 +51,7 @@ pub(crate) async fn list_annotations(
         version: query.version_id.map(VersionId::from_uuid),
         resolved: query.resolved,
     };
-    let found =
-        uc::list_annotations(&app.services, &ctx, NodeId::from_uuid(id), filter, &page).await?;
+    let found = uc::list_annotations(&services, &ctx, NodeId::from_uuid(id), filter, &page).await?;
     let next_page_token = found
         .next
         .map(|cursor| tokens.sign(ctx.tenant, &binding, &cursor, now))
@@ -81,8 +77,7 @@ pub(crate) async fn list_annotations(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn create_annotation(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(request): ApiJson<CreateAnnotationRequest>,
 ) -> ApiResult<(StatusCode, Json<Annotation>)> {
@@ -91,7 +86,7 @@ pub(crate) async fn create_annotation(
         anchor: request.anchor,
         body: request.body,
     };
-    let view = uc::create_annotation(&app.services, &ctx, cmd).await?;
+    let view = uc::create_annotation(&services, &ctx, cmd).await?;
     Ok((StatusCode::CREATED, Json(annotation_dto(view))))
 }
 
@@ -109,11 +104,10 @@ pub(crate) async fn create_annotation(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_annotation(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     ApiPath(ids): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<Json<Annotation>> {
-    let view = uc::get_annotation(&app.services, &ctx, annotation_ref(ids)).await?;
+    let view = uc::get_annotation(&services, &ctx, annotation_ref(ids)).await?;
     Ok(Json(annotation_dto(view)))
 }
 
@@ -132,8 +126,7 @@ pub(crate) async fn get_annotation(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn update_annotation(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(ids): ApiPath<(Uuid, Uuid)>,
     ApiJson(request): ApiJson<UpdateAnnotationRequest>,
 ) -> ApiResult<Json<Annotation>> {
@@ -141,7 +134,7 @@ pub(crate) async fn update_annotation(
         body: request.body,
         resolved: request.resolved,
     };
-    let view = uc::update_annotation(&app.services, &ctx, annotation_ref(ids), change).await?;
+    let view = uc::update_annotation(&services, &ctx, annotation_ref(ids), change).await?;
     Ok(Json(annotation_dto(view)))
 }
 
@@ -159,11 +152,10 @@ pub(crate) async fn update_annotation(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn delete_annotation(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(ids): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    uc::delete_annotation(&app.services, &ctx, annotation_ref(ids)).await?;
+    uc::delete_annotation(&services, &ctx, annotation_ref(ids)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

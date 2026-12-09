@@ -4,7 +4,6 @@
 //! returned once. Listing shows the caller's own credentials, never secrets. Revoking is for
 //! the owner, or a tenant admin with `rustdrive:admin`; anyone else gets 404.
 
-use axum::extract::State;
 use axum::http::HeaderName;
 use axum::http::header::CACHE_CONTROL;
 use rustdrive_api_types::PageQuery;
@@ -17,7 +16,6 @@ use rustdrive_domain::{Credential, CredentialKind, NodeId};
 use super::permissions::page_request;
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// Create an S3 access key or a WebDAV app password; the secret is in this response only.
 #[utoipa::path(
@@ -33,8 +31,7 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn create_access_key(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiJson(body): ApiJson<CreateAccessKeyRequest>,
 ) -> ApiResult<(
     StatusCode,
@@ -48,7 +45,7 @@ pub(crate) async fn create_access_key(
         root: body.root_id.map(NodeId::from_uuid),
         expires_at: body.expires_at,
     };
-    let created = uc::create_access_key(&app.services, &ctx, cmd).await?;
+    let created = uc::create_access_key(&services, &ctx, cmd).await?;
     let response = CreatedAccessKey {
         key: access_key_dto(created.credential),
         secret: created.secret.expose().to_owned(),
@@ -72,15 +69,14 @@ pub(crate) async fn create_access_key(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_access_keys(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<AccessKeyList>> {
     let binding = QueryBinding::new("access_keys.list");
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
-    let keys = uc::list_access_keys(&app.services, &ctx, &page).await?;
+    let keys = uc::list_access_keys(&services, &ctx, &page).await?;
     Ok(Json(AccessKeyList {
         next_page_token: keys
             .next
@@ -104,11 +100,10 @@ pub(crate) async fn list_access_keys(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn revoke_access_key(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<String>,
 ) -> ApiResult<StatusCode> {
-    uc::revoke_access_key(&app.services, &ctx, &id).await?;
+    uc::revoke_access_key(&services, &ctx, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -2,7 +2,6 @@
 //! `rustdrive_application::usecases::versions`; this file maps HTTP to them. Download an old
 //! version with `GET /v1/files/{fileId}/content?versionId=`.
 
-use axum::extract::State;
 use rustdrive_api_types::versions::{
     ListVersionsQuery, UpdateVersionRequest, Version, VersionList,
 };
@@ -14,7 +13,6 @@ use rustdrive_domain::{NodeId, VersionId};
 
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// Versions per page when the client does not say.
 const DEFAULT_PAGE_SIZE: u16 = 100;
@@ -33,20 +31,19 @@ const DEFAULT_PAGE_SIZE: u16 = 100;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_versions(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<ListVersionsQuery>,
 ) -> ApiResult<Json<VersionList>> {
     let binding = QueryBinding::new("versions.list").param("fileId", &id.to_string());
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let after = tokens.verify_opt(ctx.tenant, &binding, query.page_token.as_deref(), now)?;
     let page = PageRequest {
         after,
         ..PageRequest::first(query.page_size.unwrap_or(DEFAULT_PAGE_SIZE))
     };
-    let versions = uc::list_versions(&app.services, &ctx, NodeId::from_uuid(id), &page).await?;
+    let versions = uc::list_versions(&services, &ctx, NodeId::from_uuid(id), &page).await?;
     let next_page_token = versions
         .next
         .map(|cursor| tokens.sign(ctx.tenant, &binding, &cursor, now))
@@ -71,11 +68,10 @@ pub(crate) async fn list_versions(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_version(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     ApiPath(ids): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<Json<Version>> {
-    let view = uc::get_version(&app.services, &ctx, version_ref(ids)).await?;
+    let view = uc::get_version(&services, &ctx, version_ref(ids)).await?;
     Ok(Json(version_dto(view)))
 }
 
@@ -94,8 +90,7 @@ pub(crate) async fn get_version(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn update_version(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(ids): ApiPath<(Uuid, Uuid)>,
     ApiJson(request): ApiJson<UpdateVersionRequest>,
 ) -> ApiResult<Json<Version>> {
@@ -103,7 +98,7 @@ pub(crate) async fn update_version(
         label: request.label,
         keep_forever: request.keep_forever,
     };
-    let view = uc::update_version(&app.services, &ctx, version_ref(ids), change).await?;
+    let view = uc::update_version(&services, &ctx, version_ref(ids), change).await?;
     Ok(Json(version_dto(view)))
 }
 
@@ -121,11 +116,10 @@ pub(crate) async fn update_version(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn delete_version(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(ids): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    uc::delete_version(&app.services, &ctx, version_ref(ids)).await?;
+    uc::delete_version(&services, &ctx, version_ref(ids)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -143,11 +137,10 @@ pub(crate) async fn delete_version(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn restore_version(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(ids): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<(StatusCode, Json<Version>)> {
-    let view = uc::restore_version(&app.services, &ctx, version_ref(ids)).await?;
+    let view = uc::restore_version(&services, &ctx, version_ref(ids)).await?;
     Ok((StatusCode::CREATED, Json(version_dto(view))))
 }
 

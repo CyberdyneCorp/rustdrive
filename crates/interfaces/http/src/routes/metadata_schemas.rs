@@ -2,7 +2,6 @@
 //! scope `rustdrive:admin` and the `drive.admin.metadata_schemas` permission; any member reads
 //! them (the web app builds its forms from them).
 
-use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::metadata::{
     GetMetadataSchemaQuery, MetadataSchema, MetadataSchemaList, RegisterMetadataSchemaRequest,
@@ -14,7 +13,6 @@ use super::permissions::page_request;
 use super::prelude::*;
 use crate::auth::AdminMetadataSchemas;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// Register the namespace's next schema version; later writes to the namespace are validated
 /// against it; documents already stored keep the version they were validated against. A schema
@@ -33,11 +31,10 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn register_metadata_schema(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin, AdminMetadataSchemas>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin, AdminMetadataSchemas>,
     ApiJson(body): ApiJson<RegisterMetadataSchemaRequest>,
 ) -> ApiResult<(StatusCode, Json<MetadataSchema>)> {
-    let schema = uc::register_schema(&app.services, &ctx, &body.namespace, body.schema).await?;
+    let schema = uc::register_schema(&services, &ctx, &body.namespace, body.schema).await?;
     Ok((StatusCode::CREATED, Json(schema_dto(schema))))
 }
 
@@ -55,15 +52,14 @@ pub(crate) async fn register_metadata_schema(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_metadata_schemas(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<MetadataSchemaList>> {
     let binding = QueryBinding::new("metadata_schemas.list");
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
-    let schemas = uc::list_schemas(&app.services, &ctx, &page).await?;
+    let schemas = uc::list_schemas(&services, &ctx, &page).await?;
     Ok(Json(MetadataSchemaList {
         next_page_token: schemas
             .next
@@ -87,12 +83,11 @@ pub(crate) async fn list_metadata_schemas(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_metadata_schema(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     ApiPath(namespace): ApiPath<String>,
     ApiQuery(query): ApiQuery<GetMetadataSchemaQuery>,
 ) -> ApiResult<Json<MetadataSchema>> {
-    let schema = uc::get_schema(&app.services, &ctx, &namespace, query.version).await?;
+    let schema = uc::get_schema(&services, &ctx, &namespace, query.version).await?;
     Ok(Json(schema_dto(schema)))
 }
 

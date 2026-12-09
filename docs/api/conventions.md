@@ -18,6 +18,19 @@ Some codes add one member to the problem:
 
 `locked` (423) has no extra member: another user holds a WebDAV lock on the node, and REST writes honor it until it is released or expires.
 
+### Retryable 503s
+
+These are temporary: retry the same request after `Retry-After` seconds. None of them is a denial, and none says anything about other organizations or where data is stored.
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `unavailable` | 503 | A dependency (the database, blob storage, the authorization service) is temporarily unavailable |
+| `role_claims_missing` | 503 | The token carries no role claims; refresh it and retry |
+| `tenant_moving` | 503, `Retry-After: 5` | The organization's data is being moved to another database and its writes are paused (phase 8). Reads keep working; the refused write did nothing. Moves are rare, operator-started and bounded (`move.max_fenced_seconds`) |
+| `shard_unavailable` | 503, `Retry-After: 5` | The database that holds the organization's data is down or not ready (phase 8). Other organizations are unaffected; the request did nothing |
+
+The S3 gateway answers all of them as `503 ServiceUnavailable` and WebDAV as `503` with `Retry-After`; MCP tools return a tool error with the code and `retryAfterSeconds`.
+
 ## Pagination
 
 List endpoints take `pageSize` (1 to 1000, default 100) and `pageToken`, and return `nextPageToken` until the last page. A listing filtered by access can return fewer than `pageSize` items, or none, with a `nextPageToken` ([authz.md](../authz.md#listings)): only a missing `nextPageToken` ends it.

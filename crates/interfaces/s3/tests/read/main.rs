@@ -20,6 +20,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::credentials::{CredentialScope, Principal};
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{RequestContext, UnitOfWork};
 use rustdrive_domain::{
     BucketAlias, CredentialSecret, DriveSlug, EventKind, KeyId, NewNode, Node, NodeId, NodeKind,
@@ -86,7 +87,7 @@ impl Harness {
         let principal = world.principal("alice", CredentialScope::UNRESTRICTED);
         let alice = issue(&authenticator, principal, 7);
         let gateway = S3Gateway::new(
-            Arc::new(world.services.clone()),
+            Arc::new(TenantRouter::single(world.services.clone())),
             authenticator.clone(),
             S3Settings {
                 region: sign::REGION.into(),

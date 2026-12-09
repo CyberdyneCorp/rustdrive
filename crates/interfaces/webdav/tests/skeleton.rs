@@ -12,6 +12,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use rustdrive_application::credentials::CredentialScope;
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::CredentialSecret;
 use rustdrive_webdav::{DavGateway, DavSettings, router};
 use tower::ServiceExt;
@@ -33,7 +34,7 @@ fn harness(allow_insecure_http: bool) -> Harness {
     ));
     authenticator.issue(principal, password);
     let gateway = DavGateway::new(
-        Arc::new(world.services.clone()),
+        Arc::new(TenantRouter::single(world.services.clone())),
         authenticator,
         DavSettings {
             allow_insecure_http,

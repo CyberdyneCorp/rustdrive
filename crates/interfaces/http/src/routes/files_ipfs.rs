@@ -4,7 +4,6 @@
 //! 403 when it can but lacks either. The pin carries the stored ciphertext only. With
 //! `ipfs.mode = off` the routes answer 503 `unavailable` after those checks.
 
-use axum::extract::State;
 use rustdrive_api_types::storage::{IpfsPin, PinState, RemotePinState};
 use rustdrive_application::usecases::ipfs::{pin, status, unpin};
 use rustdrive_domain::{self as domain, NodeId};
@@ -12,7 +11,6 @@ use rustdrive_domain::{self as domain, NodeId};
 use super::prelude::*;
 use crate::auth::PinIpfs;
 use crate::publishing::PublishingPorts;
-use crate::state::AppState;
 
 /// Pin the file's current version (its ciphertext) on IPFS; the pin completes in the
 /// background (`ipfs.pinned` in the change feed). A version already pinned returns its pin.
@@ -29,14 +27,13 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn pin_file(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write, PinIpfs>,
+    RequireScope { ctx, services, .. }: RequireScope<Write, PinIpfs>,
     PublishingPorts(ports): PublishingPorts,
     ApiPath(file_id): ApiPath<Uuid>,
 ) -> ApiResult<(StatusCode, Json<IpfsPin>)> {
     let file = NodeId::from_uuid(file_id);
-    let pin = pin::request_pin(&app.services, &ports, &ctx, file).await?;
-    let shredded = status::pin_shredded(&app.services, &pin).await?;
+    let pin = pin::request_pin(&services, &ports, &ctx, file).await?;
+    let shredded = status::pin_shredded(&services, &pin).await?;
     Ok((StatusCode::ACCEPTED, Json(pin_view(pin, shredded))))
 }
 
@@ -55,14 +52,13 @@ pub(crate) async fn pin_file(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn unpin_file(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write, PinIpfs>,
+    RequireScope { ctx, services, .. }: RequireScope<Write, PinIpfs>,
     PublishingPorts(ports): PublishingPorts,
     ApiPath(file_id): ApiPath<Uuid>,
 ) -> ApiResult<(StatusCode, Json<IpfsPin>)> {
     let file = NodeId::from_uuid(file_id);
-    let pin = unpin::request_unpin(&app.services, &ports, &ctx, file).await?;
-    let shredded = status::pin_shredded(&app.services, &pin).await?;
+    let pin = unpin::request_unpin(&services, &ports, &ctx, file).await?;
+    let shredded = status::pin_shredded(&services, &pin).await?;
     Ok((StatusCode::ACCEPTED, Json(pin_view(pin, shredded))))
 }
 

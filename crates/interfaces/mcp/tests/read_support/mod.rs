@@ -19,6 +19,7 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::page::PageCursor;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_application::usecases::upload::{SimpleUpload, simple_upload, target_from};
 use rustdrive_application::{AppError, ErrorCode, RequestContext};
@@ -87,7 +88,7 @@ impl Harness {
         let auth = Arc::new(FakeAuthenticator::default());
         let state = McpState {
             auth: auth.clone(),
-            services: Arc::new(world.services.clone()),
+            router: Arc::new(TenantRouter::single(world.services.clone())),
             page_tokens: Arc::new(ClearTokens),
             settings: Arc::new(McpSettings {
                 resource_url: format!("{base}/mcp"),
