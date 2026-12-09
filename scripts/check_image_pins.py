@@ -60,6 +60,14 @@ def problem(image: str) -> str | None:
     return None
 
 
+def strict_problem(image: str) -> str | None:
+    """Like problem(), but a digest is required whatever the tag (manifests and Dockerfiles)."""
+    reason = problem(image)
+    if reason is None and split_image(image)[2] is None:
+        return "has no @sha256 digest"
+    return reason
+
+
 def is_manifest(docs: list) -> bool:
     """True for Kubernetes manifests and kind cluster configs: every document has a kind."""
     docs = [d for d in docs if d is not None]
@@ -88,9 +96,7 @@ def check_manifest(path: Path, docs: list) -> list[str]:
     for image, policy in manifest_images(docs, []):
         if policy == "Never":
             continue
-        reason = problem(image)
-        if reason is None and split_image(image)[2] is None:
-            reason = "has no @sha256 digest"
+        reason = strict_problem(image)
         if reason:
             errors.append(f"{path}: image '{image}' {reason}")
     return errors
@@ -133,9 +139,7 @@ def check_dockerfile(path: Path) -> list[str]:
         seen_from = True
         image, stage = match.group(1), match.group(2)
         if image.lower() not in stages:
-            reason = problem(image)
-            if reason is None and split_image(image)[2] is None:
-                reason = "has no @sha256 digest"
+            reason = strict_problem(image)
             if reason:
                 errors.append(f"{path}:{number}: FROM image '{image}' {reason}")
         if stage:
