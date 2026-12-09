@@ -6,7 +6,9 @@
 
 pub mod catalog;
 mod db;
+// Phase 8: the tenant mover.
 mod error;
+pub mod moves;
 mod tx;
 
 mod anchoring_settings;
