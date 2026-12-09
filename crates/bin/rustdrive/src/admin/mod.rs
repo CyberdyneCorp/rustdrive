@@ -1,11 +1,18 @@
 //! `rustdrive admin ...`: operator commands that act on one tenant.
 //!
 //! Skeleton: the command line is final; `keys.rs` (W3-KEYS) and `audit.rs` (W2-AUDIT) fill in
-//! the bodies.
+//! the bodies. Phase 8 adds the shard, tenant, catalog and report commands as stubs, filled by
+//! W2-OPS (and the tenant moves by W2-MOVE-CORE).
 
 pub mod audit;
 pub mod credits;
 pub mod keys;
+// Phase 8 (T20).
+pub mod catalog;
+pub mod reports;
+pub mod shard;
+pub mod tenant;
+pub mod tenant_move;
 
 use clap::Subcommand;
 
@@ -22,6 +29,18 @@ pub enum AdminCommand {
     /// Arweave credits of a tenant (phase 6).
     #[command(subcommand)]
     Credits(credits::CreditsCommand),
+    /// The shards of the installation (phase 8).
+    #[command(subcommand)]
+    Shard(shard::ShardCommand),
+    /// Tenant placements and moves between shards (phase 8).
+    #[command(subcommand)]
+    Tenant(tenant::TenantCommand),
+    /// The catalog of placements and routing keys (phase 8).
+    #[command(subcommand)]
+    Catalog(catalog::CatalogCommand),
+    /// Reports across every shard (phase 8).
+    #[command(subcommand)]
+    Report(reports::ReportCommand),
 }
 
 pub async fn run(config: &Config, command: AdminCommand) -> anyhow::Result<()> {
@@ -29,5 +48,14 @@ pub async fn run(config: &Config, command: AdminCommand) -> anyhow::Result<()> {
         AdminCommand::Keys(cmd) => keys::run(config, cmd).await,
         AdminCommand::Audit(cmd) => audit::run(config, cmd).await,
         AdminCommand::Credits(cmd) => credits::run(config, cmd).await,
+        AdminCommand::Shard(cmd) => shard::run(config, cmd).await,
+        AdminCommand::Tenant(cmd) => tenant::run(config, cmd).await,
+        AdminCommand::Catalog(cmd) => catalog::run(config, cmd).await,
+        AdminCommand::Report(cmd) => reports::run(config, cmd).await,
     }
+}
+
+/// The answer of a phase-8 command whose stream has not landed: a failure naming it.
+fn arrives_with(command: &str, stream: &str) -> anyhow::Result<()> {
+    anyhow::bail!("`rustdrive {command}` is not implemented in this build (phase 8 {stream})")
 }

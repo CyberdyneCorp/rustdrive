@@ -122,6 +122,12 @@ impl Cluster {
         self.env.push((key.to_owned(), value.to_owned()));
     }
 
+    /// Removes `key` for every node started afterwards (to configure shards instead of
+    /// `database.url`, say).
+    pub fn unset(&mut self, key: &str) {
+        self.env.retain(|(k, _)| k != key);
+    }
+
     /// Starts a node with `roles` and waits until it is ready.
     pub async fn start(&self, roles: &str) -> Node {
         let port = free_port();
