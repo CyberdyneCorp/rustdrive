@@ -13,6 +13,7 @@ mod annotations;
 mod arweave_archives;
 mod audit;
 mod audit_anchors;
+mod audit_verify_progress;
 mod blobs;
 mod bucket_aliases;
 mod comments;
@@ -62,6 +63,7 @@ mod webhook_deliveries;
 mod webhooks;
 
 pub use audit::PgAuditLog;
+pub use audit_verify_progress::PgAuditVerifyProgress;
 mod authz;
 
 pub use authz::PgAuthz;
