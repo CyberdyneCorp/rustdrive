@@ -75,6 +75,7 @@ mod arweave_archive_repo;
 mod audit_anchor_repo;
 mod confirmation_token_repo;
 mod credits_repo;
+mod hooked_ipfs;
 mod ipfs;
 mod ipfs_pin_repo;
 #[cfg(test)]
@@ -111,6 +112,7 @@ pub use event_writer::EventTable;
 pub use file_request_repo::FileRequestTable;
 pub use group_repo::GroupTable;
 pub use hook_runner::{FakeHooks, RecordedRun};
+pub use hooked_ipfs::{Before, HookedIpfs};
 pub use id_gen::FakeIds;
 pub use idempotency_store::IdempotencyTable;
 pub use job_queue::JobTable;
