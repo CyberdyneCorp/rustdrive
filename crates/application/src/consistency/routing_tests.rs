@@ -146,7 +146,7 @@ async fn outside_a_request_scope_the_reads_use_the_primary() {
     let (s, uow) = recording(&at.world.services);
     every_read(&s, &alice, &bob, &at).await;
     let reads = uow.reads();
-    assert!(!reads.is_empty());
+    assert!(reads.len() >= 7, "{reads:?}");
     assert!(
         reads.iter().all(|c| *c == ReadConsistency::Primary),
         "{reads:?}"

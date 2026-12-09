@@ -436,7 +436,7 @@ async fn listings_and_metadata_reads_use_the_replica_but_never_for_writes_or_gra
         let trash = tree::list_trash(&s, &alice, drive.id, &PageRequest::first(10))
             .await
             .unwrap();
-        assert!(trash.items.is_empty());
+        assert_eq!(trash.items.len(), 0);
         let shared = shared_with_me(&s, &bob, &PageRequest::first(10))
             .await
             .unwrap();

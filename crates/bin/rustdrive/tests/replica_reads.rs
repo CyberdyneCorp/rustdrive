@@ -149,7 +149,7 @@ async fn a_client_reads_its_own_writes_through_a_lagging_replica() {
 
     // Another tab of the same user, with no token yet: the replica, two seconds behind.
     let other_tab = Client::new(&node.url()).unwrap().with_token(token());
-    assert!(names(&other_tab, root).await.is_empty(), "no lag seen");
+    assert_eq!(names(&other_tab, root).await.len(), 0, "no lag seen");
     assert!(started.elapsed() < Duration::from_millis(1500), "too slow");
     let before = after;
     let after = counts(&node).await;
