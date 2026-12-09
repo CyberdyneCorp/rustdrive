@@ -158,18 +158,21 @@ impl TenantDirectory for FakeTenantDirectory {
     ) -> Result<(), AppError> {
         check_route_key(kind, key)?;
         let mut catalog = self.up()?;
+        let slot = (kind, key.to_owned());
+        // The order of PgTenantDirectory: a held key answers with its holder before the
+        // tenant's placement is looked at (the foreign key fires only on an insert).
+        if let Some(holder) = catalog.routes.get(&slot) {
+            return if *holder == tenant {
+                Ok(())
+            } else {
+                Err(route_taken(kind))
+            };
+        }
         if !catalog.placements.contains_key(&tenant) {
             return Err(AppError::invalid("the tenant has no placement"));
         }
-        let holder = *catalog
-            .routes
-            .entry((kind, key.to_owned()))
-            .or_insert(tenant);
-        if holder == tenant {
-            Ok(())
-        } else {
-            Err(route_taken(kind))
-        }
+        catalog.routes.insert(slot, tenant);
+        Ok(())
     }
 
     async fn release_route(

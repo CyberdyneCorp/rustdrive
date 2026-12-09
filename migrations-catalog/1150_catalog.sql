@@ -29,8 +29,9 @@ CREATE TABLE shards (
 
 CREATE TABLE tenant_placements (
     tenant_id  uuid PRIMARY KEY,
-    -- One tenant per organization across every shard (the first request wins).
-    org_id     text NOT NULL UNIQUE CHECK (char_length(org_id) BETWEEN 1 AND 256),
+    -- One tenant per organization across every shard (the first request wins). Unbounded like
+    -- the shard's `tenants.org_id`: the identity provider decides its length.
+    org_id     text NOT NULL UNIQUE CHECK (char_length(org_id) >= 1),
     -- The object-key prefix `t/{short_id}/`, shared by every shard's blob store: two tenants
     -- with one prefix would let one's GC reconciliation delete the other's objects.
     short_id   text NOT NULL UNIQUE CHECK (short_id ~ '^[0-9a-z]{1,32}$'),

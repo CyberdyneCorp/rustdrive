@@ -129,13 +129,16 @@ macro_rules! tenant_directory_contract_tests {
             no_shard_for_a_new_tenant_is_unavailable,
             reserve_route_refuses_a_taken_site_slug,
             a_key_another_tenant_holds_is_a_conflict,
+            a_held_key_is_a_conflict_also_for_an_unknown_tenant,
+            a_key_for_an_unknown_tenant_is_invalid,
             reserve_route_is_idempotent_for_its_holder,
             a_malformed_routing_key_is_invalid,
             route_of_an_unknown_key_is_none,
             release_route_frees_only_the_holders_key,
             unknown_tenants_and_orgs_have_no_placement,
             shards_are_listed_by_id,
-            a_placement_change_is_announced);
+            a_placement_change_is_announced,
+            an_org_id_of_any_length_is_placed);
     };
     (@cases $harness:expr; $($case:ident),+) => {
         $(
@@ -379,6 +382,27 @@ pub mod cases {
         );
     }
 
+    /// A key someone holds answers with its holder first, whoever asks.
+    pub async fn a_held_key_is_a_conflict_also_for_an_unknown_tenant(h: &Harness) {
+        h.seed.add_shard(&shard("s0")).await;
+        let a = provision(h, "a").await;
+        let slug = RoutingKeyKind::SiteSlug;
+        reserve(h, slug, "docs", a.tenant).await.expect("reserved");
+        let unknown = TenantId::from_uuid(Uuid::now_v7());
+        let taken = reserve(h, slug, "docs", unknown).await;
+        assert_eq!(code_of(taken), ErrorCode::SlugTaken);
+        assert_eq!(route_of(h, slug, "docs").await, Some(a.tenant));
+    }
+
+    pub async fn a_key_for_an_unknown_tenant_is_invalid(h: &Harness) {
+        h.seed.add_shard(&shard("s0")).await;
+        let unknown = TenantId::from_uuid(Uuid::now_v7());
+        let slug = RoutingKeyKind::SiteSlug;
+        let refused = reserve(h, slug, "docs", unknown).await;
+        assert_eq!(code_of(refused), ErrorCode::InvalidRequest);
+        assert_eq!(route_of(h, slug, "docs").await, None);
+    }
+
     pub async fn reserve_route_is_idempotent_for_its_holder(h: &Harness) {
         h.seed.add_shard(&shard("s0")).await;
         let a = provision(h, "a").await;
@@ -528,6 +552,21 @@ pub mod cases {
                 .expect("the directory answers"),
             Some(moved)
         );
+    }
+
+    /// The identity provider decides an organization's length; the catalog takes it as the
+    /// shard's `tenants.org_id` does.
+    pub async fn an_org_id_of_any_length_is_placed(h: &Harness) {
+        h.seed.add_shard(&shard("s0")).await;
+        let long = OrgId::new("o".repeat(1000));
+        let placed = h
+            .directory
+            .provision(&long, &PlacementPolicy::LeastTenants)
+            .await
+            .expect("provision");
+        assert_eq!(placed.org, long);
+        let found = h.directory.by_org(&long).await;
+        assert_eq!(found.expect("the directory answers"), Some(placed));
     }
 }
 
