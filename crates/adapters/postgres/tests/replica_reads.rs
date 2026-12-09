@@ -301,13 +301,20 @@ async fn an_unreachable_replica_sends_reads_to_the_primary() {
     };
     let replica = ReplicaPool::connect_lazy(&settings, Duration::from_millis(50)).unwrap();
     let uow = PgUnitOfWork::new(&scratch.db.clone().with_replica(replica));
-    for consistency in [
+    let consistencies = [
         ReadConsistency::Eventual,
         ReadConsistency::AtLeast(WalPosition::new(1)),
-    ] {
+        ReadConsistency::Eventual,
+    ];
+    for (i, consistency) in consistencies.into_iter().enumerate() {
+        let started = Instant::now();
         let read = uow.begin_read(consistency).await.unwrap();
         assert_eq!(read.target(), ReadTarget::Primary);
         read.finish().await.unwrap();
+        // After the first failure, reads skip the replica for `RETRY_AFTER` without trying it.
+        if i > 0 {
+            assert!(started.elapsed() < Duration::from_millis(100), "{i}");
+        }
     }
 }
 
@@ -477,9 +484,11 @@ async fn pair() -> Option<Pair> {
     };
     let scratch = Scratch::new(&primary).await;
     let replica_url = database_url(&replica, &scratch.name, None);
-    // The database itself reaches the replica after the delay.
+    // Wait until the replica has replayed the database and its migrations: replaying their
+    // DDL would end replica sessions opened earlier (a conflict with recovery).
+    let migrated = PgWalPositions::new(&scratch.db).current().await.unwrap();
     let started = Instant::now();
-    while sqlx::PgConnection::connect(&replica_url).await.is_err() {
+    while !replayed(&replica_url, migrated).await {
         assert!(started.elapsed() < Duration::from_secs(30), "no replica");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -487,6 +496,18 @@ async fn pair() -> Option<Pair> {
         primary: scratch,
         replica_url,
     })
+}
+
+/// Whether the replica at `url` (its database may not exist yet) has replayed `position`.
+async fn replayed(url: &str, position: WalPosition) -> bool {
+    let Ok(mut conn) = sqlx::PgConnection::connect(url).await else {
+        return false;
+    };
+    sqlx::query_scalar("SELECT pg_last_wal_replay_lsn() >= $1::text::pg_lsn")
+        .bind(position.to_string())
+        .fetch_one(&mut conn)
+        .await
+        .unwrap_or(false)
 }
 
 impl Pair {

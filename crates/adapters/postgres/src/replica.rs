@@ -9,14 +9,16 @@
 //!   primary after that. A server that is not in recovery reports no replay position and is
 //!   never taken as caught up.
 //!
-//! A replica that cannot be reached is skipped: the read goes to the primary and a warning is
-//! logged. Either way the request's later reads go straight to the primary
-//! ([`consistency::note_replica_skipped`]), so one listing waits at most once. Replica sessions are read-only (`default_transaction_read_only`), so a write sent to
-//! one fails even on a server that would accept it. Each read counts in
-//! `rustdrive_replica_reads_total{target}`.
+//! A replica that cannot be reached is skipped: the read goes to the primary, a warning is
+//! logged, and every read skips the replica for [`RETRY_AFTER`] before trying it again. Either
+//! way the request's later reads go straight to the primary
+//! ([`consistency::note_replica_skipped`]), so one listing waits at most once. Replica sessions
+//! are read-only (`default_transaction_read_only`), so a write sent to one fails even on a server
+//! that would accept it. Each read counts in `rustdrive_replica_reads_total{target}`.
 //!
 //! [`UnitOfWork::begin_read`]: rustdrive_application::UnitOfWork::begin_read
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -39,6 +41,9 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// How long a read waits for a replica connection before it reads the primary instead.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How long reads skip a replica that could not be reached.
+pub const RETRY_AFTER: Duration = Duration::from_secs(5);
+
 /// The counter of read transactions, by the database that served them.
 const READS_METRIC: &str = "rustdrive_replica_reads_total";
 
@@ -47,6 +52,8 @@ const READS_METRIC: &str = "rustdrive_replica_reads_total";
 pub struct ReplicaPool {
     pool: PgPool,
     max_wait: Duration,
+    /// Until when reads skip the replica after it could not be reached; shared by clones.
+    down_until: Arc<Mutex<Option<Instant>>>,
 }
 
 impl ReplicaPool {
@@ -64,7 +71,11 @@ impl ReplicaPool {
             .max_connections(settings.max_connections)
             .acquire_timeout(ACQUIRE_TIMEOUT)
             .connect_lazy_with(options);
-        Ok(Self { pool, max_wait })
+        Ok(Self {
+            pool,
+            max_wait,
+            down_until: Arc::default(),
+        })
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -76,17 +87,29 @@ impl ReplicaPool {
     async fn begin(&self, consistency: ReadConsistency) -> Option<Transaction<'static, Postgres>> {
         let found = match consistency {
             ReadConsistency::Primary => return None,
+            _ if self.is_down() => Ok(None),
             ReadConsistency::Eventual => self.pool.begin().await.map(Some),
             ReadConsistency::AtLeast(position) => self.begin_caught_up(position).await,
         };
         let tx = found.unwrap_or_else(|err| {
             tracing::warn!(error = %redact(&err), "replica unavailable; reading the primary");
+            *self.down() = Some(Instant::now() + RETRY_AFTER);
             None
         });
         if tx.is_none() {
             consistency::note_replica_skipped();
         }
         tx
+    }
+
+    fn is_down(&self) -> bool {
+        self.down().is_some_and(|until| Instant::now() < until)
+    }
+
+    fn down(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
+        self.down_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A transaction on the replica once it has replayed `position`; `None` if it has not

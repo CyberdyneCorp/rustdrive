@@ -120,7 +120,8 @@ listings and metadata from a streaming replica:
 
 Replica sessions are read-only (`default_transaction_read_only`), and the replica is a hot
 standby, so a write sent there by mistake fails rather than diverging. A replica that cannot be
-reached is skipped: the read goes to the primary and a warning is logged.
+reached (within 1 second for a connection) is skipped: the read goes to the primary, a warning is
+logged, and reads skip the replica for the next 5 seconds before trying it again.
 
 ### Consistency tokens
 
@@ -158,7 +159,9 @@ Things to know:
 - **Conflicts with recovery.** A long read on a hot standby can be cancelled when replay needs to
   remove rows it sees (`canceling statement due to conflict with recovery`); the request answers
   500. Listings are short; if it happens, raise `max_standby_streaming_delay` or enable
-  `hot_standby_feedback` on the replica.
+  `hot_standby_feedback` on the replica. Replaying schema changes (`rustdrive migrate`) takes
+  exclusive locks that end conflicting replica sessions too; expect a few failed listings while a
+  migration replays, or migrate in a quiet period.
 - **Sizing.** The replica pool has `database.max_connections` connections per API node and opens
   them only when used. Give the replica a `max_connections` at least the primary's (a hot
   standby requires it).
