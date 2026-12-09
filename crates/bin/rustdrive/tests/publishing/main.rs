@@ -16,4 +16,5 @@ mod archive;
 mod boundary;
 mod ipfs;
 mod nodes;
+mod served;
 mod sites;

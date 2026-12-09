@@ -27,7 +27,8 @@ use rustdrive_ipfs_kubo::{ClusterIpfs, ClusterSettings, KuboIpfs, KuboSettings};
 use sha2::{Digest as _, Sha256};
 
 /// The Arweave test wallet of the adapter's own tests (a throwaway key arlocal mints to).
-const TEST_WALLET: &[u8] = include_bytes!("../../../../adapters/arweave/testdata/test-wallet.json");
+pub const TEST_WALLET: &[u8] =
+    include_bytes!("../../../../adapters/arweave/testdata/test-wallet.json");
 
 fn var(name: &str) -> Option<String> {
     std::env::var(name)
