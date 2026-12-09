@@ -74,7 +74,10 @@ printed. The keys, defaults and bounds are in [operations.md](../../operations.m
 `move.*`.
 
 Until the per-shard runtimes land (W2-RUNTIME), a node connects to and serves one shard: `s0`
-in the single-database form, else the first configured shard by ID.
+in the single-database form, else the first configured shard by ID, with that shard's own
+`max_connections`, `lock_connections`, `replica_url` and `replica_max_wait_ms`. Every tenant is
+routed to it. A node configured with more shards logs a warning at startup naming the shards it
+does not serve.
 
 ## What each shard enforces
 
@@ -83,25 +86,30 @@ Every shard records the tenants it holds in `tenant_residency` (migration 1105):
 away: rows inert until purged). The table is back-filled `active` for every existing tenant, and
 a tenant created on the shard becomes `active` there.
 
-Every tenant-bound transaction enters the tenant first (`rustdrive_enter_tenant`, 1106):
+The shard provides the gate as SQL functions (1106). Once the unit of work calls it
+(W2-GATE), every tenant-bound transaction enters the tenant first
+(`rustdrive_enter_tenant`); in this build no transaction calls it yet, so residency is
+recorded but not enforced:
 
 | Residency | Outcome |
 | --- | --- |
 | `active` at the caller's placement epoch or a later one | The transaction runs; `rustdrive.tenant` is set for it |
 | `fenced` | Reads run; the first write fails, and the client gets 503 `tenant_moving` |
-| `importing`, `departed`, no row, or an earlier epoch | Refused (`tenant_not_here`): the router re-reads the placement and retries once on the right shard; a client sees 503 `shard_unavailable` only if that fails too |
+| `importing`, `departed`, no row, or an earlier epoch | Refused (`tenant_not_here`); a client sees 503 `shard_unavailable`. With W2-GATE the router re-reads the placement and retries once on the right shard first |
 
 The check takes the tenant's gate lock in shared mode (advisory namespace `0x52440005`), so a
 tenant's transactions never wait on each other; a move's fence takes it exclusively for the
-instant it flips the residency row. Background work that writes across tenants asks
-`rustdrive_gate_tenant(tenant, allow_fenced)` per tenant; only the drain tasks (audit writer,
-webhook dispatcher, outbox relay) may write for a fenced tenant. Objects in RustFS are deleted
-only by the shard where their tenant is `active`.
+instant it flips the residency row. Background work that writes across tenants is to ask
+`rustdrive_gate_tenant(tenant, allow_fenced)` per tenant (W2-RESIDENCY); only the drain tasks
+(audit writer, webhook dispatcher, outbox relay) may write for a fenced tenant, and the audit
+writer's role may read the residency for that (migration 1108). Objects in RustFS are to be
+deleted only by the shard where their tenant is `active`.
 
 Each shard database also carries its identity in `schema_meta` (`shard_id`,
 `installation_id`, written once by `rustdrive admin shard add` or `catalog init` through
-`rustdrive_claim_shard_identity`, migration 1107). A node compares it with its configuration
-at connect and never routes to a database that is another shard.
+`rustdrive_claim_shard_identity`, migration 1107). With the per-shard runtimes (W2-RUNTIME) a
+node compares it with its configuration at connect and never routes to a database that is
+another shard; this build does not check it yet.
 
 ## Errors clients see
 

@@ -70,13 +70,18 @@ impl ShardServices {
     }
 
     /// The shard's services, not bound to a tenant: for shard-bound work (worker runtimes, the
-    /// shard's cross-tenant singletons), which filters by residency itself (T5). Requests get
-    /// [`TenantServices`] from the router instead.
+    /// shard's cross-tenant singletons), which filters by residency itself (T5), and for the
+    /// wiring (provisioning, credential lookups). Requests get [`TenantServices`] from the
+    /// router instead; interfaces never call this.
     pub fn shard_wide(&self) -> &Arc<Services> {
         &self.services
     }
 
     /// The shard's services for `tenant`: every transaction of the unit of work runs for it.
+    ///
+    /// Only `uow` is rebound. Ports the wiring built over the shard's unit of work keep the
+    /// unbound one (`authz`'s decision reads, `relationships`' outbox writes), so W2-GATE must
+    /// rebind them too, or build them per binding, before the gate is enforced.
     pub fn for_tenant(&self, tenant: TenantId, epoch: PlacementEpoch) -> TenantServices {
         let mut services = Services::clone(&self.services);
         services.uow = self.binding.bind(tenant, epoch);

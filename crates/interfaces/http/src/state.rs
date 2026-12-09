@@ -43,6 +43,10 @@ impl AppState {
     /// The services that answer a public token (a share link or a file request), found by the
     /// token's SHA-256, the hash its shard stores (T7). A token the catalog does not know is the
     /// 404 of an unknown token; the shard re-checks a known one.
+    ///
+    /// With a catalog directory (W2-ROUTES) an unknown token is refused here, before the use
+    /// case and its per-IP rate limit run: W2-ROUTES applies the public routes' limiter before
+    /// routing so token enumeration stays throttled (T7). A single-shard router always routes.
     pub async fn services_for_token(
         &self,
         kind: RoutingKeyKind,

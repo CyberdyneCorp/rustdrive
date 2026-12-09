@@ -33,6 +33,8 @@ pub async fn run_sites(
         .context("sites.domain is required by the sites role")?;
     rustdrive_sites::startup::check(domain, app_urls(config))?;
     let blob = Arc::new(wiring::blob::blob_store(config)?);
+    // Not routed yet: the site server runs over the served shard's unit of work. Routing by
+    // slug through the catalog is W2-ROUTES' (`sites/src/host.rs`, T4/T7).
     let server = SiteServer::new(
         wiring::postgres::unit_of_work(&db),
         blob,
