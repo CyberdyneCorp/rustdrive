@@ -1,7 +1,8 @@
 //! The site build jobs (phase 6, decisions C15, C18 and C19): `site.build`, `site.unpublish`
-//! and the `sites.ipns_republish` singleton. They reach IPFS and Arweave through this node's
-//! publishing ports ([`super::publishing::publishing`]); with a mode `off`, the jobs that need
-//! it are retried and the republish does nothing.
+//! and the `sites.ipns_republish` singleton. They reach IPFS and Arweave through this worker's
+//! publishing ports ([`super::publishing::publishing_worker`]), which sign with the installation
+//! wallet and so need `arweave.wallet_file` when Arweave is on; with a mode `off`, the jobs that
+//! need it are retried and the republish does nothing.
 
 use std::sync::Arc;
 use std::time::Duration;

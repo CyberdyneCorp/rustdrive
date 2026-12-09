@@ -92,7 +92,18 @@ echo "rustdrive serve --role hooks: pid $(cat "$state/rustdrive-hooks.pid"), log
 echo $! > "$state/rustdrive.pid"
 echo "rustdrive serve: pid $(cat "$state/rustdrive.pid"), log $state/rustdrive.log"
 
-RUSTDRIVE_OBSERVABILITY__METRICS_ADDR=127.0.0.1:9466 \
+# The sites role gets only what it needs (database, blob storage, the KMS key file, sites.* and
+# the app origins its domain is checked against): no wallet, no Pyloros secret, as an operator
+# would configure it (docs/audit.md keeps arweave.wallet_file on worker nodes).
+env -i PATH="$PATH" HOME="$HOME" RUSTDRIVE_DATABASE__URL="$RUSTDRIVE_DATABASE__URL" \
+  RUSTDRIVE_BLOB__ENDPOINT="$RUSTDRIVE_BLOB__ENDPOINT" RUSTDRIVE_BLOB__ALLOW_HTTP=true \
+  RUSTDRIVE_BLOB__ACCESS_KEY_ID="$RUSTDRIVE_BLOB__ACCESS_KEY_ID" \
+  RUSTDRIVE_BLOB__SECRET_ACCESS_KEY="$RUSTDRIVE_BLOB__SECRET_ACCESS_KEY" \
+  RUSTDRIVE_KMS__LOCAL_KEY_FILE="$RUSTDRIVE_KMS__LOCAL_KEY_FILE" \
+  RUSTDRIVE_SITES__DOMAIN="$RUSTDRIVE_SITES__DOMAIN" RUSTDRIVE_SITES__LISTEN="$RUSTDRIVE_SITES__LISTEN" \
+  RUSTDRIVE_SITES__CACHE_SECONDS="$RUSTDRIVE_SITES__CACHE_SECONDS" \
+  RUSTDRIVE_API__CORS_ALLOWED_ORIGINS="$RUSTDRIVE_API__CORS_ALLOWED_ORIGINS" \
+  RUSTDRIVE_OBSERVABILITY__METRICS_ADDR=127.0.0.1:9466 \
   "$bin" serve --role sites > "$state/rustdrive-sites.log" 2>&1 &
 echo $! > "$state/rustdrive-sites.pid"
 echo "rustdrive serve --role sites: pid $(cat "$state/rustdrive-sites.pid"), log $state/rustdrive-sites.log"
