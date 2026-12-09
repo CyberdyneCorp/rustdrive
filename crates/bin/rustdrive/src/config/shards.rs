@@ -321,6 +321,36 @@ impl DatabaseConfig {
         }
     }
 
+    /// The connection, pools and replica of the shard a node serves until per-shard runtimes
+    /// arrive (phase 8 W2-RUNTIME): `s0` from `database.*` in the single-database form, else
+    /// the first shard by ID with its own `database.shards.<id>.*` settings. `None` without a
+    /// database URL.
+    pub fn served_shard(&self) -> Option<ShardConnection> {
+        if let Some(url) = self.url.clone() {
+            return Some(self.single_connection(url));
+        }
+        let (id, shard) = self.shards.iter().next()?;
+        shard.connection(id).ok()
+    }
+
+    /// The configured shards this node does not serve yet (every shard after the first, until
+    /// W2-RUNTIME): their tenants are routed to the served shard.
+    pub fn unserved_shards(&self) -> Vec<&str> {
+        if self.url.is_some() {
+            return Vec::new();
+        }
+        self.shards.keys().skip(1).map(String::as_str).collect()
+    }
+
+    /// The key of `field` of the served shard's settings, for messages: `database.<field>` in
+    /// the single-database form, else `database.shards.<id>.<field>`.
+    pub fn served_key(&self, field: &str) -> String {
+        match self.first_shard() {
+            Some((id, _)) if self.url.is_none() => format!("database.shards.{id}.{field}"),
+            _ => format!("database.{field}"),
+        }
+    }
+
     /// The shard a node serves until per-shard runtimes arrive (phase 8 W2-RUNTIME): `s0` in
     /// the single-database form, else the first shard by ID.
     pub fn first_shard(&self) -> Option<(ShardId, &ShardConfig)> {
@@ -522,6 +552,68 @@ mod tests {
             }
             Ok(())
         });
+    }
+
+    #[test]
+    fn the_served_shard_brings_its_own_pools_and_replica() {
+        jailed(|jail| {
+            jail.create_file("s0-url", "postgres://s0:hunter2@db0/rd\n")?;
+            jail.create_file("s0-replica", "postgres://r0:hunter2@replica0/rd\n")?;
+            jail.create_file("s1-url", "postgres://s1:hunter2@db1/rd\n")?;
+            jail.set_env("RUSTDRIVE_DATABASE__SHARDS__S0__URL_FILE", "s0-url");
+            jail.set_env(
+                "RUSTDRIVE_DATABASE__SHARDS__S0__REPLICA_URL_FILE",
+                "s0-replica",
+            );
+            jail.set_env("RUSTDRIVE_DATABASE__SHARDS__S0__MAX_CONNECTIONS", "48");
+            jail.set_env("RUSTDRIVE_DATABASE__SHARDS__S0__LOCK_CONNECTIONS", "40");
+            jail.set_env("RUSTDRIVE_DATABASE__SHARDS__S0__REPLICA_MAX_WAIT_MS", "500");
+            jail.set_env("RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE", "s1-url");
+            let c = Config::load(None).unwrap();
+            let served = c.database.served_shard().unwrap();
+            assert_eq!(served.id, ShardId::single());
+            assert_eq!(served.url.expose_secret(), "postgres://s0:hunter2@db0/rd");
+            let replica = served.replica_url.as_ref().map(ExposeSecret::expose_secret);
+            assert_eq!(replica, Some("postgres://r0:hunter2@replica0/rd"));
+            assert_eq!(
+                (
+                    served.max_connections,
+                    served.lock_connections,
+                    served.replica_max_wait_ms
+                ),
+                (48, 40, 500)
+            );
+            assert_eq!(
+                c.database.served_key("lock_connections"),
+                "database.shards.s0.lock_connections"
+            );
+            Ok(())
+        });
+        let mut c = Config::default();
+        let shard = ShardConfig {
+            url: Some(SecretString::from("postgres://u@h/db".to_owned())),
+            ..ShardConfig::default()
+        };
+        c.database.shards.insert("s1".into(), shard);
+        assert!(c.database.unserved_shards().is_empty(), "one shard");
+        let shard = ShardConfig {
+            url: Some(SecretString::from("postgres://u@h/db".to_owned())),
+            ..ShardConfig::default()
+        };
+        c.database.shards.insert("s2".into(), shard);
+        assert_eq!(c.database.served_shard().unwrap().id.as_str(), "s1");
+        assert_eq!(c.database.unserved_shards(), ["s2"]);
+
+        let mut c = Config::default();
+        assert!(c.database.served_shard().is_none());
+        c.database.url = Some(SecretString::from("postgres://u@h/db".to_owned()));
+        c.database.lock_connections = 7;
+        let served = c.database.served_shard().unwrap();
+        assert_eq!((served.id, served.lock_connections), (ShardId::single(), 7));
+        assert_eq!(
+            c.database.served_key("lock_connections"),
+            "database.lock_connections"
+        );
     }
 
     #[test]

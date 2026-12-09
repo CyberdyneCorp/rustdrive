@@ -69,7 +69,9 @@ pub use gc::GcConfig;
 // Phase 8: the catalog and the shards, per-shard workers, placement and tenant moves (T15).
 mod shards;
 
-pub use shards::{CatalogConfig, MoveConfig, ShardConfig, TenancyConfig, WorkerConfig};
+pub use shards::{
+    CatalogConfig, MoveConfig, ShardConfig, ShardConnection, TenancyConfig, WorkerConfig,
+};
 
 /// Settings that hold secrets. They may not appear in the TOML file.
 const SECRET_KEYS: &[&str] = &[
