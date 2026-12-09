@@ -2,8 +2,8 @@
 //!
 //! - [`audit_log`]: reads for the admin endpoints, over `database.url` (the API role may read
 //!   the audit tables but never write them).
-//! - [`audit_writer`] and [`run_writer`]: the chain writer, over `database.audit_url` (the
-//!   only role the database lets append), ticking on `jobs.poll_interval_ms`.
+//! - [`audit_writer`] and [`WriterTask`]: the chain writer, over `database.audit_url` (the
+//!   only role the database lets append), a singleton ticking on `jobs.poll_interval_ms`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,17 +11,18 @@ use std::time::Duration;
 use anyhow::anyhow;
 use async_trait::async_trait;
 use rustdrive_application::AppError;
-use rustdrive_application::audit::{AuditWriter, DEFAULT_BATCH, WriterSettings};
+use rustdrive_application::audit::{AuditWriter, DEFAULT_BATCH, WRITER_LOCK, WriterSettings};
+use rustdrive_application::jobs::SingletonTask;
 use rustdrive_application::ports::audit_log::{
     AuditEntry, ChainHead, Checkpoint, PendingEvent, UnsignedHead,
 };
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::page::{Page, PageRequest};
+use rustdrive_application::ports::singleton_lock::SingletonGuard;
 use rustdrive_application::ports::{AuditLog, Kms, SingletonLock};
 use rustdrive_domain::TenantId;
 use rustdrive_postgres::{Database, DbSettings, PgAuditLog};
-use tokio::sync::watch;
 
 use super::unavailable_in_build;
 use crate::config::Config;
@@ -73,17 +74,28 @@ pub fn audit_writer(
     ))
 }
 
-/// Ticks `writer` every `interval` until `stop` turns true. A failed tick is logged and
-/// retried at the next one; the chain itself refuses gaps and forks.
-pub async fn run_writer(writer: AuditWriter, interval: Duration, mut stop: watch::Receiver<bool>) {
-    loop {
-        if let Err(err) = writer.tick().await {
-            tracing::warn!(error = %err, "audit writer tick failed");
-        }
-        tokio::select! {
-            _ = stop.wait_for(|stopped| *stopped) => return,
-            () = tokio::time::sleep(interval) => {}
-        }
+/// The writer as a singleton task (`audit.writer`): the worker's singleton loop keeps the lock
+/// on one node, which ticks every `interval`, and reports it in `rustdrive_singleton_held`
+/// (phase 7, S2). A failed tick is logged and retried at the next one; the chain itself
+/// refuses gaps and forks.
+#[derive(Debug)]
+pub struct WriterTask {
+    pub writer: AuditWriter,
+    pub interval: Duration,
+}
+
+#[async_trait]
+impl SingletonTask for WriterTask {
+    fn name(&self) -> &str {
+        WRITER_LOCK
+    }
+
+    fn interval(&self) -> Duration {
+        self.interval
+    }
+
+    async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
+        self.writer.tick_held(guard).await.map(|_| ())
     }
 }
 

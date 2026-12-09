@@ -9,6 +9,7 @@ use anyhow::Context as _;
 use rustdrive_application::HealthProbe;
 use rustdrive_auth_pyloros::DiscoveryProbe;
 use rustdrive_http::ApiState;
+use rustdrive_http::metrics_layer::ServedRole;
 use rustdrive_postgres::Database;
 
 use crate::config::Config;
@@ -33,6 +34,7 @@ pub async fn run_mcp(
         probe_timeout: Duration::from_millis(config.api.probe_timeout_ms),
     };
     let app = rustdrive_mcp::router(state).merge(rustdrive_http::health_router(health));
+    let app = rustdrive_http::metrics_layer::layer(app, ServedRole::Mcp);
     let app = rustdrive_http::with_middleware(app);
     let addr = config.mcp.listen;
     let listener = tokio::net::TcpListener::bind(addr)
