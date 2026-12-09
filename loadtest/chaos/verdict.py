@@ -18,7 +18,10 @@
 - `timeline`: every fault the harness injected (one JSON line each, with `ok`) went as planned:
   the target was found, killed or paused, and the cluster recovered in time.
 - `restart` (run.sh `restart`, task 1.7): a rolling restart of the API pods under the mixed
-  scenario answered no 5xx at all; the rollout ran and completed, and k6 made requests.
+  scenario failed no request at all: no 5xx and no failed check (a request a stopping pod drops
+  ends as a connection reset, status 0, never as a 5xx, since no proxy stands in between; every
+  request checks its status, so it fails a check). The rollout ran and completed while the load
+  still ran (the `load-outlasted-rollout` event), and k6 made requests.
 - `audit`: `rustdrive admin audit verify` passed for every tenant (`org_id<TAB>exit code` lines);
   no tenant at all is a failure.
 - `report`: the named verdicts (each a JSON object with `ok`) in one document, `passed` when all
@@ -65,13 +68,16 @@ def timeline(events: list[dict]) -> dict:
 def restart(k6: dict | None, events: list[dict]) -> dict:
     k6 = k6 or {}
     requests, http_5xx = k6.get("requests", 0), k6.get("http_5xx", 0)
-    rolled = [event for event in events if str(event.get("fault", "")).startswith("rollout-")]
+    failures = max(http_5xx, k6.get("checks_failed", 0))
+    rolled = any(str(event.get("fault", "")).startswith("rollout-") for event in events)
+    under_load = any(event.get("fault") == "load-outlasted-rollout" for event in events)
     return {
         "requests": requests,
         "http_5xx": http_5xx,
         "failed_checks": k6.get("checks_failed", 0),
+        "failures": failures,
         "events": events,
-        "ok": requests > 0 and http_5xx == 0 and bool(rolled) and timeline(events)["ok"],
+        "ok": requests > 0 and failures == 0 and rolled and under_load and timeline(events)["ok"],
     }
 
 

@@ -45,23 +45,39 @@ class BudgetTest(unittest.TestCase):
 
 class RestartTest(unittest.TestCase):
     ROLLOUT = {"fault": "rollout-api", "ok": True}
+    OUTLASTED = {"fault": "load-outlasted-rollout", "ok": True, "under_load": "true"}
+    EVENTS = [ROLLOUT, OUTLASTED]
 
-    def test_a_rolling_restart_without_5xx_passes(self):
-        result = verdict.restart({"requests": 5000, "http_5xx": 0, "checks_failed": 2}, [self.ROLLOUT])
+    def test_a_rolling_restart_without_a_failed_request_passes(self):
+        result = verdict.restart({"requests": 5000, "http_5xx": 0, "checks_failed": 0}, self.EVENTS)
         self.assertTrue(result["ok"])
-        self.assertEqual(result["failed_checks"], 2)
+        self.assertEqual(result["failures"], 0)
 
     def test_a_single_5xx_fails(self):
-        self.assertFalse(verdict.restart({"requests": 5000, "http_5xx": 1}, [self.ROLLOUT])["ok"])
+        self.assertFalse(verdict.restart({"requests": 5000, "http_5xx": 1}, self.EVENTS)["ok"])
+
+    def test_a_dropped_connection_fails(self):
+        # A request a stopping pod resets is status 0, never a 5xx: it shows as a failed check.
+        result = verdict.restart({"requests": 5000, "http_5xx": 0, "checks_failed": 2}, self.EVENTS)
+        self.assertFalse(result["ok"])
+        self.assertEqual((result["failed_checks"], result["failures"]), (2, 2))
 
     def test_the_rollout_must_have_run_and_completed(self):
         load = {"requests": 5000, "http_5xx": 0}
-        self.assertFalse(verdict.restart(load, [])["ok"])
-        self.assertFalse(verdict.restart(load, [dict(self.ROLLOUT, ok=False)])["ok"])
-        self.assertFalse(verdict.restart(load, [{"fault": "kill-api", "ok": True}])["ok"])
+        self.assertFalse(verdict.restart(load, [self.OUTLASTED])["ok"])
+        self.assertFalse(verdict.restart(load, [dict(self.ROLLOUT, ok=False), self.OUTLASTED])["ok"])
+        self.assertFalse(verdict.restart(load, [{"fault": "kill-api", "ok": True}, self.OUTLASTED])["ok"])
+
+    def test_the_load_must_outlast_the_rollout(self):
+        load = {"requests": 5000, "http_5xx": 0}
+        self.assertFalse(verdict.restart(load, [self.ROLLOUT])["ok"])
+        ended = dict(self.OUTLASTED, ok=False, under_load="false")
+        self.assertFalse(verdict.restart(load, [self.ROLLOUT, ended])["ok"])
+        skipped = {"fault": "rollout-api", "ok": False, "under_load": "false"}
+        self.assertFalse(verdict.restart(load, [skipped])["ok"])
 
     def test_no_load_fails(self):
-        self.assertFalse(verdict.restart(None, [self.ROLLOUT])["ok"])
+        self.assertFalse(verdict.restart(None, self.EVENTS)["ok"])
 
 
 class TimelineAndAuditTest(unittest.TestCase):
