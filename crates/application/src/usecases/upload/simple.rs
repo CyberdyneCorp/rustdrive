@@ -6,6 +6,7 @@ use rustdrive_domain::{Blob, BlobId, Locator, Node, Scope, UploadTarget, Version
 
 use super::commit::{NewContent, discard, record_version};
 use super::target::{self, Placement};
+use crate::content::gc::keep_new_object;
 use crate::content::{ContentHash, Dek, StagedBlob, WriteKeys, copy_staged, encrypt_to_staging};
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
@@ -118,10 +119,14 @@ async fn commit(
         accepted,
     };
     let (node, version, pending) = record_version(s, ctx, tx.as_mut(), content).await?;
-    // Last before the commit: every check that can refuse the upload has passed.
+    // Last before the commit: every check that can refuse the upload has passed. A blob this
+    // upload inserted always gets its own ciphertext (an object left at a convergent key may
+    // be another blob's); the object-key lock then keeps blob GC from deleting it before the
+    // commit, and recopies it if a sweep deleted it in between.
     if let Some(staged) = staged {
         written.copied = Some(blob.clone());
         copy_staged(&*s.blobs, &staged, &blob.object_key).await?;
+        keep_new_object(tx.as_mut(), &*s.blobs, &blob, &staged).await?;
     }
     tx.commit().await?;
     let undo = RemoveCreated::new(ctx, vec![node.clone()], None);

@@ -82,7 +82,16 @@ impl JobRunner {
 
     /// Claims the next due job of a registered kind under its cap; `None` when there is none.
     pub async fn claim(&self) -> Result<Option<Job>, AppError> {
-        let kinds = self.registry.limits();
+        self.claim_where(|_| true).await
+    }
+
+    /// [`Self::claim`] limited to the kinds `admit` accepts (a worker holding some kinds back).
+    pub async fn claim_where(
+        &self,
+        admit: impl Fn(&str) -> bool + Send,
+    ) -> Result<Option<Job>, AppError> {
+        let mut kinds = self.registry.limits();
+        kinds.retain(|limit| admit(&limit.kind));
         if kinds.is_empty() {
             return Ok(None);
         }
@@ -256,6 +265,17 @@ mod tests {
         };
         let err = r.execute(&unknown).await.unwrap_err();
         assert!(!err.retryable && err.message.contains("gone"), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn kinds_held_back_are_not_claimed() {
+        let world = FakeWorld::new();
+        let handler = Arc::new(RecordingHandler::new("k"));
+        let r = runner(&world, registry_with(&handler, 1), "w1");
+        enqueue(&world, "k", 3).await;
+        assert!(r.claim_where(|kind| kind != "k").await.unwrap().is_none());
+        let job = r.claim_where(|_| true).await.unwrap().unwrap();
+        assert_eq!(job.kind, "k");
     }
 
     #[tokio::test]

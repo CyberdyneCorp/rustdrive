@@ -1,17 +1,16 @@
 //! A tenant's remote Pinning Service API (owned by W2-IPFS-PIN; ipfs-storage spec, decisions
 //! C3 and C9 of phase 6): `rustdrive:admin` and the tenant admin role. The endpoint is checked
-//! by the egress guard with the tenant allowlist (422 `egress_blocked`); the token is sealed
-//! under the tenant key and never returned; a change is audited
-//! (`tenant.remote_pinning_updated`). Until W2-IPFS-PIN lands the handlers answer 501 once the
-//! scope and role pass.
+//! by the egress guard with the tenant allowlist (422 `egress_blocked`, 503 when the guard
+//! cannot decide); the token is sealed under the tenant key and never returned; a change is
+//! audited (`tenant.remote_pinning_updated`).
 
 use axum::extract::State;
 use rustdrive_api_types::storage::{PutRemotePinning, RemotePinning};
-use rustdrive_application::AppError;
-use rustdrive_application::usecases::access;
-use rustdrive_domain::Role;
+use rustdrive_application::usecases::ipfs::remote::{self, PutSettings};
+use rustdrive_domain as domain;
 
 use super::prelude::*;
+use crate::egress::Egress;
 use crate::state::AppState;
 
 /// The tenant's remote pinning service, without its token.
@@ -30,8 +29,8 @@ pub(crate) async fn get_remote_pinning(
     State(app): State<AppState>,
     RequireScope { ctx, .. }: RequireScope<Admin>,
 ) -> ApiResult<Json<RemotePinning>> {
-    access::require_role_for(&app.services, &ctx, &[Role::Admin], "remote_pinning.get").await?;
-    Err(AppError::not_implemented("remote_pinning.get").into())
+    let settings = remote::get_settings(&app.services, &ctx).await?;
+    Ok(Json(settings.map_or_else(unconfigured, view)))
 }
 
 /// Configure the tenant's remote pinning service.
@@ -50,8 +49,34 @@ pub(crate) async fn get_remote_pinning(
 pub(crate) async fn put_remote_pinning(
     State(app): State<AppState>,
     RequireScope { ctx, .. }: RequireScope<Admin>,
-    ApiJson(_body): ApiJson<PutRemotePinning>,
+    Egress(egress): Egress,
+    ApiJson(body): ApiJson<PutRemotePinning>,
 ) -> ApiResult<Json<RemotePinning>> {
-    access::require_role_for(&app.services, &ctx, &[Role::Admin], "remote_pinning.put").await?;
-    Err(AppError::not_implemented("remote_pinning.put").into())
+    let cmd = PutSettings {
+        endpoint: body.endpoint,
+        token: body.token,
+        enabled: body.enabled,
+    };
+    let stored = remote::put_settings(&app.services, egress.as_ref(), &ctx, cmd).await?;
+    Ok(Json(view(stored)))
+}
+
+fn unconfigured() -> RemotePinning {
+    RemotePinning {
+        endpoint: None,
+        enabled: false,
+        token_set: false,
+        updated_by: None,
+        updated_at: None,
+    }
+}
+
+fn view(settings: domain::RemotePinning) -> RemotePinning {
+    RemotePinning {
+        endpoint: Some(settings.endpoint),
+        enabled: settings.enabled,
+        token_set: !settings.sealed_token.is_empty(),
+        updated_by: Some(settings.updated_by.as_str().to_owned()),
+        updated_at: Some(settings.updated_at),
+    }
 }

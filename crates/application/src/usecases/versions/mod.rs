@@ -6,7 +6,8 @@
 //! - Restore copies the old version into a new current version over the same blob (reference
 //!   count +1) and records `version.created`.
 //! - Delete removes a non-current version (409 for the current one) and releases its blob
-//!   (reference count -1). Blobs are never deleted in phase 1, even at zero.
+//!   (reference count -1). A blob at zero is left for blob GC ([`crate::content::gc`]),
+//!   which reclaims it after the grace period.
 //! - Changes are refused while the file is in the trash (409).
 
 mod delete;

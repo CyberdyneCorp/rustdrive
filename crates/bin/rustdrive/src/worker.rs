@@ -9,6 +9,8 @@
 //! - **Singletons**: every registered task gets a loop that steps its `SingletonRunner`, so the
 //!   task runs on whichever worker node holds its lock: the holder ticks every `interval`, and
 //!   standby nodes retry the lock every 10 s whatever the interval.
+//! - **Holds**: a [`Hold`] keeps named job kinds and singletons from running while it is
+//!   set: a `sidecar` worker that is not the only one runs no IPFS work (decision C7).
 //! - **Shutdown**: on stop the worker claims nothing more, lets running jobs and ticks finish
 //!   (bounded by the runtime's drain period), then releases its singleton locks so another node
 //!   takes over at once. A job cut off by the drain deadline is reclaimed after its lease.
@@ -32,32 +34,71 @@ pub struct LoopSettings {
     pub poll_interval: Duration,
 }
 
+/// Job kinds and singletons held back while a flag is set. Running jobs are not stopped;
+/// nothing more of those kinds is claimed, and held singletons give up their lock.
+#[derive(Debug, Clone)]
+pub struct Hold {
+    names: Arc<[&'static str]>,
+    held: watch::Receiver<bool>,
+}
+
+impl Hold {
+    /// Holds `names` while `held` is true.
+    pub fn new(names: &[&'static str], held: watch::Receiver<bool>) -> Self {
+        Self {
+            names: names.into(),
+            held,
+        }
+    }
+
+    /// Holds nothing.
+    pub fn none() -> Self {
+        Self::new(&[], watch::channel(false).1)
+    }
+
+    /// Whether the job kind or singleton `name` may run now.
+    pub fn admits(&self, name: &str) -> bool {
+        !self.names.contains(&name) || !*self.held.borrow()
+    }
+
+    /// Waits until the hold is set or lifted. A hold that can no longer change (its sender is
+    /// gone, as for [`Hold::none`]) never returns.
+    pub async fn changed(&mut self) {
+        if self.held.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 /// Runs jobs and singletons until `stop` turns true, then drains.
 pub async fn run(
     runner: Arc<JobRunner>,
     lock: Arc<dyn SingletonLock>,
     settings: LoopSettings,
+    hold: Hold,
     stop: watch::Receiver<bool>,
 ) {
     let mut loops = JoinSet::new();
     for task in runner.registry().singletons() {
         let singleton = SingletonRunner::new(lock.clone(), task.clone());
-        loops.spawn(run_singleton(singleton, stop.clone()));
+        loops.spawn(run_singleton(singleton, hold.clone(), stop.clone()));
     }
-    loops.spawn(run_jobs(runner, settings, stop));
+    loops.spawn(run_jobs(runner, settings, hold, stop));
     while loops.join_next().await.is_some() {}
 }
 
-/// Claims and runs jobs until stopped, then waits for the running ones.
+/// Claims and runs jobs of the kinds `hold` admits until stopped, then waits for the running
+/// ones.
 pub async fn run_jobs(
     runner: Arc<JobRunner>,
     settings: LoopSettings,
+    hold: Hold,
     mut stop: watch::Receiver<bool>,
 ) {
     let mut running = JoinSet::new();
     while !*stop.borrow() {
         let free = running.len() < settings.concurrency.max(1);
-        if free && claim_into(&runner, &mut running).await {
+        if free && claim_into(&runner, &hold, &mut running).await {
             continue;
         }
         wait(&mut running, &mut stop, settings.poll_interval).await;
@@ -67,8 +108,8 @@ pub async fn run_jobs(
 }
 
 /// Claims one job and starts it; `false` when nothing was claimed.
-async fn claim_into(runner: &Arc<JobRunner>, running: &mut JoinSet<()>) -> bool {
-    match runner.claim().await {
+async fn claim_into(runner: &Arc<JobRunner>, hold: &Hold, running: &mut JoinSet<()>) -> bool {
+    match runner.claim_where(|kind| hold.admits(kind)).await {
         Ok(Some(job)) => {
             running.spawn(process(runner.clone(), job));
             true
@@ -155,13 +196,30 @@ fn log_heartbeat_failed(job: JobKey, err: &AppError) {
 
 /// Steps one singleton until stopped, then releases its lock. Between steps it waits the
 /// runner's pause: the time to the next tick on the holder, at most one standby poll (10 s),
-/// so a standby takes over within a poll of the holder's release (phase 7, S3a).
-pub async fn run_singleton(mut singleton: SingletonRunner, mut stop: watch::Receiver<bool>) {
+/// so a standby takes over within a poll of the holder's release (phase 7, S3a). While `hold`
+/// holds it, the singleton does not step and gives up its lock; it steps again as soon as the
+/// hold lifts.
+pub async fn run_singleton(
+    mut singleton: SingletonRunner,
+    mut hold: Hold,
+    mut stop: watch::Receiver<bool>,
+) {
     while !*stop.borrow() {
-        let stepped = singleton.step().await;
-        log_singleton(&singleton, "singleton tick failed", stepped.err());
+        if hold.admits(singleton.task().name()) {
+            let stepped = singleton.step().await;
+            log_singleton(&singleton, "singleton tick failed", stepped.err());
+        } else {
+            let released = singleton.release().await;
+            log_singleton(
+                &singleton,
+                "releasing a held singleton failed",
+                released.err(),
+            );
+        }
         tokio::select! {
             () = tokio::time::sleep(singleton.pause()) => {}
+            // A lifted hold must not wait out a standby poll (up to 10 s).
+            () = hold.changed() => {}
             _ = stop.changed() => {}
         }
     }
@@ -246,6 +304,7 @@ mod tests {
         let worker = tokio::spawn(run_jobs(
             runner(&world, registry(&handler, 2), "w1"),
             FAST,
+            Hold::none(),
             stop,
         ));
 
@@ -275,6 +334,7 @@ mod tests {
         let worker = tokio::spawn(run_jobs(
             runner(&world, registry(&handler, 1), "w1"),
             FAST,
+            Hold::none(),
             stop,
         ));
 
@@ -446,7 +506,7 @@ mod tests {
                 let mut registry = JobRegistry::new();
                 registry.register_singleton(task.clone()).unwrap();
                 let node = runner(&world, registry, &format!("n{n}"));
-                tokio::spawn(run(node, lock.clone(), FAST, stop.clone()))
+                tokio::spawn(run(node, lock.clone(), FAST, Hold::none(), stop.clone()))
             })
             .collect();
 
@@ -497,7 +557,10 @@ mod tests {
         let node = |task: &Arc<Hourly>| {
             let (stop_tx, stop) = watch::channel(false);
             let runner = SingletonRunner::new(lock.clone(), task.clone()).with_standby_poll(poll);
-            (stop_tx, tokio::spawn(run_singleton(runner, stop)))
+            (
+                stop_tx,
+                tokio::spawn(run_singleton(runner, Hold::none(), stop)),
+            )
         };
         let (stop_a, a) = node(&tasks[0]);
         until("the first node to tick", async || {
@@ -522,5 +585,45 @@ mod tests {
         );
         stop_b.send(true).unwrap();
         b.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn held_kinds_and_singletons_wait_until_the_hold_lifts() {
+        let world = FakeWorld::new();
+        let lock: Arc<dyn SingletonLock> = Arc::new(FakeSingletonLock::default());
+        let pins = Arc::new(RecordingHandler::new("ipfs.pin"));
+        let other = Arc::new(RecordingHandler::new("k"));
+        let sweep = Arc::new(CountingTask::new("ipfs.orphan_sweep"));
+        let mut registry = registry(&pins, 1);
+        registry.register(other.clone(), 1).unwrap();
+        registry.register_singleton(sweep.clone()).unwrap();
+        enqueue(&world, "ipfs.pin", 3).await;
+        enqueue(&world, "k", 3).await;
+        let (lift, flag) = watch::channel(true);
+        let hold = Hold::new(&["ipfs.pin", "ipfs.orphan_sweep"], flag);
+        let (stop_tx, stop) = watch::channel(false);
+        let node = runner(&world, registry, "w2");
+        let worker = tokio::spawn(run(node, lock, FAST, hold, stop));
+
+        until("the other kind to run", async || other.runs() == 1).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!((pins.runs(), sweep.ticks()), (0, 0), "held back");
+
+        lift.send(false).unwrap();
+        until("the held kind to run", async || pins.runs() == 1).await;
+        until("the held singleton to tick", async || sweep.ticks() > 0).await;
+        stop_tx.send(true).unwrap();
+        worker.await.unwrap();
+    }
+
+    #[test]
+    fn a_hold_admits_what_it_does_not_name_or_while_lifted() {
+        let (lift, flag) = watch::channel(true);
+        let hold = Hold::new(&["ipfs.pin"], flag);
+        assert!(!hold.admits("ipfs.pin"));
+        assert!(hold.admits("trash.purge"));
+        lift.send(false).unwrap();
+        assert!(hold.admits("ipfs.pin"));
+        assert!(Hold::none().admits("ipfs.pin"));
     }
 }

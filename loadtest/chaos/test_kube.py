@@ -1,0 +1,123 @@
+"""Tests of the Kubernetes faults (kube.sh) against fake kubectl and docker commands
+(fake_kube.py): python3 -m unittest discover -s loadtest/chaos"""
+
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+RELEASE = {"app.kubernetes.io/instance": "rustdrive", "app.kubernetes.io/name": "rustdrive"}
+
+
+def pod(name, component, ip, node, labels=None):
+    tags = dict(RELEASE, **{"app.kubernetes.io/component": component}) if labels is None else labels
+    return {"name": name, "ip": ip, "node": node, "uid": f"uid-{name}", "labels": tags}
+
+
+def cluster():
+    return {
+        "pods": [
+            pod("rustdrive-api-a", "api", "10.0.1.1", "kind-worker"),
+            pod("rustdrive-api-b", "api", "10.0.2.1", "kind-worker2"),
+            pod("rustdrive-worker-a", "worker", "10.0.1.2", "kind-worker"),
+            pod("rustdrive-worker-b", "worker", "10.0.3.2", "kind-worker3"),
+            pod("rustfs-0", None, "10.0.1.3", "kind-worker", {"app.kubernetes.io/name": "rustfs"}),
+            pod("postgres-0", None, "10.0.2.4", "kind-worker2", {"app.kubernetes.io/name": "postgres"}),
+            pod("rustdrive-p7-chaos-client", None, "10.0.0.5", "kind-control-plane", {"app.kubernetes.io/name": "rustdrive-p7-chaos"}),
+        ],
+        "holder": "rustdrive-worker-b",
+        "replicas": {"api": 2, "worker": 2},
+        "log": [],
+    }
+
+
+class KubeFaultsTest(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp())
+        self.state = self.work / "state.json"
+        bin_dir = self.work / "bin"
+        bin_dir.mkdir()
+        for tool in ("kubectl", "docker"):
+            shim = bin_dir / tool
+            shim.write_text(f'#!/bin/sh\nexec python3 "{HERE / "fake_kube.py"}" "{self.state}" {tool} "$@"\n')
+            shim.chmod(0o755)
+        self.env = dict(
+            os.environ,
+            PATH=f"{bin_dir}:{os.environ['PATH']}",
+            CHAOS_NAMESPACE="rustdrive",
+            CHAOS_RELEASE="rustdrive",
+            CHAOS_RUSTFS_SELECTOR="app.kubernetes.io/name=rustfs",
+            CHAOS_CLIENT="rustdrive-p7-chaos-client",
+            CHAOS_WORK=str(self.work),
+            CHAOS_EVENTS=str(self.work / "events.jsonl"),
+            CHAOS_RECOVERY_SECONDS="5",
+            CHAOS_PARTITION_SECONDS="0",
+        )
+
+    def run_fault(self, fault, state=None):
+        self.state.write_text(json.dumps(state or cluster()))
+        script = f'set -euo pipefail; . "{HERE}/lib.sh"; . "{HERE}/kube.sh"; chaos_fault {fault}'
+        subprocess.run(["bash", "-c", script], env=self.env, check=True, capture_output=True, timeout=120)
+        events = [json.loads(line) for line in (self.work / "events.jsonl").read_text().splitlines()]
+        return events, json.loads(self.state.read_text())
+
+    def test_killing_an_api_pod_waits_for_its_replacement(self):
+        events, state = self.run_fault("api")
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual((event["fault"], event["ok"]), ("kill-api", True))
+        self.assertIn(event["pod"], ("rustdrive-api-a", "rustdrive-api-b"))
+        self.assertEqual(state["log"], [f"delete {event['pod']}"])
+
+    def test_a_statefulset_pod_recreated_under_its_name_counts_as_recovered(self):
+        events, state = self.run_fault("rustfs")
+        self.assertEqual((events[0]["fault"], events[0]["pod"], events[0]["ok"]), ("kill-rustfs", "rustfs-0", True))
+        self.assertNotEqual(next(p for p in state["pods"] if p["name"] == "rustfs-0")["uid"], "uid-rustfs-0")
+
+    def test_a_pod_that_does_not_come_back_fails_the_fault(self):
+        state = cluster()
+        state["replace"] = False
+        events, _ = self.run_fault("worker", state)
+        self.assertEqual((events[0]["fault"], events[0]["ok"]), ("kill-worker", False))
+
+    def test_the_leader_fault_kills_the_audit_writer_holder_and_sees_a_takeover(self):
+        events, state = self.run_fault("leader")
+        event = events[0]
+        self.assertEqual((event["fault"], event["pod"], event["ok"]), ("kill-leader", "rustdrive-worker-b", True))
+        self.assertNotEqual(event["takeover_s"], "none")
+        self.assertEqual(state["log"], ["delete rustdrive-worker-b"])
+
+    def test_a_takeover_slower_than_the_limit_fails_the_leader_fault(self):
+        self.env["CHAOS_TAKEOVER_SECONDS"] = "0"
+        events, _ = self.run_fault("leader")
+        self.assertEqual((events[0]["fault"], events[0]["ok"]), ("kill-leader", False))
+
+    def test_without_a_holder_the_leader_fault_fails_and_kills_nothing(self):
+        state = cluster()
+        state["holder"] = None
+        self.env["CHAOS_LEADER_SEARCH_SECONDS"] = "1"
+        events, after = self.run_fault("leader", state)
+        self.assertEqual((events[0]["fault"], events[0]["ok"]), ("kill-leader", False))
+        self.assertEqual(after["log"], [])
+
+    def test_the_partition_pauses_a_worker_node_without_dependencies(self):
+        events, state = self.run_fault("partition")
+        # kind-worker holds RustFS only (allowed); kind-worker3 nothing else; kind-worker2 Postgres.
+        self.assertEqual((events[0]["fault"], events[0]["ok"]), ("partition", True))
+        self.assertIn(events[0]["node"], ("kind-worker", "kind-worker3"))
+        self.assertEqual(state["log"], [f"pause {events[0]['node']}", f"unpause {events[0]['node']}"])
+
+    def test_no_eligible_node_fails_the_partition_and_pauses_nothing(self):
+        state = cluster()
+        state["pods"].append(pod("vault-0", None, "10.0.1.9", "kind-worker", {"app.kubernetes.io/name": "vault"}))
+        state["pods"].append(pod("issuer", None, "10.0.3.9", "kind-worker3", {"app": "test-issuer"}))
+        events, after = self.run_fault("partition", state)
+        self.assertEqual((events[0]["fault"], events[0]["ok"]), ("partition", False))
+        self.assertEqual(after["log"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

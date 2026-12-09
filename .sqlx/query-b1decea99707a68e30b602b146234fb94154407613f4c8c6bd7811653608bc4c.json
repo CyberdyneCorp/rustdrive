@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE sites\n             SET slug = $3, state = $4, current_snapshot_id = $5, spa_fallback = $6,\n                 listings = $7, csp = $8, custom_domain = $9, ipns_key_sealed = $10,\n                 ipns_kek_version = $11, ipns_name = $12, ipfs_root_cid = $13,\n                 arweave_manifest_id = $14, arns_name = $15, published_by = $16,\n                 published_at = $17, unpublished_at = $18\n             WHERE tenant_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Bool",
+        "Bool",
+        "Text",
+        "Text",
+        "Bytea",
+        "Int4",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b1decea99707a68e30b602b146234fb94154407613f4c8c6bd7811653608bc4c"
+}

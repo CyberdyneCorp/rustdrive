@@ -1,0 +1,30 @@
+# Helm values for a chaos run, layered over the chart's ci/reference.yaml (3 api, 2 worker pods):
+#
+#   helm install rustdrive deploy/helm/rustdrive -f deploy/helm/rustdrive/ci/reference.yaml \
+#     -f loadtest/chaos/values.yaml
+#
+# Test settings only; never deploy them.
+config:
+  # The webhook receiver is a pod behind a plain-HTTP ClusterIP Service: the egress guard's
+  # development overrides let deliveries reach it (phase-5 decision C5 allows them for local
+  # receivers; the tests/events gate sets the same two).
+  egress:
+    allow_private_targets: true
+    allow_http: true
+  # Deliveries follow uploads quickly, so the exactly-once check does not wait on the dispatcher.
+  webhooks:
+    dispatch_interval_ms: 200
+  # The test issuer answers the role read (an admin's drive.webhooks.manage) in place of Pyloros,
+  # as in tests/events/lib.sh; the client ID must be `rustdrive-test`
+  # (crates/bin/rustdrive/tests/support/issuer.rs), and its tokens carry the audience
+  # `rustdrive-api`.
+  identity:
+    audience: rustdrive-api
+    roles_client_id: rustdrive-test
+  authz:
+    pyloros:
+      url: http://test-issuer:9000
+      client_id: chaos
+
+secrets:
+  authz.pyloros.client_secret: {secretName: rustdrive-p7-chaos, key: pyloros_client_secret}

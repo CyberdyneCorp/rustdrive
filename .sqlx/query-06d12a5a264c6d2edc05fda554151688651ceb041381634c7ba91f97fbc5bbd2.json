@@ -1,0 +1,256 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT tenant_id, id, folder_id, slug, target, state, current_snapshot_id,\n                    spa_fallback, listings, csp, custom_domain, ipns_key_sealed, ipns_kek_version,\n                    ipns_name, ipfs_root_cid, arweave_manifest_id, arns_name, published_by,\n                    published_at, unpublished_at\n             FROM sites WHERE slug = $1 AND state <> 'unpublished'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "tenant_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "folder_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "folder_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "slug",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "slug"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "target",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "target"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "current_snapshot_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "current_snapshot_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "spa_fallback",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "spa_fallback"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "listings",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "listings"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "csp",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "csp"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "custom_domain",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "custom_domain"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "ipns_key_sealed",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "ipns_key_sealed"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "ipns_kek_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "ipns_kek_version"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "ipns_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "ipns_name"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "ipfs_root_cid",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "ipfs_root_cid"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "arweave_manifest_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "arweave_manifest_id"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "arns_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "arns_name"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "published_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "published_by"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "published_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "published_at"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "unpublished_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "sites",
+            "name": "unpublished_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "06d12a5a264c6d2edc05fda554151688651ceb041381634c7ba91f97fbc5bbd2"
+}

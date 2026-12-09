@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE arweave_archives\n             SET state = $3, item_id = $4, bundle_tx = $5, confirmations = $6,\n                 failed_reason = $7, submitted_at = $8, updated_at = $9\n             WHERE tenant_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Int4",
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2201f7a89d49a58e130a3e889c650777e959e2907bf36e1009b670154a97730d"
+}

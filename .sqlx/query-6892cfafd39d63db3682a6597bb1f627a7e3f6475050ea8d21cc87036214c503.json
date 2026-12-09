@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM blobs WHERE tenant_id = $1 AND id = $2 AND state = 'collecting'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6892cfafd39d63db3682a6597bb1f627a7e3f6475050ea8d21cc87036214c503"
+}

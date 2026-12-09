@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use rustdrive_domain::{Cid, IpfsPin, NodeId, PinId, TenantId, VersionId};
+use rustdrive_domain::{Cid, IpfsPin, NodeId, PinId, PinState, TenantId, VersionId};
 
 use super::FakeTx;
 use crate::error::AppError;
@@ -67,6 +67,13 @@ impl IpfsPinRepo for FakeTx {
             .cloned()
             .collect();
         pins.sort_by_key(|p| std::cmp::Reverse((p.created_at, p.id)));
+        // Every live record, and the newest ended one of each version without a live one.
+        let mut shown: BTreeSet<VersionId> = pins
+            .iter()
+            .filter(|p| p.state.is_live())
+            .map(|p| p.version)
+            .collect();
+        pins.retain(|p| p.state.is_live() || shown.insert(p.version));
         Ok(pins)
     }
 
@@ -90,7 +97,8 @@ impl IpfsPinRepo for FakeTx {
         let table = &self.state().ipfs_pins.pins;
         let count = table
             .values()
-            .filter(|p| p.tenant == tenant && p.id != except && p.state.is_live())
+            .filter(|p| p.tenant == tenant && p.id != except)
+            .filter(|p| matches!(p.state, PinState::Pinning | PinState::Pinned))
             .filter(|p| p.cid.as_ref() == Some(cid))
             .count();
         Ok(count as u64)
@@ -98,14 +106,15 @@ impl IpfsPinRepo for FakeTx {
 
     async fn orphans(&mut self, limit: u32) -> Result<Vec<IpfsPin>, AppError> {
         let state = self.state();
-        let orphans = state
+        let mut orphans: Vec<IpfsPin> = state
             .ipfs_pins
             .pins
             .values()
             .filter(|p| p.state.is_live() && !state.versions.versions.contains_key(&p.version))
-            .take(limit as usize)
             .cloned()
             .collect();
+        orphans.sort_by_key(|p| (p.state == PinState::Unpinning, p.created_at, p.id));
+        orphans.truncate(limit as usize);
         Ok(orphans)
     }
 }

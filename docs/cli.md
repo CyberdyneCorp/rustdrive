@@ -516,7 +516,7 @@ Every command maps its outcome through one table (`crates/cli/src/exit.rs`). The
 
 | What | Where |
 | --- | --- |
-| Sessions (access and refresh tokens) | The OS keychain (`keyring`), else `~/.config/rustdrive/tokens.json` (mode 0600) |
+| Sessions (access and refresh tokens) | The OS keychain (`keyring`), else `~/.config/rustdrive/tokens.json` (mode 0600); only the file with `RUSTDRIVE_TOKEN_STORE=file` |
 | The remembered server | `~/.config/rustdrive/cli.json` |
 | Upload resume cache | `~/.cache/rustdrive/uploads.json` |
 | Change-feed cursors | `~/.local/state/rustdrive/cursor-<organization>[-<drive>]` |

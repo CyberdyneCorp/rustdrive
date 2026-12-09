@@ -1,0 +1,18 @@
+# The kind test cluster of phase 7 (decision S17): one control plane and three workers, every node
+# from the node image pinned in deploy/ops-tools.env (OPS_KIND_NODE_IMAGE; a test keeps the two
+# equal). scripts/kind_up.sh creates it as `rustdrive-p7`, so its node containers are named
+# rustdrive-p7-control-plane and rustdrive-p7-worker{,2,3}. Nothing is published on the host:
+# traffic reaches the API through its ClusterIP Service (in-cluster k6 Jobs, kubectl
+# port-forward). kindnet enforces NetworkPolicy, which the hooks role relies on (S16).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: rustdrive-p7
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  - role: worker
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  - role: worker
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+  - role: worker
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5

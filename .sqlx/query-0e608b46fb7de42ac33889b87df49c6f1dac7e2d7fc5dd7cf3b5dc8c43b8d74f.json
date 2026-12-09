@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE blobs SET wrapped_dek = NULL, locator = NULL,\n                      state = CASE WHEN state = 'collecting' THEN 'collecting' ELSE 'destroyed' END\n               WHERE tenant_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0e608b46fb7de42ac33889b87df49c6f1dac7e2d7fc5dd7cf3b5dc8c43b8d74f"
+}

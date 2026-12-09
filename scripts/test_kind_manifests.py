@@ -1,0 +1,177 @@
+"""Static checks of the kind test environment (deploy/kind, task 4.8): python3 -m unittest
+discover -s scripts. The manifests are parsed with PyYAML, like check_image_pins.py, whose
+manifest walk they reuse. scripts/kind_up.sh, deploy/kind/smoke.sh and scripts/kind_down.sh
+exercise the same files against a real cluster."""
+
+from __future__ import annotations
+
+import os
+import re
+import unittest
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError as missing:
+    raise unittest.SkipTest("the kind manifest checks need PyYAML") from missing
+
+from check_image_pins import manifest_images
+
+ROOT = Path(__file__).resolve().parent.parent
+KIND = ROOT / "deploy" / "kind"
+MANIFESTS = sorted(p for p in KIND.glob("*.yaml") if p.name != "cluster.yaml")
+OPS_TOOLS = ROOT / "deploy" / "ops-tools.env"
+REFERENCE = ROOT / "deploy" / "helm" / "rustdrive" / "ci" / "reference.yaml"
+KIND_UP = ROOT / "scripts" / "kind_up.sh"
+SMOKE = KIND / "smoke.sh"
+LOCAL_IMAGE = "rustdrive-test-tools:dev"
+ENSURED = re.compile(r"^\s*ensure_secret\s+([a-z0-9-]+)\s", re.MULTILINE)
+
+
+def docs(path: Path) -> list:
+    return [d for d in yaml.safe_load_all(path.read_text()) if d is not None]
+
+
+def walk(node, found: list[dict]) -> list[dict]:
+    """Every mapping in `node`, depth first."""
+    if isinstance(node, dict):
+        found.append(node)
+        for value in node.values():
+            walk(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            walk(value, found)
+    return found
+
+
+def containers(path: Path) -> list[dict]:
+    """The containers and init containers of every pod template in the manifest."""
+    return [m for m in walk(docs(path), []) if isinstance(m.get("image"), str)]
+
+
+def images(path: Path) -> list[str]:
+    return [container["image"] for container in containers(path)]
+
+
+def compose_images() -> set[str]:
+    compose = yaml.safe_load((ROOT / "deploy" / "compose.yaml").read_text())
+    return {m["image"] for m in walk(compose, []) if isinstance(m.get("image"), str)}
+
+
+def ops_tool(key: str) -> str:
+    pinned = re.search(rf"^{key}=(\S+)$", OPS_TOOLS.read_text(), re.MULTILINE)
+    assert pinned is not None, f"{key} missing from {OPS_TOOLS}"
+    return pinned.group(1)
+
+
+class Cluster(unittest.TestCase):
+    config = yaml.safe_load((KIND / "cluster.yaml").read_text())
+
+    def test_one_control_plane_and_three_workers_named_for_phase_7(self) -> None:
+        roles = [node["role"] for node in self.config["nodes"]]
+        self.assertEqual(roles, ["control-plane"] + ["worker"] * 3)
+        self.assertEqual(self.config["name"], "rustdrive-p7")
+
+    def test_every_node_uses_one_image_pinned_by_digest(self) -> None:
+        node_images = {node["image"] for node in self.config["nodes"]}
+        self.assertEqual(len(node_images), 1, node_images)
+        self.assertRegex(node_images.pop(), r"^kindest/node:v[0-9.]+@sha256:[0-9a-f]{64}$")
+
+    def test_the_node_image_is_the_ops_tools_pin(self) -> None:
+        self.assertTrue(OPS_TOOLS.exists(), f"{OPS_TOOLS} is missing")
+        nodes = {node["image"] for node in self.config["nodes"]}
+        self.assertEqual(nodes, {ops_tool("OPS_KIND_NODE_IMAGE")})
+
+
+class Dependencies(unittest.TestCase):
+    def test_images_reuse_the_compose_digests(self) -> None:
+        known = compose_images()
+        for path in MANIFESTS:
+            for image in images(path):
+                if image != LOCAL_IMAGE:
+                    self.assertIn(image, known, f"{path.name}: {image} is not a compose.yaml image")
+
+    def test_only_the_local_image_is_never_pulled(self) -> None:
+        for path in MANIFESTS:
+            for image, policy in manifest_images(docs(path), []):
+                never = policy == "Never"
+                self.assertEqual(never, image == LOCAL_IMAGE, f"{path.name}: {image} ({policy})")
+
+    def test_every_container_has_a_memory_limit(self) -> None:
+        for path in MANIFESTS:
+            for container in containers(path):
+                limits = (container.get("resources") or {}).get("limits") or {}
+                self.assertIn("memory", limits, f"{path.name}: {container.get('name')}")
+
+    def test_the_replica_applies_wal_two_seconds_late(self) -> None:
+        text = (KIND / "postgres.yaml").read_text()
+        self.assertIn('"recovery_min_apply_delay=2s"', text)
+        self.assertIn("pg_basebackup -h postgres -U replicator", text)
+
+    def test_rustfs_runs_four_erasure_coded_pods(self) -> None:
+        text = (KIND / "rustfs.yaml").read_text()
+        self.assertIn("replicas: 4", text)
+        self.assertIn("http://rustfs-{0...3}.rustfs-hl:9000/data", text)
+
+
+class Secrets(unittest.TestCase):
+    ensured = set(ENSURED.findall(KIND_UP.read_text()))
+
+    def test_kind_up_creates_every_secret_the_manifests_name(self) -> None:
+        needed = {
+            ref["name"]
+            for path in MANIFESTS
+            for m in walk(docs(path), [])
+            if isinstance(ref := m.get("secretKeyRef"), dict)
+        }
+        self.assertTrue(needed)
+        self.assertLessEqual(needed, self.ensured)
+
+    def test_kind_up_creates_every_secret_the_reference_values_name(self) -> None:
+        self.assertTrue(REFERENCE.exists(), f"{REFERENCE} is missing")
+        secrets = yaml.safe_load(REFERENCE.read_text())["secrets"]
+        needed = {ref["secretName"] for ref in secrets.values()}
+        self.assertTrue(needed)
+        self.assertLessEqual(needed, self.ensured)
+
+    def test_kind_up_prepares_the_replica_url_for_replica_reads(self) -> None:
+        # W2-REPLICA (decision S7) adds `database.replica_url` to the values; the Secret is ready.
+        line = re.search(r"^\s*ensure_secret rustdrive-database-replica url \\\n(.+)$",
+                         KIND_UP.read_text(), re.MULTILINE)
+        self.assertIsNotNone(line)
+        self.assertIn("@postgres-replica:5432/rustdrive", line.group(1))
+
+
+class Scripts(unittest.TestCase):
+    def test_scripts_are_executable(self) -> None:
+        for path in ("scripts/kind_up.sh", "scripts/kind_down.sh", "deploy/kind/smoke.sh"):
+            self.assertTrue(os.access(ROOT / path, os.X_OK), path)
+
+    def test_kind_up_applies_every_manifest(self) -> None:
+        text = KIND_UP.read_text()
+        applied = re.search(r"for file in ([a-z -]+); do\n\s+kubectl -n \"\$namespace\" apply", text)
+        self.assertIsNotNone(applied)
+        self.assertEqual(sorted(applied.group(1).split()), sorted(p.stem for p in MANIFESTS))
+
+    def test_kind_up_checks_the_pinned_tool_versions(self) -> None:
+        text = KIND_UP.read_text()
+        for key in ("OPS_KIND_VERSION", "OPS_KUBECTL_VERSION", "OPS_HELM_VERSION"):
+            self.assertIn(key, text)
+        self.assertIn("KIND_ALLOW_SYSTEM_TOOLS", text)
+
+    def test_smoke_reads_after_write_with_the_consistency_token(self) -> None:
+        # Decision S7: a read without the token may go to the 2 s delayed replica.
+        text = SMOKE.read_text()
+        self.assertIn("X-Rustdrive-Consistency", text)
+        reads = [line for line in text.splitlines() if "/v1/files?parentId=" in line
+                 or "/content\"" in line]
+        self.assertEqual(len(reads), 2, reads)
+        for line in reads:
+            self.assertIn("$consistency", line)
+
+    def test_smoke_expects_every_api_replica_of_the_deployment(self) -> None:
+        self.assertIn("{.items[0].spec.replicas}", SMOKE.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

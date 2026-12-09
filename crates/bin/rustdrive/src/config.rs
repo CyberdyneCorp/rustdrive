@@ -53,8 +53,8 @@ mod ipfs;
 mod publishing;
 mod sites;
 
-pub use arweave::ArweaveConfig;
-pub use ipfs::IpfsConfig;
+pub use arweave::{ArweaveConfig, ArweaveMode};
+pub use ipfs::{IpfsConfig, IpfsMode};
 pub use publishing::PublishingConfig;
 pub use sites::SitesConfig;
 
@@ -830,6 +830,7 @@ impl Config {
             search: self.search_settings(),
             hooks: self.hooks.settings(),
             webhooks: self.webhooks.settings(),
+            sites: self.sites.settings(self.arweave.price_margin_percent),
         }
     }
 

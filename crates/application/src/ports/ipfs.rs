@@ -52,7 +52,9 @@ impl fmt::Debug for DirectoryEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IpfsPinStatus {
     Pinned,
-    /// A cluster is still replicating it.
+    /// A cluster is still replicating it, or retrying a peer that failed (`pin_error`): a
+    /// pin every allocated peer keeps failing stays `Pinning`, so callers bound how long
+    /// they poll and fail the pin themselves.
     Pinning,
     NotPinned,
 }
@@ -82,7 +84,8 @@ pub trait IpfsPort: Send + Sync + fmt::Debug {
     /// returns the root CID. An empty list is the empty directory (unpublish, decision C18).
     async fn add_directory(&self, entries: Vec<DirectoryEntry>) -> Result<Cid, AppError>;
 
-    /// Pins recursively; pinning a pinned CID succeeds.
+    /// Pins recursively; pinning a pinned CID succeeds. `not_found` when the node no longer
+    /// holds the content (garbage-collected since the add): add it again rather than retry.
     async fn pin(&self, cid: &Cid) -> Result<(), AppError>;
 
     /// Removes the pin; removing a missing pin succeeds.

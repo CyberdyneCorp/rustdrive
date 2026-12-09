@@ -1,0 +1,134 @@
+# promtool test rules: the counter-increase alerts (webhook auto-disable, audit verify failure).
+rule_files:
+  - ../rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: a webhook auto-disable fires for 15 minutes
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_webhook_auto_disabled_total{instance="worker-0"}'
+        values: '0x10 1x30'
+      - series: 'rustdrive_webhook_auto_disabled_total{instance="worker-1"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RustdriveWebhookAutoDisabled
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RustdriveWebhookAutoDisabled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: worker-0
+            exp_annotations:
+              summary: "A webhook subscription was disabled after repeated delivery failures"
+              description: "worker-0 disabled a webhook subscription; its tenant must fix the receiver and re-enable it."
+      - eval_time: 30m
+        alertname: RustdriveWebhookAutoDisabled
+        exp_alerts: []
+
+  - name: a counter registered at its first increment fires
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_webhook_auto_disabled_total{instance="worker-0"}'
+        values: '_x10 1x30'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: RustdriveWebhookAutoDisabled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: worker-0
+            exp_annotations:
+              summary: "A webhook subscription was disabled after repeated delivery failures"
+              description: "worker-0 disabled a webhook subscription; its tenant must fix the receiver and re-enable it."
+      - eval_time: 30m
+        alertname: RustdriveWebhookAutoDisabled
+        exp_alerts: []
+
+  - name: a worker restart (counter reset) does not fire
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_webhook_auto_disabled_total{instance="worker-0"}'
+        values: '2x20 0x20'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: RustdriveWebhookAutoDisabled
+        exp_alerts: []
+
+  - name: an audit verify failure fires per reason
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_audit_verify_failures_total{reason="link_mismatch", instance="worker-1"}'
+        values: '0x10 1x30'
+      - series: 'rustdrive_audit_verify_failures_total{reason="signature_invalid", instance="worker-1"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RustdriveAuditVerifyFailed
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: RustdriveAuditVerifyFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              reason: link_mismatch
+              instance: worker-1
+            exp_annotations:
+              summary: "Audit chain verification failed (link_mismatch)"
+              description: "audit.verify wrote an audit.verify_failed event naming the tenant and sequence; run rustdrive admin audit verify."
+      - eval_time: 30m
+        alertname: RustdriveAuditVerifyFailed
+        exp_alerts: []
+
+  - name: an audit verify failure counted at registration fires
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_audit_verify_failures_total{reason="link_mismatch", instance="worker-0"}'
+        values: '_x5 1x30'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RustdriveAuditVerifyFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              reason: link_mismatch
+              instance: worker-0
+            exp_annotations:
+              summary: "Audit chain verification failed (link_mismatch)"
+              description: "audit.verify wrote an audit.verify_failed event naming the tenant and sequence; run rustdrive admin audit verify."
+
+  # A failed scrape leaves a gap in the series; the old non-zero value must not read as new.
+  - name: a scrape gap in an old non-zero counter does not fire
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_audit_verify_failures_total{reason="link_mismatch", instance="worker-0"}'
+        values: '1x30 _x10 1x20'
+      - series: 'rustdrive_webhook_auto_disabled_total{instance="worker-0"}'
+        values: '1x30 stale _x9 1x20'
+    alert_rule_test:
+      - eval_time: 52m
+        alertname: RustdriveAuditVerifyFailed
+        exp_alerts: []
+      - eval_time: 52m
+        alertname: RustdriveWebhookAutoDisabled
+        exp_alerts: []
+
+  - name: an increase during a scrape gap still fires
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_audit_verify_failures_total{reason="link_mismatch", instance="worker-0"}'
+        values: '1x30 _x10 2x20'
+    alert_rule_test:
+      - eval_time: 42m
+        alertname: RustdriveAuditVerifyFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              reason: link_mismatch
+              instance: worker-0
+            exp_annotations:
+              summary: "Audit chain verification failed (link_mismatch)"
+              description: "audit.verify wrote an audit.verify_failed event naming the tenant and sequence; run rustdrive admin audit verify."

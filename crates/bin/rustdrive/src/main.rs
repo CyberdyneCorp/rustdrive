@@ -111,7 +111,8 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             tracing::error!(error = %format!("{err:#}"), "exiting");
-            fail(&format!("{err:#}"))
+            let status = fail(&format!("{err:#}"));
+            admin::audit::exit_status(&err).unwrap_or(status)
         }
     }
 }

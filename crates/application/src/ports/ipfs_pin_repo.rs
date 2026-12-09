@@ -36,8 +36,9 @@ pub trait IpfsPinRepo: Send {
     /// `updated_at`). Returns whether the row exists.
     async fn update(&mut self, pin: &IpfsPin) -> Result<bool, AppError>;
 
-    /// Live records of the tenant naming `cid`, other than `except`: the node's pin is
-    /// released only when this is zero (C2).
+    /// `pinning` and `pinned` records of the tenant naming `cid`, other than `except`: the
+    /// node's pin is released only when this is zero (C2). `unpinning` records do not count:
+    /// each releases the CID for itself, so concurrent unpins never all keep it.
     async fn count_live_with_cid(
         &mut self,
         tenant: TenantId,
@@ -46,6 +47,8 @@ pub trait IpfsPinRepo: Send {
     ) -> Result<u64, AppError>;
 
     /// Up to `limit` live records whose version no longer exists, across tenants (the
-    /// `ipfs.orphan_sweep` singleton).
+    /// `ipfs.orphan_sweep` singleton): `pinning` and `pinned` ones first, then `unpinning`
+    /// ones, each group oldest first (`created_at`, then ID), so rows stuck in `unpinning`
+    /// never hide newer orphans.
     async fn orphans(&mut self, limit: u32) -> Result<Vec<IpfsPin>, AppError>;
 }

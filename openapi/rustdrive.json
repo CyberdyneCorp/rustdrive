@@ -3214,7 +3214,7 @@
         "tags": [
           "storage"
         ],
-        "summary": "Pin the file's current version (its ciphertext) on IPFS; the pin completes in the\nbackground (`ipfs.pinned` in the change feed).",
+        "summary": "Pin the file's current version (its ciphertext) on IPFS; the pin completes in the\nbackground (`ipfs.pinned` in the change feed). A version already pinned returns its pin.",
         "operationId": "pinFile",
         "parameters": [
           {
@@ -3261,7 +3261,7 @@
         "tags": [
           "storage"
         ],
-        "summary": "Remove Rustdrive's pin of the file's current version. Other IPFS nodes that fetched the\ncontent may keep it.",
+        "summary": "Remove Rustdrive's pin of the file (every live pin, whatever version it pins). Other IPFS\nnodes that fetched the content may keep it. 409 when nothing is pinned.",
         "operationId": "unpinFile",
         "parameters": [
           {
@@ -3276,7 +3276,7 @@
         ],
         "responses": {
           "202": {
-            "description": "The pin, `unpinning`",
+            "description": "The pin, `unpinning` (`unpinned` when nothing was added yet)",
             "content": {
               "application/json": {
                 "schema": {

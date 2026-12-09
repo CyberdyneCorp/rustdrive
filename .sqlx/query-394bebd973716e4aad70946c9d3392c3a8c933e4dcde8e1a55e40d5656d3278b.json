@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO site_snapshot_files\n                     (tenant_id, snapshot_id, path, node_id, version_id, blob_id, size, mime_type)\n                 SELECT * FROM UNNEST($1::uuid[], $2::uuid[], $3::text[], $4::uuid[], $5::uuid[],\n                                      $6::uuid[], $7::bigint[], $8::text[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "TextArray",
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "Int8Array",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "394bebd973716e4aad70946c9d3392c3a8c933e4dcde8e1a55e40d5656d3278b"
+}

@@ -1,0 +1,95 @@
+# promtool test rules: the dead-letter alert. Every worker reports the cluster-wide queue gauges,
+# so two workers report the same series and the alert fires once per kind.
+rule_files:
+  - ../rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: a dead-lettered job fires once per kind, then clears while the count holds
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_jobs_dead{kind="webhook.deliver", instance="worker-0"}'
+        values: '0x20 1x30'
+      - series: 'rustdrive_jobs_dead{kind="webhook.deliver", instance="worker-1"}'
+        values: '0x20 1x30'
+      - series: 'rustdrive_jobs_dead{kind="virus_scan", instance="worker-0"}'
+        values: '0x50'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RustdriveJobsDeadLettered
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: RustdriveJobsDeadLettered
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: webhook.deliver
+            exp_annotations:
+              summary: "Dead-lettered webhook.deliver jobs: 1"
+              description: "A job moved to the dead-letter state; list them with GET /v1/admin/jobs?state=dead."
+      - eval_time: 35m
+        alertname: RustdriveJobsDeadLettered
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: webhook.deliver
+            exp_annotations:
+              summary: "Dead-lettered webhook.deliver jobs: 1"
+              description: "A job moved to the dead-letter state; list them with GET /v1/admin/jobs?state=dead."
+      - eval_time: 40m
+        alertname: RustdriveJobsDeadLettered
+        exp_alerts: []
+
+  - name: a kind that first appears with dead jobs fires
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_jobs_dead{kind="blob.archive", instance="worker-0"}'
+        values: '_x20 2x10'
+    alert_rule_test:
+      - eval_time: 22m
+        alertname: RustdriveJobsDeadLettered
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: blob.archive
+            exp_annotations:
+              summary: "Dead-lettered blob.archive jobs: 2"
+              description: "A job moved to the dead-letter state; list them with GET /v1/admin/jobs?state=dead."
+
+  - name: a requeue lowers the count and does not fire
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_jobs_dead{kind="webhook.deliver", instance="worker-0"}'
+        values: '3x20 1x20'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: RustdriveJobsDeadLettered
+        exp_alerts: []
+
+  # A gap in the series (failed scrapes, a Prometheus restart) must not make an old count new.
+  - name: a gap in an unchanged dead count does not fire
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_jobs_dead{kind="webhook.deliver", instance="worker-0"}'
+        values: '1x30 _x10 1x20'
+    alert_rule_test:
+      - eval_time: 52m
+        alertname: RustdriveJobsDeadLettered
+        exp_alerts: []
+
+  - name: a dead count that grew during a gap fires
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_jobs_dead{kind="webhook.deliver", instance="worker-0"}'
+        values: '1x30 _x10 2x20'
+    alert_rule_test:
+      - eval_time: 42m
+        alertname: RustdriveJobsDeadLettered
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: webhook.deliver
+            exp_annotations:
+              summary: "Dead-lettered webhook.deliver jobs: 2"
+              description: "A job moved to the dead-letter state; list them with GET /v1/admin/jobs?state=dead."

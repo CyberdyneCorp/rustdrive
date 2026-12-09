@@ -220,6 +220,44 @@ impl Tx for PgTx {
         self
     }
 
+    // Phase 6: published sites (W2-SITES-CORE).
+    fn sites(&mut self) -> &mut dyn rustdrive_application::ports::SiteRepo {
+        self
+    }
+
+    fn site_snapshots(&mut self) -> &mut dyn rustdrive_application::ports::SiteSnapshotRepo {
+        self
+    }
+
+    fn ipfs_pins(&mut self) -> &mut dyn rustdrive_application::ports::IpfsPinRepo {
+        self
+    }
+
+    fn remote_pinning_settings(
+        &mut self,
+    ) -> &mut dyn rustdrive_application::ports::RemotePinningSettingsRepo {
+        self
+    }
+
+    // Phase 6, W2-ARCHIVE.
+    fn arweave_archives(&mut self) -> &mut dyn rustdrive_application::ports::ArweaveArchiveRepo {
+        self
+    }
+
+    fn credits(&mut self) -> &mut dyn rustdrive_application::ports::CreditsRepo {
+        self
+    }
+
+    fn anchoring_settings(
+        &mut self,
+    ) -> &mut dyn rustdrive_application::ports::AnchoringSettingsRepo {
+        self
+    }
+
+    fn audit_anchors(&mut self) -> &mut dyn rustdrive_application::ports::AuditAnchorRepo {
+        self
+    }
+
     fn webhooks(&mut self) -> &mut dyn rustdrive_application::ports::WebhookRepo {
         self
     }

@@ -1582,6 +1582,7 @@ dependencies = [
  "hybrid-array",
  "num-traits",
  "rand_core 0.10.1",
+ "serdect",
  "subtle",
  "zeroize",
 ]
@@ -1604,6 +1605,16 @@ checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
  "getrandom 0.4.3",
  "hybrid-array",
+ "rand_core 0.10.1",
+]
+
+[[package]]
+name = "crypto-primes"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3633a51a39c69ebbaa4feaa694bd83d241e4093901c84a0963b19d9bb3f0cf8f"
+dependencies = [
+ "crypto-bigint",
  "rand_core 0.10.1",
 ]
 
@@ -4106,6 +4117,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pkcs1"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6250dd7321adbe93d12b750aee0ced159fd13e77f625edcdf1cb6f83cd99f650"
+dependencies = [
+ "der",
+ "spki",
+]
+
+[[package]]
 name = "pkcs8"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4709,6 +4730,7 @@ dependencies = [
  "js-sys",
  "log",
  "mime",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
@@ -4794,6 +4816,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsa"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23e77fd77e0dea28b3011fd62d15445b7de7959333b0276d930e03be0f755699"
+dependencies = [
+ "const-oid",
+ "crypto-bigint",
+ "crypto-common 0.2.2",
+ "crypto-primes",
+ "digest 0.11.3",
+ "hmac",
+ "pkcs1",
+ "pkcs8",
+ "rand_core 0.10.1",
+ "sha2 0.11.3",
+ "signature",
+ "spki",
+ "zeroize",
+]
+
+[[package]]
 name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4832,6 +4875,7 @@ dependencies = [
  "opentelemetry_sdk",
  "reqwest",
  "rustdrive-application",
+ "rustdrive-arweave",
  "rustdrive-auth-pyloros",
  "rustdrive-clamav",
  "rustdrive-cli",
@@ -4842,6 +4886,7 @@ dependencies = [
  "rustdrive-hooks-protocol",
  "rustdrive-hooks-wasmtime",
  "rustdrive-http",
+ "rustdrive-ipfs-kubo",
  "rustdrive-kms",
  "rustdrive-mcp",
  "rustdrive-postgres",
@@ -4909,6 +4954,25 @@ dependencies = [
 [[package]]
 name = "rustdrive-arweave"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "futures",
+ "rsa",
+ "rustdrive-application",
+ "rustdrive-domain",
+ "rustdrive-egress",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+ "zeroize",
+]
 
 [[package]]
 name = "rustdrive-auth-pyloros"
@@ -5041,6 +5105,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "futures",
  "ipnet",
  "reqwest",
  "rustdrive-application",
@@ -5142,6 +5207,22 @@ dependencies = [
 [[package]]
 name = "rustdrive-ipfs-kubo"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "ed25519-dalek",
+ "futures",
+ "reqwest",
+ "rustdrive-application",
+ "rustdrive-domain",
+ "rustdrive-egress",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
+ "zeroize",
+]
 
 [[package]]
 name = "rustdrive-kms"
@@ -5262,8 +5343,14 @@ name = "rustdrive-sites"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures",
+ "http-body-util",
+ "rustdrive-application",
+ "rustdrive-domain",
  "tokio",
  "tower",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

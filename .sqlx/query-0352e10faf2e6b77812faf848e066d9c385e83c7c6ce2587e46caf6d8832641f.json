@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM blob_orphan_sightings WHERE tenant_id = $1 AND object_key = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0352e10faf2e6b77812faf848e066d9c385e83c7c6ce2587e46caf6d8832641f"
+}

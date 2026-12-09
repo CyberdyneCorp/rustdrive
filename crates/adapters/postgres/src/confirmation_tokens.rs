@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::ConfirmationTokenRepo;
 use rustdrive_domain::{
-    ConfirmationAction, ConfirmationToken, SubjectId, TenantId, Timestamp, TokenHash,
+    ConfirmationAction, ConfirmationToken, SubjectId, TenantId, Timestamp, TokenHash, Winston,
 };
 use uuid::Uuid;
 
@@ -20,6 +20,7 @@ struct Row {
     action: String,
     target: Uuid,
     params_hash: Vec<u8>,
+    cost: Option<i64>,
     expires_at: Timestamp,
     used_at: Option<Timestamp>,
 }
@@ -45,6 +46,11 @@ impl TryFrom<Row> for ConfirmationToken {
                 .as_slice()
                 .try_into()
                 .map_err(|_| corrupt("parameter hash"))?,
+            cost: row
+                .cost
+                .map(|c| u64::try_from(c).map(Winston::new))
+                .transpose()
+                .map_err(|_| corrupt("cost"))?,
             expires_at: row.expires_at,
             used_at: row.used_at,
         })
@@ -54,16 +60,23 @@ impl TryFrom<Row> for ConfirmationToken {
 #[async_trait]
 impl ConfirmationTokenRepo for PgTx {
     async fn insert(&mut self, token: &ConfirmationToken) -> Result<(), AppError> {
+        let cost = token
+            .cost
+            .map(|c| i64::try_from(c.get()))
+            .transpose()
+            .map_err(|_| AppError::invalid("the cost is too large"))?;
         sqlx::query!(
             "INSERT INTO confirmation_tokens
-                 (token_hash, tenant_id, actor, action, target, params_hash, expires_at, used_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                 (token_hash, tenant_id, actor, action, target, params_hash, cost, expires_at,
+                  used_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             &token.token_hash.0[..],
             token.tenant.as_uuid(),
             token.actor.as_str(),
             token.action.as_str(),
             token.target,
             &token.params_hash[..],
+            cost,
             token.expires_at,
             token.used_at,
         )
@@ -79,7 +92,8 @@ impl ConfirmationTokenRepo for PgTx {
     ) -> Result<Option<ConfirmationToken>, AppError> {
         let row = sqlx::query_as!(
             Row,
-            "SELECT token_hash, tenant_id, actor, action, target, params_hash, expires_at, used_at
+            "SELECT token_hash, tenant_id, actor, action, target, params_hash, cost, expires_at,
+                    used_at
              FROM confirmation_tokens WHERE token_hash = $1 FOR UPDATE",
             &hash.0[..],
         )

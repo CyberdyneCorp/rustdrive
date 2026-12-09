@@ -66,8 +66,6 @@ enum Needs {
     Write(Permission),
     /// `rustdrive:admin` and the admin role.
     AdminRole,
-    /// `rustdrive:admin`, `drive.admin.audit` and the admin role.
-    AuditAdmin,
 }
 
 struct Op {
@@ -93,11 +91,29 @@ fn with_body(mut op: Op, body: Value) -> Op {
     op
 }
 
-fn operations() -> Vec<Op> {
+/// Operations implemented by their wave-2 stream, each tested in that stream's own suite.
+const IMPLEMENTED: [&str; 5] = [
+    // W2-IPFS-PIN: tests/ipfs.rs and tests/storage.rs.
+    "pinFile",
+    "unpinFile",
+    "getFileStorage",
+    "getRemotePinning",
+    "putRemotePinning",
+];
+
+/// Every phase-6 operation, implemented or not.
+fn all_operations() -> Vec<Op> {
     let mut ops = storage_operations();
-    ops.extend(site_operations());
     ops.extend(settings_operations());
     ops
+}
+
+/// The operations still answering 501.
+fn operations() -> Vec<Op> {
+    all_operations()
+        .into_iter()
+        .filter(|op| !IMPLEMENTED.contains(&op.id))
+        .collect()
 }
 
 fn storage_operations() -> Vec<Op> {
@@ -121,43 +137,11 @@ fn storage_operations() -> Vec<Op> {
             "/v1/files/{id}/storage",
             Read,
         ),
-        with_body(
-            op(
-                "archiveFile",
-                Method::POST,
-                "/v1/files/{id}/arweave",
-                Write(Permission::ArweaveUpload),
-            ),
-            json!({"mode": "anchor"}),
-        ),
-    ]
-}
-
-fn site_operations() -> Vec<Op> {
-    use Needs::{Read, Write};
-    vec![
-        with_body(
-            op(
-                "publishSite",
-                Method::POST,
-                "/v1/folders/{id}/site",
-                Write(Permission::PublishSite),
-            ),
-            json!({"target": "rustdrive", "slug": "handbook"}),
-        ),
-        op("getFolderSite", Method::GET, "/v1/folders/{id}/site", Read),
-        op(
-            "unpublishSite",
-            Method::DELETE,
-            "/v1/folders/{id}/site",
-            Write(Permission::PublishSite),
-        ),
-        op("listSites", Method::GET, "/v1/sites", Read),
     ]
 }
 
 fn settings_operations() -> Vec<Op> {
-    use Needs::{AdminRole, AuditAdmin};
+    use Needs::AdminRole;
     vec![
         op(
             "getRemotePinning",
@@ -173,22 +157,6 @@ fn settings_operations() -> Vec<Op> {
                 AdminRole,
             ),
             json!({"endpoint": "https://pins.example.com", "token": "t", "enabled": true}),
-        ),
-        op("getCredits", Method::GET, "/v1/admin/credits", AdminRole),
-        op(
-            "getAuditAnchoring",
-            Method::GET,
-            "/v1/admin/audit/anchoring",
-            AuditAdmin,
-        ),
-        with_body(
-            op(
-                "putAuditAnchoring",
-                Method::PUT,
-                "/v1/admin/audit/anchoring",
-                AuditAdmin,
-            ),
-            json!({"enabled": true, "intervalMinutes": 60}),
         ),
     ]
 }
@@ -214,15 +182,12 @@ async fn call(op: &Op, token: Option<&str>) -> (StatusCode, Value) {
 }
 
 /// The paths phase 6 adds.
-const PREFIXES: [&str; 8] = [
+/// The site routes (W2-SITES-CORE) are tested in `sites.rs`; the Arweave and credits routes
+/// (W2-ARCHIVE) and the anchoring routes (W2-ANCHOR) in their own suites.
+const PREFIXES: [&str; 3] = [
     "/v1/files/{fileId}/ipfs",
     "/v1/files/{fileId}/storage",
-    "/v1/files/{fileId}/arweave",
-    "/v1/folders/{folderId}/site",
-    "/v1/sites",
     "/v1/admin/ipfs",
-    "/v1/admin/credits",
-    "/v1/admin/audit/anchoring",
 ];
 
 #[test]
@@ -237,14 +202,14 @@ fn the_table_covers_every_phase_six_operation() {
         .flat_map(|(_, item)| item.as_object().unwrap().values())
         .map(|op| op["operationId"].as_str().unwrap())
         .collect();
-    let tested: BTreeSet<&str> = operations().iter().map(|op| op.id).collect();
+    let tested: BTreeSet<&str> = all_operations().iter().map(|op| op.id).collect();
     assert_eq!(tested, documented);
-    assert_eq!(tested.len(), 13);
+    assert_eq!(tested.len(), 5);
 }
 
 #[tokio::test]
 async fn every_phase_six_route_needs_authentication() {
-    for op in operations() {
+    for op in all_operations() {
         let (status, body) = call(&op, None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{}", op.id);
         assert_eq!(body["code"], "unauthenticated", "{}", op.id);
@@ -262,7 +227,7 @@ async fn an_admin_reaches_every_stub() {
 
 /// What a caller gets before the stub: the scope first, then the permission, then the role.
 fn expected(op: &Op, token: &str) -> &'static str {
-    let admin = matches!(op.needs, Needs::AdminRole | Needs::AuditAdmin);
+    let admin = op.needs == Needs::AdminRole;
     let write = matches!(op.needs, Needs::Write(_));
     if (write && token == READER) || (admin && token != SCOPED_MEMBER) {
         "insufficient_scope"
@@ -304,16 +269,5 @@ async fn unknown_fields_in_confirmable_requests_are_refused() {
         json!({"mode": "full", "cost": "0"}),
     );
     let (status, body) = call(&archive, Some(ADMIN)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    let publish = with_body(
-        op(
-            "publishSite",
-            Method::POST,
-            "/v1/folders/{id}/site",
-            Needs::Write(Permission::PublishSite),
-        ),
-        json!({"target": "rustdrive", "slug": "handbook", "fileCount": 1}),
-    );
-    let (status, body) = call(&publish, Some(ADMIN)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }

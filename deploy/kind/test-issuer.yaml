@@ -1,0 +1,76 @@
+# The test identity provider of the kind cluster (decision S17): the `test_issuer` example from
+# the image's `test-tools` stage, as in the CI smoke job. It serves a discovery document and a
+# JWKS, answers the role read in place of Pyloros, and writes a member and an admin token of one
+# organization (the `org` key of the `test-issuer` ConfigMap, written by scripts/kind_up.sh).
+#
+# The example names itself after the address it binds (`iss` = http://<bind address>), so it
+# must bind an address every pod can reach: it runs on the host network of the control-plane
+# node and binds that node's IP. kind_up.sh reads the address back and passes it to the chart as
+# identity.issuer. The `tokens` container only exists so the tokens can be read with
+# `kubectl exec` (the distroless image has no shell). The keys live in memory: if this pod
+# restarts, every token and the server's issuer URL are stale, so run kind_up.sh again.
+#
+# rustdrive-test-tools:dev is built locally and loaded into the nodes by kind_up.sh, never
+# pulled (imagePullPolicy: Never), so it has no digest to pin.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: test-issuer
+  labels: {app.kubernetes.io/name: test-issuer, app.kubernetes.io/part-of: rustdrive-kind}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: test-issuer}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: test-issuer}
+    spec:
+      hostNetwork: true
+      automountServiceAccountToken: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: issuer
+          image: rustdrive-test-tools:dev
+          imagePullPolicy: Never
+          command: ["/usr/local/bin/test_issuer"]
+          args: ["$(HOST_IP):9400", "/tokens/token", "$(ORG_ID)", "/tokens/admin-token"]
+          env:
+            - name: HOST_IP
+              valueFrom: {fieldRef: {fieldPath: status.hostIP}}
+            - name: ORG_ID
+              valueFrom: {configMapKeyRef: {name: test-issuer, key: org}}
+          ports:
+            - {name: http, containerPort: 9400}
+          readinessProbe:
+            httpGet: {path: /.well-known/openid-configuration, port: http}
+            periodSeconds: 2
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts:
+            - {name: tokens, mountPath: /tokens}
+        - name: tokens
+          image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+          command: ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 3600 & wait $!; done"]
+          securityContext: *locked
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {memory: 32Mi}
+          volumeMounts:
+            - {name: tokens, mountPath: /tokens, readOnly: true}
+      volumes:
+        - name: tokens
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}

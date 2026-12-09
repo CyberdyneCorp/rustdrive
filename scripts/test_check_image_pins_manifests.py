@@ -1,14 +1,8 @@
-"""Tests for the kind and Kubernetes manifest checks of scripts/check_image_pins.py, and for
-routing a Dockerfile to the FROM-line check rather than the manifest check.
-
-Run with `python3 -m unittest discover -s scripts`. They need PyYAML, as the script does, and
-skip without it (the gate-script CI job installs it and runs them).
-"""
+"""Tests for the Kubernetes-manifest rules of scripts/check_image_pins.py (deploy/kind, decision
+S20): python3 -m unittest discover -s scripts. Needs PyYAML, like the script."""
 
 from __future__ import annotations
 
-import contextlib
-import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,86 +10,77 @@ from pathlib import Path
 try:
     import yaml  # noqa: F401
 except ImportError as missing:
-    raise unittest.SkipTest("PyYAML is not installed") from missing
+    raise unittest.SkipTest("check_image_pins.py needs PyYAML") from missing
 
-from check_image_pins import check, main
+from check_image_pins import check
 
+ROOT = Path(__file__).resolve().parent.parent
 DIGEST = "sha256:" + "b" * 64
 
-KIND_CLUSTER = f"""
-kind: Cluster
-apiVersion: kind.x-k8s.io/v1alpha4
-nodes:
-  - role: control-plane
-    image: kindest/node:v1.34.0@{DIGEST}
-"""
 
-POSTGRES = """
-apiVersion: v1
+def errors_for(text: str) -> list[str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "manifest.yaml"
+        path.write_text(text)
+        return check(path)
+
+
+def pod(image: str, policy: str = "") -> str:
+    pull = f"\n          imagePullPolicy: {policy}" if policy else ""
+    return f"""apiVersion: v1
 kind: Service
-metadata: {{name: postgres}}
+metadata: {{name: a}}
 ---
 apiVersion: apps/v1
-kind: StatefulSet
+kind: Deployment
 spec:
   template:
     spec:
       initContainers:
         - name: init
-          image: {init}
+          image: busybox:1.37.0@{DIGEST}
       containers:
-        - name: postgres
-          image: {main}
+        - name: main
+          image: {image}{pull}
 """
 
 
-def errors_for(text: str, name: str = "manifest.yaml") -> list[str]:
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / name
-        path.write_text(text)
-        return check(path)
-
-
 class ManifestPins(unittest.TestCase):
-    def test_a_kind_node_with_tag_and_digest_passes(self) -> None:
-        self.assertEqual(errors_for(KIND_CLUSTER), [])
+    def test_tag_and_digest_pass(self) -> None:
+        self.assertEqual(errors_for(pod(f"postgres:17-alpine@{DIGEST}")), [])
 
-    def test_every_container_of_every_document_is_checked(self) -> None:
-        pinned = f"postgres:18.1-trixie@{DIGEST}"
-        self.assertEqual(errors_for(POSTGRES.format(init=pinned, main=pinned)), [])
-        found = errors_for(POSTGRES.format(init="busybox:1.37.0", main="postgres:latest"))
-        self.assertEqual(len(found), 2, found)
-        self.assertIn("'busybox:1.37.0' has no @sha256 digest", found[0])
-        self.assertIn("floating tag 'latest'", found[1])
-
-    def test_the_locally_built_rustdrive_image_is_exempt(self) -> None:
-        text = POSTGRES.format(init="rustdrive-test-tools:ci", main="rustdrive:ci")
-        self.assertEqual(errors_for(text), [])
-        found = errors_for(POSTGRES.format(init="ghcr.io/x/rustdrive:ci", main="rustdrive:ci"))
-        self.assertEqual(len(found), 1, found)
-
-    def test_a_manifest_without_images_fails(self) -> None:
-        found = errors_for("apiVersion: v1\nkind: ConfigMap\ndata: {a: b}\n")
+    def test_a_tag_without_digest_fails(self) -> None:
+        found = errors_for(pod("postgres:17.6-alpine"))
         self.assertEqual(len(found), 1)
-        self.assertIn("no images found", found[0])
+        self.assertIn("has no @sha256 digest", found[0])
 
-    def test_compose_files_are_still_checked_as_compose(self) -> None:
-        found = errors_for("services:\n  db:\n    image: postgres\n", "compose.yaml")
+    def test_a_floating_tag_fails_even_with_a_digest(self) -> None:
+        found = errors_for(pod(f"vault:latest@{DIGEST}"))
         self.assertEqual(len(found), 1)
-        self.assertIn("service 'db'", found[0])
+        self.assertIn("floating tag", found[0])
 
-    def test_a_dockerfile_goes_through_the_from_line_check(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "Dockerfile"
-            path.write_text(f"FROM rust:1.96.0-trixie@{DIGEST} AS build\nFROM build\n")
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(main([str(path)]), 0)
-            path.write_text("FROM rust:latest\n")
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                self.assertEqual(main([str(path)]), 1)
-            self.assertIn("FROM image 'rust:latest'", err.getvalue())
-            self.assertNotIn("no images found", err.getvalue())
+    def test_init_containers_are_checked(self) -> None:
+        text = pod(f"postgres:17-alpine@{DIGEST}").replace(f"busybox:1.37.0@{DIGEST}", "busybox")
+        found = errors_for(text)
+        self.assertEqual(len(found), 1)
+        self.assertIn("'busybox' has no tag", found[0])
+
+    def test_a_local_image_that_is_never_pulled_is_exempt(self) -> None:
+        self.assertEqual(errors_for(pod("rustdrive-test-tools:dev", "Never")), [])
+        self.assertEqual(len(errors_for(pod("rustdrive-test-tools:dev", "IfNotPresent"))), 1)
+
+    def test_kind_cluster_node_images_are_checked(self) -> None:
+        config = "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n"
+        self.assertEqual(errors_for(config + f"  - role: worker\n    image: kindest/node:v1.37.0@{DIGEST}\n"), [])
+        self.assertEqual(len(errors_for(config + "  - role: worker\n    image: kindest/node:v1.37.0\n")), 1)
+
+    def test_compose_files_keep_their_rules(self) -> None:
+        self.assertEqual(errors_for("services:\n  db:\n    image: postgres:17.6\n"), [])
+        self.assertIn("no services found", errors_for("x: 1\n")[0])
+
+    def test_the_kind_manifests_pass(self) -> None:
+        for path in sorted((ROOT / "deploy" / "kind").glob("*.yaml")):
+            self.assertEqual(check(path), [], path.name)
 
 
 if __name__ == "__main__":

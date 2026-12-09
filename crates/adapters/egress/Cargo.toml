@@ -13,8 +13,10 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 bytes.workspace = true
+# `send_stream` (phase 6, C9): the streamed request body.
+futures.workspace = true
 ipnet.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
 rustdrive-application.workspace = true
 rustdrive-domain.workspace = true
 thiserror.workspace = true

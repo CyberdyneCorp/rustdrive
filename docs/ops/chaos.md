@@ -1,0 +1,118 @@
+# Chaos tests
+
+The chaos harness (`loadtest/chaos/`, phase 7 task 5.3) kills Rustdrive's processes and storage while traffic runs, then proves nothing was lost: no acknowledged upload, no webhook delivery, no audit chain entry. The nightly `scale.yml` workflow (task 5.4) runs it on a kind cluster with the reference topology; the exit gate runs it on the reference cluster (task 6.2). The load scenarios themselves are described in [`loadtest/README.md`](../../loadtest/README.md).
+
+## What a run checks
+
+While k6's mixed scenario (listings, downloads and small uploads) and the upload ledger run, the harness injects one fault after another, waiting for the cluster to recover and settle (`CHAOS_SETTLE_SECONDS`, 30) between them:
+
+| Fault | How | Passes when |
+| --- | --- | --- |
+| `api` | `kubectl delete pod --grace-period=0 --force` on a random ready API pod | The Deployment has as many ready pods as before, none of them the deleted one, within `CHAOS_RECOVERY_SECONDS` (300) |
+| `worker` | The same on a random worker pod | As above |
+| `leader` | The same on the worker pod holding the `audit.writer` lock | Another worker holds the lock within `CHAOS_TAKEOVER_SECONDS` (30, decision S3), and the Deployment recovers |
+| `rustfs` | The same on a random RustFS pod (`CHAOS_RUSTFS_SELECTOR`) | The StatefulSet's pod is back (a new UID under the same name) |
+| `partition` | `docker pause` on a kind node container for `CHAOS_PARTITION_SECONDS` (45), then `docker unpause` | Every API and worker replica is ready again. The node runs a worker pod and no dependency (Postgres, Vault, the test issuer, the chaos client); RustFS pods may share it |
+
+The faults are `CHAOS_FAULTS` (default `api worker leader rustfs`; the nightly run adds `partition`). A fault may be named twice: the gate's run kills the `audit.writer` holder twice (`api worker leader rustfs leader partition`).
+
+After the load ends, the run passes only if all five verdicts pass:
+
+- **No lost uploads** (`ledger`). `ledger.py` uploads fresh random content as an admin into a folder of its own, one simple upload at a time, and appends each upload the server answered with **201** to `ledger.jsonl` with its SHA-256. Afterwards every entry is downloaded and compared. An entry that is gone or differs is a lost upload; an empty ledger fails too. A request that got no answer, or a 5xx, is retried under a new name, since a lost answer may hide a committed upload.
+- **Exactly-once webhooks** (`webhooks`). A subscription of the ledger's owner to `file.created` in the ledger folder delivers to the phase-5 receiver (`tests/events/receiver.py`, which checks every signature with the documented example of [`docs/api/webhooks.md`](../api/webhooks.md)), running in the client pod behind the Service `rustdrive-p7-chaos-receiver`. `webhooks.py check` waits (`CHAOS_DELIVERY_TIMEOUT`, 900 s, enough for the retry schedule's first steps) until every ledger file was delivered, then requires: each file has one `webhook-id`, every arrival is logged as `succeeded` once in the delivery log, and the receiver refused nothing. Delivery is at-least-once with `webhook-id` as the idempotency key (design.md D6): a worker killed after the receiver answered and before it recorded the success sends the same `webhook-id` again, and receivers deduplicate on it. Such repeats are listed under `redelivered` and do not fail the run; the same effect under two `webhook-id`s (`split`) does.
+- **Audit chains** (`audit`). `rustdrive admin audit verify --tenant <org>` passes for every tenant (listed from `tenants` with `psql`), run inside an API pod with its own configuration.
+- **Faults** (`faults`). Every injected fault passed as in the table, under the mixed load: a fault whose turn comes after the load ended (slow recoveries before it) is not injected and fails with `under_load: false`.
+- **Error budget** (`budget`). Failed requests are at most 0.1% of requests. A failure is a 5xx answer or no answer at all: the client reaches the pods through a ClusterIP Service with no proxy in between, so a request a killed pod drops ends as a connection reset, never as a 5xx. The requests are k6's (k6 does not retry) plus the ledger's. k6's failures are its failed checks (every request checks its status; a download cut mid-body fails a second check, so the count errs high), and never fewer than its 5xx answers; the ledger's are its final 5xx and network failures, where an attempt that was retried counts neither as a request nor as a failure. `budget.json` lists the parts (`http_5xx`, `k6_failed_checks`, `ledger_network_failures`).
+
+### Finding the `audit.writer` holder
+
+The holder is not stored anywhere (decision S2). `leader.py` asks two sources: the metric `rustdrive_singleton_held{task="audit.writer"}` on each worker's metrics port (read through the API server's pod proxy), once W2-METRICS exposes it; and the lock itself. The audit writer takes its advisory lock (namespace `0x5244_0001`, key the FNV-1a hash of `audit.writer`, as `crates/adapters/postgres/src/singleton.rs` computes it) for each tick only, a few milliseconds per second. So a read-only `DO` block samples `pg_locks` every 10 ms until a session holds it and reports that session's `client_addr` (a pod IP) and `application_name` (the local harness's node name). Both sources are read-only. `pg_stat_activity` shows another session's address only to the same role, a superuser or a member of `pg_read_all_stats`: when the audit writer connects with its own role (`database.audit_url`), give the role in `CHAOS_DATABASE_SECRET` `pg_read_all_stats`.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `run.sh` | The harness on a Kubernetes cluster: `up`, `scenario NAME`, `chaos`, `down` |
+| `kube.sh` | The faults (pod deletions, node pause, holder lookup), sourced by `run.sh` |
+| `local.sh` | The harness against processes on one machine |
+| `lib.sh` | Logging, polling and the fault timeline, shared by both |
+| `in_pod.sh` | What runs inside the client pod: k6 processes and the ledger, detached from `kubectl exec` |
+| `client.yaml` | The client pod (tools, the webhook receiver, `psql`) and the receiver's Service |
+| `values.yaml` | Helm values for a chaos run, over the chart's `ci/reference.yaml` |
+| `ledger.py`, `webhooks.py`, `leader.py`, `verdict.py` | The ledger, the exactly-once check, the holder lookup, the verdicts and the report |
+| `receiver_pod.py` | Serves `tests/events/receiver.py` on every interface |
+| `common.py` | The HTTP client the tools share (standard library only) |
+| `test_*.py`, `stub_server.py`, `fake_kube.py` | Unit tests, an API stub and a fake `kubectl`/`docker` |
+
+## Run it on a cluster
+
+The cluster runs the chart (`helm install rustdrive deploy/helm/rustdrive -f deploy/helm/rustdrive/ci/reference.yaml -f loadtest/chaos/values.yaml`) with a control-plane node the client pod may run on. `values.yaml` turns on the egress guard's development overrides (the receiver is a plain-HTTP ClusterIP Service), lets the test issuer answer the role read in place of Pyloros, and reads `authz.pyloros.client_secret` from the Secret `rustdrive-p7-chaos` (key `pyloros_client_secret`, any value), which you create first. These are test settings: never deploy them.
+
+```bash
+export CHAOS_TOKEN_FILE=.compat/kind/member.token CHAOS_ADMIN_TOKEN_FILE=.compat/kind/admin.token
+export CHAOS_K6=.compat/tools/bin/k6            # scripts/fetch_ops_tools.sh k6 (linux-amd64)
+export CHAOS_RUSTDRIVE=.compat/scale/rustdrive  # the image's /usr/local/bin/rustdrive
+loadtest/chaos/run.sh up                # client pod, tools, seed
+loadtest/chaos/run.sh scenario listing  # optional: a k6 scenario with the profile's thresholds
+loadtest/chaos/run.sh chaos
+loadtest/chaos/run.sh down
+```
+
+`CHAOS_K6` and `CHAOS_RUSTDRIVE` are Linux binaries for the client pod (a `python:slim` image), not for the machine running the harness. The tokens are a member's and an admin's of one organization; on kind, `scripts/kind_up.sh` writes them for the test issuer.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `CHAOS_NAMESPACE`, `CHAOS_RELEASE` | `rustdrive`, `rustdrive` | Where the chart runs; pods are found by the chart's labels |
+| `CHAOS_API_URL` | `http://<release>-api:8080` | The API as the client pod reaches it |
+| `CHAOS_PROFILE` | `loadtest/thresholds/kind.json` | The load profile and thresholds |
+| `CHAOS_PARTS` | `2` | k6 processes sharing the load |
+| `CHAOS_FAULTS` | `api worker leader rustfs` | The faults, in order |
+| `CHAOS_RUSTFS_SELECTOR` | `app.kubernetes.io/name=rustfs` | RustFS pods |
+| `CHAOS_DATABASE_SECRET`, `CHAOS_DATABASE_KEY` | `rustdrive-database`, `url` | The Secret the `psql` container connects with |
+| `CHAOS_WARMUP_SECONDS` | `60` | Load before the first fault |
+| `CHAOS_SETTLE_SECONDS` | `30` | Pause after each fault |
+| `CHAOS_RECOVERY_SECONDS` | `300` | How long a fault may take to recover |
+| `CHAOS_TAKEOVER_SECONDS` | `30` | How long the `audit.writer` lock may stay unheld |
+| `CHAOS_LEADER_SEARCH_SECONDS` | `120` | How long to look for the holder before the `leader` fault |
+| `CHAOS_PARTITION_SECONDS` | `45` | How long a node stays paused (longer than the lock session's keepalive timeout, about 20 s) |
+| `CHAOS_DELIVERY_TIMEOUT` | `900` | How long to wait for webhook deliveries |
+| `CHAOS_OUT` | `.compat/chaos-out` | The reports |
+
+## Run it locally
+
+`local.sh` runs the same ledger, webhook, audit and budget checks against two `api,worker` processes on this machine, with `SIGKILL` and a restart standing in for a pod deletion: it kills node `chaos-a`, then the node holding `audit.writer` (found through `pg_locks` and each node's `application_name`). It needs no cluster and no k6, never touches the shared compose stack (no RustFS kill, no partition) and takes about two minutes:
+
+```bash
+cargo build -p rustdrive --bin rustdrive --example test_issuer
+CHAOS_ADMIN_DATABASE_URL=postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive \
+CHAOS_BLOB_ENDPOINT=http://127.0.0.1:29000 loadtest/chaos/local.sh
+```
+
+The database URL must allow `CREATE DATABASE`: the run creates `rustdrive_chaos_<pid>` and drops it at the end. The S3 store needs the access key `rustdrive` and the secret `rustdrive-dev-secret` (the compose stack's). Reports go to `.compat/chaos-local/`.
+
+The tools' unit tests need no server:
+
+```bash
+python3 -m unittest discover -s loadtest/chaos -p 'test_*.py'
+```
+
+## Reports
+
+`CHAOS_OUT` holds `chaos-report.json` (every verdict and `passed`), the verdicts (`ledger-verify.json`, `webhooks.json`, `audit.json`, `faults.json`, `budget.json`), the inputs they came from (`ledger.jsonl`, `ledger-stats.json`, `timeline.jsonl`, `audit.tsv` and `audit.txt`, `mixed.json` and each k6 process's report and log) and the k6 scenario reports of `run.sh scenario`. `run.sh chaos` prints a summary and exits nonzero when the run failed:
+
+```text
+chaos run: FAILED
+  ok   audit
+  ok   budget
+  ok   faults
+  FAIL ledger
+  ok   webhooks
+```
+
+## The nightly run
+
+`.github/workflows/scale.yml` runs at 01:43 UTC and on demand (`faults` and `upload_bytes` inputs). It builds the runtime and test-tools images, starts kind with `scripts/kind_up.sh` (cluster `rustdrive-p7-scale`), installs the chart, runs the listing and download scenarios with the kind thresholds, a 1 GiB resumable upload that starts on one API pod, which is force-deleted mid-chunk, and finishes on another (`resumable_5gb.rs` through two `kubectl port-forward`s), and the chaos run with all five faults. Every report is in the `scale-reports` artifact, and the step summary lists each step's outcome and the chaos verdicts, so a red run names the step that failed. The cluster is deleted at the end (`scripts/kind_down.sh`). The nightly cluster always runs the `postgres` authorization backend (`ci/reference.yaml`; kind has no Pyloros, and the `PYLOROS_READ_TOKEN` secret is not read), and the summary prints the backend read from the release.
+
+On pull requests that touch the harness, the same workflow runs only its `harness` job: the unit tests and `shellcheck`.
+
+The kind numbers are a regression signal only (decision S18): the ROADMAP targets are measured on the reference cluster, whose reports go to `docs/ops/reference-runs/`.

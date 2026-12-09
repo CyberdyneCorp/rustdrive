@@ -60,44 +60,55 @@ def problem(image: str) -> str | None:
     return None
 
 
-# Phase 7 (S17): the project's own image, built in CI and loaded into kind, is never pulled.
-LOCAL_IMAGE = re.compile(r"^rustdrive(-[a-z0-9-]+)?$")
+def strict_problem(image: str) -> str | None:
+    """Like problem(), but a digest is required whatever the tag (manifests and Dockerfiles)."""
+    reason = problem(image)
+    if reason is None and split_image(image)[2] is None:
+        return "has no @sha256 digest"
+    return reason
 
 
-def manifest_images(node: object) -> list[str]:
-    """Return every `image:` value in a Kubernetes or kind document, depth first."""
+def is_manifest(docs: list) -> bool:
+    """True for Kubernetes manifests and kind cluster configs: every document has a kind."""
+    docs = [d for d in docs if d is not None]
+    return bool(docs) and all(isinstance(d, dict) and "apiVersion" in d and "kind" in d for d in docs)
+
+
+def manifest_images(node, found: list[tuple[str, str | None]]) -> list[tuple[str, str | None]]:
+    """Collect (image, imagePullPolicy) from every mapping with a string `image` key: pod
+    containers and init containers, and the nodes of a kind cluster config."""
     if isinstance(node, dict):
-        found = [str(v) for k, v in node.items() if k == "image" and isinstance(v, str)]
-        return found + [i for v in node.values() for i in manifest_images(v)]
-    if isinstance(node, list):
-        return [i for v in node for i in manifest_images(v)]
-    return []
+        if isinstance(node.get("image"), str):
+            found.append((node["image"], node.get("imagePullPolicy")))
+        for value in node.values():
+            manifest_images(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            manifest_images(value, found)
+    return found
 
 
-def check_manifests(path: Path, docs: list[object]) -> list[str]:
-    """Kubernetes and kind manifests: every pulled image needs a tag and a digest."""
-    images = [i for doc in docs for i in manifest_images(doc)]
-    if not images:
-        return [f"{path}: no images found"]
+def check_manifest(path: Path, docs: list) -> list[str]:
+    """Kubernetes manifests (deploy/kind, decision S20): every image needs a tag *and* a
+    digest. A container with `imagePullPolicy: Never` runs an image built locally and loaded
+    into the cluster (kind load), which has no registry digest, and is exempt."""
     errors = []
-    for image in images:
-        name, _, digest = split_image(image)
-        if LOCAL_IMAGE.match(name):
+    for image, policy in manifest_images(docs, []):
+        if policy == "Never":
             continue
-        reason = problem(image)
-        if reason is None and digest is None:
-            reason = "has no @sha256 digest"
+        reason = strict_problem(image)
         if reason:
             errors.append(f"{path}: image '{image}' {reason}")
     return errors
 
 
 def check(path: Path) -> list[str]:
-    """Return one error line per unpinned or missing image in the compose file."""
-    docs = [d for d in yaml.safe_load_all(path.read_text()) if d]
-    if not any(isinstance(d, dict) and "services" in d for d in docs):
-        return check_manifests(path, docs)
-    doc = docs[0]
+    """Return one error line per unpinned or missing image in the compose file (or in the
+    Kubernetes manifests, see check_manifest)."""
+    docs = list(yaml.safe_load_all(path.read_text()))
+    if is_manifest(docs):
+        return check_manifest(path, docs)
+    doc = (docs[0] if docs else None) or {}
     services = doc.get("services") or {}
     if not services:
         return [f"{path}: no services found"]
@@ -128,9 +139,7 @@ def check_dockerfile(path: Path) -> list[str]:
         seen_from = True
         image, stage = match.group(1), match.group(2)
         if image.lower() not in stages:
-            reason = problem(image)
-            if reason is None and split_image(image)[2] is None:
-                reason = "has no @sha256 digest"
+            reason = strict_problem(image)
             if reason:
                 errors.append(f"{path}:{number}: FROM image '{image}' {reason}")
         if stage:

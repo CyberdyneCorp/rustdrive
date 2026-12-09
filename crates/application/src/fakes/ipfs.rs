@@ -9,6 +9,7 @@ use rustdrive_domain::{Cid, IpfsMode, IpnsName};
 use sha2::{Digest, Sha256};
 
 use crate::error::AppError;
+use crate::ipfs::unixfs::{Chunker, UnixFsBuilder};
 use crate::ports::blob_store::{ByteRange, ByteStream};
 use crate::ports::ipfs::{
     AddOptions, DirectoryEntry, IpfsKey, IpfsNodeInfo, IpfsPinStatus, IpfsPort,
@@ -16,9 +17,8 @@ use crate::ports::ipfs::{
 use crate::ports::kms::KeyMaterial;
 use crate::publishing::CiphertextStream;
 
-/// An in-memory IPFS node. `add` answers the CIDv1 of a raw leaf over the SHA-256 of the
-/// whole content: Kubo's CID for content up to one chunk (256 KiB), a stand-in beyond that
-/// until W2-IPFS-PIN's UnixFS builder lands (decision C5). [`FakeIpfs::answer_next_add`]
+/// An in-memory IPFS node. `add` answers Kubo's CID for the content, computed with the local
+/// UnixFS builder (`crate::ipfs::unixfs`, decision C5). [`FakeIpfs::answer_next_add`]
 /// scripts a different CID (the `cid_mismatch` path) and [`FakeIpfs::go_down`] makes every
 /// call `unavailable`.
 #[derive(Debug, Default)]
@@ -37,8 +37,7 @@ struct IpfsState {
     down: bool,
 }
 
-/// The multicodec of a raw leaf and of a dag-pb node.
-const RAW: u8 = 0x55;
+/// The multicodec of a dag-pb node (a stand-in directory root).
 const DAG_PB: u8 = 0x70;
 
 impl FakeIpfs {
@@ -78,9 +77,13 @@ impl FakeIpfs {
         Some(entries.iter().map(|(path, _)| path.clone()).collect())
     }
 
-    /// The CID `add` gives `bytes` (see the type's documentation).
+    /// The CID `add` gives `bytes`: Kubo's `ipfs add --cid-version=1 --raw-leaves`.
     pub fn cid_of(bytes: &[u8]) -> Cid {
-        cid_v1(RAW, &Sha256::digest(bytes))
+        let mut builder = UnixFsBuilder::new(Chunker::default());
+        builder.push(bytes);
+        builder
+            .finish()
+            .unwrap_or_else(|e| panic!("the UnixFS builder computes a CID: {e}"))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, IpfsState> {
@@ -178,7 +181,7 @@ impl IpfsPort for FakeIpfs {
     async fn pin(&self, cid: &Cid) -> Result<(), AppError> {
         let mut state = self.up()?;
         if !state.blocks.contains_key(cid) && !state.directories.contains_key(cid) {
-            return Err(AppError::unavailable("the content is not on the node"));
+            return Err(AppError::not_found());
         }
         state.pins.insert(cid.clone());
         Ok(())

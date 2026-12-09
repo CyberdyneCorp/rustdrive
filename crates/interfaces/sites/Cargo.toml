@@ -11,11 +11,17 @@ publish.workspace = true
 workspace = true
 
 # Never depends on rustdrive-http: the sites role shares no cookies, routes or middleware with
-# the app (phase 6, decision C16). W2-SITES-ROLE adds `rustdrive-application` and
-# `rustdrive-domain` with the lookups.
+# the app (phase 6, decision C16).
 [dependencies]
 axum.workspace = true
+futures.workspace = true
+rustdrive-application.workspace = true
+rustdrive-domain.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
+http-body-util.workspace = true
+rustdrive-application = { workspace = true, features = ["fakes"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tower.workspace = true
+uuid.workspace = true

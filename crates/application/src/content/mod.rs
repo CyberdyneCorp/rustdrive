@@ -12,6 +12,7 @@
 //! | [`StagingWriter`], [`encrypt_to_staging`] | Streams plaintext → segmented AEAD → a multipart upload, with bounded memory; resumable across requests and nodes |
 //! | [`read_range`], [`read_plan`] | Plaintext range → ciphertext segments → verified plaintext stream that fails on any integrity error |
 //! | [`RangeSpec`] | HTTP-style byte ranges (`a-b`, `a-`, `-n`) resolved against a blob's plaintext size, with 416 |
+//! | [`gc`] | Blob GC: collects unreferenced blobs after a grace period and reconciles the store with the rows (phase 7) |
 //!
 //! # Keys
 //!
@@ -44,6 +45,7 @@
 //!   key with a server-side copy ([`promote_staged`], streamed in parts above
 //!   [`MAX_SINGLE_COPY`]) or discarded ([`discard_staged`]) when the locator already exists.
 
+pub mod gc;
 mod keys;
 pub mod naming;
 mod read;

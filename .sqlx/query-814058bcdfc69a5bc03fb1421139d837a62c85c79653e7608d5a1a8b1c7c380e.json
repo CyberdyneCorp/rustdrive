@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ipfs_pins\n             SET cid = $3, state = $4, reason = $5, remote_state = $6, remote_request_id = $7,\n                 updated_at = $8\n             WHERE tenant_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "814058bcdfc69a5bc03fb1421139d837a62c85c79653e7608d5a1a8b1c7c380e"
+}

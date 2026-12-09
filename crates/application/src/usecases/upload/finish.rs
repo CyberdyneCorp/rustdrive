@@ -14,6 +14,7 @@ use super::commit::{NewContent, discard, record_version};
 use super::resumable::{Progress, completed_parts, current, locked, progress, terminate_upload};
 use super::state::{self, Saved};
 use super::target::{self, Placement};
+use crate::content::gc::keep_new_object;
 use crate::content::naming::upload_blob_key;
 use crate::content::{
     ContentHash, StagedBlob, StagedParts, WriteKeys, complete_parts, copy_staged,
@@ -57,7 +58,7 @@ pub(super) async fn complete(
     if copied {
         copy_staged(&*s.blobs, &ready.staged, &ready.object_key).await?;
     }
-    match commit(s, ctx, (&ready, &accepted), copied).await {
+    match commit(s, ctx, (&ready, &accepted)).await {
         Ok((progress, copy_used, delivery)) => {
             if let Some((pending, undo)) = delivery {
                 // On failure the upload is committing again and keeps what it staged, so the
@@ -196,7 +197,6 @@ async fn commit(
     s: &Services,
     ctx: &RequestContext,
     (ready, accepted): (&Ready, &Accepted),
-    copied: bool,
 ) -> Result<(Progress, bool, Option<Delivery>), AppError> {
     let mut tx = s.uow.begin().await?;
     let mut upload = locked(tx.as_mut(), ctx, ready.upload.id).await?;
@@ -207,7 +207,7 @@ async fn commit(
     let before = upload.clone();
     let limit = s.settings.max_depth;
     let placement = target::locate(tx.tree(), ctx.tenant, &upload.target, limit).await?;
-    let blob = blob_for(s, ctx, tx.as_mut(), (ready, copied), &placement).await?;
+    let blob = blob_for(s, ctx, tx.as_mut(), ready, &placement).await?;
     let content = NewContent {
         placement,
         blob: &blob,
@@ -260,13 +260,14 @@ async fn dedup(
 }
 
 /// The blob for the upload's content: the tenant's blob of the same content, or a new one at
-/// the upload's blob key (copied now if the copy before the transaction was skipped or was
-/// removed by a failed concurrent retry; the upload's row lock orders the two).
+/// the upload's blob key. A new blob's object is checked under the object-key lock and copied
+/// now if it is missing: the copy before the transaction was skipped, removed by a failed
+/// concurrent retry (the upload's row lock orders the two), or deleted by blob GC.
 async fn blob_for(
     s: &Services,
     ctx: &RequestContext,
     tx: &mut dyn Tx,
-    (ready, copied): (&Ready, bool),
+    ready: &Ready,
     placement: &Placement,
 ) -> Result<Blob, AppError> {
     let Dedup {
@@ -277,11 +278,12 @@ async fn blob_for(
     if let Some(blob) = existing {
         return Ok(blob);
     }
-    if !copied || s.blobs.head(&ready.object_key).await.is_err() {
-        copy_staged(&*s.blobs, &ready.staged, &ready.object_key).await?;
-    }
     let row = new_blob(s, tx, &write, ready, locator).await?;
-    tx.blobs().insert_or_get(&row).await
+    let blob = tx.blobs().insert_or_get(&row).await?;
+    if blob.id == row.id {
+        keep_new_object(tx, &*s.blobs, &blob, &ready.staged).await?;
+    }
+    Ok(blob)
 }
 
 /// The blob row for the upload's staged content, its DEK re-wrapped under the active KEK.

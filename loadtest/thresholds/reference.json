@@ -1,0 +1,22 @@
+{
+  "name": "reference",
+  "description": "The ROADMAP load targets on the reference cluster of 3 API and 2 worker nodes (decision S18, spec 'Load targets'): p99 folder listing under 150 ms and at least 500 MB/s of aggregate encrypted download.",
+  "thresholds": {
+    "listing_p99_ms": 150,
+    "download_mb_per_s": 500,
+    "max_5xx": 0,
+    "max_failed_checks": 0
+  },
+  "load": {
+    "listing": { "vus": 50, "duration": "10m" },
+    "download": { "vus": 48, "duration": "10m" },
+    "mixed": { "listing_vus": 30, "download_vus": 24, "upload_vus": 12, "duration": "30m" }
+  },
+  "seed": {
+    "listing_files": 1000,
+    "download_files": 12,
+    "download_file_mib": 1024,
+    "page_size": 100,
+    "upload_kib": 1024
+  }
+}
