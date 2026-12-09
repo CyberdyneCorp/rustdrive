@@ -1,0 +1,17 @@
+-- no-transaction
+-- Phase 8 (tenant sharding, decision T9): an index on `events.seq` alone.
+--
+-- Until now the primary key on `seq` served the readers that scan a range of the whole log
+-- (`EventReader::tenants_with_kinds`: the webhook dispatcher, the decision-cache invalidator,
+-- the access-key revocation follower). 1102 moves the primary key to `(tenant_id, seq)`,
+-- because a moved tenant keeps its numbers, so `seq` gets a plain (not unique) index first.
+--
+-- `CREATE INDEX CONCURRENTLY` cannot run inside a transaction, so this file is marked
+-- `-- no-transaction` (its first line, read by sqlx) and holds this one statement only: a
+-- file of several statements would run as one implicit transaction.
+--
+-- Duration: two scans of `events`, typically 10 to 30 seconds per 10 million events on SSD
+-- storage, without blocking reads or writes. The build first waits for the transactions
+-- already writing `events` to end. If it is interrupted it leaves an invalid index behind;
+-- 1102 then rebuilds it (blocking writes for that build).
+CREATE INDEX CONCURRENTLY IF NOT EXISTS events_by_seq ON events (seq);
