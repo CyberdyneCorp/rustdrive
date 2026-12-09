@@ -1,0 +1,110 @@
+name: Tenant sharding
+
+# Phase 8 (openspec/changes/phase-8-tenant-sharding, decisions T2, T6, T8; tasks 1.1, 1.4, 2.1,
+# 2.3). Two PostgreSQL servers: `postgres` holds the shard databases (and the catalog schema in
+# single-database tests), `catalog` is a second server for the catalog in the two-database test.
+# - the shard-ID grammar, the directory contract on the fake and on the placement cache;
+# - the catalog migrator into an empty database, into a shard's database without touching the
+#   shard's `_sqlx_migrations`, and on a second server;
+# - the directory contract on `PgTenantDirectory`, `short_id` / `org_id` uniqueness across
+#   shards, cache invalidation by `rustdrive_placements` from another pool within 2 s, stale
+#   service while the catalog is down, and listener reconnection.
+# ci.yml runs the same tests in its workspace test on one server.
+
+on:
+  pull_request:
+    paths: &paths
+      - crates/domain/src/shard.rs
+      - crates/application/src/ports/tenant_directory.rs
+      - crates/application/src/fakes/tenant_directory.rs
+      - crates/application/src/tenancy/**
+      - crates/adapters/postgres/src/catalog/**
+      - crates/adapters/postgres/tests/catalog.rs
+      - migrations/**
+      - migrations-catalog/**
+      - scripts/run_named_tests.sh
+      - .github/workflows/sharding.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sharding-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+      catalog:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+      RUSTDRIVE_TEST_CATALOG_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5433/rustdrive
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Shard IDs, the fake directory and the placement cache (task 1.1)
+        run: |
+          cargo test --locked -p rustdrive-domain shard::
+          cargo test --locked -p rustdrive-application --lib tenancy::
+      - name: Catalog migrations beside and apart from a shard, two servers (task 1.4)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL \
+            --require RUSTDRIVE_TEST_CATALOG_DATABASE_URL rustdrive-postgres catalog \
+            the_catalog_migrator_applies_into_an_empty_database_once \
+            the_catalog_migrator_leaves_a_shards_migrations_alone_in_one_database \
+            a_shard_migrated_after_the_catalog_in_one_database_applies_everything \
+            the_catalog_and_a_shard_in_two_databases_stay_apart \
+            the_catalog_refuses_malformed_rows
+      - name: Uniqueness across shards, cache invalidation and the listener (tasks 2.1, 2.3)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive-postgres catalog \
+            a_short_id_or_org_on_two_shards_is_a_unique_violation \
+            a_placement_change_on_another_node_drops_the_cached_entry_within_two_seconds \
+            the_cache_serves_a_known_placement_while_the_catalog_is_down \
+            a_lost_listener_reconnects_with_a_resync_and_closes_without_a_subscriber
+      - name: The directory contract on PgTenantDirectory (task 2.1)
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL rustdrive-postgres catalog \
+            contract::ten_concurrent_provisions_create_one_placement \
+            contract::a_duplicate_short_id_is_retried_never_stored_twice \
+            contract::provision_returns_an_existing_placement \
+            contract::least_tenants_weighs_shards_and_skips_closed_ones \
+            contract::pre_placement_uses_the_named_shard \
+            contract::no_shard_for_a_new_tenant_is_unavailable \
+            contract::reserve_route_refuses_a_taken_site_slug \
+            contract::a_key_another_tenant_holds_is_a_conflict \
+            contract::reserve_route_is_idempotent_for_its_holder \
+            contract::a_malformed_routing_key_is_invalid \
+            contract::route_of_an_unknown_key_is_none \
+            contract::release_route_frees_only_the_holders_key \
+            contract::unknown_tenants_and_orgs_have_no_placement \
+            contract::shards_are_listed_by_id \
+            contract::a_placement_change_is_announced
