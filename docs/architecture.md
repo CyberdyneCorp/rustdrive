@@ -391,7 +391,7 @@ Authz check → stream from RustFS → decrypt → client, with segment-aligned 
 - Stateless roles behind a load balancer; uploads resume on any node.
 - Streaming roles (api, dav, s3) do the crypto: backpressured streaming with no full buffering, bytes/s tracked per node, scaled horizontally.
 - RustFS runs distributed and erasure-coded (4+ nodes), scaled independently.
-- PostgreSQL: primary + read replicas behind PgBouncer; listings from replicas with read-your-writes via LSN tokens where needed.
+- PostgreSQL: a primary with an optional streaming replica, connected directly (no PgBouncer: singleton and job-kind advisory locks and `LISTEN` need session-level connections, phase 7 decision S7); listings and metadata reads may use the replica, with read-your-writes through `X-Rustdrive-Consistency` LSN tokens. Phase 8 shards tenants across several such clusters, each tenant on exactly one, with a small catalog database mapping tenants to shards ([phase-8-tenant-sharding](../openspec/changes/phase-8-tenant-sharding/design.md)).
 - Workers: `SKIP LOCKED` claims with leases and heartbeats, idempotent handlers, per-kind concurrency limits, a dead-letter state.
 - Cross-node events: events → `LISTEN/NOTIFY` wake-ups in v1 (NATS later) → cache invalidation, SSE, webhooks.
 - Singleton tasks (trash purge, blob GC, audit chain writer, checkpoints) via Postgres advisory-lock leader election.
