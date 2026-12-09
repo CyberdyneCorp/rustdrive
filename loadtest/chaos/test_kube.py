@@ -155,6 +155,17 @@ class KubeFaultsTest(unittest.TestCase):
         event, _ = self.upgraded(None)
         self.assertEqual((event["ok"], event["migrated_at"]), (False, "none"))
 
+    def test_reads_leave_the_fake_state_file_untouched(self):
+        # Regression (flaky on a slow runner): chaos_partition_node runs two `kubectl get pods`
+        # at once. The fake rewrote its state file in place on every call, so one read could
+        # find it truncated by the other, list no pods, and fail the partition.
+        self.state.write_text(json.dumps(cluster()))
+        before = self.state.stat()
+        for args in (["get", "pods", "-o", "json"], ["get", "deploy", "-l", "app.kubernetes.io/component=api"]):
+            subprocess.run(["kubectl", "-n", "rustdrive", *args], env=self.env, check=True, capture_output=True)
+        after = self.state.stat()
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+
     def test_a_completed_job_pod_does_not_keep_its_node_from_the_partition(self):
         # Regression: kind's setup Jobs (vault-transit, rustfs-bucket) leave Completed pods on
         # worker nodes; only a running dependency must keep a node from being paused.
