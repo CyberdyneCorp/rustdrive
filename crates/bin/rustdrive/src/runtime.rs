@@ -1,5 +1,9 @@
 //! `serve`: starts the selected roles and coordinates shutdown.
 //!
+//! Every role reports readiness on the observability listener (`observability.metrics_addr`,
+//! decision S10 of phase 7): `/healthz` and `/readyz` there run the probes of every role of
+//! the process (`crate::health`). The api and mcp roles also answer them on their own listener.
+//!
 //! On SIGTERM or SIGINT: `/readyz` turns 503 at once, the listeners keep serving for
 //! `shutdown.readiness_grace_seconds` so load balancers stop routing here, then they stop
 //! accepting and in-flight work gets up to `shutdown.drain_seconds` to finish.
@@ -13,15 +17,15 @@ use rustdrive_application::HealthProbe;
 use rustdrive_application::jobs::SingletonRunner;
 use rustdrive_application::metrics::{Interface, register_interfaces};
 use rustdrive_application::usecases::changes::watch::WatchHub;
-use rustdrive_auth_pyloros::DiscoveryProbe;
-use rustdrive_http::ApiState;
 use rustdrive_http::metrics_layer::ServedRole;
+use rustdrive_http::{ApiState, PrometheusHandle};
 use rustdrive_postgres::Database;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::Instrument;
 
 use crate::config::Config;
+use crate::health::NodeProbes;
 use crate::roles::{Role, RoleSet};
 use crate::wiring;
 
@@ -78,16 +82,19 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
         draining: Arc::new(AtomicBool::new(false)),
         stop: stop_rx,
     };
-    // Metrics first, so the endpoint is up by the time the roles report ready.
-    let metrics = run_metrics(&config, lifecycle.clone()).await?;
+    let probes = NodeProbes::new(&config, &roles, db.as_ref())?;
+    // The recorder first, so the roles' metrics are recorded from the start.
+    let recorder = rustdrive_http::metrics::install_recorder().map_err(|e| anyhow!(e))?;
     register_role_metrics(&roles);
     let mut tasks = match &db {
-        Some(db) => start_roles(&config, &roles, db, &lifecycle).await?,
+        Some(db) => start_roles(&config, &roles, db, &probes, &lifecycle).await?,
         None => JoinSet::new(),
     };
     if roles.contains(Role::Hooks) {
         start_hooks(&config, &lifecycle, &mut tasks).await?;
     }
+    // The observability listener last: its `/readyz` answers once every role listens.
+    let metrics = run_metrics(&config, recorder, probes.all(), lifecycle.clone()).await?;
     tasks.spawn(metrics.instrument(tracing::info_span!("metrics")));
     wait_for_stop(&mut tasks).await?;
     shut_down(&config, &lifecycle, &stop_tx, tasks).await
@@ -133,6 +140,7 @@ async fn start_roles(
     config: &Config,
     roles: &RoleSet,
     db: &Database,
+    probes: &NodeProbes,
     lifecycle: &Lifecycle,
 ) -> anyhow::Result<RoleTasks> {
     let mut tasks = JoinSet::new();
@@ -140,7 +148,8 @@ async fn start_roles(
         let span = tracing::info_span!("role", role = role.name());
         match role {
             Role::Api => {
-                let fut = run_api(config, db.clone(), lifecycle.clone()).await?;
+                let health = health_state(config, probes.of(role), &lifecycle.draining);
+                let fut = run_api(config, db.clone(), health, lifecycle.clone()).await?;
                 tasks.spawn(fut.instrument(span));
             }
             Role::Worker => {
@@ -159,8 +168,8 @@ async fn start_roles(
             }
             Role::Mcp => {
                 let stop = lifecycle.clone().stopped();
-                let draining = lifecycle.draining.clone();
-                let fut = crate::mcp::run_mcp(config, db.clone(), draining, stop).await?;
+                let health = health_state(config, probes.of(role), &lifecycle.draining);
+                let fut = crate::mcp::run_mcp(config, db.clone(), health, stop).await?;
                 tasks.spawn(fut.instrument(span));
             }
             Role::Sites => {
@@ -230,26 +239,30 @@ fn end_streams_at_stop(hub: WatchHub, lifecycle: Lifecycle) -> tokio::task::Join
     })
 }
 
+/// `/healthz` and `/readyz` over `probes`, 503 once `draining` is set.
+fn health_state(
+    config: &Config,
+    probes: Vec<Arc<dyn HealthProbe>>,
+    draining: &Arc<AtomicBool>,
+) -> ApiState {
+    ApiState {
+        probes,
+        draining: draining.clone(),
+        probe_timeout: Duration::from_millis(config.api.probe_timeout_ms),
+    }
+}
+
 async fn run_api(
     config: &Config,
     db: Database,
+    health: ApiState,
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
     let blob = Arc::new(wiring::blob::blob_store(config)?);
-    let issuer = config.identity.issuer.as_deref().unwrap_or_default();
-    let identity = DiscoveryProbe::new(issuer).context("identity probe")?;
-    let app = wiring::app_state(config, &db, blob.clone())?;
+    let app = wiring::app_state(config, &db, blob)?;
     let bus = wiring::event_bus::event_bus(&db);
     let hub = WatchHub::new(bus, config.changes.watch_settings());
     end_streams_at_stop(hub.clone(), lifecycle.clone());
-    let mut probes: Vec<Arc<dyn HealthProbe>> =
-        vec![Arc::new(db.clone()), blob, Arc::new(identity)];
-    probes.extend(wiring::ipfs_node::readiness_probe(config, &db).map(|p| Arc::new(p) as _));
-    let health = ApiState {
-        probes,
-        draining: lifecycle.draining.clone(),
-        probe_timeout: Duration::from_millis(config.api.probe_timeout_ms),
-    };
     let listener = tokio::net::TcpListener::bind(config.api.listen)
         .await
         .with_context(|| format!("bind api listener on {}", config.api.listen))?;
@@ -285,22 +298,28 @@ async fn run_api(
     })
 }
 
-/// Prometheus `/metrics` on `observability.metrics_addr`, for every role (decision A10).
+/// The observability listener on `observability.metrics_addr`, for every role: Prometheus
+/// `/metrics` (decision A10) with `/healthz` and `/readyz` over `probes` (decision S10). The
+/// readiness gauges are also refreshed every [`READY_REFRESH`], so `/metrics` reports them
+/// where nothing polls `/readyz`.
 async fn run_metrics(
     config: &Config,
+    recorder: PrometheusHandle,
+    probes: Vec<Arc<dyn HealthProbe>>,
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
-    let handle = rustdrive_http::metrics::install_recorder().map_err(|e| anyhow!(e))?;
     let addr = config.observability.metrics_addr;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("bind metrics listener on {addr}"))?;
     tracing::info!(%addr, "metrics listening");
-    let app = rustdrive_http::metrics::router(handle);
+    let health = health_state(config, probes, &lifecycle.draining);
+    let app = rustdrive_http::observability_router(recorder, health.clone());
     Ok(async move {
-        rustdrive_http::serve(listener, app, lifecycle.stopped())
-            .await
-            .context("metrics server")
+        let refresh = refresh_readiness(health, lifecycle.clone());
+        let serve = rustdrive_http::serve(listener, app, lifecycle.stopped());
+        let (served, ()) = tokio::join!(serve, refresh);
+        served.context("metrics server")
     })
 }
 
@@ -321,6 +340,22 @@ fn register_role_metrics(roles: &RoleSet) {
             Role::Worker | Role::Hooks => continue,
         };
         rustdrive_http::metrics_layer::register(served);
+    }
+}
+
+/// How often the readiness gauges are refreshed without a `/readyz` request.
+const READY_REFRESH: Duration = Duration::from_secs(15);
+
+/// Runs the probes every [`READY_REFRESH`] until the stop signal.
+async fn refresh_readiness(health: ApiState, lifecycle: Lifecycle) {
+    let stopped = lifecycle.stopped();
+    tokio::pin!(stopped);
+    loop {
+        rustdrive_http::check_readiness(&health).await;
+        tokio::select! {
+            () = &mut stopped => return,
+            () = tokio::time::sleep(READY_REFRESH) => {}
+        }
     }
 }
 

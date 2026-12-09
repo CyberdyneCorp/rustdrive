@@ -14,7 +14,6 @@ use rustdrive_ipfs_kubo::{
 };
 use rustdrive_postgres::{
     Database, HEARTBEAT_INTERVAL, IpfsHeartbeat, IpfsTopologyProbe, PgIpfsHeartbeats,
-    READINESS_GRACE,
 };
 use secrecy::ExposeSecret;
 use tokio::sync::watch;
@@ -178,15 +177,16 @@ pub async fn forget_heartbeat(heartbeat: Option<&IpfsHeartbeatLoop>) {
     }
 }
 
-/// The `ipfs` readiness probe of an api node in `sidecar` mode: it fails while more than one
-/// worker runs (the log names IPFS Cluster), once that lasted [`READINESS_GRACE`], so a
-/// brief overlap (a worker replaced) does not take the api out of rotation; the workers hold
-/// their IPFS jobs at once. `None` in the other modes.
-pub fn readiness_probe(config: &Config, db: &Database) -> Option<IpfsTopologyProbe> {
-    (config.ipfs.mode == IpfsMode::Sidecar).then(|| {
-        IpfsTopologyProbe::new(PgIpfsHeartbeats::new(db), NodeMode::Sidecar, None)
-            .with_grace(READINESS_GRACE)
-    })
+/// Whether the single-sidecar rule applies: `ipfs.mode = "sidecar"`.
+pub fn sidecar(config: &Config) -> bool {
+    config.ipfs.mode == IpfsMode::Sidecar
+}
+
+/// The `ipfs` readiness probe of a worker in `sidecar` mode (`crate::health`, decision S10
+/// of phase 7): it fails, and the log names IPFS Cluster, while more than one worker has
+/// heartbeated within 60 s, as the worker holds its IPFS jobs back.
+pub fn readiness_probe(db: &Database) -> IpfsTopologyProbe {
+    IpfsTopologyProbe::new(PgIpfsHeartbeats::new(db), NodeMode::Sidecar, None)
 }
 
 fn node_id(hostname: Option<String>, worker_id: &str) -> String {
@@ -287,7 +287,7 @@ mod tests {
         let db = lazy_db();
         let off = config(IpfsMode::Off, None, None);
         assert!(IpfsHeartbeatLoop::new(&off, &db, "w1").is_none());
-        assert!(readiness_probe(&off, &db).is_none());
+        assert!(!sidecar(&off));
 
         let cluster = config(
             IpfsMode::Cluster,
@@ -297,12 +297,12 @@ mod tests {
         let beat = IpfsHeartbeatLoop::for_node(&cluster, &db, "host-a".into()).unwrap();
         assert_eq!(beat.beat.mode, NodeMode::Cluster);
         assert_eq!(beat.beat.endpoint.as_deref(), Some("http://c:9094"));
-        assert!(readiness_probe(&cluster, &db).is_none());
+        assert!(!sidecar(&cluster));
 
         let sidecar = config(IpfsMode::Sidecar, Some("http://k:5001"), None);
         let beat = IpfsHeartbeatLoop::for_node(&sidecar, &db, "host-a".into()).unwrap();
         assert_eq!(beat.beat.endpoint.as_deref(), Some("http://k:5001"));
-        assert!(readiness_probe(&sidecar, &db).is_some());
+        assert!(super::sidecar(&sidecar));
     }
 
     #[test]
