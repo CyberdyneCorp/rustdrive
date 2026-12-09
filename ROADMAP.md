@@ -1,6 +1,6 @@
 # Rustdrive Roadmap
 
-Seven phases, about 22–25 weeks run back to back. Encryption, the change feed and the audit log land in phase 1 because adding them later would be costly. Every phase is one or more OpenSpec changes under `openspec/changes/`. A phase is done when its exit gate passes in CI. Then its changes are archived into `openspec/specs/`.
+Phases 0–8, about 25–28 weeks run back to back. Encryption, the change feed and the audit log land in phase 1 because adding them later would be costly. Every phase is one or more OpenSpec changes under `openspec/changes/`. A phase is done when its exit gate passes in CI. Then its changes are archived into `openspec/specs/`.
 
 Architecture reference: [docs/architecture.md](docs/architecture.md). Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/artifact/TLkPZ5dYiro8iNtHfM2guV).
 
@@ -17,6 +17,7 @@ flowchart TD
   P4c -.-> P5
   P5 --> P6["6 · Decentralized & publishing<br/>3 wk"]
   P6 --> P7["7 · Scale & ops<br/>2 wk"]
+  P7 --> P8["8 · Tenant sharding<br/>3 wk"]
   W["Web app (SvelteKit) — parallel workstream, ships each phase's screens"] -.-> P1 & P2 & P3 & P4a & P5 & P6
 ```
 
@@ -36,6 +37,7 @@ Phase 4 (4–5 weeks) runs as three parallel changes. Phase 5 does not depend on
 | 5 · Events & hooks (done) | `phase-5-events-hooks` | 3 wk | SSE watch, signed webhooks, WASM pre/post-commit hooks; web automation admin | A hook can block a commit; SSRF test suite passes |
 | 6 · Decentralized (done) | `phase-6-decentralized-publishing` | 3 wk | IPFS pins, Arweave uploads, anchored audit checkpoints, publish folder as website; web publishing | CIDs match Kubo; Arweave tested via arlocal in CI |
 | 7 · Scale & ops | `phase-7-scale-ops` | 2 wk | Multi-node, leader election, blob GC, telemetry, load tests, Helm chart | Load targets met on 3 API + 2 worker nodes; chaos test passes |
+| 8 · Tenant sharding | `phase-8-tenant-sharding` | 3 wk (after phase 7) | Tenant-per-shard PostgreSQL with a catalog database (not Citus), routing and a database-enforced tenant gate, per-shard workers, events and replicas, onboarding placement, fenced tenant move with verification, shard operations, two-shard Helm and kind topology; the online move is recommended for phase 9 | Isolation sweep and routing probe pass on two shards; a shard outage affects only its tenants; a tenant moves under load with no lost writes, cursor continuity and `audit verify` passing |
 
 ## Capability map
 
@@ -53,6 +55,7 @@ Each capability is introduced by exactly one change. Later phases add new capabi
 | `phase-5-events-hooks` | `event-streaming`, `webhooks`, `upload-hooks`, `web-automation` |
 | `phase-6-decentralized-publishing` | `ipfs-storage`, `arweave-storage`, `audit-anchoring`, `site-publishing`, `web-publishing` |
 | `phase-7-scale-ops` | `horizontal-scale`, `blob-gc`, `observability`, `kubernetes-deployment` |
+| `phase-8-tenant-sharding` | `tenant-sharding`, `tenant-move`, `shard-operations` |
 
 ## Risk commitments by phase
 
@@ -65,6 +68,7 @@ Each capability is introduced by exactly one change. Later phases add new capabi
 | 5 | Hook worker isolation (separate process, fuel, epoch deadline, memory limit, no WASI FS, egress allowlist); webhook SSRF protection and authz re-check at delivery |
 | 6 | Plaintext only via confirmed publish with `site.publish`; anchor-only Arweave mode; crypto-shredding documented for permanent copies |
 | 7 | Per-node throughput metrics and horizontal scaling; audit chain leader election verified under multi-node load |
+| 8 | No cross-tenant access through routing: every shard refuses tenants it does not own (database-enforced gate), shard identity checked at connect, isolation sweep plus a per-shard routing probe on two shards; object-key prefixes unique across shards; blob objects deleted only by the shard where the tenant is active; moved audit chains verified before cut-over and the move itself audited; shard connection strings only from secret files |
 
 ## Decisions taken
 
