@@ -184,3 +184,12 @@ Blob GC (phase 7, tasks 2.1, 2.3, 2.6 and the mechanics of 2.2). The `blob.gc` a
 | RustFS | `rustdrive-rustfs`'s `blob_gc` (rows in the in-memory fakes): the sweep deletes a collected blob's object in the bucket, and reconciliation walks the tenant's prefixes in pages of two in the backend's listing order, reports the missing object across page boundaries, deletes both orphans after the grace period and keeps every named object |
 
 The fake-backed tests in `rustdrive-application` (`content::gc`: every order of a sweep and an upload of the same content, and the recopy in each new-blob path) run last, and in `ci.yml`'s workspace test too.
+
+## `replica.yml` (every pull request and push to `main`)
+
+Read replicas (phase 7, task 1.5, decision S7; [ops/scaling.md](ops/scaling.md#read-replicas)). `deploy/compose.replica.yaml` starts a PostgreSQL primary and a streaming replica that applies WAL two seconds late, and RustFS runs beside it. Both suites run by name through `scripts/run_named_tests.sh` with `--require` for every variable they read, so a test that would skip fails the step:
+
+| Step | What it proves |
+| --- | --- |
+| Replica pool and the two-second replica | `rustdrive-postgres`'s `replica_reads`: every listing and metadata read without a token runs on a replica pool that can neither write nor read `permissions`; a token the replica has not replayed reads the primary after the wait, and only once per request; a far token holds no connection while it waits, a busy pool reads the primary without giving the replica up, an unreachable one is skipped; with the delayed replica, a token reads the primary within the wait or the replica once it caught up, and a read without one sees the lag |
+| A served node over the two-second replica | `rustdrive`'s `replica_reads`: a `serve --role api` node with `database.replica_url`, driven by the client crate. The client that created a folder lists it at once, a tokenless client reads the lagging replica, a client that saw the folder in the change feed lists it at once, an idempotent create answers with a token, and without a replica no token is sent and nothing is counted |

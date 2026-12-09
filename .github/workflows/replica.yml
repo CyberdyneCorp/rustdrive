@@ -1,0 +1,97 @@
+name: Read replicas
+
+# Phase 7 read replicas (openspec/changes/phase-7-scale-ops, task 1.5, decision S7;
+# docs/ops/scaling.md). deploy/compose.replica.yaml starts a PostgreSQL primary and a streaming
+# replica that applies WAL two seconds late (recovery_min_apply_delay). Every test runs by name
+# through scripts/run_named_tests.sh with --require, so a missing variable fails the step instead
+# of letting the tests skip:
+# - rustdrive-postgres/replica_reads: the replica pool against the test database as a read-only
+#   role (writes and grant reads fail there), the wait, an unreachable and a busy replica, and the
+#   two-second replica: a token waits for it or reads the primary, a read without one sees the lag;
+# - rustdrive/replica_reads: a served api node with database.replica_url, driven by the client
+#   crate: a client reads its own writes and what the change feed showed it through the lagging
+#   replica, a tokenless client reads the replica, and without a replica nothing changes.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: replica-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  replica:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # The primary is a superuser login, so it also serves the scratch-database tests.
+      RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:25442/rustdrive
+      RUSTDRIVE_TEST_REPLICA_PRIMARY_URL: postgres://rustdrive:rustdrive@127.0.0.1:25442/rustdrive
+      RUSTDRIVE_TEST_REPLICA_URL: postgres://rustdrive:rustdrive@127.0.0.1:25443/rustdrive
+      RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check the replica stack's image pins
+        run: |
+          pip install pyyaml==6.0.2
+          python3 scripts/check_image_pins.py deploy/compose.replica.yaml
+      - uses: ./.github/actions/setup-rust
+      - name: Start the primary and the delayed replica
+        run: docker compose -p rustdrive-replica -f deploy/compose.replica.yaml up -d --wait
+      - name: Start RustFS
+        run: |
+          docker run -d --name blob -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      - name: Check psql
+        run: psql --version
+      - name: Replica pool and the two-second replica (task 1.5)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_TEST_DATABASE_URL \
+            --require RUSTDRIVE_TEST_REPLICA_PRIMARY_URL \
+            --require RUSTDRIVE_TEST_REPLICA_URL \
+            rustdrive-postgres replica_reads \
+            reads_without_a_token_run_on_the_replica_which_refuses_writes \
+            a_token_the_replica_has_not_replayed_reads_the_primary_after_the_wait \
+            a_request_waits_for_the_replica_once \
+            a_far_token_pins_no_connection_and_a_busy_pool_keeps_the_replica \
+            an_unreachable_replica_sends_reads_to_the_primary \
+            the_primary_position_grows_with_each_commit \
+            listings_and_metadata_reads_use_the_replica_but_never_for_writes_or_grants \
+            a_delayed_replica_serves_a_token_once_caught_up_and_the_primary_until_then
+      - name: A served node over the two-second replica (task 1.5)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_TEST_DATABASE_URL \
+            --require RUSTDRIVE_CONFORMANCE_ENDPOINT \
+            --require RUSTDRIVE_TEST_REPLICA_PRIMARY_URL \
+            --require RUSTDRIVE_TEST_REPLICA_URL \
+            rustdrive replica_reads \
+            without_a_replica_nothing_changes \
+            a_client_reads_its_own_writes_through_a_lagging_replica
+      - name: Replica stack logs
+        if: failure()
+        run: |
+          docker compose -p rustdrive-replica -f deploy/compose.replica.yaml logs
+          docker logs blob
