@@ -6,12 +6,13 @@
 //! `observability.otlp_endpoint` nothing is sampled and the provider has no exporter: no span
 //! leaves the process.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::Context as _;
 use opentelemetry::propagation::TextMapPropagator;
-use opentelemetry::trace::{TraceContextExt, TracerProvider as _};
+use opentelemetry::trace::{Status, TraceContextExt, TracerProvider as _};
 use opentelemetry::{Context, KeyValue, Value};
 use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::Resource;
@@ -139,9 +140,10 @@ impl TracePropagator for W3cPropagator {
     }
 }
 
-/// Applies the redaction deny list to every exported attribute and event.
+/// Applies the redaction deny list to every exported span: its name, attributes, events and
+/// error status (`tracing-opentelemetry` copies an `error` field's text into the status).
 #[derive(Debug)]
-struct Redacting<E>(E);
+pub(crate) struct Redacting<E>(pub(crate) E);
 
 impl<E: SpanExporter> SpanExporter for Redacting<E> {
     fn export(&self, mut batch: Vec<SpanData>) -> impl Future<Output = OTelSdkResult> + Send {
@@ -165,12 +167,23 @@ impl<E: SpanExporter> SpanExporter for Redacting<E> {
 }
 
 fn redact_span(span: &mut SpanData) {
+    redact_text(&mut span.name);
     redact_attributes(&mut span.attributes);
+    if let Status::Error { description } = &mut span.status {
+        redact_text(description);
+    }
     for event in &mut span.events.events {
         redact_attributes(&mut event.attributes);
-        let name = redact::text(&event.name).into_owned();
-        event.name = name.into();
+        redact_text(&mut event.name);
     }
+}
+
+fn redact_text(text: &mut Cow<'static, str>) {
+    let clean = match redact::text(text) {
+        Cow::Owned(clean) => clean,
+        Cow::Borrowed(_) => return,
+    };
+    *text = Cow::Owned(clean);
 }
 
 fn redact_attributes(attributes: &mut [KeyValue]) {
@@ -187,7 +200,7 @@ fn redacted(name: &str, value: &Value) -> Option<String> {
         return redact::is_denied_name(name).then(|| redact::REDACTED.to_owned());
     };
     match redact::field(name, text.as_str()) {
-        std::borrow::Cow::Borrowed(same) if same == text.as_str() => None,
+        Cow::Borrowed(same) if same == text.as_str() => None,
         clean => Some(clean.into_owned()),
     }
 }

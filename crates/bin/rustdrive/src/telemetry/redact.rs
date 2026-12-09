@@ -5,8 +5,10 @@
 //!   [`DENIED_NAMES`], or its plural, is blanked whatever its value: `authorization`,
 //!   `link_password`, `object_key`, `access_tokens`.
 //! - Any other text has each word that looks like a credential replaced: the word after
-//!   `Bearer`, a JSON Web Token (`eyJ…` in three dot-separated parts) and an S3 secret or
-//!   app password (40 or 32 upper-case base32 characters, `CredentialSecret`).
+//!   `Bearer` or `Basic`, the value after `signature=`, `X-Amz-Signature=` or
+//!   `X-Amz-Credential=` (presigned URLs), a JSON Web Token (`eyJ…` in three dot-separated
+//!   parts) and an S3 secret or app password (40 or 32 upper-case base32 characters,
+//!   `CredentialSecret`).
 //!
 //! Request bodies never reach a span or a log: no code records them.
 
@@ -16,17 +18,26 @@ use std::borrow::Cow;
 pub const REDACTED: &str = "[redacted]";
 
 /// Field name segments whose values are never recorded.
-pub const DENIED_NAMES: [&str; 9] = [
+pub const DENIED_NAMES: [&str; 12] = [
     "authorization",
     "cookie",
     "secret",
     "token",
     "password",
+    "passphrase",
+    "credential",
     "dek",
     "key",
     "signature",
     "presigned",
+    "dsn",
 ];
+
+/// Authorization schemes whose next word is the credential.
+const SCHEMES: [&str; 2] = ["bearer", "basic"];
+
+/// Query parameters (lower case) whose value, after `=`, is a credential.
+const SECRET_PARAMETERS: [&str; 3] = ["signature", "x-amz-signature", "x-amz-credential"];
 
 /// Whether a field called `name` holds a secret by name alone.
 pub fn is_denied_name(name: &str) -> bool {
@@ -53,8 +64,8 @@ pub fn text(value: &str) -> Cow<'_, str> {
     let mut out = String::new();
     let mut copied = 0;
     for (i, &(start, word)) in words.iter().enumerate() {
-        let after_bearer = i > 0 && words[i - 1].1.eq_ignore_ascii_case("bearer");
-        if after_bearer || looks_like_credential(word) {
+        let after_marker = i > 0 && follows_marker(value, words[i - 1], start);
+        if after_marker || looks_like_credential(word) {
             out.push_str(&value[copied..start]);
             out.push_str(REDACTED);
             copied = start + word.len();
@@ -78,6 +89,15 @@ fn words(value: &str) -> impl Iterator<Item = (usize, &str)> {
         .map(|word| word.trim_end_matches('.'))
         .filter(|word| !word.is_empty())
         .map(move |word| (word.as_ptr() as usize - value.as_ptr() as usize, word))
+}
+
+/// Whether the word starting at `start` is the credential `previous` announces: the word
+/// after an authorization scheme, or the value of a secret query parameter.
+fn follows_marker(value: &str, (previous_start, previous): (usize, &str), start: usize) -> bool {
+    let lower = previous.to_ascii_lowercase();
+    let separator = &value[previous_start + previous.len()..start];
+    SCHEMES.contains(&lower.as_str())
+        || (separator == "=" && SECRET_PARAMETERS.contains(&lower.as_str()))
 }
 
 fn looks_like_credential(word: &str) -> bool {
@@ -120,6 +140,9 @@ mod tests {
             "signature",
             "presigned_url",
             "http.request.header.authorization",
+            "sentry_dsn",
+            "credentials",
+            "key_passphrase",
         ] {
             assert!(is_denied_name(name), "{name}");
         }
@@ -147,6 +170,23 @@ mod tests {
         );
         let plain = "request failed: 0af7651916cd43dd8448eb211c80319c RDKABCDEFGHIJKLMNOPQ";
         assert!(matches!(text(plain), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn basic_credentials_and_presigned_url_signatures_are_replaced() {
+        assert_eq!(
+            text("Authorization: Basic dXNlcjpwYXNz=="),
+            "Authorization: Basic [redacted]=="
+        );
+        let url = "/b/o?X-Amz-Credential=AKID/20261209/us-east-1/s3/aws4_request\
+                   &X-Amz-Date=20261209T000000Z&X-Amz-Signature=5a5ecf23529ccf93&signature=abc";
+        assert_eq!(
+            text(url),
+            "/b/o?X-Amz-Credential=[redacted]\
+             &X-Amz-Date=20261209T000000Z&X-Amz-Signature=[redacted]&signature=[redacted]"
+        );
+        let prose = "signature verified for basic";
+        assert!(matches!(text(prose), Cow::Borrowed(_)), "{prose}");
     }
 
     #[test]
