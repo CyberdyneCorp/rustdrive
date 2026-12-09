@@ -90,12 +90,6 @@ fn to_i32(n: u32) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
 }
 
-/// The trace context of the enqueuing span (phase 7, S13), when it is well formed: the column's
-/// `CHECK` must never fail a commit over telemetry.
-fn current_traceparent() -> Option<String> {
-    trace_context::current().filter(|t| trace_context::is_traceparent(t))
-}
-
 /// A unique-index violation (SQLSTATE 23505).
 fn is_unique_violation(err: &sqlx::Error) -> bool {
     matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some("23505"))
@@ -144,7 +138,8 @@ impl PgTx {
             job.run_at,
             job.dedup_key,
             now,
-            current_traceparent(),
+            // Well formed only: the column's `CHECK` must never fail a commit over telemetry.
+            trace_context::current_valid(),
         )
         .fetch_optional(self.conn())
         .await

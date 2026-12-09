@@ -33,6 +33,11 @@ pub fn current() -> Option<String> {
     PROPAGATOR.get().and_then(|p| p.current())
 }
 
+/// [`current`] when it has the `traceparent` shape: what a job queue stores.
+pub fn current_valid() -> Option<String> {
+    current().filter(|t| is_traceparent(t))
+}
+
 /// Continues the trace `traceparent` names in `span`; nothing without either.
 pub fn set_parent(span: &tracing::Span, traceparent: Option<&str>) {
     if let (Some(propagator), Some(traceparent)) = (PROPAGATOR.get(), traceparent) {
