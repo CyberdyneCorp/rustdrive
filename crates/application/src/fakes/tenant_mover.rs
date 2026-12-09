@@ -166,6 +166,18 @@ impl TenantMover for FakeTenantMover {
         Ok(())
     }
 
+    async fn departed(&self, shard: &ShardId) -> Result<Vec<TenantId>, AppError> {
+        let state = self.state();
+        let has_rows =
+            |tenant: &TenantId| state.rows.keys().any(|(s, t, _)| s == shard && t == tenant);
+        Ok(state
+            .departed
+            .iter()
+            .filter(|(s, t)| s == shard && has_rows(t))
+            .map(|(_, t)| *t)
+            .collect())
+    }
+
     async fn purge_departed(
         &self,
         shard: &ShardId,
@@ -254,6 +266,7 @@ mod tests {
             }
         );
         assert_eq!(mover.rows(&s0, tenant, "tenants"), ["t"], "children first");
+        assert_eq!(mover.departed(&s0).await.unwrap(), [tenant]);
         let last = mover.purge_departed(&s0, tenant, 2).await.unwrap();
         assert_eq!(
             last,
@@ -261,6 +274,11 @@ mod tests {
                 deleted: 1,
                 done: true
             }
+        );
+        assert_eq!(
+            mover.departed(&s0).await.unwrap(),
+            Vec::<TenantId>::new(),
+            "nothing left"
         );
     }
 

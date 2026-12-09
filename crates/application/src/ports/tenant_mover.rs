@@ -12,7 +12,8 @@
 //!   table (a resumed copy does not duplicate rows); the destination residency is `importing`,
 //!   so nothing else reads them.
 //! - [`TenantMover::purge_departed`] deletes at most `batch_rows` rows per call and reports
-//!   whether anything is left; it refuses unless the tenant is `departed` on that shard.
+//!   whether anything is left; it refuses unless the tenant is `departed` on that shard past
+//!   the retention, or `importing` there (an aborted move's partial copy).
 //!
 //! Blob objects are never copied or deleted: keys do not name the shard (T19).
 
@@ -77,8 +78,15 @@ pub trait TenantMover: Send + Sync + fmt::Debug {
     /// one. Never moves a sequence backwards.
     async fn advance_sequences(&self, from: &ShardId, to: &ShardId) -> Result<(), AppError>;
 
+    /// The tenants departed from `shard` longer ago than the source retention
+    /// (`move.source_retention_hours`) that still have rows there, oldest departure first: the
+    /// work list of `tenants.departed_purge`.
+    async fn departed(&self, shard: &ShardId) -> Result<Vec<TenantId>, AppError>;
+
     /// Deletes at most `batch_rows` of `tenant`'s rows on `shard`, children first (T18).
-    /// Refuses (409 `conflict`) unless the tenant is `departed` there. Never calls blob storage.
+    /// Refuses (409 `conflict`) unless the tenant is `departed` there for longer than the
+    /// source retention, or `importing` (the partial copy an aborted move leaves on its
+    /// destination, which never served the tenant). Never calls blob storage.
     async fn purge_departed(
         &self,
         shard: &ShardId,
