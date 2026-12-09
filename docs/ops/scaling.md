@@ -81,7 +81,11 @@ Workers claim jobs with `FOR UPDATE SKIP LOCKED` and a lease (`jobs.lease_second
 every third of the lease. When a worker dies, its job is claimable again once the lease expires
 and runs on another worker; handlers are idempotent. Caps per kind hold across the cluster.
 Dead-lettered jobs are listed and requeued through `GET /v1/admin/jobs` and
-`POST /v1/admin/jobs/{jobId}/requeue` (permission `drive.admin.jobs`).
+`POST /v1/admin/jobs/{jobId}/requeue` (permission `drive.admin.jobs`) on any API node; a member
+gets 403. `crates/bin/rustdrive/tests/jobs_nodes.rs` checks this across processes: a worker
+killed with `SIGKILL` mid-job, the job rerun by another worker once the lease has expired with
+its effect applied once, and a job whose attempts all fail dead-lettered, listed and requeued on
+another API node.
 
 ### Rolling restarts
 
@@ -116,7 +120,9 @@ listings and metadata from a streaming replica:
 
 | Reads from the replica | Always on the primary |
 | --- | --- |
-| `GET /v1/files/{fileId}` (with `fields=metadata` too), `GET /v1/files?parentId=...` (live or trashed children), `GET /v1/trash`, `GET /v1/shared-with-me`, `GET /v1/files/{fileId}/metadata/{namespace}` | Every write; every authorization check (the decision is made before the read, through the authorization port); search (`GET /v1/files?q=...`); versions; everything served by `s3`, `dav`, `mcp`, `sites` and `worker`; any read after the request's own write |
+| `GET /v1/files/{fileId}` (with `fields=metadata` too), `GET /v1/files?parentId=...` (live or trashed children), `GET /v1/trash`, `GET /v1/shared-with-me`, `GET /v1/files/{fileId}/metadata/{namespace}` | Every write; every authorization check (the decision is made before the read, through the authorization port); search (`GET /v1/files?q=...`); versions; everything served by `s3`, `dav`, `mcp`, `sites` and `worker` (except `audit.verify`'s chain reads, below); any read after the request's own write |
+
+The worker's `audit.verify` singleton also reads the audit chains on the replica when `database.replica_url` is set. A run that passes there stands; a failure or an error there is checked again on the primary, so replication lag never raises an audit alert ([periodic verification](../audit.md#periodic-verification)).
 
 Replica sessions are read-only (`default_transaction_read_only`), and the replica is a hot
 standby, so a write sent there by mistake fails rather than diverging. A replica that cannot be
