@@ -47,6 +47,9 @@ Nothing another node needs. Any node may serve any request:
 - **Caches.** The only cache is the ReBAC decision cache. Each node drops affected entries when
   an event commits on any node (the `rustdrive_events` `NOTIFY` bus), within 2 seconds
   ([../authz.md](../authz.md#decision-cache)). There is no metadata cache.
+  `crates/bin/rustdrive/tests/revocation_under_load.rs` revokes a grant through one API node
+  while listing load runs on two, over a live Pyloros: the other node refuses the grantee within
+  2 seconds, and the load meets no 5xx.
 - **Change streams.** `GET /v1/changes/watch` resumes on another node with `Last-Event-ID`.
 - **WebDAV locks and S3 multipart uploads** are rows, so any `dav` or `s3` node continues them.
 
