@@ -10,6 +10,7 @@
 - [ ] 1.6 Verify the shipped decision-cache invalidator across API pods under load; no metadata cache is added (S6); verify that a permission removed on pod B is denied on pod A within 2 s while the listing scenario runs
 - [ ] 1.7 Extend the shipped graceful shutdown to every role through the observability listener's readiness (S10); verify a rolling restart of API pods under load produces no 5xx
 - [x] 1.8 Document the multi-node topology and failover behavior in `docs/ops/scaling.md`
+- [ ] 1.9 Switch the `audit.verify` chain reads (`wiring/audit_verify.rs`, S14) to the read pool (`begin_read`); its progress writes and `audit.verify_failed` events stay on the primary; verify a run against the 2 s delayed replica still verifies every chain
 
 ## 2. Blob GC
 
