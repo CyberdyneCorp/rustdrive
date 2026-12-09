@@ -95,6 +95,11 @@ async fn migrated_db() -> Option<TestDb> {
     Some(db)
 }
 
+/// The versions of this stream among `applied`: later phases add migrations of their own.
+fn rekey_of(applied: Vec<i64>) -> Vec<i64> {
+    applied.into_iter().filter(|v| REKEY.contains(v)).collect()
+}
+
 /// The embedded migrations below `version`: the schema an earlier release left.
 fn migrator_before(version: i64) -> Migrator {
     let kept = MIGRATOR.iter().filter(|m| m.version < version).cloned();
@@ -202,7 +207,7 @@ async fn the_rekey_applies_over_phase_7_data_and_a_second_run_applies_nothing() 
     let waiting = insert_event(&db, b, None, true).await.unwrap();
     insert_event(&db, b, None, false).await.unwrap();
 
-    assert_eq!(db.migrate().await.unwrap(), REKEY);
+    assert_eq!(rekey_of(db.migrate().await.unwrap()), REKEY);
     assert_eq!(db.migrate().await.unwrap(), [] as [i64; 0], "a second run");
     assert!(db.status().await.unwrap().is_current());
 
@@ -268,7 +273,7 @@ async fn an_interrupted_concurrent_build_is_rebuilt_before_the_key_swap() {
         sqlx::query(sql).execute(db.pool()).await.unwrap();
     }
 
-    assert_eq!(db.migrate().await.unwrap(), REKEY[1..]);
+    assert_eq!(rekey_of(db.migrate().await.unwrap()), REKEY[1..]);
     let invalid = strings(
         &db,
         "SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
@@ -315,7 +320,7 @@ async fn a_held_events_lock_fails_the_key_swap_instead_of_queueing_and_a_retry_a
     // new `rustdrive migrate` process: here, a new pool after closing the old one.
     db.pool().close().await;
     let retry = connect(&db.url);
-    assert_eq!(retry.migrate().await.unwrap(), REKEY[2..]);
+    assert_eq!(rekey_of(retry.migrate().await.unwrap()), REKEY[2..]);
     assert!(retry.status().await.unwrap().is_current());
 }
 
