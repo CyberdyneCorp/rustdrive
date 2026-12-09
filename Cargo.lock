@@ -4872,7 +4872,9 @@ dependencies = [
  "http-body-util",
  "opentelemetry",
  "opentelemetry-otlp",
+ "opentelemetry-proto",
  "opentelemetry_sdk",
+ "prost",
  "reqwest",
  "rustdrive-application",
  "rustdrive-arweave",
@@ -4947,6 +4949,7 @@ dependencies = [
  "thiserror",
  "time",
  "tokio",
+ "tracing",
  "uuid",
  "zeroize",
 ]
@@ -5132,6 +5135,8 @@ dependencies = [
  "rustdrive-hooks-protocol",
  "serde_json",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
