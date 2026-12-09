@@ -110,6 +110,28 @@ class KubeFaultsTest(unittest.TestCase):
         self.assertIn(events[0]["node"], ("kind-worker", "kind-worker3"))
         self.assertEqual(state["log"], [f"pause {events[0]['node']}", f"unpause {events[0]['node']}"])
 
+    def test_the_rollout_restarts_the_api_deployment_and_waits_for_it(self):
+        events, state = self.run_fault("rollout")
+        event = events[0]
+        self.assertEqual((event["fault"], event["ok"]), ("rollout-api", True))
+        self.assertEqual(event["deployment"], "deployment.apps/rustdrive-api")
+        self.assertEqual(state["log"], ["rollout restart deployment.apps/rustdrive-api"])
+        api = [p["name"] for p in state["pods"] if p["labels"].get("app.kubernetes.io/component") == "api"]
+        self.assertEqual(sorted(api), ["rustdrive-api-a-r", "rustdrive-api-b-r"])
+
+    def test_a_rollout_that_does_not_complete_fails_the_fault(self):
+        state = cluster()
+        state["rollout_stuck"] = True
+        events, _ = self.run_fault("rollout", state)
+        self.assertEqual((events[0]["fault"], events[0]["ok"]), ("rollout-api", False))
+
+    def test_without_a_deployment_the_rollout_fails_and_restarts_nothing(self):
+        state = cluster()
+        del state["replicas"]["api"]
+        events, after = self.run_fault("rollout", state)
+        self.assertEqual((events[0]["fault"], events[0]["ok"]), ("rollout-api", False))
+        self.assertEqual(after["log"], [])
+
     def test_no_eligible_node_fails_the_partition_and_pauses_nothing(self):
         state = cluster()
         state["pods"].append(pod("vault-0", None, "10.0.1.9", "kind-worker", {"app.kubernetes.io/name": "vault"}))

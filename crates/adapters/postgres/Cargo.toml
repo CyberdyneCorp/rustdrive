@@ -26,7 +26,10 @@ uuid.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+metrics.workspace = true
 bytes.workspace = true
+# Signs real checkpoints for the `audit.verify` test (tests/audit_verify.rs).
+ed25519-dalek.workspace = true
 futures.workspace = true
 metrics-exporter-prometheus.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }

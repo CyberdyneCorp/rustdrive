@@ -99,7 +99,7 @@ renders the reference topology unchanged (update with `helm unittest -u` after a
                 failureThreshold: 3
                 httpGet:
                   path: /healthz
-                  port: http
+                  port: metrics
                 periodSeconds: 10
               name: rustdrive
               ports:
@@ -113,8 +113,9 @@ renders the reference topology unchanged (update with `helm unittest -u` after a
                 failureThreshold: 2
                 httpGet:
                   path: /readyz
-                  port: http
+                  port: metrics
                 periodSeconds: 5
+                timeoutSeconds: 3
               resources:
                 limits:
                   memory: 768Mi
@@ -232,18 +233,23 @@ renders the reference topology unchanged (update with `helm unittest -u` after a
                   sleep:
                     seconds: 5
               livenessProbe:
-                periodSeconds: 10
-                tcpSocket:
+                failureThreshold: 3
+                httpGet:
+                  path: /healthz
                   port: metrics
+                periodSeconds: 10
               name: rustdrive
               ports:
                 - containerPort: 9464
                   name: metrics
                   protocol: TCP
               readinessProbe:
-                periodSeconds: 5
-                tcpSocket:
+                failureThreshold: 2
+                httpGet:
+                  path: /readyz
                   port: metrics
+                periodSeconds: 5
+                timeoutSeconds: 3
               resources:
                 limits:
                   memory: 768Mi

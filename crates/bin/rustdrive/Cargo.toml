@@ -20,6 +20,8 @@ anyhow.workspace = true
 async-trait.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 figment = { workspace = true, features = ["toml", "env"] }
+# Phase 7: counters recorded in wiring (the exporter is rustdrive-http's).
+metrics.workspace = true
 rustdrive-application.workspace = true
 rustdrive-arweave.workspace = true
 rustdrive-auth-pyloros.workspace = true
@@ -70,6 +72,7 @@ futures.workspace = true
 http-body-util.workspace = true
 # The worker's singleton-held gauge test records into a local Prometheus recorder.
 metrics.workspace = true
+# Renders what the wiring's metric tests record.
 metrics-exporter-prometheus.workspace = true
 reqwest.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }

@@ -10,6 +10,8 @@
 //!   reports the first sequence that fails.
 //! - [`admin`]: the list, export and verify use cases behind `drive.admin.audit`.
 //! - [`anchors`]: verification of checkpoint anchors on Arweave (phase 6, decision C14).
+//! - [`periodic`]: the `audit.verify` singleton, verifying every chain incrementally (phase 7,
+//!   decision S14).
 //!
 //! Which actions are audited is decided where events are written: kinds whose
 //! [`EventKind::always_audited`](rustdrive_domain::EventKind::always_audited) is set, plus
@@ -19,6 +21,7 @@ pub mod admin;
 pub mod anchors;
 pub mod chain;
 pub mod checkpoint;
+pub mod periodic;
 pub mod verify;
 pub mod writer;
 
@@ -27,5 +30,9 @@ mod tests;
 
 pub use anchors::{AnchorReport, AnchorStatus};
 pub use checkpoint::CheckpointPolicy;
+pub use periodic::{
+    AuditVerifyProgress, Broken, FailureReason, PeriodicVerify, PeriodicVerifyPorts,
+    VerifyFailures, VerifyProgress, VerifyStatus,
+};
 pub use verify::{VerifyPolicy, VerifyReport, verify_chain};
 pub use writer::{AuditWriter, DEFAULT_BATCH, TickReport, WRITER_LOCK, WriterSettings};

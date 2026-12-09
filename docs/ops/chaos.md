@@ -12,6 +12,7 @@ While k6's mixed scenario (listings, downloads and small uploads) and the upload
 | `worker` | The same on a random worker pod | As above |
 | `leader` | The same on the worker pod holding the `audit.writer` lock | Another worker holds the lock within `CHAOS_TAKEOVER_SECONDS` (30, decision S3), and the Deployment recovers |
 | `rustfs` | The same on a random RustFS pod (`CHAOS_RUSTFS_SELECTOR`) | The StatefulSet's pod is back (a new UID under the same name) |
+| `rollout` | `kubectl rollout restart` of the API Deployment | `kubectl rollout status` reports it complete within `CHAOS_RECOVERY_SECONDS` |
 | `partition` | `docker pause` on a kind node container for `CHAOS_PARTITION_SECONDS` (45), then `docker unpause` | Every API and worker replica is ready again. The node runs a worker pod and no dependency (Postgres, Vault, the test issuer, the chaos client); RustFS pods may share it |
 
 The faults are `CHAOS_FAULTS` (default `api worker leader rustfs`; the nightly run adds `partition`). A fault may be named twice: the gate's run kills the `audit.writer` holder twice (`api worker leader rustfs leader partition`).
@@ -23,6 +24,10 @@ After the load ends, the run passes only if all five verdicts pass:
 - **Audit chains** (`audit`). `rustdrive admin audit verify --tenant <org>` passes for every tenant (listed from `tenants` with `psql`), run inside an API pod with its own configuration.
 - **Faults** (`faults`). Every injected fault passed as in the table, under the mixed load: a fault whose turn comes after the load ended (slow recoveries before it) is not injected and fails with `under_load: false`.
 - **Error budget** (`budget`). Failed requests are at most 0.1% of requests. A failure is a 5xx answer or no answer at all: the client reaches the pods through a ClusterIP Service with no proxy in between, so a request a killed pod drops ends as a connection reset, never as a 5xx. The requests are k6's (k6 does not retry) plus the ledger's. k6's failures are its failed checks (every request checks its status; a download cut mid-body fails a second check, so the count errs high), and never fewer than its 5xx answers; the ledger's are its final 5xx and network failures, where an attempt that was retried counts neither as a request nor as a failure. `budget.json` lists the parts (`http_5xx`, `k6_failed_checks`, `ledger_network_failures`).
+
+### Rolling restart
+
+`run.sh restart` (task 1.7) runs k6's mixed scenario alone for `CHAOS_RESTART_LOAD` (`4m`, the profile's load otherwise) and, after `CHAOS_WARMUP_SECONDS` and only while that load still runs, the `rollout` fault: `kubectl rollout restart` of the API Deployment, waiting for `kubectl rollout status` within `CHAOS_RECOVERY_SECONDS`; a `load-outlasted-rollout` event records whether the load still ran once the rollout completed. The chart rolls one pod at a time; each old pod sleeps in `preStop` while its endpoints are removed, then answers `/readyz` 503 on the metrics port and drains (decision S10). The run passes only when the rollout completed under load and k6 saw **no failed request at all**: no 5xx and no failed check. A request a stopping pod drops ends as a connection reset (status 0, no proxy in between), never as a 5xx, and fails its status check, so a broken drain fails the run; `restart/restart.json` lists both counts. The `rollout` fault can join `CHAOS_FAULTS` of a chaos run as well, where only the error budget applies.
 
 ### Finding the `audit.writer` holder
 
@@ -55,6 +60,7 @@ export CHAOS_RUSTDRIVE=.compat/scale/rustdrive  # the image's /usr/local/bin/rus
 loadtest/chaos/run.sh up                # client pod, tools, seed
 loadtest/chaos/run.sh scenario listing  # optional: a k6 scenario with the profile's thresholds
 loadtest/chaos/run.sh chaos
+loadtest/chaos/run.sh restart        # optional: a rolling restart of the API under load
 loadtest/chaos/run.sh down
 ```
 
@@ -67,6 +73,7 @@ loadtest/chaos/run.sh down
 | `CHAOS_PROFILE` | `loadtest/thresholds/kind.json` | The load profile and thresholds |
 | `CHAOS_PARTS` | `2` | k6 processes sharing the load |
 | `CHAOS_FAULTS` | `api worker leader rustfs` | The faults, in order |
+| `CHAOS_RESTART_LOAD` | `4m` | How long `run.sh restart` runs the mixed scenario |
 | `CHAOS_RUSTFS_SELECTOR` | `app.kubernetes.io/name=rustfs` | RustFS pods |
 | `CHAOS_DATABASE_SECRET`, `CHAOS_DATABASE_KEY` | `rustdrive-database`, `url` | The Secret the `psql` container connects with |
 | `CHAOS_WARMUP_SECONDS` | `60` | Load before the first fault |
@@ -98,7 +105,7 @@ python3 -m unittest discover -s loadtest/chaos -p 'test_*.py'
 
 ## Reports
 
-`CHAOS_OUT` holds `chaos-report.json` (every verdict and `passed`), the verdicts (`ledger-verify.json`, `webhooks.json`, `audit.json`, `faults.json`, `budget.json`), the inputs they came from (`ledger.jsonl`, `ledger-stats.json`, `timeline.jsonl`, `audit.tsv` and `audit.txt`, `mixed.json` and each k6 process's report and log) and the k6 scenario reports of `run.sh scenario`. `run.sh chaos` prints a summary and exits nonzero when the run failed:
+`CHAOS_OUT` holds `chaos-report.json` (every verdict and `passed`), the verdicts (`ledger-verify.json`, `webhooks.json`, `audit.json`, `faults.json`, `budget.json`), the inputs they came from (`ledger.jsonl`, `ledger-stats.json`, `timeline.jsonl`, `audit.tsv` and `audit.txt`, `mixed.json` and each k6 process's report and log) and the k6 scenario reports of `run.sh scenario`; `run.sh restart` writes `restart/` (`restart.json`, its `mixed.json` and timeline) and exits nonzero when the restart answered a 5xx. `run.sh chaos` prints a summary and exits nonzero when the run failed:
 
 ```text
 chaos run: FAILED
@@ -111,7 +118,7 @@ chaos run: FAILED
 
 ## The nightly run
 
-`.github/workflows/scale.yml` runs at 01:43 UTC and on demand (`faults` and `upload_bytes` inputs). It builds the runtime and test-tools images, starts kind with `scripts/kind_up.sh` (cluster `rustdrive-p7-scale`), installs the chart, runs the listing and download scenarios with the kind thresholds, a 1 GiB resumable upload that starts on one API pod, which is force-deleted mid-chunk, and finishes on another (`resumable_5gb.rs` through two `kubectl port-forward`s), and the chaos run with all five faults. Every report is in the `scale-reports` artifact, and the step summary lists each step's outcome and the chaos verdicts, so a red run names the step that failed. The cluster is deleted at the end (`scripts/kind_down.sh`). The nightly cluster always runs the `postgres` authorization backend (`ci/reference.yaml`; kind has no Pyloros, and the `PYLOROS_READ_TOKEN` secret is not read), and the summary prints the backend read from the release.
+`.github/workflows/scale.yml` runs at 01:43 UTC and on demand (`faults` and `upload_bytes` inputs). It builds the runtime and test-tools images, starts kind with `scripts/kind_up.sh` (cluster `rustdrive-p7-scale`), installs the chart, runs the listing and download scenarios with the kind thresholds, a 1 GiB resumable upload that starts on one API pod, which is force-deleted mid-chunk, and finishes on another (`resumable_5gb.rs` through two `kubectl port-forward`s), the rolling restart (`run.sh restart`), and the chaos run with all five faults. Every report is in the `scale-reports` artifact, and the step summary lists each step's outcome and the chaos verdicts, so a red run names the step that failed. The cluster is deleted at the end (`scripts/kind_down.sh`). The nightly cluster always runs the `postgres` authorization backend (`ci/reference.yaml`; kind has no Pyloros, and the `PYLOROS_READ_TOKEN` secret is not read), and the summary prints the backend read from the release.
 
 On pull requests that touch the harness, the same workflow runs only its `harness` job: the unit tests and `shellcheck`.
 

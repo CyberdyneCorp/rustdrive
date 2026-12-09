@@ -35,6 +35,8 @@ One binary runs every role. Each node is stateless, so roles scale independently
 | `hooks` | Available, in progress (phase 5) | The WebAssembly sandbox for upload hooks on `hooks.listen`. It needs only `hooks.*` (no database, blob store, KMS or identity) and refuses to start without `hooks.token`. Until the runtime lands every request is refused. Without a reachable hooks role, an upload that a pre-commit hook is bound to is rejected unless the binding fails open; uploads without bindings are unaffected |
 | `sites` | Available, in progress (phase 6) | Folders published as static websites at `<slug>.<sites.domain>` on `sites.listen`, with `/healthz` and `/readyz`. It needs `database.*`, `blob.*` and `kms.*` but no identity or authorization settings, and refuses to start without `sites.domain` or when it shares a registrable domain with an app host. It never sets cookies; serve it from a registrable domain other than the app's (see [Sites](#sites)) |
 
+Every role also serves `/metrics`, `/healthz` and `/readyz` on `observability.metrics_addr` (see [Health and readiness](#health-and-readiness)).
+
 An unknown role, an empty list, or a role from a later phase stops the process before it binds any port.
 
 ## Configuration
@@ -148,7 +150,7 @@ A secret written into the TOML file stops the process with an error. Secrets are
 | `virus_scan.max_stream_bytes` | `1073741824` | | `clamav`: largest content sent to clamd (1 GiB); a larger file stays quarantined. Keep it at most clamd's `StreamMaxLength`; startup fails when it is below `file_requests.max_file_bytes`. See [Virus scanning](#virus-scanning) |
 | `virus_scan.allow_fake` | `false` | | Accepts `virus_scan.backend = "fake"`. Development and tests only: in production it would release malware from quarantine. The worker logs a warning at startup while it is in use |
 | `virus_scan.quarantine_max_age_hours` | `72` | | Age at which the `virus_scan.sweep` singleton deletes an upload that is still quarantined (its scan job dead-lettered and not requeued); at least 1 |
-| `observability.metrics_addr` | `127.0.0.1:9464` | | Address of the Prometheus `/metrics` listener, served by every role |
+| `observability.metrics_addr` | `127.0.0.1:9464` | | Address of the observability listener, served by every role: Prometheus `/metrics`, `/healthz` and `/readyz` |
 | `observability.otlp_endpoint` | | | OpenTelemetry collector that receives traces over OTLP/HTTP with protobuf (`http://otel-collector:4318`; gRPC is not supported). Unset, no traces are exported. Must be an `http://` or `https://` URL |
 | `observability.trace_sample_ratio` | `0.1` | | Share of new traces that are sampled, from `0` to `1`. A request that arrives with a sampled `traceparent` from a trusted proxy keeps the caller's decision, so a trusted proxy must drop or overwrite a client's `traceparent` ([observability](ops/observability.md#how-a-trace-crosses-roles)) |
 | `observability.service_namespace` | `rustdrive` | | `service.namespace` of exported traces; `service.name` is the role. Must not be blank |
@@ -221,14 +223,33 @@ A secret written into the TOML file stops the process with an error. Secrets are
 
 ## Health and readiness
 
-Both endpoints are unauthenticated and served by the api role.
+Both endpoints are unauthenticated. Every role serves them on the observability listener (`observability.metrics_addr`, next to `/metrics`), checking the dependencies of every role the process runs, each once; orchestrators should probe there (the Helm chart does). The api, mcp and sites roles also serve them on their own listener, checking that role's dependencies only. The observability listener starts once every role listens.
 
 | Endpoint | Answers |
 | --- | --- |
 | `GET /healthz` | `200 {"status":"alive"}` while the process runs |
-| `GET /readyz` | `200` when every dependency is ready; `503` with `"failing": [...]` naming each failing dependency; `503 {"status":"draining"}` during shutdown |
+| `GET /readyz` | `200` when every gating dependency is ready; `503` with `"failing": [...]` naming each failing one; `503 {"status":"draining"}` from the stop signal until the process exits (see [Shutdown](#shutdown)). A failing dependency that does not gate (`hooks`) is listed in `"degraded": [...]` with the status unchanged |
 
-Dependencies checked by the api role: `database` (reachable and schema current), `blob_store` (bucket reachable with the configured credentials), `identity_provider` (Pyloros discovery document names the configured issuer), and with `ipfs.mode` `sidecar` also `ipfs` (fails once more than one worker node has heartbeated within 60 s for 30 s in a row, so a brief overlap while a worker is replaced does not take the api out of rotation; the log names IPFS Cluster). With `ipfs.mode` other than `off`, every worker records a heartbeat every 15 s keyed by its node ID (the `HOSTNAME` environment variable, else its worker ID, so worker processes sharing one host and its Kubo count once). In `sidecar` mode a worker runs no IPFS work (the `ipfs.pin`, `ipfs.unpin`, `site.build` and `site.unpublish` jobs, the `ipfs.orphan_sweep` and `sites.ipns_republish` singletons) until its first beat finds it the only worker, and holds that work back, logging the same error, whenever another worker is seen; its other jobs keep running. The row stays while the worker drains and is removed after a clean stop. Sidecar mode means one worker: deploy it with a stop-before-start strategy (Kubernetes `Recreate`, not a surge rollout) and a stable `HOSTNAME` (systemd units must set it), since a restart under a new node ID counts as a second worker until the old row is 60 s old. Responses never include versions, hostnames or error details; those go to the logs.
+Dependencies checked, by role (each probe is bounded by `api.probe_timeout_ms`):
+
+| Role | Dependencies |
+| --- | --- |
+| `api`, `mcp` | `database`, `blob_store`, `identity_provider`, `kms`, `hooks` |
+| `s3`, `dav` | `database`, `blob_store`, `identity_provider` (only with `identity.issuer` set; access keys and app passwords need no issuer), `kms`, `hooks` |
+| `worker` | `database`, `blob_store`, `kms`, `hooks`, `ipfs` |
+| `sites` | `database`, `blob_store`, `kms` |
+| `hooks` | none: a running process is ready |
+
+- `database`: reachable and schema current.
+- `blob_store`: bucket reachable with the configured credentials.
+- `identity_provider`: the Pyloros discovery document names the configured issuer.
+- `kms`: the KMS returns random bytes (Vault: `transit/random`, which the documented policy allows); an unusable KMS configuration fails it. Every upload and download decrypts or encrypts through it, so it gates every role that serves or processes content.
+- `hooks`: only with `hooks.endpoint` set; the hooks role accepts a TCP connection there. It is reported but does not gate readiness: without the hooks role only uploads bound to a fail-closed pre-commit hook are refused, and gating on it would take every caller out of rotation at once.
+- `ipfs`: only with `ipfs.mode` other than `off`, on workers; fails exactly while the worker holds its IPFS work back (below): until its first heartbeat clears it and, in `sidecar` mode, while another worker node has heartbeated within 60 s (the log names IPFS Cluster).
+
+Every check also sets the gauge `rustdrive_ready{dependency}` (1 ready, 0 not) on `/metrics`; the observability listener re-runs its checks every 15 s, so the gauge stays current where nothing polls `/readyz`.
+
+With `ipfs.mode` other than `off`, every worker records a heartbeat every 15 s keyed by its node ID (the `HOSTNAME` environment variable, else its worker ID, so worker processes sharing one host and its Kubo count once). In `sidecar` mode a worker runs no IPFS work (the `ipfs.pin`, `ipfs.unpin`, `site.build` and `site.unpublish` jobs, the `ipfs.orphan_sweep` and `sites.ipns_republish` singletons) until its first beat finds it the only worker, and holds that work back, logging the same error, whenever another worker is seen; its other jobs keep running. The row stays while the worker drains and is removed after a clean stop. Sidecar mode means one worker: deploy it with a stop-before-start strategy (Kubernetes `Recreate`, not a surge rollout; the Helm chart renders `Recreate` for the worker in this mode) and a stable `HOSTNAME` (systemd units must set it), since a restart under a new node ID counts as a second worker until the old row is 60 s old. Responses never include versions, hostnames or error details; those go to the logs.
 
 ## Metrics
 
@@ -260,10 +281,10 @@ Create the database with a UTF-8 collation (`en_US.UTF-8` or similar; the defaul
 
 On SIGTERM or SIGINT:
 
-1. `/readyz` answers 503 at once.
-2. Listeners keep serving for `shutdown.readiness_grace_seconds`, so load balancers stop sending traffic.
+1. `/readyz` answers 503 at once, for every role (on the observability listener and on the api, mcp and sites listeners).
+2. Listeners keep serving for `shutdown.readiness_grace_seconds`, so load balancers stop sending traffic. With the Helm chart, a pod first sleeps in `preStop` for the same time, so its endpoints are removed before the process sees the signal and a rolling restart sends no new request to a stopping pod (checked by the chaos harness's `rollout` fault, [chaos.md](ops/chaos.md)).
 3. Listeners stop accepting; in-flight requests get up to `shutdown.drain_seconds` to finish. Open change streams (`GET /v1/changes/watch`) end at this point instead of holding the drain; clients reconnect to another node with `Last-Event-ID`.
-4. The process exits with status 0, or 1 if the drain period ran out.
+4. The process exits with status 0, or 1 if the drain period ran out. The observability listener (`/metrics`, `/healthz`, `/readyz` at 503) serves until then.
 
 ## Logs
 
@@ -319,7 +340,7 @@ Worker nodes (`--role worker`) run durable jobs from the `jobs` table and the pe
 - **Relationship delivery.** The `rebac.outbox_relay` singleton (every second, only with a ReBAC backend) retries relationship writes the request path could not deliver, the `rebac.backfill` singleton (every 5 minutes) enqueues the relationships of phase-1 data, resumably, and the `rebac.outbox_prune` singleton (hourly) deletes delivered and cancelled entries after 7 days ([relationship delivery](authz.md#relationship-delivery-outbox)). Alert on the relay's `singleton tick failed` warning: it means Pyloros rejected batches, now `failed` in `relationship_outbox`, which an operator must look at. Switching `authz.backend` from `postgres` to `pyloros` delivers a backlog first; see the same section for how long that takes.
 - **Protocol cleanup (phase 4a).** The `dav.lock_sweep` singleton (every 5 minutes) deletes expired WebDAV locks; expired locks are already ignored when read, so it only bounds the table. The `s3.multipart_expiry` singleton (every 15 minutes) aborts S3 multipart uploads older than `s3.multipart_expiry_hours` and deletes their staged parts. It also deletes the staged objects of parts whose rows went another way: a trigger records every deleted part (`s3_multipart_orphans`), including those dropped when a bucket's root folder is deleted for good, and the singleton deletes each recorded object, then the record. Both run on every worker and count among the singletons in the `database.lock_connections` sizing above: two more held connections.
 - **Decentralized storage and publishing (phase 6).** The job kinds `ipfs.pin`, `ipfs.unpin`, `arweave.upload`, `arweave.poll`, `audit.anchor`, `site.build` and `site.unpublish` and the singletons `ipfs.orphan_sweep` (hourly), `audit.anchor_scan` (every minute), `sites.ipns_republish` (every 12 hours) and `confirmations.purge` (hourly; deletes confirmation tokens a day past expiry) are registered on every worker. `ipfs.pin`, `ipfs.unpin` and `ipfs.orphan_sweep` run as described in [IPFS storage](storage/ipfs.md) (cluster-wide cap 4 on each job kind); until the other streams land their jobs are retried and their singletons do nothing, except `confirmations.purge`. The four singletons count among the `database.lock_connections` sizing above.
-- **Scale and operations (phase 7).** The singletons `blob.gc` (every 5 minutes), `blob.reconcile` (every 6 hours) and `audit.verify` (every 15 minutes) are registered on every worker and count among the `database.lock_connections` sizing. Until their streams land they do nothing, whatever `gc.mode` says.
+- **Scale and operations (phase 7).** The singletons `blob.gc` (every 5 minutes), `blob.reconcile` (every 6 hours) and `audit.verify` (every 15 minutes) are registered on every worker and count among the `database.lock_connections` sizing. The two GC singletons follow `gc.mode` and keep blobs that phase-6 copies still need ([blob GC](ops/gc.md)). `audit.verify` verifies every tenant's audit chain from where its last run stopped and counts failures in `rustdrive_audit_verify_failures_total{reason}` ([periodic verification](audit.md#periodic-verification)).
 - **Shutdown.** On a stop signal a worker claims nothing more, lets running jobs and ticks finish within `shutdown.drain_seconds`, and releases its singleton locks. A job cut off by the drain deadline is picked up by another worker after its lease expires.
 
 ## Event bus

@@ -162,6 +162,26 @@ impl Cluster {
         node
     }
 
+    /// Starts a node with `roles` and `env` on top of the cluster's settings, without waiting:
+    /// [`Node::readiness`] answers on its observability listener whatever its roles.
+    pub fn spawn(&self, roles: &str, env: &[(&str, String)]) -> Node {
+        let port = free_port();
+        let metrics = format!("127.0.0.1:{}", free_port());
+        let child = self
+            .command(&["serve", "--role", roles])
+            .env("RUSTDRIVE_API__LISTEN", format!("127.0.0.1:{port}"))
+            .env("RUSTDRIVE_OBSERVABILITY__METRICS_ADDR", &metrics)
+            .envs(env.iter().map(|(k, v)| (k, v)))
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn rustdrive");
+        Node {
+            child,
+            port,
+            metrics,
+        }
+    }
+
     /// Runs a one-shot command (`admin ...`, say) with the cluster's configuration.
     pub fn run(&self, args: &[&str]) -> std::process::Output {
         self.command(args).output().expect("run rustdrive")
@@ -231,6 +251,55 @@ impl Node {
     pub fn kill(&mut self) {
         self.child.kill().expect("kill node");
         self.child.wait().expect("reap node");
+    }
+
+    /// Sends SIGTERM: the node drains and exits.
+    pub fn terminate(&self) {
+        let status = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .expect("run kill");
+        assert!(status.success(), "kill -TERM");
+    }
+
+    /// Waits for the node to exit and returns its status.
+    pub fn wait_exit(&mut self) -> std::process::ExitStatus {
+        self.child.wait().expect("wait for node")
+    }
+
+    /// `GET <path>` on the observability listener (`/readyz`, `/healthz`, `/metrics`): the
+    /// status and body, or `None` while nothing answers.
+    pub async fn observe(&self, path: &str) -> Option<(u16, String)> {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("HTTP client");
+        let response = client
+            .get(format!("http://{}{path}", self.metrics))
+            .send()
+            .await
+            .ok()?;
+        let status = response.status().as_u16();
+        Some((status, response.text().await.ok()?))
+    }
+
+    /// Waits until the observability listener's `/readyz` answers `status`, and returns the
+    /// body.
+    pub async fn readiness(&self, status: u16, within: Duration) -> String {
+        let start = Instant::now();
+        loop {
+            if let Some((got, body)) = self.observe("/readyz").await
+                && got == status
+            {
+                return body;
+            }
+            assert!(
+                start.elapsed() < within,
+                "/readyz of the node on {} never answered {status}",
+                self.metrics
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// `rustdrive_upload_bytes_total` of this node, over every interface: request-body bytes

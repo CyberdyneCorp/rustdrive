@@ -48,11 +48,19 @@ Logs SHALL be JSON with timestamp, level, role, node, tenant ID, trace ID and re
 - **THEN** it SHALL send no error reports and export no traces
 
 ### Requirement: Periodic audit verification
-The system SHALL verify every tenant's audit chain periodically on one node at a time, continuing from the last verified entry. A failure SHALL increment a failure metric by reason and write an audited event naming the tenant and the failing sequence that never appears in the change feed.
+The system SHALL verify every tenant's audit chain periodically on one node at a time, continuing from the last verified entry, which a signed checkpoint SHALL back. It SHALL also verify every chain from its first entry on a new holder's first run and at least once every 24 hours. A failure SHALL increment a failure metric by reason and write an audited event naming the tenant and the failing sequence that never appears in the change feed.
 
 #### Scenario: Tampered chain detected
-- **WHEN** an audit entry is altered in the database
+- **WHEN** an audit entry at or after the last verified entry is altered in the database
 - **THEN** the next periodic verification SHALL count a failure and record an `audit.verify_failed` event for the tenant
+
+#### Scenario: Tampering before the last verified entry detected
+- **WHEN** an audit entry before the last verified entry is altered in the database
+- **THEN** the next full verification, within 24 hours, SHALL count a failure and record an `audit.verify_failed` event for the tenant
+
+#### Scenario: Forged position detected
+- **WHEN** the recorded position is moved to an entry no trusted checkpoint signs
+- **THEN** the next periodic verification SHALL count a failure
 
 ### Requirement: Dashboards and alerts
 The project SHALL ship dashboards for the API, workers, storage throughput, ReBAC and job queue, and alert rules for: p99 listing latency above 150 ms, job dead letters, webhook auto-disables, audit verify failures, leader lease loss lasting more than 60 seconds, GC missing objects and readiness failures.

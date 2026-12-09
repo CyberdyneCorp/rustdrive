@@ -88,7 +88,7 @@ role, both ingresses, autoscaling) are complete examples.
 | `config` | Non-secret settings by section, exactly as in the TOML file: rendered into the `<release>-config` ConfigMap as `RUSTDRIVE_<SECTION>__<KEY>` variables. Lists are rendered as JSON, numbers exactly, `null` leaves a setting at its default |
 | `configToml` | Optional TOML file for settings no variable can name, such as `[jobs.kinds."trash.purge"]`; mounted at `/etc/rustdrive/rustdrive.toml` (`RUSTDRIVE_CONFIG`). Variables override it, and the binary refuses secrets in it |
 | `secrets` | `<setting>: {secretName, key}` for each secret setting; mounted read-only under `/var/run/secrets/rustdrive/<setting>` and passed as `RUSTDRIVE_<SETTING>_FILE` |
-| `roles.<role>` | `enabled`, `replicas`, `port` (not for `worker`), `resources`, `autoscaling`, `pdb`, `readinessProbe`, `livenessProbe`, `podAnnotations`, `nodeSelector`, `tolerations`, `affinity`, `extraEnv` |
+| `roles.<role>` | `enabled`, `replicas`, `port` (not for `worker`), `resources`, `autoscaling`, `pdb`, `readinessProbe`, `livenessProbe`, `strategy`, `podAnnotations`, `nodeSelector`, `tolerations`, `affinity`, `extraEnv` |
 | `roles.hooks.networkPolicy` | `callers` (roles allowed to reach the hooks port; default every role that commits uploads: api, s3, dav, mcp, worker) and `metricsFrom` (peers allowed on the metrics port) |
 | `migrations` | The migrate hook Job: `enabled`, `backoffLimit`, `activeDeadlineSeconds`, `resources` |
 | `ingress` | `enabled`, `className`, `annotations`, `app.tlsSecretName`, `app.defaultBackend`, `sites.tlsSecretName` (a wildcard certificate) |
@@ -186,14 +186,22 @@ fails. Migrations are forward-only. The Deployments then roll one pod at a time
 first sleeps in `preStop` for `shutdown.readiness_grace_seconds` (so endpoints drop it), then
 serves `/readyz` 503 for the same grace, then drains for at most `shutdown.drain_seconds`.
 `terminationGracePeriodSeconds` is twice the grace plus the drain plus 10 s. A
-PodDisruptionBudget per role (`maxUnavailable: 1`) keeps node drains to one pod at a time. A
+PodDisruptionBudget per role (`maxUnavailable: 1`) keeps node drains to one pod at a time.
+`roles.<role>.strategy` replaces a role's Deployment strategy. With `config.ipfs.mode: sidecar`
+the worker is rendered with `Recreate` (one sidecar worker at a time, phase-6 decision C7: a
+surged worker would hold its IPFS work and stay unready, so the rollout would never finish), and
+rendering fails if `roles.worker.strategy` asks for anything else. A
 change of `config` or `configToml` changes each pod's `checksum/config` annotation and rolls the
 pods.
 
-Probes: the api and mcp roles answer `/readyz` and `/healthz` on their listener; the other roles
-are probed by TCP (s3, dav, sites and hooks on their port, the worker on the metrics port) until
-every role serves readiness on the metrics listener (phase-7 W2-HEALTH, which then changes the
-probe values).
+Probes: every role is probed on the metrics port (`ports.metrics`), which serves `/healthz` and
+`/readyz` for every role of the process (decision S10). `/readyz` checks the role's dependencies
+by name (see [operations.md](../operations.md#health-and-readiness)) and answers 503 from the
+stop signal on, so a stopping pod of any role leaves its Service before it stops accepting.
+Readiness probes allow 3 s (`timeoutSeconds`), above `api.probe_timeout_ms`, so a slow dependency
+shows up as a named 503 rather than a kubelet timeout. Kubelet probes are not subject to the
+hooks NetworkPolicy. The probe objects are plain values
+(`roles.<role>.readinessProbe`, `livenessProbe`) and can be overridden per role.
 
 ## Testing the chart
 

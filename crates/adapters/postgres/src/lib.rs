@@ -13,6 +13,8 @@ mod annotations;
 mod arweave_archives;
 mod audit;
 mod audit_anchors;
+mod audit_verify_progress;
+mod blob_holds;
 mod blobs;
 mod bucket_aliases;
 mod comments;
@@ -64,14 +66,16 @@ mod webhook_deliveries;
 mod webhooks;
 
 pub use audit::PgAuditLog;
+pub use audit_verify_progress::PgAuditVerifyProgress;
+pub use blob_holds::PgBlobHolds;
 mod authz;
 
 pub use authz::PgAuthz;
 pub use db::{Database, DbError, DbSettings, MIGRATOR, SchemaStatus};
 pub use event_bus::PgEventBus;
 pub use ipfs_heartbeats::{
-    HEARTBEAT_INTERVAL, IpfsHeartbeat, IpfsTopologyProbe, PgIpfsHeartbeats, READINESS_GRACE,
-    SEEN_WINDOW, topology_problem,
+    HEARTBEAT_INTERVAL, IpfsHeartbeat, IpfsTopologyProbe, PgIpfsHeartbeats, SEEN_WINDOW,
+    topology_problem,
 };
 pub use rate_limits::PgRateLimiter;
 pub use replica::{POLL_INTERVAL, PgWalPositions, RETRY_AFTER, ReplicaPool};

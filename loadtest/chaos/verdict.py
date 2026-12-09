@@ -3,6 +3,7 @@
 
     verdict.py budget [--k6 SUMMARY.json] --ledger-stats STATS.json [--limit 0.001] --out B.json
     verdict.py timeline --events EVENTS.jsonl --out T.json
+    verdict.py restart --k6 SUMMARY.json --events EVENTS.jsonl --out R.json
     verdict.py audit --results AUDIT.tsv --out A.json
     verdict.py report --out REPORT.json NAME=FILE...
 
@@ -16,6 +17,11 @@
   attempt that was retried counts neither as a request nor as a failure, only its last one does.
 - `timeline`: every fault the harness injected (one JSON line each, with `ok`) went as planned:
   the target was found, killed or paused, and the cluster recovered in time.
+- `restart` (run.sh `restart`, task 1.7): a rolling restart of the API pods under the mixed
+  scenario failed no request at all: no 5xx and no failed check (a request a stopping pod drops
+  ends as a connection reset, status 0, never as a 5xx, since no proxy stands in between; every
+  request checks its status, so it fails a check). The rollout ran and completed while the load
+  still ran (the `load-outlasted-rollout` event), and k6 made requests.
 - `audit`: `rustdrive admin audit verify` passed for every tenant (`org_id<TAB>exit code` lines);
   no tenant at all is a failure.
 - `report`: the named verdicts (each a JSON object with `ok`) in one document, `passed` when all
@@ -57,6 +63,22 @@ def budget(k6: dict | None, ledger: dict, limit: float) -> dict:
 
 def timeline(events: list[dict]) -> dict:
     return {"events": events, "ok": bool(events) and all(event.get("ok") for event in events)}
+
+
+def restart(k6: dict | None, events: list[dict]) -> dict:
+    k6 = k6 or {}
+    requests, http_5xx = k6.get("requests", 0), k6.get("http_5xx", 0)
+    failures = max(http_5xx, k6.get("checks_failed", 0))
+    rolled = any(str(event.get("fault", "")).startswith("rollout-") for event in events)
+    under_load = any(event.get("fault") == "load-outlasted-rollout" for event in events)
+    return {
+        "requests": requests,
+        "http_5xx": http_5xx,
+        "failed_checks": k6.get("checks_failed", 0),
+        "failures": failures,
+        "events": events,
+        "ok": requests > 0 and failures == 0 and rolled and under_load and timeline(events)["ok"],
+    }
 
 
 def audit(rows: list[list[str]]) -> dict:
@@ -103,6 +125,9 @@ def parse_args(argv):
     spending.add_argument("--limit", type=float, default=DEFAULT_LIMIT)
     events = commands.add_parser("timeline")
     events.add_argument("--events", required=True)
+    rolling = commands.add_parser("restart")
+    rolling.add_argument("--k6")
+    rolling.add_argument("--events", required=True)
     chain = commands.add_parser("audit")
     chain.add_argument("--results", required=True)
     summary = commands.add_parser("report")
@@ -115,9 +140,9 @@ def parse_args(argv):
 def verdict_for(args) -> dict:
     if args.command == "budget":
         return budget(read_json(args.k6), read_json(args.ledger_stats), args.limit)
-    if args.command == "timeline":
-        path = Path(args.events)
-        return timeline(read_jsonl(args.events) if path.exists() else [])
+    if args.command in ("timeline", "restart"):
+        events = read_jsonl(args.events) if Path(args.events).exists() else []
+        return timeline(events) if args.command == "timeline" else restart(read_json(args.k6), events)
     if args.command == "audit":
         rows = [line.split("\t") for line in Path(args.results).read_text().splitlines()]
         return audit(rows)

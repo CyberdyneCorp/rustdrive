@@ -5,11 +5,9 @@
 //! refuses to start when `sites.domain` shares a registrable domain with an app host.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use rustdrive_application::HealthProbe;
 use rustdrive_application::content::ContentKeys;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::usecases::sites::serve::SiteServer;
@@ -20,11 +18,12 @@ use rustdrive_sites::SitesState;
 use crate::config::Config;
 use crate::wiring;
 
-/// Binds `sites.listen` and returns the server, which runs until `stop` resolves.
+/// Binds `sites.listen` and returns the server, which runs until `stop` resolves. `health`
+/// holds the role's probes (`crate::health`).
 pub async fn run_sites(
     config: &Config,
     db: Database,
-    draining: Arc<AtomicBool>,
+    health: ApiState,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
     let domain = config
@@ -36,18 +35,12 @@ pub async fn run_sites(
     let blob = Arc::new(wiring::blob::blob_store(config)?);
     let server = SiteServer::new(
         wiring::postgres::unit_of_work(&db),
-        blob.clone(),
+        blob,
         ContentKeys::new(wiring::kms::kms(config)),
         Arc::new(SystemClock),
         Duration::from_secs(config.sites.cache_seconds),
     );
     let state = SitesState::new(server, domain, &config.sites.default_csp)?;
-    let probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(db), blob];
-    let health = ApiState {
-        probes,
-        draining,
-        probe_timeout: Duration::from_millis(config.api.probe_timeout_ms),
-    };
     let app = rustdrive_sites::router(state, rustdrive_http::health_router(health));
     let addr = config.sites.listen;
     let listener = tokio::net::TcpListener::bind(addr)
