@@ -17,7 +17,7 @@ the runner fails on a `SKIPPED` line too. litmus prints warnings (for example ab
 `Content-Type` it does not expect) without failing; they are not gated.
 
 The `http` suite (`Expect: 100-continue`) and `largefile` are not run: phase 4a scopes
-WebDAV conformance to the four suites above (openspec/changes/phase-4a-s3-webdav, task 3.5).
+WebDAV conformance to the four suites above (openspec/changes/archive/2026-12-09-phase-4a-s3-webdav, task 3.5).
 
 ## Running locally
 

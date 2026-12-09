@@ -1,6 +1,6 @@
 # Command-line client
 
-The `rustdrive` binary is also the command-line client (phase 4b, `openspec/changes/phase-4b-mcp-cli`). Next to the server commands (`serve`, `migrate`, ...) it has the client commands below. They talk to a Rustdrive server over its REST API only, never load the server configuration, and work the same against any deployment you can sign in to.
+The `rustdrive` binary is also the command-line client (phase 4b, `openspec/changes/archive/2026-12-09-phase-4b-mcp-cli`). Next to the server commands (`serve`, `migrate`, ...) it has the client commands below. They talk to a Rustdrive server over its REST API only, never load the server configuration, and work the same against any deployment you can sign in to.
 
 Every example on this page runs in CI: `crates/cli/tests/e2e_docs.rs` runs the console blocks in order against a test server and checks each exit code and each `--json` output's shape (see [Testing the examples](#testing-the-examples)). Edit an example or a command's output, and that test tells you which one no longer matches.
 

@@ -1,6 +1,6 @@
 name: Publishing
 
-# Phase 6's exit gate on served nodes (openspec/changes/phase-6-decentralized-publishing, tasks
+# Phase 6's exit gate on served nodes (openspec/changes/archive/2026-12-09-phase-6-decentralized-publishing, tasks
 # 7.1, 7.2 and 7.5; docs/ci.md). crates/bin/rustdrive/tests/publishing/ runs
 # `serve --role api,worker` and `serve --role sites` on the runner against PostgreSQL, RustFS,
 # Kubo and arlocal, configured as an operator would (`ipfs.mode = "sidecar"`,

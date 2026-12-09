@@ -34,7 +34,7 @@
 - [x] 4.2 Build the `hook-worker` process (`serve --role hooks`) with a per-run store: fuel, epoch deadline ticker, 64 MiB limiter, no WASI FS, no sockets, compiled-component cache by SHA-256; verify with tests for fuel exhaustion, timeout, memory limit and trap
 - [x] 4.3 Implement host functions (`read-chunk` with byte cap, `get/set-metadata` restricted to own namespace, `add-label`, `add-annotation`, `http-fetch` via `EgressClient`, `log`); verify each with component fixtures, including a write to a foreign namespace and a blocked metadata-IP fetch
 - [x] 4.4 Implement the `HookRunner` client adapter used by API and worker roles; verify that a hook-worker crash returns `crashed` to the caller and API requests keep succeeding
-- [ ] 4.5 Fuzz host-function argument decoding (cargo-fuzz, 10 min in nightly CI); verify no panics
+- Moved to `verification-backlog` 3.1: 4.5 Fuzz host-function argument decoding (cargo-fuzz, 10 min in nightly CI); verify no panics
 - [x] 4.6 Build `examples/hooks/{reject-executables,exif-extractor,pdf-text}` in CI; verify each runs in the test harness
 - [x] 4.7 Document the WIT world, limits and a hook-authoring guide in `docs/hooks.md`; verify the guide's example builds
 
@@ -63,5 +63,5 @@
 
 - [x] 7.1 Run the end-to-end gate on the compose stack: the `reject-executables` hook blocks an executable upload through REST, S3 and WebDAV; verify all three are rejected with the reason
 - [x] 7.2 Verify the SSRF test suite passes in CI
-- [ ] 7.3 Run Playwright flows: create a webhook and see a delivery in the log; upload a hook, test it, bind it and see an upload rejected with its reason; a second browser sees a rename live
+- Moved to `verification-backlog` 1.2: 7.3 Run Playwright flows: create a webhook and see a delivery in the log; upload a hook, test it, bind it and see an upload rejected with its reason; a second browser sees a rename live
 - [x] 7.4 Run `openspec validate phase-5-events-hooks --strict`, `cargo clippy -D warnings` and the full test suite; verify they are green

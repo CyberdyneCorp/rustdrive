@@ -1,6 +1,6 @@
 # Published sites
 
-A folder can be published as a static website (phase 6, spec `site-publishing`, decisions C15 to C19 of `openspec/changes/phase-6-decentralized-publishing/streams.md`). Publishing is the one way plaintext leaves Rustdrive: everything else Rustdrive stores, pins or archives is ciphertext.
+A folder can be published as a static website (phase 6, spec `site-publishing`, decisions C15 to C19 of `openspec/changes/archive/2026-12-09-phase-6-decentralized-publishing/streams.md`). Publishing is the one way plaintext leaves Rustdrive: everything else Rustdrive stores, pins or archives is ciphertext.
 
 > **Publishing makes the folder's files public.** Anyone with the URL can read every file of the snapshot, search engines may index it, and visitors may keep copies. Publish only what you would hand to a stranger. **A site published to Arweave is permanent**: its plaintext stays on the network forever and cannot be unpublished, erased or crypto-shredded. Unpublishing an Arweave site removes only Rustdrive's record of it. An IPFS site stops being announced by Rustdrive when unpublished, but any peer that fetched it may keep serving it.
 
