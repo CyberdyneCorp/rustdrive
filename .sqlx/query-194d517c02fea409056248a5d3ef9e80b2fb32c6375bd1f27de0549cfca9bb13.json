@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT tenant_id, id, kind, payload, state, attempts, max_attempts, run_at,\n                      locked_by, locked_until, last_error, created_at, updated_at\n               FROM jobs\n               WHERE tenant_id = $1 AND state = $2\n                 AND ($3::text IS NULL OR kind = $3)\n                 AND ($4::uuid IS NULL OR id > $4)\n               ORDER BY id\n               LIMIT $5",
+  "query": "SELECT tenant_id, id, kind, payload, state, attempts, max_attempts, run_at,\n                      locked_by, locked_until, last_error, created_at, updated_at, traceparent\n               FROM jobs\n               WHERE tenant_id = $1 AND state = $2\n                 AND ($3::text IS NULL OR kind = $3)\n                 AND ($4::uuid IS NULL OR id > $4)\n               ORDER BY id\n               LIMIT $5",
   "describe": {
     "columns": [
       {
@@ -145,6 +145,17 @@
             "name": "updated_at"
           }
         }
+      },
+      {
+        "ordinal": 13,
+        "name": "traceparent",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "jobs",
+            "name": "traceparent"
+          }
+        }
       }
     ],
     "parameters": {
@@ -169,8 +180,9 @@
       true,
       true,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "64733a1132bf1585471d116eed87374268041a46e479f080ed6438aef2186c8e"
+  "hash": "194d517c02fea409056248a5d3ef9e80b2fb32c6375bd1f27de0549cfca9bb13"
 }

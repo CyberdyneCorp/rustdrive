@@ -65,6 +65,9 @@ pub struct Job {
     pub last_error: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    /// The W3C `traceparent` of the span that enqueued the job (phase 7, S13), captured by the
+    /// queue adapter; the runner continues that trace. `None` when enqueued outside a trace.
+    pub traceparent: Option<String>,
 }
 
 impl Job {

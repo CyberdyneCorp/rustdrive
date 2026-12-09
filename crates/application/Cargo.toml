@@ -22,6 +22,8 @@ rustdrive-domain.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true
+# Spans around jobs (phase 7, S13); the binary installs the W3C propagator.
+tracing.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 uuid = { workspace = true, features = ["v7"] }
 rustdrive-crypto.workspace = true

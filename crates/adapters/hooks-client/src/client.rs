@@ -16,6 +16,9 @@
 //! caller's own log: they may quote the tenant's decrypted content.
 //!
 //! A run's failure never takes the caller down: the connection is the only shared state.
+//!
+//! Each run is a `hook.run` span; its W3C context travels in the `Run` frame (phase 7, S13), so
+//! the hooks role's work joins the caller's trace.
 
 use std::fmt;
 use std::sync::Arc;
@@ -29,12 +32,14 @@ use rustdrive_application::ports::{
     AnnotationWrite, ComponentInfo, EgressClient, FileInfo, HookHost, HookLimits, HookRun,
     HookRunner, LogLine, RunReport,
 };
+use rustdrive_application::trace_context;
 use rustdrive_domain::{HookTrigger, RunOutcome};
 use rustdrive_hooks_protocol::{
     CallerFramed, CallerMessage, MAX_CHUNK_BYTES, PROTOCOL_VERSION, WireFile, WireLimits,
     WireOutcome, WireReport, WireTrigger, WorkerMessage, caller, parts,
 };
 use tokio::net::TcpStream;
+use tracing::Instrument;
 
 use crate::{fetch, metrics};
 
@@ -171,6 +176,7 @@ impl HooksClient {
             trigger: wire_trigger(run.trigger),
             file: wire_file(&run.file),
             limits: wire_limits(&run.limits),
+            traceparent: trace_context::current(),
         };
         conn.send(start)
             .await
@@ -254,6 +260,19 @@ impl HookRunner for HooksClient {
     }
 
     async fn run(&self, run: HookRun, host: &dyn HookHost) -> Result<RunReport, AppError> {
+        let span = tracing::info_span!(
+            "hook.run",
+            otel.kind = "client",
+            hook.trigger = ?run.trigger,
+            hook.sha256 = %run.sha256,
+        );
+        self.traced_run(run, host).instrument(span).await
+    }
+}
+
+impl HooksClient {
+    /// [`HookRunner::run`] inside its `hook.run` span, whose context the `Run` frame carries.
+    async fn traced_run(&self, run: HookRun, host: &dyn HookHost) -> Result<RunReport, AppError> {
         let started = Instant::now();
         let mut conn = self.connect().await.inspect_err(|_| {
             metrics::record_unavailable(run.trigger);

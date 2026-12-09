@@ -104,6 +104,7 @@ impl JobQueue for FakeTx {
                 last_error: None,
                 created_at: now,
                 updated_at: now,
+                traceparent: crate::trace_context::current(),
             },
         );
         Ok(job.id)

@@ -15,6 +15,7 @@
 //! - [`webhooks`]: webhook signing secrets (phase 5).
 //! - [`publishing`]: what IPFS and Arweave ports may carry (phase 6, decision C27);
 //!   [`confirmations`]: two-step confirmation tokens (C8); [`ipfs`]: the local CID builder.
+//! - [`trace_context`]: W3C trace context carried into jobs and hook runs (phase 7, S13).
 
 pub mod audit;
 pub mod auth;
@@ -33,6 +34,7 @@ pub mod ports;
 pub mod publishing;
 #[cfg(any(test, feature = "fakes"))]
 pub mod rebac_contract;
+pub mod trace_context;
 pub mod uow;
 pub mod usecases;
 pub mod webhooks;

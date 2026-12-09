@@ -21,6 +21,7 @@ use rustdrive_application::ports::{
 use rustdrive_application::{AppError, Tx, UnitOfWork};
 use rustdrive_domain::EventSeq;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use tracing::Instrument;
 
 use crate::Database;
 use crate::error::db_err;
@@ -280,7 +281,9 @@ impl Tx for PgTx {
     }
 
     async fn commit(self: Box<Self>) -> Result<(), AppError> {
-        self.tx.commit().await.map_err(db_err)?;
+        // A span per commit, so a trace shows the transaction a request or job committed.
+        let span = tracing::info_span!("db.commit", otel.kind = "client");
+        self.tx.commit().instrument(span).await.map_err(db_err)?;
         if let (Some(bus), Some(seq)) = (self.bus, self.last_event)
             && let Err(err) = bus.publish(seq).await
         {
