@@ -1,8 +1,13 @@
 //! Read a node, list a folder's children, and list a drive's trash.
+//!
+//! Pure reads: they run in read transactions at the request's consistency, so they may read a
+//! replica (phase 7, decision S7). Access is checked first, through the authorization port,
+//! which reads the primary.
 
 use rustdrive_domain::{Access, DomainError, DriveId, Node, NodeId, Scope};
 
 use super::{NodeView, reload, view, with_stars};
+use crate::consistency;
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::ports::page::{Page, PageCursor, PageRequest};
@@ -17,9 +22,9 @@ pub async fn get_node(
 ) -> Result<NodeView, AppError> {
     ctx.require_scope(Scope::Read)?;
     access::authorize_node(s, ctx, id, Access::Read).await?;
-    let mut tx = s.uow.begin().await?;
-    let node = reload(tx.as_mut(), ctx.tenant, id).await?;
-    view(tx.as_mut(), ctx, node).await
+    let mut read = s.uow.begin_read(consistency::current()).await?;
+    let node = reload(read.repos(), ctx.tenant, id).await?;
+    view(read.repos(), ctx, node).await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,8 +73,8 @@ pub async fn list_children(
     } else {
         filtered_page(s, ctx, &cmd).await?
     };
-    let mut tx = s.uow.begin().await?;
-    with_page_stars(tx.as_mut(), ctx, page).await
+    let mut read = s.uow.begin_read(consistency::current()).await?;
+    with_page_stars(read.repos(), ctx, page).await
 }
 
 /// The page of a folder the caller reads.
@@ -78,16 +83,17 @@ async fn readable_folder_page(
     ctx: &RequestContext,
     cmd: &ListChildren,
 ) -> Result<Page<Node>, AppError> {
-    let mut tx = s.uow.begin().await?;
-    let parent = reload(tx.as_mut(), ctx.tenant, cmd.parent).await?;
+    let mut read = s.uow.begin_read(consistency::current()).await?;
+    let parent = reload(read.repos(), ctx.tenant, cmd.parent).await?;
     if !parent.is_folder() {
         return Err(DomainError::NotAFolder(parent.id).into());
     }
-    let page = tx
+    let page = read
+        .repos()
         .tree()
         .list_children(ctx.tenant, parent.id, &cmd.query, &cmd.page)
         .await?;
-    tx.rollback().await?;
+    read.finish().await?;
     Ok(page)
 }
 
@@ -166,12 +172,11 @@ async fn candidates(
         after,
         limit: FILTER_BATCH,
     };
-    let mut tx = s.uow.begin().await?;
-    let listed = tx
-        .tree()
+    let mut read = s.uow.begin_read(consistency::current()).await?;
+    let tree = read.repos().tree();
+    let listed = tree
         .shared_children(ctx.tenant, cmd.parent, &ctx.subject, &cmd.query, &page)
         .await?;
-    let tree = tx.tree();
     let items = listed
         .items
         .into_iter()
@@ -180,7 +185,7 @@ async fn candidates(
             (node, position)
         })
         .collect();
-    tx.rollback().await?;
+    read.finish().await?;
     Ok(Batch {
         items,
         next: listed.next,
@@ -216,9 +221,13 @@ pub async fn list_trash(
 ) -> Result<Page<NodeView>, AppError> {
     ctx.require_scope(Scope::Read)?;
     access::authorize_drive(s, ctx, drive, Access::Read).await?;
-    let mut tx = s.uow.begin().await?;
-    let listed = tx.tree().list_trash(ctx.tenant, drive, page).await?;
-    with_page_stars(tx.as_mut(), ctx, listed).await
+    let mut read = s.uow.begin_read(consistency::current()).await?;
+    let listed = read
+        .repos()
+        .tree()
+        .list_trash(ctx.tenant, drive, page)
+        .await?;
+    with_page_stars(read.repos(), ctx, listed).await
 }
 
 async fn with_page_stars(
