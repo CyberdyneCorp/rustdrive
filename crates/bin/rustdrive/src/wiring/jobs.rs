@@ -276,7 +276,6 @@ mod tests {
                 super::super::blob_gc::RECONCILE_NAME,
                 Duration::from_hours(6),
             ),
-            (super::super::audit_verify::NAME, Duration::from_mins(15)),
         ];
         let lock = Arc::new(FakeSingletonLock::default());
         for (name, interval) in expected {
