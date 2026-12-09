@@ -107,8 +107,20 @@ jobs:
       - name: Check psql
         run: psql --version
       - uses: ./.github/actions/setup-rust
+      # run_named_tests.sh fails the step if a named test is missing or skips. The cluster test
+      # (ipfs::ipfs_kubo_cluster_pins_*) needs IPFS Cluster and runs in decentral.yml.
       - name: The publishing gate
-        run: cargo test --locked -p rustdrive --test publishing --no-fail-fast
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL \
+            --require RUSTDRIVE_CONFORMANCE_ENDPOINT --require RUSTDRIVE_KUBO_URL \
+            --require RUSTDRIVE_KUBO_CLI --require RUSTDRIVE_ARLOCAL_URL rustdrive publishing \
+            served::served_publishing_gate \
+            boundary::publishing_boundary_plaintext_leaves_only_through_a_redeemed_publish \
+            ipfs::ipfs_kubo_sidecar_pins_record_the_cli_cid_of_the_ciphertext \
+            sites::ipfs_kubo_site_resolves_its_ipns_name_republishes_and_unpublishes \
+            sites::arlocal_site_is_one_submission_settled_and_served_by_its_manifest \
+            archive::arlocal_archive_full_and_anchor_only_are_confirmed_after_mining \
+            anchors::arlocal_anchor_verifies_and_catches_rewritten_checkpoints_and_deleted_rows
       - name: Service logs
         if: failure()
         run: |
