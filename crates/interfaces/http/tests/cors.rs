@@ -62,7 +62,7 @@ async fn a_listed_origin_may_send_tus_and_convention_headers() {
         .oneshot(preflight(
             WEB,
             "PATCH",
-            "authorization,content-type,tus-resumable,upload-offset,idempotency-key,if-match",
+            "authorization,content-type,tus-resumable,upload-offset,idempotency-key,if-match,x-rustdrive-consistency",
         ))
         .await
         .unwrap();
@@ -75,6 +75,7 @@ async fn a_listed_origin_may_send_tus_and_convention_headers() {
         "upload-offset",
         "idempotency-key",
         "rustdrive-link-password",
+        "x-rustdrive-consistency",
     ] {
         assert!(allowed.contains(name), "{name} missing from {allowed}");
     }
@@ -104,6 +105,7 @@ async fn responses_to_a_listed_origin_expose_the_headers_the_app_reads() {
         "etag",
         "retry-after",
         "rustdrive-file-id",
+        "x-rustdrive-consistency",
     ] {
         assert!(exposed.contains(name), "{name} missing from {exposed}");
     }
