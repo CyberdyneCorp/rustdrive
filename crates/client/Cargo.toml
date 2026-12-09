@@ -32,6 +32,8 @@ tokio.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# The tenant-move tests' stand-in copier (tests/support/json_mover.rs).
+async-trait.workspace = true
 axum.workspace = true
 futures.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
