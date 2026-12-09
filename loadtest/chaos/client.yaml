@@ -1,0 +1,67 @@
+# The chaos client pod (task 5.3), applied by loadtest/chaos/run.sh in the release namespace and
+# deleted at the end of the run. Never killed or partitioned itself: it runs on the control-plane
+# node, which the harness never pauses.
+#
+#   client    runs the tools (ledger.py, webhooks.py, leader.py scrape, k6, seed.py) through
+#             `kubectl exec`; run.sh copies them into /work
+#   receiver  tests/events/receiver.py on every interface (receiver_pod.py), behind the Service
+#             rustdrive-p7-chaos-receiver, so the worker pods deliver webhooks to it
+#   psql      reads pg_locks (the audit.writer holder) and the tenant list with the release's
+#             database URL Secret (__DATABASE_SECRET__ / __DATABASE_KEY__, filled in by run.sh)
+#
+# Images are pinned by tag and digest: python as below, postgres the digest of deploy/compose.yaml.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rustdrive-p7-chaos-client
+  labels:
+    app.kubernetes.io/name: rustdrive-p7-chaos
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  volumes:
+    - name: work
+      emptyDir: {}
+  containers:
+    - name: client
+      image: docker.io/library/python:3.14.2-slim-trixie@sha256:1a3c6dbfd2173971abba880c3cc2ec4643690901f6ad6742d0827bae6cefc925
+      command: ["sleep", "infinity"]
+      workingDir: /work
+      volumeMounts:
+        - {name: work, mountPath: /work}
+    - name: receiver
+      image: docker.io/library/python:3.14.2-slim-trixie@sha256:1a3c6dbfd2173971abba880c3cc2ec4643690901f6ad6742d0827bae6cefc925
+      # Waits for run.sh to copy the receiver in.
+      command:
+        - sh
+        - -c
+        - until [ -f /work/ready ]; do sleep 1; done; exec python3 -I /work/repo/loadtest/chaos/receiver_pod.py 8080
+      ports:
+        - {name: http, containerPort: 8080}
+      volumeMounts:
+        - {name: work, mountPath: /work}
+    - name: psql
+      image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+      command: ["sleep", "infinity"]
+      env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef: {name: __DATABASE_SECRET__, key: __DATABASE_KEY__}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rustdrive-p7-chaos-receiver
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: rustdrive-p7-chaos
+  ports:
+    - {name: http, port: 8080, targetPort: http}
