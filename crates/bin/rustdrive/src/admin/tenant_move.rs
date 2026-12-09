@@ -132,7 +132,7 @@ fn render(org: &OrgId, m: &TenantMove) -> String {
         let until = m.finished_at.unwrap_or(m.step_started_at);
         let _ = writeln!(out, "fenced at: {fenced_at} (until {until} or later)");
     }
-    if m.abort_requested {
+    if m.abort_requested && !m.step.is_finished() {
         let _ = writeln!(out, "abort requested");
     }
     if let Some(error) = &m.error {
