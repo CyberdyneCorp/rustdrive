@@ -30,6 +30,7 @@ FAKE_CLI = textwrap.dedent(
             "args": args,
             "tokens": os.path.exists(tokens),
             "token_store": os.environ.get("RUSTDRIVE_TOKEN_STORE"),
+            "insecure_hosts": os.environ.get("RUSTDRIVE_INSECURE_HTTP_HOSTS"),
         }) + "\\n")
     if "ls" in args:
         print(json.dumps(json.load(open(os.environ["FAKE_LS"]))[args[-1]]))
@@ -141,6 +142,24 @@ class SeedTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             seed.seed_server(self.cli(), self.root / "work", PROFILE)
         self.assertIn("2 listing and 2 download files", str(raised.exception))
+
+    def test_plain_http_is_allowed_for_the_server_host_only_when_asked(self):
+        # Regression: the kind chaos run seeds through http://rustdrive-api:8080 from inside the
+        # cluster, which the CLI refuses unless the host is listed.
+        os.environ["RUSTDRIVE_INSECURE_HTTP_HOSTS"] = "inherited.example"
+        self.addCleanup(os.environ.pop, "RUSTDRIVE_INSECURE_HTTP_HOSTS", None)
+        self.ls.write_text(json.dumps({"drive:/": []}))
+        home = self.root / "home"
+        seed.Cli(str(self.cli_path), "http://rustdrive-api:8080", home).run("ls", "drive:/")
+        seed.Cli(str(self.cli_path), "http://rustdrive-api:8080/", home, insecure_http=True).run("ls", "drive:/")
+        self.assertEqual([call["insecure_hosts"] for call in self.recorded()], [None, "rustdrive-api:8080"])
+
+    def test_server_host_keeps_the_port_and_brackets_ipv6(self):
+        self.assertEqual(seed.server_host("http://rustdrive-api:8080/"), "rustdrive-api:8080")
+        self.assertEqual(seed.server_host("http://drive.test"), "drive.test")
+        self.assertEqual(seed.server_host("http://[fd00::1]:9000"), "[fd00::1]:9000")
+        with self.assertRaises(SystemExit):
+            seed.server_host("not a url")
 
     def test_a_failing_command_names_it(self):
         self.cli_path.write_text("#!/bin/sh\necho 'not signed in' >&2\nexit 3\n")

@@ -16,6 +16,11 @@ the access token alone, in a token file of a temporary configuration directory, 
 RUSTDRIVE_TOKEN_STORE=file, so it never reads or writes the OS keychain: a session the operator
 signed in with to the same server is neither used nor changed.
 
+The CLI sends its token over plain HTTP only to a loopback address. --insecure-http lifts that
+for the --server host alone (RUSTDRIVE_INSECURE_HTTP_HOSTS, docs/authentication.md): for a
+test client inside a cluster without TLS, such as the kind chaos run's client pod reaching the
+api Service.
+
     LOADTEST_TOKEN=... seed.py --server http://127.0.0.1:18480 \
         --thresholds loadtest/thresholds/compose.json --rustdrive target/release/rustdrive \
         --out loadtest-out/seed.json
@@ -33,14 +38,26 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 MIB = 1 << 20
+# The CLI's opt-in for plain HTTP to hosts that are not loopback addresses.
+INSECURE_HTTP_HOSTS = "RUSTDRIVE_INSECURE_HTTP_HOSTS"
 BLOCK = 8 * MIB
 
 
 def server_key(server: str) -> str:
     """The CLI's token-store key for a server URL (`server_key` in the client crate)."""
     return server.strip().rstrip("/")
+
+
+def server_host(server: str) -> str:
+    """`host` or `host:port` of a server URL, as RUSTDRIVE_INSECURE_HTTP_HOSTS lists it."""
+    parts = urlsplit(server.strip())
+    if not parts.hostname:
+        raise SystemExit(f"--server {server} names no host")
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    return f"{host}:{parts.port}" if parts.port else host
 
 
 def write_token_file(config_home: Path, server: str, token: str) -> None:
@@ -88,7 +105,7 @@ def build_tree(root: Path, seed: dict) -> None:
 class Cli:
     """Runs `rustdrive` client commands against one server with a private configuration."""
 
-    def __init__(self, binary: str, server: str, home: Path):
+    def __init__(self, binary: str, server: str, home: Path, insecure_http: bool = False):
         self.binary = binary
         self.server = server
         self.env = dict(os.environ)
@@ -98,6 +115,10 @@ class Cli:
         # would win over the token file.
         self.env["RUSTDRIVE_TOKEN_STORE"] = "file"
         self.env.pop("RUSTDRIVE_ORG", None)
+        # Plain HTTP to the server alone, and only when asked; never inherited.
+        self.env.pop(INSECURE_HTTP_HOSTS, None)
+        if insecure_http:
+            self.env[INSECURE_HTTP_HOSTS] = server_host(server)
 
     def run(self, *args: str) -> str:
         command = [self.binary, "--server", self.server, "--json", *args]
@@ -166,6 +187,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--rustdrive", default=os.environ.get("LOADTEST_RUSTDRIVE", "rustdrive"),
                         help="the rustdrive binary (default: $LOADTEST_RUSTDRIVE or rustdrive)")
     parser.add_argument("--work", type=Path, help="keep the local copies here")
+    parser.add_argument("--insecure-http", action="store_true",
+                        help="let the CLI use plain HTTP to the --server host (a test cluster without TLS)")
     return parser.parse_args(argv)
 
 
@@ -176,7 +199,8 @@ def main(argv: list[str]) -> int:
         home = Path(tmp)
         write_token_file(home / "config", args.server, token_from(args))
         work = args.work or home / "work"
-        seeded = seed_server(Cli(args.rustdrive, args.server, home), work, profile)
+        cli = Cli(args.rustdrive, args.server, home, insecure_http=args.insecure_http)
+        seeded = seed_server(cli, work, profile)
     seeded["server"] = server_key(args.server)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(seeded, indent=2) + "\n")

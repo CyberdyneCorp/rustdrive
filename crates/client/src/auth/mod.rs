@@ -16,7 +16,8 @@
 //!   session never present a refresh token another one already rotated.
 //!
 //! Everything is hand-written over `reqwest`, the client's HTTP stack. The Rustdrive server and
-//! every OAuth endpoint must use HTTPS unless they are on a loopback address.
+//! every OAuth endpoint must use HTTPS unless they are on a loopback address (or on a host
+//! listed in [`INSECURE_HTTP_HOSTS_ENV`], an explicit opt-in for test clients in a cluster).
 
 mod device;
 mod discovery;
@@ -28,7 +29,7 @@ mod store;
 mod tokens;
 
 pub use device::{DeviceAuthorization, DevicePoll};
-pub use discovery::{ProviderMetadata, ServerAuth, discover_server};
+pub use discovery::{INSECURE_HTTP_HOSTS_ENV, ProviderMetadata, ServerAuth, discover_server};
 pub use error::AuthError;
 pub use oidc::OidcClient;
 pub use session::{DEFAULT_SCOPE, LoginOptions, PendingLogin, TokenSource, logout, start_login};
