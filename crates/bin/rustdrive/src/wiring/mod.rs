@@ -44,24 +44,65 @@ use rustdrive_application::ports::BlobStore;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
+use rustdrive_application::tenancy::{ShardServices, TenantRouter};
 use rustdrive_application::usecases::tenancy::Provisioner;
+use rustdrive_domain::shard::ShardId;
 use rustdrive_http::AppState;
-use rustdrive_postgres::Database;
+use rustdrive_postgres::{Database, PgUnitOfWork};
 
 use crate::config::Config;
 
-/// The `/v1` routes' state: every port the use cases need, plus the request authenticator.
+/// The `/v1` routes' state: the tenant router over this node's shard, and the request
+/// authenticator.
 pub fn app_state(
     config: &Config,
     db: &Database,
     blobs: Arc<dyn BlobStore>,
 ) -> anyhow::Result<AppState> {
-    let services = services(config, db, blobs)?;
-    let tenants = Provisioner::new(&services, KmsKeyId(config.kms.key_id.clone()));
+    let shard = shard(config, db, blobs)?;
+    let tenants = Provisioner::new(shard.shard_wide(), KmsKeyId(config.kms.key_id.clone()));
     Ok(AppState {
         auth: auth::authenticator(config, Arc::new(tenants)),
-        services: Arc::new(services),
+        router: Arc::new(TenantRouter::with_shard(shard)),
     })
+}
+
+/// The shard `db` is: `s0` in the single-database form, else the first configured shard
+/// (`Config::database_url`), whose transactions the router binds to each tenant (phase 8,
+/// T4). Per-shard runtimes (W2-RUNTIME) build one per served shard with [`shard_services`].
+pub fn shard(
+    config: &Config,
+    db: &Database,
+    blobs: Arc<dyn BlobStore>,
+) -> anyhow::Result<ShardServices> {
+    let id = config
+        .database
+        .first_shard()
+        .map_or_else(ShardId::single, |(id, _)| id);
+    shard_services(config, id, db, blobs)
+}
+
+/// Shard `id`'s services over its database `db`.
+pub fn shard_services(
+    config: &Config,
+    id: ShardId,
+    db: &Database,
+    blobs: Arc<dyn BlobStore>,
+) -> anyhow::Result<ShardServices> {
+    let services = services(config, db, blobs)?;
+    let binding = PgUnitOfWork::new(db).with_bus(event_bus::event_bus(db));
+    Ok(ShardServices::new(id, services, Arc::new(binding)))
+}
+
+/// The tenant router of a node that serves `db` only (the s3, dav and mcp roles).
+pub fn router(
+    config: &Config,
+    db: &Database,
+    blobs: Arc<dyn BlobStore>,
+) -> anyhow::Result<Arc<TenantRouter>> {
+    Ok(Arc::new(TenantRouter::with_shard(shard(
+        config, db, blobs,
+    )?)))
 }
 
 /// Every port the use cases need: the request roles' state, and job handlers that run use

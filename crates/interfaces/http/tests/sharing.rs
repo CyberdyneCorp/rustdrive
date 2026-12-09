@@ -3,6 +3,7 @@
 //! each stream's own tests cover its behavior).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -39,7 +40,7 @@ fn app() -> axum::Router {
     };
     let app = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(FakeWorld::new().services),
+        router: Arc::new(TenantRouter::single(FakeWorld::new().services)),
     };
     router(health, app)
 }

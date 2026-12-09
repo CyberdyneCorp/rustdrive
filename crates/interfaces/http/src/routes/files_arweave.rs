@@ -6,7 +6,6 @@
 //! 503 `unavailable` after the access checks. The use case is
 //! [`rustdrive_application::usecases::arweave::archive`].
 
-use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use rustdrive_api_types::storage::{
     ArchiveEstimate, ArchiveMode, ArchiveRequest, ArchiveState, ArweaveArchive,
@@ -19,7 +18,6 @@ use rustdrive_domain::{self as domain, NodeId};
 use super::prelude::*;
 use crate::auth::ArweaveUpload;
 use crate::publishing::PublishingPorts;
-use crate::state::AppState;
 
 /// Estimate, then (with the estimate's token) archive the file's current version to Arweave:
 /// its ciphertext (`full`) or a proof of existence (`anchor`). Permanent.
@@ -38,8 +36,7 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn archive_file(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write, ArweaveUpload>,
+    RequireScope { ctx, services, .. }: RequireScope<Write, ArweaveUpload>,
     PublishingPorts(publishing): PublishingPorts,
     ApiPath(file_id): ApiPath<Uuid>,
     ApiJson(body): ApiJson<ArchiveRequest>,
@@ -49,7 +46,7 @@ pub(crate) async fn archive_file(
         confirmation_token: body.confirmation_token,
     };
     let file = NodeId::from_uuid(file_id);
-    let outcome = archive::archive(&app.services, &publishing, &ctx, file, input).await?;
+    let outcome = archive::archive(&services, &publishing, &ctx, file, input).await?;
     Ok(match outcome {
         ArchiveOutcome::Estimate(estimate) => Json(estimate_dto(estimate)).into_response(),
         ArchiveOutcome::Started(started) => {

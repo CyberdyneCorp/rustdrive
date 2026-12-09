@@ -3,6 +3,7 @@
 //! object tagging, and the unsupported operations' `501`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -88,7 +89,7 @@ async fn harness() -> Harness {
             ..S3Settings::default()
         };
         router(S3Gateway::new(
-            Arc::new(services),
+            Arc::new(TenantRouter::single(services)),
             authenticator.clone(),
             settings,
         ))

@@ -3,6 +3,7 @@
 //! `invalid_mention` problem, and `comment.*` changes without bodies.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -48,7 +49,7 @@ async fn api() -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     Api {
         app: router(health, state),

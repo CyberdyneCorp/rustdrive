@@ -11,11 +11,11 @@ use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 
 use super::{ToolResult, app_error};
-use crate::McpState;
+use crate::Routed;
 use crate::inputs::SetMetadataInput;
 
 pub(super) async fn run(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     input: SetMetadataInput,
 ) -> ToolResult {

@@ -10,6 +10,7 @@
 //! sharing needs `rustdrive:share`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -119,7 +120,7 @@ impl Rest {
         };
         let state = AppState {
             auth: Arc::new(auth),
-            services: Arc::new(world.services.clone()),
+            router: Arc::new(TenantRouter::single(world.services.clone())),
         };
         let app = rustdrive_http::router(health, state);
         Self { world, app }
@@ -192,7 +193,7 @@ impl Mcp {
         let auth = Arc::new(FakeAuthenticator::default());
         let state = McpState {
             auth: auth.clone(),
-            services: Arc::new(world.services.clone()),
+            router: Arc::new(TenantRouter::single(world.services.clone())),
             page_tokens: Arc::new(NoPageTokens),
             settings: Arc::new(McpSettings {
                 resource_url: format!("{base}/mcp"),

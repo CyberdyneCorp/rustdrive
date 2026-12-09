@@ -5,6 +5,7 @@
 //! these tests start from an `Identity` whose roles are already mapped.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -106,7 +107,7 @@ impl Harness {
         let auth = Authenticator::new(Arc::new(port), Arc::new(FakeTenantResolver::default()));
         let state = AppState {
             auth: Arc::new(auth),
-            services: Arc::new(world.services.clone()),
+            router: Arc::new(TenantRouter::single(world.services.clone())),
         };
         Self { world, state }
     }

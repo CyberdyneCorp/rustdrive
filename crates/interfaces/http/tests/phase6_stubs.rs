@@ -4,6 +4,7 @@
 //! their wave-2 streams land. Each stream replaces its rows with real tests.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -52,7 +53,7 @@ fn app() -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     router(health, state)
 }

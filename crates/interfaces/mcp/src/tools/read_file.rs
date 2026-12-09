@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{NodeSummary, ToolResult, app_error, to_value};
-use crate::McpState;
+use crate::Routed;
 use crate::inputs::ReadFileInput;
 
 /// A chunk of a text file.
@@ -39,11 +39,7 @@ struct ReadResult {
     next_offset: Option<u64>,
 }
 
-pub(super) async fn run(
-    state: &McpState,
-    ctx: &RequestContext,
-    input: ReadFileInput,
-) -> ToolResult {
+pub(super) async fn run(state: &Routed, ctx: &RequestContext, input: ReadFileInput) -> ToolResult {
     let s = &state.services;
     let content = download::locate(s, ctx, NodeId::from_uuid(input.file_id), None)
         .await

@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::McpState;
+use crate::Routed;
 use crate::catalog::ToolSpec;
 
 pub(crate) use list_folder::folder_page;
@@ -40,7 +40,7 @@ pub(crate) type ToolResult = Result<Value, CallToolResult>;
 
 /// Runs the tool `spec` with `arguments` for the caller `ctx`.
 pub async fn call(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     spec: &ToolSpec,
     arguments: JsonObject,
@@ -51,7 +51,7 @@ pub async fn call(
 }
 
 async fn dispatch(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     spec: &ToolSpec,
     arguments: JsonObject,

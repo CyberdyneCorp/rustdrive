@@ -1,6 +1,7 @@
 //! Shared by the client's integration tests that run against the real `/v1` router: serving it
 //! in process and reading the committed OpenAPI document.
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -21,7 +22,7 @@ pub async fn serve(services: Services, auth: FakeAuthenticator) -> String {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(services),
+        router: Arc::new(TenantRouter::single(services)),
     };
     // The change stream needs the api role's watch hub (phase 5, decision C4).
     let hub = WatchHub::new(Arc::new(FakeEventBus::default()), WatchSettings::default());

@@ -4,14 +4,12 @@
 //! cannot decide); the token is sealed under the tenant key and never returned; a change is
 //! audited (`tenant.remote_pinning_updated`).
 
-use axum::extract::State;
 use rustdrive_api_types::storage::{PutRemotePinning, RemotePinning};
 use rustdrive_application::usecases::ipfs::remote::{self, PutSettings};
 use rustdrive_domain as domain;
 
 use super::prelude::*;
 use crate::egress::Egress;
-use crate::state::AppState;
 
 /// The tenant's remote pinning service, without its token.
 #[utoipa::path(
@@ -26,10 +24,9 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn get_remote_pinning(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin>,
 ) -> ApiResult<Json<RemotePinning>> {
-    let settings = remote::get_settings(&app.services, &ctx).await?;
+    let settings = remote::get_settings(&services, &ctx).await?;
     Ok(Json(settings.map_or_else(unconfigured, view)))
 }
 
@@ -47,8 +44,7 @@ pub(crate) async fn get_remote_pinning(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn put_remote_pinning(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin>,
     Egress(egress): Egress,
     ApiJson(body): ApiJson<PutRemotePinning>,
 ) -> ApiResult<Json<RemotePinning>> {
@@ -57,7 +53,7 @@ pub(crate) async fn put_remote_pinning(
         token: body.token,
         enabled: body.enabled,
     };
-    let stored = remote::put_settings(&app.services, egress.as_ref(), &ctx, cmd).await?;
+    let stored = remote::put_settings(&services, egress.as_ref(), &ctx, cmd).await?;
     Ok(Json(view(stored)))
 }
 

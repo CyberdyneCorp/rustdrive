@@ -4,6 +4,7 @@
 //! 403 `forbidden` and tokens without `rustdrive:admin` 403 `insufficient_scope`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -53,7 +54,7 @@ fn api() -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     Api {
         app: router(health, state),

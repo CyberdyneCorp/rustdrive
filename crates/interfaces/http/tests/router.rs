@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -55,7 +56,7 @@ fn state(db_ok: bool) -> ApiState {
 fn app(health: ApiState) -> axum::Router {
     let app = AppState {
         auth: Arc::new(FakeAuthenticator::default()),
-        services: Arc::new(FakeWorld::new().services),
+        router: Arc::new(TenantRouter::single(FakeWorld::new().services)),
     };
     router(health, app)
 }

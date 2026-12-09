@@ -4,19 +4,17 @@
 
 use std::time::Duration;
 
-use axum::extract::State;
 use rustdrive_api_types::changes::{Change, ChangeList, ListChangesQuery, StartCursor};
 use rustdrive_application::ports::page::PageCursor;
 use rustdrive_application::usecases::changes::{
     self as uc, DEFAULT_PAGE_SIZE, FeedPosition, ListChanges,
 };
-use rustdrive_application::{ErrorCode, RequestContext, consistency};
+use rustdrive_application::{ErrorCode, RequestContext, Services, consistency};
 use rustdrive_domain::{DriveId, Event, EventSeq, Timestamp};
 
 use super::prelude::*;
 
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// A cursor at the current end of the feed; changes after it are returned by `GET /v1/changes`.
 #[utoipa::path(
@@ -31,12 +29,11 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn start_cursor(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
 ) -> ApiResult<Json<StartCursor>> {
-    let cursors = Cursors::new(&app, tokens);
-    let position = uc::start_cursor(&app.services, &ctx).await?;
+    let cursors = Cursors::new(&services, tokens);
+    let position = uc::start_cursor(&services, &ctx).await?;
     // Listings read after it must not miss what the cursor already skips (phase 7, S7).
     consistency::note_primary_read();
     Ok(Json(StartCursor {
@@ -60,19 +57,18 @@ pub(crate) async fn start_cursor(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_changes(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<ListChangesQuery>,
 ) -> ApiResult<Json<ChangeList>> {
-    let cursors = Cursors::new(&app, tokens);
+    let cursors = Cursors::new(&services, tokens);
     let cmd = ListChanges {
         after: cursors.verify(&ctx, &query.cursor)?,
         drive: query.drive_id.map(DriveId::from_uuid),
         limit: query.page_size.unwrap_or(DEFAULT_PAGE_SIZE),
         kinds: None,
     };
-    let page = uc::list_changes(&app.services, &ctx, &cmd).await?;
+    let page = uc::list_changes(&services, &ctx, &cmd).await?;
     // A client reloads its listings on these changes: the reload must see them (phase 7, S7).
     consistency::note_primary_read();
     Ok(Json(ChangeList {
@@ -99,12 +95,12 @@ pub(super) struct Cursors {
 }
 
 impl Cursors {
-    pub(super) fn new(app: &AppState, tokens: PageTokens) -> Self {
-        let retention = app.services.settings.event_retention;
+    pub(super) fn new(services: &Services, tokens: PageTokens) -> Self {
+        let retention = services.settings.event_retention;
         Self {
             tokens: tokens.with_ttl(retention),
             retention,
-            now: app.services.clock.now(),
+            now: services.clock.now(),
         }
     }
 

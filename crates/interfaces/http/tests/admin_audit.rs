@@ -1,6 +1,7 @@
 //! `/v1/admin/audit`: list, JSONL export and verify, behind `drive.admin.audit`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -66,7 +67,7 @@ async fn fixture(entries: i64) -> Fixture {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     Fixture {
         app: router(health, state),

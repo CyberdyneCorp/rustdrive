@@ -30,6 +30,7 @@
 //! without a row (or a documented exclusion) fails.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::AtomicBool;
@@ -379,7 +380,7 @@ fn app_for(world: &FakeWorld, auth: FakeAuthenticator) -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     router(health, state)
 }

@@ -10,6 +10,7 @@ mod objects;
 mod presigned;
 mod sign;
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -86,7 +87,7 @@ impl Harness {
         let principal = world.principal("alice", CredentialScope::UNRESTRICTED);
         let alice = issue(&authenticator, principal, 7);
         let gateway = S3Gateway::new(
-            Arc::new(world.services.clone()),
+            Arc::new(TenantRouter::single(world.services.clone())),
             authenticator.clone(),
             S3Settings {
                 region: sign::REGION.into(),

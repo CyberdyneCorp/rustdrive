@@ -13,6 +13,7 @@
     reason = "test support; not every test binary uses all of it"
 )]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -244,7 +245,7 @@ async fn serve(world: &FakeWorld, auth: FakeAuthenticator) -> String {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let app = router(health, state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

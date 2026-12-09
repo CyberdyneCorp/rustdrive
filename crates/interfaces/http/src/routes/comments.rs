@@ -4,7 +4,6 @@
 //! deletes any comment; any commenter resolves or reopens a thread. Mentions of users who
 //! cannot read the file are 422 `invalid_mention`, before anything is written.
 
-use axum::extract::State;
 use rustdrive_api_types::annotations::{Anchor, Resolution};
 use rustdrive_api_types::comments::{
     Comment, CommentThread, CommentThreadList, CreateCommentRequest, ListCommentsQuery,
@@ -18,7 +17,6 @@ use rustdrive_domain::{self as domain, CommentId, NodeId};
 use super::files::page_request;
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// List a file's threads, newest first, each with its replies.
 #[utoipa::path(
@@ -34,8 +32,7 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_comments(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<ListCommentsQuery>,
@@ -44,11 +41,11 @@ pub(crate) async fn list_comments(
     let binding = QueryBinding::new("comments.list")
         .param("fileId", &id.to_string())
         .param("resolved", &resolved);
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let after = tokens.verify_opt(ctx.tenant, &binding, query.page_token.as_deref(), now)?;
     let page = page_request(after, query.page_size);
     let node = NodeId::from_uuid(id);
-    let threads = uc::list_comments(&app.services, &ctx, node, query.resolved, &page).await?;
+    let threads = uc::list_comments(&services, &ctx, node, query.resolved, &page).await?;
     Ok(Json(CommentThreadList {
         next_page_token: threads
             .next
@@ -77,8 +74,7 @@ pub(crate) async fn list_comments(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn create_comment(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(body): ApiJson<CreateCommentRequest>,
 ) -> ApiResult<(StatusCode, Json<Comment>)> {
@@ -88,7 +84,7 @@ pub(crate) async fn create_comment(
         anchor: body.anchor,
         parent: body.parent_id.map(CommentId::from_uuid),
     };
-    let comment = uc::create_comment(&app.services, &ctx, cmd).await?;
+    let comment = uc::create_comment(&services, &ctx, cmd).await?;
     Ok((StatusCode::CREATED, Json(comment_dto(&comment)?)))
 }
 
@@ -106,12 +102,11 @@ pub(crate) async fn create_comment(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_comment(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     ApiPath((file, id)): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<Json<Comment>> {
     let (node, id) = (NodeId::from_uuid(file), CommentId::from_uuid(id));
-    let comment = uc::get_comment(&app.services, &ctx, node, id).await?;
+    let comment = uc::get_comment(&services, &ctx, node, id).await?;
     Ok(Json(comment_dto(&comment)?))
 }
 
@@ -130,8 +125,7 @@ pub(crate) async fn get_comment(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn update_comment(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath((file, id)): ApiPath<(Uuid, Uuid)>,
     ApiJson(body): ApiJson<UpdateCommentRequest>,
 ) -> ApiResult<Json<Comment>> {
@@ -140,7 +134,7 @@ pub(crate) async fn update_comment(
         body: body.body,
         resolved: body.resolved,
     };
-    let comment = uc::update_comment(&app.services, &ctx, node, id, change).await?;
+    let comment = uc::update_comment(&services, &ctx, node, id, change).await?;
     Ok(Json(comment_dto(&comment)?))
 }
 
@@ -158,12 +152,11 @@ pub(crate) async fn update_comment(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn delete_comment(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath((file, id)): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
     let (node, id) = (NodeId::from_uuid(file), CommentId::from_uuid(id));
-    uc::delete_comment(&app.services, &ctx, node, id).await?;
+    uc::delete_comment(&services, &ctx, node, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

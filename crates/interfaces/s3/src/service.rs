@@ -5,6 +5,7 @@
 //! supported set.
 
 use std::fmt;
+use std::ops::Deref;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -13,7 +14,9 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
+use rustdrive_application::credentials::Principal;
 use rustdrive_application::ports::CredentialAuthenticator;
+use rustdrive_application::tenancy::{TenantRouter, TenantServices};
 use rustdrive_application::{AppError, ErrorCode, Services};
 use s3s::config::{S3Config, StaticConfigProvider};
 use s3s::dto::{
@@ -54,10 +57,12 @@ impl Default for S3Settings {
     }
 }
 
-/// The S3 operations over the application core.
+/// The S3 operations over the application core. It holds the tenant router, not a `Services`:
+/// an operation reaches the use cases through [`S3Gateway::route`] once its caller is known
+/// (phase 8, decision T4).
 #[derive(Clone)]
 pub struct S3Gateway {
-    pub(crate) services: Arc<Services>,
+    pub(crate) router: Arc<TenantRouter>,
     pub(crate) credentials: Arc<dyn CredentialAuthenticator>,
     pub(crate) settings: S3Settings,
     /// Signs `ListObjectsV2` continuation tokens.
@@ -77,12 +82,12 @@ impl fmt::Debug for S3Gateway {
 
 impl S3Gateway {
     pub fn new(
-        services: Arc<Services>,
+        router: Arc<TenantRouter>,
         credentials: Arc<dyn CredentialAuthenticator>,
         settings: S3Settings,
     ) -> Self {
         Self {
-            services,
+            router,
             credentials,
             settings,
             tokens: list::ContinuationTokens::ephemeral(),
@@ -106,13 +111,47 @@ impl S3Gateway {
         self
     }
 
-    /// The use cases every operation runs.
-    pub fn services(&self) -> &Services {
-        &self.services
+    /// The gateway for `principal`'s request: the services of the shard holding its tenant
+    /// (`503 ServiceUnavailable` when that shard cannot be reached).
+    pub async fn route(&self, principal: &Principal) -> S3Result<Routed<'_>> {
+        let services = self.router.services(principal.ctx.tenant).await;
+        let services = services.map_err(|err| s3_error(&err))?;
+        Ok(Routed {
+            gateway: self,
+            services,
+        })
     }
 
     pub fn settings(&self) -> &S3Settings {
         &self.settings
+    }
+}
+
+/// The gateway of one routed request: the gateway's settings, and the use cases of the shard
+/// that holds the caller's tenant.
+#[derive(Debug)]
+pub struct Routed<'a> {
+    gateway: &'a S3Gateway,
+    services: TenantServices,
+}
+
+impl Routed<'_> {
+    /// The use cases of the caller's shard.
+    pub fn services(&self) -> &Services {
+        &self.services
+    }
+
+    /// The use cases of the caller's shard, for work that outlives the operation.
+    pub fn tenant_services(&self) -> TenantServices {
+        self.services.clone()
+    }
+}
+
+impl Deref for Routed<'_> {
+    type Target = S3Gateway;
+
+    fn deref(&self) -> &S3Gateway {
+        self.gateway
     }
 }
 

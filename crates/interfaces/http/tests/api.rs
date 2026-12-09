@@ -2,6 +2,7 @@
 //! answering problem+json with a stable code.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -36,7 +37,7 @@ fn app() -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services),
+        router: Arc::new(TenantRouter::single(world.services)),
     };
     router(health, state)
 }

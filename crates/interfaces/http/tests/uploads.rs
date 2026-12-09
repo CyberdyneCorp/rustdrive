@@ -2,6 +2,7 @@
 //! and blob store stand for two API nodes.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -49,7 +50,7 @@ fn node(env: &Env, services: Services) -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(services),
+        router: Arc::new(TenantRouter::single(services)),
     };
     router(health, state)
 }

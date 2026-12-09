@@ -6,6 +6,7 @@
 //! (422 `egress_blocked`), its token is never returned, and a completed pin is submitted.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -69,7 +70,7 @@ async fn api() -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let base = rustdrive_http::egress::layer(router(health, state), egress.clone());
     let app = rustdrive_http::publishing::layer(base.clone(), world.publishing());
@@ -390,7 +391,7 @@ async fn without_an_installed_egress_guard_settings_are_never_accepted() {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let app = rustdrive_http::publishing::layer(router(health, state), Publishing::off());
     let put = json!({"endpoint": ENDPOINT, "token": TOKEN, "enabled": true});

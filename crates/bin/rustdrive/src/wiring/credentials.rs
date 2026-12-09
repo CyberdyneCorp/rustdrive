@@ -16,6 +16,7 @@ use rustdrive_application::credentials::{
     CachedRoleDirectory, CredentialSettings, CredentialVerifier,
 };
 use rustdrive_application::ports::{CredentialAuthenticator, RoleDirectory, RoleGrant};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{AppError, Services, UnitOfWork};
 use rustdrive_auth_pyloros::{PylorosRoleDirectory, PylorosRolesConfig};
 use rustdrive_domain::{Rate, SubjectId, TenantId};
@@ -25,11 +26,19 @@ use crate::config::{AccessKeysConfig, Config, PylorosAuthzConfig};
 
 /// The authenticator of one s3 or dav listener. Needs a Tokio runtime (the revocation
 /// follower).
+///
+/// Access keys are looked up without a tenant, on the node's shard (`router`'s only one)
+/// until routing keys resolve them through the catalog (phase 8, W2-ROUTES).
 pub fn authenticator(
     config: &Config,
     db: &Database,
-    services: &Services,
+    router: &TenantRouter,
 ) -> anyhow::Result<Arc<dyn CredentialAuthenticator>> {
+    let shard = router
+        .shards()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("the router serves no shard"))?;
+    let services: &Services = shard.shard_wide();
     let roles = role_directory(&config.authz.pyloros, services.uow.clone())?;
     let roles = Arc::new(CachedRoleDirectory::new(roles));
     let verifier = CredentialVerifier::new(services, roles, settings(&config.access_keys));

@@ -2,7 +2,6 @@
 //! W2-ANCHOR). Needs `drive.admin.audit`.
 
 use axum::body::{Body, Bytes};
-use axum::extract::State;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use rustdrive_api_types::admin::{
@@ -20,7 +19,6 @@ use rustdrive_application::usecases::anchoring::verify as anchoring;
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
 use crate::publishing::PublishingPorts;
-use crate::state::AppState;
 
 /// Entries per page when `pageSize` is not given.
 const DEFAULT_PAGE_SIZE: u16 = 100;
@@ -39,7 +37,6 @@ const DEFAULT_PAGE_SIZE: u16 = 100;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn list_audit(
-    State(state): State<AppState>,
     caller: RequireScope<Admin, crate::auth::AdminAudit>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<AuditQuery>,
@@ -47,12 +44,12 @@ pub(crate) async fn list_audit(
     let size = query.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
     let from = query.from.unwrap_or(1);
     let binding = QueryBinding::new("admin.audit.list").param("from", &from.to_string());
-    let (tenant, now) = (caller.ctx.tenant, state.services.clock.now());
+    let (tenant, now) = (caller.ctx.tenant, caller.services.clock.now());
     let page = match tokens.verify_opt(tenant, &binding, query.page_token.as_deref(), now)? {
         Some(cursor) => PageRequest::after(cursor, size),
         None => PageRequest::first(size),
     };
-    let page = audit::list(&state.services, &caller.ctx, from, &page).await?;
+    let page = audit::list(&caller.services, &caller.ctx, from, &page).await?;
     Ok(Json(AuditPage {
         entries: page.items.iter().map(to_dto).collect(),
         next_page_token: page
@@ -76,12 +73,11 @@ pub(crate) async fn list_audit(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn export_audit(
-    State(state): State<AppState>,
     caller: RequireScope<Admin, crate::auth::AdminAudit>,
     ApiQuery(query): ApiQuery<AuditQuery>,
 ) -> ApiResult<Response> {
     let from = query.from.unwrap_or(1);
-    let export = audit::export(&state.services, &caller.ctx, from).await?;
+    let export = audit::export(&caller.services, &caller.ctx, from).await?;
     let body = Body::from_stream(jsonl_pages(export));
     Ok(([(header::CONTENT_TYPE, "application/jsonl")], body).into_response())
 }
@@ -100,16 +96,15 @@ pub(crate) async fn export_audit(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn verify_audit(
-    State(state): State<AppState>,
     caller: RequireScope<Admin, crate::auth::AdminAudit>,
     PublishingPorts(publishing): PublishingPorts,
     ApiJson(request): ApiJson<VerifyAuditRequest>,
 ) -> ApiResult<Json<VerifyAuditReport>> {
     let from = request.from.unwrap_or(1);
-    let mut report = audit::verify(&state.services, &caller.ctx, from).await?;
+    let mut report = audit::verify(&caller.services, &caller.ctx, from).await?;
     // Phase 6 (W2-ANCHOR): the checkpoint anchors on Arweave.
     report.anchors =
-        anchoring::verify(&state.services, &publishing, &caller.ctx, request.anchors).await?;
+        anchoring::verify(&caller.services, &publishing, &caller.ctx, request.anchors).await?;
     Ok(Json(report_dto(&report)))
 }
 

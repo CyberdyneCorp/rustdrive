@@ -34,7 +34,7 @@ use crate::state::AppState;
     ),
 )]
 pub(crate) async fn options_uploads(State(app): State<AppState>) -> Response {
-    let max = app.services.settings.upload_max_bytes;
+    let max = app.router.settings().upload_max_bytes;
     tus_response(StatusCode::NO_CONTENT, |h| {
         h.insert(
             name(tus::VERSION),
@@ -66,8 +66,7 @@ pub(crate) async fn options_uploads(State(app): State<AppState>) -> Response {
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn create_upload(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     headers: HeaderMap,
 ) -> Response {
     let created = async {
@@ -79,7 +78,7 @@ pub(crate) async fn create_upload(
             length,
             mime_type: metadata.mime_type,
         };
-        Ok::<_, ApiError>(uc::create_upload(&app.services, &ctx, cmd).await?)
+        Ok::<_, ApiError>(uc::create_upload(&services, &ctx, cmd).await?)
     };
     match created.await {
         Ok(progress) => tus_response(StatusCode::CREATED, |h| {
@@ -108,14 +107,13 @@ pub(crate) async fn create_upload(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn upload_offset(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
     headers: HeaderMap,
 ) -> Response {
     let progress = async {
         check_version(&headers)?;
-        Ok::<_, ApiError>(uc::upload_progress(&app.services, &ctx, UploadId::from_uuid(id)).await?)
+        Ok::<_, ApiError>(uc::upload_progress(&services, &ctx, UploadId::from_uuid(id)).await?)
     };
     match progress.await {
         Ok(progress) => tus_response(StatusCode::OK, |h| {
@@ -142,8 +140,7 @@ pub(crate) async fn upload_offset(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn append_chunk(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
     headers: HeaderMap,
     body: Body,
@@ -157,7 +154,7 @@ pub(crate) async fn append_chunk(
             len: number(&headers, CONTENT_LENGTH.as_str())?,
             body: counted(Interface::Api, body),
         };
-        Ok::<_, ApiError>(uc::append_chunk(&app.services, &ctx, chunk).await?)
+        Ok::<_, ApiError>(uc::append_chunk(&services, &ctx, chunk).await?)
     };
     match stored.await {
         Ok(progress) => tus_response(StatusCode::NO_CONTENT, |h| progress_headers(h, &progress)),
@@ -179,14 +176,13 @@ pub(crate) async fn append_chunk(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn terminate_upload(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
     headers: HeaderMap,
 ) -> Response {
     let terminated = async {
         check_version(&headers)?;
-        Ok::<_, ApiError>(uc::terminate_upload(&app.services, &ctx, UploadId::from_uuid(id)).await?)
+        Ok::<_, ApiError>(uc::terminate_upload(&services, &ctx, UploadId::from_uuid(id)).await?)
     };
     match terminated.await {
         Ok(()) => tus_response(StatusCode::NO_CONTENT, |_| {}),

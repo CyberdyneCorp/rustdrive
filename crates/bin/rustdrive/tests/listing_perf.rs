@@ -33,6 +33,7 @@
 
 mod support;
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -450,7 +451,7 @@ fn app(services: &Services, owner: RequestContext, grantee: RequestContext) -> a
         },
         AppState {
             auth: Arc::new(auth),
-            services: Arc::new(services.clone()),
+            router: Arc::new(TenantRouter::single(services.clone())),
         },
     )
 }

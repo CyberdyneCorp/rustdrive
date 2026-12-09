@@ -5,6 +5,7 @@
 //! (tasks 2.2 and 2.3 over HTTP) need W2-METADATA's routes and are ignored until it merges.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -50,7 +51,7 @@ fn app(world: &FakeWorld) -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     // A fresh router per request: page tokens must verify across them, as across api nodes.
     router_with_page_tokens(health, state, PageTokens::new(b"metadata-schemas-test-key"))

@@ -5,6 +5,7 @@
 //! (`204`); one that does not is `423` before it.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -73,7 +74,11 @@ async fn cluster() -> Cluster {
             allow_insecure_http: true,
             max_lock_seconds: 3600,
         };
-        DavGateway::new(Arc::new(world.services.clone()), authenticator, settings)
+        DavGateway::new(
+            Arc::new(TenantRouter::single(world.services.clone())),
+            authenticator,
+            settings,
+        )
     };
     let nodes = [gateway(), gateway()];
     let passwords = principals
@@ -113,7 +118,8 @@ fn dav_path(uri: &str) -> DavPath {
 impl Cluster {
     /// The lock system node `node` gives `who`'s request.
     fn locks(&self, node: usize, who: usize) -> RequestLocks {
-        RequestLocks::new(&self.nodes[node], &self.principals[who])
+        let services = Arc::new(self.world.services.clone());
+        RequestLocks::new(&self.nodes[node], services, &self.principals[who])
     }
 
     /// Takes a lock as dav-server's LOCK handler does on `node`; returns its token.

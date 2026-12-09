@@ -10,10 +10,10 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{ToolResult, app_error, sharing_ctx};
-use crate::McpState;
+use crate::Routed;
 use crate::inputs::{self, ShareInput, SubjectKind};
 
-pub(super) async fn run(state: &McpState, ctx: &RequestContext, input: ShareInput) -> ToolResult {
+pub(super) async fn run(state: &Routed, ctx: &RequestContext, input: ShareInput) -> ToolResult {
     let ctx = sharing_ctx(ctx)?;
     let node = NodeId::from_uuid(input.node_id);
     let subject = match subject(input.subject_type, input.subject_id) {

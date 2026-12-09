@@ -14,6 +14,7 @@
 //! against either authorization fake (`RUSTDRIVE_TEST_AUTHZ=rebac`).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -640,7 +641,7 @@ impl Harness {
             ..S3Settings::default()
         };
         let gateway = S3Gateway::new(
-            Arc::new(world.services.clone()),
+            Arc::new(TenantRouter::single(world.services.clone())),
             authenticator.clone(),
             settings,
         );

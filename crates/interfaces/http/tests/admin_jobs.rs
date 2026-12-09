@@ -1,6 +1,7 @@
 //! `GET /v1/admin/jobs` and `POST /v1/admin/jobs/{jobId}/requeue` against the fakes.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -35,7 +36,7 @@ fn app(world: &FakeWorld) -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     // A fresh router per request: page tokens must verify across them, as across api nodes.
     router_with_page_tokens(health, state, PageTokens::new(b"admin-jobs-test-key"))

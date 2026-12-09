@@ -17,8 +17,8 @@ use rustdrive_domain::{NodeId, NodeKind};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::McpState;
 use crate::tools::{NodeSummary, TextChunk, folder_page, read_text};
+use crate::{McpState, Routed};
 
 /// The scheme and prefixes of the resource URIs.
 pub const FILE_PREFIX: &str = "rustdrive://file/";
@@ -68,6 +68,7 @@ pub async fn read(
     ctx: &RequestContext,
     uri: &str,
 ) -> Result<ReadResourceResult, ErrorData> {
+    let state = &state.route(ctx).await.map_err(|e| rpc_error(&e))?;
     let contents = match parse(uri) {
         Some(Target::File(id)) => file(state, ctx, uri, id).await,
         Some(Target::Folder(id)) => folder(state, ctx, uri, id).await,
@@ -79,7 +80,7 @@ pub async fn read(
 
 /// The file's metadata, then its first text chunk when it has text content.
 async fn file(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     uri: &str,
     id: NodeId,
@@ -107,7 +108,7 @@ async fn file(
 /// The first chunk of a text file within the `read_file` limits; `None` for binary or empty
 /// files and files above `mcp.read_max_file_bytes`.
 async fn first_chunk(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     node: &rustdrive_domain::Node,
 ) -> Result<Option<TextChunk>, AppError> {
@@ -121,7 +122,7 @@ async fn first_chunk(
 }
 
 async fn folder(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     uri: &str,
     id: NodeId,

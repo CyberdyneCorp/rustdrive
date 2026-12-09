@@ -4,6 +4,7 @@
 //! served on another port from every API call.)
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -28,7 +29,7 @@ fn app(origins: &[&str]) -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services),
+        router: Arc::new(TenantRouter::single(world.services)),
     };
     let origins: Vec<_> = origins
         .iter()

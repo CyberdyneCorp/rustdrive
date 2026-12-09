@@ -92,6 +92,7 @@ pub async fn get_object(
     req: S3Request<GetObjectInput>,
 ) -> S3Result<S3Response<GetObjectOutput>> {
     let principal = principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let object = ObjectRequest {
         bucket: &input.bucket,
@@ -133,6 +134,7 @@ pub async fn head_object(
     req: S3Request<HeadObjectInput>,
 ) -> S3Result<S3Response<HeadObjectOutput>> {
     let principal = principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let object = ObjectRequest {
         bucket: &input.bucket,

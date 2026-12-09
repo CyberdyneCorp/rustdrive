@@ -18,6 +18,7 @@
     reason = "each suite that includes this module uses part of it"
 )]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -497,7 +498,7 @@ async fn serve(world: &FakeWorld, auth: Arc<Tokens>) -> String {
     };
     let state = AppState {
         auth,
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let app = router(health, state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

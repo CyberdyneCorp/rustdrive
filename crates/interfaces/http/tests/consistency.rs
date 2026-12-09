@@ -4,6 +4,7 @@
 //! does, and the WAL position comes from a stub.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -181,7 +182,7 @@ mod change_feed {
         };
         let state = AppState {
             auth: Arc::new(auth),
-            services: Arc::new(world.services.clone()),
+            router: Arc::new(TenantRouter::single(world.services.clone())),
         };
         let router = router_with_page_tokens(health, state, PageTokens::new(b"consistency-key"));
         let bus = Arc::new(FakeEventBus::default());

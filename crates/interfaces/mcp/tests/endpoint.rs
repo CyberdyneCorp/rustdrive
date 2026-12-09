@@ -4,6 +4,7 @@
 //! list through rmcp's own client (C14).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 
 use rmcp::ServiceExt;
@@ -58,7 +59,7 @@ async fn serve() -> String {
     auth.insert(MCP_TOKEN, world.admin_ctx("agent-user"));
     let state = McpState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
         page_tokens: Arc::new(NoPageTokens),
         settings: Arc::new(McpSettings {
             resource_url: format!("{base}/mcp"),

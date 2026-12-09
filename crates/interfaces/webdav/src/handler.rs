@@ -23,7 +23,8 @@ use dav_server::davpath::DavPath;
 use dav_server::fs::FsError;
 use ipnet::IpNet;
 use rustdrive_application::ports::CredentialAuthenticator;
-use rustdrive_application::{AppError, ErrorCode, Services};
+use rustdrive_application::tenancy::TenantRouter;
+use rustdrive_application::{AppError, ErrorCode};
 
 use crate::{auth, fs, locks, props, tls};
 
@@ -41,10 +42,12 @@ pub struct DavSettings {
     pub max_lock_seconds: u64,
 }
 
-/// The WebDAV endpoint over the application core.
+/// The WebDAV endpoint over the application core. It holds the tenant router, not a
+/// `Services`: a request reaches the use cases of its caller's shard once authenticated (phase
+/// 8, decision T4).
 #[derive(Clone)]
 pub struct DavGateway {
-    pub(crate) services: Arc<Services>,
+    pub(crate) router: Arc<TenantRouter>,
     pub(crate) credentials: Arc<dyn CredentialAuthenticator>,
     pub(crate) settings: DavSettings,
     /// `api.trusted_proxies`: the proxies whose `X-Forwarded-*` headers are believed.
@@ -63,12 +66,12 @@ impl fmt::Debug for DavGateway {
 
 impl DavGateway {
     pub fn new(
-        services: Arc<Services>,
+        router: Arc<TenantRouter>,
         credentials: Arc<dyn CredentialAuthenticator>,
         settings: DavSettings,
     ) -> Self {
         Self {
-            services,
+            router,
             credentials,
             settings,
             trusted_proxies: Arc::from([]),
@@ -115,20 +118,23 @@ async fn handle(State(gateway): State<DavGateway>, mut req: Request) -> Response
     if climbs_out(&req) {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let services = match gateway.router.services(principal.ctx.tenant).await {
+        Ok(services) => services.shared(),
+        Err(err) => return error_response(&err),
+    };
     fs::prepare(&mut req);
-    let locks = locks::RequestLocks::new(&gateway, &principal);
+    let locks = locks::RequestLocks::new(&gateway, services.clone(), &principal);
     match fs::CopyMove::of(&req) {
         Some(Ok(copymove)) => {
             let ls = locks.system();
-            let res =
-                fs::copy_or_move(&gateway.services, &principal, Some(ls.as_ref()), copymove).await;
+            let res = fs::copy_or_move(&services, &principal, Some(ls.as_ref()), copymove).await;
             return locks.finish(res);
         }
         Some(Err(status)) => return status.into_response(),
         None => {}
     }
     let exchange = fs::Exchange::of(&req);
-    let filesystem = fs::NodeFs::new(gateway.services.clone(), exchange.clone());
+    let filesystem = fs::NodeFs::new(services, exchange.clone());
     let config = DavHandler::builder()
         .filesystem(Box::new(filesystem))
         .locksystem(locks.system())

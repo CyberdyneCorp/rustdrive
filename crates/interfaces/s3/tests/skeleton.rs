@@ -3,6 +3,7 @@
 //! not landed answers `501 NotImplemented`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -36,7 +37,7 @@ fn harness() -> Harness {
     let exposed = secret.expose().to_owned();
     authenticator.issue(principal, secret);
     let gateway = S3Gateway::new(
-        Arc::new(world.services.clone()),
+        Arc::new(TenantRouter::single(world.services.clone())),
         authenticator.clone(),
         S3Settings {
             region: REGION.into(),

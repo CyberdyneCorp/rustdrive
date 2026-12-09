@@ -4,12 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use axum::extract::State;
 use axum::response::IntoResponse;
 use rustdrive_api_types::files::{
     CopyFileRequest, File, FileKind, FileList, GetFileQuery, ListFilesQuery, OrderBy,
     UpdateFileRequest,
 };
+use rustdrive_application::Services;
 use rustdrive_application::ports::page::{Page, PageCursor, PageRequest};
 use rustdrive_application::ports::tree_repo::{ChildOrder, ChildOrderKey, ChildQuery};
 use rustdrive_application::ports::{SearchOrder, SearchOrderKey};
@@ -24,7 +24,6 @@ use sha2::{Digest, Sha256};
 use super::labels::label_dto;
 use super::prelude::*;
 use crate::conventions::{EntityTag, Fields, IfMatch, PageTokens, QueryBinding, Tagged};
-use crate::state::AppState;
 
 /// List a folder's children, or search.
 ///
@@ -58,14 +57,13 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_files(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<ListFilesQuery>,
 ) -> ApiResult<impl IntoResponse> {
     let fields = Fields::parse(query.fields.as_deref())?;
     let call = Listing {
-        app: &app,
+        services: &services,
         ctx: &ctx,
         tokens: &tokens,
         query: &query,
@@ -81,14 +79,14 @@ pub(crate) async fn list_files(
         }
     };
     if fields.names("labels") {
-        with_labels(&app, &ctx, &mut list.files).await?;
+        with_labels(&services, &ctx, &mut list.files).await?;
     }
     fields.respond_items(&list, "files")
 }
 
 /// One `GET /v1/files` request.
 struct Listing<'a> {
-    app: &'a AppState,
+    services: &'a Services,
     ctx: &'a RequestContext,
     tokens: &'a PageTokens,
     query: &'a ListFilesQuery,
@@ -100,7 +98,7 @@ impl Listing<'_> {
         let child_query = child_query(self.query)?;
         let binding = list_binding(parent, child_query);
         let tenant = self.ctx.tenant;
-        let now = self.app.services.clock.now();
+        let now = self.services.clock.now();
         let token = self.query.page_token.as_deref();
         let after = self.tokens.verify_opt(tenant, &binding, token, now)?;
         let cmd = uc::ListChildren {
@@ -108,7 +106,7 @@ impl Listing<'_> {
             query: child_query,
             page: page_request(after, self.query.page_size),
         };
-        let page = uc::list_children(&self.app.services, self.ctx, cmd).await?;
+        let page = uc::list_children(self.services, self.ctx, cmd).await?;
         file_list(page, |cursor| {
             self.tokens.sign(tenant, &binding, cursor, now)
         })
@@ -125,7 +123,7 @@ impl Listing<'_> {
         let order = search_order(self.query);
         let binding = search_binding(q, order);
         let tenant = self.ctx.tenant;
-        let now = self.app.services.clock.now();
+        let now = self.services.clock.now();
         let token = self.query.page_token.as_deref();
         let cmd = SearchFiles {
             query: q.to_owned(),
@@ -133,7 +131,7 @@ impl Listing<'_> {
             after: self.tokens.verify_opt(tenant, &binding, token, now)?,
             page_size: self.query.page_size.unwrap_or(search::DEFAULT_PAGE_SIZE),
         };
-        let page = search::search_files(&self.app.services, self.ctx, cmd).await?;
+        let page = search::search_files(self.services, self.ctx, cmd).await?;
         file_list(page, |cursor| {
             self.tokens.sign(tenant, &binding, cursor, now)
         })
@@ -228,9 +226,13 @@ pub(crate) fn file_list(
 }
 
 /// Sets the `labels` expansion of every file of a page, with one read (decision C10).
-async fn with_labels(app: &AppState, ctx: &RequestContext, files: &mut [File]) -> ApiResult<()> {
+async fn with_labels(
+    services: &Services,
+    ctx: &RequestContext,
+    files: &mut [File],
+) -> ApiResult<()> {
     let ids: Vec<NodeId> = files.iter().map(|f| NodeId::from_uuid(f.id)).collect();
-    let mut labels = search::labels_of(&app.services, ctx, &ids).await?;
+    let mut labels = search::labels_of(services, ctx, &ids).await?;
     for file in files {
         let of_file = labels
             .remove(&NodeId::from_uuid(file.id))
@@ -260,23 +262,22 @@ async fn with_labels(app: &AppState, ctx: &RequestContext, files: &mut [File]) -
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_file(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<GetFileQuery>,
 ) -> ApiResult<impl IntoResponse> {
     let fields = Fields::parse(query.fields.as_deref())?;
     let id = NodeId::from_uuid(id);
-    let view = uc::get_node(&app.services, &ctx, id).await?;
+    let view = uc::get_node(&services, &ctx, id).await?;
     let mut file = file_dto(&view);
     let mut tag = ExpandedTag::new(&view.node);
     if fields.names("metadata") {
-        let docs = list_metadata(&app.services, &ctx, id).await?;
+        let docs = list_metadata(&services, &ctx, id).await?;
         tag.metadata(&docs);
         file.metadata = Some(metadata_map(docs));
     }
     if fields.names("labels") {
-        let labels = search::labels_of(&app.services, &ctx, &[id]).await?;
+        let labels = search::labels_of(&services, &ctx, &[id]).await?;
         let labels = labels.into_values().next().unwrap_or_default();
         tag.labels(&labels);
         file.labels = Some(labels.into_iter().map(label_dto).collect());
@@ -373,8 +374,7 @@ impl ExpandedTag {
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn update_file(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     if_match: IfMatch,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(request): ApiJson<UpdateFileRequest>,
@@ -388,7 +388,7 @@ pub(crate) async fn update_file(
         ..uc::UpdateNode::new(NodeId::from_uuid(id))
     };
     let precondition = |node: &Node| if_match.check(&etag(node)).map_err(|e| e.0);
-    let view = uc::update_node(&app.services, &ctx, cmd, precondition).await?;
+    let view = uc::update_node(&services, &ctx, cmd, precondition).await?;
     Ok(tagged(&view))
 }
 
@@ -406,11 +406,10 @@ pub(crate) async fn update_file(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn delete_file(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<StatusCode> {
-    uc::delete_node(&app.services, &ctx, NodeId::from_uuid(id)).await?;
+    uc::delete_node(&services, &ctx, NodeId::from_uuid(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -432,8 +431,7 @@ pub(crate) async fn delete_file(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn copy_file(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(request): ApiJson<CopyFileRequest>,
 ) -> ApiResult<(StatusCode, Tagged<Json<File>>)> {
@@ -442,7 +440,7 @@ pub(crate) async fn copy_file(
         parent: request.parent_id.map(NodeId::from_uuid),
         name: request.name,
     };
-    let view = uc::copy_node(&app.services, &ctx, cmd).await?;
+    let view = uc::copy_node(&services, &ctx, cmd).await?;
     Ok((StatusCode::CREATED, tagged(&view)))
 }
 

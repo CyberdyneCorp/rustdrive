@@ -2,6 +2,7 @@
 //! authorization and 410 for cursors past the retention window.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -55,7 +56,7 @@ fn app(world: &FakeWorld, retention: Duration) -> axum::Router {
     services.settings.event_retention = retention;
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(services),
+        router: Arc::new(TenantRouter::single(services)),
     };
     router_with_page_tokens(health, state, PageTokens::new(b"changes-test-key"))
 }

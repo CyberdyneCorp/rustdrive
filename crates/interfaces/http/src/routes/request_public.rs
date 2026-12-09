@@ -22,6 +22,7 @@ use axum::http::request::Parts;
 use rustdrive_api_types::file_requests::{PublicFileRequest, RequestUploadQuery, UploadReceipt};
 use rustdrive_application::RequestContext;
 use rustdrive_application::usecases::file_requests::{self as uc, RequestUploadCmd};
+use rustdrive_domain::shard::RoutingKeyKind;
 
 use super::files_upload::{Interface, counted};
 use super::prelude::*;
@@ -65,7 +66,10 @@ pub(crate) async fn open_file_request(
     State(app): State<AppState>,
     MaybeCaller(caller, _): MaybeCaller<Read>,
 ) -> ApiResult<Json<PublicFileRequest>> {
-    let request = uc::open_request(&app.services, caller.as_ref(), token.secret()).await?;
+    let services = app
+        .services_for_token(RoutingKeyKind::FileRequest, token.secret())
+        .await?;
+    let request = uc::open_request(&services, caller.as_ref(), token.secret()).await?;
     let limits = request.limits;
     Ok(Json(PublicFileRequest {
         title: request.title,
@@ -116,7 +120,10 @@ pub(crate) async fn upload_to_file_request(
         declared_type,
         body: counted(Interface::Share, body),
     };
-    let receipt = uc::upload_to_request(&app.services, caller.as_ref(), cmd).await?;
+    let services = app
+        .services_for_token(RoutingKeyKind::FileRequest, token.secret())
+        .await?;
+    let receipt = uc::upload_to_request(&services, caller.as_ref(), cmd).await?;
     Ok((
         StatusCode::CREATED,
         Json(UploadReceipt {

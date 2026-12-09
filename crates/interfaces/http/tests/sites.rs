@@ -7,6 +7,7 @@
 //! means for the target.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -66,7 +67,7 @@ async fn api_with(configure: impl FnOnce(&mut FakeWorld)) -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let app = rustdrive_http::publishing::layer(router(health, state), world.publishing());
     Api {
@@ -341,7 +342,7 @@ async fn ipfs_and_arweave_need_their_mode() {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     // No publishing layer: every mode is off, and this node has no sites domain.
     let api = Api {

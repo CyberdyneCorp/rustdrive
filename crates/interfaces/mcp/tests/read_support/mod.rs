@@ -7,6 +7,7 @@
     reason = "test code, each test target uses part of it"
 )]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -87,7 +88,7 @@ impl Harness {
         let auth = Arc::new(FakeAuthenticator::default());
         let state = McpState {
             auth: auth.clone(),
-            services: Arc::new(world.services.clone()),
+            router: Arc::new(TenantRouter::single(world.services.clone())),
             page_tokens: Arc::new(ClearTokens),
             settings: Arc::new(McpSettings {
                 resource_url: format!("{base}/mcp"),

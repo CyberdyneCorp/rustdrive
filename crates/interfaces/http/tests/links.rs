@@ -2,6 +2,7 @@
 //! routes (`/v1/s/{token}`), over the in-memory fakes.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -48,7 +49,7 @@ async fn api() -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let (drive, root) = world.personal_drive("alice").await;
     world.authz.grant_drive("vic", drive.id, Access::Read);

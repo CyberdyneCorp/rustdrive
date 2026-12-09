@@ -6,6 +6,7 @@
     reason = "test support shared by several test binaries"
 )]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -65,7 +66,7 @@ impl Dav {
         provision_keys(&world).await;
         let auth = Arc::new(FakeCredentialAuthenticator::default());
         let gateway = DavGateway::new(
-            Arc::new(world.services.clone()),
+            Arc::new(TenantRouter::single(world.services.clone())),
             auth.clone(),
             DavSettings {
                 allow_insecure_http: true,
@@ -88,8 +89,12 @@ impl Dav {
             allow_insecure_http: false,
             max_lock_seconds: 3600,
         };
-        let gateway = DavGateway::new(Arc::new(world.services.clone()), auth.clone(), settings)
-            .trusting(vec!["10.0.0.0/8".parse().unwrap()]);
+        let gateway = DavGateway::new(
+            Arc::new(TenantRouter::single(world.services.clone())),
+            auth.clone(),
+            settings,
+        )
+        .trusting(vec!["10.0.0.0/8".parse().unwrap()]);
         Self {
             world,
             auth,

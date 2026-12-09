@@ -3,6 +3,7 @@
 //! is covered by `browse.rs`, `files.rs` and `props.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -33,7 +34,7 @@ fn harness(allow_insecure_http: bool) -> Harness {
     ));
     authenticator.issue(principal, password);
     let gateway = DavGateway::new(
-        Arc::new(world.services.clone()),
+        Arc::new(TenantRouter::single(world.services.clone())),
         authenticator,
         DavSettings {
             allow_insecure_http,

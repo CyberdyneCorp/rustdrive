@@ -10,11 +10,11 @@ use serde_json::json;
 use time::format_description::well_known::Rfc3339;
 
 use super::{ToolResult, app_error, expiry, sharing_ctx};
-use crate::McpState;
+use crate::Routed;
 use crate::inputs::CreateFileRequestInput;
 
 pub(super) async fn run(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     input: CreateFileRequestInput,
 ) -> ToolResult {

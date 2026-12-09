@@ -24,9 +24,9 @@ pub async fn run_s3(
     stopped: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<Serving> {
     let blobs = Arc::new(wiring::blob::blob_store(config)?);
-    let services = wiring::app_state(config, db, blobs)?.services;
-    let credentials = wiring::credentials::authenticator(config, db, &services)?;
-    let gateway = S3Gateway::new(services, credentials, config.s3.gateway_settings());
+    let router = wiring::router(config, db, blobs)?;
+    let credentials = wiring::credentials::authenticator(config, db, &router)?;
+    let gateway = S3Gateway::new(router, credentials, config.s3.gateway_settings());
     let gateway = s3_request_rules(config, gateway)?;
     let addr = config.s3.listen;
     let listener = TcpListener::bind(addr)
@@ -66,9 +66,9 @@ pub async fn run_dav(
     stopped: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<Serving> {
     let blobs = Arc::new(wiring::blob::blob_store(config)?);
-    let services = wiring::app_state(config, db, blobs)?.services;
-    let credentials = wiring::credentials::authenticator(config, db, &services)?;
-    let gateway = DavGateway::new(services, credentials, config.dav.gateway_settings())
+    let router = wiring::router(config, db, blobs)?;
+    let credentials = wiring::credentials::authenticator(config, db, &router)?;
+    let gateway = DavGateway::new(router, credentials, config.dav.gateway_settings())
         .trusting(config.trusted_proxies()?);
     if config.dav.allow_insecure_http {
         // Decision C13: development only, and said so at every start.

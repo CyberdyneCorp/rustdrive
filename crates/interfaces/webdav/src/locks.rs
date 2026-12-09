@@ -79,10 +79,11 @@ impl fmt::Debug for RequestLocks {
 }
 
 impl RequestLocks {
-    pub fn new(gateway: &DavGateway, principal: &Principal) -> Self {
+    /// The locks of `principal`'s request, through `services` (those of its tenant's shard).
+    pub fn new(gateway: &DavGateway, services: Arc<Services>, principal: &Principal) -> Self {
         Self {
             inner: Arc::new(Inner {
-                services: gateway.services.clone(),
+                services,
                 principal: principal.clone(),
                 max: Duration::from_secs(gateway.settings.max_lock_seconds),
                 failure: Mutex::new(None),

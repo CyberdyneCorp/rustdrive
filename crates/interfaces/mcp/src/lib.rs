@@ -26,7 +26,8 @@ use axum::Router;
 use axum::routing::get;
 use rustdrive_application::auth::RequestAuthenticator;
 use rustdrive_application::ports::page::PageCursor;
-use rustdrive_application::{AppError, Services};
+use rustdrive_application::tenancy::{TenantRouter, TenantServices};
+use rustdrive_application::{AppError, RequestContext};
 use rustdrive_domain::{TenantId, Timestamp};
 
 /// The path MCP is served at.
@@ -75,7 +76,28 @@ pub trait PageTokenSigner: Send + Sync + fmt::Debug {
 pub struct McpState {
     /// Verifies `/mcp`-audience tokens and resolves the tenant.
     pub auth: Arc<dyn RequestAuthenticator>,
-    pub services: Arc<Services>,
+    /// Hands each caller's tenant the services of its shard (phase 8, decision T4): the state
+    /// holds no `Services`, so a tool cannot skip routing.
+    pub router: Arc<TenantRouter>,
+    pub page_tokens: Arc<dyn PageTokenSigner>,
+    pub settings: Arc<McpSettings>,
+}
+
+impl McpState {
+    /// What a call of `ctx` runs with: the services of the shard holding its tenant.
+    pub async fn route(&self, ctx: &RequestContext) -> Result<Routed, AppError> {
+        Ok(Routed {
+            services: self.router.services(ctx.tenant).await?,
+            page_tokens: self.page_tokens.clone(),
+            settings: self.settings.clone(),
+        })
+    }
+}
+
+/// One routed call: the caller's shard's services, the page-token signer and the settings.
+#[derive(Debug, Clone)]
+pub struct Routed {
+    pub services: TenantServices,
     pub page_tokens: Arc<dyn PageTokenSigner>,
     pub settings: Arc<McpSettings>,
 }

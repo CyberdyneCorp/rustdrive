@@ -2,7 +2,6 @@
 //! `read` on the node, every change `manage` (403 otherwise, 404 without `read`). The rules
 //! live in `rustdrive_application::usecases::sharing`; this file maps HTTP to them.
 
-use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::sharing::{
     self as dto, CreatePermissionRequest, Permission, PermissionList, TransferOwnershipRequest,
@@ -19,7 +18,6 @@ use rustdrive_domain::{
 
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// Items per page when the client does not say.
 const DEFAULT_PAGE_SIZE: u16 = 100;
@@ -38,16 +36,15 @@ const DEFAULT_PAGE_SIZE: u16 = 100;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_permissions(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<PermissionList>> {
     let binding = QueryBinding::new("permissions.list").param("fileId", &id.to_string());
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
-    let grants = uc::list(&app.services, &ctx, NodeId::from_uuid(id), &page).await?;
+    let grants = uc::list(&services, &ctx, NodeId::from_uuid(id), &page).await?;
     Ok(Json(PermissionList {
         next_page_token: grants
             .next
@@ -73,8 +70,7 @@ pub(crate) async fn list_permissions(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn create_permission(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(body): ApiJson<CreatePermissionRequest>,
 ) -> ApiResult<(StatusCode, Json<Permission>)> {
@@ -83,7 +79,7 @@ pub(crate) async fn create_permission(
         Ok(subject) => subject,
         Err(invalid) => {
             // Who may not manage the node learns nothing from the body: 404 or 403 first.
-            access::authorize_node(&app.services, &ctx, node, Access::Manage).await?;
+            access::authorize_node(&services, &ctx, node, Access::Manage).await?;
             return Err(invalid.into());
         }
     };
@@ -92,7 +88,7 @@ pub(crate) async fn create_permission(
         subject,
         role: role_of(body.role),
     };
-    let grant = uc::grant(&app.services, &ctx, cmd).await?;
+    let grant = uc::grant(&services, &ctx, cmd).await?;
     Ok((StatusCode::CREATED, Json(grant_dto(grant, None))))
 }
 
@@ -112,13 +108,12 @@ pub(crate) async fn create_permission(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn update_permission(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath((node, id)): ApiPath<(Uuid, Uuid)>,
     ApiJson(body): ApiJson<UpdatePermissionRequest>,
 ) -> ApiResult<Json<Permission>> {
     let grant = uc::change_role(
-        &app.services,
+        &services,
         &ctx,
         NodeId::from_uuid(node),
         PermissionId::from_uuid(id),
@@ -142,12 +137,11 @@ pub(crate) async fn update_permission(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn delete_permission(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath((node, id)): ApiPath<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
     let (node, id) = (NodeId::from_uuid(node), PermissionId::from_uuid(id));
-    uc::revoke(&app.services, &ctx, node, id).await?;
+    uc::revoke(&services, &ctx, node, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -167,8 +161,7 @@ pub(crate) async fn delete_permission(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn transfer_ownership(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(body): ApiJson<TransferOwnershipRequest>,
 ) -> ApiResult<Json<Permission>> {
@@ -177,7 +170,7 @@ pub(crate) async fn transfer_ownership(
         new_owner: SubjectId::new(body.new_owner),
         previous_owner_role: body.previous_owner_role.map(role_of),
     };
-    let grant = transfer::transfer_ownership(&app.services, &ctx, cmd).await?;
+    let grant = transfer::transfer_ownership(&services, &ctx, cmd).await?;
     Ok(Json(grant_dto(grant, None)))
 }
 

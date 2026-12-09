@@ -2,6 +2,7 @@
 //! thread-local subscriber only sees every event when no other test runs concurrently.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+use rustdrive_application::tenancy::TenantRouter;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,7 +39,7 @@ fn state() -> ApiState {
 fn app_state() -> AppState {
     AppState {
         auth: Arc::new(FakeAuthenticator::default()),
-        services: Arc::new(FakeWorld::new().services),
+        router: Arc::new(TenantRouter::single(FakeWorld::new().services)),
     }
 }
 

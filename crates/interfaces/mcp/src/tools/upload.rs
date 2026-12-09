@@ -9,14 +9,14 @@ use rustdrive_domain::NodeId;
 use serde_json::json;
 
 use super::{NodeSummary, ToolResult, app_error};
-use crate::McpState;
+use crate::Routed;
 use crate::inputs::UploadFileInput;
 
 /// The MIME type of content uploaded without one.
 const DEFAULT_MIME_TYPE: &str = "text/plain";
 
 pub(super) async fn run(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     input: UploadFileInput,
 ) -> ToolResult {
