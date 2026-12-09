@@ -129,13 +129,17 @@ Replicas lag. So that a client sees its own writes, the API hands it a token
 (docs: [../api/conventions.md](../api/conventions.md#consistency-tokens)):
 
 1. A response to a request that committed carries `X-Rustdrive-Consistency: <lsn>`, the
-   primary's WAL position (`pg_current_wal_insert_lsn()`) after the commit.
+   primary's WAL position (`pg_current_wal_insert_lsn()`) after the commit. So do change-feed
+   pages and start cursors, and the live change stream sends it as a `: consistency <lsn>`
+   comment before each batch: clients reload listings when the feed shows a change, and the
+   reload must see it.
 2. The client sends the last (greatest) token it received on its next requests. The web app keeps
    one per tab; the Rust client crate one per `Client` and its clones.
 3. A `GET` or `HEAD` with a token reads the replica once `pg_last_wal_replay_lsn()` has reached
    it. It checks every 20 ms for up to `database.replica_max_wait_ms` (200 by default), then reads
    the primary. Within one request it waits at most once: once the replica could not serve a read,
-   the request's other reads go to the primary.
+   the request's other reads go to the primary. A connection is held for each check only, never
+   across the wait, so tokens far ahead (any client may send one) cost polling, not connections.
 4. A read without a token reads the replica as it is (eventual consistency). Other methods, and a
    malformed token, read the primary.
 
@@ -145,13 +149,26 @@ before.
 Things to know:
 
 - **Lag shows to clients without a token.** A second device, or a new tab, lists from the replica
-  as it is, up to the replication lag behind. Data the user could read a moment ago can stay in a
-  listing for that long (a child just moved out of the folder, say); access to the folder itself
-  is always decided on the primary.
+  as it is, up to the replication lag behind, until it follows the change feed. Data the user
+  could read a moment ago can stay in a listing, the trash or shared-with-me for that long (a
+  child just moved out of the folder, a share just revoked, a node just trashed), with its name,
+  size and type; labels and content are read from the primary. Access to the folder or file asked
+  for is always decided on the primary.
+- **Quarantine holds on the replica.** An upload waiting for its virus scan is marked quarantined
+  in the transaction that creates it, and the replica replays whole transactions, so it is never
+  listed there either (decision B9).
 - **Lag costs latency, not correctness.** When the lag is longer than `replica_max_wait_ms`,
   token-carrying reads wait that long and then use the primary. Watch the replay lag
-  (`pg_stat_replication.replay_lag` on the primary) and `rustdrive_replica_reads_total{target}`:
-  a rising `primary` share means the replica cannot keep up.
+  (`pg_stat_replication.replay_lag` on the primary) and `rustdrive_replica_reads_total{target}`,
+  which counts only the reads that may use the replica (listings and metadata reads on the `api`
+  role, before the request's own write), by where they ran: a rising `primary` share means the
+  replica cannot keep up, or its pool is too small.
+- **Busy or unreachable.** A read that finds every replica connection in use for a second reads
+  the primary; the replica stays in use. A replica that cannot be reached is skipped for 5
+  seconds.
+- **Tokens are cluster-wide.** A token is the database cluster's WAL position, shared by all
+  tenants: a client that watches it grow learns roughly how much the whole installation writes,
+  not what. Rustdrive accepts this; run a database cluster per tenant if it matters to you.
 - **A server that is not in recovery** (a promoted replica, or `replica_url` pointing at a
   primary) reports no replay position. It still serves reads without a token, but is never taken
   as caught up with one, so token-carrying reads wait and use the primary. Point `replica_url` at
@@ -186,4 +203,6 @@ cargo test -p rustdrive --test replica_reads
 docker compose -p rustdrive-replica -f deploy/compose.replica.yaml down -v
 ```
 
-The kind test cluster (`deploy/kind/postgres.yaml`) has the same delayed replica.
+CI runs both suites against this stack in `.github/workflows/replica.yml`, by name and with the
+variables required, so a test that would skip fails instead. The kind test cluster
+(`deploy/kind/postgres.yaml`) has the same delayed replica.
