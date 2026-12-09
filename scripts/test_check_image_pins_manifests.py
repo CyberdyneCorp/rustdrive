@@ -1,11 +1,14 @@
-"""Tests for the kind and Kubernetes manifest checks of scripts/check_image_pins.py.
+"""Tests for the kind and Kubernetes manifest checks of scripts/check_image_pins.py, and for
+routing a Dockerfile to the FROM-line check rather than the manifest check.
 
 Run with `python3 -m unittest discover -s scripts`. They need PyYAML, as the script does, and
-skip without it (the image-pins CI job installs it and runs them).
+skip without it (the gate-script CI job installs it and runs them).
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,7 +18,7 @@ try:
 except ImportError as missing:
     raise unittest.SkipTest("PyYAML is not installed") from missing
 
-from check_image_pins import check
+from check_image_pins import check, main
 
 DIGEST = "sha256:" + "b" * 64
 
@@ -80,6 +83,19 @@ class ManifestPins(unittest.TestCase):
         found = errors_for("services:\n  db:\n    image: postgres\n", "compose.yaml")
         self.assertEqual(len(found), 1)
         self.assertIn("service 'db'", found[0])
+
+    def test_a_dockerfile_goes_through_the_from_line_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Dockerfile"
+            path.write_text(f"FROM rust:1.96.0-trixie@{DIGEST} AS build\nFROM build\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main([str(path)]), 0)
+            path.write_text("FROM rust:latest\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(main([str(path)]), 1)
+            self.assertIn("FROM image 'rust:latest'", err.getvalue())
+            self.assertNotIn("no images found", err.getvalue())
 
 
 if __name__ == "__main__":
