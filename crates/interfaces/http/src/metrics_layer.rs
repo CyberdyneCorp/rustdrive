@@ -1,0 +1,202 @@
+//! Per-route request metrics (phase 7, S12): `rustdrive_http_requests_total` and
+//! `rustdrive_http_request_duration_seconds`, mounted on the router of every role that serves
+//! HTTP (`api`, `s3`, `dav`, `mcp`).
+//!
+//! Label cardinality is bounded: `route` is the matched path template (`/v1/files/{id}`), never
+//! the raw path, and `fallback` for requests no route matched (S3 dispatches everything through
+//! its fallback); `method` is one of the HTTP and WebDAV methods, else `other`.
+
+use std::time::Instant;
+
+use axum::Router;
+use axum::extract::{MatchedPath, Request};
+use axum::http::{Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use rustdrive_application::metrics::{Interface, record_cache_lookups, register_interfaces};
+
+use crate::metrics::{HTTP_REQUEST_DURATION, HTTP_REQUESTS};
+
+/// The `route` of a request no route matched.
+pub const FALLBACK_ROUTE: &str = "fallback";
+
+/// A role that serves HTTP: the `role` label, and the interfaces its transfers count under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServedRole {
+    Api,
+    S3,
+    Dav,
+    Mcp,
+}
+
+impl ServedRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ServedRole::Api => "api",
+            ServedRole::S3 => "s3",
+            ServedRole::Dav => "dav",
+            ServedRole::Mcp => "mcp",
+        }
+    }
+
+    /// The throughput interfaces of the role: the api role also serves share links and file
+    /// requests.
+    pub fn interfaces(self) -> &'static [Interface] {
+        match self {
+            ServedRole::Api => &[Interface::Api, Interface::Share],
+            ServedRole::S3 => &[Interface::S3],
+            ServedRole::Dav => &[Interface::Dav],
+            ServedRole::Mcp => &[Interface::Mcp],
+        }
+    }
+}
+
+/// `router` recording every request under `role`. Apply it last, after every route is merged:
+/// routes added afterwards are not measured. Also exposes the role's throughput counters and
+/// the decision-cache lookups at 0.
+pub fn layer(router: Router, role: ServedRole) -> Router {
+    register_interfaces(role.interfaces());
+    // Every role that serves HTTP checks authorization; without a decision cache
+    // (`authz.backend = "postgres"`) its lookups stay at 0.
+    record_cache_lookups(0, 0);
+    router.layer(middleware::from_fn(move |request: Request, next: Next| {
+        record(role, request, next)
+    }))
+}
+
+async fn record(role: ServedRole, request: Request, next: Next) -> Response {
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map_or(FALLBACK_ROUTE, MatchedPath::as_str)
+        .to_owned();
+    let method = method_label(request.method());
+    let started = Instant::now();
+    let response = next.run(request).await;
+    let elapsed = started.elapsed().as_secs_f64();
+    let status = status_class(response.status());
+    let role = role.as_str();
+    metrics::counter!(
+        HTTP_REQUESTS,
+        "role" => role,
+        "route" => route.clone(),
+        "method" => method,
+        "status_class" => status,
+    )
+    .increment(1);
+    metrics::histogram!(
+        HTTP_REQUEST_DURATION,
+        "role" => role,
+        "route" => route,
+        "method" => method,
+    )
+    .record(elapsed);
+    response
+}
+
+/// The methods the roles serve (HTTP and WebDAV); anything else is `other`.
+const METHODS: [&str; 16] = [
+    "GET",
+    "HEAD",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS",
+    "TRACE",
+    "PROPFIND",
+    "PROPPATCH",
+    "MKCOL",
+    "COPY",
+    "MOVE",
+    "LOCK",
+    "UNLOCK",
+    "REPORT",
+];
+
+fn method_label(method: &Method) -> &'static str {
+    METHODS
+        .into_iter()
+        .find(|m| *m == method.as_str())
+        .unwrap_or("other")
+}
+
+fn status_class(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        100..=199 => "1xx",
+        200..=299 => "2xx",
+        300..=399 => "3xx",
+        400..=499 => "4xx",
+        _ => "5xx",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::routing::get;
+    use metrics_exporter_prometheus::PrometheusBuilder;
+    use tower::ServiceExt;
+
+    async fn call(app: &Router, method: &str, uri: &str) {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        app.clone().oneshot(request).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn requests_are_labelled_by_route_template_not_path() {
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let app = Router::new().route(
+            "/v1/files/{id}",
+            get(|| async { StatusCode::OK }).post(|| async { StatusCode::CONFLICT }),
+        );
+        let app = layer(app, ServedRole::Api);
+        call(&app, "GET", "/v1/files/a").await;
+        call(&app, "GET", "/v1/files/b").await;
+        call(&app, "POST", "/v1/files/c").await;
+        call(&app, "GET", "/nowhere/42").await;
+        call(&app, "BREW", "/v1/files/d").await;
+
+        let text = handle.render();
+        let series = |labels: &str, value: u32| {
+            let line = format!("{HTTP_REQUESTS}{{{labels}}} {value}");
+            assert!(text.lines().any(|l| l == line), "{line} in\n{text}");
+        };
+        series(
+            r#"role="api",route="/v1/files/{id}",method="GET",status_class="2xx""#,
+            2,
+        );
+        series(
+            r#"role="api",route="/v1/files/{id}",method="POST",status_class="4xx""#,
+            1,
+        );
+        series(
+            r#"role="api",route="fallback",method="GET",status_class="4xx""#,
+            1,
+        );
+        series(
+            r#"role="api",route="/v1/files/{id}",method="other",status_class="4xx""#,
+            1,
+        );
+        assert!(!text.contains("/v1/files/a"), "no raw paths");
+        assert!(
+            text.contains(r#"rustdrive_upload_bytes_total{interface="share"} 0"#),
+            "{text}"
+        );
+        assert!(text.contains(HTTP_REQUEST_DURATION), "{text}");
+    }
+
+    #[test]
+    fn status_classes() {
+        let classes =
+            [101, 204, 308, 429, 503].map(|c| status_class(StatusCode::from_u16(c).unwrap()));
+        assert_eq!(classes, ["1xx", "2xx", "3xx", "4xx", "5xx"]);
+    }
+}

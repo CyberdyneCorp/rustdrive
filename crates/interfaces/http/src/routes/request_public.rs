@@ -23,7 +23,7 @@ use rustdrive_api_types::file_requests::{PublicFileRequest, RequestUploadQuery, 
 use rustdrive_application::RequestContext;
 use rustdrive_application::usecases::file_requests::{self as uc, RequestUploadCmd};
 
-use super::files_upload::counted;
+use super::files_upload::{Interface, counted};
 use super::prelude::*;
 use crate::auth::{Authenticated, PublicToken, ScopeMarker};
 use crate::state::AppState;
@@ -114,7 +114,7 @@ pub(crate) async fn upload_to_file_request(
         name: query.name,
         uploader_name: query.uploader_name,
         declared_type,
-        body: counted(body),
+        body: counted(Interface::Share, body),
     };
     let receipt = uc::upload_to_request(&app.services, caller.as_ref(), cmd).await?;
     Ok((

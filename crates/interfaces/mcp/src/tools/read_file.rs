@@ -10,6 +10,7 @@
 
 use futures::TryStreamExt as _;
 use rustdrive_application::content::RangeSpec;
+use rustdrive_application::metrics::{Interface, count_download};
 use rustdrive_application::usecases::download::{self, FileContent};
 use rustdrive_application::{AppError, ErrorCode, RequestContext, Services};
 use rustdrive_domain::NodeId;
@@ -133,8 +134,7 @@ async fn read_bytes(
         end_inclusive: end - 1,
     };
     let opened = download::open(s, content, Some(range)).await?;
-    opened
-        .body
+    count_download(Interface::Mcp, opened.body)
         .try_fold(Vec::new(), |mut acc, chunk| {
             acc.extend_from_slice(&chunk);
             std::future::ready(Ok(acc))

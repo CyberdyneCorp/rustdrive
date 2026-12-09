@@ -23,6 +23,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use rustdrive_application::content::PlainStream;
+use rustdrive_application::metrics::{Interface, count_download};
 use rustdrive_application::usecases::sites::serve::{Listing, Resolved, Served, SiteFile};
 use rustdrive_application::{AppError, ErrorCode};
 use rustdrive_domain::SitePath;
@@ -97,11 +98,12 @@ async fn file_response(
     let opened = if method == Method::HEAD {
         file.select(wanted).map(|r| (r, Body::empty()))
     } else {
-        state
-            .server
-            .open(file, wanted)
-            .await
-            .map(|(r, body)| (r, Body::from_stream(aborting(body))))
+        state.server.open(file, wanted).await.map(|(r, body)| {
+            (
+                r,
+                Body::from_stream(aborting(count_download(Interface::Sites, body))),
+            )
+        })
     };
     match opened {
         Ok((selected, body)) => {

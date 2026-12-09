@@ -357,7 +357,7 @@ fn metrics() -> Handle {
 
 fn counter(text: &str) -> u64 {
     text.lines()
-        .find_map(|l| l.strip_prefix("rustdrive_download_bytes_total "))
+        .find_map(|l| l.strip_prefix(r#"rustdrive_download_bytes_total{interface="api"} "#))
         .map_or(0, |v| v.trim().parse().unwrap())
 }
 

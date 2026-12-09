@@ -29,6 +29,9 @@ xmltree = "0.12.0"
 
 [dev-dependencies]
 http-body-util.workspace = true
+# The throughput counters of GET and PUT, rendered from a local recorder.
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
 time.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

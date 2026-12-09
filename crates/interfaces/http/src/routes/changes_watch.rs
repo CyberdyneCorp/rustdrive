@@ -85,7 +85,10 @@ pub(crate) async fn watch_changes(
     ];
     Ok((
         headers,
-        Sse::new(messages(stream, Signer { app, tokens, ctx })),
+        Sse::new(crate::watch::counted(messages(
+            stream,
+            Signer { app, tokens, ctx },
+        ))),
     )
         .into_response())
 }
