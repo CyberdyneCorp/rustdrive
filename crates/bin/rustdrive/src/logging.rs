@@ -2,7 +2,9 @@
 //!
 //! A JSON line holds `timestamp`, `level`, `target`, `role` and `node`, the fields of every
 //! enclosing span (`request_id`, `tenant_id`, ...), the event's own fields and `message`, and
-//! the OpenTelemetry `trace_id` and `span_id` when a trace is active. Every field passes the
+//! the OpenTelemetry `trace_id` and `span_id` when a trace is active. `role` is the process's
+//! role list unless an enclosing `role` span names the one role at work; no field overwrites
+//! `timestamp`, `level`, `target`, `node`, `trace_id` or `span_id`. Every field passes the
 //! redaction deny list ([`crate::telemetry::redact`]) in both formats.
 
 use std::fmt;
@@ -150,13 +152,15 @@ where
     ) -> fmt::Result {
         let meta = event.metadata();
         let mut line = Map::new();
+        // A `role` span field (each role's task runs in one) narrows the process's role list.
+        line.insert("role".into(), Value::from(self.0.service.as_str()));
+        span_fields(ctx, &mut line);
+        record_into(&mut line, event);
+        // The line's identity: no span or event field may overwrite it.
         line.insert("timestamp".into(), Value::String(timestamp()));
         line.insert("level".into(), Value::from(meta.level().as_str()));
         line.insert("target".into(), Value::from(meta.target()));
-        line.insert("role".into(), Value::from(self.0.service.as_str()));
         line.insert("node".into(), Value::from(self.0.node.as_str()));
-        span_fields(ctx, &mut line);
-        record_into(&mut line, event);
         if let Some((trace_id, span_id)) = otel::current_ids() {
             line.insert("trace_id".into(), Value::String(trace_id));
             line.insert("span_id".into(), Value::String(span_id));
@@ -363,7 +367,9 @@ mod tests {
         };
         let subscriber =
             tracing_subscriber::registry().with(layer(&config, &identity, buffer.clone()));
-        tracing::subscriber::with_default(subscriber, emit_in_a_request);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info_span!("role", role = "api").in_scope(emit_in_a_request);
+        });
         String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap()
     }
 
@@ -371,6 +377,8 @@ mod tests {
         let span = tracing::info_span!(
             "request",
             request_id = "r-1",
+            node = "spoofed",
+            level = "spoofed",
             tenant_id = tracing::field::Empty
         );
         let _entered = span.enter();
@@ -387,8 +395,12 @@ mod tests {
     fn json_lines_carry_identity_and_span_fields_and_never_a_credential() {
         let logged = logged_as(LogFormat::Json);
         let line: Value = serde_json::from_str(logged.trim()).unwrap();
-        assert_eq!(line["role"], "api,worker");
-        assert_eq!(line["node"], "node-1");
+        assert_eq!(line["role"], "api", "the role span narrows the role list");
+        assert_eq!(
+            line["node"], "node-1",
+            "a span field cannot overwrite the node"
+        );
+        assert_eq!(line["level"], "INFO");
         assert_eq!(line["request_id"], "r-1");
         assert_eq!(line["tenant_id"], "t-1", "a recorded field is merged");
         assert_eq!(line["span"], "request");

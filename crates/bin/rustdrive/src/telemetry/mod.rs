@@ -20,7 +20,8 @@ use crate::config::Config;
 use crate::logging;
 
 /// Who is reporting: `service` is the role list of `serve` (`api,worker`) or the command
-/// (`migrate`, `admin`), `node` the host name (the pod name on Kubernetes).
+/// (`migrate`, `admin`), `node` the host name (the pod name on Kubernetes): `HOSTNAME`, else
+/// the kernel's host name on Linux, else `unknown`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     pub service: String,
@@ -29,15 +30,30 @@ pub struct Identity {
 
 impl Identity {
     pub fn new(service: impl Into<String>) -> Self {
-        let node = std::env::var("HOSTNAME")
-            .ok()
-            .filter(|host| !host.trim().is_empty())
-            .unwrap_or_else(|| "unknown".to_owned());
         Self {
             service: service.into(),
-            node,
+            node: host_name(std::env::var("HOSTNAME").ok(), &KERNEL_HOST_NAME_FILES),
         }
     }
+}
+
+/// Where Linux keeps the host name when `HOSTNAME` is not exported (systemd units, plain
+/// shells): the kernel's, then the configured one.
+const KERNEL_HOST_NAME_FILES: [&str; 2] = ["/proc/sys/kernel/hostname", "/etc/hostname"];
+
+/// `env` when set, else the first non-empty file of `files`, else `unknown`.
+fn host_name(env: Option<String>, files: &[&str]) -> String {
+    let non_empty = |name: String| {
+        let name = name.trim().to_owned();
+        (!name.is_empty()).then_some(name)
+    };
+    env.and_then(non_empty)
+        .or_else(|| {
+            files
+                .iter()
+                .find_map(|file| std::fs::read_to_string(file).ok().and_then(non_empty))
+        })
+        .unwrap_or_else(|| "unknown".to_owned())
 }
 
 /// What must outlive the process's work: flushed by [`Telemetry::shutdown`].
