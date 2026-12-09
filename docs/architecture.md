@@ -26,6 +26,7 @@ Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/arti
 | 2026-12-03 | Schema additions accepted: `drive_members`, `bucket_aliases`, `dav_locks`; S3 secrets sealed under the tenant KEK (SigV4 needs the secret), WebDAV app passwords hashed |
 | 2026-12-03 | TUI release gate keyed on a checked-in license record (`crates/tui/TERMITE_LICENSE.md`), not an environment variable |
 | 2026-12-05 | Termite is public and `MIT OR Apache-2.0` with tagged releases: the TUI release gate is dropped; `termite-tui` is pinned to tag `v0.2.0` (commit `e21df83`) and `crates/tui/TERMITE_LICENSE.md` is the license record; release builds may enable the `tui` feature |
+| 2026-12-09 | Tenant sharding (phase 8): tenant-per-shard at the application level (not Citus); a catalog maps each tenant to one PostgreSQL shard, one router point hands each request its shard's services, and each shard's own residency gate refuses tenants it does not own. Phase 8 ships the fenced tenant move; the online move is phase 9 |
 
 ## Guiding decisions
 
@@ -396,6 +397,22 @@ Authz check → stream from RustFS → decrypt → client, with segment-aligned 
 - Cross-node events: events → `LISTEN/NOTIFY` wake-ups in v1 (NATS later) → cache invalidation, SSE, webhooks.
 - Singleton tasks (trash purge, blob GC, audit chain writer, checkpoints) via Postgres advisory-lock leader election.
 - Blob GC is two-phase: refcount 0 → grace period → delete.
+
+### Tenant sharding (phase 8)
+
+Each tenant lives on exactly one PostgreSQL shard; RustFS, Pyloros, IPFS, Arweave and the KMS are shared. A catalog database (schema `rustdrive_catalog`, in shard `s0`'s database for single-database installs) maps tenants to shards and holds the routing keys of tenant-less entry points (share-link and file-request token hashes, access key IDs, site slugs).
+
+```text
+request → authenticate → TenantDirectory (catalog, cached) → TenantRouter::services(tenant)
+        → use case (unchanged) → every begin() enters the tenant gate on that shard
+```
+
+- **One router point**: `TenantRouter` (`application/src/tenancy/router.rs`) is the only code that maps a tenant to a shard. Interfaces hold the router, not a `Services`, so a path that skips routing does not compile.
+- **The shard decides**: `tenant_residency` and `rustdrive_enter_tenant` (migrations 1105–1106) let an `active` tenant in, make a `fenced` (moving) one read-only, and refuse any other (`tenant_not_here`, retried once after the placement is re-read). A stale catalog or cache can only cost a retry, never reach another tenant's data.
+- **Isolation of failures**: a shard that is down or behind gives its tenants 503 `shard_unavailable`; other shards keep serving.
+- **Moves**: a fenced move copies a tenant between shards with its event numbers, audit chain and anchors unchanged, verifies, and cuts over; writes get 503 `tenant_moving` meanwhile.
+
+Topology and operations: [ops/sharding](ops/sharding/README.md); decisions T1–T26: [phase-8 streams](../openspec/changes/phase-8-tenant-sharding/streams.md).
 
 ### Load-test targets (k6 or goose)
 

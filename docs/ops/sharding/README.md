@@ -1,0 +1,120 @@
+# Tenant sharding
+
+Phase 8 spreads tenants over several PostgreSQL clusters, called shards. Each tenant (one
+organization) lives entirely on one shard, so every transaction stays on one database and the
+features that rely on a single database (advisory-lock singletons, `LISTEN/NOTIFY`,
+`SKIP LOCKED` job claims, the event watermark, the audit triggers) keep working per shard.
+Design and decisions: [phase-8 design](../../../openspec/changes/phase-8-tenant-sharding/design.md)
+and [streams](../../../openspec/changes/phase-8-tenant-sharding/streams.md) (T1–T26).
+
+The other guides of this directory, each written by the stream that builds what it describes:
+`routing.md` (routing keys, the gate and the isolation tests), `runtime.md` (per-shard workers,
+pool sizing, events and readiness), `moves.md` (moving a tenant) and `backups.md` (per-shard
+backups and catalog rebuild).
+
+## Topology
+
+```text
+            ┌──────────── api / s3 / dav / mcp / sites / worker nodes ────────────┐
+            │  TenantRouter: tenant → shard (catalog placement, cached 30 s)       │
+            └──────┬──────────────────────┬──────────────────────┬────────────────┘
+                   │                      │                      │
+           ┌───────▼───────┐      ┌───────▼───────┐      ┌───────▼───────┐
+           │ catalog       │      │ shard s0      │      │ shard s1      │
+           │ placements,   │      │ tenants A, C… │      │ tenants B, D… │
+           │ routing keys, │      │ + replica     │      │ + replica     │
+           │ shards, moves │      │  (optional)   │      │  (optional)   │
+           └───────────────┘      └───────────────┘      └───────────────┘
+                     RustFS, Pyloros, IPFS, Arweave and the KMS are shared
+```
+
+- **Catalog**: a small PostgreSQL database, schema `rustdrive_catalog` with its own migrations
+  (`migrations-catalog/`). It maps each tenant to its shard and placement epoch, maps the
+  tenant-less keys (share-link and file-request token hashes, access key IDs, site slugs) to
+  their tenant, registers the shards, and records tenant moves. It holds no tenant content and
+  no key material. In a single-database installation it lives in shard `s0`'s database.
+- **Shards**: each a full Rustdrive schema (`migrations/`) holding its tenants' rows, with an
+  optional streaming replica. A tenant's blobs stay under `t/{short_id}/` in the shared bucket;
+  `short_id` is unique across shards because the catalog issues it.
+- **Limit**: a tenant is the unit of placement. One tenant larger than a cluster is out of
+  scope.
+
+## Configuration
+
+Two forms, never both (startup names one setting of each when both are set):
+
+```toml
+# Single database: shard s0, catalog inside it. Every phase-1 to phase-7 install.
+[database]
+url_file = "/run/secrets/database-url"
+```
+
+```toml
+# Shards, each with its own connections and pools.
+[database.catalog]
+url_file = "/run/secrets/catalog-url"   # optional: without it the catalog lives in s0
+
+[database.shards.s0]
+url_file = "/run/secrets/s0-url"
+audit_url_file = "/run/secrets/s0-audit-url"
+replica_url_file = "/run/secrets/s0-replica-url"   # optional
+max_connections = 24
+lock_connections = 32
+
+[database.shards.s1]
+url_file = "/run/secrets/s1-url"
+audit_url_file = "/run/secrets/s1-audit-url"
+```
+
+Shard IDs are 1 to 16 characters of `a-z` and `0-9`, starting with a letter, so
+`RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE` names shard `s1`. Connection strings are secrets:
+from the environment or a `*_file` setting only, refused in the config file, never logged or
+printed. The keys, defaults and bounds are in [operations.md](../../operations.md#settings):
+`database.catalog.*`, `database.shards.<id>.*`, `worker.shards`, `tenancy.placement` and
+`move.*`.
+
+Until the per-shard runtimes land (W2-RUNTIME), a node connects to and serves one shard: `s0`
+in the single-database form, else the first configured shard by ID.
+
+## What each shard enforces
+
+Every shard records the tenants it holds in `tenant_residency` (migration 1105): `importing`
+(a move is copying it in), `active`, `fenced` (moving away: reads only) or `departed` (moved
+away: rows inert until purged). The table is back-filled `active` for every existing tenant, and
+a tenant created on the shard becomes `active` there.
+
+Every tenant-bound transaction enters the tenant first (`rustdrive_enter_tenant`, 1106):
+
+| Residency | Outcome |
+| --- | --- |
+| `active` at the caller's placement epoch or a later one | The transaction runs; `rustdrive.tenant` is set for it |
+| `fenced` | Reads run; the first write fails, and the client gets 503 `tenant_moving` |
+| `importing`, `departed`, no row, or an earlier epoch | Refused (`tenant_not_here`): the router re-reads the placement and retries once on the right shard; a client sees 503 `shard_unavailable` only if that fails too |
+
+The check takes the tenant's gate lock in shared mode (advisory namespace `0x52440005`), so a
+tenant's transactions never wait on each other; a move's fence takes it exclusively for the
+instant it flips the residency row. Background work that writes across tenants asks
+`rustdrive_gate_tenant(tenant, allow_fenced)` per tenant; only the drain tasks (audit writer,
+webhook dispatcher, outbox relay) may write for a fenced tenant. Objects in RustFS are deleted
+only by the shard where their tenant is `active`.
+
+Each shard database also carries its identity in `schema_meta` (`shard_id`,
+`installation_id`, written once by `rustdrive admin shard add` or `catalog init` through
+`rustdrive_claim_shard_identity`, migration 1107). A node compares it with its configuration
+at connect and never routes to a database that is another shard.
+
+## Errors clients see
+
+| Code | When |
+| --- | --- |
+| 503 `tenant_moving`, `Retry-After: 5` | A write while the tenant's move is fenced; reads keep working |
+| 503 `shard_unavailable`, `Retry-After: 5` | The tenant's shard is down, not ready, or not served by the node |
+
+Neither names a shard or another tenant ([API conventions](../../api/conventions.md#retryable-503s)).
+
+## Operator commands
+
+`rustdrive admin shard list|add|set|drain`, `rustdrive admin tenant list|show|place|move|move-status|move-abort`,
+`rustdrive admin catalog init|rebuild|reconcile` and `rustdrive admin report usage|jobs|audit`.
+Their command lines are fixed; they answer "not implemented in this build" until the phase-8
+streams that implement them land (W2-OPS, W2-MOVE-CORE).
