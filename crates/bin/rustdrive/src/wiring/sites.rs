@@ -1,7 +1,8 @@
 //! The site build jobs (phase 6, decisions C15, C18 and C19): `site.build`, `site.unpublish`
-//! and the `sites.ipns_republish` singleton. They reach IPFS and Arweave through this node's
-//! publishing ports ([`super::publishing::publishing`]); with a mode `off`, the jobs that need
-//! it are retried and the republish does nothing.
+//! and the `sites.ipns_republish` singleton. They reach IPFS and Arweave through this worker's
+//! publishing ports ([`super::publishing::publishing_worker`]), which sign with the installation
+//! wallet and so need `arweave.wallet_file` when Arweave is on; with a mode `off`, the jobs that
+//! need it are retried and the republish does nothing.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,7 +39,7 @@ fn ports(config: &Config, db: &Database) -> anyhow::Result<SiteJobPorts> {
         kms,
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
-        publishing: super::publishing::publishing(config)?,
+        publishing: super::publishing::publishing_worker(config)?,
         settings: settings(config),
     })
 }
@@ -120,5 +121,20 @@ mod tests {
     async fn registration_needs_the_blob_settings() {
         let err = register(&mut JobRegistry::new(), &Config::default(), &lazy_db()).unwrap_err();
         assert!(err.to_string().contains("blob.endpoint"), "{err}");
+    }
+
+    /// Regression: Arweave site builds were submitted through the API node's wallet-less port
+    /// and every Arweave publish failed. The site jobs load the installation wallet.
+    #[tokio::test]
+    async fn arweave_site_builds_sign_with_the_installation_wallet() {
+        let config = crate::wiring::publishing::direct_worker_config(None);
+        let err = ports(&config, &lazy_db()).unwrap_err();
+        assert!(err.to_string().contains("arweave.wallet_file"), "{err}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::wiring::publishing::direct_worker_config(Some(dir.path()));
+        let ports = ports(&config, &lazy_db()).unwrap();
+        let arweave = ports.publishing.arweave.expect("arweave is on");
+        assert!(arweave.wallet_address().is_some());
     }
 }

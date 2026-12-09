@@ -34,7 +34,7 @@ Phase 4 (4–5 weeks) runs as three parallel changes. Phase 5 does not depend on
 | 4b · MCP + CLI (done) | `phase-4b-mcp-cli` | (parallel) | MCP server, clap CLI with device flow and sync | MCP tool tests pass; CLI end-to-end suite passes against compose |
 | 4c · TUI (done) | `phase-4c-tui` | (parallel) | Termite TUI screens | Termite pinned (tag `v0.2.0`) with its `MIT OR Apache-2.0` license recorded; replay snapshot tests pass |
 | 5 · Events & hooks (done) | `phase-5-events-hooks` | 3 wk | SSE watch, signed webhooks, WASM pre/post-commit hooks; web automation admin | A hook can block a commit; SSRF test suite passes |
-| 6 · Decentralized | `phase-6-decentralized-publishing` | 3 wk | IPFS pins, Arweave uploads, anchored audit checkpoints, publish folder as website; web publishing | CIDs match Kubo; Arweave tested via arlocal in CI |
+| 6 · Decentralized (done) | `phase-6-decentralized-publishing` | 3 wk | IPFS pins, Arweave uploads, anchored audit checkpoints, publish folder as website; web publishing | CIDs match Kubo; Arweave tested via arlocal in CI |
 | 7 · Scale & ops | `phase-7-scale-ops` | 2 wk | Multi-node, leader election, blob GC, telemetry, load tests, Helm chart | Load targets met on 3 API + 2 worker nodes; chaos test passes |
 
 ## Capability map
@@ -73,7 +73,7 @@ All design questions raised while writing the changes are closed; see the decisi
 ## Follow-up actions
 
 - [x] Ask the Termite maintainer to add a license: done, Termite is `MIT OR Apache-2.0` with tagged releases (2026-12-05)
-- [ ] Choose and register the sites domain name (before phase 6)
+- [ ] Choose and register the sites domain name, with wildcard DNS and a wildcard certificate: blocks the first production deployment of the `sites` role, not phase 6 (docs and samples use the placeholder `rustdrive-sites.example`, development and CI `sites.localhost`)
 - [ ] Ask the Pyloros maintainers to make the ReBAC check depth limit (`MAX_DEPTH = 16`) configurable, so the 14-level nesting cap can be raised
 
 ## Backlog (not scheduled)

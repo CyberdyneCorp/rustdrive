@@ -1,0 +1,132 @@
+name: Publishing
+
+# Phase 6's exit gate on served nodes (openspec/changes/phase-6-decentralized-publishing, tasks
+# 7.1, 7.2 and 7.5; docs/ci.md). crates/bin/rustdrive/tests/publishing/ runs
+# `serve --role api,worker` and `serve --role sites` on the runner against PostgreSQL, RustFS,
+# Kubo and arlocal, configured as an operator would (`ipfs.mode = "sidecar"`,
+# `arweave.mode = "direct"` with a throwaway wallet arlocal mints to,
+# `sites.domain = "sites.localhost"`), and drives the public API and the admin CLI: pins,
+# full and anchor-only archives, checkpoint anchoring with `admin audit verify`, and Rustdrive,
+# IPFS and Arweave sites. The in-repo test issuer signs the tokens, so no secret is needed and
+# nothing in the product is bypassed. The same target's `ipfs_kubo_*` and `arlocal_*` tests also
+# run here (and in decentral.yml).
+# Pins: the images by digest (Kubo's is the compose image), the Kubo CLI by SHA-256, arlocal by
+# its lockfile integrity, Node by exact version. Every download lives in .compat/, outside
+# target/, which the Rust cache restores.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publishing-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  PUBLISHING_KUBO_RELEASE: v0.43.2
+  PUBLISHING_KUBO_SHA256: 94b3199660350530438be8bebf51e1e995d0bfae57184294c2f35b9a128378ca
+  # tests/arweave/check-lock.cjs reads the same arlocal pins as decentral.yml; keep them equal.
+  DECENTRAL_ARLOCAL_VERSION: 1.1.66
+  DECENTRAL_ARLOCAL_INTEGRITY: sha512-RXuE/NGnKxZln5kI//Fj9qRJHq9WsQ4A8B/UV8+3gAbWGUKXfHNe+2cW225Vd/NZd4EQ9/FMf2qNE/vREk5tEQ==
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        env:
+          POSTGRES_USER: rustdrive
+          POSTGRES_PASSWORD: rustdrive
+          POSTGRES_DB: rustdrive
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U rustdrive" --health-interval 2s --health-timeout 5s --health-retries 30
+      kubo:
+        image: ipfs/kubo:v0.43.2@sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b
+        env:
+          # Private node: no bootstrap peers, no public DHT.
+          IPFS_PROFILE: test
+        ports: ["5001:5001"]
+        options: >-
+          --health-cmd "ipfs --api=/ip4/127.0.0.1/tcp/5001 diag healthy"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    env:
+      RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:5432/rustdrive
+      RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:9000
+      RUSTDRIVE_KUBO_URL: http://127.0.0.1:5001
+      RUSTDRIVE_KUBO_CLI: ${{ github.workspace }}/.compat/tools/kubo/ipfs
+      IPFS_PATH: ${{ github.workspace }}/.compat/ipfs-repo
+      RUSTDRIVE_ARLOCAL_URL: http://127.0.0.1:1984
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.3"
+      - name: Start RustFS
+        run: |
+          docker run -d --name blob -p 127.0.0.1:9000:9000 \
+            -e RUSTFS_ACCESS_KEY=rustdrive -e RUSTFS_SECRET_KEY=rustdrive-dev-secret \
+            rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null http://127.0.0.1:9000/health && exit 0
+            sleep 2
+          done
+          docker logs blob
+          exit 1
+      - name: Install the Kubo CLI
+        run: |
+          mkdir -p .compat/tools && cd .compat/tools
+          tarball="kubo_${PUBLISHING_KUBO_RELEASE}_linux-amd64.tar.gz"
+          curl -fsSLO "https://github.com/ipfs/kubo/releases/download/$PUBLISHING_KUBO_RELEASE/$tarball"
+          echo "$PUBLISHING_KUBO_SHA256  $tarball" | sha256sum -c -
+          tar xzf "$tarball" kubo/ipfs
+          ./kubo/ipfs init --profile=test > /dev/null
+      - name: The lockfile pins arlocal by its integrity
+        run: node tests/arweave/check-lock.cjs
+      - name: Install and start arlocal
+        run: |
+          mkdir -p .compat/arlocal
+          cp tests/arweave/package.json tests/arweave/package-lock.json .compat/arlocal/
+          # One dependency (avsc) is locked to a git commit over ssh; fetch it over https.
+          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+          npm ci --prefix .compat/arlocal --no-audit --no-fund
+          nohup .compat/arlocal/node_modules/.bin/arlocal 1984 > .compat/arlocal.log 2>&1 &
+          for _ in $(seq 60); do
+            curl -fs -o /dev/null "$RUSTDRIVE_ARLOCAL_URL/info" && exit 0
+            sleep 1
+          done
+          cat .compat/arlocal.log
+          exit 1
+      - name: Check psql
+        run: psql --version
+      - uses: ./.github/actions/setup-rust
+      # run_named_tests.sh fails the step if a named test is missing or skips. The cluster test
+      # (ipfs::ipfs_kubo_cluster_pins_*) needs IPFS Cluster and runs in decentral.yml.
+      - name: The publishing gate
+        run: |
+          scripts/run_named_tests.sh --require RUSTDRIVE_TEST_DATABASE_URL \
+            --require RUSTDRIVE_CONFORMANCE_ENDPOINT --require RUSTDRIVE_KUBO_URL \
+            --require RUSTDRIVE_KUBO_CLI --require RUSTDRIVE_ARLOCAL_URL rustdrive publishing \
+            served::served_publishing_gate \
+            boundary::publishing_boundary_plaintext_leaves_only_through_a_redeemed_publish \
+            ipfs::ipfs_kubo_sidecar_pins_record_the_cli_cid_of_the_ciphertext \
+            sites::ipfs_kubo_site_resolves_its_ipns_name_republishes_and_unpublishes \
+            sites::arlocal_site_is_one_submission_settled_and_served_by_its_manifest \
+            archive::arlocal_archive_full_and_anchor_only_are_confirmed_after_mining \
+            anchors::arlocal_anchor_verifies_and_catches_rewritten_checkpoints_and_deleted_rows
+      - name: Service logs
+        if: failure()
+        run: |
+          docker logs blob 2>&1 | tail -100
+          docker logs "${{ job.services.kubo.id }}" 2>&1 | tail -100
+          tail -200 .compat/arlocal.log 2>/dev/null || echo "arlocal never started"

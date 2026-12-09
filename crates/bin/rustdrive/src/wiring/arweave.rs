@@ -26,7 +26,7 @@ pub const MAX_RUNNING_POLLS: u32 = 8;
 
 /// Registers `arweave.upload`, `arweave.poll` and, with Arweave on, `arweave.reconcile`.
 pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyhow::Result<()> {
-    let Some(arweave) = super::publishing::arweave(config)? else {
+    let Some(arweave) = super::publishing::arweave_worker(config)? else {
         registry.register(Arc::new(PendingJob::new(upload::KIND)), MAX_RUNNING_UPLOADS)?;
         registry.register(Arc::new(PendingJob::new(poll::KIND)), MAX_RUNNING_POLLS)?;
         return Ok(());
@@ -50,6 +50,31 @@ pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: the upload job got the API node's wallet-less port, so every confirmed
+    /// archive failed with "this node holds no Arweave wallet". The worker's jobs load the
+    /// installation wallet, and refuse to start without it.
+    #[tokio::test]
+    async fn arweave_on_registers_jobs_that_sign_with_the_installation_wallet() {
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://127.0.0.1:1/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let config = crate::wiring::publishing::direct_worker_config(None);
+        let err = register(&mut JobRegistry::new(), &config, &db).unwrap_err();
+        assert!(err.to_string().contains("arweave.wallet_file"), "{err}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::wiring::publishing::direct_worker_config(Some(dir.path()));
+        let mut registry = JobRegistry::new();
+        register(&mut registry, &config, &db).unwrap();
+        let handler = registry.handler(upload::KIND).expect("registered");
+        assert!(
+            format!("{handler:?}").starts_with("UploadJob"),
+            "{handler:?}"
+        );
+    }
 
     #[test]
     fn the_settings_follow_the_configuration() {

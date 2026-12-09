@@ -27,7 +27,6 @@ pub mod error;
 pub mod ipfs;
 pub mod jobs;
 pub mod metadata_schemas;
-mod not_wired;
 pub mod outbox;
 pub mod ports;
 pub mod publishing;
