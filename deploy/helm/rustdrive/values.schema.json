@@ -49,6 +49,11 @@
             "maxUnavailable": {"type": ["integer", "string"]}
           }
         },
+        "strategy": {
+          "type": ["object", "null"],
+          "required": ["type"],
+          "properties": {"type": {"enum": ["RollingUpdate", "Recreate"]}}
+        },
         "readinessProbe": {"type": ["object", "null"]},
         "livenessProbe": {"type": ["object", "null"]},
         "podAnnotations": {"$ref": "#/definitions/object"},

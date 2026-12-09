@@ -115,6 +115,7 @@ renders the reference topology unchanged (update with `helm unittest -u` after a
                   path: /readyz
                   port: metrics
                 periodSeconds: 5
+                timeoutSeconds: 3
               resources:
                 limits:
                   memory: 768Mi
@@ -248,6 +249,7 @@ renders the reference topology unchanged (update with `helm unittest -u` after a
                   path: /readyz
                   port: metrics
                 periodSeconds: 5
+                timeoutSeconds: 3
               resources:
                 limits:
                   memory: 768Mi

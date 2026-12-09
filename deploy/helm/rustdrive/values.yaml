@@ -95,7 +95,11 @@ containerSecurityContext:
 # `autoscaling` adds a HorizontalPodAutoscaler (replicas is then ignored); `pdb` a
 # PodDisruptionBudget. Probes are plain Kubernetes probe objects; by default every role's
 # point at /readyz and /healthz on the metrics port, which serves them for every role
-# (decision S10). /readyz turns 503 at the stop signal and names each failing dependency.
+# (decision S10). /readyz turns 503 at the stop signal and names each failing dependency; its
+# timeoutSeconds stays above api.probe_timeout_ms (2 s), so a slow dependency is a named 503
+# rather than a kubelet timeout. `strategy` (optional) replaces the Deployment strategy; the
+# worker gets `Recreate` when config.ipfs.mode is `sidecar` (one sidecar worker at a time,
+# phase 6 decision C7), and any other strategy is then refused.
 roles:
   api:
     enabled: true
@@ -120,6 +124,7 @@ roles:
       httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
       failureThreshold: 2
+      timeoutSeconds: 3
     livenessProbe:
       httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
@@ -151,6 +156,7 @@ roles:
       httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
       failureThreshold: 2
+      timeoutSeconds: 3
     livenessProbe:
       httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
@@ -182,6 +188,7 @@ roles:
       httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
       failureThreshold: 2
+      timeoutSeconds: 3
     livenessProbe:
       httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
@@ -213,6 +220,7 @@ roles:
       httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
       failureThreshold: 2
+      timeoutSeconds: 3
     livenessProbe:
       httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
@@ -245,6 +253,7 @@ roles:
       httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
       failureThreshold: 2
+      timeoutSeconds: 3
     livenessProbe:
       httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
@@ -276,6 +285,7 @@ roles:
       httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
       failureThreshold: 2
+      timeoutSeconds: 3
     livenessProbe:
       httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
@@ -309,6 +319,7 @@ roles:
       httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
       failureThreshold: 2
+      timeoutSeconds: 3
     livenessProbe:
       httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
