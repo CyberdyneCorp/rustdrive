@@ -1,0 +1,113 @@
+# promtool test rules: the folder-listing p99 alert (GET /v1/files, above 150 ms for 10 minutes).
+# Every request takes 150-250 ms (all in the le="0.25" bucket), so p99 interpolates to 249 ms.
+rule_files:
+  - ../rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: slow listing fires after 10 minutes
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="0.1", instance="api-0"}'
+        values: '0x20'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="0.15", instance="api-0"}'
+        values: '0x20'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="0.25", instance="api-0"}'
+        values: '0+60x20'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="+Inf", instance="api-0"}'
+        values: '0+60x20'
+    promql_expr_test:
+      - expr: role_route_method:rustdrive_http_request_duration_seconds:p99_5m
+        eval_time: 5m
+        exp_samples:
+          - labels: 'role_route_method:rustdrive_http_request_duration_seconds:p99_5m{role="api", route="/v1/files", method="GET"}'
+            value: 0.249
+    alert_rule_test:
+      # Pending since the first rate at 1m: not yet 10 minutes.
+      - eval_time: 10m
+        alertname: RustdriveListingLatencyHigh
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RustdriveListingLatencyHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              role: api
+              route: /v1/files
+              method: GET
+            exp_annotations:
+              summary: "Folder listing p99 is 249ms (target 150ms)"
+              description: "p99 of GET /v1/files on the api role (folder listings and searches) has been above 150 ms for 10 minutes."
+
+  - name: slow listing for less than 10 minutes does not fire
+    interval: 1m
+    input_series:
+      # Slow (le="0.25") for 3 minutes, then every request under 50 ms: p99 stays above 150 ms
+      # until the slow minutes leave the 5-minute rate window, about 7 minutes in all.
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="0.05", instance="api-0"}'
+        values: '0x3 0+600x25'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="0.25", instance="api-0"}'
+        values: '0+60x3 180+600x25'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="+Inf", instance="api-0"}'
+        values: '0+60x3 180+600x25'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: RustdriveListingLatencyHigh
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: RustdriveListingLatencyHigh
+        exp_alerts: []
+
+  - name: p99 at or under 150 ms and other slow routes do not fire
+    interval: 1m
+    input_series:
+      # Listing: every request between 100 and 150 ms.
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="0.1", instance="api-0"}'
+        values: '0x30'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="0.15", instance="api-0"}'
+        values: '0+60x30'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="+Inf", instance="api-0"}'
+        values: '0+60x30'
+      # Uploads are slow by nature: POST /v1/files and the content route are not the listing.
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="POST", le="0.15", instance="api-0"}'
+        values: '0x30'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="POST", le="+Inf", instance="api-0"}'
+        values: '0+60x30'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files/{fileId}/content", method="GET", le="0.15", instance="api-0"}'
+        values: '0x30'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files/{fileId}/content", method="GET", le="+Inf", instance="api-0"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: RustdriveListingLatencyHigh
+        exp_alerts: []
+
+  - name: p99 aggregates every api node
+    interval: 1m
+    input_series:
+      # api-0 is fast, api-1 serves 2% of requests at 150-250 ms: the cluster p99 is above 150 ms.
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="0.15", instance="api-0"}'
+        values: '0+98x20'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="0.25", instance="api-0"}'
+        values: '0+98x20'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="+Inf", instance="api-0"}'
+        values: '0+98x20'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="0.15", instance="api-1"}'
+        values: '0x20'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="0.25", instance="api-1"}'
+        values: '0+2x20'
+      - series: 'rustdrive_http_request_duration_seconds_bucket{role="api", route="/v1/files", method="GET", le="+Inf", instance="api-1"}'
+        values: '0+2x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: RustdriveListingLatencyHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              role: api
+              route: /v1/files
+              method: GET
+            exp_annotations:
+              summary: "Folder listing p99 is 200ms (target 150ms)"
+              description: "p99 of GET /v1/files on the api role (folder listings and searches) has been above 150 ms for 10 minutes."

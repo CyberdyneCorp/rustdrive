@@ -1,0 +1,22 @@
+{
+  "name": "kind",
+  "description": "Scaled thresholds for the nightly kind cluster on one GitHub runner (decision S18): a regression signal, not proof of the ROADMAP targets.",
+  "thresholds": {
+    "listing_p99_ms": 400,
+    "download_mb_per_s": 60,
+    "max_5xx": 0,
+    "max_failed_checks": 0
+  },
+  "load": {
+    "listing": { "vus": 10, "duration": "3m" },
+    "download": { "vus": 6, "duration": "3m" },
+    "mixed": { "listing_vus": 6, "download_vus": 3, "upload_vus": 3, "duration": "10m" }
+  },
+  "seed": {
+    "listing_files": 1000,
+    "download_files": 6,
+    "download_file_mib": 128,
+    "page_size": 100,
+    "upload_kib": 256
+  }
+}

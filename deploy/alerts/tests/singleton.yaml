@@ -1,0 +1,101 @@
+# promtool test rules: singleton (leader) alerts. Every worker exports rustdrive_singleton_held for
+# every task, 1 on the holder and 0 elsewhere (decision S2); the sum per task must be 1.
+rule_files:
+  - ../rules.yaml
+
+evaluation_interval: 15s
+
+tests:
+  - name: no holder for 60 seconds fires
+    interval: 15s
+    input_series:
+      # worker-0 held audit.writer and stops at 5m; nobody takes over.
+      - series: 'rustdrive_singleton_held{task="audit.writer", instance="worker-0"}'
+        values: '1x19 0x20'
+      - series: 'rustdrive_singleton_held{task="audit.writer", instance="worker-1"}'
+        values: '0x40'
+      - series: 'rustdrive_singleton_held{task="trash.purge", instance="worker-1"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 5m45s
+        alertname: RustdriveSingletonUnheld
+        exp_alerts: []
+      - eval_time: 6m15s
+        alertname: RustdriveSingletonUnheld
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              task: audit.writer
+            exp_annotations:
+              summary: "No node holds the audit.writer singleton"
+              description: "The sum of rustdrive_singleton_held for audit.writer has been 0 for 60 s; failover takes at most 30 s."
+
+  - name: a takeover within 30 seconds does not fire
+    interval: 15s
+    input_series:
+      - series: 'rustdrive_singleton_held{task="audit.writer", instance="worker-0"}'
+        values: '1x19 0x20'
+      - series: 'rustdrive_singleton_held{task="audit.writer", instance="worker-1"}'
+        values: '0x21 1x18'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RustdriveSingletonUnheld
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: RustdriveSingletonUnheld
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: RustdriveSingletonSplit
+        exp_alerts: []
+
+  - name: two holders fire after 30 seconds
+    interval: 15s
+    input_series:
+      - series: 'rustdrive_singleton_held{task="webhooks.dispatch", instance="worker-0"}'
+        values: '1x40'
+      - series: 'rustdrive_singleton_held{task="webhooks.dispatch", instance="worker-1"}'
+        values: '0x19 1x20'
+    alert_rule_test:
+      - eval_time: 5m15s
+        alertname: RustdriveSingletonSplit
+        exp_alerts: []
+      - eval_time: 5m45s
+        alertname: RustdriveSingletonSplit
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              task: webhooks.dispatch
+            exp_annotations:
+              summary: "2 nodes hold the webhooks.dispatch singleton"
+              description: "More than one node reports holding webhooks.dispatch; check the lock sessions in pg_locks."
+
+  - name: one scrape of overlap during failover does not fire
+    interval: 15s
+    input_series:
+      - series: 'rustdrive_singleton_held{task="webhooks.dispatch", instance="worker-0"}'
+        values: '1x20 0x20'
+      - series: 'rustdrive_singleton_held{task="webhooks.dispatch", instance="worker-1"}'
+        values: '0x19 1x21'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RustdriveSingletonSplit
+        exp_alerts: []
+
+  - name: no worker exporting the gauge fires
+    interval: 15s
+    input_series:
+      - series: 'rustdrive_singleton_held{task="trash.purge", instance="worker-0"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RustdriveSingletonMetricsAbsent
+        exp_alerts: []
+      # The last sample goes stale after 5 minutes (at 7m), then 2 minutes of absence.
+      - eval_time: 9m30s
+        alertname: RustdriveSingletonMetricsAbsent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "No worker exports rustdrive_singleton_held"
+              description: "No scraped worker node reports singleton state: no worker runs, or Prometheus does not scrape them."

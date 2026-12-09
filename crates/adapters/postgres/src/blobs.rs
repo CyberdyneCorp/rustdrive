@@ -1,15 +1,26 @@
-//! `BlobRepo`: blob rows, dedup by locator, exact reference counts, shredding and the
-//! rotation job's batches.
+//! `BlobRepo`: blob rows, dedup by locator, exact reference counts, shredding, the rotation
+//! job's batches, and blob GC's claims, object-key locks and orphan sightings (migrations 1000
+//! and 1001).
+
+use std::collections::HashSet;
 
 use async_trait::async_trait;
 use rustdrive_application::ports::BlobRepo;
+use rustdrive_application::ports::blob_repo::{GcBlob, GcCursor, GcTenant, KeyRange, KeyedBlob};
 use rustdrive_application::{AppError, ErrorCode};
-use rustdrive_domain::{Blob, BlobId, BlobState, Cipher, KekVersion, Locator, TenantId};
+use rustdrive_domain::{Blob, BlobId, BlobState, Cipher, KekVersion, Locator, TenantId, Timestamp};
 use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
 
 use crate::error::db_err;
+use crate::singleton::lock_key;
 use crate::tx::PgTx;
+
+/// Advisory-lock namespace of object keys (streams.md S9), after the singleton and job-kind
+/// namespaces of `singleton.rs` and the event writers' `0x5244_0003` (`events_read.rs`), which
+/// streams.md S9 named by mistake: sharing it would let an object key hashing to 0 contend with
+/// every event writer.
+const OBJECT_KEY_NAMESPACE: i32 = 0x5244_0004;
 
 /// A `blobs` row as stored.
 struct BlobRow {
@@ -33,10 +44,14 @@ fn corrupt(what: &'static str) -> AppError {
 }
 
 fn parse_state(state: &str) -> Result<BlobState, AppError> {
-    [BlobState::Active, BlobState::Destroyed]
-        .into_iter()
-        .find(|s| s.as_str() == state)
-        .ok_or_else(|| corrupt("state"))
+    [
+        BlobState::Active,
+        BlobState::Destroyed,
+        BlobState::Collecting,
+    ]
+    .into_iter()
+    .find(|s| s.as_str() == state)
+    .ok_or_else(|| corrupt("state"))
 }
 
 impl TryFrom<BlobRow> for Blob {
@@ -65,6 +80,50 @@ impl TryFrom<BlobRow> for Blob {
 
 fn to_blob(row: Option<BlobRow>) -> Result<Option<Blob>, AppError> {
     row.map(Blob::try_from).transpose()
+}
+
+/// A `blobs` row as blob GC reads it.
+struct GcRow {
+    tenant_id: Uuid,
+    id: Uuid,
+    object_key: String,
+    size: i64,
+    state: String,
+    gc_candidate_at: Option<OffsetDateTime>,
+}
+
+impl TryFrom<GcRow> for GcBlob {
+    type Error = AppError;
+
+    fn try_from(row: GcRow) -> Result<Self, AppError> {
+        Ok(GcBlob {
+            tenant: TenantId::from_uuid(row.tenant_id),
+            id: BlobId::from_uuid(row.id),
+            object_key: row.object_key,
+            size: u64::try_from(row.size).map_err(|_| corrupt("size"))?,
+            state: parse_state(&row.state)?,
+            marked_at: row.gc_candidate_at,
+        })
+    }
+}
+
+fn to_gc(rows: Vec<GcRow>) -> Result<Vec<GcBlob>, AppError> {
+    rows.into_iter().map(GcBlob::try_from).collect()
+}
+
+/// The object-key lock's second key: the tenant and the key, hashed like singleton names.
+fn object_lock_key(tenant: TenantId, object_key: &str) -> i32 {
+    lock_key(&format!("{tenant}/{object_key}"))
+}
+
+/// The trigger of migration 1000 refuses a new reference to a blob being collected.
+fn refs_err(err: sqlx::Error) -> AppError {
+    let check = matches!(&err, sqlx::Error::Database(db) if db.code().as_deref() == Some("23514"));
+    if check {
+        AppError::conflict("the blob is being collected")
+    } else {
+        db_err(err)
+    }
 }
 
 fn kek_version(version: KekVersion) -> Result<i32, AppError> {
@@ -211,7 +270,9 @@ impl BlobRepo for PgTx {
             .ok_or_else(|| AppError::internal("conflicting blob vanished"))
     }
 
-    /// Guarded so a refused update leaves the transaction usable.
+    /// Guarded so a refusal for going below zero leaves the transaction usable. A new
+    /// reference to a blob being collected is refused by the `blobs_gc_mark` trigger instead
+    /// (`conflict`), which aborts the transaction.
     async fn add_refs(
         &mut self,
         tenant: TenantId,
@@ -228,7 +289,7 @@ impl BlobRepo for PgTx {
         )
         .fetch_optional(self.conn())
         .await
-        .map_err(db_err)?;
+        .map_err(refs_err)?;
         match count {
             Some(count) => u64::try_from(count).map_err(|_| corrupt("refcount")),
             None if self.blob_exists(tenant, id).await? => Err(AppError::new(
@@ -240,10 +301,11 @@ impl BlobRepo for PgTx {
     }
 
     /// Also clears the locator, so re-uploading the same content stores a new blob instead of
-    /// deduping onto the shredded one.
+    /// deduping onto the shredded one. A blob being collected stays `collecting`.
     async fn destroy(&mut self, tenant: TenantId, id: BlobId) -> Result<(), AppError> {
         let done = sqlx::query!(
-            r#"UPDATE blobs SET wrapped_dek = NULL, state = 'destroyed', locator = NULL
+            r#"UPDATE blobs SET wrapped_dek = NULL, locator = NULL,
+                      state = CASE WHEN state = 'collecting' THEN 'collecting' ELSE 'destroyed' END
                WHERE tenant_id = $1 AND id = $2"#,
             tenant.as_uuid(),
             id.as_uuid(),
@@ -309,5 +371,238 @@ impl BlobRepo for PgTx {
             return Err(AppError::not_found());
         }
         Ok(())
+    }
+
+    /// Transaction-scoped: released by the commit or rollback, so an error cannot leak it.
+    async fn lock_object_key(
+        &mut self,
+        tenant: TenantId,
+        object_key: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query_scalar!(
+            r#"SELECT 1 AS "locked!" FROM pg_advisory_xact_lock($1, $2)"#,
+            OBJECT_KEY_NAMESPACE,
+            object_lock_key(tenant, object_key),
+        )
+        .fetch_one(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn gc_candidates(
+        &mut self,
+        marked_before: Timestamp,
+        after: Option<GcCursor>,
+        limit: u16,
+    ) -> Result<Vec<GcBlob>, AppError> {
+        let rows = sqlx::query_as!(
+            GcRow,
+            r#"SELECT tenant_id, id, object_key, size, state, gc_candidate_at
+               FROM blobs
+               WHERE refcount = 0 AND gc_candidate_at <= $1 AND state <> 'collecting'
+                 AND ($3::timestamptz IS NULL OR (gc_candidate_at, id) > ($3, $4::uuid))
+               ORDER BY gc_candidate_at, id
+               LIMIT $2
+               FOR UPDATE SKIP LOCKED"#,
+            marked_before,
+            i64::from(limit),
+            after.map(|c| c.marked_at),
+            after.map(|c| c.id.as_uuid()),
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        to_gc(rows)
+    }
+
+    async fn claim_for_collection(
+        &mut self,
+        tenant: TenantId,
+        ids: &[BlobId],
+    ) -> Result<Vec<BlobId>, AppError> {
+        let ids: Vec<Uuid> = ids.iter().map(BlobId::as_uuid).collect();
+        let claimed = sqlx::query_scalar!(
+            r#"UPDATE blobs SET state = 'collecting', locator = NULL
+               WHERE tenant_id = $1 AND id = ANY($2) AND refcount = 0 AND state <> 'collecting'
+               RETURNING id"#,
+            tenant.as_uuid(),
+            &ids,
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(claimed.into_iter().map(BlobId::from_uuid).collect())
+    }
+
+    async fn collecting(&mut self, limit: u16) -> Result<Vec<GcBlob>, AppError> {
+        let rows = sqlx::query_as!(
+            GcRow,
+            r#"SELECT tenant_id, id, object_key, size, state, gc_candidate_at
+               FROM blobs
+               WHERE state = 'collecting'
+               ORDER BY tenant_id, id
+               LIMIT $1"#,
+            i64::from(limit),
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        to_gc(rows)
+    }
+
+    async fn active_holder_of_key(
+        &mut self,
+        tenant: TenantId,
+        object_key: &str,
+    ) -> Result<Option<BlobId>, AppError> {
+        let id = sqlx::query_scalar!(
+            r#"SELECT id FROM blobs
+               WHERE tenant_id = $1 AND object_key = $2 AND state = 'active'"#,
+            tenant.as_uuid(),
+            object_key,
+        )
+        .fetch_optional(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(id.map(BlobId::from_uuid))
+    }
+
+    async fn finish_collection(&mut self, tenant: TenantId, id: BlobId) -> Result<bool, AppError> {
+        let done = sqlx::query!(
+            r#"DELETE FROM blobs WHERE tenant_id = $1 AND id = $2 AND state = 'collecting'"#,
+            tenant.as_uuid(),
+            id.as_uuid(),
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn gc_tenants(&mut self) -> Result<Vec<GcTenant>, AppError> {
+        let rows = sqlx::query!(r#"SELECT id, short_id FROM tenants ORDER BY id"#)
+            .fetch_all(self.conn())
+            .await
+            .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| GcTenant {
+                id: TenantId::from_uuid(r.id),
+                short_id: r.short_id,
+            })
+            .collect())
+    }
+
+    /// Byte order (`COLLATE "C"`), as the object listing sorts, whatever the database's
+    /// collation.
+    async fn active_keys(
+        &mut self,
+        tenant: TenantId,
+        range: KeyRange<'_>,
+        limit: u16,
+    ) -> Result<Vec<KeyedBlob>, AppError> {
+        let rows = sqlx::query!(
+            r#"SELECT id, object_key FROM blobs
+               WHERE tenant_id = $1 AND state = 'active'
+                 AND starts_with(object_key, $2)
+                 AND ($3::text IS NULL OR (object_key COLLATE "C") > $3)
+                 AND ($4::text IS NULL OR (object_key COLLATE "C") <= $4)
+               ORDER BY (object_key COLLATE "C")
+               LIMIT $5"#,
+            tenant.as_uuid(),
+            range.prefix,
+            range.after,
+            range.upto,
+            i64::from(limit),
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| KeyedBlob {
+                id: BlobId::from_uuid(r.id),
+                object_key: r.object_key,
+            })
+            .collect())
+    }
+
+    async fn referenced_keys(
+        &mut self,
+        tenant: TenantId,
+        keys: &[String],
+    ) -> Result<HashSet<String>, AppError> {
+        let named = sqlx::query_scalar!(
+            r#"SELECT k AS "k!" FROM unnest($2::text[]) AS k
+               WHERE EXISTS (SELECT 1 FROM blobs b
+                             WHERE b.tenant_id = $1 AND (b.object_key COLLATE "C") = k)
+                  OR EXISTS (SELECT 1 FROM uploads u
+                             WHERE u.tenant_id = $1 AND u.staging_key = k)
+                  OR EXISTS (SELECT 1 FROM s3_multipart_parts p
+                             WHERE p.tenant_id = $1 AND p.staging_key = k)
+                  OR EXISTS (SELECT 1 FROM s3_multipart_orphans o
+                             WHERE o.tenant_id = $1 AND o.staging_key = k)"#,
+            tenant.as_uuid(),
+            keys,
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(named.into_iter().collect())
+    }
+
+    async fn sight_orphans(
+        &mut self,
+        tenant: TenantId,
+        keys: &[String],
+        now: Timestamp,
+    ) -> Result<Vec<(String, Timestamp)>, AppError> {
+        let rows = sqlx::query!(
+            r#"INSERT INTO blob_orphan_sightings (tenant_id, object_key, first_seen_at, last_seen_at)
+               SELECT $1, k, $3, $3 FROM unnest($2::text[]) AS k
+               ON CONFLICT (tenant_id, object_key) DO UPDATE
+                   SET last_seen_at = GREATEST(blob_orphan_sightings.last_seen_at,
+                                               EXCLUDED.last_seen_at)
+               RETURNING object_key, first_seen_at"#,
+            tenant.as_uuid(),
+            keys,
+            now,
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.object_key, r.first_seen_at))
+            .collect())
+    }
+
+    async fn forget_orphan(&mut self, tenant: TenantId, object_key: &str) -> Result<(), AppError> {
+        sqlx::query!(
+            r#"DELETE FROM blob_orphan_sightings WHERE tenant_id = $1 AND object_key = $2"#,
+            tenant.as_uuid(),
+            object_key,
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn prune_orphan_sightings(
+        &mut self,
+        tenant: TenantId,
+        seen_before: Timestamp,
+    ) -> Result<u64, AppError> {
+        let done = sqlx::query!(
+            r#"DELETE FROM blob_orphan_sightings WHERE tenant_id = $1 AND last_seen_at < $2"#,
+            tenant.as_uuid(),
+            seen_before,
+        )
+        .execute(self.conn())
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected())
     }
 }

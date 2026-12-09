@@ -60,9 +60,55 @@ def problem(image: str) -> str | None:
     return None
 
 
+def strict_problem(image: str) -> str | None:
+    """Like problem(), but a digest is required whatever the tag (manifests and Dockerfiles)."""
+    reason = problem(image)
+    if reason is None and split_image(image)[2] is None:
+        return "has no @sha256 digest"
+    return reason
+
+
+def is_manifest(docs: list) -> bool:
+    """True for Kubernetes manifests and kind cluster configs: every document has a kind."""
+    docs = [d for d in docs if d is not None]
+    return bool(docs) and all(isinstance(d, dict) and "apiVersion" in d and "kind" in d for d in docs)
+
+
+def manifest_images(node, found: list[tuple[str, str | None]]) -> list[tuple[str, str | None]]:
+    """Collect (image, imagePullPolicy) from every mapping with a string `image` key: pod
+    containers and init containers, and the nodes of a kind cluster config."""
+    if isinstance(node, dict):
+        if isinstance(node.get("image"), str):
+            found.append((node["image"], node.get("imagePullPolicy")))
+        for value in node.values():
+            manifest_images(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            manifest_images(value, found)
+    return found
+
+
+def check_manifest(path: Path, docs: list) -> list[str]:
+    """Kubernetes manifests (deploy/kind, decision S20): every image needs a tag *and* a
+    digest. A container with `imagePullPolicy: Never` runs an image built locally and loaded
+    into the cluster (kind load), which has no registry digest, and is exempt."""
+    errors = []
+    for image, policy in manifest_images(docs, []):
+        if policy == "Never":
+            continue
+        reason = strict_problem(image)
+        if reason:
+            errors.append(f"{path}: image '{image}' {reason}")
+    return errors
+
+
 def check(path: Path) -> list[str]:
-    """Return one error line per unpinned or missing image in the compose file."""
-    doc = yaml.safe_load(path.read_text()) or {}
+    """Return one error line per unpinned or missing image in the compose file (or in the
+    Kubernetes manifests, see check_manifest)."""
+    docs = list(yaml.safe_load_all(path.read_text()))
+    if is_manifest(docs):
+        return check_manifest(path, docs)
+    doc = (docs[0] if docs else None) or {}
     services = doc.get("services") or {}
     if not services:
         return [f"{path}: no services found"]
@@ -93,9 +139,7 @@ def check_dockerfile(path: Path) -> list[str]:
         seen_from = True
         image, stage = match.group(1), match.group(2)
         if image.lower() not in stages:
-            reason = problem(image)
-            if reason is None and split_image(image)[2] is None:
-                reason = "has no @sha256 digest"
+            reason = strict_problem(image)
             if reason:
                 errors.append(f"{path}:{number}: FROM image '{image}' {reason}")
         if stage:

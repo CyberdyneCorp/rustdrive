@@ -1,0 +1,8 @@
+# Layered over deploy/helm/rustdrive/ci/reference.yaml by scripts/kind_up.sh: what the kind
+# dependencies need beyond the reference topology. identity.issuer is set on the command line
+# (--set-string), because the test issuer's URL is the control-plane node's IP (test-issuer.yaml).
+config:
+  identity:
+    # tests/support/issuer.rs: AUDIENCE and ROLES_CLIENT.
+    audience: rustdrive-api
+    roles_client_id: rustdrive-test

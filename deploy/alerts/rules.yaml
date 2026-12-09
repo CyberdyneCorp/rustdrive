@@ -1,0 +1,131 @@
+# Prometheus recording and alerting rules (phase 7, task 3.6; the alerts of the observability spec,
+# "Dashboards and alerts"). Every metric is in the contract deploy/observability/metrics.yaml
+# (decision S12); scripts/check_metrics_contract.py fails on any other name.
+#
+# Check and test: promtool check rules deploy/alerts/rules.yaml
+#                 promtool test rules deploy/alerts/tests/*.yaml
+#
+# Labels: `severity` is `critical` (page: data at risk or a whole function down) or `warning`
+# (ticket). Scrape labels (`instance`, `job`, `namespace`, ...) pass through unchanged.
+#
+# Counter increases: `increase(x[15m]) > 0` misses a counter whose series first appears with a
+# value above zero (the exporter registers it at its first increment), so the counter alerts also
+# fire on a new non-zero series: `x > 0 unless last_over_time(x[1h] offset 15m)`. The series is
+# new only when it has no sample in the hour before the last 15 minutes, so a gap (failed scrapes,
+# a Prometheus restart) shorter than 45 minutes does not make an old value new; a longer gap can
+# fire once. Both clauses clear 15 minutes after the last increase.
+
+groups:
+  - name: rustdrive.recording
+    rules:
+      # p99 request duration per route over 5 minutes; the listing alert reads it (the API
+      # dashboard computes its quantiles over the dashboard's own rate interval).
+      - record: role_route_method:rustdrive_http_request_duration_seconds:p99_5m
+        expr: >-
+          histogram_quantile(0.99,
+            sum by (role, route, method, le) (rate(rustdrive_http_request_duration_seconds_bucket[5m])))
+      # Holders of each singleton across the cluster: 1 normally, 0 while no node leads.
+      - record: task:rustdrive_singleton_held:sum
+        expr: sum by (task) (rustdrive_singleton_held)
+      # Every worker reports the cluster-wide queue (one grouped query per scrape): take the max.
+      - record: kind:rustdrive_jobs_dead:max
+        expr: max by (kind) (rustdrive_jobs_dead)
+
+  - name: rustdrive.alerts
+    rules:
+      # Folder listing is `GET /v1/files` (load target: p99 < 150 ms, S18). The same route serves
+      # search (`q`), and the metric records only the route template, so search requests count too.
+      - alert: RustdriveListingLatencyHigh
+        expr: >-
+          role_route_method:rustdrive_http_request_duration_seconds:p99_5m{role="api", route="/v1/files", method="GET"}
+          > 0.15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Folder listing p99 is {{ $value | humanizeDuration }} (target 150ms)"
+          description: "p99 of GET /v1/files on the api role (folder listings and searches) has been above 150 ms for 10 minutes."
+
+      # A job exhausted its retries. Requeue it with POST /v1/admin/jobs/{jobId}/requeue once the
+      # cause is fixed; a requeue lowers the gauge and does not fire.
+      - alert: RustdriveJobsDeadLettered
+        expr: >-
+          kind:rustdrive_jobs_dead:max > last_over_time(kind:rustdrive_jobs_dead:max[1h] offset 15m)
+          or (kind:rustdrive_jobs_dead:max > 0 unless last_over_time(kind:rustdrive_jobs_dead:max[1h] offset 15m))
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dead-lettered {{ $labels.kind }} jobs: {{ $value }}"
+          description: "A job moved to the dead-letter state; list them with GET /v1/admin/jobs?state=dead."
+
+      - alert: RustdriveWebhookAutoDisabled
+        expr: >-
+          increase(rustdrive_webhook_auto_disabled_total[15m]) > 0
+          or (rustdrive_webhook_auto_disabled_total > 0 unless last_over_time(rustdrive_webhook_auto_disabled_total[1h] offset 15m))
+        labels:
+          severity: warning
+        annotations:
+          summary: "A webhook subscription was disabled after repeated delivery failures"
+          description: "{{ $labels.instance }} disabled a webhook subscription; its tenant must fix the receiver and re-enable it."
+
+      # The audit.verify singleton found a broken chain (S14): treat as a security incident.
+      - alert: RustdriveAuditVerifyFailed
+        expr: >-
+          increase(rustdrive_audit_verify_failures_total[15m]) > 0
+          or (rustdrive_audit_verify_failures_total > 0 unless last_over_time(rustdrive_audit_verify_failures_total[1h] offset 15m))
+        labels:
+          severity: critical
+        annotations:
+          summary: "Audit chain verification failed ({{ $labels.reason }})"
+          description: "audit.verify wrote an audit.verify_failed event naming the tenant and sequence; run rustdrive admin audit verify."
+
+      # No node holds the singleton (S2): its work (and for audit.writer, every audit append) stops.
+      - alert: RustdriveSingletonUnheld
+        expr: task:rustdrive_singleton_held:sum == 0
+        for: 60s
+        labels:
+          severity: critical
+        annotations:
+          summary: "No node holds the {{ $labels.task }} singleton"
+          description: "The sum of rustdrive_singleton_held for {{ $labels.task }} has been 0 for 60 s; failover takes at most 30 s."
+
+      # Two holders must never happen. `for` covers scrape skew: the old holder's last sample can
+      # outlive its release by one scrape interval, so this assumes a scrape interval of 15 s or
+      # less (deploy/dashboards/README.md); with a longer one, raise `for` to two intervals.
+      - alert: RustdriveSingletonSplit
+        expr: task:rustdrive_singleton_held:sum > 1
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} nodes hold the {{ $labels.task }} singleton"
+          description: "More than one node reports holding {{ $labels.task }}; check the lock sessions in pg_locks."
+
+      # With every worker gone the gauge disappears and the sum above cannot reach 0.
+      - alert: RustdriveSingletonMetricsAbsent
+        expr: absent(rustdrive_singleton_held)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No worker exports rustdrive_singleton_held"
+          description: "No scraped worker node reports singleton state: no worker runs, or Prometheus does not scrape them."
+
+      # Blob rows whose store object is gone (blob.reconcile, S9): never repaired automatically.
+      - alert: RustdriveGcMissingObjects
+        expr: max(rustdrive_gc_missing_objects) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} blob objects are missing from the store"
+          description: "blob.reconcile found blob rows without a store object; their rows are kept for investigation."
+
+      # A node's dependency check fails (S10); /readyz answers 503 naming it.
+      - alert: RustdriveNotReady
+        expr: rustdrive_ready == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} is not ready: {{ $labels.dependency }}"
+          description: "The {{ $labels.dependency }} check of {{ $labels.instance }} has failed for 2 minutes."

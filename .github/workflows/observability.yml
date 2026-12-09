@@ -1,0 +1,74 @@
+name: Observability
+
+# Phase 7 dashboards and alerts (openspec/changes/phase-7-scale-ops, task 3.6):
+# - `alerts`: promtool (pinned in deploy/ops-tools.env, fetched by scripts/fetch_ops_tools.sh)
+#   checks deploy/alerts/rules.yaml and runs the unit tests in deploy/alerts/tests; the dashboards
+#   pass check_dashboards.py with every query parsed by promtool; dashboards and rules name only
+#   metrics of the contract (deploy/observability/metrics.yaml).
+# - `grafana`: the pinned Grafana of deploy/dashboards/compose.smoke.yaml provisions every
+#   dashboard (scripts/smoke_grafana_dashboards.py).
+
+on:
+  pull_request:
+    paths: &paths
+      - deploy/alerts/**
+      - deploy/dashboards/**
+      - deploy/observability/**
+      - deploy/ops-tools.env
+      - scripts/check_dashboards.py
+      - scripts/test_check_dashboards.py
+      - scripts/test_smoke_grafana_dashboards.py
+      - scripts/smoke_grafana_dashboards.py
+      - scripts/check_metrics_contract.py
+      - scripts/fetch_ops_tools.sh
+      - .github/workflows/observability.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: observability-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  alerts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml==6.0.2
+      - name: Fetch promtool
+        run: scripts/fetch_ops_tools.sh promtool
+      - name: Check the alert rules
+        run: .compat/tools/bin/promtool check rules deploy/alerts/rules.yaml
+      - name: Alert rule unit tests
+        run: .compat/tools/bin/promtool test rules deploy/alerts/tests/*.yaml
+      - name: Dashboard check and smoke script tests
+        env:
+          PROMTOOL: ${{ github.workspace }}/.compat/tools/bin/promtool
+        run: python3 -m unittest discover -s scripts -p 'test_*dashboards.py' -v
+      - name: Check the dashboards and parse their queries
+        run: python3 scripts/check_dashboards.py --promtool .compat/tools/bin/promtool
+      - name: Dashboards and rules name only contract metrics
+        run: python3 scripts/check_metrics_contract.py
+
+  grafana:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml==6.0.2
+      - name: The Grafana image is pinned
+        run: python3 scripts/check_image_pins.py deploy/dashboards/compose.smoke.yaml
+      - name: Grafana provisions every dashboard
+        run: python3 scripts/smoke_grafana_dashboards.py

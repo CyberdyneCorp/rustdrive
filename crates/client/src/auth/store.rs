@@ -35,13 +35,36 @@ pub fn server_key(server: &str) -> String {
     server.trim().trim_end_matches('/').to_owned()
 }
 
+/// Set to `file`, sessions are kept only in the token file, never in the keychain: for scripts
+/// that sign in with a session of their own under a private `XDG_CONFIG_HOME`.
+pub const TOKEN_STORE_ENV: &str = "RUSTDRIVE_TOKEN_STORE";
+
 /// The keychain when it works on this machine, else the token file under
 /// `$XDG_CONFIG_HOME/rustdrive/` (or `~/.config/rustdrive/`). With a keychain, a session an
 /// earlier run left in the token file is still found, and moves to the keychain on its next
-/// save ([`KeychainFirstStore`]).
+/// save ([`KeychainFirstStore`]). [`TOKEN_STORE_ENV`] set to `file` leaves the keychain out.
 pub fn default_store() -> Result<Arc<dyn TokenStore>, AuthError> {
-    let file = FileTokenStore::default_location();
-    match (OsKeychain::is_available(), file) {
+    let file_only = file_only(std::env::var(TOKEN_STORE_ENV).ok().as_deref())?;
+    let keychain = !file_only && OsKeychain::is_available();
+    select_store(keychain, FileTokenStore::default_location())
+}
+
+/// Whether a [`TOKEN_STORE_ENV`] value asks for the token file alone.
+fn file_only(value: Option<&str>) -> Result<bool, AuthError> {
+    match value {
+        None | Some("") => Ok(false),
+        Some("file") => Ok(true),
+        Some(other) => Err(AuthError::Store(format!(
+            "{TOKEN_STORE_ENV} must be `file` or unset, not `{other}`"
+        ))),
+    }
+}
+
+fn select_store(
+    keychain: bool,
+    file: Option<FileTokenStore>,
+) -> Result<Arc<dyn TokenStore>, AuthError> {
+    match (keychain, file) {
         (true, Some(file)) => Ok(Arc::new(KeychainFirstStore::new(OsKeychain, file))),
         (true, None) => Ok(Arc::new(KeyringStore::new(OsKeychain))),
         (false, Some(file)) => Ok(Arc::new(file)),
@@ -271,6 +294,27 @@ mod tests {
                 scope: None,
             },
         }
+    }
+
+    #[test]
+    fn token_store_env_selects_the_file_alone() {
+        assert!(!file_only(None).unwrap());
+        assert!(!file_only(Some("")).unwrap());
+        assert!(file_only(Some("file")).unwrap());
+        assert!(file_only(Some("keychain")).is_err());
+    }
+
+    #[test]
+    fn without_the_keychain_the_store_is_the_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tokens.json");
+        let store = select_store(false, Some(FileTokenStore::new(&path))).unwrap();
+        assert!(
+            format!("{store:?}").starts_with("FileTokenStore"),
+            "{store:?}"
+        );
+        store.save(&session("https://a.example", "one")).unwrap();
+        assert!(path.exists(), "the session is in the token file");
     }
 
     /// Runs the store contract every implementation must meet.

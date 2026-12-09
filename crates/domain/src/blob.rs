@@ -22,6 +22,9 @@ pub enum BlobState {
     Active,
     /// The DEK (or the tenant KEK) was shredded; the content is unreadable everywhere.
     Destroyed,
+    /// Unreferenced past the grace period and claimed by blob GC, which deletes its object and
+    /// then the row. It has no locator, so dedup never finds it, and it can gain no reference.
+    Collecting,
 }
 
 impl BlobState {
@@ -29,6 +32,7 @@ impl BlobState {
         match self {
             BlobState::Active => "active",
             BlobState::Destroyed => "destroyed",
+            BlobState::Collecting => "collecting",
         }
     }
 }
@@ -43,7 +47,7 @@ pub struct Blob {
     pub object_key: String,
     /// Plaintext size in bytes.
     pub size: u64,
-    /// Versions referencing this blob. Phase 1 never deletes blobs, even at zero.
+    /// Versions referencing this blob. At zero, blob GC collects it after a grace period.
     pub refcount: u64,
     /// DEK wrapped by the tenant KEK `kek_version`; `None` once destroyed.
     pub wrapped_dek: Option<Vec<u8>>,

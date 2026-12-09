@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE blobs SET state = 'collecting', locator = NULL\n               WHERE tenant_id = $1 AND id = ANY($2) AND refcount = 0 AND state <> 'collecting'\n               RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3a023654d4488fd3f153b421585af458f8dd7f9e6ac77fe903fbc0156fbb5633"
+}
