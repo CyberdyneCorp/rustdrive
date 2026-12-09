@@ -2,14 +2,14 @@
 
 ## 1. Multi-node runtime
 
-- [ ] 1.1 Make the shipped `SingletonLock` meet the 30 s takeover (streams.md S2, S3): standby nodes poll every 10 s whatever the task interval, the holder re-checks every 10 s, the lock session sets TCP keepalives, locks use a dedicated pool, and `rustdrive_singleton_held{task}` is exported; verify with tests that terminate the holder's backend and blackhole its connection and see takeover within 30 s for a 15-minute task
+- [x] 1.1 Make the shipped `SingletonLock` meet the 30 s takeover (streams.md S2, S3): standby nodes poll every 10 s whatever the task interval, the holder re-checks every 10 s, the lock session sets TCP keepalives, locks use a dedicated pool, and `rustdrive_singleton_held{task}` is exported; verify with tests that terminate the holder's backend and blackhole its connection and see takeover within 30 s for a 15-minute task
 - [x] 1.2 Prove the audit chain cannot fork with two writers (primary key and `audit_check_link` trigger, S4): run two `AuditWriter`s with independent locks on one database; verify that only `conflict` errors occur, no audited event is lost and `verify_chain` passes
 - [ ] 1.3 Verify the shipped job queue across processes (leases, heartbeats, reclaim, cluster-wide per-kind caps, dead letters; S5): kill a worker process with `SIGKILL` mid-job and check that the job runs again after the lease with its effect applied once, and that retry exhaustion dead-letters it
 - [ ] 1.4 Keep `GET /v1/admin/jobs?state=dead` and `POST /v1/admin/jobs/{jobId}/requeue` (shipped behind `drive.admin.jobs`) covered in the multi-node suite; verify a tenant admin can requeue on any API node and a member gets 403
-- [ ] 1.5 Add the optional replica pool, `UnitOfWork::begin_read` and `X-Rustdrive-Consistency` LSN tokens for listing and metadata reads, echoed by the web app and the client crate (S7); verify read-after-create with a replica delayed by `recovery_min_apply_delay = 2s`, and identical behaviour with no replica configured
+- [x] 1.5 Add the optional replica pool, `UnitOfWork::begin_read` and `X-Rustdrive-Consistency` LSN tokens for listing and metadata reads, echoed by the web app and the client crate (S7); verify read-after-create with a replica delayed by `recovery_min_apply_delay = 2s`, and identical behaviour with no replica configured
 - [ ] 1.6 Verify the shipped decision-cache invalidator across API pods under load; no metadata cache is added (S6); verify that a permission removed on pod B is denied on pod A within 2 s while the listing scenario runs
 - [ ] 1.7 Extend the shipped graceful shutdown to every role through the observability listener's readiness (S10); verify a rolling restart of API pods under load produces no 5xx
-- [ ] 1.8 Document the multi-node topology and failover behavior in `docs/ops/scaling.md`
+- [x] 1.8 Document the multi-node topology and failover behavior in `docs/ops/scaling.md`
 
 ## 2. Blob GC
 
@@ -24,12 +24,12 @@
 ## 3. Observability
 
 - [ ] 3.1 Serve `/healthz` and `/readyz` on the observability listener for every role, with named dependency checks (including phase 6's IPFS rule) and drain behavior (S10); verify a 503 naming the identity provider on an `s3` node when Pyloros is stopped
-- [ ] 3.2 Add OpenTelemetry tracing across roles with W3C propagation to workers and the hook worker; verify that one trace links an upload, its job and its hook run
-- [ ] 3.3 Add the redaction layer and a CI scan of traces and logs from the end-to-end suite for tokens, secrets, DEKs and fixture plaintext; verify the scan passes and fails on a planted secret
+- [x] 3.2 Add OpenTelemetry tracing across roles with W3C propagation to workers and the hook worker; verify that one trace links an upload, its job and its hook run
+- [x] 3.3 Add the redaction layer and a CI scan of traces and logs from the end-to-end suite for tokens, secrets, DEKs and fixture plaintext; verify the scan passes and fails on a planted secret
 - [ ] 3.4 Add the Prometheus metrics of the contract in `deploy/observability/metrics.yaml` (S12), including per-node bytes through the encryption pipeline per interface; verify a 1 GB download increases the counter by at least 1 GB and a scrape exposes every contract name of its role
-- [ ] 3.5 Add JSON logs with trace IDs and Sentry reporting with PII scrubbing; verify that a forced 500 has matching trace IDs in its log and error report
+- [x] 3.5 Add JSON logs with trace IDs and Sentry reporting with PII scrubbing; verify that a forced 500 has matching trace IDs in its log and error report
 - [x] 3.6 Add Grafana dashboards and Prometheus alert rules under `deploy/`; verify the rules with `promtool test rules`, including the dead-letter alert
-- [ ] 3.7 Document metrics, dashboards and alerts in `docs/ops/observability.md`
+- [x] 3.7 Document metrics, dashboards and alerts in `docs/ops/observability.md`
 - [ ] 3.8 Add the `audit.verify` singleton verifying each tenant's chain incrementally and exporting `rustdrive_audit_verify_failures_total` (S14); verify a tampered chain increments the counter and writes `audit.verify_failed`
 
 ## 4. Helm chart
