@@ -1,0 +1,81 @@
+//! Routing keys of tenant-less entry points (decision T7): share-link and file-request token
+//! hashes, access key IDs and site slugs. The catalog is their uniqueness authority across
+//! shards; the shard still re-checks every key it is handed.
+
+use rustdrive_application::AppError;
+use rustdrive_application::ports::tenant_directory::{check_route_key, route_taken};
+use rustdrive_domain::TenantId;
+use rustdrive_domain::shard::RoutingKeyKind;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::error::db_err;
+
+pub(super) async fn route(
+    pool: &PgPool,
+    kind: RoutingKeyKind,
+    key: &str,
+) -> Result<Option<TenantId>, AppError> {
+    let tenant: Option<Uuid> =
+        sqlx::query_scalar("SELECT tenant_id FROM routing_keys WHERE kind = $1 AND key = $2")
+            .bind(kind.as_str())
+            .bind(key)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+    Ok(tenant.map(TenantId::from_uuid))
+}
+
+pub(super) async fn reserve(
+    pool: &PgPool,
+    kind: RoutingKeyKind,
+    key: &str,
+    tenant: TenantId,
+) -> Result<(), AppError> {
+    check_route_key(kind, key)?;
+    // The no-op update locks and returns the row another reservation already holds, so the
+    // answer names the holder even under concurrent reservations of one key.
+    let holder: Uuid = sqlx::query_scalar(
+        "INSERT INTO routing_keys (kind, key, tenant_id) VALUES ($1, $2, $3)
+         ON CONFLICT (kind, key) DO UPDATE SET kind = routing_keys.kind
+         RETURNING tenant_id",
+    )
+    .bind(kind.as_str())
+    .bind(key)
+    .bind(tenant.as_uuid())
+    .fetch_one(pool)
+    .await
+    .map_err(refused)?;
+    if holder == tenant.as_uuid() {
+        Ok(())
+    } else {
+        Err(route_taken(kind))
+    }
+}
+
+pub(super) async fn release(
+    pool: &PgPool,
+    kind: RoutingKeyKind,
+    key: &str,
+    tenant: TenantId,
+) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM routing_keys WHERE kind = $1 AND key = $2 AND tenant_id = $3")
+        .bind(kind.as_str())
+        .bind(key)
+        .bind(tenant.as_uuid())
+        .execute(pool)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// A reservation for a tenant the catalog does not know is the caller's mistake.
+fn refused(err: sqlx::Error) -> AppError {
+    let foreign_key =
+        matches!(&err, sqlx::Error::Database(db) if db.code().as_deref() == Some("23503"));
+    if foreign_key {
+        AppError::invalid("the tenant has no placement")
+    } else {
+        db_err(err)
+    }
+}

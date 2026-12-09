@@ -4,6 +4,7 @@
 //! Layout (streams.md section 1): one file per port, each holding the single
 //! `impl <Port> for PgTx` block. `PgTx` implements every `Tx` accessor; none has a default.
 
+pub mod catalog;
 mod db;
 mod error;
 mod tx;
