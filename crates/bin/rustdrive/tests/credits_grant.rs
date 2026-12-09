@@ -17,7 +17,7 @@ use rustdrive_client::types::PageQuery;
 use rustdrive_client::types::credits::LedgerKind;
 
 use support::issuer::TestIssuer;
-use support::node::{Cluster, fresh_database};
+use support::node::{Cluster, TestDatabase};
 
 const ORG: &str = "org-credits";
 /// The audit writer ticks every `jobs.poll_interval_ms` (1 s by default).
@@ -34,8 +34,8 @@ async fn an_operator_grant_is_audited_and_shown_to_tenant_admins() {
     };
     let dir = tempfile::tempdir().unwrap();
     let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
-    let database = fresh_database(&admin_url);
-    let cluster = Cluster::new(&database, &s3, &issuer.url, dir.path()).await;
+    // The cluster owns the database and drops it when the test ends, pass or fail.
+    let cluster = Cluster::new(TestDatabase::new(&admin_url), &s3, &issuer.url, dir.path()).await;
     let node = cluster.start("api,worker").await;
 
     let unknown = cluster.run(&[
@@ -89,9 +89,8 @@ async fn an_operator_grant_is_audited_and_shown_to_tenant_admins() {
     let err = member.get_credits(&PageQuery::default()).await.unwrap_err();
     assert_eq!(err.status(), Some(403));
 
-    wait_for_audit_entry(&database);
+    wait_for_audit_entry(cluster.database_url());
     drop(node);
-    drop_database(&admin_url, &database);
 }
 
 fn wait_for_audit_entry(database: &str) {
@@ -105,14 +104,6 @@ fn wait_for_audit_entry(database: &str) {
         );
         std::thread::sleep(Duration::from_millis(250));
     }
-}
-
-fn drop_database(admin_url: &str, database: &str) {
-    let (_, name) = database.rsplit_once('/').unwrap();
-    psql(
-        admin_url,
-        &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
-    );
 }
 
 fn psql(url: &str, sql: &str) -> String {

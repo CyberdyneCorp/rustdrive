@@ -546,7 +546,10 @@ mod tests {
         let node = |task: &Arc<Hourly>| {
             let (stop_tx, stop) = watch::channel(false);
             let runner = SingletonRunner::new(lock.clone(), task.clone()).with_standby_poll(poll);
-            (stop_tx, tokio::spawn(run_singleton(runner, Hold::none(), stop)))
+            (
+                stop_tx,
+                tokio::spawn(run_singleton(runner, Hold::none(), stop)),
+            )
         };
         let (stop_a, a) = node(&tasks[0]);
         until("the first node to tick", async || {
