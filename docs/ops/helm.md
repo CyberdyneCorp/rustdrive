@@ -190,10 +190,12 @@ PodDisruptionBudget per role (`maxUnavailable: 1`) keeps node drains to one pod 
 change of `config` or `configToml` changes each pod's `checksum/config` annotation and rolls the
 pods.
 
-Probes: the api and mcp roles answer `/readyz` and `/healthz` on their listener; the other roles
-are probed by TCP (s3, dav, sites and hooks on their port, the worker on the metrics port) until
-every role serves readiness on the metrics listener (phase-7 W2-HEALTH, which then changes the
-probe values).
+Probes: every role is probed on the metrics port (`ports.metrics`), which serves `/healthz` and
+`/readyz` for every role of the process (decision S10). `/readyz` checks the role's dependencies
+by name (see [operations.md](../operations.md#health-and-readiness)) and answers 503 from the
+stop signal on, so a stopping pod of any role leaves its Service before it stops accepting.
+Kubelet probes are not subject to the hooks NetworkPolicy. The probe objects are plain values
+(`roles.<role>.readinessProbe`, `livenessProbe`) and can be overridden per role.
 
 ## Testing the chart
 

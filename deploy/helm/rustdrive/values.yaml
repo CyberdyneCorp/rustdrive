@@ -93,7 +93,9 @@ containerSecurityContext:
 
 # One block per role. A role runs only when `enabled`. `port` is the role's listener;
 # `autoscaling` adds a HorizontalPodAutoscaler (replicas is then ignored); `pdb` a
-# PodDisruptionBudget. Probes are plain Kubernetes probe objects.
+# PodDisruptionBudget. Probes are plain Kubernetes probe objects; by default every role's
+# point at /readyz and /healthz on the metrics port, which serves them for every role
+# (decision S10). /readyz turns 503 at the stop signal and names each failing dependency.
 roles:
   api:
     enabled: true
@@ -115,11 +117,11 @@ roles:
         averageValue: 200M
     pdb: {enabled: true, maxUnavailable: 1}
     readinessProbe:
-      httpGet: {path: /readyz, port: http}
+      httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
       failureThreshold: 2
     livenessProbe:
-      httpGet: {path: /healthz, port: http}
+      httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
       failureThreshold: 3
     podAnnotations: {}
@@ -146,11 +148,13 @@ roles:
         averageValue: 200M
     pdb: {enabled: true, maxUnavailable: 1}
     readinessProbe:
-      tcpSocket: {port: http}
+      httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
+      failureThreshold: 2
     livenessProbe:
-      tcpSocket: {port: http}
+      httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
+      failureThreshold: 3
     podAnnotations: {}
     nodeSelector: {}
     tolerations: []
@@ -175,11 +179,13 @@ roles:
         averageValue: 200M
     pdb: {enabled: true, maxUnavailable: 1}
     readinessProbe:
-      tcpSocket: {port: http}
+      httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
+      failureThreshold: 2
     livenessProbe:
-      tcpSocket: {port: http}
+      httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
+      failureThreshold: 3
     podAnnotations: {}
     nodeSelector: {}
     tolerations: []
@@ -204,11 +210,11 @@ roles:
         averageValue: 200M
     pdb: {enabled: true, maxUnavailable: 1}
     readinessProbe:
-      httpGet: {path: /readyz, port: http}
+      httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
       failureThreshold: 2
     livenessProbe:
-      httpGet: {path: /healthz, port: http}
+      httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
       failureThreshold: 3
     podAnnotations: {}
@@ -236,18 +242,20 @@ roles:
         averageValue: 200M
     pdb: {enabled: true, maxUnavailable: 1}
     readinessProbe:
-      tcpSocket: {port: http}
+      httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
+      failureThreshold: 2
     livenessProbe:
-      tcpSocket: {port: http}
+      httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
+      failureThreshold: 3
     podAnnotations: {}
     nodeSelector: {}
     tolerations: []
     affinity: {}
     extraEnv: []
 
-  # Background jobs and singletons. No listener: probes use the metrics port.
+  # Background jobs and singletons. No listener of its own.
   worker:
     enabled: true
     replicas: 2
@@ -265,11 +273,13 @@ roles:
         averageValue: 200M
     pdb: {enabled: true, maxUnavailable: 1}
     readinessProbe:
-      tcpSocket: {port: metrics}
+      httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
+      failureThreshold: 2
     livenessProbe:
-      tcpSocket: {port: metrics}
+      httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
+      failureThreshold: 3
     podAnnotations: {}
     nodeSelector: {}
     tolerations: []
@@ -296,11 +306,13 @@ roles:
         averageValue: 200M
     pdb: {enabled: true, maxUnavailable: 1}
     readinessProbe:
-      tcpSocket: {port: http}
+      httpGet: {path: /readyz, port: metrics}
       periodSeconds: 5
+      failureThreshold: 2
     livenessProbe:
-      tcpSocket: {port: http}
+      httpGet: {path: /healthz, port: metrics}
       periodSeconds: 10
+      failureThreshold: 3
     networkPolicy:
       enabled: true
       # Roles whose uploads run hooks: every role that commits uploads. Never empty.
