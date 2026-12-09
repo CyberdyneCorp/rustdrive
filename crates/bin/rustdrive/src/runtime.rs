@@ -304,7 +304,7 @@ fn run_worker(
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
     let runner = Arc::new(wiring::jobs::runner(config, db)?);
-    let lock = wiring::jobs::singleton_lock(config)?;
+    let lock = wiring::jobs::singleton_lock(config, runner.registry().singletons().len())?;
     let settings = wiring::jobs::loop_settings(config);
     let writer = wiring::audit::audit_writer(config, lock.clone(), wiring::kms::kms(config))
         .context("audit chain writer")?;

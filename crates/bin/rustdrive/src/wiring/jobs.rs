@@ -111,18 +111,34 @@ pub fn runner(config: &Config, db: &Database) -> anyhow::Result<JobRunner> {
     ))
 }
 
+/// Locks a node takes besides its registered singletons: the audit writer's `audit.writer`
+/// (taken on every tick) and one spare.
+pub const LOCK_HEADROOM: usize = 2;
+
 /// Singleton locks on their own pool of `database.lock_connections` (phase 7, S3c): each lock a
 /// node leads keeps one of its connections, so leading never takes a job slot's or a request's
-/// connection, and job slots never delay a takeover.
-pub fn singleton_lock(config: &Config) -> anyhow::Result<Arc<dyn SingletonLock>> {
+/// connection, and job slots never delay a takeover. Refuses a pool too small to lead all
+/// `singletons` at once plus [`LOCK_HEADROOM`]: a starved lock shows only as tick warnings.
+pub fn singleton_lock(
+    config: &Config,
+    singletons: usize,
+) -> anyhow::Result<Arc<dyn SingletonLock>> {
+    let size = config.database.lock_connections;
+    let needed = singletons + LOCK_HEADROOM;
+    if usize::try_from(size).is_ok_and(|size| size < needed) {
+        anyhow::bail!(
+            "database.lock_connections = {size} is below the {singletons} registered singletons \
+             plus {LOCK_HEADROOM}; set it to at least {needed}"
+        );
+    }
     let url = config
         .database_url()
         .ok_or_else(|| anyhow::anyhow!("database.url is not set"))?;
     let pool = Database::connect_lazy(&DbSettings {
         url: url.to_owned(),
-        max_connections: config.database.lock_connections,
+        max_connections: size,
     })?;
-    Ok(Arc::new(PgSingletonLock::new(&pool)))
+    Ok(Arc::new(PgSingletonLock::with_pool(pool.pool().clone())))
 }
 
 pub fn loop_settings(config: &Config) -> LoopSettings {
@@ -215,21 +231,22 @@ mod tests {
             max_connections: 1,
         })
         .unwrap();
-        let registry = registry(&config, &db).unwrap();
+        // The largest set: a ReBAC backend adds the outbox relay.
+        let registry = registry(&rebac_worker_config(), &db).unwrap();
         let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
         for name in [
             "ipfs.orphan_sweep",
             "audit.anchor_scan",
             "confirmations.purge",
+            "rebac.outbox_relay",
         ] {
             assert!(names.contains(&name), "{name}: {names:?}");
         }
-        let singletons = u32::try_from(names.len()).unwrap();
-        // The audit writer's own lock (`audit.writer`, taken on every tick) and one spare.
-        let lock_headroom = 2;
+        let needed = u32::try_from(names.len() + LOCK_HEADROOM).unwrap();
         assert!(
-            config.database.lock_connections >= singletons + lock_headroom,
-            "{singletons} singletons + {lock_headroom} > {}",
+            config.database.lock_connections >= needed,
+            "{} singletons + {LOCK_HEADROOM} > {}",
+            names.len(),
             config.database.lock_connections
         );
         // The `LISTEN` connection, the audit writer's tick and a request or two.
@@ -278,12 +295,36 @@ mod tests {
 
     #[tokio::test]
     async fn the_lock_pool_needs_the_database_url() {
-        let err = singleton_lock(&Config::default()).err().unwrap();
+        let err = singleton_lock(&Config::default(), 1).err().unwrap();
         assert!(err.to_string().contains("database.url"), "{err}");
         let mut config = worker_config();
         config.database.url = Some("postgres://127.0.0.1:1/unused".to_owned().into());
         config.database.lock_connections = 3;
-        singleton_lock(&config).unwrap();
+        singleton_lock(&config, 1).unwrap();
+    }
+
+    /// A lock pool smaller than the registered singletons would leave some of them starved
+    /// with only tick warnings to show for it, so the worker refuses to start.
+    #[tokio::test]
+    async fn a_lock_pool_below_the_singletons_refuses_to_start() {
+        let mut config = worker_config();
+        config.database.url = Some("postgres://127.0.0.1:1/unused".to_owned().into());
+        config.database.lock_connections = 18;
+        let err = singleton_lock(&config, 17).err().unwrap().to_string();
+        assert!(err.contains("database.lock_connections = 18"), "{err}");
+        assert!(err.contains("at least 19"), "{err}");
+        singleton_lock(&config, 16).unwrap();
+    }
+
+    /// A worker with the Pyloros backend; nothing connects to it while registering.
+    fn rebac_worker_config() -> Config {
+        use crate::config::AuthzBackend;
+        let mut config = worker_config();
+        config.authz.backend = AuthzBackend::Pyloros;
+        config.authz.pyloros.url = Some("http://127.0.0.1:9".into());
+        config.authz.pyloros.client_id = Some("rustdrive".into());
+        config.authz.pyloros.client_secret = Some("test".to_owned().into());
+        config
     }
 
     #[test]

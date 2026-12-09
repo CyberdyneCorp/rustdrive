@@ -2,13 +2,6 @@
 //! error reports sent to Sentry. Each is off until its endpoint or DSN is set. The fields live on
 //! [`ObservabilityConfig`], next to `observability.metrics_addr`.
 
-// The tracing pipeline (`telemetry/`) builds on these crates; they are pinned as one matching
-// set with this configuration (Cargo.toml) and referenced here until it lands.
-use opentelemetry as _;
-use opentelemetry_otlp as _;
-use opentelemetry_sdk as _;
-use tracing_opentelemetry as _;
-
 use secrecy::ExposeSecret;
 
 use super::mcp::is_http_url;
