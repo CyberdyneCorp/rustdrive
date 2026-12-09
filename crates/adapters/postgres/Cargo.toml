@@ -34,6 +34,6 @@ futures.workspace = true
 metrics-exporter-prometheus.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
 rustdrive-crypto.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 uuid.workspace = true
 time.workspace = true
