@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::future::join_all;
+use futures::future::select_ok;
 use rustdrive_application::tenancy::TenantBinding;
 use rustdrive_application::uow::{ReadConsistency, ReadTx, Tx, UnitOfWork};
 use rustdrive_application::{AppError, ErrorCode, HealthProbe, ProbeError};
@@ -156,7 +156,17 @@ impl ShardProbe {
         &self.health
     }
 
+    /// Checks the shard and records the outcome. A check dropped before it answers (the
+    /// readiness timeout ran out) counts as failed.
     async fn probe(&self) -> Result<(), ProbeError> {
+        let mut unanswered = Unanswered(Some(&self.health));
+        let outcome = self.probe_quietly().await;
+        unanswered.0 = None;
+        outcome
+    }
+
+    /// Checks the shard and records the outcome, if it answers.
+    async fn probe_quietly(&self) -> Result<(), ProbeError> {
         let status = self
             .db
             .status()
@@ -172,6 +182,17 @@ impl ShardProbe {
         };
         self.health.record_check(outcome.is_ok());
         outcome
+    }
+}
+
+/// Marks a shard failed when its check is dropped before it answered.
+struct Unanswered<'a>(Option<&'a ShardHealth>);
+
+impl Drop for Unanswered<'_> {
+    fn drop(&mut self) {
+        if let Some(health) = self.0 {
+            health.record_check(false);
+        }
     }
 }
 
@@ -208,12 +229,19 @@ impl HealthProbe for AnyShardProbe {
         "shards"
     }
 
+    /// Passes as soon as one shard does: a shard that does not answer (its pool waits out
+    /// its acquire timeout) never holds the node's readiness back while another is usable.
     async fn check(&self) -> Result<(), ProbeError> {
-        let checks = join_all(self.shards.iter().map(ShardProbe::probe)).await;
-        if checks.iter().any(Result::is_ok) {
-            Ok(())
-        } else {
-            Err(ProbeError("no shard is usable".into()))
+        if self.shards.is_empty() {
+            return Err(ProbeError("no shard is configured".into()));
+        }
+        let checks = self
+            .shards
+            .iter()
+            .map(|shard| Box::pin(shard.probe_quietly()));
+        match select_ok(checks).await {
+            Ok(_) => Ok(()),
+            Err(_) => Err(ProbeError("no shard is usable".into())),
         }
     }
 }
@@ -419,5 +447,21 @@ mod tests {
         assert!(any.gates_readiness());
         assert!(any.check().await.is_err(), "nothing answers on port 1");
         assert!(!health.is_usable(), "the failed check is recorded");
+    }
+
+    /// The readiness timeout dropping a check that has not answered marks the shard failed,
+    /// so its tenants fail fast instead of each waiting out the pool.
+    #[tokio::test]
+    async fn a_check_cut_off_by_the_readiness_timeout_counts_as_failed() {
+        let db = Database::connect_lazy(&crate::DbSettings {
+            url: "postgres://u:p@127.0.0.1:1/none".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let health = ShardHealth::new(ShardId::parse("s1").unwrap());
+        let probe = ShardProbe::one_of_many(db, health.clone());
+        let cut = tokio::time::timeout(Duration::from_millis(1), probe.check()).await;
+        assert!(cut.is_err(), "still waiting for the pool");
+        assert!(!health.is_usable());
     }
 }
