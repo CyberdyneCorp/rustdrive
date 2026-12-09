@@ -904,3 +904,152 @@ async fn an_object_stored_between_the_listing_and_the_row_query_is_not_missing()
     assert!(store.inner.object(&key).is_some());
     assert_eq!(report.missing, Vec::new());
 }
+
+// --- metrics ----------------------------------------------------------------------------------
+
+/// The value of the sample `series` (name and labels, as Prometheus renders them).
+fn sample(rendered: &str, series: &str) -> Option<f64> {
+    rendered
+        .lines()
+        .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
+        .map(|value| value.parse().unwrap())
+}
+
+fn held_sample(rendered: &str, source: HoldSource) -> Option<f64> {
+    let series = format!("rustdrive_gc_held_total{{source=\"{}\"}}", source.as_str());
+    sample(rendered, &series)
+}
+
+#[tokio::test]
+async fn a_pass_counts_the_revivals_since_the_previous_pass() {
+    let env = env().await;
+    let gc = BlobGc::new(deps(&env.world, GcMode::DryRun));
+    let blob = seed(&env.world, 1, "t/a/1", 1, true).await;
+    release(&env.world, blob.id, 1).await;
+    env.world.clock.advance(DAY);
+    let mut tx = env.world.uow.begin().await.unwrap();
+    tx.blobs()
+        .add_refs(env.world.tenant(), blob.id, 1)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(gc.run_once().await.unwrap().revived, 1);
+    assert_eq!(gc.run_once().await.unwrap().revived, 0, "counted once");
+    let off = BlobGc::new(deps(&env.world, GcMode::Off));
+    assert_eq!(off.run_once().await.unwrap().revived, 0);
+}
+
+#[tokio::test]
+async fn the_gc_metrics_follow_each_pass() {
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    register_metrics();
+    let env = env().await;
+    let short = short(&env.world);
+    let a = seed(&env.world, 1, &format!("t/{short}/1"), 1, true).await;
+    let b = seed(&env.world, 2, &format!("t/{short}/2"), 1, true).await;
+    seed(&env.world, 3, &format!("t/{short}/3"), 1, false).await;
+    release(&env.world, a.id, 1).await;
+    release(&env.world, b.id, 1).await;
+    env.world.clock.advance(8 * DAY);
+    let deleted = |r: &str| sample(r, "rustdrive_gc_deleted_total");
+    assert_eq!(deleted(&handle.render()), Some(0.0));
+
+    BlobGc::new(deps(&env.world, GcMode::DryRun))
+        .run_once()
+        .await
+        .unwrap();
+    let rendered = handle.render();
+    assert_eq!(sample(&rendered, "rustdrive_gc_candidates"), Some(2.0));
+    #[allow(clippy::cast_precision_loss, reason = "small test sizes")]
+    let bytes = (a.size + b.size) as f64;
+    assert_eq!(sample(&rendered, "rustdrive_gc_dry_run_bytes"), Some(bytes));
+    assert_eq!(deleted(&rendered), Some(0.0));
+
+    BlobGc::new(deps(&env.world, GcMode::Enforce))
+        .run_once()
+        .await
+        .unwrap();
+    let rendered = handle.render();
+    assert_eq!(deleted(&rendered), Some(2.0));
+    let reclaimed = sample(&rendered, "rustdrive_gc_reclaimed_bytes_total");
+    assert_eq!(reclaimed, Some(bytes));
+    let estimate = sample(&rendered, "rustdrive_gc_dry_run_bytes");
+    assert_eq!(estimate, Some(bytes), "the last dry run's estimate stays");
+
+    let stray = format!("t/{short}/stray");
+    put(&env.world.blobs, &stray).await;
+    let reconcile = BlobReconcile::new(deps(&env.world, GcMode::Enforce));
+    reconcile.run_once().await.unwrap();
+    let missing = sample(&handle.render(), "rustdrive_gc_missing_objects");
+    assert_eq!(missing, Some(1.0));
+    env.world.clock.advance(8 * DAY);
+    reconcile.run_once().await.unwrap();
+    let orphans = sample(&handle.render(), "rustdrive_gc_orphans_deleted_total");
+    assert_eq!(orphans, Some(1.0));
+}
+
+#[tokio::test]
+async fn a_hold_counts_under_its_source() {
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    register_metrics();
+
+    record_held([
+        HoldSource::IpfsPin,
+        HoldSource::SiteSnapshot,
+        HoldSource::IpfsPin,
+    ]);
+
+    let rendered = handle.render();
+    assert_eq!(held_sample(&rendered, HoldSource::IpfsPin), Some(2.0));
+    assert_eq!(held_sample(&rendered, HoldSource::SiteSnapshot), Some(1.0));
+    assert_eq!(held_sample(&rendered, HoldSource::SiteBuild), Some(0.0));
+    assert_eq!(
+        held_sample(&rendered, HoldSource::ArweaveArchive),
+        Some(0.0)
+    );
+}
+
+#[test]
+fn hold_sources_read_back_their_labels() {
+    for source in HoldSource::ALL {
+        assert_eq!(HoldSource::parse(source.as_str()), Some(source));
+    }
+    assert_eq!(HoldSource::parse("version"), None);
+}
+
+/// Every metric the contract (`deploy/observability/metrics.yaml`) gives this stream is
+/// exposed from registration on, and the GC exposes nothing else.
+#[test]
+fn registration_exposes_every_gc_metric_of_the_contract() {
+    let contract = include_str!("../../../../../deploy/observability/metrics.yaml");
+    let mut owned = Vec::new();
+    let mut name = None;
+    for line in contract.lines().map(str::trim) {
+        if let Some(n) = line.strip_prefix("- name: ") {
+            name = Some(n);
+        } else if line == "owner: W2-GC-HOLDS" {
+            owned.extend(name.take());
+        }
+    }
+    assert_eq!(owned.len(), 8, "{owned:?}");
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    metrics::with_local_recorder(&recorder, register_metrics);
+    let rendered = recorder.handle().render();
+    let mut exposed: Vec<&str> = rendered
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .filter_map(|l| l.split([' ', '{']).next())
+        .collect();
+    exposed.sort_unstable();
+    exposed.dedup();
+    owned.sort_unstable();
+    assert_eq!(exposed, owned);
+    for source in HoldSource::ALL {
+        assert_eq!(held_sample(&rendered, source), Some(0.0), "{source:?}");
+    }
+}

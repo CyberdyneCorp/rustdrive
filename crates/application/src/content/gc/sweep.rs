@@ -5,10 +5,11 @@
 //! names the same key, and deletes the row. A crash after the object delete leaves the row
 //! `collecting` for the next pass; deleting a missing object again succeeds.
 
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_domain::BlobState;
+use rustdrive_domain::{BlobState, Timestamp};
 
 use super::mark::claim_page;
 use super::{GcDeps, GcMode, GcReport};
@@ -24,11 +25,22 @@ const INTERVAL: Duration = Duration::from_mins(5);
 #[derive(Debug)]
 pub struct BlobGc {
     deps: GcDeps,
+    /// Where the next pass starts counting revivals: the previous pass on this node, or the
+    /// node's start. A node that takes the lock over may count again the revivals the
+    /// previous holder counted since then.
+    revivals_from: Mutex<Timestamp>,
 }
 
 impl BlobGc {
+    /// The singleton's lock name.
+    pub const NAME: &'static str = "blob.gc";
+
     pub fn new(deps: GcDeps) -> Self {
-        Self { deps }
+        let revivals_from = Mutex::new(deps.clock.now());
+        Self {
+            deps,
+            revivals_from,
+        }
     }
 
     /// One run over every candidate, page by page: the claim step, then (unless in dry-run
@@ -47,6 +59,7 @@ impl BlobGc {
         let now = self.deps.clock.now();
         let mut report = GcReport {
             dry_run: self.deps.dry_run(),
+            revived: self.revivals(now).await?,
             ..GcReport::default()
         };
         let mut after = None;
@@ -62,16 +75,34 @@ impl BlobGc {
                 None => true,
             };
             if after.is_none() || !still_held {
+                report.record();
                 return Ok(report);
             }
         }
+    }
+
+    /// The blobs revived since the previous pass, up to `now`.
+    async fn revivals(&self, now: Timestamp) -> Result<u64, AppError> {
+        let from = *self
+            .revivals_from
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let revived = {
+            let mut tx = self.deps.uow.begin().await?;
+            tx.blobs().revived_between(from, now).await?
+        };
+        *self
+            .revivals_from
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = now;
+        Ok(revived)
     }
 }
 
 #[async_trait]
 impl SingletonTask for BlobGc {
     fn name(&self) -> &'static str {
-        "blob.gc"
+        Self::NAME
     }
 
     fn interval(&self) -> Duration {

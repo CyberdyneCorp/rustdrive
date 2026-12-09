@@ -38,8 +38,12 @@ getrandom.workspace = true
 # Adopted by the `SchemaValidator` adapter (W2-SCHEMAS); locked here so parallel streams do not
 # edit Cargo.lock.
 jsonschema.workspace = true
+# Blob GC metrics and the missing-object log (phase 7, content/gc/report.rs).
+metrics.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
+metrics-exporter-prometheus.workspace = true
 standardwebhooks.workspace = true
 # The reference verifier reads `http` headers.
 http.workspace = true

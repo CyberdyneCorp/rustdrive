@@ -22,13 +22,14 @@
 //!
 //! [`GcMode::Off`] does nothing; [`GcMode::DryRun`] (the default) reports what would be
 //! collected or deleted and changes nothing (the claim step does not run);
-//! [`GcMode::Enforce`] deletes. Nothing here is wired yet: the singletons are registered,
-//! configured and measured by later phase-7 streams.
+//! [`GcMode::Enforce`] deletes. The worker wires both singletons with the `gc.*` settings and
+//! the Postgres holds (`wiring/blob_gc.rs`); each pass records the `rustdrive_gc_*` metrics
+//! ([`report`]).
 
 mod holds;
 pub mod mark;
 mod reconcile;
-mod report;
+pub mod report;
 pub mod sweep;
 
 #[cfg(test)]
@@ -40,9 +41,9 @@ use std::time::Duration;
 
 use rustdrive_domain::{Blob, Timestamp};
 
-pub use holds::{BlobHolds, NoHolds};
+pub use holds::{BlobHolds, HoldSource, NoHolds};
 pub use reconcile::BlobReconcile;
-pub use report::{GcReport, MissingObject, ReconcileReport};
+pub use report::{GcReport, MissingObject, ReconcileReport, record_held, register_metrics};
 pub use sweep::BlobGc;
 
 use super::{StagedBlob, copy_staged};

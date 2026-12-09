@@ -40,6 +40,9 @@ struct Page<'a> {
 }
 
 impl BlobReconcile {
+    /// The singleton's lock name.
+    pub const NAME: &'static str = "blob.reconcile";
+
     pub fn new(deps: GcDeps) -> Self {
         Self { deps }
     }
@@ -70,6 +73,7 @@ impl BlobReconcile {
                 break;
             }
         }
+        report.record();
         Ok(report)
     }
 
@@ -250,7 +254,7 @@ impl BlobReconcile {
 #[async_trait]
 impl SingletonTask for BlobReconcile {
     fn name(&self) -> &'static str {
-        "blob.reconcile"
+        Self::NAME
     }
 
     fn interval(&self) -> Duration {

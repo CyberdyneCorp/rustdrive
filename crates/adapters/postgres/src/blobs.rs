@@ -480,6 +480,23 @@ impl BlobRepo for PgTx {
         Ok(done.rows_affected() > 0)
     }
 
+    async fn revived_between(
+        &mut self,
+        after: Timestamp,
+        upto: Timestamp,
+    ) -> Result<u64, AppError> {
+        let count = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "count!" FROM blobs
+               WHERE gc_revived_at > $1 AND gc_revived_at <= $2"#,
+            after,
+            upto,
+        )
+        .fetch_one(self.conn())
+        .await
+        .map_err(db_err)?;
+        u64::try_from(count).map_err(|_| AppError::internal("blobs: negative count"))
+    }
+
     async fn gc_tenants(&mut self) -> Result<Vec<GcTenant>, AppError> {
         let rows = sqlx::query!(r#"SELECT id, short_id FROM tenants ORDER BY id"#)
             .fetch_all(self.conn())

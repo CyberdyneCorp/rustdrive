@@ -278,6 +278,16 @@ impl BlobRepo for FakeTx {
         Ok(collecting)
     }
 
+    async fn revived_between(
+        &mut self,
+        after: Timestamp,
+        upto: Timestamp,
+    ) -> Result<u64, AppError> {
+        let marks = self.state().blobs.gc.values();
+        let revived = marks.filter_map(|m| m.revived_at);
+        Ok(revived.filter(|at| *at > after && *at <= upto).count() as u64)
+    }
+
     async fn gc_tenants(&mut self) -> Result<Vec<GcTenant>, AppError> {
         let tenants = &self.state().tenants.tenants;
         Ok(tenants

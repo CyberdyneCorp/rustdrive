@@ -25,6 +25,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
 bytes.workspace = true
 futures.workspace = true
 rustdrive-application = { workspace = true, features = ["fakes"] }
