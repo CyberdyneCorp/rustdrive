@@ -7,9 +7,11 @@ use reqwest::{Method, RequestBuilder, Response, StatusCode, Url};
 use rustdrive_api_types::headers;
 use serde::de::DeserializeOwned;
 
+use crate::consistency::ConsistencyToken;
 use crate::error::{Error, Result};
 
-/// A Rustdrive API client. Cheap to clone; clones share the connection pool.
+/// A Rustdrive API client. Cheap to clone; clones share the connection pool and the
+/// consistency token (read-your-writes with read replicas).
 ///
 /// ```no_run
 /// # async fn run() -> rustdrive_client::Result<()> {
@@ -24,6 +26,7 @@ pub struct Client {
     base: Url,
     token: Option<String>,
     tenant: Option<String>,
+    consistency: ConsistencyToken,
 }
 
 impl fmt::Debug for Client {
@@ -55,6 +58,7 @@ impl Client {
             base,
             token: None,
             tenant: None,
+            consistency: ConsistencyToken::default(),
         })
     }
 
@@ -82,7 +86,13 @@ impl Client {
         url
     }
 
-    /// A request with the credentials and tenant applied.
+    /// The last `X-Rustdrive-Consistency` token received (the greatest), sent on every
+    /// request. `None` until a server with a read replica answers a write.
+    pub fn consistency_token(&self) -> Option<String> {
+        self.consistency.current()
+    }
+
+    /// A request with the credentials, tenant and consistency token applied.
     pub(crate) fn request<S: AsRef<str>>(&self, method: Method, segments: &[S]) -> RequestBuilder {
         let mut builder = self.http.request(method, self.url(segments));
         if let Some(token) = &self.token {
@@ -90,6 +100,9 @@ impl Client {
         }
         if let Some(tenant) = &self.tenant {
             builder = builder.header(headers::TENANT, tenant);
+        }
+        if let Some(position) = self.consistency.current() {
+            builder = builder.header(headers::CONSISTENCY, position);
         }
         builder
     }
@@ -128,6 +141,7 @@ impl Client {
     /// Sends the request; a status other than 2xx or 304 becomes an [`Error`].
     pub(crate) async fn send(&self, builder: RequestBuilder) -> Result<Response> {
         let response = builder.send().await?;
+        self.consistency.observe(response.headers());
         let status = response.status();
         if status.is_success() || status == StatusCode::NOT_MODIFIED {
             Ok(response)

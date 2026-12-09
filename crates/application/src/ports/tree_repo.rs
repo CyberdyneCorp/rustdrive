@@ -204,7 +204,10 @@ pub trait TreeRepo: Send {
     ) -> Result<Vec<(TenantId, NodeId)>, AppError>;
 
     /// Hides `id` until its virus scan passes. A file-request upload calls it in the
-    /// transaction that inserts the node, next to enqueueing the `virus_scan` job.
+    /// transaction that inserts the node, next to enqueueing the `virus_scan` job. Only there:
+    /// listings may read a replica (phase 7, S7), which replays whole transactions, so a node
+    /// that is quarantined is hidden in every state the replica can show. Quarantining a node
+    /// that was already visible would leave it listed on a lagging replica.
     async fn quarantine(&mut self, tenant: TenantId, id: NodeId) -> Result<(), AppError>;
 
     /// The node while it is quarantined, locked until the transaction ends; `None` once it was

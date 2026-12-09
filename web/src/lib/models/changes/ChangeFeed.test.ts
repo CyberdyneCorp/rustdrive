@@ -134,6 +134,21 @@ describe('ChangeFeed over the live stream', () => {
 		expect(api.requests).toEqual(['start']);
 	});
 
+	it('hands the stream consistency token back before the subscribers see the batch', async () => {
+		const api = new FakeLiveChangesApi();
+		const feed = new ChangeFeed(api, new FakeTimers(), 5_000);
+		const seen: string[][] = [];
+		feed.subscribe(() => seen.push([...api.consistency]));
+		await settle();
+
+		api.events.push(change('f1'));
+		api.send(`: consistency 0/7\nid: c1\ndata: ${JSON.stringify(change('f1'))}\n\n`);
+		await settle();
+
+		// A listing reloaded for this batch already sends the token.
+		expect(seen).toEqual([['0/7']]);
+	});
+
 	it('reconnects after the server closes the stream, resuming with the last cursor', async () => {
 		const { api, timers, batches } = live();
 		await settle();

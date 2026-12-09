@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Extension;
@@ -16,17 +17,20 @@ use axum::http::header::CACHE_CONTROL;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::sse::{Event as Message, Sse};
 use axum::response::{IntoResponse, Response};
+use futures::stream::BoxStream;
 use futures::{Stream, StreamExt};
 use rustdrive_api_types::changes::WatchChangesQuery;
+use rustdrive_application::ports::WalPositions;
 use rustdrive_application::usecases::changes::FeedPosition;
 use rustdrive_application::usecases::changes::watch::{
     WatchHub, WatchItem, WatchRequest, WatchStream,
 };
-use rustdrive_application::{AppError, RequestContext};
+use rustdrive_application::{AppError, RequestContext, WalPosition};
 use rustdrive_domain::{DriveId, Event, EventKind, FeedVisibility};
 
 use super::changes::{Cursors, change_dto};
 use super::prelude::*;
+use crate::consistency::{self, Positions};
 use crate::conventions::PageTokens;
 use crate::state::AppState;
 
@@ -60,6 +64,7 @@ pub(crate) async fn watch_changes(
     State(app): State<AppState>,
     RequireScope { ctx, .. }: RequireScope<Read>,
     hub: Option<Extension<WatchHub>>,
+    positions: Option<Extension<Positions>>,
     tokens: PageTokens,
     headers: HeaderMap,
     ApiQuery(query): ApiQuery<WatchChangesQuery>,
@@ -83,9 +88,10 @@ pub(crate) async fn watch_changes(
         (CACHE_CONTROL, HeaderValue::from_static("no-store")),
         (X_ACCEL_BUFFERING, HeaderValue::from_static("no")),
     ];
+    let positions = positions.map(|Extension(Positions(p))| p);
     Ok((
         headers,
-        Sse::new(messages(stream, Signer { app, tokens, ctx })),
+        Sse::new(messages(stream, Signer { app, tokens, ctx }, positions)),
     )
         .into_response())
 }
@@ -153,14 +159,18 @@ impl Signer {
 fn messages(
     stream: WatchStream,
     signer: Signer,
+    positions: Option<Arc<dyn WalPositions>>,
 ) -> impl Stream<Item = Result<Message, Infallible>> {
     let retry = futures::stream::iter([Message::default().retry(RETRY)]);
-    let rest = stream.scan(signer, |signer, item| {
+    let rest = with_tokens(stream, positions).scan(signer, |signer, item| {
         let message = match item {
-            Ok(WatchItem::Change(event)) => signer.message(event),
-            Ok(WatchItem::KeepAlive) => Some(Message::default().comment("")),
-            Ok(WatchItem::Checkpoint(position)) => signer.checkpoint(position),
-            Err(err) => {
+            Outgoing::Token(position) => {
+                Some(Message::default().comment(consistency::comment(position)))
+            }
+            Outgoing::Item(Ok(WatchItem::Change(event))) => signer.message(event),
+            Outgoing::Item(Ok(WatchItem::KeepAlive)) => Some(Message::default().comment("")),
+            Outgoing::Item(Ok(WatchItem::Checkpoint(position))) => signer.checkpoint(position),
+            Outgoing::Item(Err(err)) => {
                 tracing::info!(code = ?err.code(), "change stream ended by a failed read");
                 None
             }
@@ -168,4 +178,47 @@ fn messages(
         futures::future::ready(message)
     });
     retry.chain(rest).map(Ok)
+}
+
+/// Most items of the watch stream that share one consistency token.
+const TOKEN_BATCH: usize = 64;
+
+/// An item of the watch stream, or the consistency token sent before a batch of them.
+enum Outgoing {
+    Token(WalPosition),
+    Item(Result<WatchItem, AppError>),
+}
+
+/// With a read replica (phase 7, S7), puts the primary's position before each batch of items
+/// that holds a change: a client reloading a listing on a change then reads at least that far.
+/// The position is read after the batch's changes were, so it is past their commits. A batch is
+/// what the stream has ready, so nothing waits for a token. Without a replica, no tokens.
+fn with_tokens(
+    stream: WatchStream,
+    positions: Option<Arc<dyn WalPositions>>,
+) -> BoxStream<'static, Outgoing> {
+    let Some(positions) = positions else {
+        return stream.map(Outgoing::Item).boxed();
+    };
+    stream
+        .ready_chunks(TOKEN_BATCH)
+        .then(move |items| {
+            let positions = Arc::clone(&positions);
+            async move {
+                let changes = items.iter().any(|i| matches!(i, Ok(WatchItem::Change(_))));
+                let token = if changes {
+                    positions
+                        .current()
+                        .await
+                        .map_err(|err| tracing::warn!(error = %err, "change stream: no token"))
+                        .ok()
+                } else {
+                    None
+                };
+                let items = items.into_iter().map(Outgoing::Item);
+                futures::stream::iter(token.map(Outgoing::Token).into_iter().chain(items))
+            }
+        })
+        .flatten()
+        .boxed()
 }

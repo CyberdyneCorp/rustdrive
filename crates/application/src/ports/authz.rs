@@ -41,8 +41,10 @@ pub trait AuthzPort: Send + Sync + fmt::Debug {
     /// Whether the caller can read each of `nodes`, in input order (listing and change-feed
     /// filters). `nodes` were read from the [`crate::ports::TreeRepo`] in the caller's tenant,
     /// so quarantined nodes (decision B9) never reach this method; an implementation need not
-    /// read them again. The `ReBAC` adapter asks one `read` item per node, up to 100 per bulk
-    /// check (design D-2.5).
+    /// read them again. They may come from a read replica (phase 7, S7), up to the replication
+    /// lag old: still never quarantined, since a node is quarantined only in the transaction
+    /// that inserts it ([`crate::ports::TreeRepo::quarantine`]). The `ReBAC` adapter asks one
+    /// `read` item per node, up to 100 per bulk check (design D-2.5).
     async fn readable_nodes(
         &self,
         ctx: &RequestContext,

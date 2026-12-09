@@ -15,11 +15,13 @@
 //! - [`webhooks`]: webhook signing secrets (phase 5).
 //! - [`publishing`]: what IPFS and Arweave ports may carry (phase 6, decision C27);
 //!   [`confirmations`]: two-step confirmation tokens (C8); [`ipfs`]: the local CID builder.
+//! - [`consistency`]: the read consistency of the request being served (phase 7, S7).
 
 pub mod audit;
 pub mod auth;
 pub mod authz;
 pub mod confirmations;
+pub mod consistency;
 pub mod content;
 pub mod context;
 pub mod credentials;

@@ -267,7 +267,7 @@ async fn run_api(
     let app = rustdrive_http::watch::layer(app, hub);
     let app = rustdrive_http::egress::layer(app, wiring::egress::egress_client(config));
     let app = rustdrive_http::publishing::layer(app, wiring::publishing::publishing(config)?);
-    let app = wiring::replica::consistency_layer(app, config);
+    let app = rustdrive_http::consistency::layer(app, wiring::replica::wal_positions(&db));
     let app = match cors {
         Some(cors) => app.layer(cors),
         None => app,

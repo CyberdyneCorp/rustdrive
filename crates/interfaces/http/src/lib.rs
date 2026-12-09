@@ -6,6 +6,7 @@
 
 pub mod auth;
 pub mod client_ip;
+pub mod consistency;
 pub mod conventions;
 pub mod cors;
 pub mod egress;

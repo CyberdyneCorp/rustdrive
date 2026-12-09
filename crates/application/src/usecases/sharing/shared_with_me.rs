@@ -3,7 +3,9 @@
 //! The `share_index` rows of the caller, of every group they belong to and of their
 //! organization, newest share first. Each batch of rows is confirmed with one access check of
 //! its nodes, so a revoked grant, a node in the trash or in quarantine, or a grant the graph no
-//! longer honours drops out; nodes of the caller's own personal drive are left out. A request
+//! longer honours drops out; nodes of the caller's own personal drive are left out. The rows and
+//! nodes are read in read transactions at the request's consistency, so they may come from a
+//! replica (phase 7, decision S7); the access check reads the primary. A request
 //! reads at most [`MAX_LOOKUP_RESULTS`] candidate rows and then answers `truncated` with a page
 //! token to continue from.
 //!
@@ -15,6 +17,7 @@ use std::collections::{BTreeSet, HashMap};
 use rustdrive_domain::rebac::{MAX_BULK_CHECKS, MAX_LOOKUP_RESULTS};
 use rustdrive_domain::{DriveId, Node, NodeId, Scope, ShareRole, Subject, SubjectId, SubjectKind};
 
+use crate::consistency;
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::ports::ShareEntry;
@@ -86,9 +89,13 @@ pub async fn shared_with_me(
 }
 
 async fn reader(s: &Services, ctx: &RequestContext) -> Result<Reader, AppError> {
-    let mut tx = s.uow.begin().await?;
-    let subjects = subjects_of(tx.as_mut(), ctx).await?;
-    let own_drive = tx.drives().personal(ctx.tenant, &ctx.subject).await?;
+    let mut read = s.uow.begin_read(consistency::current()).await?;
+    let subjects = subjects_of(read.repos(), ctx).await?;
+    let own_drive = read
+        .repos()
+        .drives()
+        .personal(ctx.tenant, &ctx.subject)
+        .await?;
     Ok(Reader {
         subjects,
         own_drive: own_drive.map(|d| d.id),
@@ -109,13 +116,15 @@ async fn batch(
         Some(cursor) => PageRequest::after(cursor, limit),
         None => PageRequest::first(limit),
     };
-    let mut tx = s.uow.begin().await?;
-    let page = tx
+    let mut read = s.uow.begin_read(consistency::current()).await?;
+    let page = read
+        .repos()
         .share_index()
         .list_for(ctx.tenant, subjects, &request)
         .await?;
     let ids: Vec<NodeId> = page.items.iter().map(|e| e.node).collect();
-    let nodes: HashMap<NodeId, Node> = tx
+    let nodes: HashMap<NodeId, Node> = read
+        .repos()
         .tree()
         .get_many(ctx.tenant, &ids)
         .await?
@@ -174,8 +183,9 @@ async fn starred(
     if ids.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let mut tx = s.uow.begin().await?;
-    let starred = tx
+    let mut read = s.uow.begin_read(consistency::current()).await?;
+    let starred = read
+        .repos()
         .stars()
         .starred_among(ctx.tenant, &ctx.subject, ids)
         .await?;

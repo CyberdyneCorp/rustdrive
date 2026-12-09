@@ -10,7 +10,7 @@ use rustdrive_application::ports::page::PageCursor;
 use rustdrive_application::usecases::changes::{
     self as uc, DEFAULT_PAGE_SIZE, FeedPosition, ListChanges,
 };
-use rustdrive_application::{ErrorCode, RequestContext};
+use rustdrive_application::{ErrorCode, RequestContext, consistency};
 use rustdrive_domain::{DriveId, Event, EventSeq, Timestamp};
 
 use super::prelude::*;
@@ -37,6 +37,8 @@ pub(crate) async fn start_cursor(
 ) -> ApiResult<Json<StartCursor>> {
     let cursors = Cursors::new(&app, tokens);
     let position = uc::start_cursor(&app.services, &ctx).await?;
+    // Listings read after it must not miss what the cursor already skips (phase 7, S7).
+    consistency::note_primary_read();
     Ok(Json(StartCursor {
         cursor: cursors.sign(&ctx, position)?,
     }))
@@ -71,6 +73,8 @@ pub(crate) async fn list_changes(
         kinds: None,
     };
     let page = uc::list_changes(&app.services, &ctx, &cmd).await?;
+    // A client reloads its listings on these changes: the reload must see them (phase 7, S7).
+    consistency::note_primary_read();
     Ok(Json(ChangeList {
         changes: page.events.into_iter().map(change_dto).collect(),
         next_cursor: cursors.sign(&ctx, page.next)?,

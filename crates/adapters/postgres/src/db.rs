@@ -10,6 +10,7 @@ use sqlx::migrate::Migrator;
 use sqlx::postgres::PgPoolOptions;
 
 use crate::error::redact;
+use crate::replica::ReplicaPool;
 
 /// Migrations from `migrations/`, embedded in the binary. Forward-only (decision A2): a merged
 /// migration is never edited, and a second run applies nothing.
@@ -55,10 +56,12 @@ impl SchemaStatus {
     }
 }
 
-/// The connection pool, shared by every role in the process.
+/// The connection pool, shared by every role in the process, and the optional replica pool of
+/// read transactions (phase 7, decision S7).
 #[derive(Debug, Clone)]
 pub struct Database {
     pool: PgPool,
+    replica: Option<ReplicaPool>,
 }
 
 impl Database {
@@ -70,11 +73,26 @@ impl Database {
             .acquire_timeout(Duration::from_secs(3))
             .connect_lazy(&settings.url)
             .map_err(|e| DbError::Connect(redact(&e)))?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            replica: None,
+        })
     }
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// Serves read transactions from `replica` (`database.replica_url`).
+    #[must_use]
+    pub fn with_replica(mut self, replica: ReplicaPool) -> Self {
+        self.replica = Some(replica);
+        self
+    }
+
+    /// The replica pool, when one is configured.
+    pub fn replica(&self) -> Option<&ReplicaPool> {
+        self.replica.as_ref()
     }
 
     /// Applies pending migrations in order. Running it again applies nothing.

@@ -235,6 +235,12 @@ impl Node {
 
     /// `rustdrive_upload_bytes_total` of this node: request-body bytes it has read.
     pub async fn upload_bytes(&self) -> u64 {
+        self.metric("rustdrive_upload_bytes_total").await
+    }
+
+    /// The value of the first series of this node's `/metrics` that starts with `series` (a
+    /// name, or a name and its labels such as `name{target="replica"}`); 0 when absent.
+    pub async fn metric(&self, series: &str) -> u64 {
         let text = reqwest::get(format!("http://{}/metrics", self.metrics))
             .await
             .and_then(reqwest::Response::error_for_status)
@@ -243,7 +249,7 @@ impl Node {
             .await
             .expect("metrics body");
         text.lines()
-            .find(|line| line.starts_with("rustdrive_upload_bytes_total"))
+            .find(|line| line.starts_with(series))
             .and_then(|line| line.split_whitespace().last())
             .and_then(|value| value.parse().ok())
             .unwrap_or(0)
