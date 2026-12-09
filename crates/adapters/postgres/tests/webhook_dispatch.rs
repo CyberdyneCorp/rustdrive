@@ -23,14 +23,18 @@ use uuid::Uuid;
 
 /// A fresh, migrated database, and its name and the admin URL to drop it with.
 async fn fresh_db() -> Option<(Database, String, String)> {
+    // Tests run in parallel and the clock may tick in microseconds, so a counter keeps two
+    // databases created in the same tick apart.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
     let name = format!(
-        "rd_test_dispatch_{}_{}",
+        "rd_test_dispatch_{}_{}_{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos(),
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     );
     let mut admin = sqlx::PgConnection::connect(&admin_url).await.unwrap();
     // `name` is a fixed prefix plus digits and underscores, so interpolating it is safe.
