@@ -178,6 +178,11 @@ impl TenantMoves {
         self.deps.store.latest(placement.tenant).await
     }
 
+    /// Move `id` as the catalog holds it.
+    pub async fn get(&self, id: MoveId) -> Result<Option<TenantMove>, AppError> {
+        self.deps.store.get(id).await
+    }
+
     /// Asks `org`'s unfinished move to abort; a [`Mover`] carries the abort out. 404 without
     /// an unfinished move, 409 once it is cutting over.
     pub async fn abort(&self, org: &OrgId, by: &str) -> Result<TenantMove, AppError> {

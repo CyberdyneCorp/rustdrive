@@ -34,6 +34,8 @@ pub mod sites;
 pub mod audit_verify;
 pub mod blob_gc;
 pub mod replica;
+// Phase 8: each wave-2 stream fills its own file (streams.md section 2.1).
+pub mod moves;
 
 use std::sync::Arc;
 
