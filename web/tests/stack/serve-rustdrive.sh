@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Migrates and starts `rustdrive serve --role api,worker,s3` in the background against the compose
 # stack, configured from deploy/.env.local (written by deploy/pyloros/seed-dev.sh), with
-# authz.backend = "pyloros" and, unless told otherwise, the fake virus scanner; and waits
-# until /readyz answers 200. A second process, `rustdrive serve --role hooks` with nothing but
+# authz.backend = "pyloros" and, unless told otherwise, the fake virus scanner, IPFS on the
+# compose Kubo and Arweave on arlocal; and waits until /readyz answers 200. A `sites` process
+# serves published sites at <slug>.sites.localhost:8091. A second process, `rustdrive serve --role hooks` with nothing but
 # its hooks settings, runs the upload hooks the node calls (hooks.spec.ts). Used by the stack job in .github/workflows/web.yml; see web/README.md.
 #
 #   RUSTDRIVE_ENV_FILE  the env file (default deploy/.env.local)
@@ -65,6 +66,20 @@ export RUSTDRIVE_HOOKS__TOKEN_FILE="$hooks_token"
 # webhooks.spec.ts delivers to a receiver on the loopback over plain HTTP: the egress
 # development overrides, for this local stack only (docs/security/egress.md).
 export RUSTDRIVE_EGRESS__ALLOW_HTTP=true RUSTDRIVE_EGRESS__ALLOW_PRIVATE_TARGETS=true
+# Phase 6 (storage.spec.ts, publish.spec.ts): pins on the compose Kubo, archives on arlocal
+# (`--profile arweave`) signed with the throwaway test wallet arlocal mints to, confirmed after
+# one block, and sites served by a `sites` process at <slug>.sites.localhost.
+export RUSTDRIVE_IPFS__MODE="${RUSTDRIVE_IPFS__MODE:-sidecar}"
+export RUSTDRIVE_IPFS__RPC_URL="${RUSTDRIVE_IPFS__RPC_URL:-http://127.0.0.1:25001}"
+export RUSTDRIVE_ARWEAVE__MODE="${RUSTDRIVE_ARWEAVE__MODE:-direct}"
+export RUSTDRIVE_ARWEAVE__GATEWAY_URL="${RUSTDRIVE_ARWEAVE__GATEWAY_URL:-http://127.0.0.1:21984}"
+export RUSTDRIVE_ARWEAVE__WALLET_FILE="${RUSTDRIVE_ARWEAVE__WALLET_FILE:-$root/crates/adapters/arweave/testdata/test-wallet.json}"
+# The wallet's address, which API nodes query anchors by.
+export RUSTDRIVE_ARWEAVE__WALLET_ADDRESS="${RUSTDRIVE_ARWEAVE__WALLET_ADDRESS:-qD5ZYn5uVZLrG3laONoq3S5kk7ONmrAe7CNOmbf8TNQ}"
+export RUSTDRIVE_ARWEAVE__CONFIRMATIONS=1 RUSTDRIVE_ARWEAVE__POLL_INTERVAL_SECONDS=2
+export RUSTDRIVE_SITES__DOMAIN="${RUSTDRIVE_SITES__DOMAIN:-sites.localhost}"
+export RUSTDRIVE_SITES__LISTEN="${RUSTDRIVE_SITES__LISTEN:-127.0.0.1:8091}"
+export RUSTDRIVE_SITES__CACHE_SECONDS=5
 
 env -i PATH="$PATH" HOME="$HOME" RUSTDRIVE_HOOKS__LISTEN="$RUSTDRIVE_HOOKS__ENDPOINT" \
   RUSTDRIVE_HOOKS__TOKEN_FILE="$hooks_token" RUSTDRIVE_OBSERVABILITY__METRICS_ADDR=127.0.0.1:9465 \
@@ -77,6 +92,11 @@ echo "rustdrive serve --role hooks: pid $(cat "$state/rustdrive-hooks.pid"), log
 echo $! > "$state/rustdrive.pid"
 echo "rustdrive serve: pid $(cat "$state/rustdrive.pid"), log $state/rustdrive.log"
 
+RUSTDRIVE_OBSERVABILITY__METRICS_ADDR=127.0.0.1:9466 \
+  "$bin" serve --role sites > "$state/rustdrive-sites.log" 2>&1 &
+echo $! > "$state/rustdrive-sites.pid"
+echo "rustdrive serve --role sites: pid $(cat "$state/rustdrive-sites.pid"), log $state/rustdrive-sites.log"
+
 # The hooks role must be up too (a busy port or a leftover process would otherwise surface later
 # as a confusing hooks.spec failure): its pid alive and its listener accepting connections.
 hooks_up() {
@@ -87,15 +107,20 @@ hooks_up() {
 for _ in $(seq 60); do
   if curl -fsS "http://$RUSTDRIVE_API__LISTEN/readyz"; then
     echo
-    if hooks_up; then
+    if hooks_up && curl -fsS -o /dev/null "http://$RUSTDRIVE_SITES__LISTEN/readyz"; then
       exit 0
     fi
-    echo "rustdrive serve --role hooks is not up; log:" >&2
-    cat "$state/rustdrive-hooks.log" >&2
-    exit 1
+    if ! hooks_up; then
+      echo "rustdrive serve --role hooks is not up; log:" >&2
+      cat "$state/rustdrive-hooks.log" >&2
+      exit 1
+    fi
+    sleep 2
+    continue
   fi
   sleep 2
 done
-echo "rustdrive did not become ready; log:" >&2
+echo "rustdrive did not become ready; logs:" >&2
+cat "$state/rustdrive-sites.log" >&2
 cat "$state/rustdrive.log" >&2
 exit 1
