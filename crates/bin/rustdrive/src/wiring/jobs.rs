@@ -1,4 +1,5 @@
-//! The worker role's job runner, handler registry and singleton lock.
+//! The worker role's job runner, handler registry and singleton lock, built once per served
+//! shard (phase 8, T11; `crate::worker::ShardRuntime`).
 //!
 //! Streams that add a job kind or a singleton task register it in [`register`], one line each:
 //! `registry.register(Arc::new(PurgeHandler::new(..)), 1)?;` or

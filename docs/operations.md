@@ -7,7 +7,7 @@ How to run the `rustdrive` binary: commands, roles, configuration, health checks
 | Command | What it does |
 | --- | --- |
 | `rustdrive serve --role <roles>` | Runs the listed roles in this process. Add `--migrate-on-start` to apply pending migrations instead of refusing to start. |
-| `rustdrive migrate` | Applies pending database migrations in order. Running it again applies nothing. Migrations are forward-only: there is no revert. |
+| `rustdrive migrate` | Applies pending database migrations in order: the catalog, then every configured shard, printing one line per database (`catalog: ...`, `shard s0: ...`). Running it again applies nothing. A failure on one database does not stop the others; the command then exits non-zero naming them. Migrations are forward-only: there is no revert ([sharding runtime](ops/sharding/runtime.md#migrations)). |
 | `rustdrive admin keys rotate --tenant <org> [--wait]` | Starts or resumes rotating a tenant's KEK (every DEK is re-wrapped by the worker role's resumable `keys.rotate` job); `--wait` follows the progress until it ends. See [keys.md](keys.md). |
 | `rustdrive admin keys status --tenant <org>` | Prints the tenant's active KEK version, cipher and latest rotation. |
 | `rustdrive admin keys abort --tenant <org>` | Marks the tenant's running rotation failed when its job keeps failing, so a new rotation can start. Audited. |
@@ -289,7 +289,7 @@ The api role serves the REST API under `/v1` and its OpenAPI 3.1 document at `GE
 
 ## Startup and the database schema
 
-`serve` refuses to start when the database schema is behind the binary and tells you to run `rustdrive migrate`. If the database is unreachable at startup, the process starts anyway; `/readyz` reports `database` as failing until it is reachable and current.
+`serve` refuses to start when the database schema is behind the binary and tells you to run `rustdrive migrate`. If the database is unreachable at startup, the process starts anyway; `/readyz` reports `database` as failing until it is reachable and current. With several shards, `serve` refuses only when every shard is behind; `/readyz` gates on `catalog` and `shards` (any usable shard) and lists each shard as `shard:<id>`, degraded but not gating, while that shard's tenants get 503 `shard_unavailable` ([sharding runtime](ops/sharding/runtime.md#readiness)).
 
 Both `rustdrive migrate` and `--migrate-on-start` connect with `database.url`, and the role that runs the migrations owns the tables. In production `database.url` is the `rustdrive_api` login, which must not own the tables: an owner is not bound by grants and can disable the audit triggers ([audit.md](audit.md#database-roles)). Run `rustdrive migrate` with `RUSTDRIVE_DATABASE__URL` set to a separate schema-owner credential, and do not use `--migrate-on-start` there.
 

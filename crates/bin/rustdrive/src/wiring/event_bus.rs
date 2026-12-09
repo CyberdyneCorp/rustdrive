@@ -2,7 +2,9 @@
 //!
 //! One bus per process and database (phase 5, task 1.1): the unit of work, the decision cache,
 //! the credential revocation follower and the change stream's `WatchHub` share it, so a node
-//! holds a single listener connection however many callers subscribe.
+//! holds a single listener connection however many callers subscribe. Each shard is a database
+//! of its own, so a node serving several shards holds one bus per shard and a shard's events
+//! wake only its own subscribers (phase 8, T12).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
