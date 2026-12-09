@@ -77,6 +77,13 @@ impl Database {
         &self.pool
     }
 
+    /// Sets `rustdrive_db_pool_connections{pool,state}` for this pool, named `pool`
+    /// (`primary` or `lock`; phase 7, S12). The metrics scrape calls it.
+    pub fn record_pool_metrics(&self, pool: &'static str) {
+        let (size, idle) = (self.pool.size(), self.pool.num_idle());
+        rustdrive_application::metrics::record_pool(pool, size, idle);
+    }
+
     /// Applies pending migrations in order. Running it again applies nothing.
     pub async fn migrate(&self) -> Result<Vec<i64>, DbError> {
         let before = self.status().await?;

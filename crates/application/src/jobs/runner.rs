@@ -165,6 +165,7 @@ impl JobRunner {
             }
         };
         tx.commit().await?;
+        super::metrics::record_finished(&job.kind, &finished);
         Ok(finished)
     }
 

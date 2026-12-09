@@ -425,3 +425,40 @@ impl Env {
         deliverer.run(job).await.unwrap();
     }
 }
+
+/// Phase 7 (S12): every recorded attempt counts by outcome, and an automatic disabling once.
+#[tokio::test]
+async fn outcomes_and_automatic_disabling_are_counted() {
+    use crate::metrics::testing::recorded;
+    use crate::metrics::{WEBHOOK_AUTO_DISABLED, WEBHOOK_DELIVERIES};
+
+    let env = Env::new().await;
+    let ((), got) = recorded(async {
+        one_delivery(&env).await;
+        env.egress.respond_status(503);
+        env.run(&only_job(&env).await).await.unwrap();
+        let retry = only_job(&env).await;
+        env.world.clock.set(retry.run_at);
+        env.run(&retry).await.unwrap();
+
+        env.upload(&env.alice, &env.root, "b.txt", "text/plain")
+            .await;
+        env.dispatch().await;
+        env.egress.respond_status(500);
+        env.egress.respond_status(500);
+        env.run(&only_job(&env).await).await.unwrap();
+        let retry = only_job(&env).await;
+        env.world.clock.set(retry.run_at + Duration::from_hours(25));
+        env.run(&retry).await.unwrap();
+    })
+    .await;
+    let outcome = |o| got.value(WEBHOOK_DELIVERIES, &[("outcome", o)]);
+    assert_eq!(outcome("succeeded"), Some(1.0));
+    assert_eq!(outcome("failed"), Some(3.0));
+    assert_eq!(
+        outcome("abandoned"),
+        None,
+        "the disabling attempt counts as failed"
+    );
+    assert_eq!(got.value(WEBHOOK_AUTO_DISABLED, &[]), Some(1.0));
+}

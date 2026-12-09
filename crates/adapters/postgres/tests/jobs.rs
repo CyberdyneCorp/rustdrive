@@ -654,3 +654,61 @@ async fn advisory_locks_of_jobs_and_singletons_do_not_block_each_other() {
     .expect("claim is not blocked by a singleton of the same name");
     assert!(job.is_some());
 }
+
+/// The queue metrics' grouped scan (phase 7, S12): ready and due, running under a live lease,
+/// dead; future, succeeded and expired-lease jobs count nowhere.
+#[tokio::test]
+async fn stats_group_ready_running_and_dead_jobs_by_kind_across_tenants() {
+    let Some((db, _)) = fresh_db(4).await else {
+        return;
+    };
+    let (a, b) = (seed_tenant(&db, 0xA).await, seed_tenant(&db, 0xB).await);
+    let uow = PgUnitOfWork::new(&db);
+    let now = Timestamp::now_utc();
+    let mut oldest = new_job(a, "ready", 5);
+    oldest.run_at = now - Duration::from_secs(30);
+    enqueue(&uow, &oldest).await;
+    enqueue(&uow, &new_job(b, "ready", 5)).await;
+    let mut later = new_job(a, "ready", 5);
+    later.run_at = now + Duration::from_secs(3600);
+    enqueue(&uow, &later).await;
+    for tenant in [a, b] {
+        enqueue(&uow, &new_job(tenant, "busy", 5)).await;
+    }
+    claim(&uow, "w1", &limits("busy", 5), now, LEASE)
+        .await
+        .unwrap();
+    let expired = claim(&uow, "w2", &limits("busy", 5), now, Duration::ZERO).await;
+    assert!(expired.is_some());
+    enqueue(&uow, &new_job(a, "doomed", 5)).await;
+    let doomed = claim(&uow, "w1", &limits("doomed", 1), now, LEASE)
+        .await
+        .unwrap();
+    let mut tx = uow.begin().await.unwrap();
+    tx.jobs()
+        .fail(doomed.key(), "w1", "bad", None, now)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let at = now + Duration::from_secs(1);
+    let mut tx = uow.begin().await.unwrap();
+    let stats = tx.jobs().stats(at).await.unwrap();
+    tx.rollback().await.unwrap();
+    let get = |kind: &str| stats.iter().find(|s| s.kind == kind).cloned().unwrap();
+    let ready = get("ready");
+    assert_eq!((ready.ready, ready.running, ready.dead), (2, 0, 0));
+    assert_eq!(
+        ready.oldest_ready.map(Timestamp::unix_timestamp),
+        Some(oldest.run_at.unix_timestamp())
+    );
+    let busy = get("busy");
+    assert_eq!(
+        (busy.ready, busy.running, busy.dead),
+        (0, 1, 0),
+        "the expired lease is not running"
+    );
+    let doomed = get("doomed");
+    assert_eq!((doomed.ready, doomed.running, doomed.dead), (0, 0, 1));
+    assert_eq!(stats.len(), 3);
+}

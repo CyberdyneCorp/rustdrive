@@ -51,6 +51,7 @@ use crate::content::ContentKeys;
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::jobs::{Backoff, JobError, JobHandler};
+use crate::metrics;
 use crate::ports::egress_client::{EgressError, EgressMethod, EgressRequest, EgressResponse};
 use crate::ports::event_reader::EventQuery;
 use crate::ports::job_queue::{Job, NewJob};
@@ -260,6 +261,17 @@ impl Outcome {
             Outcome::Failed { .. } => None,
         }
     }
+
+    /// The `outcome` label of `rustdrive_webhook_deliveries_total`.
+    fn label(&self) -> &'static str {
+        match self {
+            Outcome::Succeeded(_) => "succeeded",
+            Outcome::Failed { .. } => "failed",
+            Outcome::Blocked(_) => "blocked",
+            Outcome::Skipped => "skipped",
+            Outcome::Abandoned => "abandoned",
+        }
+    }
 }
 
 impl DeliverJob {
@@ -400,33 +412,37 @@ impl DeliverJob {
             tx.webhook_deliveries().record_attempt(&attempt).await?;
             delivery.attempts = at.number;
         }
-        match outcome.final_state() {
+        let disabled = match outcome.final_state() {
             Some(state) => {
                 delivery.state = state;
                 delivery.next_attempt_at = None;
                 tx.webhook_deliveries().update(&delivery).await?;
                 end_run(tx.as_mut(), &mut subscription, &delivery, now).await?;
+                false
             }
             None => {
                 self.after_failure(tx.as_mut(), &mut subscription, &mut delivery, now)
-                    .await?;
+                    .await?
             }
-        }
-        tx.commit().await
+        };
+        tx.commit().await?;
+        metrics::record_webhook_delivery(outcome.label(), disabled);
+        Ok(())
     }
 
     /// Schedules the next attempt, or disables the subscription once it has failed for the
-    /// failure window.
+    /// failure window; `true` when it disabled it.
     async fn after_failure(
         &self,
         tx: &mut dyn Tx,
         subscription: &mut Webhook,
         delivery: &mut WebhookDelivery,
         now: Timestamp,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
         let since = failure_run_start(tx, subscription, delivery, now).await?;
         if failure_window_elapsed(since, now, self.ports.settings.failure_window) {
-            return disable(tx, subscription, delivery, now).await;
+            disable(tx, subscription, delivery, now).await?;
+            return Ok(true);
         }
         let next = now + retry_delay(delivery.attempts);
         delivery.next_attempt_at = Some(next);
@@ -434,7 +450,7 @@ impl DeliverJob {
         let id = JobId::from_uuid(self.ports.ids.next());
         let job = attempt_job(id, delivery, delivery.attempts + 1, next);
         tx.jobs().enqueue(&job).await?;
-        Ok(())
+        Ok(false)
     }
 }
 
