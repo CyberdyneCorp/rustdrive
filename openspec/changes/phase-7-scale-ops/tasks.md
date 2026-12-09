@@ -15,23 +15,23 @@
 ## 2. Blob GC
 
 - [x] 2.1 Add `gc_candidate_at`, `gc_revived_at` and the `collecting` state with a refcount trigger and a back-fill of existing zero rows (S8); verify with tests that a drop to zero marks, a dedup hit clears the mark, and an increase on a `collecting` row is rejected
-- [ ] 2.2 Implement the `blob.gc` singleton (claim to `collecting`, then delete under the object-key lock, S9) with holds from site snapshots, pins in `pinning`, archives in `pending` and building sites (S11), including unreferenced shredded blobs; verify deletion after the grace period, survival within it, a site-snapshot hold, and the concurrent-reference race (property test)
+- [x] 2.2 Implement the `blob.gc` singleton (claim to `collecting`, then delete under the object-key lock, S9) with holds from site snapshots, pins in `pinning`, archives in `pending` and building sites (S11), including unreferenced shredded blobs; verify deletion after the grace period, survival within it, a site-snapshot hold, and the concurrent-reference race (property test)
 - [x] 2.3 Implement the `blob.reconcile` singleton with `blob_orphan_sightings` and dry-run mode (S9); verify that an orphan staging object is deleted, a missing object raises an alert and keeps its row, and dry run deletes nothing
-- [ ] 2.4 Export GC metrics; verify the counters change in the GC tests
-- [ ] 2.5 Document GC settings and dry run in `docs/ops/gc.md`
+- [x] 2.4 Export GC metrics; verify the counters change in the GC tests
+- [x] 2.5 Document GC settings and dry run in `docs/ops/gc.md`
 - [x] 2.6 Take the object-key advisory lock and re-check the object after it in every new-blob path (simple, resumable and file-request uploads), deleting staging objects only after commit (S9); verify that an upload of the same content during a sweep, in every interleaving, never commits a version whose object is missing
-- [ ] 2.7 Implement the phase-6 hold sources and their indexes after phase-6 wave 2 has merged (S11); verify that a pin in `pinning`, an archive in `pending` and any site snapshot hold their blob, and that a `pinned` pin does not
+- [x] 2.7 Implement the phase-6 hold sources and their indexes after phase-6 wave 2 has merged (S11); verify that a pin in `pinning`, an archive in `pending` and any site snapshot hold their blob, and that a `pinned` pin does not
 
 ## 3. Observability
 
-- [ ] 3.1 Serve `/healthz` and `/readyz` on the observability listener for every role, with named dependency checks (including phase 6's IPFS rule) and drain behavior (S10); verify a 503 naming the identity provider on an `s3` node when Pyloros is stopped
+- [x] 3.1 Serve `/healthz` and `/readyz` on the observability listener for every role, with named dependency checks (including phase 6's IPFS rule) and drain behavior (S10); verify a 503 naming the identity provider on an `s3` node when Pyloros is stopped
 - [x] 3.2 Add OpenTelemetry tracing across roles with W3C propagation to workers and the hook worker; verify that one trace links an upload, its job and its hook run
 - [x] 3.3 Add the redaction layer and a CI scan of traces and logs from the end-to-end suite for tokens, secrets, DEKs and fixture plaintext; verify the scan passes and fails on a planted secret
 - [ ] 3.4 Add the Prometheus metrics of the contract in `deploy/observability/metrics.yaml` (S12), including per-node bytes through the encryption pipeline per interface; verify a 1 GB download increases the counter by at least 1 GB and a scrape exposes every contract name of its role
 - [x] 3.5 Add JSON logs with trace IDs and Sentry reporting with PII scrubbing; verify that a forced 500 has matching trace IDs in its log and error report
 - [x] 3.6 Add Grafana dashboards and Prometheus alert rules under `deploy/`; verify the rules with `promtool test rules`, including the dead-letter alert
 - [x] 3.7 Document metrics, dashboards and alerts in `docs/ops/observability.md`
-- [ ] 3.8 Add the `audit.verify` singleton verifying each tenant's chain incrementally and exporting `rustdrive_audit_verify_failures_total` (S14); verify a tampered chain increments the counter and writes `audit.verify_failed`
+- [x] 3.8 Add the `audit.verify` singleton verifying each tenant's chain incrementally and exporting `rustdrive_audit_verify_failures_total` (S14); verify a tampered chain increments the counter and writes `audit.verify_failed`
 
 ## 4. Helm chart
 
