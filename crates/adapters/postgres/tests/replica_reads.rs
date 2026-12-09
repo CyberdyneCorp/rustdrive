@@ -130,10 +130,15 @@ impl Scratch {
 
     /// The database as the read-only role, as a replica pool waiting at most `max_wait`.
     fn replica(&self, max_wait: Duration) -> ReplicaPool {
+        self.replica_of_size(max_wait, 4)
+    }
+
+    /// [`Self::replica`] with `max_connections` connections.
+    fn replica_of_size(&self, max_wait: Duration, max_connections: u32) -> ReplicaPool {
         let login = format!("{}:reader", self.role);
         let settings = DbSettings {
             url: database_url(&self.admin_url, &self.name, Some(&login)),
-            max_connections: 4,
+            max_connections,
         };
         ReplicaPool::connect_lazy(&settings, max_wait).unwrap()
     }
@@ -232,11 +237,12 @@ async fn reads_without_a_token_run_on_the_replica_which_refuses_writes() {
     );
     drop(read);
 
+    // A read that must use the primary was never the replica's to serve: it is not counted.
     let read = uow.begin_read(ReadConsistency::Primary).await.unwrap();
     assert_eq!(read.target(), ReadTarget::Primary);
     read.finish().await.unwrap();
     assert_eq!(reads(&recorder, ReadTarget::Replica), 1);
-    assert_eq!(reads(&recorder, ReadTarget::Primary), 1);
+    assert_eq!(reads(&recorder, ReadTarget::Primary), 0);
 }
 
 /// The test server is not in recovery, so no token is ever replayed there.
@@ -285,6 +291,41 @@ async fn a_request_waits_for_the_replica_once() {
     assert_eq!(targets, [ReadTarget::Primary; 3]);
     let waited = started.elapsed();
     assert!(waited >= wait && waited < wait * 2, "{waited:?}");
+}
+
+/// Any client may send a token far ahead. Its wait borrows the replica connection for one check
+/// at a time, so other reads still get the replica; and a pool whose connections are all in use
+/// sends a read to the primary without giving up on the replica.
+#[tokio::test]
+async fn a_far_token_pins_no_connection_and_a_busy_pool_keeps_the_replica() {
+    let Some(scratch) = scratch().await else {
+        return;
+    };
+    let replica = scratch.replica_of_size(Duration::from_millis(1500), 1);
+    let uow = PgUnitOfWork::new(&scratch.db.clone().with_replica(replica));
+    let far = ReadConsistency::AtLeast(WalPosition::new(u64::MAX));
+    let waiting = {
+        let uow = uow.clone();
+        tokio::spawn(async move { uow.begin_read(far).await.unwrap().target() })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let held = uow.begin_read(ReadConsistency::Eventual).await.unwrap();
+    assert_eq!(
+        held.target(),
+        ReadTarget::Replica,
+        "the wait pinned the pool"
+    );
+    // The only connection is in use: this read times out to the primary.
+    let busy = uow.begin_read(ReadConsistency::Eventual).await.unwrap();
+    assert_eq!(busy.target(), ReadTarget::Primary);
+    busy.finish().await.unwrap();
+    held.finish().await.unwrap();
+    // A busy pool did not mark the replica down.
+    let read = uow.begin_read(ReadConsistency::Eventual).await.unwrap();
+    assert_eq!(read.target(), ReadTarget::Replica);
+    read.finish().await.unwrap();
+    assert_eq!(waiting.await.unwrap(), ReadTarget::Primary);
 }
 
 #[tokio::test]

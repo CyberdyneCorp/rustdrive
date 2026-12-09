@@ -9,12 +9,19 @@
 //!   primary after that. A server that is not in recovery reports no replay position and is
 //!   never taken as caught up.
 //!
+//! The wait holds no connection between checks: each check borrows one from the pool and
+//! returns it unless the replica has caught up, so tokens far ahead (a client may send any)
+//! cannot pin the pool.
+//!
 //! A replica that cannot be reached is skipped: the read goes to the primary, a warning is
-//! logged, and every read skips the replica for [`RETRY_AFTER`] before trying it again. Either
-//! way the request's later reads go straight to the primary
+//! logged, and every read skips the replica for [`RETRY_AFTER`] before trying it again. A pool
+//! that is only busy (connections open, all in use) sends that one read to the primary and marks
+//! nothing. Either way the request's later reads go straight to the primary
 //! ([`consistency::note_replica_skipped`]), so one listing waits at most once. Replica sessions
 //! are read-only (`default_transaction_read_only`), so a write sent to one fails even on a server
-//! that would accept it. Each read counts in `rustdrive_replica_reads_total{target}`.
+//! that would accept it. Each read that may use the replica counts in
+//! `rustdrive_replica_reads_total{target}` by where it ran; reads that must use the primary
+//! ([`ReadConsistency::Primary`]) are not counted.
 //!
 //! [`UnitOfWork::begin_read`]: rustdrive_application::UnitOfWork::begin_read
 
@@ -92,14 +99,29 @@ impl ReplicaPool {
             ReadConsistency::AtLeast(position) => self.begin_caught_up(position).await,
         };
         let tx = found.unwrap_or_else(|err| {
-            tracing::warn!(error = %redact(&err), "replica unavailable; reading the primary");
-            *self.down() = Some(Instant::now() + RETRY_AFTER);
+            self.unavailable(&err);
             None
         });
         if tx.is_none() {
             consistency::note_replica_skipped();
         }
         tx
+    }
+
+    /// Logs a failed replica read. A timeout while connections are open is a busy pool, not an
+    /// unreachable replica, so the replica stays in use. Anything else skips it for
+    /// [`RETRY_AFTER`]; an unreachable server also ends in a timeout, with no connection open.
+    fn unavailable(&self, err: &sqlx::Error) {
+        let busy = self.is_busy(err);
+        tracing::warn!(error = %redact(err), busy, "replica not used; reading the primary");
+        if !busy {
+            *self.down() = Some(Instant::now() + RETRY_AFTER);
+        }
+    }
+
+    /// A pool timeout while the pool has connections open: they are all in use.
+    fn is_busy(&self, err: &sqlx::Error) -> bool {
+        matches!(err, sqlx::Error::PoolTimedOut) && self.pool.size() > 0
     }
 
     fn is_down(&self) -> bool {
@@ -113,18 +135,22 @@ impl ReplicaPool {
     }
 
     /// A transaction on the replica once it has replayed `position`; `None` if it has not
-    /// within the wait. Each statement of a READ COMMITTED transaction sees what was replayed
-    /// when it started, so the reads after the check see the caller's write.
+    /// within the wait. Each check runs in a transaction that is kept only when the check
+    /// passes, so a connection is held for a check, never across the sleep between two. The
+    /// check runs on the connection that serves the reads (behind a load balancer over several
+    /// standbys, they may differ), and each statement of a READ COMMITTED transaction sees what
+    /// was replayed when it started, so the reads after it see the caller's write.
     async fn begin_caught_up(
         &self,
         position: WalPosition,
     ) -> Result<Option<Transaction<'static, Postgres>>, sqlx::Error> {
         let deadline = Instant::now() + self.max_wait;
-        let mut tx = self.pool.begin().await?;
         loop {
+            let mut tx = self.pool.begin().await?;
             if replayed(&mut tx, position).await? {
                 return Ok(Some(tx));
             }
+            tx.rollback().await?;
             let now = Instant::now();
             if now >= deadline {
                 return Ok(None);
@@ -151,6 +177,9 @@ pub(crate) async fn begin_read(
     replica: &ReplicaPool,
     consistency: ReadConsistency,
 ) -> Result<Box<dyn ReadTx>, AppError> {
+    if consistency == ReadConsistency::Primary {
+        return Ok(Box::new(PrimaryRead::new(uow.begin().await?)));
+    }
     let read: Box<dyn ReadTx> = match replica.begin(consistency).await {
         Some(tx) => Box::new(ReplicaRead {
             tx: PgTx::read_only(tx),
