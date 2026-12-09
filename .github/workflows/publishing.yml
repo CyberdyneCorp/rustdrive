@@ -33,6 +33,9 @@ env:
   RUST_BACKTRACE: "1"
   PUBLISHING_KUBO_RELEASE: v0.43.2
   PUBLISHING_KUBO_SHA256: 94b3199660350530438be8bebf51e1e995d0bfae57184294c2f35b9a128378ca
+  # tests/arweave/check-lock.cjs reads the same arlocal pins as decentral.yml; keep them equal.
+  DECENTRAL_ARLOCAL_VERSION: 1.1.66
+  DECENTRAL_ARLOCAL_INTEGRITY: sha512-RXuE/NGnKxZln5kI//Fj9qRJHq9WsQ4A8B/UV8+3gAbWGUKXfHNe+2cW225Vd/NZd4EQ9/FMf2qNE/vREk5tEQ==
 
 jobs:
   gate:
@@ -126,4 +129,4 @@ jobs:
         run: |
           docker logs blob 2>&1 | tail -100
           docker logs "${{ job.services.kubo.id }}" 2>&1 | tail -100
-          tail -200 .compat/arlocal.log
+          tail -200 .compat/arlocal.log 2>/dev/null || echo "arlocal never started"
