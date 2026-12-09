@@ -1,14 +1,18 @@
 //! The telemetry pipeline in process: the subscriber `init` installs, over a real router, a
 //! local Sentry-protocol stub and a local webhook receiver (tasks 3.2 and 3.5).
 
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode};
-use axum::routing::post;
-use opentelemetry::trace::TraceContextExt as _;
+use axum::routing::{get, post};
+use opentelemetry::trace::{SpanId, Status, TraceContextExt as _};
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{SpanData, SpanExporter};
 use rustdrive_application::AppError;
 use rustdrive_application::ports::{EgressClient, EgressMethod, EgressRequest};
 use rustdrive_application::trace_context;
@@ -234,4 +238,117 @@ async fn webhook_deliveries_carry_no_trace_header() {
     for header in ["traceparent", "tracestate", "baggage"] {
         assert!(!names.contains(&header), "{header} in {names:?}");
     }
+}
+
+/// What reached the exporter behind [`otel::Redacting`].
+#[derive(Debug, Clone, Default)]
+struct Exported(Arc<Mutex<Vec<SpanData>>>);
+
+impl SpanExporter for Exported {
+    fn export(&self, batch: Vec<SpanData>) -> impl Future<Output = OTelSdkResult> + Send {
+        self.0.lock().unwrap().extend(batch);
+        std::future::ready(Ok(()))
+    }
+}
+
+impl Exported {
+    fn named(&self, name: &str) -> Vec<SpanData> {
+        let spans = self.0.lock().unwrap();
+        spans.iter().filter(|s| s.name == name).cloned().collect()
+    }
+}
+
+/// A provider sampling every trace, exporting each span as it ends through the redaction.
+fn exporting() -> (SdkTracerProvider, Exported) {
+    let exported = Exported::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(otel::Redacting(exported.clone()))
+        .build();
+    (provider, exported)
+}
+
+const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+const TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";
+const PARENT_ID: &str = "b7ad6b7169203331";
+
+// tracing-opentelemetry copies an `error` field's text into the span status: it must pass the
+// redaction like the attributes do, and so must a dynamic span name.
+#[test]
+fn an_error_status_and_a_span_name_are_redacted_before_export() {
+    let (provider, exported) = exporting();
+    let subscriber = tracing_subscriber::registry().with(otel::layer(&provider));
+    tracing::subscriber::with_default(subscriber, || {
+        let span = tracing::info_span!("work", otel.name = "GET Bearer abc.def");
+        span.in_scope(|| tracing::error!(error = "Bearer abc.def rejected"));
+    });
+    let spans = exported.named("GET Bearer [redacted]");
+    assert_eq!(spans.len(), 1, "{:?}", exported.0.lock().unwrap());
+    let Status::Error { description } = &spans[0].status else {
+        panic!("an error status: {:?}", spans[0].status);
+    };
+    assert!(!description.contains("abc.def"), "{description}");
+    assert!(description.contains("Bearer [redacted]"), "{description}");
+}
+
+/// Through the real layer stack (client IP resolution outside the request middleware), a
+/// trusted proxy's `traceparent` parents the request span and an untrusted peer's does not.
+#[tokio::test]
+async fn a_trusted_proxys_traceparent_parents_the_request_span() {
+    trace_context::install(Box::new(otel::W3cPropagator::default()));
+    let (provider, exported) = exporting();
+    let subscriber = tracing_subscriber::registry().with(otel::layer(&provider));
+    let _default = tracing::subscriber::set_default(subscriber);
+    let app = rustdrive_http::with_middleware(Router::new().route("/v1/ping", get(|| async {})));
+    let trusted = vec!["127.0.0.0/8".parse().unwrap()];
+    let app = rustdrive_http::client_ip::layer(app, trusted);
+
+    for peer in ["127.0.0.1:4000", "203.0.113.9:4000"] {
+        let mut request = Request::get("/v1/ping")
+            .header("traceparent", TRACEPARENT)
+            .body(Body::empty())
+            .unwrap();
+        let peer: SocketAddr = peer.parse().unwrap();
+        request.extensions_mut().insert(ConnectInfo(peer));
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    let spans = exported.named("GET /v1/ping");
+    assert_eq!(spans.len(), 2, "{spans:#?}");
+    let (proxied, direct) = (&spans[0], &spans[1]);
+    assert_eq!(proxied.span_context.trace_id().to_string(), TRACE_ID);
+    assert_eq!(proxied.parent_span_id.to_string(), PARENT_ID);
+    assert!(proxied.parent_span_is_remote);
+    assert_ne!(direct.span_context.trace_id().to_string(), TRACE_ID);
+    assert_eq!(direct.parent_span_id, SpanId::INVALID);
+}
+
+/// The hooks role's `hook.execute` span continues the trace of the `Run` frame.
+#[test]
+fn a_hook_run_continues_the_callers_trace() {
+    trace_context::install(Box::new(otel::W3cPropagator::default()));
+    let (provider, exported) = exporting();
+    let subscriber = tracing_subscriber::registry().with(otel::layer(&provider));
+    tracing::subscriber::with_default(subscriber, || {
+        drop(crate::hooks::run_span(Some(TRACEPARENT)));
+        drop(crate::hooks::run_span(None));
+    });
+    let spans = exported.named("hook.execute");
+    assert_eq!(spans.len(), 2, "{spans:#?}");
+    assert_eq!(spans[0].span_context.trace_id().to_string(), TRACE_ID);
+    assert_eq!(spans[0].parent_span_id.to_string(), PARENT_ID);
+    assert_ne!(spans[1].span_context.trace_id().to_string(), TRACE_ID);
+}
+
+#[test]
+fn the_node_is_hostname_else_the_kernels_host_name_else_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("hostname");
+    std::fs::write(&file, "node-b\n").unwrap();
+    let file = file.to_str().unwrap();
+    let missing = dir.path().join("missing");
+    let missing = missing.to_str().unwrap();
+    assert_eq!(host_name(Some("pod-1".into()), &[file]), "pod-1");
+    assert_eq!(host_name(Some(" ".into()), &[missing, file]), "node-b");
+    assert_eq!(host_name(None, &[missing]), "unknown");
 }

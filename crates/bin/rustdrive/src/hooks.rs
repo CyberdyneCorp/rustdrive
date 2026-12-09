@@ -31,7 +31,7 @@ fn server_settings(hooks: &HooksConfig, token: &str) -> ServerSettings {
 
 /// A run's span, a child of the caller's `hook.run` span when the `Run` frame carries its
 /// trace context (phase 7, S13).
-fn run_span(traceparent: Option<&str>) -> tracing::Span {
+pub(crate) fn run_span(traceparent: Option<&str>) -> tracing::Span {
     let span = tracing::info_span!("hook.execute", otel.kind = "server");
     rustdrive_application::trace_context::set_parent(&span, traceparent);
     span
