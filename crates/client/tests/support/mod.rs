@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use rustdrive_application::Services;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeEgress, FakeEventBus};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_http::watch::{WatchHub, WatchSettings};
 use rustdrive_http::{ApiState, AppState, router};
 
@@ -21,7 +22,7 @@ pub async fn serve(services: Services, auth: FakeAuthenticator) -> String {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(services),
+        router: Arc::new(TenantRouter::single(services)),
     };
     // The change stream needs the api role's watch hub (phase 5, decision C4).
     let hub = WatchHub::new(Arc::new(FakeEventBus::default()), WatchSettings::default());

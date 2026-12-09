@@ -1,7 +1,6 @@
 //! The caller's "Shared with me" listing (owned by W3-SHARING): nodes granted to the caller
 //! directly, through a group, or to the organization, newest share first.
 
-use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::sharing::{SharedItem, SharedWithMeList};
 use rustdrive_application::usecases::sharing::shared_with_me::{self as uc, SharedNode};
@@ -11,7 +10,6 @@ use super::files::file_dto;
 use super::permissions::{page_request, role_dto, subject_type};
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// List what was shared with the caller.
 #[utoipa::path(
@@ -27,17 +25,16 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_shared_with_me(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<SharedWithMeList>> {
     // A token names a position in the caller's own listing.
     let binding =
         QueryBinding::new("sharing.shared_with_me").param("subject", ctx.subject.as_str());
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
-    let shared = uc::shared_with_me(&app.services, &ctx, &page).await?;
+    let shared = uc::shared_with_me(&services, &ctx, &page).await?;
     Ok(Json(SharedWithMeList {
         next_page_token: shared
             .next

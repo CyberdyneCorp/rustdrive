@@ -31,6 +31,9 @@ owners:
   W2-GC-HOLDS: blob GC metrics (content/gc/report.rs)
   W2-AUDIT-VERIFY: the audit.verify singleton
   W2-REPLICA: replica read routing
+  W2-GATE: phase 8, routing cache and retries (application/src/tenancy/router.rs)
+  W2-RUNTIME: phase 8, per-shard and catalog readiness
+  W2-MOVE-CORE: phase 8, tenant moves and their fence
 
 metrics:
   # HTTP requests (the layer in interfaces/http/src/metrics_layer.rs), recorded on every role that
@@ -306,3 +309,63 @@ metrics:
     condition: database.replica_url is set
     owner: W2-REPLICA
     help: Read transactions by the database that served them
+
+  # Phase 8 (tenant sharding, decision T22). Never a tenant label. The `shard` label joins the
+  # pool gauges (W2-GATE), the job gauges and counters, rustdrive_singleton_held,
+  # rustdrive_ready and rustdrive_replica_reads_total (W2-RUNTIME) as those streams land; W2-OBS
+  # checks one series per shard.
+  - name: rustdrive_shard_ready
+    type: gauge
+    unit: none
+    labels: [shard]
+    roles: [api, s3, dav, mcp, sites, worker]
+    owner: W2-RUNTIME
+    help: 1 while the shard is reachable, at the binary's schema and has the configured identity
+  - name: rustdrive_catalog_ready
+    type: gauge
+    unit: none
+    labels: []
+    roles: [api, s3, dav, mcp, sites, worker]
+    owner: W2-RUNTIME
+    help: 1 while the catalog database is reachable and at the binary's catalog schema
+  - name: rustdrive_routing_cache_requests_total
+    type: counter
+    unit: none
+    labels: [result]
+    label_values:
+      result: [hit, miss, stale]
+    roles: [api, s3, dav, mcp, sites, worker]
+    owner: W2-GATE
+    help: Placement lookups of the routing cache, by result (stale serves a cached placement on a catalog error)
+  - name: rustdrive_routing_retries_total
+    type: counter
+    unit: none
+    labels: []
+    roles: [api, s3, dav, mcp, sites, worker]
+    owner: W2-GATE
+    help: Transactions a shard refused as tenant_not_here and the router retried after re-reading the placement
+  - name: rustdrive_tenant_moves
+    type: gauge
+    unit: none
+    labels: [state]
+    label_values:
+      state: [planned, preparing, fencing, draining, copying, verifying, cutting_over, cleanup_pending]
+    roles: [worker]
+    owner: W2-MOVE-CORE
+    help: Tenant moves not yet done, by step
+  - name: rustdrive_tenant_move_step_seconds
+    type: histogram
+    unit: seconds
+    labels: [step]
+    buckets: [1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600]
+    roles: [worker]
+    owner: W2-MOVE-CORE
+    help: Duration of each finished step of a tenant move
+  - name: rustdrive_tenant_fenced_seconds
+    type: histogram
+    unit: seconds
+    labels: []
+    buckets: [1, 5, 15, 30, 60, 120, 300, 600, 1800]
+    roles: [worker]
+    owner: W2-MOVE-CORE
+    help: How long a tenant's writes were fenced by a move, from the fence to cut-over or abort

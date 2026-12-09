@@ -13,6 +13,7 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::Clock;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::download::testing::seed_file;
 use rustdrive_application::usecases::tree::{CreateFolder, create_folder};
 use rustdrive_domain::{Access, Node};
@@ -48,7 +49,7 @@ async fn api() -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let (drive, root) = world.personal_drive("alice").await;
     world.authz.grant_drive("vic", drive.id, Access::Read);

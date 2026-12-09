@@ -17,6 +17,7 @@ use rustdrive_application::content::naming::is_staging_key;
 use rustdrive_application::credentials::{CredentialScope, Principal};
 use rustdrive_application::error::ErrorCode;
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::Services;
 use rustdrive_application::usecases::download::{locate, open};
 use rustdrive_application::usecases::metadata::{
@@ -88,7 +89,7 @@ async fn harness() -> Harness {
             ..S3Settings::default()
         };
         router(S3Gateway::new(
-            Arc::new(services),
+            Arc::new(TenantRouter::single(services)),
             authenticator.clone(),
             settings,
         ))

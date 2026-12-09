@@ -3,7 +3,6 @@
 //! audited (`audit.anchoring_updated`). The use cases are
 //! [`rustdrive_application::usecases::anchoring::settings`].
 
-use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::anchoring::{AnchorState, Anchoring, AuditAnchor, PutAnchoring};
 use rustdrive_application::usecases::anchoring::settings::{self, AnchoringView};
@@ -13,7 +12,6 @@ use super::files::page_request;
 use super::prelude::*;
 use crate::auth::AdminAudit;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// The anchoring setting and the tenant's anchors, newest first.
 #[utoipa::path(
@@ -29,16 +27,15 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn get_audit_anchoring(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin, AdminAudit>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin, AdminAudit>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<Anchoring>> {
     let binding = QueryBinding::new("admin.audit.anchoring");
-    let (tenant, now) = (ctx.tenant, app.services.clock.now());
+    let (tenant, now) = (ctx.tenant, services.clock.now());
     let after = tokens.verify_opt(tenant, &binding, query.page_token.as_deref(), now)?;
     let page = page_request(after, query.page_size);
-    let view = settings::get(&app.services, &ctx, &page).await?;
+    let view = settings::get(&services, &ctx, &page).await?;
     let next = view.anchors.next.clone();
     Ok(Json(Anchoring {
         next_page_token: next
@@ -62,11 +59,10 @@ pub(crate) async fn get_audit_anchoring(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn put_audit_anchoring(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin, AdminAudit>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin, AdminAudit>,
     ApiJson(body): ApiJson<PutAnchoring>,
 ) -> ApiResult<Json<Anchoring>> {
-    let s = &app.services;
+    let s = &services;
     settings::put(s, &ctx, body.enabled, body.interval_minutes).await?;
     let view = settings::get(s, &ctx, &page_request(None, None)).await?;
     Ok(Json(to_dto(view)))

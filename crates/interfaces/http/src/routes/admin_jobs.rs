@@ -9,7 +9,6 @@ use rustdrive_domain::JobId;
 
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// Page size when `pageSize` is absent.
 const DEFAULT_PAGE_SIZE: u16 = 100;
@@ -28,7 +27,6 @@ const DEFAULT_PAGE_SIZE: u16 = 100;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn list_jobs(
-    axum::extract::State(state): axum::extract::State<AppState>,
     caller: RequireScope<Admin, crate::auth::AdminJobs>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<ListJobsQuery>,
@@ -38,14 +36,14 @@ pub(crate) async fn list_jobs(
     let binding = QueryBinding::new("admin.jobs.list")
         .param("state", job_state.as_str())
         .param("kind", query.kind.as_deref().unwrap_or(""));
-    let (tenant, now) = (caller.ctx.tenant, state.services.clock.now());
+    let (tenant, now) = (caller.ctx.tenant, caller.services.clock.now());
     let after = tokens.verify_opt(tenant, &binding, query.page_token.as_deref(), now)?;
     let page = match after {
         Some(cursor) => PageRequest::after(cursor, size),
         None => PageRequest::first(size),
     };
     let found = admin::list_jobs(
-        &state.services,
+        &caller.services,
         &caller.ctx,
         job_state,
         query.kind.as_deref(),
@@ -75,11 +73,10 @@ pub(crate) async fn list_jobs(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn requeue_job(
-    axum::extract::State(state): axum::extract::State<AppState>,
     caller: RequireScope<Admin, crate::auth::AdminJobs>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Json<Job>> {
-    let job = admin::requeue_job(&state.services, &caller.ctx, JobId::from_uuid(id)).await?;
+    let job = admin::requeue_job(&caller.services, &caller.ctx, JobId::from_uuid(id)).await?;
     Ok(Json(to_dto(job)))
 }
 

@@ -14,6 +14,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::UnitOfWork;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::metadata::{Change, WriteMetadata, write_metadata};
 use rustdrive_domain::{
     MetadataWriter, NewNode, Node, NodeId, NodeKind, NodeName, Protocol, SubjectId,
@@ -67,7 +68,7 @@ async fn api() -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     Api {
         app: router(health, state),

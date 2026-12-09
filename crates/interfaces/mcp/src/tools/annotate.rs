@@ -7,14 +7,10 @@ use rustdrive_domain::NodeId;
 use serde_json::{Value, json};
 
 use super::{ToolResult, app_error};
-use crate::McpState;
+use crate::Routed;
 use crate::inputs::AnnotateInput;
 
-pub(super) async fn run(
-    state: &McpState,
-    ctx: &RequestContext,
-    input: AnnotateInput,
-) -> ToolResult {
+pub(super) async fn run(state: &Routed, ctx: &RequestContext, input: AnnotateInput) -> ToolResult {
     let cmd = CreateAnnotation {
         file: NodeId::from_uuid(input.file_id),
         anchor: input.anchor,

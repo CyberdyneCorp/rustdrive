@@ -1,11 +1,27 @@
 //! Tenant sharding (phase 8): where tenants live and how requests reach their shard.
 //!
+//! - [`TenantRouter`]: the one router point (T4); [`TenantServices`] are the services of a
+//!   tenant's shard, bound to that tenant.
 //! - [`DirectoryCache`]: the placement cache in front of the catalog (T6).
 //! - `directory_contract` (feature `fakes`): the contract every
 //!   [`TenantDirectory`](crate::ports::tenant_directory::TenantDirectory) adapter passes.
+//!
+//! Every module of the phase is declared here; each wave-2 stream fills its own file
+//! (`openspec/changes/phase-8-tenant-sharding/streams.md` section 2): `consistency`
+//! (W2-TOKENS), `routes_reconcile` (W2-ROUTES), `reports` (W2-OPS), `departed_purge`
+//! (W2-MOVE-COPY) and `moves` (W2-MOVE-CORE).
 
+pub mod consistency;
+pub mod departed_purge;
 mod directory_cache;
 #[cfg(any(test, feature = "fakes"))]
 pub mod directory_contract;
+pub mod moves;
+pub mod reports;
+mod router;
+pub mod routes_reconcile;
+#[cfg(test)]
+mod tests;
 
 pub use directory_cache::{DirectoryCache, TTL};
+pub use router::{ShardServices, TenantBinding, TenantRouter, TenantServices, Unbound};

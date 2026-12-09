@@ -60,6 +60,7 @@ pub mod share_link_repo;
 pub mod singleton_lock;
 pub mod star_repo;
 pub mod tenant_directory;
+pub mod tenant_mover;
 pub mod tenant_repo;
 pub mod tree_repo;
 pub mod upload_repo;

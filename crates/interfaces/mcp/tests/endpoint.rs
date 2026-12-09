@@ -13,6 +13,7 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rustdrive_application::AppError;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::page::PageCursor;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{TenantId, Timestamp};
 use rustdrive_mcp::{McpSettings, McpState, PageTokenSigner, router};
 use serde_json::{Value, json};
@@ -58,7 +59,7 @@ async fn serve() -> String {
     auth.insert(MCP_TOKEN, world.admin_ctx("agent-user"));
     let state = McpState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
         page_tokens: Arc::new(NoPageTokens),
         settings: Arc::new(McpSettings {
             resource_url: format!("{base}/mcp"),

@@ -2,7 +2,6 @@
 //! Reached through [`super::files_post`], which carries the OpenAPI annotation.
 
 use axum::body::Body;
-use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::http::header::CONTENT_TYPE;
 use futures::TryStreamExt;
@@ -15,14 +14,12 @@ use rustdrive_domain::{Node, NodeId, NodeKind};
 
 use super::prelude::*;
 use crate::conventions::{EntityTag, Tagged};
-use crate::state::AppState;
 
 /// MIME type of content sent without a `Content-Type`.
 const DEFAULT_MIME_TYPE: &str = "application/octet-stream";
 
 pub(crate) async fn upload_file(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiQuery(query): ApiQuery<SimpleUploadQuery>,
     headers: HeaderMap,
     body: Body,
@@ -37,7 +34,7 @@ pub(crate) async fn upload_file(
         mime_type: mime_type(headers.get(CONTENT_TYPE)),
         body: counted(Interface::Api, body),
     };
-    let uploaded = uc::simple_upload(&app.services, &ctx, cmd).await?;
+    let uploaded = uc::simple_upload(&services, &ctx, cmd).await?;
     let tag = EntityTag::for_revision(uploaded.node.id.as_uuid(), uploaded.node.revision);
     Ok((StatusCode::CREATED, Tagged(tag, Json(file_dto(uploaded)))))
 }

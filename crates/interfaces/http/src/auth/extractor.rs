@@ -1,7 +1,9 @@
 //! Extractors that authenticate the caller.
 //!
 //! [`Authenticated`] hands the bearer token, the tenant header and the request ID to the
-//! state's `RequestAuthenticator`. Routes declare the scope they need with a typed parameter,
+//! state's `RequestAuthenticator`. [`RequireScope`] then routes the caller (phase 8, T4): it
+//! carries the services of the shard holding the caller's tenant, the only services a route
+//! can reach. Routes declare the scope they need with a typed parameter,
 //! `RequireScope<Write>`, so the scope rule lives in the handler signature and the OpenAPI
 //! `security` entry next to it. A route that also needs a product permission names it as the
 //! second parameter, `RequireScope<Admin, AdminAudit>` (see [`super::permissions`]).
@@ -15,6 +17,7 @@ use rustdrive_api_types::headers;
 use rustdrive_application::RequestContext;
 use rustdrive_application::auth::AuthRequest;
 use rustdrive_application::auth::permissions::authorize_permission;
+use rustdrive_application::tenancy::TenantServices;
 use rustdrive_domain::Scope;
 
 use super::permissions::{NoPermission, PermissionMarker};
@@ -93,10 +96,12 @@ impl ScopeMarker for Admin {
 
 /// The authenticated caller, whose token carries scope `S` (403 `insufficient_scope`
 /// otherwise) and who holds permission `P` (403 `forbidden` otherwise, recorded as an
-/// `authz.denied` audit event).
+/// `authz.denied` audit event), with the services of the shard holding its tenant (503
+/// `shard_unavailable` when that shard cannot be reached).
 #[derive(Debug, Clone)]
 pub struct RequireScope<S: ScopeMarker, P: PermissionMarker = NoPermission> {
     pub ctx: RequestContext,
+    pub services: TenantServices,
     marker: PhantomData<(S, P)>,
 }
 
@@ -106,11 +111,13 @@ impl<S: ScopeMarker, P: PermissionMarker> FromRequestParts<AppState> for Require
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let Authenticated(ctx) = Authenticated::from_request_parts(parts, state).await?;
         ctx.require_scope(S::SCOPE)?;
+        let services = state.services_for(&ctx).await?;
         if let Some(permission) = P::PERMISSION {
-            authorize_permission(&state.services, &ctx, permission).await?;
+            authorize_permission(&services, &ctx, permission).await?;
         }
         Ok(Self {
             ctx,
+            services,
             marker: PhantomData,
         })
     }

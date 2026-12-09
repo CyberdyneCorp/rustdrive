@@ -31,7 +31,7 @@ use s3s::dto::{
 use s3s::{S3Error, S3ErrorCode, S3Request, S3Response, S3Result, s3_error};
 
 use crate::auth;
-use crate::service::{S3Gateway, s3_error};
+use crate::service::{Routed, S3Gateway, s3_error};
 use crate::unsupported::{refuse_acl, requested_acl};
 use crate::write::{
     bucket, content_length, copy_source, log_metadata_failure, object_etag, parse_tagging,
@@ -48,6 +48,7 @@ pub async fn create_multipart_upload(
     req: S3Request<CreateMultipartUploadInput>,
 ) -> S3Result<S3Response<CreateMultipartUploadOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     refuse_acl(requested_acl!(input))?;
     let bucket = bucket(gateway, &principal, &input.bucket).await?;
@@ -79,6 +80,7 @@ pub async fn upload_part(
     req: S3Request<UploadPartInput>,
 ) -> S3Result<S3Response<UploadPartOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     // Checked before anything is stored; the body's own length is enforced by s3s.
     content_length(input.content_length, input.body.as_ref())?;
@@ -110,6 +112,7 @@ pub async fn upload_part_copy(
     req: S3Request<UploadPartCopyInput>,
 ) -> S3Result<S3Response<UploadPartCopyOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let range = input
         .copy_source_range
@@ -164,6 +167,7 @@ pub async fn complete_multipart_upload(
     req: S3Request<CompleteMultipartUploadInput>,
 ) -> S3Result<S3Response<CompleteMultipartUploadOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let upload = upload_ref(
         gateway,
@@ -179,9 +183,9 @@ pub async fn complete_multipart_upload(
         .await
         .map_err(|e| complete_error(&e))?;
     let (bucket_name, key) = (input.bucket, input.key);
-    let gateway = gateway.clone();
+    let services = gateway.tenant_services();
     let future = async move {
-        let completed = finish_completion(gateway.services(), &principal, completion)
+        let completed = finish_completion(&services, &principal, completion)
             .await
             .map_err(|e| upload_error(&e))?;
         if let Some(err) = &completed.metadata_error {
@@ -207,6 +211,7 @@ pub async fn abort_multipart_upload(
     req: S3Request<AbortMultipartUploadInput>,
 ) -> S3Result<S3Response<AbortMultipartUploadOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let upload = upload_ref(
         gateway,
@@ -228,6 +233,7 @@ pub async fn list_parts(
     req: S3Request<ListPartsInput>,
 ) -> S3Result<S3Response<ListPartsOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let upload = upload_ref(
         gateway,
@@ -264,6 +270,7 @@ pub async fn list_multipart_uploads(
     req: S3Request<ListMultipartUploadsInput>,
 ) -> S3Result<S3Response<ListMultipartUploadsOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let bucket = bucket(gateway, &principal, &input.bucket).await?;
     let id_marker = input
@@ -300,7 +307,7 @@ pub async fn list_multipart_uploads(
 
 /// The upload a request names. A malformed upload ID names nothing (`NoSuchUpload`).
 async fn upload_ref(
-    gateway: &S3Gateway,
+    gateway: &Routed<'_>,
     principal: &Principal,
     bucket_name: &str,
     key: String,

@@ -6,7 +6,6 @@
 //! confirmation token and publishes nothing. The rules live in
 //! `rustdrive_application::usecases::sites`.
 
-use axum::extract::State;
 use axum::http::header::CACHE_CONTROL;
 use axum::response::{IntoResponse, Response};
 use rustdrive_api_types::sites::{
@@ -22,7 +21,6 @@ use rustdrive_domain::{NodeId, SiteState, SiteTarget};
 use super::prelude::*;
 use crate::auth::PublishSite;
 use crate::publishing::PublishingPorts;
-use crate::state::AppState;
 
 /// Preview, then (with the preview's token) publish the folder's current files as an
 /// immutable snapshot. The files become public in plaintext (permanently on Arweave).
@@ -41,8 +39,7 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn publish_site(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write, PublishSite>,
+    RequireScope { ctx, services, .. }: RequireScope<Write, PublishSite>,
     PublishingPorts(publishing): PublishingPorts,
     ApiPath(folder_id): ApiPath<Uuid>,
     ApiJson(body): ApiJson<PublishSiteRequest>,
@@ -58,7 +55,7 @@ pub(crate) async fn publish_site(
         arns_name: body.arns_name,
         confirmation_token: body.confirmation_token,
     };
-    let response = match uc::publish_site(&app.services, &publishing, &ctx, cmd).await? {
+    let response = match uc::publish_site(&services, &publishing, &ctx, cmd).await? {
         PublishOutcome::Preview(preview) => {
             // The token is single-use and bound to the caller: no cache may keep it.
             let no_store = [(CACHE_CONTROL, "no-store")];
@@ -85,11 +82,10 @@ pub(crate) async fn publish_site(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_folder_site(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     ApiPath(folder_id): ApiPath<Uuid>,
 ) -> ApiResult<Json<Site>> {
-    let view = get_site(&app.services, &ctx, NodeId::from_uuid(folder_id)).await?;
+    let view = get_site(&services, &ctx, NodeId::from_uuid(folder_id)).await?;
     Ok(Json(site_dto(view)))
 }
 
@@ -107,12 +103,11 @@ pub(crate) async fn get_folder_site(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn unpublish_site(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write, PublishSite>,
+    RequireScope { ctx, services, .. }: RequireScope<Write, PublishSite>,
     ApiPath(folder_id): ApiPath<Uuid>,
 ) -> ApiResult<Json<UnpublishedSite>> {
     let folder = NodeId::from_uuid(folder_id);
-    let done = unpublish::unpublish_site(&app.services, &ctx, folder).await?;
+    let done = unpublish::unpublish_site(&services, &ctx, folder).await?;
     Ok(Json(UnpublishedSite {
         site: site_dto(done.site),
         notice: done.notice.to_owned(),

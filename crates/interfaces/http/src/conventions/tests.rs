@@ -14,6 +14,7 @@ use http_body_util::BodyExt;
 use rustdrive_api_types::headers::IDEMPOTENCY_KEY;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::page::PageCursor;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::Scope;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -115,7 +116,7 @@ async fn list(
     Query(q): Query<ListQuery>,
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> ApiResult<Json<Value>> {
-    let now = state.services.clock.now();
+    let now = state.services_for(&ctx).await?.clock.now();
     let binding = QueryBinding::new("test.list");
     let cursor = tokens.verify_opt(ctx.tenant, &binding, q.page_token.as_deref(), now)?;
     let index: u32 = cursor.map_or(0, |c| c.0.parse().unwrap());
@@ -144,7 +145,7 @@ fn harness() -> Harness {
     auth.insert(READER, reader);
     let app = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let creates = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new(Notify::new());

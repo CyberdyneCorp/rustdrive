@@ -330,6 +330,7 @@ pub(crate) mod test_server {
     use std::time::Duration;
 
     use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+    use rustdrive_application::tenancy::TenantRouter;
     use rustdrive_client::Client;
     use rustdrive_http::{ApiState, AppState, router};
 
@@ -352,7 +353,7 @@ pub(crate) mod test_server {
         };
         let state = AppState {
             auth: Arc::new(auth),
-            services: Arc::new(world.services.clone()),
+            router: Arc::new(TenantRouter::single(world.services.clone())),
         };
         let app = router(health, state);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

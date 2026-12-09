@@ -34,7 +34,7 @@ pub enum FeedVisibility {
 
 macro_rules! event_kinds {
     ($($variant:ident => $name:literal, $visibility:ident, $audited:literal;)*) => {
-        /// Every event kind phases 1 to 6 write. The wire name is stable.
+        /// Every event kind phases 1 to 8 write. The wire name is stable.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum EventKind {
             $($variant,)*
@@ -183,6 +183,10 @@ event_kinds! {
     // Phase 7 (S14): the periodic `audit.verify` singleton found a tenant's chain broken. Names
     // the tenant's failing sequence and the reason; never in the feed.
     AuditVerifyFailed => "audit.verify_failed", Hidden, true;
+    // Phase 8 (T16): a tenant's move to another shard was cut over. Appended to the tenant's
+    // chain on the destination with the source and destination shards and the new placement
+    // epoch; never in the feed (no tenant-facing answer names a shard).
+    TenantMoved => "tenant.moved", Hidden, true;
 }
 
 impl fmt::Display for EventKind {
@@ -499,6 +503,14 @@ mod tests {
         assert_eq!(e.payload["name"]["new"], "new");
         assert!(!e.audited);
         assert!(e.audited().audited);
+    }
+
+    #[test]
+    fn tenant_moves_are_audited_and_never_in_the_feed() {
+        let kind = EventKind::parse("tenant.moved").unwrap();
+        assert_eq!(kind, EventKind::TenantMoved);
+        assert_eq!(kind.feed_visibility(), FeedVisibility::Hidden);
+        assert!(kind.always_audited());
     }
 
     #[test]

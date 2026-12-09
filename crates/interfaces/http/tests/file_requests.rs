@@ -13,6 +13,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeVirusScan, FakeWorld};
 use rustdrive_application::jobs::JobHandler as _;
 use rustdrive_application::ports::job_queue::JobState;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::tree::{self, CreateFolder};
 use rustdrive_application::usecases::upload::testing::{provision_keys, upload_bytes};
 use rustdrive_application::usecases::virus_scan::{VIRUS_SCAN_KIND, VirusScanJob};
@@ -70,7 +71,7 @@ async fn env() -> Env {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     Env {
         app: router(health, state),

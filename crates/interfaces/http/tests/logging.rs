@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::Request;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{HealthProbe, ProbeError};
 use rustdrive_http::{ApiState, AppState, REQUEST_ID_HEADER, router};
 use tower::ServiceExt;
@@ -38,7 +39,7 @@ fn state() -> ApiState {
 fn app_state() -> AppState {
     AppState {
         auth: Arc::new(FakeAuthenticator::default()),
-        services: Arc::new(FakeWorld::new().services),
+        router: Arc::new(TenantRouter::single(FakeWorld::new().services)),
     }
 }
 

@@ -9,6 +9,7 @@ use rustdrive_application::AppError;
 use rustdrive_application::ports::BlobStore;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::page::PageCursor;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_domain::{TenantId, Timestamp};
 use rustdrive_http::PageTokens;
@@ -24,8 +25,8 @@ pub fn mcp_state(
     blobs: Arc<dyn BlobStore>,
     page_tokens: PageTokens,
 ) -> anyhow::Result<McpState> {
-    let app = super::app_state(config, db, blobs)?;
-    let tenants = Provisioner::new(&app.services, KmsKeyId(config.kms.key_id.clone()));
+    let shard = super::shard(config, db, blobs)?;
+    let tenants = Provisioner::new(shard.shard_wide(), KmsKeyId(config.kms.key_id.clone()));
     let auth = super::auth::authenticator_for_audience(
         &config.identity,
         &config.mcp.audience,
@@ -33,7 +34,7 @@ pub fn mcp_state(
     );
     Ok(McpState {
         auth,
-        services: app.services,
+        router: Arc::new(TenantRouter::with_shard(shard)),
         page_tokens: Arc::new(ApiPageTokens(page_tokens)),
         settings: Arc::new(settings(config)?),
     })

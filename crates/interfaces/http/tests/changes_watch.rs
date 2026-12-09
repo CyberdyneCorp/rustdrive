@@ -17,6 +17,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::UnitOfWork;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeEventBus, FakeWorld};
 use rustdrive_application::ports::EventBus;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{EventKind, NewEvent, Node, Scope, SubjectId};
 use rustdrive_http::watch::{WatchHub, WatchSettings};
 use rustdrive_http::{ApiState, AppState, PageTokens, router_with_page_tokens};
@@ -67,7 +68,7 @@ fn router(world: &FakeWorld) -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     router_with_page_tokens(health, state, PageTokens::new(b"changes-test-key"))
 }

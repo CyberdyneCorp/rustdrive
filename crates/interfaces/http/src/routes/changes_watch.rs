@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Extension;
-use axum::extract::State;
 use axum::http::header::CACHE_CONTROL;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::sse::{Event as Message, Sse};
@@ -21,6 +20,7 @@ use futures::stream::BoxStream;
 use futures::{Stream, StreamExt};
 use rustdrive_api_types::changes::WatchChangesQuery;
 use rustdrive_application::ports::WalPositions;
+use rustdrive_application::tenancy::TenantServices;
 use rustdrive_application::usecases::changes::FeedPosition;
 use rustdrive_application::usecases::changes::watch::{
     WatchHub, WatchItem, WatchRequest, WatchStream,
@@ -32,7 +32,6 @@ use super::changes::{Cursors, change_dto};
 use super::prelude::*;
 use crate::consistency::{self, Positions};
 use crate::conventions::PageTokens;
-use crate::state::AppState;
 
 /// The SSE `retry` field: how long a client waits before reconnecting.
 const RETRY: Duration = Duration::from_millis(2000);
@@ -61,8 +60,7 @@ const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn watch_changes(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     hub: Option<Extension<WatchHub>>,
     positions: Option<Extension<Positions>>,
     tokens: PageTokens,
@@ -75,7 +73,7 @@ pub(crate) async fn watch_changes(
     let kinds = query.kinds.as_deref().map(parse_kinds).transpose()?;
     let cursor = last_event_id(&headers)?.or(query.cursor);
     let after = match cursor {
-        Some(cursor) => Some(Cursors::new(&app, tokens.clone()).verify(&ctx, &cursor)?),
+        Some(cursor) => Some(Cursors::new(&services, tokens.clone()).verify(&ctx, &cursor)?),
         None => None,
     };
     let request = WatchRequest {
@@ -83,7 +81,7 @@ pub(crate) async fn watch_changes(
         drive: query.drive_id.map(DriveId::from_uuid),
         kinds,
     };
-    let stream = hub.open(app.services.clone(), ctx.clone(), request).await?;
+    let stream = hub.open(services.shared(), ctx.clone(), request).await?;
     let headers = [
         (CACHE_CONTROL, HeaderValue::from_static("no-store")),
         (X_ACCEL_BUFFERING, HeaderValue::from_static("no")),
@@ -93,7 +91,11 @@ pub(crate) async fn watch_changes(
         headers,
         Sse::new(crate::watch::counted(messages(
             stream,
-            Signer { app, tokens, ctx },
+            Signer {
+                services,
+                tokens,
+                ctx,
+            },
             positions,
         ))),
     )
@@ -126,14 +128,14 @@ fn parse_kinds(list: &str) -> ApiResult<BTreeSet<EventKind>> {
 
 /// Signs each message's position into a feed cursor, at the time it is sent.
 struct Signer {
-    app: AppState,
+    services: TenantServices,
     tokens: PageTokens,
     ctx: RequestContext,
 }
 
 impl Signer {
     fn cursor(&self, position: FeedPosition) -> Option<String> {
-        Cursors::new(&self.app, self.tokens.clone())
+        Cursors::new(&self.services, self.tokens.clone())
             .sign(&self.ctx, position)
             .map_err(|err| tracing::warn!(error = ?err, "change stream: cannot sign a cursor"))
             .ok()

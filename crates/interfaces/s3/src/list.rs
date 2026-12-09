@@ -113,6 +113,7 @@ pub async fn list_objects_v2(
     req: S3Request<ListObjectsV2Input>,
 ) -> S3Result<S3Response<ListObjectsV2Output>> {
     let principal = principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let delimiter = delimiter(input.delimiter.as_deref())?;
     let max_keys = max_keys(input.max_keys)?;
@@ -171,6 +172,7 @@ pub async fn list_objects(
     req: S3Request<ListObjectsInput>,
 ) -> S3Result<S3Response<ListObjectsOutput>> {
     let principal = principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let query = ListObjects {
         prefix: input.prefix.clone().unwrap_or_default(),

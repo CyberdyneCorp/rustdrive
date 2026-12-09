@@ -20,7 +20,7 @@ use rustdrive_domain::{DriveId, Event, EventSeq, Timestamp};
 use serde::Serialize;
 
 use super::{ToolResult, app_error, to_value};
-use crate::McpState;
+use crate::Routed;
 use crate::inputs::GetChangesInput;
 
 /// The listing a feed cursor is bound to.
@@ -38,7 +38,7 @@ struct ChangePage {
 }
 
 pub(super) async fn run(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     input: GetChangesInput,
 ) -> ToolResult {
@@ -66,13 +66,13 @@ pub(super) async fn run(
 
 /// Feed positions as signed page tokens.
 struct Cursors<'a> {
-    state: &'a McpState,
+    state: &'a Routed,
     retention: Duration,
     now: Timestamp,
 }
 
 impl<'a> Cursors<'a> {
-    fn new(state: &'a McpState) -> Self {
+    fn new(state: &'a Routed) -> Self {
         Self {
             state,
             retention: state.services.settings.event_retention,

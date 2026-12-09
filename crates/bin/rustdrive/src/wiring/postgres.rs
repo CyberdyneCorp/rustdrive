@@ -6,18 +6,31 @@ use anyhow::anyhow;
 use rustdrive_application::UnitOfWork;
 use rustdrive_application::ports::SearchIndex;
 use rustdrive_postgres::{Database, DbSettings, PgSearchIndex, PgUnitOfWork};
+use secrecy::ExposeSecret;
 
 use crate::config::Config;
 
+/// The served shard's pool (`database.*`, or `database.shards.<id>.*` in the shard form) with
+/// its replica.
 pub fn database(config: &Config) -> anyhow::Result<Database> {
-    let url = config
-        .database_url()
+    let shard = config
+        .database
+        .served_shard()
         .ok_or_else(|| anyhow!("database.url is not set"))?;
+    let unserved = config.database.unserved_shards();
+    if !unserved.is_empty() {
+        tracing::warn!(
+            served = %shard.id,
+            ?unserved,
+            "this build serves (and migrates) one shard; every tenant is routed to it until \
+             per-shard runtimes arrive"
+        );
+    }
     let db = Database::connect_lazy(&DbSettings {
-        url: url.to_owned(),
-        max_connections: config.database.max_connections,
+        url: shard.url.expose_secret().to_owned(),
+        max_connections: shard.max_connections,
     })?;
-    super::replica::attach(db, config)
+    super::replica::attach(db, &shard)
 }
 
 /// Transactions that wake event-bus subscribers after committing events.

@@ -12,6 +12,7 @@ use rustdrive_application::audit::{AuditWriter, CheckpointPolicy, WriterSettings
 use rustdrive_application::fakes::{FakeAuthenticator, FakeSingletonLock, FakeWorld};
 use rustdrive_application::ports::Clock;
 use rustdrive_application::ports::kms::KmsKeyId;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_domain::{Event, EventKind, EventSeq, NewEvent, Scope, SubjectId};
 use rustdrive_http::{ApiState, AppState, router};
 use serde_json::Value;
@@ -66,7 +67,7 @@ async fn fixture(entries: i64) -> Fixture {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     Fixture {
         app: router(health, state),
