@@ -63,3 +63,13 @@ A `POST` with a JSON body may carry `Idempotency-Key` (1 to 255 visible ASCII ch
 - Simple uploads (`uploadType=media`) and tus requests (`/v1/uploads`) ignore the header (decision A14).
 
 The handler runs to completion and its response is stored even if the client disconnects. If the process dies mid-request, the reservation lapses after 5 minutes (`CLAIM_LEASE`) and the key can be used again. Expired keys and lapsed reservations are deleted by `IdempotencyStore::purge_expired`.
+
+## Consistency tokens
+
+When the server reads some data from a read replica (`database.replica_url`, see [scaling](../ops/scaling.md#read-replicas)), it hands out `X-Rustdrive-Consistency` tokens so that clients see their own writes. Without a replica no token is sent, and none is needed.
+
+- A response to a request that wrote anything carries `X-Rustdrive-Consistency: <lsn>`, the primary's WAL position after the write, written as PostgreSQL writes it: two hexadecimal numbers of 1 to 8 digits separated by `/` (`16/B374D848`). Any method and status may carry it, including a `GET` that provisioned the caller's tenant and an error answer after a partial write.
+- Send the greatest token you have received in the same header on later requests. Compare tokens as `(high, low)` number pairs, not as strings; keep one per client or browser tab. The web app (`apiFetch`) and the Rust client crate do this for you.
+- A `GET` or `HEAD` with a token reads a replica that has caught up with it, or the primary once the server's wait (`database.replica_max_wait_ms`, 200 ms by default) has passed. Without a token it may read a replica that is a little behind (eventual consistency). A malformed token is ignored and the read goes to the primary.
+- Only folder listings, single-file reads, the trash, shared-with-me and metadata reads use the replica; every other read, every write and every authorization decision use the primary. The token is not a credential and says nothing about who may read what.
+- The header is in the CORS allow and expose lists, so a web app on another origin can read and send it. It is documented here rather than on each operation, so the OpenAPI document does not list it.

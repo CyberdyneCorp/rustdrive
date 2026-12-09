@@ -1,0 +1,186 @@
+# Scaling and failover
+
+How Rustdrive runs on several nodes: which roles scale out, what one node may and may not keep
+to itself, how singleton tasks fail over, and the optional read replica with its consistency
+tokens. Configuration keys are in [../operations.md](../operations.md); the chart in
+[helm.md](helm.md); load and chaos testing in [chaos.md](chaos.md).
+
+## Topology
+
+Every node runs the same binary with `serve --role <roles>`. The reference deployment
+(`deploy/helm/rustdrive/ci/reference.yaml`) is:
+
+| Role | Nodes | Scales by |
+| --- | --- | --- |
+| `api` | 3 | Requests; stateless, behind any load balancer, no session affinity |
+| `worker` | 2 | Job slots (`jobs.concurrency` per node, cluster-wide caps per kind); one leader per singleton |
+| `s3`, `dav`, `mcp`, `sites` | 1 or more each, when enabled | Requests; stateless like `api` |
+| `hooks` | 1 or more | Hook runs; no database, no keys, no egress (phase 5, phase-7 S16) |
+
+They share one PostgreSQL primary (optionally with a streaming replica, below), one object
+store, one KMS, Pyloros and, with phase 6, IPFS Cluster.
+
+```text
+            clients
+               |
+         load balancer -----------------------------.
+        /      |      \                              |
+     api      api      api   s3/dav/mcp/sites   (hooks role, reached only by api and worker)
+        \      |      /           |
+         +-----+-----+------------+---------- worker  worker
+               |                                  |       |
+     PostgreSQL primary ---(streaming)---> replica (optional; api reads only)
+               |
+     object store (RustFS / S3), KMS (Vault), Pyloros, IPFS Cluster
+```
+
+### What a node keeps to itself
+
+Nothing another node needs. Any node may serve any request:
+
+- **Uploads.** A resumable (tus) upload's offset, parts and staging objects live in PostgreSQL
+  and the object store. The next chunk may go to any API node, which reads the offset from the
+  database; `crates/bin/rustdrive/tests/resumable_5gb.rs` uploads 5 GB, kills the node mid-chunk
+  and continues on another.
+- **Sessions.** There are none: every request carries its bearer token, access key or app
+  password. Page tokens are signed with `api.signing_key`, which every node shares.
+- **Caches.** The only cache is the ReBAC decision cache. Each node drops affected entries when
+  an event commits on any node (the `rustdrive_events` `NOTIFY` bus), within 2 seconds
+  ([../authz.md](../authz.md#decision-cache)). There is no metadata cache.
+- **Change streams.** `GET /v1/changes/watch` resumes on another node with `Last-Event-ID`.
+- **WebDAV locks and S3 multipart uploads** are rows, so any `dav` or `s3` node continues them.
+
+## Singleton tasks and failover
+
+Periodic tasks that must run on one node at a time (trash purge, upload expiry, the audit
+writer, which also signs checkpoints, the webhook dispatcher, blob GC, reconciliation, audit
+verification and the rest listed in [../operations.md](../operations.md#background-jobs)) are
+registered on every worker. Each runs on the worker that holds its PostgreSQL session-level
+advisory lock; the others stand by. There is no other leader election and no lease table.
+
+- **Takeover within 30 seconds.** A standby retries the lock every 10 seconds, whatever the
+  task's interval. The holder checks every 10 seconds that it still holds the lock and stops at
+  its next safe point when it does not. The lock session sets short TCP keepalives (5 s idle,
+  5 s interval, 3 probes) and a 20 s TCP user timeout, so PostgreSQL ends the session of a holder
+  that vanished (power loss, partition) and frees its locks within about 20 seconds.
+- **A clean stop** releases every lock at once, so a standby takes over at its next retry.
+- **Connections.** Locks are held on their own pool (`database.lock_connections`, default 32):
+  each lock a worker holds keeps one connection checked out for as long as it leads, apart from
+  the work pool (`database.max_connections`). A worker refuses to start when the lock pool is
+  smaller than its singletons plus 2.
+- **Which node leads.** `rustdrive_singleton_held{task}` is 1 on the holder and 0 elsewhere. The
+  sum over nodes should be 1 for every task; the alerts in `deploy/alerts/rules.yaml` fire when it
+  is 0 for a minute or above 1.
+- **The audit chain cannot fork.** Its primary key and link trigger reject an append that does
+  not follow the stored head, so two writers that both believe they lead conflict instead of
+  forking; nothing is lost, and the loser's entries stay queued.
+
+### Jobs
+
+Workers claim jobs with `FOR UPDATE SKIP LOCKED` and a lease (`jobs.lease_seconds`, 60) renewed
+every third of the lease. When a worker dies, its job is claimable again once the lease expires
+and runs on another worker; handlers are idempotent. Caps per kind hold across the cluster.
+Dead-lettered jobs are listed and requeued through `GET /v1/admin/jobs` and
+`POST /v1/admin/jobs/{jobId}/requeue` (permission `drive.admin.jobs`).
+
+### Rolling restarts
+
+On a stop signal a node turns `/readyz` to 503, keeps serving for
+`shutdown.readiness_grace_seconds` so the load balancer stops routing to it, then stops
+accepting, ends change streams (clients reconnect elsewhere) and drains in-flight requests for at
+most `shutdown.drain_seconds`. A worker claims nothing more, finishes or abandons its jobs within
+the drain and releases its locks. Restart API nodes one at a time, with a readiness probe on
+`/readyz`, and no request fails.
+
+### PostgreSQL failover
+
+Rustdrive does not fail PostgreSQL over itself; use your platform's mechanism (a managed
+service, Patroni, CloudNativePG) behind a stable address for `database.url`. During the switch
+requests answer 503 `unavailable` and jobs retry; the lazy pools reconnect when the address
+answers again. Singleton locks and `LISTEN` sessions end with the old primary: standbys take the
+locks on the new one within their 10-second retry, and each process re-reads the event log from
+its last position, so no change notification is lost.
+
+### Connection poolers
+
+The reference topology has no PgBouncer. Singleton locks, job-kind caps and the event bus use
+session-level advisory locks and `LISTEN`, and sqlx prepares statements, so a pooler in front of
+the primary must run in **session** mode. Size PostgreSQL's `max_connections` for every node's
+`database.max_connections`, plus `database.lock_connections` on workers, plus the replica pool's
+connections on the replica.
+
+## Read replicas
+
+Optional and off by default. With `database.replica_url` set, the `api` role reads folder
+listings and metadata from a streaming replica:
+
+| Reads from the replica | Always on the primary |
+| --- | --- |
+| `GET /v1/files/{fileId}` (with `fields=metadata` too), `GET /v1/files?parentId=...` (live or trashed children), `GET /v1/trash`, `GET /v1/shared-with-me`, `GET /v1/files/{fileId}/metadata/{namespace}` | Every write; every authorization check (the decision is made before the read, through the authorization port); search (`GET /v1/files?q=...`); versions; everything served by `s3`, `dav`, `mcp`, `sites` and `worker`; any read after the request's own write |
+
+Replica sessions are read-only (`default_transaction_read_only`), and the replica is a hot
+standby, so a write sent there by mistake fails rather than diverging. A replica that cannot be
+reached is skipped: the read goes to the primary and a warning is logged.
+
+### Consistency tokens
+
+Replicas lag. So that a client sees its own writes, the API hands it a token
+(docs: [../api/conventions.md](../api/conventions.md#consistency-tokens)):
+
+1. A response to a request that committed carries `X-Rustdrive-Consistency: <lsn>`, the
+   primary's WAL position (`pg_current_wal_insert_lsn()`) after the commit.
+2. The client sends the last (greatest) token it received on its next requests. The web app keeps
+   one per tab; the Rust client crate one per `Client` and its clones.
+3. A `GET` or `HEAD` with a token reads the replica once `pg_last_wal_replay_lsn()` has reached
+   it. It checks every 20 ms for up to `database.replica_max_wait_ms` (200 by default), then reads
+   the primary. Within one request it waits at most once: once the replica could not serve a read,
+   the request's other reads go to the primary.
+4. A read without a token reads the replica as it is (eventual consistency). Other methods, and a
+   malformed token, read the primary.
+
+Without `database.replica_url` no token is sent and every read runs on the primary, exactly as
+before.
+
+Things to know:
+
+- **Lag shows to clients without a token.** A second device, or a new tab, lists from the replica
+  as it is, up to the replication lag behind. Data the user could read a moment ago can stay in a
+  listing for that long (a child just moved out of the folder, say); access to the folder itself
+  is always decided on the primary.
+- **Lag costs latency, not correctness.** When the lag is longer than `replica_max_wait_ms`,
+  token-carrying reads wait that long and then use the primary. Watch the replay lag
+  (`pg_stat_replication.replay_lag` on the primary) and `rustdrive_replica_reads_total{target}`:
+  a rising `primary` share means the replica cannot keep up.
+- **A server that is not in recovery** (a promoted replica, or `replica_url` pointing at a
+  primary) reports no replay position. It still serves reads without a token, but is never taken
+  as caught up with one, so token-carrying reads wait and use the primary. Point `replica_url` at
+  a real standby again after a failover.
+- **Conflicts with recovery.** A long read on a hot standby can be cancelled when replay needs to
+  remove rows it sees (`canceling statement due to conflict with recovery`); the request answers
+  500. Listings are short; if it happens, raise `max_standby_streaming_delay` or enable
+  `hot_standby_feedback` on the replica.
+- **Sizing.** The replica pool has `database.max_connections` connections per API node and opens
+  them only when used. Give the replica a `max_connections` at least the primary's (a hot
+  standby requires it).
+- **One replica URL.** Point it at one standby or at a load balancer over several. Tokens are
+  checked on the connection that serves the read, so standbys at different positions are fine.
+
+Measure first: the load target (p99 listing under 150 ms) is met on the primary alone in the
+reference deployment; the replica is a lever for read-heavy installations, not a requirement.
+
+### Trying it locally
+
+`deploy/compose.replica.yaml` runs a primary and a replica that applies WAL two seconds late
+(`recovery_min_apply_delay = 2s`), as its own Compose project beside the dev stack:
+
+```sh
+docker compose -p rustdrive-replica -f deploy/compose.replica.yaml up -d --wait
+export RUSTDRIVE_TEST_REPLICA_PRIMARY_URL=postgres://rustdrive:rustdrive@127.0.0.1:25442/rustdrive
+export RUSTDRIVE_TEST_REPLICA_URL=postgres://rustdrive:rustdrive@127.0.0.1:25443/rustdrive
+export RUSTDRIVE_CONFORMANCE_ENDPOINT=http://127.0.0.1:29000   # the dev stack's RustFS
+cargo test -p rustdrive-postgres --test replica_reads
+cargo test -p rustdrive --test replica_reads
+docker compose -p rustdrive-replica -f deploy/compose.replica.yaml down -v
+```
+
+The kind test cluster (`deploy/kind/postgres.yaml`) has the same delayed replica.
