@@ -121,6 +121,7 @@ async fn open_database(
     }
     let db = wiring::postgres::database(config)?;
     check_schema(&db, migrate_on_start).await?;
+    wiring::catalog::check(config, migrate_on_start).await?;
     wiring::postgres::export_pool_metrics(&db, "primary");
     Ok(Some(db))
 }
@@ -393,7 +394,8 @@ fn run_worker(
     };
     let writer = SingletonRunner::new(lock.clone(), Arc::new(writer));
     let worker_id = &runner.settings().worker_id;
-    let ipfs_heartbeat = wiring::ipfs_node::IpfsHeartbeatLoop::new(config, db, worker_id);
+    let catalog = wiring::catalog::catalog(config)?;
+    let ipfs_heartbeat = wiring::ipfs_node::IpfsHeartbeatLoop::new(config, &catalog, worker_id);
     let hold = ipfs_heartbeat.as_ref().map_or_else(
         crate::worker::Hold::none,
         wiring::ipfs_node::IpfsHeartbeatLoop::hold,

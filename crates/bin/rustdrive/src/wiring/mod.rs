@@ -8,6 +8,7 @@ pub mod audit;
 pub mod auth;
 pub mod authz;
 pub mod blob;
+pub mod catalog;
 pub mod conventions;
 pub mod event_bus;
 pub mod jobs;
@@ -126,7 +127,7 @@ pub fn services(
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
         relationships: outbox::relationships(config, db, graph),
-        rate_limiter: rate_limiter::rate_limiter(db),
+        rate_limiter: rate_limiter::rate_limiter(config, db)?,
         search: postgres::search_index(db),
         schemas: Arc::new(JsonSchemaValidator::new()),
         settings: config.app_settings(),

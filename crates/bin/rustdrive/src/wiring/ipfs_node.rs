@@ -13,9 +13,8 @@ use rustdrive_domain::IpfsMode as NodeMode;
 use rustdrive_ipfs_kubo::{
     ClusterIpfs, ClusterSettings, KuboIpfs, KuboSettings, NoIpfsEndpoint, RemotePinningClient,
 };
-use rustdrive_postgres::{
-    Database, HEARTBEAT_INTERVAL, IpfsHeartbeat, IpfsTopologyProbe, PgIpfsHeartbeats,
-};
+use rustdrive_postgres::catalog::CatalogDb;
+use rustdrive_postgres::{HEARTBEAT_INTERVAL, IpfsHeartbeat, IpfsTopologyProbe, PgIpfsHeartbeats};
 use secrecy::ExposeSecret;
 use tokio::sync::watch;
 
@@ -74,7 +73,8 @@ pub fn remote_pinning_port(config: &Config) -> Option<Arc<dyn RemotePinningPort>
 /// The worker's IPFS heartbeat (decision C7, task 2.5): beats every 15 s while IPFS is on.
 /// In `sidecar` mode it also fails closed where the pins happen: until a beat finds this
 /// worker the only one, its [`Hold`] keeps [`IPFS_WORK`] from running and it logs an error
-/// naming IPFS Cluster.
+/// naming IPFS Cluster. The heartbeats live in the catalog (phase 8, T3), so workers of every
+/// shard count together.
 #[derive(Debug)]
 pub struct IpfsHeartbeatLoop {
     heartbeats: PgIpfsHeartbeats,
@@ -87,14 +87,14 @@ impl IpfsHeartbeatLoop {
     /// `None` when `ipfs.mode` is `off`. The node ID is the host name (`HOSTNAME`), so worker
     /// processes of one host, which share its Kubo, count once and a restart keeps the row;
     /// without it, the process's `worker_id`.
-    pub fn new(config: &Config, db: &Database, worker_id: &str) -> Option<Self> {
+    pub fn new(config: &Config, catalog: &CatalogDb, worker_id: &str) -> Option<Self> {
         let hostname = std::env::var("HOSTNAME").ok();
-        Self::for_node(config, db, node_id(hostname, worker_id))
+        Self::for_node(config, catalog, node_id(hostname, worker_id))
     }
 
-    fn for_node(config: &Config, db: &Database, node_id: String) -> Option<Self> {
+    fn for_node(config: &Config, catalog: &CatalogDb, node_id: String) -> Option<Self> {
         let mode = node_mode(config.ipfs.mode)?;
-        let heartbeats = PgIpfsHeartbeats::new(db);
+        let heartbeats = PgIpfsHeartbeats::on_catalog(catalog);
         let probe = IpfsTopologyProbe::new(heartbeats.clone(), mode, Some(node_id.clone()));
         let beat = IpfsHeartbeat {
             node_id,
@@ -254,8 +254,8 @@ mod tests {
 
     use super::*;
 
-    fn lazy_db() -> Database {
-        Database::connect_lazy(&DbSettings {
+    fn lazy_db() -> CatalogDb {
+        CatalogDb::connect_lazy(&DbSettings {
             url: "postgres://u:p@127.0.0.1:1/none".into(),
             max_connections: 1,
         })
@@ -363,9 +363,10 @@ mod tests {
         assert!(IPFS_WORK.contains(&"sites.ipns_republish"));
     }
 
-    /// A fresh migrated database under `RUSTDRIVE_TEST_DATABASE_URL`, dropped by `drop`.
+    /// A fresh database under `RUSTDRIVE_TEST_DATABASE_URL` holding a migrated catalog, dropped
+    /// by `drop`.
     struct TempDb {
-        db: Database,
+        db: CatalogDb,
         admin_url: String,
         name: String,
     }
@@ -385,7 +386,7 @@ mod tests {
             );
             psql(&admin_url, &format!("CREATE DATABASE {name}"));
             let (base, _) = admin_url.rsplit_once('/').unwrap();
-            let db = Database::connect_lazy(&DbSettings {
+            let db = CatalogDb::connect_lazy(&DbSettings {
                 url: format!("{base}/{name}"),
                 max_connections: 2,
             })
@@ -413,8 +414,8 @@ mod tests {
         assert!(status.success(), "{sql}");
     }
 
-    async fn seen(db: &Database) -> Vec<IpfsHeartbeat> {
-        let heartbeats = PgIpfsHeartbeats::new(db);
+    async fn seen(db: &CatalogDb) -> Vec<IpfsHeartbeat> {
+        let heartbeats = PgIpfsHeartbeats::on_catalog(db);
         heartbeats
             .seen_within(rustdrive_postgres::SEEN_WINDOW)
             .await

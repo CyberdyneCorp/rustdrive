@@ -151,7 +151,8 @@ async fn run(config: Config, command: Command) -> anyhow::Result<()> {
 
 async fn migrate(config: &Config) -> anyhow::Result<()> {
     let db = wiring::postgres::database(config)?;
-    let applied = db.migrate().await?;
+    let mut applied = wiring::catalog::migrate(config).await?;
+    applied.extend(db.migrate().await?);
     let outcome = if applied.is_empty() {
         "schema is current; nothing applied"
     } else {

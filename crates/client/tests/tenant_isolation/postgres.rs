@@ -37,6 +37,11 @@ impl PgStack {
     pub(crate) async fn new() -> Option<Self> {
         let (db, guard) = fresh_db().await?;
         db.migrate().await.unwrap();
+        // The rate limits live in the catalog (phase 8, T3), here inside the same database.
+        rustdrive_postgres::catalog::CatalogDb::within(&db)
+            .migrate()
+            .await
+            .unwrap();
         let kms = Arc::new(FakeKms);
         let services = Services {
             uow: Arc::new(PgUnitOfWork::new(&db)),
