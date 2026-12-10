@@ -6,6 +6,7 @@
 //! - `routing_keys`: the tenant-less keys of anonymous and credential entry points.
 //! - `shards`: the shard registry.
 //! - `listener`: `rustdrive_placements` notifications for the routing caches.
+//! - [`routes_reconcile`]: both sides of `catalog.routes_reconcile`.
 //!
 //! Queries are checked at run time, not by `sqlx::query!`: the catalog's tables live in their
 //! own schema, which the offline query cache (built against a shard database) does not see.
@@ -13,6 +14,7 @@
 mod listener;
 pub mod migrate;
 mod placements;
+pub mod routes_reconcile;
 mod routing_keys;
 mod shards;
 
@@ -28,6 +30,7 @@ use sqlx::PgPool;
 
 pub use listener::CHANNEL;
 pub use migrate::{CATALOG_MIGRATOR, CATALOG_SCHEMA, CatalogDb};
+pub use routes_reconcile::{PgCatalogRoutes, PgShardRoutes};
 
 /// The [`TenantDirectory`] over the catalog database.
 #[derive(Debug, Clone)]
