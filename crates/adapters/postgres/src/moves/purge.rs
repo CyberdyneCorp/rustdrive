@@ -1,14 +1,17 @@
 //! Deleting a tenant's rows from a shard it no longer lives on (decision T18).
 //!
-//! Allowed only while the shard's residency says `departed` for longer than the retention
-//! (the source of a finished move), or `importing` (a destination an aborted move leaves
-//! behind, which never served the tenant); otherwise 409 `conflict`. One call is one
+//! Allowed only when `rustdrive_departed_purgeable` (migration 1121) holds: the shard's
+//! residency is `departed` or `importing`, and the shard either never served the tenant (the
+//! partial copy an aborted move leaves on its destination) or the tenant left longer than the
+//! retention ago (the source of a finished move), and never less than an hour ago; otherwise
+//! 409 `conflict`. The database records those facts itself, so no caller can fake them. One
+//! call is one
 //! transaction deleting at most `batch_rows` rows (rows a parent's `ON DELETE CASCADE` takes
 //! along are not counted), walking the manifest backwards so children go before their
 //! parents. Blob rows are deleted directly, not through the reference counts, so the GC
 //! trigger never marks them, and this adapter holds no blob store: the objects stay, in use
 //! by the shard the tenant moved to. Audit rows go through `rustdrive_purge_departed_audit`
-//! (migration 1121), which re-checks the residency itself.
+//! (migration 1122), which re-checks the same predicate itself.
 
 use std::time::Duration;
 
@@ -21,15 +24,17 @@ use uuid::Uuid;
 use super::manifest::{Entry, MANIFEST, Purge};
 use super::{ident, shard_err};
 
-/// The tenants departed from the shard `pool` reaches longer than `retention` ago whose rows
-/// are not all gone yet (the purge deletes `tenants` last), oldest departure first.
+/// The `departed` tenants of the shard `pool` reaches that may be purged (see the module
+/// documentation) and whose rows are not all gone yet (the purge deletes `tenants` last),
+/// oldest change first.
 pub(super) async fn departed(
     pool: &PgPool,
     retention: Duration,
 ) -> Result<Vec<TenantId>, AppError> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT r.tenant_id FROM tenant_residency r
-         WHERE r.state = 'departed' AND r.changed_at <= now() - make_interval(secs => $1)
+         WHERE r.state = 'departed'
+           AND rustdrive_departed_purgeable(r.tenant_id, make_interval(secs => $1))
            AND EXISTS (SELECT 1 FROM tenants t WHERE t.id = r.tenant_id)
          ORDER BY r.changed_at, r.tenant_id",
     )
@@ -75,7 +80,7 @@ async fn require_departed(
     retention: Duration,
 ) -> Result<(), AppError> {
     let found: Option<(String, bool)> = sqlx::query_as(
-        "SELECT state, changed_at <= now() - make_interval(secs => $2)
+        "SELECT state, rustdrive_departed_purgeable(tenant_id, make_interval(secs => $2))
          FROM tenant_residency WHERE tenant_id = $1 FOR SHARE",
     )
     .bind(tenant.as_uuid())
@@ -83,10 +88,13 @@ async fn require_departed(
     .fetch_optional(conn)
     .await
     .map_err(shard_err)?;
-    match found.as_ref().map(|(state, past)| (state.as_str(), *past)) {
-        Some(("importing", _) | ("departed", true)) => Ok(()),
-        Some(("departed", false)) => Err(AppError::conflict(
-            "the tenant departed this shard less than the retention ago",
+    match found
+        .as_ref()
+        .map(|(state, purgeable)| (state.as_str(), *purgeable))
+    {
+        Some((_, true)) => Ok(()),
+        Some(("departed" | "importing", false)) => Err(AppError::conflict(
+            "the shard served the tenant less than the retention ago",
         )),
         _ => Err(AppError::conflict("the tenant has not departed this shard")),
     }

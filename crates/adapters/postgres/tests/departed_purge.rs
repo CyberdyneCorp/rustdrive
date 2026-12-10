@@ -1,7 +1,8 @@
 //! The departed purge (phase 8, decision T18, task 6.7): a moved tenant's rows stay on its old
 //! shard for the retention, then `tenants.departed_purge` deletes every one of them in batches
 //! without a single blob-store call, and no role can delete the audit chain of a tenant the
-//! shard still serves (`rustdrive_purge_departed_audit`, migration 1121).
+//! shard still serves (`rustdrive_purge_departed_audit`, migration 1122), not even by
+//! rewriting its residency (migration 1121) or passing a zero retention.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a superuser); skipped otherwise. Each test runs in its
 //! own fresh database, dropped at the end.
@@ -28,7 +29,10 @@ use rustdrive_postgres::{Database, PgUnitOfWork};
 use sqlx::Executor;
 use sqlx::types::time::OffsetDateTime;
 
-use moves_support::{count, mover, seed, set_residency, shard, shard_db, tables_with_rows, tenant};
+use moves_support::{
+    api_conn, count, mover, seed, set_residency, shard, shard_db, sqlstate, tables_with_rows,
+    tenant,
+};
 
 const RETENTION: Duration = Duration::from_hours(24);
 const WITHIN: Duration = Duration::from_hours(1);
@@ -183,13 +187,125 @@ async fn a_tenant_the_shard_serves_keeps_its_audit_chain() {
     assert_eq!(refused.unwrap_err().code(), ErrorCode::Conflict);
 }
 
-/// The SQLSTATE `sql` fails with on `conn`, `None` when it succeeds.
-async fn sqlstate(conn: &mut sqlx::PgConnection, sql: &str) -> Option<String> {
-    let err = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
-        .execute(conn)
+#[tokio::test]
+async fn the_api_role_cannot_forge_a_departure() {
+    let Some(s0) = shard_db().await else { return };
+    seed(&s0, tenant(1), 7).await;
+    let mover = mover(&[("s0", &s0)], RETENTION).await;
+    let live = tenant(1).as_uuid().to_string();
+    let mut api = api_conn(&s0).await;
+    let residency =
+        |set: &str| format!("UPDATE tenant_residency SET {set} WHERE tenant_id = '{live}'");
+    let purge = |retention: &str| {
+        format!(
+            "SELECT rustdrive_purge_departed_audit('{live}', interval '{retention}', 2147483647)"
+        )
+    };
+
+    // No shortcut out of `active`, no deleted or invented row.
+    for sql in [
+        residency("state = 'importing'"),
+        residency("state = 'departed'"),
+        format!("DELETE FROM tenant_residency WHERE tenant_id = '{live}'"),
+        format!(
+            "INSERT INTO tenant_residency (tenant_id, state) VALUES ('{}', 'departed')",
+            tenant(9).as_uuid()
+        ),
+    ] {
+        assert_eq!(
+            sqlstate(&mut api, &sql).await,
+            Some("42501".into()),
+            "{sql}"
+        );
+    }
+
+    // The legal way out: fenced, then departed, with every recorded fact forged as well.
+    assert_eq!(
+        sqlstate(&mut api, &residency("state = 'fenced'")).await,
+        None
+    );
+    let forged = residency(
+        "state = 'departed', ever_served = false, changed_at = now() - interval '30 days',          departed_at = now() - interval '30 days'",
+    );
+    assert_eq!(sqlstate(&mut api, &forged).await, None);
+    let facts: (bool, bool) = sqlx::query_as(
+        "SELECT ever_served, departed_at > now() - interval '1 minute'
+         FROM tenant_residency WHERE tenant_id = $1",
+    )
+    .bind(tenant(1).as_uuid())
+    .fetch_one(s0.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        facts,
+        (true, true),
+        "the database recorded the departure, not the caller"
+    );
+
+    // Neither a zero retention nor a detour through `importing` releases the chain.
+    for retention in ["0", "1 second"] {
+        assert_eq!(
+            sqlstate(&mut api, &purge(retention)).await,
+            Some("42501".into())
+        );
+    }
+    assert_eq!(
+        sqlstate(&mut api, &residency("state = 'importing'")).await,
+        None
+    );
+    assert_eq!(sqlstate(&mut api, &purge("0")).await, Some("42501".into()));
+    let refused = mover.purge_departed(&shard("s0"), tenant(1), 10).await;
+    assert_eq!(refused.unwrap_err().code(), ErrorCode::Conflict);
+    assert_eq!(
+        count(&s0, "audit_log", tenant(1)).await,
+        7,
+        "the chain is whole"
+    );
+    assert!(count(&s0, "audit_checkpoints", tenant(1)).await > 0);
+
+    // Even a mover configured with no retention waits for the database's one-hour floor.
+    let hasty = moves_support::mover(&[("s0", &s0)], Duration::ZERO).await;
+    assert_eq!(
+        sqlstate(&mut api, &residency("state = 'departed'")).await,
+        None
+    );
+    let early = hasty.purge_departed(&shard("s0"), tenant(1), 10).await;
+    assert_eq!(early.unwrap_err().code(), ErrorCode::Conflict);
+    assert_eq!(
+        hasty.departed(&shard("s0")).await.unwrap(),
+        Vec::<TenantId>::new()
+    );
+}
+
+#[tokio::test]
+async fn the_api_role_advances_only_the_moved_sequences() {
+    let Some(s0) = shard_db().await else { return };
+    let mut api = api_conn(&s0).await;
+    for (sql, code) in [
+        (
+            "SELECT rustdrive_advance_sequence('audit_log', 'seq', 5)",
+            "42501",
+        ),
+        (
+            "SELECT rustdrive_advance_sequence('relationship_outbox', 'id', 5)",
+            "42501",
+        ),
+        (
+            "SELECT rustdrive_advance_sequence('events', 'kind', 5)",
+            "42501",
+        ),
+        (
+            "SELECT rustdrive_advance_sequence('events', 'seq', 9223372036854775807)",
+            "22023",
+        ),
+    ] {
+        assert_eq!(sqlstate(&mut api, sql).await, Some(code.into()), "{sql}");
+    }
+    let advanced = "SELECT rustdrive_advance_sequence('events', 'seq', 1000)";
+    assert_eq!(sqlstate(&mut api, advanced).await, None);
+    let last: i64 = sqlx::query_scalar("SELECT pg_sequence_last_value('events_seq_seq')")
+        .fetch_one(s0.pool())
         .await
-        .err()?;
-    err.as_database_error()
-        .and_then(sqlx::error::DatabaseError::code)
-        .map(std::borrow::Cow::into_owned)
+        .unwrap();
+    assert_eq!(last, 1000);
 }

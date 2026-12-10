@@ -1,6 +1,8 @@
 //! Shared by the tenant-move tests (`move_manifest.rs`, `tenant_copy.rs`, `departed_purge.rs`):
 //! fresh shard databases, the mover over them with the production roles, and a tenant seeded
-//! with a row in every table a move copies (the isolation-sweep seed, in SQL).
+//! with a row in every table a move copies. The seed is written here in SQL, not taken from
+//! the isolation sweep (W2-ISOLATION, a sibling stream); `empty_tables` asserts it covers every
+//! copied table, so a table added without a seed row fails `tenant_copy.rs`.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a superuser: the tests switch to the group roles
 //! `rustdrive_api` and `rustdrive_audit_writer` with `SET ROLE`); the tests skip without it.
@@ -156,12 +158,17 @@ pub async fn execute(db: &Database, sql: &str) {
         .unwrap();
 }
 
-/// Sets `tenant`'s residency on `db` (inserting it when missing), optionally `ago` back.
+/// Sets `tenant`'s residency on `db` (inserting it when missing), optionally `ago` back, as
+/// the schema owner, whom migration 1121's transition rules do not bind: a `departed` tenant
+/// left `ago` ago.
 pub async fn set_residency(db: &Database, tenant: TenantId, state: &str, ago: Duration) {
     sqlx::query(
         "INSERT INTO tenant_residency (tenant_id, state, changed_at)
          VALUES ($1, $2, now() - make_interval(secs => $3))
-         ON CONFLICT (tenant_id) DO UPDATE SET state = $2, changed_at = EXCLUDED.changed_at",
+         ON CONFLICT (tenant_id) DO UPDATE
+         SET state = $2, changed_at = EXCLUDED.changed_at,
+             departed_at = CASE WHEN $2 = 'departed' THEN EXCLUDED.changed_at
+                                ELSE tenant_residency.departed_at END",
     )
     .bind(tenant.as_uuid())
     .bind(state)
@@ -169,6 +176,25 @@ pub async fn set_residency(db: &Database, tenant: TenantId, state: &str, ago: Du
     .execute(db.pool())
     .await
     .unwrap();
+}
+
+/// A connection to `db` acting as `rustdrive_api`, as the API and worker nodes do. Detached
+/// from the pool, so the role never leaks into another test query.
+pub async fn api_conn(db: &Database) -> PgConnection {
+    let mut conn = db.pool().acquire().await.unwrap().detach();
+    conn.execute("SET ROLE rustdrive_api").await.unwrap();
+    conn
+}
+
+/// The SQLSTATE `sql` fails with on `conn`, `None` when it succeeds.
+pub async fn sqlstate(conn: &mut PgConnection, sql: &str) -> Option<String> {
+    let err = sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+        .execute(conn)
+        .await
+        .err()?;
+    err.as_database_error()
+        .and_then(sqlx::error::DatabaseError::code)
+        .map(std::borrow::Cow::into_owned)
 }
 
 /// How many rows of `tenant` `table` holds on `db`.
