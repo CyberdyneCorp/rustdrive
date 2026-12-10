@@ -159,9 +159,10 @@ pub fn export_metrics(runner: &JobRunner, db: &Database) {
 }
 
 /// Locks a shard's lock pool holds besides the registry's singletons: the departed purge
-/// (`tenants.departed_purge`), the audit writer's `audit.writer` (held by the node that leads
-/// it) and one spare.
-pub const LOCK_HEADROOM: usize = 3;
+/// (`tenants.departed_purge`), the replication janitor (`moves.replication_janitor`, with
+/// several shards), the audit writer's `audit.writer` (held by the node that leads it) and one
+/// spare.
+pub const LOCK_HEADROOM: usize = 4;
 
 /// Connections a node opens on each shard outside its pools: the event bus's `LISTEN`
 /// connection (one per process and database) and a readiness check's short-lived one.
@@ -215,7 +216,8 @@ pub fn singleton_lock(
         let key = shard_key(config, &shard.conn, "lock_connections");
         anyhow::bail!(
             "{key} = {size} is below the {registered} registered singletons plus \
-             {LOCK_HEADROOM} (departed purge, audit writer, one spare); set it to at least \
+             {LOCK_HEADROOM} (departed purge, replication janitor, audit writer, one spare); set \
+             it to at least \
              {needed}"
         );
     }

@@ -48,6 +48,7 @@ mod labels;
 mod members;
 mod metadata;
 mod metadata_schemas;
+pub mod migrate_guard;
 mod nodes;
 mod object_keys;
 mod outbox;

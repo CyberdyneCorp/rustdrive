@@ -6,7 +6,10 @@
 //! credential (`database.shards.<id>.audit_url`, else its `url`). A worker shares one mover, over
 //! the node's shard pools, between the `tenants.mover` catalog singleton (on a node with more
 //! than one shard; [`WorkerMoves::catalog_runtime`]) and the `tenants.departed_purge`
-//! singleton of each shard it serves ([`WorkerMoves::departed_purge`]).
+//! singleton of each shard it serves ([`WorkerMoves::departed_purge`]); with more than one
+//! shard, also each served shard's `moves.replication_janitor` (phase 9, L11;
+//! [`WorkerMoves::replication_janitor`]), over the moves' replicator and catalog.
+//! `rustdrive migrate --abort-online-moves` aborts moves through [`online_move_abort`] (L9).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,11 +19,13 @@ use anyhow::{Context as _, anyhow};
 use rustdrive_application::jobs::SingletonTask;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
+use rustdrive_application::ports::tenant_moves::MoveStore;
 use rustdrive_application::ports::tenant_replicator::TenantReplicator;
 use rustdrive_application::tenancy::departed_purge::DepartedPurge;
 use rustdrive_application::tenancy::moves::{
     MoveDeps, MoveSettings, MoverTask, OnlineSettings, TenantMoves,
 };
+use rustdrive_application::tenancy::replication_janitor::{OnlineMoveAbort, ReplicationJanitor};
 use rustdrive_domain::shard::ShardId;
 use rustdrive_postgres::catalog::{CatalogDb, PgMoveStore, PgShardMoveControl, PgTenantDirectory};
 use rustdrive_postgres::moves::{
@@ -121,21 +126,47 @@ pub fn shard_pools(config: &Config) -> anyhow::Result<BTreeMap<ShardId, Database
 
 /// The move use cases over the configured catalog and shards.
 pub fn tenant_moves(config: &Config) -> anyhow::Result<TenantMoves> {
+    Ok(cli_moves(config)?.0)
+}
+
+/// The move use cases, with their catalog store and replicator.
+fn cli_moves(config: &Config) -> anyhow::Result<(TenantMoves, MoveDeps)> {
     let catalog = catalog(config)?;
     let shards = shard_pools(config)?;
     let mover = Arc::new(tenant_mover(config, &shards)?);
-    moves_over(config, &catalog, shards, mover)
+    let deps = deps_over(config, &catalog, shards, mover)?;
+    Ok((
+        TenantMoves::new(deps.clone(), settings(&config.moves)),
+        deps,
+    ))
 }
 
-/// The move use cases over `catalog` and `shards`, copying with `mover`.
-fn moves_over(
+/// How long `rustdrive migrate --abort-online-moves` waits for one move to abort.
+pub const ABORT_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// `rustdrive migrate --abort-online-moves` (L9): aborts the online moves each shard records
+/// through the move state machine, leasing them as a `migrate` owner of this process.
+pub fn online_move_abort(config: &Config) -> anyhow::Result<OnlineMoveAbort> {
+    let (moves, deps) = cli_moves(config)?;
+    let runner = moves.mover(TenantMoves::owner_id("migrate"));
+    Ok(OnlineMoveAbort::new(
+        deps.replicator,
+        deps.store,
+        runner,
+        moves.settings().poll,
+        ABORT_TIMEOUT,
+    ))
+}
+
+/// What a move talks to over `catalog` and `shards`, copying with `mover`.
+fn deps_over(
     config: &Config,
     catalog: &CatalogDb,
     shards: BTreeMap<ShardId, Database>,
     mover: Arc<PgTenantMover>,
-) -> anyhow::Result<TenantMoves> {
+) -> anyhow::Result<MoveDeps> {
     let ids = Arc::new(UuidV7Ids);
-    let deps = MoveDeps {
+    Ok(MoveDeps {
         directory: Arc::new(PgTenantDirectory::new(catalog, ids.clone())),
         store: Arc::new(PgMoveStore::new(catalog)),
         control: Arc::new(control(config, shards)),
@@ -143,8 +174,7 @@ fn moves_over(
         replicator: replicator(config)?,
         clock: Arc::new(SystemClock),
         ids,
-    };
-    Ok(TenantMoves::new(deps, settings(&config.moves)))
+    })
 }
 
 /// The move's statements on `shards`. Without a graph no relay delivers the relationship
@@ -163,6 +193,11 @@ pub struct WorkerMoves {
     moves: TenantMoves,
     mover: Arc<PgTenantMover>,
     batch_rows: u32,
+    /// The moves' replicator and catalog store, for the janitors.
+    replicator: Arc<dyn TenantReplicator>,
+    store: Arc<dyn MoveStore>,
+    /// More than one shard: tenants move, so replication objects can be left.
+    sharded: bool,
 }
 
 impl std::fmt::Debug for WorkerMoves {
@@ -180,11 +215,27 @@ impl WorkerMoves {
             .map(|shard| (shard.id().clone(), shard.db.clone()))
             .collect();
         let copier = Arc::new(tenant_mover(config, &pools)?);
-        let moves = moves_over(config, shards.catalog_db(), pools, copier.clone())?;
+        let deps = deps_over(config, shards.catalog_db(), pools, copier.clone())?;
         Ok(Self {
-            moves,
+            replicator: deps.replicator.clone(),
+            store: deps.store.clone(),
+            moves: TenantMoves::new(deps, settings(&config.moves)),
             mover: copier,
             batch_rows: config.moves.copy_batch_rows,
+            sharded: shards.catalog().is_some(),
+        })
+    }
+
+    /// The `moves.replication_janitor` singleton of `shard` (L11), to run on that shard's
+    /// lock. `None` on a node with one shard, where no tenant moves.
+    pub fn replication_janitor(&self, shard: &ShardId) -> Option<Arc<dyn SingletonTask>> {
+        self.sharded.then(|| {
+            Arc::new(ReplicationJanitor::new(
+                self.replicator.clone(),
+                self.store.clone(),
+                Arc::new(SystemClock),
+                shard.clone(),
+            )) as Arc<dyn SingletonTask>
         })
     }
 
@@ -379,8 +430,9 @@ mod tests {
         config
     }
 
-    /// A worker runs `tenants.mover` on the catalog's lock only where a tenant has another
-    /// shard to move to, and a departed purge bound to each shard it serves (T11, T18).
+    /// A worker runs `tenants.mover` on the catalog's lock and a replication janitor per shard
+    /// only where a tenant has another shard to move to, and a departed purge bound to each
+    /// shard it serves (T11, T18, L11).
     #[tokio::test]
     async fn a_worker_runs_the_mover_with_several_shards_and_a_purge_per_shard() {
         let config = sharded(&["s0"]);
@@ -388,6 +440,8 @@ mod tests {
         let moves = WorkerMoves::new(&config, &shards).unwrap();
         let none = moves.catalog_runtime(&config, &shards, "w1").unwrap();
         assert!(none.is_none(), "one shard: nothing to move");
+        let janitor = moves.replication_janitor(&ShardId::single());
+        assert!(janitor.is_none(), "one shard: no replication");
         assert_eq!(
             moves.departed_purge(&ShardId::single()).name(),
             DepartedPurge::NAME
@@ -404,6 +458,8 @@ mod tests {
             .map(|t| t.name().to_owned())
             .collect();
         assert_eq!(names, [MoverTask::NAME]);
+        let janitor = moves.replication_janitor(&ShardId::single()).unwrap();
+        assert_eq!(janitor.name(), ReplicationJanitor::NAME);
         assert_eq!(mover_task(&moves.moves, "w1").interval(), MOVER_INTERVAL);
     }
 }

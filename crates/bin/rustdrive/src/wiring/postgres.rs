@@ -488,14 +488,19 @@ where
     done.into_values().collect()
 }
 
+/// Migrates one shard under its schema lock, refused while it takes part in an online move
+/// (phase 9, L9: `rustdrive_postgres::migrate_guard`).
 async fn migrate_shard(conn: &ShardConnection) -> Result<Vec<i64>, String> {
     let db = Database::connect_lazy(&DbSettings {
         url: conn.url.expose_secret().to_owned(),
-        // sqlx migrates on one connection; the second checks the schema.
+        // sqlx migrates on the connection holding the schema lock; the second checks the
+        // schema.
         max_connections: 2,
     })
     .map_err(|e| e.to_string())?;
-    db.migrate().await.map_err(|e| e.to_string())
+    rustdrive_postgres::migrate_guard::migrate_shard(&db)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Logs each database's outcome, with the report line (`schema is current; nothing applied`).

@@ -474,8 +474,8 @@ fn shard_runtimes(
     Ok(runtimes)
 }
 
-/// `shard`'s job runner, singleton locks, audit chain writer and departed purge, and its lock
-/// pool (for the pool metrics). The catalog's ports use the process's pool `catalog`.
+/// `shard`'s job runner, singleton locks, audit chain writer, departed purge and (with several
+/// shards) replication janitor, and its lock pool (for the pool metrics). The catalog's ports use the process's pool `catalog`.
 fn shard_runtime(
     config: &Config,
     shard: &ServedShard,
@@ -485,7 +485,9 @@ fn shard_runtime(
     let runner = wiring::jobs::runner(config, &shard.db, catalog)?.with_shard(shard.id().clone());
     let runner = Arc::new(runner);
     let purge = moves.departed_purge(shard.id());
-    // The departed purge and the audit writer are in the lock pool's headroom.
+    let janitor = moves.replication_janitor(shard.id());
+    // The departed purge, the replication janitor and the audit writer are in the lock pool's
+    // headroom.
     let registered = runner.registry().singletons().len();
     let (lock, pool) = wiring::jobs::singleton_lock(config, shard, registered)?;
     let kms = wiring::kms::kms(config);
@@ -494,13 +496,16 @@ fn shard_runtime(
             .with_context(|| format!("audit chain writer of shard {}", shard.id()))?,
         interval: Duration::from_millis(config.jobs.poll_interval_ms),
     };
-    let own = [Arc::new(writer) as Arc<dyn SingletonTask>, purge]
-        .map(|task| SingletonRunner::new(lock.clone(), task).with_shard(Some(shard.id().clone())));
+    let own: Vec<SingletonRunner> = [Arc::new(writer) as Arc<dyn SingletonTask>, purge]
+        .into_iter()
+        .chain(janitor)
+        .map(|task| SingletonRunner::new(lock.clone(), task).with_shard(Some(shard.id().clone())))
+        .collect();
     let runtime = ShardRuntime {
         shard: shard.id().clone(),
         runner,
         lock,
-        singletons: own.into(),
+        singletons: own,
     };
     Ok((runtime, pool))
 }

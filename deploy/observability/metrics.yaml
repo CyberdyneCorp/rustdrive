@@ -449,6 +449,6 @@ metrics:
     label_values:
       kind: [publication, subscription, slot]
     roles: [worker]
-    condition: the worker runs moves.replication_janitor (emitted once the owning phase-9 stream lands)
+    condition: the worker runs moves.replication_janitor on a shard (more than one shard), after its first tick
     owner: W2-SAFETY
     help: Replication objects the janitor found on the shard without a running online move
