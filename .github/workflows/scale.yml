@@ -28,7 +28,7 @@ name: Scale
 #
 #   4. shard_down (loadtest/chaos/shard_down.sh): s1's PostgreSQL is killed and restarted under
 #      the s0 organization's mixed load: s0's errors stay within 0.1%, the s1 organization gets
-#      503 shard_unavailable within 3 s and reads again within 30 s of s1 being ready;
+#      503 shard_unavailable within 3.5 s and reads again within 30 s of s1 being ready;
 #   5. move_under_load (loadtest/chaos/move_under_load.sh): the s0 organization moves to s1
 #      under the mixed load of both and the upload ledger: no lost upload, exactly-once
 #      webhooks, audit verify for every tenant on its shard, fenced 503s retried (not failures),

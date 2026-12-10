@@ -12,7 +12,7 @@
 # CHAOS_SHARD_WATCH_SECONDS (45) after the pod is ready. verdict.py shard-down then checks:
 #
 # - the s0 tenant's 5xx answers and unanswered requests stay within 0.1% of its requests;
-# - the s1 tenant gets 503 `shard_unavailable` within 3 s of the shard going down, and nothing
+# - the s1 tenant gets 503 `shard_unavailable` within 3.5 s of the shard going down (the 3 s acquire timeout plus request overhead), and nothing
 #   but a 200 or a retryable 503 from then on (never a denial or a hang: authorization does not
 #   fail open);
 # - its reads succeed again within 30 s of the shard's pod turning Ready.

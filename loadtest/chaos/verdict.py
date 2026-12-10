@@ -29,7 +29,7 @@
 - `shard-down` (phase 8, shard_down.sh): while shard s1 is down from `--down-at` until it is
   ready again at `--up-at` (Unix seconds; the pod's Ready transition), the s0 tenants' mixed load
   stays within the 0.1% error budget; the s1 organization's probe (probe.py) gets 503
-  `shard_unavailable` within 3 s of the shard going down, counted from the sending of the first
+  `shard_unavailable` within 3.5 s of the shard going down, counted from the sending of the first
   probe answered after `--down-at` that did not succeed (the kubectl calls that stop the shard
   take a moment), which must itself be sent within 2 s of `--down-at`; every probe answer from
   `--down-at` on is a 200 or a retryable 503 (`shard_unavailable` or `unavailable`), never a
@@ -58,7 +58,11 @@ from common import read_jsonl, write_json  # noqa: E402
 
 DEFAULT_LIMIT = 0.001
 # W2-SCALE (phase 8): how soon a down shard's tenants must see it, and how soon they recover.
-SHARD_DOWN_DETECT_S = 3.0
+# A pod's first request to a shard that just died waits out the shard pool's 3 s acquire
+# timeout (T23) before the shard fails fast, so the limit is that timeout plus 0.5 s of request
+# overhead; a strict 3 s passed or failed depending on which pod answered first.
+SHARD_POOL_ACQUIRE_TIMEOUT_S = 3.0
+SHARD_DOWN_DETECT_S = SHARD_POOL_ACQUIRE_TIMEOUT_S + 0.5
 SHARD_DOWN_RECOVER_S = 30.0
 # How long after the kubectl call the first failing probe may be sent: a shard that is slow to
 # die must not hide time from the detection limit.

@@ -119,13 +119,22 @@ class ShardDownTest(unittest.TestCase):
         # Counted from the first probe that failed (sent at 102), not from the kubectl call.
         self.assertEqual((result["stopped_after_s"], result["detected_s"], result["recovered_s"]), (2.0, 0.1, 12.1))
 
-    def test_noticing_the_shard_later_than_3_s_fails(self):
-        def late(rows):
+    def test_a_first_request_waiting_out_the_acquire_timeout_passes(self):
+        # Run 48552617959: the first probe hit a pod still waiting on the 3 s acquire timeout.
+        def slow(rows):
             rows[4] = probe(102, 503, "shard_unavailable", took=3.02)
+
+        result = self.verdict(self.rows(slow))
+        self.assertTrue(result["checks"]["detected"])
+        self.assertEqual(result["detected_s"], 3.02)
+
+    def test_noticing_the_shard_later_than_3_5_s_fails(self):
+        def late(rows):
+            rows[4] = probe(102, 503, "shard_unavailable", took=3.6)
 
         result = self.verdict(self.rows(late))
         self.assertFalse(result["checks"]["detected"])
-        self.assertEqual(result["detected_s"], 3.02)
+        self.assertEqual(result["detected_s"], 3.6)
 
     def test_without_a_failing_probe_the_kubectl_call_is_the_start(self):
         rows = [probe(99, 200), probe(101, 200), probe(250, 200)]
@@ -164,7 +173,7 @@ class ShardDownTest(unittest.TestCase):
 
     def test_a_shard_slow_to_die_fails(self):
         # The first failing probe is sent more than 2 s after the kubectl call: that time
-        # would otherwise escape the 3 s detection limit.
+        # would otherwise escape the 3.5 s detection limit.
         def slow(rows):
             rows[3] = probe(101, 200)
             rows[4] = probe(102.5, 200)
