@@ -40,17 +40,17 @@ use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::page::PageRequest;
-use rustdrive_application::ports::shard_move_control::ShardMoveControl as _;
+use rustdrive_application::ports::shard_move_control::{MoveLease, ShardMoveControl as _};
 use rustdrive_application::ports::tenant_mover::{
     CopiedRows, PurgeProgress, TableChecksum, TenantMover,
 };
-use rustdrive_application::ports::tenant_moves::{MoveStep, TenantMove};
+use rustdrive_application::ports::tenant_moves::{MoveStep, MoveStore as _, TenantMove};
 use rustdrive_application::tenancy::moves::{MoveDeps, MoveSettings, TenantMoves};
 use rustdrive_application::usecases::drives::list_drives;
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::usecases::tree::{CreateFolder, create_folder};
-use rustdrive_application::{AppError, RequestContext, Services, Settings};
-use rustdrive_domain::shard::{Shard, ShardId};
+use rustdrive_application::{AppError, ErrorCode, RequestContext, Services, Settings};
+use rustdrive_domain::shard::{PlacementEpoch, PlacementState, Shard, ShardId};
 use rustdrive_domain::{OrgId, Role, Scope, SubjectId, TenantId};
 use rustdrive_postgres::catalog::{CatalogDb, PgMoveStore, PgShardMoveControl, PgTenantDirectory};
 use rustdrive_postgres::{Database, DbSettings, PgAuditLog, PgAuthz, PgRateLimiter, PgUnitOfWork};
@@ -313,12 +313,28 @@ async fn the_fence_waits_for_the_tenant_then_keeps_reads_and_refuses_writes() {
         .await
         .unwrap();
     let short = Duration::from_millis(200);
-    assert!(!control.fence(&s0(), a, short).await.unwrap());
+    let first = PlacementEpoch::FIRST;
+    assert!(
+        !control
+            .fence(&s0(), a, first, short, &Lease(true))
+            .await
+            .unwrap()
+    );
     // B's transactions never wait on A's fence.
     assert_eq!(sqlstate(gated(pool, b, WRITE).await), None);
     in_flight.commit().await.unwrap();
-    assert!(control.fence(&s0(), a, short).await.unwrap());
-    assert!(control.fence(&s0(), a, short).await.unwrap(), "idempotent");
+    // A node that lost its lease fences nothing.
+    let lost = control.fence(&s0(), a, first, short, &Lease(false)).await;
+    assert_eq!(lost.unwrap_err().code(), ErrorCode::Conflict);
+    assert_eq!(shards.residency(&s0(), a).await, Some(("active".into(), 1)));
+    assert!(
+        control
+            .fence(&s0(), a, first, short, &Lease(true))
+            .await
+            .unwrap()
+    );
+    let again = control.fence(&s0(), a, first, short, &Lease(true)).await;
+    assert!(again.unwrap(), "idempotent");
 
     assert_eq!(sqlstate(gated(pool, a, READ).await), None, "reads proceed");
     assert_eq!(
@@ -332,8 +348,114 @@ async fn the_fence_waits_for_the_tenant_then_keeps_reads_and_refuses_writes() {
         "B is unaffected"
     );
 
-    control.unfence(&s0(), a).await.unwrap();
+    // Nor does it unfence: the tenant stays fenced for the node that holds the move.
+    let lost = control.unfence(&s0(), a, first, &Lease(false)).await;
+    assert_eq!(lost.unwrap_err().code(), ErrorCode::Conflict);
+    assert_eq!(shards.residency(&s0(), a).await, Some(("fenced".into(), 1)));
+    // An unfence for another epoch (another move) is refused too.
+    let other = control
+        .unfence(&s0(), a, PlacementEpoch(2), &Lease(true))
+        .await;
+    assert_eq!(other.unwrap_err().code(), ErrorCode::Conflict);
+
+    control
+        .unfence(&s0(), a, first, &Lease(true))
+        .await
+        .unwrap();
     assert_eq!(sqlstate(gated(pool, a, WRITE).await), None);
+}
+
+/// A [`MoveLease`] that is held (`true`) or lost.
+struct Lease(bool);
+
+#[async_trait]
+impl MoveLease for Lease {
+    async fn renew(&self) -> Result<bool, AppError> {
+        Ok(self.0)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_placement_write_needs_the_move_lease_in_its_transaction() {
+    let Some(shards) = TwoShards::new().await else {
+        return;
+    };
+    let a = shards.tenant("org-a").await.tenant;
+    let moves = shards.moves(shards.json_mover().await, settings());
+    let started = moves
+        .start(&OrgId::new("org-a"), &s1(), false, "test")
+        .await
+        .unwrap();
+    let claimed = moves
+        .mover("node-a")
+        .claim(Some(started.id))
+        .await
+        .unwrap()
+        .unwrap();
+    let store = PgMoveStore::new(&shards.catalog);
+    let moving = (s0(), PlacementEpoch::FIRST, PlacementState::Moving);
+    let write = |owner: &'static str| {
+        let (store, m, moving) = (store.clone(), claimed.clone(), moving.clone());
+        async move {
+            store
+                .set_placement(&m, owner, &moving.0, moving.1, moving.2)
+                .await
+        }
+    };
+    assert!(!write("node-b").await.unwrap(), "not the lease holder");
+    assert_eq!(shards.placement(a).await, ("s0".into(), 1, "active".into()));
+    assert!(write("node-a").await.unwrap());
+    assert!(write("node-a").await.unwrap(), "idempotent");
+    assert_eq!(shards.placement(a).await, ("s0".into(), 1, "moving".into()));
+
+    // Once the lease expired, its former holder writes nothing.
+    sqlx::query(
+        "UPDATE rustdrive_catalog.tenant_moves SET lease_until = now() - interval '1 second'
+         WHERE id = $1",
+    )
+    .bind(started.id.0)
+    .execute(shards.s0.pool())
+    .await
+    .unwrap();
+    let back = store
+        .set_placement(
+            &claimed,
+            "node-a",
+            &s0(),
+            PlacementEpoch::FIRST,
+            PlacementState::Active,
+        )
+        .await
+        .unwrap();
+    assert!(!back);
+    assert_eq!(shards.placement(a).await, ("s0".into(), 1, "moving".into()));
+
+    // A placement that another move changed is never overwritten.
+    let claimed = moves
+        .mover("node-c")
+        .claim(Some(started.id))
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query(
+        "UPDATE rustdrive_catalog.tenant_placements SET shard_id = 's1', epoch = 2
+         WHERE tenant_id = $1",
+    )
+    .bind(a.as_uuid())
+    .execute(shards.s0.pool())
+    .await
+    .unwrap();
+    let err = store
+        .set_placement(
+            &claimed,
+            "node-c",
+            &s0(),
+            PlacementEpoch::FIRST,
+            PlacementState::Active,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -646,19 +768,22 @@ async fn admin_tenant_move_runs_reports_and_aborts_a_move() {
         text(&out)
     );
 
-    // This build copies nothing yet (W2-MOVE-COPY): the move fences, drains, then aborts at
-    // the copy and gives the tenant back to s0.
+    // This build copies nothing yet (W2-MOVE-COPY): the move is refused before anything is
+    // recorded or fenced.
     let out = cli(&shards, &["move", "--org", "org-a", "--to", "s1"]);
     assert!(!out.status.success(), "{}", text(&out));
     let shown = text(&out);
-    assert!(shown.contains("step: aborted"), "{shown}");
-    assert!(shown.contains("PgTenantMover"), "{shown}");
-    assert!(shown.contains("the tenant stays on s0"), "{shown}");
+    assert!(shown.contains("not available in this build"), "{shown}");
     assert_eq!(shards.residency(&s0(), a).await, Some(("active".into(), 1)));
+    assert_eq!(shards.residency(&s1(), a).await, None);
     assert_eq!(shards.placement(a).await, ("s0".into(), 1, "active".into()));
 
     let out = cli(&shards, &["move-status", "--org", "org-a"]);
-    assert!(text(&out).contains("step: aborted"), "{}", text(&out));
+    assert!(
+        text(&out).contains("org-a has never moved"),
+        "{}",
+        text(&out)
+    );
     let out = cli(&shards, &["move-abort", "--org", "org-a"]);
     assert!(!out.status.success(), "nothing to abort");
 

@@ -74,6 +74,9 @@ pub struct MoveSettings {
     pub fence_attempts: u32,
     /// The pause between two drain checks.
     pub poll: Duration,
+    /// How long a move whose step failed (a cut-over or an abort that keeps failing, say on
+    /// an unreachable shard) waits before it is claimable again.
+    pub retry_after: Duration,
 }
 
 impl Default for MoveSettings {
@@ -87,6 +90,7 @@ impl Default for MoveSettings {
             fence_lock_timeout: Duration::from_secs(10),
             fence_attempts: 3,
             poll: Duration::from_secs(1),
+            retry_after: Duration::from_secs(30),
         }
     }
 }

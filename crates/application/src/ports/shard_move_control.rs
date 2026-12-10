@@ -7,6 +7,13 @@
 //! Every call is idempotent for its arguments, so a mover that resumes a step repeats it
 //! safely. Unreachable shards answer 503 `shard_unavailable`; a residency that does not allow
 //! the transition answers 409 `conflict` and changes nothing.
+//!
+//! Every residency write takes the move's [`MoveLease`]: it locks the tenant's residency row,
+//! renews the lease while the row is locked, and writes only if the lease is still held. A node
+//! whose lease ran out (a stall longer than the lease) therefore writes nothing, and a node
+//! that took the move over waits for any write still in flight before its own: residency
+//! writes of one tenant are serialized in lease order, so a stale node can never undo a later
+//! move's fence or import.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -60,6 +67,19 @@ pub struct MovedFacts {
     pub epoch: PlacementEpoch,
 }
 
+/// The lease of the move a residency write belongs to.
+#[async_trait]
+pub trait MoveLease: Send + Sync {
+    /// Renews the lease; `false` when the caller no longer holds it. A write whose renewal
+    /// answers `false` changes nothing and fails (409 `conflict`).
+    async fn renew(&self) -> Result<bool, AppError>;
+}
+
+/// The error of a residency write refused because the move's lease was lost.
+pub fn lease_lost() -> AppError {
+    AppError::conflict("the move's lease was lost: another node runs it now")
+}
+
 #[async_trait]
 pub trait ShardMoveControl: Send + Sync + fmt::Debug {
     /// The shard's applied migration versions: a move needs equal sets on both shards, or the
@@ -80,21 +100,32 @@ pub trait ShardMoveControl: Send + Sync + fmt::Debug {
         shard: &ShardId,
         tenant: TenantId,
         epoch: PlacementEpoch,
+        lease: &dyn MoveLease,
     ) -> Result<(), AppError>;
 
     /// Source `fenced` (T5): takes the tenant's gate lock exclusively, waiting at most
     /// `lock_timeout` for its in-flight transactions, flips the residency and releases the
     /// lock. `false` when the lock was not granted in time (nothing changed). `true` when the
-    /// tenant is fenced, also when it already was. 409 unless it is `active` or `fenced`.
+    /// tenant is fenced, also when it already was. 409 unless it is `active` or `fenced` at
+    /// `epoch`.
     async fn fence(
         &self,
         shard: &ShardId,
         tenant: TenantId,
+        epoch: PlacementEpoch,
         lock_timeout: Duration,
+        lease: &dyn MoveLease,
     ) -> Result<bool, AppError>;
 
-    /// Source back to `active` after an abort; nothing when it is `active` already.
-    async fn unfence(&self, shard: &ShardId, tenant: TenantId) -> Result<(), AppError>;
+    /// Source back to `active` at `epoch` after an abort; nothing when it is `active` there
+    /// already. 409 unless it is `fenced` or `active` at `epoch`.
+    async fn unfence(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        epoch: PlacementEpoch,
+        lease: &dyn MoveLease,
+    ) -> Result<(), AppError>;
 
     /// What still runs for the tenant on `shard`.
     async fn drain_status(
@@ -126,11 +157,19 @@ pub trait ShardMoveControl: Send + Sync + fmt::Debug {
         shard: &ShardId,
         tenant: TenantId,
         facts: &MovedFacts,
+        lease: &dyn MoveLease,
     ) -> Result<(), AppError>;
 
-    /// Cut-over on the source: `fenced` becomes `departed`; nothing when it is `departed`
-    /// already; 409 otherwise (a source that is not fenced must not lose the tenant).
-    async fn depart(&self, shard: &ShardId, tenant: TenantId) -> Result<(), AppError>;
+    /// Cut-over on the source: `fenced` at `epoch` becomes `departed`; nothing when it is
+    /// `departed` at `epoch` already; 409 otherwise (a source that is not fenced must not lose
+    /// the tenant).
+    async fn depart(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        epoch: PlacementEpoch,
+        lease: &dyn MoveLease,
+    ) -> Result<(), AppError>;
 
     /// Abort on the destination: an import at `epoch` becomes `departed`, so the purge may
     /// delete what was copied. `true` when the tenant is departed there at `epoch` (now or
@@ -140,5 +179,6 @@ pub trait ShardMoveControl: Send + Sync + fmt::Debug {
         shard: &ShardId,
         tenant: TenantId,
         epoch: PlacementEpoch,
+        lease: &dyn MoveLease,
     ) -> Result<bool, AppError>;
 }

@@ -1,27 +1,34 @@
 //! The move state machine (T16): [`Mover`] claims a move's lease and runs its steps until the
 //! move rests (`cleanup_pending` before the retention), finishes, or the lease is lost.
 //!
-//! One step at a time: the step's function does its idempotent writes, each after re-checking
-//! the lease, and the step is recorded only while this node still holds the lease and the move
-//! is still at that step. While a step runs, the lease is renewed every third of its length; a
-//! renewal that finds the lease gone cancels the step. A node that dies leaves its step
+//! One step at a time: the step's function does its idempotent writes, each holding the lease
+//! (the catalog's placement writes check it in their own transaction, the shards' residency
+//! writes renew it while the residency row is locked, the copy renews it first), and the step
+//! is recorded only while this node still holds the lease and the move is still at that step.
+//! While a step runs, the lease is renewed every third of its length; a renewal that finds the
+//! lease gone cancels the step. A node that dies leaves its step
 //! unrecorded; after the lease expires, another node claims the move and repeats that step.
 //!
 //! Any failure before `cutting_over` aborts the move (its reason is recorded first, so the
-//! abort survives a crash too). From `cutting_over` on, failures are returned and the step is
-//! retried: cut-over is idempotent end to end.
+//! abort survives a crash too). From `cutting_over` on, and while an abort itself fails,
+//! failures are returned and the step is retried: cut-over and abort are idempotent end to end.
+//! A move whose step failed is backed off (its lease released, not claimable for
+//! `retry_after`), so the `tenants.mover` singleton goes on with the other moves.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::{self, Either};
 use rustdrive_domain::Timestamp;
+use rustdrive_domain::shard::{PlacementEpoch, PlacementState, ShardId};
 use serde_json::{Value, json};
 
 use super::{MoveDeps, MoveSettings, abort, cutover, drain, estimate, fence};
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
+use crate::ports::shard_move_control::MoveLease;
 use crate::ports::singleton_lock::SingletonGuard;
 use crate::ports::tenant_moves::{MoveId, MoveStep, StepChange, TenantMove};
 
@@ -98,6 +105,68 @@ impl Ctx<'_> {
     pub fn now(&self) -> Timestamp {
         self.deps.clock.now()
     }
+
+    /// The lease of `m` for one residency write; pass its outcome through [`Lease::check`].
+    pub fn lease<'m>(&'m self, m: &'m TenantMove) -> Lease<'m> {
+        Lease {
+            ctx: self,
+            m,
+            lost: AtomicBool::new(false),
+        }
+    }
+
+    /// Points `m`'s placement at `shard` while this node holds `m`'s lease.
+    pub async fn set_placement(
+        &self,
+        m: &TenantMove,
+        shard: &ShardId,
+        epoch: PlacementEpoch,
+        state: PlacementState,
+    ) -> Result<(), StepError> {
+        let store = &self.deps.store;
+        if store
+            .set_placement(m, self.owner, shard, epoch, state)
+            .await?
+        {
+            Ok(())
+        } else {
+            Err(StepError::LeaseLost)
+        }
+    }
+}
+
+/// [`MoveLease`] for one residency write of a step: remembers a lost lease, so the write's
+/// error becomes [`StepError::LeaseLost`].
+pub(super) struct Lease<'a> {
+    ctx: &'a Ctx<'a>,
+    m: &'a TenantMove,
+    lost: AtomicBool,
+}
+
+impl Lease<'_> {
+    /// The write's outcome as a step's: [`StepError::LeaseLost`] when the lease was gone.
+    pub fn check<T>(&self, result: Result<T, AppError>) -> Result<T, StepError> {
+        if self.lost.load(Ordering::Acquire) {
+            return Err(StepError::LeaseLost);
+        }
+        result.map_err(StepError::Failed)
+    }
+}
+
+#[async_trait]
+impl MoveLease for Lease<'_> {
+    async fn renew(&self) -> Result<bool, AppError> {
+        let (ctx, m) = (self.ctx, self.m);
+        let held = ctx
+            .deps
+            .store
+            .renew(m.id, ctx.owner, ctx.settings.lease)
+            .await?;
+        if !held {
+            self.lost.store(true, Ordering::Release);
+        }
+        Ok(held)
+    }
 }
 
 /// What one [`Mover::step`] left.
@@ -151,16 +220,34 @@ impl Mover {
 
     /// Claims move `id` (or any claimable move) and runs it until it rests or finishes;
     /// returns it then. `None` when nothing was claimable or the lease was lost on the way.
+    /// A step's error is returned after the move is backed off: its lease released, and not
+    /// claimable for `retry_after`.
     pub async fn drive(&self, id: Option<MoveId>) -> Result<Option<TenantMove>, AppError> {
-        let Some(mut current) = self.claim(id).await? else {
+        let Some(claimed) = self.claim(id).await? else {
             return Ok(None);
         };
+        match self.run(&claimed).await {
+            Err(err) => {
+                self.back_off(&claimed, &err).await?;
+                Err(err)
+            }
+            done => done,
+        }
+    }
+
+    /// Runs the move this node has claimed until it rests or finishes; `None` when the lease
+    /// was lost.
+    async fn run(&self, claimed: &TenantMove) -> Result<Option<TenantMove>, AppError> {
+        let mut current = claimed.clone();
         loop {
             match self.step(&current).await? {
                 Progress::Continue(next) => current = next,
                 Progress::Wait(pause) => {
                     tokio::time::sleep(pause).await;
-                    current = self.reread(&current).await?.unwrap_or(current);
+                    let Some(reread) = self.reread(&current).await? else {
+                        return Ok(None);
+                    };
+                    current = reread;
                 }
                 Progress::Rest(rested) => {
                     self.deps.store.release(rested.id, &self.owner).await?;
@@ -169,6 +256,18 @@ impl Mover {
                 Progress::LeaseLost => return Ok(None),
             }
         }
+    }
+
+    /// After a step of `m` failed with `err`: releases the lease and leaves the move
+    /// unclaimable for `retry_after`, so other moves run meanwhile.
+    async fn back_off(&self, m: &TenantMove, err: &AppError) -> Result<(), AppError> {
+        let retry = self.settings.retry_after;
+        tracing::warn!(
+            move_id = %m.id, tenant = %m.tenant, error = %err,
+            retry_after_seconds = retry.as_secs(), "tenant move step failed; retrying later"
+        );
+        let until = self.deps.clock.now() + retry;
+        self.deps.store.defer(m.id, &self.owner, until).await
     }
 
     /// Runs one step of `m`, which this node has claimed.
@@ -336,6 +435,9 @@ async fn planned(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
 async fn copy(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     let mover = &ctx.deps.mover;
     for table in mover.tables() {
+        if let Some(reason) = fence::over_budget(ctx, m) {
+            return Ok(Outcome::abort(reason));
+        }
         ctx.hold(m).await?;
         mover.copy_table(&m.from, &m.to, m.tenant, &table).await?;
     }
@@ -348,10 +450,14 @@ async fn copy(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
 }
 
 /// `verifying`: every table's count and checksum, and the audit chain's head, equal on both
-/// shards. A mismatch aborts with the report, which names each table that differs.
+/// shards. A mismatch aborts with the report, which names each table that differs; so does
+/// the fenced-time budget, checked before each table.
 async fn verify(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     let (deps, mut tables, mut differ) = (ctx.deps, Vec::new(), Vec::new());
     for table in deps.mover.tables() {
+        if let Some(reason) = fence::over_budget(ctx, m) {
+            return Ok(Outcome::abort(reason));
+        }
         let source = deps.mover.checksum(&m.from, m.tenant, &table).await?;
         let copied = deps.mover.checksum(&m.to, m.tenant, &table).await?;
         let matches = source == copied;
@@ -437,8 +543,13 @@ impl SingletonTask for MoverTask {
     async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
         self.mover.report().await?;
         while guard.still_held().await {
-            if self.mover.drive(None).await?.is_none() {
+            let Some(claimed) = self.mover.claim(None).await? else {
                 break;
+            };
+            // A move whose step failed is backed off (and logged), so the next claim finds
+            // another move; only a catalog that cannot record the back-off ends the tick.
+            if let Err(err) = self.mover.run(&claimed).await {
+                self.mover.back_off(&claimed, &err).await?;
             }
         }
         self.mover.report().await

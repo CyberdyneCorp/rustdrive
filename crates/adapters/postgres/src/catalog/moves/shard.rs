@@ -1,7 +1,10 @@
 //! [`PgShardMoveControl`]: a move's statements on the shards (T5, T16) over the shards' pools.
 //!
-//! Residency transitions are single conditional statements on `tenant_residency` (1105), so a
-//! repeated call finds the row already where it should be and changes nothing. The fence
+//! Every residency write is one transaction on `tenant_residency` (1105): it locks the tenant's
+//! row (`FOR UPDATE`), renews the move's lease while holding it, and only then checks the
+//! state and writes. A node whose lease ran out writes nothing; a node that took the move over
+//! waits on the row for a write still in flight, so writes of one tenant land in lease order.
+//! A repeated call finds the row already where it should be and changes nothing. The fence
 //! takes the gate lock of 1106 exclusively inside its transaction (`pg_advisory_xact_lock`),
 //! under a transaction-local `lock_timeout`: it waits for the tenant's in-flight gated
 //! transactions, which hold the lock shared, flips the row and releases at commit.
@@ -12,11 +15,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::audit_log::ChainHead;
-use rustdrive_application::ports::shard_move_control::{DrainStatus, MovedFacts, ShardMoveControl};
+use rustdrive_application::ports::shard_move_control::{
+    DrainStatus, MoveLease, MovedFacts, ShardMoveControl, lease_lost,
+};
 use rustdrive_domain::shard::{PlacementEpoch, Residency, ShardId};
 use rustdrive_domain::{EventKind, TenantId};
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use crate::Database;
 use crate::error::db_err;
@@ -82,16 +87,19 @@ fn timeout_ms(timeout: Duration) -> String {
     timeout.as_millis().max(1).to_string()
 }
 
-async fn residency_on(
-    pool: &PgPool,
-    tenant: TenantId,
-) -> Result<Option<(Residency, PlacementEpoch)>, AppError> {
+async fn residency_on(pool: &PgPool, tenant: TenantId) -> Result<Found, AppError> {
     let row: Option<(String, i64)> =
         sqlx::query_as("SELECT state, epoch FROM tenant_residency WHERE tenant_id = $1")
             .bind(tenant.as_uuid())
             .fetch_optional(pool)
             .await
             .map_err(shard_err)?;
+    parse_residency(row)
+}
+
+type Found = Option<(Residency, PlacementEpoch)>;
+
+fn parse_residency(row: Option<(String, i64)>) -> Result<Found, AppError> {
     row.map(|(state, epoch)| {
         let state = Residency::parse(&state)
             .ok_or_else(|| AppError::internal(format!("unknown residency {state:?}")))?;
@@ -100,28 +108,48 @@ async fn residency_on(
     .transpose()
 }
 
-/// Moves `tenant`'s residency on `pool` to `to` when it is in one of `from` (and at `epoch`
-/// when given). Whether a row changed.
-async fn transition(
+/// Opens a transaction on `pool` holding `tenant`'s residency row, after renewing `lease`
+/// while it is locked; the residency as locked. Lost lease: 409, nothing written.
+async fn locked(
     pool: &PgPool,
     tenant: TenantId,
-    from: &[Residency],
+    lease: &dyn MoveLease,
+) -> Result<(Transaction<'static, Postgres>, Found), AppError> {
+    let mut tx = pool.begin().await.map_err(shard_err)?;
+    let found = lock_row(&mut tx, tenant, lease).await?;
+    Ok((tx, found))
+}
+
+async fn lock_row(
+    conn: &mut PgConnection,
+    tenant: TenantId,
+    lease: &dyn MoveLease,
+) -> Result<Found, AppError> {
+    let row: Option<(String, i64)> =
+        sqlx::query_as("SELECT state, epoch FROM tenant_residency WHERE tenant_id = $1 FOR UPDATE")
+            .bind(tenant.as_uuid())
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(shard_err)?;
+    if !lease.renew().await? {
+        return Err(lease_lost());
+    }
+    parse_residency(row)
+}
+
+/// Sets the locked residency of `tenant` to `to`, and commits.
+async fn set_state(
+    mut tx: Transaction<'static, Postgres>,
+    tenant: TenantId,
     to: Residency,
-    epoch: Option<PlacementEpoch>,
-) -> Result<bool, AppError> {
-    let from: Vec<&str> = from.iter().map(|r| r.as_str()).collect();
-    let done = sqlx::query(
-        "UPDATE tenant_residency SET state = $3, changed_at = now()
-         WHERE tenant_id = $1 AND state = ANY($2) AND ($4::bigint IS NULL OR epoch = $4)",
-    )
-    .bind(tenant.as_uuid())
-    .bind(&from)
-    .bind(to.as_str())
-    .bind(epoch.map(|e| e.0))
-    .execute(pool)
-    .await
-    .map_err(shard_err)?;
-    Ok(done.rows_affected() == 1)
+) -> Result<(), AppError> {
+    sqlx::query("UPDATE tenant_residency SET state = $2, changed_at = now() WHERE tenant_id = $1")
+        .bind(tenant.as_uuid())
+        .bind(to.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(shard_err)?;
+    tx.commit().await.map_err(shard_err)
 }
 
 #[async_trait]
@@ -148,35 +176,37 @@ impl ShardMoveControl for PgShardMoveControl {
         shard: &ShardId,
         tenant: TenantId,
         epoch: PlacementEpoch,
+        lease: &dyn MoveLease,
     ) -> Result<(), AppError> {
-        let pool = self.pool(shard)?;
-        let set: Option<i64> = sqlx::query_scalar(
+        let (mut tx, found) = locked(self.pool(shard)?, tenant, lease).await?;
+        match found {
+            Some((Residency::Importing, e)) if e == epoch => return Ok(()),
+            None | Some((Residency::Importing | Residency::Departed, _)) => {}
+            found => return Err(not_allowed("import the tenant", shard, found)),
+        }
+        // No row to lock yet: a concurrent insert lands first, and the guard keeps it if it
+        // is no longer an import.
+        sqlx::query(
             "INSERT INTO tenant_residency (tenant_id, state, epoch) VALUES ($1, 'importing', $2)
              ON CONFLICT (tenant_id) DO UPDATE
              SET state = 'importing', epoch = $2, changed_at = now()
-             WHERE tenant_residency.state IN ('importing', 'departed')
-             RETURNING epoch",
+             WHERE tenant_residency.state IN ('importing', 'departed')",
         )
         .bind(tenant.as_uuid())
         .bind(epoch.0)
-        .fetch_optional(pool)
+        .execute(&mut *tx)
         .await
         .map_err(shard_err)?;
-        match set {
-            Some(_) => Ok(()),
-            None => Err(not_allowed(
-                "import the tenant",
-                shard,
-                residency_on(pool, tenant).await?,
-            )),
-        }
+        tx.commit().await.map_err(shard_err)
     }
 
     async fn fence(
         &self,
         shard: &ShardId,
         tenant: TenantId,
+        epoch: PlacementEpoch,
         lock_timeout: Duration,
+        lease: &dyn MoveLease,
     ) -> Result<bool, AppError> {
         let pool = self.pool(shard)?;
         let mut tx = pool.begin().await.map_err(shard_err)?;
@@ -194,30 +224,31 @@ impl ShardMoveControl for PgShardMoveControl {
             Err(err) if is_lock_timeout(&err) => return Ok(false),
             other => other.map_err(shard_err)?,
         };
-        let fenced: Option<String> = sqlx::query_scalar(
-            "UPDATE tenant_residency SET state = 'fenced', changed_at = now()
-             WHERE tenant_id = $1 AND state IN ('active', 'fenced')
-             RETURNING state",
-        )
-        .bind(tenant.as_uuid())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(shard_err)?;
-        tx.commit().await.map_err(shard_err)?;
-        match fenced {
-            Some(_) => Ok(true),
-            None => Err(not_allowed(
-                "fence the tenant",
-                shard,
-                residency_on(pool, tenant).await?,
-            )),
+        match lock_row(&mut tx, tenant, lease).await? {
+            Some((Residency::Fenced, e)) if e == epoch => Ok(true),
+            Some((Residency::Active, e)) if e == epoch => {
+                set_state(tx, tenant, Residency::Fenced).await?;
+                Ok(true)
+            }
+            found => Err(not_allowed("fence the tenant", shard, found)),
         }
     }
 
-    async fn unfence(&self, shard: &ShardId, tenant: TenantId) -> Result<(), AppError> {
-        let pool = self.pool(shard)?;
-        transition(pool, tenant, &[Residency::Fenced], Residency::Active, None).await?;
-        Ok(())
+    async fn unfence(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        epoch: PlacementEpoch,
+        lease: &dyn MoveLease,
+    ) -> Result<(), AppError> {
+        let (tx, found) = locked(self.pool(shard)?, tenant, lease).await?;
+        match found {
+            Some((Residency::Active, e)) if e == epoch => Ok(()),
+            Some((Residency::Fenced, e)) if e == epoch => {
+                set_state(tx, tenant, Residency::Active).await
+            }
+            found => Err(not_allowed("unfence the tenant", shard, found)),
+        }
     }
 
     async fn drain_status(
@@ -293,59 +324,54 @@ impl ShardMoveControl for PgShardMoveControl {
         shard: &ShardId,
         tenant: TenantId,
         facts: &MovedFacts,
+        lease: &dyn MoveLease,
     ) -> Result<(), AppError> {
-        let pool = self.pool(shard)?;
-        let mut tx = pool.begin().await.map_err(shard_err)?;
-        let activated = sqlx::query(
-            "UPDATE tenant_residency SET state = 'active', changed_at = now()
-             WHERE tenant_id = $1 AND state = 'importing' AND epoch = $2",
+        let (mut tx, found) = locked(self.pool(shard)?, tenant, lease).await?;
+        match found {
+            // The event was written when it became active.
+            Some((Residency::Active, e)) if e == facts.epoch => return Ok(()),
+            Some((Residency::Importing, e)) if e == facts.epoch => {}
+            found => return Err(not_allowed("activate the tenant", shard, found)),
+        }
+        sqlx::query(
+            "UPDATE tenant_residency SET state = 'active', changed_at = now() WHERE tenant_id = $1",
         )
         .bind(tenant.as_uuid())
-        .bind(facts.epoch.0)
         .execute(&mut *tx)
         .await
         .map_err(shard_err)?;
-        if activated.rows_affected() == 1 {
-            // Appended last, as every event is; audited, so the destination's audit writer
-            // chains it after every copied entry.
-            let payload = json!({
-                "from": facts.from.as_str(),
-                "to": facts.to.as_str(),
-                "epoch": facts.epoch.0,
-            });
-            sqlx::query(
-                "INSERT INTO events (tenant_id, kind, payload, audited) VALUES ($1, $2, $3, true)",
-            )
-            .bind(tenant.as_uuid())
-            .bind(EventKind::TenantMoved.as_str())
-            .bind(payload)
-            .execute(&mut *tx)
-            .await
-            .map_err(shard_err)?;
-            return tx.commit().await.map_err(shard_err);
-        }
-        drop(tx);
-        match residency_on(pool, tenant).await? {
-            Some((Residency::Active, epoch)) if epoch == facts.epoch => Ok(()),
-            found => Err(not_allowed("activate the tenant", shard, found)),
-        }
+        // Appended last, as every event is; audited, so the destination's audit writer chains
+        // it after every copied entry.
+        let payload = json!({
+            "from": facts.from.as_str(),
+            "to": facts.to.as_str(),
+            "epoch": facts.epoch.0,
+        });
+        sqlx::query(
+            "INSERT INTO events (tenant_id, kind, payload, audited) VALUES ($1, $2, $3, true)",
+        )
+        .bind(tenant.as_uuid())
+        .bind(EventKind::TenantMoved.as_str())
+        .bind(payload)
+        .execute(&mut *tx)
+        .await
+        .map_err(shard_err)?;
+        tx.commit().await.map_err(shard_err)
     }
 
-    async fn depart(&self, shard: &ShardId, tenant: TenantId) -> Result<(), AppError> {
-        let pool = self.pool(shard)?;
-        if transition(
-            pool,
-            tenant,
-            &[Residency::Fenced],
-            Residency::Departed,
-            None,
-        )
-        .await?
-        {
-            return Ok(());
-        }
-        match residency_on(pool, tenant).await? {
-            Some((Residency::Departed, _)) => Ok(()),
+    async fn depart(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        epoch: PlacementEpoch,
+        lease: &dyn MoveLease,
+    ) -> Result<(), AppError> {
+        let (tx, found) = locked(self.pool(shard)?, tenant, lease).await?;
+        match found {
+            Some((Residency::Departed, e)) if e == epoch => Ok(()),
+            Some((Residency::Fenced, e)) if e == epoch => {
+                set_state(tx, tenant, Residency::Departed).await
+            }
             found => Err(not_allowed("depart the tenant", shard, found)),
         }
     }
@@ -355,14 +381,17 @@ impl ShardMoveControl for PgShardMoveControl {
         shard: &ShardId,
         tenant: TenantId,
         epoch: PlacementEpoch,
+        lease: &dyn MoveLease,
     ) -> Result<bool, AppError> {
-        let pool = self.pool(shard)?;
-        let importing = [Residency::Importing];
-        if transition(pool, tenant, &importing, Residency::Departed, Some(epoch)).await? {
-            return Ok(true);
+        let (tx, found) = locked(self.pool(shard)?, tenant, lease).await?;
+        match found {
+            Some((Residency::Departed, e)) if e == epoch => Ok(true),
+            Some((Residency::Importing, e)) if e == epoch => {
+                set_state(tx, tenant, Residency::Departed).await?;
+                Ok(true)
+            }
+            _ => Ok(false),
         }
-        let found = residency_on(pool, tenant).await?;
-        Ok(found == Some((Residency::Departed, epoch)))
     }
 }
 

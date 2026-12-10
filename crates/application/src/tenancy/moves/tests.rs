@@ -30,8 +30,11 @@ use crate::fakes::tenant_mover::{FakeTenantMover, MoverOp};
 use crate::fakes::{FakeClock, FakeIds};
 use crate::ports::Clock;
 use crate::ports::audit_log::ChainHead;
-use crate::ports::shard_move_control::{DrainStatus, MovedFacts, ShardMoveControl};
+use crate::ports::shard_move_control::{
+    DrainStatus, MoveLease, MovedFacts, ShardMoveControl, lease_lost,
+};
 use crate::ports::tenant_directory::TenantDirectory;
+use crate::ports::tenant_mover::{CopiedRows, PurgeProgress, TableChecksum, TenantMover};
 use crate::ports::tenant_moves::{MoveId, MoveStep, MoveStore, NewMove, StepChange, TenantMove};
 
 // ---------------------------------------------------------------------------------------------
@@ -197,8 +200,10 @@ impl MoveStore for Store {
         if m.abort_requested && step != MoveStep::Aborted {
             return Ok(None);
         }
+        if m.step != step {
+            m.step_started_at = now;
+        }
         m.step = step;
-        m.step_started_at = now;
         m.fenced_at = m.fenced_at.or(change.fenced_at);
         m.verification = change.verification.clone().or(m.verification.take());
         m.run_after = change.run_after;
@@ -231,11 +236,11 @@ impl MoveStore for Store {
             .iter_mut()
             .find(|m| m.id == id)
             .ok_or_else(AppError::not_found)?;
-        if m.step.is_finished() || m.abort_requested {
+        if m.step == MoveStep::Aborted || m.abort_requested {
             return Ok(m.clone());
         }
         if !m.step.can_abort() {
-            return Err(AppError::conflict("the move is cutting over"));
+            return Err(AppError::conflict("the move is past verification"));
         }
         m.abort_requested = true;
         m.error = Some(reason.to_owned());
@@ -256,25 +261,49 @@ impl MoveStore for Store {
         Ok(counts.into_iter().collect())
     }
 
+    async fn defer(&self, id: MoveId, owner: &str, until: Timestamp) -> Result<(), AppError> {
+        if !self.holds(id, owner) {
+            return Ok(());
+        }
+        self.release(id, owner).await?;
+        let mut moves = locked(&self.moves);
+        if let Some(m) = moves.iter_mut().find(|m| m.id == id) {
+            m.run_after = Some(m.run_after.map_or(until, |due| due.max(until)));
+        }
+        Ok(())
+    }
+
     async fn set_placement(
         &self,
-        tenant: TenantId,
+        m: &TenantMove,
+        owner: &str,
         shard: &ShardId,
         epoch: PlacementEpoch,
         state: PlacementState,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
+        let finished = self.get(m.id).await?.is_none_or(|m| m.step.is_finished());
+        if finished || !self.holds(m.id, owner) {
+            return Ok(false);
+        }
         let current = self
             .directory
-            .placement(tenant)
+            .placement(m.tenant)
             .await?
             .ok_or_else(AppError::not_found)?;
+        let target = (shard.clone(), epoch, state);
+        if (current.shard.clone(), current.epoch, current.state) == target {
+            return Ok(true);
+        }
+        if (&current.shard, current.epoch) != (&m.from, m.from_epoch) {
+            return Err(AppError::conflict("the placement is not the move's source"));
+        }
         self.directory.put_placement(Placement {
             shard: shard.clone(),
             epoch,
             state,
             ..current
         });
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -328,6 +357,15 @@ impl FakeShards {
     }
 }
 
+/// Renews `lease` as the Postgres adapter does while the residency row is locked.
+async fn renewed(lease: &dyn MoveLease) -> Result<(), AppError> {
+    if lease.renew().await? {
+        Ok(())
+    } else {
+        Err(lease_lost())
+    }
+}
+
 fn not_allowed(found: Option<(Residency, PlacementEpoch)>) -> AppError {
     AppError::conflict(format!("residency does not allow this: {found:?}"))
 }
@@ -353,7 +391,10 @@ impl ShardMoveControl for FakeShards {
         shard: &ShardId,
         tenant: TenantId,
         epoch: PlacementEpoch,
+        lease: &dyn MoveLease,
     ) -> Result<(), AppError> {
+        drop(self.up(shard)?);
+        renewed(lease).await?;
         let mut state = self.up(shard)?;
         let key = (shard.clone(), tenant);
         let found = state.residency.get(&key).copied();
@@ -370,16 +411,22 @@ impl ShardMoveControl for FakeShards {
         &self,
         shard: &ShardId,
         tenant: TenantId,
+        epoch: PlacementEpoch,
         _lock_timeout: Duration,
+        lease: &dyn MoveLease,
     ) -> Result<bool, AppError> {
-        let mut state = self.up(shard)?;
-        if let Some(busy) = state.busy_locks.get_mut(shard).filter(|n| **n > 0) {
-            *busy -= 1;
-            return Ok(false);
+        {
+            let mut state = self.up(shard)?;
+            if let Some(busy) = state.busy_locks.get_mut(shard).filter(|n| **n > 0) {
+                *busy -= 1;
+                return Ok(false);
+            }
         }
+        renewed(lease).await?;
+        let mut state = self.up(shard)?;
         let key = (shard.clone(), tenant);
         match state.residency.get(&key).copied() {
-            Some((Residency::Active | Residency::Fenced, epoch)) => {
+            Some((Residency::Active | Residency::Fenced, e)) if e == epoch => {
                 state.residency.insert(key, (Residency::Fenced, epoch));
                 Ok(true)
             }
@@ -387,13 +434,24 @@ impl ShardMoveControl for FakeShards {
         }
     }
 
-    async fn unfence(&self, shard: &ShardId, tenant: TenantId) -> Result<(), AppError> {
+    async fn unfence(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        epoch: PlacementEpoch,
+        lease: &dyn MoveLease,
+    ) -> Result<(), AppError> {
+        drop(self.up(shard)?);
+        renewed(lease).await?;
         let mut state = self.up(shard)?;
         let key = (shard.clone(), tenant);
-        if let Some((Residency::Fenced, epoch)) = state.residency.get(&key).copied() {
-            state.residency.insert(key, (Residency::Active, epoch));
+        match state.residency.get(&key).copied() {
+            Some((Residency::Fenced | Residency::Active, e)) if e == epoch => {
+                state.residency.insert(key, (Residency::Active, epoch));
+                Ok(())
+            }
+            found => Err(not_allowed(found)),
         }
-        Ok(())
     }
 
     async fn drain_status(
@@ -432,7 +490,10 @@ impl ShardMoveControl for FakeShards {
         shard: &ShardId,
         tenant: TenantId,
         facts: &MovedFacts,
+        lease: &dyn MoveLease,
     ) -> Result<(), AppError> {
+        drop(self.up(shard)?);
+        renewed(lease).await?;
         let mut state = self.up(shard)?;
         let key = (shard.clone(), tenant);
         match state.residency.get(&key).copied() {
@@ -448,14 +509,21 @@ impl ShardMoveControl for FakeShards {
         }
     }
 
-    async fn depart(&self, shard: &ShardId, tenant: TenantId) -> Result<(), AppError> {
-        let mut state = self.up(shard)?;
-        if state.fail_depart.remove(shard) {
+    async fn depart(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        epoch: PlacementEpoch,
+        lease: &dyn MoveLease,
+    ) -> Result<(), AppError> {
+        if self.up(shard)?.fail_depart.remove(shard) {
             return Err(AppError::shard_unavailable());
         }
+        renewed(lease).await?;
+        let mut state = self.up(shard)?;
         let key = (shard.clone(), tenant);
         match state.residency.get(&key).copied() {
-            Some((Residency::Fenced | Residency::Departed, epoch)) => {
+            Some((Residency::Fenced | Residency::Departed, e)) if e == epoch => {
                 state.residency.insert(key, (Residency::Departed, epoch));
                 self.mover.depart(shard, tenant);
                 Ok(())
@@ -469,7 +537,10 @@ impl ShardMoveControl for FakeShards {
         shard: &ShardId,
         tenant: TenantId,
         epoch: PlacementEpoch,
+        lease: &dyn MoveLease,
     ) -> Result<bool, AppError> {
+        drop(self.up(shard)?);
+        renewed(lease).await?;
         let mut state = self.up(shard)?;
         let key = (shard.clone(), tenant);
         let discarded = matches!(
@@ -496,6 +567,7 @@ struct World {
     store: Arc<Store>,
     shards: Arc<FakeShards>,
     mover: Arc<FakeTenantMover>,
+    deps: MoveDeps,
     moves: TenantMoves,
     tenant: TenantId,
     org: OrgId,
@@ -511,6 +583,10 @@ fn s0() -> ShardId {
 
 fn s1() -> ShardId {
     shard("s1")
+}
+
+fn s2() -> ShardId {
+    shard("s2")
 }
 
 fn settings() -> MoveSettings {
@@ -574,17 +650,59 @@ impl World {
             clock: clock.clone(),
             ids: Arc::new(FakeIds::default()),
         };
-        let commands = TenantMoves::new(deps, settings());
+        let commands = TenantMoves::new(deps.clone(), settings());
         Self {
             clock,
             directory,
             store,
             shards,
             mover,
+            deps,
             moves: commands,
             tenant,
             org,
         }
+    }
+
+    /// The move commands with `mover` copying the rows, and `settings`.
+    fn moves_with(&self, mover: Arc<dyn TenantMover>, settings: MoveSettings) -> TenantMoves {
+        let deps = MoveDeps {
+            mover,
+            ..self.deps.clone()
+        };
+        TenantMoves::new(deps, settings)
+    }
+
+    /// Another tenant, `org`, active on `s0` at epoch 1 with rows in every table.
+    fn add_tenant(&self, n: u128, org: &str) -> (TenantId, OrgId) {
+        let tenant = TenantId::from_uuid(Uuid::from_u128(n));
+        let org = OrgId::new(org);
+        self.directory.put_placement(Placement {
+            tenant,
+            org: org.clone(),
+            short_id: rustdrive_domain::shard::short_id_for(tenant),
+            shard: s0(),
+            epoch: PlacementEpoch::FIRST,
+            state: PlacementState::Active,
+        });
+        self.shards
+            .set(&s0(), tenant, Residency::Active, PlacementEpoch::FIRST);
+        for table in TABLES {
+            self.mover
+                .seed(&s0(), tenant, table, &[&format!("{table}-1")]);
+        }
+        let head = self.shards.lock().heads[&(s0(), self.tenant)].clone();
+        for id in [s0(), s1(), s2()] {
+            self.shards.lock().heads.insert((id, tenant), head.clone());
+        }
+        (tenant, org)
+    }
+
+    /// Registers shard `s2`, active with the same migrations.
+    fn add_s2(&self) {
+        self.directory.add_shard(Shard::open(s2()));
+        let migrations = self.shards.lock().migrations[&s0()].clone();
+        self.shards.lock().migrations.insert(s2(), migrations);
     }
 
     async fn start(&self) -> TenantMove {
@@ -662,7 +780,8 @@ impl World {
             ),
             "the destination does not own the tenant"
         );
-        assert_eq!(self.shards.lock().moved_events, []);
+        let moved = self.shards.lock().moved_events.clone();
+        assert!(moved.iter().all(|(_, t, _)| *t != self.tenant), "{moved:?}");
     }
 
     /// The tenant lives on `s1` at epoch 2 with every row, the source departed, and one
@@ -699,6 +818,21 @@ impl World {
             [(s1(), self.tenant, facts)],
             "exactly one tenant.moved on the destination"
         );
+    }
+}
+
+/// A singleton lock that stays held.
+#[derive(Debug)]
+struct Held;
+
+#[async_trait]
+impl crate::ports::singleton_lock::SingletonGuard for Held {
+    async fn still_held(&mut self) -> bool {
+        true
+    }
+
+    async fn release(self: Box<Self>) -> Result<(), AppError> {
+        Ok(())
     }
 }
 
@@ -854,11 +988,92 @@ async fn a_destination_down_during_the_abort_is_retried_until_it_is_back() {
     world.shards.lock().down.insert(s1());
     world.moves.abort(&world.org, "operator").await.unwrap();
     assert!(a.drive(Some(started.id)).await.is_err());
+    // The tenant has its writes back on the source while the destination is down.
+    assert_eq!(
+        world.shards.residency_of(&s0(), world.tenant),
+        Some((Residency::Active, PlacementEpoch::FIRST))
+    );
+    let placement = world.placement().await;
+    assert_eq!(
+        (placement.shard, placement.state),
+        (s0(), PlacementState::Active)
+    );
+    // The move backs off: nobody claims it again before `retry_after`, and it is still
+    // aborting.
+    let stuck = world.current(started.id).await;
+    assert_eq!((stuck.step, stuck.lease_owner), (MoveStep::Copying, None));
+    assert!(stuck.abort_requested);
+    assert!(world.node("b").drive(None).await.unwrap().is_none());
+    world.clock.advance(settings().retry_after);
+    assert!(world.node("b").drive(None).await.is_err(), "still down");
     world.shards.lock().down.remove(&s1());
-    world.expire_leases();
+    world.clock.advance(settings().retry_after);
     let aborted = world.node("b").drive(None).await.unwrap().unwrap();
     assert_eq!(aborted.step, MoveStep::Aborted);
     world.assert_back_on_source().await;
+}
+
+#[tokio::test]
+async fn a_node_whose_lease_expired_cannot_undo_a_later_move() {
+    let world = World::new();
+    let first = world.start().await;
+    let a = world.node("a");
+    let claimed = a.claim(Some(first.id)).await.unwrap().unwrap();
+    world.step_until(&a, claimed, MoveStep::Copying).await;
+    world.moves.abort(&world.org, "operator").await.unwrap();
+    let stale = world.current(first.id).await;
+    // `a` stalls past its lease; `b` finishes the abort and fences the tenant for a new move
+    // from the same shard at the same epoch.
+    world.expire_leases();
+    let b = world.node("b");
+    let aborted = b.drive(Some(first.id)).await.unwrap().unwrap();
+    assert_eq!(aborted.step, MoveStep::Aborted);
+    let second = world.start().await;
+    let claimed = b.claim(Some(second.id)).await.unwrap().unwrap();
+    world.step_until(&b, claimed, MoveStep::Draining).await;
+
+    // `a` resumes its abort of the first move: it writes nothing.
+    assert_eq!(a.step(&stale).await.unwrap(), Progress::LeaseLost);
+    assert_eq!(
+        world.shards.residency_of(&s0(), world.tenant),
+        Some((Residency::Fenced, PlacementEpoch::FIRST))
+    );
+    assert_eq!(world.placement().await.state, PlacementState::Moving);
+    assert_eq!(
+        world.shards.residency_of(&s1(), world.tenant),
+        Some((Residency::Importing, PlacementEpoch(2)))
+    );
+    let rested = b.drive(Some(second.id)).await.unwrap().unwrap();
+    assert_eq!(rested.step, MoveStep::CleanupPending);
+    world.assert_moved().await;
+}
+
+#[tokio::test]
+async fn a_placement_write_from_elsewhere_is_refused() {
+    let world = World::new();
+    let started = world.start().await;
+    let a = world.node("a");
+    let claimed = a.claim(Some(started.id)).await.unwrap().unwrap();
+    let fencing = world.step_until(&a, claimed, MoveStep::Fencing).await;
+    let moving = (s0(), PlacementEpoch::FIRST, PlacementState::Moving);
+    assert!(
+        !world
+            .store
+            .set_placement(&fencing, "b", &moving.0, moving.1, moving.2)
+            .await
+            .unwrap(),
+        "not the lease holder"
+    );
+    // Someone else moved the placement meanwhile: the move refuses to overwrite it.
+    let mut elsewhere = world.placement().await;
+    elsewhere.shard = s1();
+    world.directory.put_placement(elsewhere);
+    let err = world
+        .store
+        .set_placement(&fencing, "a", &moving.0, moving.1, moving.2)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
 }
 
 #[tokio::test]
@@ -1188,21 +1403,6 @@ async fn a_moved_tenant_can_move_back() {
 #[tokio::test]
 async fn the_mover_singleton_runs_every_claimable_move() {
     use crate::jobs::SingletonTask;
-    use crate::ports::singleton_lock::SingletonGuard;
-
-    #[derive(Debug)]
-    struct Held;
-
-    #[async_trait]
-    impl SingletonGuard for Held {
-        async fn still_held(&mut self) -> bool {
-            true
-        }
-
-        async fn release(self: Box<Self>) -> Result<(), AppError> {
-            Ok(())
-        }
-    }
 
     let world = World::new();
     let started = world.start().await;
@@ -1236,4 +1436,150 @@ async fn status_reports_the_newest_move() {
     );
     let none = world.moves.abort(&OrgId::new("nobody"), "op").await;
     assert_eq!(none.unwrap_err().code(), ErrorCode::NotFound);
+}
+
+/// A copy that takes `per_table` of the fake clock per table.
+#[derive(Debug)]
+struct SlowCopy {
+    inner: Arc<FakeTenantMover>,
+    clock: Arc<FakeClock>,
+    per_table: Duration,
+}
+
+#[async_trait]
+impl TenantMover for SlowCopy {
+    fn tables(&self) -> Vec<String> {
+        self.inner.tables()
+    }
+
+    async fn copy_table(
+        &self,
+        from: &ShardId,
+        to: &ShardId,
+        tenant: TenantId,
+        table: &str,
+    ) -> Result<CopiedRows, AppError> {
+        self.clock.advance(self.per_table);
+        self.inner.copy_table(from, to, tenant, table).await
+    }
+
+    async fn checksum(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        table: &str,
+    ) -> Result<TableChecksum, AppError> {
+        self.inner.checksum(shard, tenant, table).await
+    }
+
+    async fn advance_sequences(&self, from: &ShardId, to: &ShardId) -> Result<(), AppError> {
+        self.inner.advance_sequences(from, to).await
+    }
+
+    async fn purge_departed(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        batch_rows: u32,
+    ) -> Result<PurgeProgress, AppError> {
+        self.inner.purge_departed(shard, tenant, batch_rows).await
+    }
+}
+
+#[tokio::test]
+async fn a_copy_that_outlasts_the_budget_aborts_before_the_next_table() {
+    let world = World::new();
+    // Each table takes most of a lease (renewed before each), and two take longer than the
+    // budget.
+    let settings = MoveSettings {
+        max_fenced: Duration::from_secs(100),
+        ..settings()
+    };
+    let slow = SlowCopy {
+        inner: world.mover.clone(),
+        clock: world.clock.clone(),
+        per_table: Duration::from_secs(55),
+    };
+    let moves = world.moves_with(Arc::new(slow), settings);
+    let started = moves
+        .start(&world.org, &s1(), false, "operator")
+        .await
+        .unwrap();
+    let aborted = moves
+        .mover("a")
+        .drive(Some(started.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(aborted.step, MoveStep::Aborted);
+    let error = aborted.error.unwrap();
+    assert!(error.contains("over move.max_fenced_seconds"), "{error}");
+    let copies = world
+        .mover
+        .calls()
+        .into_iter()
+        .filter(|op| *op == MoverOp::Copy)
+        .count();
+    assert_eq!(copies, 2, "the remaining tables were not copied");
+    assert_eq!(world.mover.advanced(), [], "nor the sequences advanced");
+    world.assert_back_on_source().await;
+}
+
+#[tokio::test]
+async fn a_build_that_cannot_copy_refuses_the_move_before_anything_changes() {
+    let world = World::new();
+    let moves = world.moves_with(Arc::new(FakeTenantMover::new(&[])), settings());
+    let err = moves
+        .start(&world.org, &s1(), false, "operator")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Unavailable);
+    assert!(err.detail().contains("not available in this build"));
+    assert!(world.moves.status(&world.org).await.unwrap().is_none());
+    world.assert_back_on_source().await;
+}
+
+#[tokio::test]
+async fn a_move_whose_step_keeps_failing_does_not_hold_up_the_others() {
+    use crate::jobs::SingletonTask;
+
+    let world = World::new();
+    world.add_s2();
+    let (_, other) = world.add_tenant(0xb, "org-b");
+    // The first move's abort keeps failing: its destination is down.
+    let stuck = world.start().await;
+    let a = world.node("a");
+    let claimed = a.claim(Some(stuck.id)).await.unwrap().unwrap();
+    world.step_until(&a, claimed, MoveStep::Copying).await;
+    world.moves.abort(&world.org, "operator").await.unwrap();
+    world.shards.lock().down.insert(s1());
+    world.expire_leases();
+    let second = world
+        .moves
+        .start(&other, &s2(), false, "operator")
+        .await
+        .unwrap();
+
+    let task = super::MoverTask::new(world.node("worker"), Duration::from_secs(5));
+    task.tick(&mut Held).await.unwrap();
+    assert_eq!(
+        world.current(second.id).await.step,
+        MoveStep::CleanupPending
+    );
+    let first = world.current(stuck.id).await;
+    assert_eq!(
+        (first.step, first.abort_requested),
+        (MoveStep::Copying, true)
+    );
+    // Its tenant is writable on the source meanwhile.
+    assert_eq!(
+        world.shards.residency_of(&s0(), world.tenant),
+        Some((Residency::Active, PlacementEpoch::FIRST))
+    );
+
+    world.shards.lock().down.remove(&s1());
+    world.clock.advance(settings().retry_after);
+    task.tick(&mut Held).await.unwrap();
+    assert_eq!(world.current(stuck.id).await.step, MoveStep::Aborted);
+    world.assert_back_on_source().await;
 }

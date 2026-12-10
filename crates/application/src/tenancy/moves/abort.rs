@@ -5,10 +5,13 @@
 //! lease holder in place of the next step, and finally recorded as `aborted`. Every undo is
 //! idempotent, so an abort interrupted by a crash is finished by the next node:
 //!
-//! 1. from `preparing` on: the destination's import `departed`, then its copied rows purged in
-//!    batches (never blob objects: keys do not name the shard, T19);
-//! 2. from `fencing` on: the source back to `active` and the placement `active` on the source
-//!    at its old epoch.
+//! 1. from `fencing` on: the source back to `active` and the placement `active` on the source
+//!    at its old epoch, first, so the tenant gets its writes back even while the destination
+//!    is unreachable;
+//! 2. from `preparing` on: the destination's import `departed`, then its copied rows purged in
+//!    batches (never blob objects: keys do not name the shard, T19). The destination is
+//!    `importing` until then, so nothing reads it meanwhile. While it is down, the abort fails
+//!    and is retried (the move backs off), with the tenant already served by its source.
 //!
 //! An abort in `planned` changed nothing, so it undoes nothing.
 
@@ -18,30 +21,37 @@ use super::machine::{Ctx, Outcome, StepError};
 use crate::ports::tenant_moves::{MoveStep, StepChange, TenantMove};
 
 pub(super) async fn run(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
+    if m.step >= MoveStep::Fencing {
+        restore_source(ctx, m).await?;
+    }
     if m.step >= MoveStep::Preparing {
         empty_destination(ctx, m).await?;
     }
-    if m.step >= MoveStep::Fencing {
-        let deps = ctx.deps;
-        ctx.hold(m).await?;
-        deps.control.unfence(&m.from, m.tenant).await?;
-        ctx.hold(m).await?;
-        deps.store
-            .set_placement(m.tenant, &m.from, m.from_epoch, PlacementState::Active)
-            .await?;
-    }
     Ok(Outcome::To(StepChange::to(MoveStep::Aborted)))
+}
+
+/// Unfences the source and points the placement back at it, `active` at its old epoch.
+async fn restore_source(ctx: &Ctx<'_>, m: &TenantMove) -> Result<(), StepError> {
+    let lease = ctx.lease(m);
+    let unfenced = ctx
+        .deps
+        .control
+        .unfence(&m.from, m.tenant, m.from_epoch, &lease)
+        .await;
+    lease.check(unfenced)?;
+    ctx.set_placement(m, &m.from, m.from_epoch, PlacementState::Active)
+        .await
 }
 
 /// Marks the destination's import departed and purges what the copy wrote there.
 async fn empty_destination(ctx: &Ctx<'_>, m: &TenantMove) -> Result<(), StepError> {
     let deps = ctx.deps;
-    ctx.hold(m).await?;
+    let lease = ctx.lease(m);
     let discarded = deps
         .control
-        .discard_import(&m.to, m.tenant, m.to_epoch())
-        .await?;
-    if !discarded {
+        .discard_import(&m.to, m.tenant, m.to_epoch(), &lease)
+        .await;
+    if !lease.check(discarded)? {
         return Ok(());
     }
     loop {

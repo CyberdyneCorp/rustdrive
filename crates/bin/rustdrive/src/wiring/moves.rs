@@ -3,8 +3,8 @@
 //! `tenants.mover` catalog singleton.
 //!
 //! The rows move through the [`TenantMover`] adapter of W2-MOVE-COPY (`PgTenantMover`); until
-//! it lands, [`NoCopy`] stands in and every move aborts at `copying` with 503 `unavailable`,
-//! leaving the tenant on its source. The singleton is built here ([`mover_task`]); the
+//! it lands, [`NoCopy`] stands in: its manifest is empty, so every move is refused with 503
+//! `unavailable` before anything is recorded or fenced. The singleton is built here ([`mover_task`]); the
 //! per-shard worker runtime (W2-RUNTIME) registers it on the catalog's lock pool.
 
 use std::collections::BTreeMap;
@@ -111,8 +111,9 @@ pub fn mover_task(moves: &TenantMoves, owner: &str) -> MoverTask {
     MoverTask::new(moves.mover(owner), MOVER_INTERVAL)
 }
 
-/// The [`TenantMover`] until W2-MOVE-COPY's `PgTenantMover` lands: an empty manifest, and
-/// every call that would touch rows answers 503 `unavailable`, so a move aborts at `copying`.
+/// The [`TenantMover`] until W2-MOVE-COPY's `PgTenantMover` lands: an empty manifest, which
+/// makes a move's checks refuse it (503 `unavailable`), and every call that would touch rows
+/// answers 503 `unavailable` too.
 #[derive(Debug, Clone, Copy)]
 pub struct NoCopy;
 
@@ -180,6 +181,7 @@ mod tests {
         assert_eq!(settings.drain_timeout, Duration::from_secs(7));
         assert_eq!(settings.source_retention, Duration::from_hours(2));
         assert_eq!(settings.batch_rows, 500);
+        assert_eq!(settings.retry_after, MoveSettings::default().retry_after);
     }
 
     #[tokio::test]

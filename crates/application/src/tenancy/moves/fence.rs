@@ -13,11 +13,13 @@ use crate::ports::tenant_moves::{MoveStep, StepChange, TenantMove};
 
 /// `preparing`: the destination `importing` at the next epoch, before any row arrives.
 pub(super) async fn prepare(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
-    ctx.hold(m).await?;
-    ctx.deps
+    let lease = ctx.lease(m);
+    let begun = ctx
+        .deps
         .control
-        .begin_import(&m.to, m.tenant, m.to_epoch())
-        .await?;
+        .begin_import(&m.to, m.tenant, m.to_epoch(), &lease)
+        .await;
+    lease.check(begun)?;
     Ok(Outcome::To(StepChange::to(MoveStep::Fencing)))
 }
 
@@ -27,12 +29,19 @@ pub(super) async fn fence(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, Step
     let settings = ctx.settings;
     let mut fenced = false;
     for _ in 0..settings.fence_attempts.max(1) {
-        ctx.hold(m).await?;
-        fenced = ctx
+        let lease = ctx.lease(m);
+        let attempt = ctx
             .deps
             .control
-            .fence(&m.from, m.tenant, settings.fence_lock_timeout)
-            .await?;
+            .fence(
+                &m.from,
+                m.tenant,
+                m.from_epoch,
+                settings.fence_lock_timeout,
+                &lease,
+            )
+            .await;
+        fenced = lease.check(attempt)?;
         if fenced {
             break;
         }
@@ -45,10 +54,7 @@ pub(super) async fn fence(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, Step
             settings.fence_lock_timeout.as_secs()
         )));
     }
-    ctx.hold(m).await?;
-    ctx.deps
-        .store
-        .set_placement(m.tenant, &m.from, m.from_epoch, PlacementState::Moving)
+    ctx.set_placement(m, &m.from, m.from_epoch, PlacementState::Moving)
         .await?;
     Ok(Outcome::To(StepChange {
         fenced_at: Some(m.fenced_at.unwrap_or_else(|| ctx.now())),

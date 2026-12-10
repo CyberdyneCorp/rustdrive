@@ -4,7 +4,9 @@
 //!
 //! Leases are compare-and-set updates: a statement that records anything for a node names the
 //! node and requires its lease to be unexpired by the catalog's clock, so two nodes never both
-//! believe they hold a move.
+//! believe they hold a move. A placement write locks the move's row with that check in its own
+//! transaction (`claim` skips locked rows), so no other node can take the move over before the
+//! write commits.
 
 mod shard;
 
@@ -273,6 +275,22 @@ impl MoveStore for PgMoveStore {
         Ok(())
     }
 
+    async fn defer(&self, id: MoveId, owner: &str, until: Timestamp) -> Result<(), AppError> {
+        // `greatest` ignores a NULL `run_after`.
+        sqlx::query(
+            "UPDATE tenant_moves
+             SET lease_owner = NULL, lease_until = NULL, run_after = greatest(run_after, $3)
+             WHERE id = $1 AND lease_owner = $2 AND finished_at IS NULL",
+        )
+        .bind(id.0)
+        .bind(owner)
+        .bind(until)
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(())
+    }
+
     async fn request_abort(
         &self,
         id: MoveId,
@@ -322,41 +340,63 @@ impl MoveStore for PgMoveStore {
 
     async fn set_placement(
         &self,
-        tenant: TenantId,
+        m: &TenantMove,
+        owner: &str,
         shard: &ShardId,
         epoch: PlacementEpoch,
         state: PlacementState,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let held: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM tenant_moves
+             WHERE id = $1 AND lease_owner = $2 AND lease_until > now() AND finished_at IS NULL
+             FOR UPDATE",
+        )
+        .bind(m.id.0)
+        .bind(owner)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if held.is_none() {
+            return Ok(false);
+        }
+        let current: Option<(String, i64, String)> = sqlx::query_as(
+            "SELECT shard_id, epoch, state FROM tenant_placements WHERE tenant_id = $1
+             FOR UPDATE",
+        )
+        .bind(m.tenant.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let (at_shard, at_epoch, at_state) = current.ok_or_else(AppError::not_found)?;
+        let target = (shard.as_str(), epoch.0, state.as_str());
+        if (at_shard.as_str(), at_epoch, at_state.as_str()) == target {
+            return Ok(true);
+        }
+        if (at_shard.as_str(), at_epoch) != (m.from.as_str(), m.from_epoch.0) {
+            return Err(AppError::conflict(format!(
+                "the placement is {at_state} on {at_shard} at epoch {at_epoch}, not on the \
+                 move's source {} at epoch {}",
+                m.from, m.from_epoch.0
+            )));
+        }
         // The trigger of 1150 notifies `rustdrive_placements` on every change.
-        let done = sqlx::query(
+        sqlx::query(
             "UPDATE tenant_placements
              SET shard_id = $2, epoch = $3, state = $4, updated_at = now(),
                  moved_at = CASE WHEN shard_id = $2 THEN moved_at ELSE now() END
-             WHERE tenant_id = $1
-               AND (shard_id, epoch, state) IS DISTINCT FROM ($2, $3, $4)",
+             WHERE tenant_id = $1",
         )
-        .bind(tenant.as_uuid())
+        .bind(m.tenant.as_uuid())
         .bind(shard.as_str())
         .bind(epoch.0)
         .bind(state.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-        if done.rows_affected() == 0 && self_placement_missing(&self.pool, tenant).await? {
-            return Err(AppError::not_found());
-        }
-        Ok(())
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
     }
-}
-
-async fn self_placement_missing(pool: &PgPool, tenant: TenantId) -> Result<bool, AppError> {
-    let found: Option<i32> =
-        sqlx::query_scalar("SELECT 1 FROM tenant_placements WHERE tenant_id = $1")
-            .bind(tenant.as_uuid())
-            .fetch_optional(pool)
-            .await
-            .map_err(db_err)?;
-    Ok(found.is_none())
 }
 
 /// The constraint a unique violation names.

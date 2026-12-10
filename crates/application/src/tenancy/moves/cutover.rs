@@ -27,14 +27,16 @@ pub(super) async fn cut_over(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, S
         to: m.to.clone(),
         epoch: m.to_epoch(),
     };
-    ctx.hold(m).await?;
-    deps.control.activate(&m.to, m.tenant, &facts).await?;
-    ctx.hold(m).await?;
-    deps.store
-        .set_placement(m.tenant, &m.to, m.to_epoch(), PlacementState::Active)
+    let lease = ctx.lease(m);
+    lease.check(deps.control.activate(&m.to, m.tenant, &facts, &lease).await)?;
+    ctx.set_placement(m, &m.to, m.to_epoch(), PlacementState::Active)
         .await?;
-    ctx.hold(m).await?;
-    deps.control.depart(&m.from, m.tenant).await?;
+    let lease = ctx.lease(m);
+    let departed = deps
+        .control
+        .depart(&m.from, m.tenant, m.from_epoch, &lease)
+        .await;
+    lease.check(departed)?;
     let retention = ctx.settings.source_retention;
     Ok(Outcome::To(StepChange {
         run_after: Some(ctx.now() + retention),

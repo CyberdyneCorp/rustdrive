@@ -210,6 +210,11 @@ pub trait MoveStore: Send + Sync + fmt::Debug {
     /// Gives up `owner`'s lease on `id` (nothing when it does not hold it).
     async fn release(&self, id: MoveId, owner: &str) -> Result<(), AppError>;
 
+    /// Backs off after a failed step: gives up `owner`'s lease on `id` and makes the move
+    /// unclaimable before `until` (or its later `run_after`), so a move whose step keeps
+    /// failing does not keep the mover from the others. Nothing when `owner` does not hold it.
+    async fn defer(&self, id: MoveId, owner: &str, until: Timestamp) -> Result<(), AppError>;
+
     /// Asks move `id` to abort with `reason` (the first reason is kept), storing
     /// `verification` when given. 409 `conflict` once the move reached `cutting_over`; the
     /// move as it is when it already aborted or an abort is pending.
@@ -223,15 +228,19 @@ pub trait MoveStore: Send + Sync + fmt::Debug {
     /// Unfinished moves by step, for `rustdrive_tenant_moves{state}`.
     async fn unfinished(&self) -> Result<Vec<(MoveStep, u64)>, AppError>;
 
-    /// Points `tenant`'s placement at `shard` with `epoch` and `state`, notifying the routing
-    /// caches. Idempotent.
+    /// Points the placement of `m`'s tenant at `shard` with `epoch` and `state`, notifying the
+    /// routing caches, in one transaction that also holds `m`'s row: only while `owner` holds
+    /// `m`'s lease (`false`, with nothing written, otherwise), and only from the move's source
+    /// at `m.from_epoch` (409 `conflict` when the placement is elsewhere; another move has
+    /// changed it). Idempotent: `true` when the placement is already there.
     async fn set_placement(
         &self,
-        tenant: TenantId,
+        m: &TenantMove,
+        owner: &str,
         shard: &ShardId,
         epoch: PlacementEpoch,
         state: PlacementState,
-    ) -> Result<(), AppError>;
+    ) -> Result<bool, AppError>;
 }
 
 #[cfg(test)]

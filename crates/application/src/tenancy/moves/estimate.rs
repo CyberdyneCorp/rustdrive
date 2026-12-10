@@ -24,7 +24,8 @@ pub(super) struct Plan<'a> {
 }
 
 /// Checks `plan` and returns its estimated fenced time in seconds. 400 for a move to the
-/// tenant's own shard; 409 naming the failed check otherwise.
+/// tenant's own shard; 503 `unavailable` when this build cannot copy a tenant (an empty
+/// manifest); 409 naming the failed check otherwise.
 pub(super) async fn check(
     deps: &MoveDeps,
     settings: &MoveSettings,
@@ -33,11 +34,18 @@ pub(super) async fn check(
     if plan.from == plan.to {
         return Err(AppError::invalid("the tenant already lives on that shard"));
     }
+    let tables = deps.mover.tables();
+    if tables.is_empty() {
+        // A build without the copy adapter: refuse before anything is fenced.
+        return Err(AppError::unavailable(
+            "the tenant copy is not available in this build",
+        ));
+    }
     check_shards(deps, plan).await?;
     check_residency(deps, plan).await?;
     let rows = deps
         .control
-        .row_count(plan.from, plan.tenant, &deps.mover.tables())
+        .row_count(plan.from, plan.tenant, &tables)
         .await?;
     let estimate = fenced_seconds(rows);
     let budget = settings.max_fenced.as_secs();
