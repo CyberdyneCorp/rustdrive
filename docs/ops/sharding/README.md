@@ -196,5 +196,9 @@ Neither names a shard or another tenant ([API conventions](../../api/conventions
 
 `rustdrive admin shard list|add|set|drain`, `rustdrive admin tenant list|show|place|move|move-status|move-abort`,
 `rustdrive admin catalog init|rebuild|reconcile` and `rustdrive admin report usage|jobs|audit`.
-Their command lines are fixed; they answer "not implemented in this build" until the phase-8
-streams that implement them land (W2-OPS). The move commands work: see [moving a tenant](moves.md).
+`shard add` migrates an empty database, writes its identity and registers it (it refuses
+another shard's database or one holding tenants); `catalog init` upgrades a phase-7 install
+(catalog schema, installation ID, shard identities, placements and routing keys back-filled);
+`catalog rebuild` and `reconcile` re-derive or compare the catalog from the shards
+([backups.md](backups.md)); reports print one JSON line per shard as it answers, wait at most
+10 s for each, and name the shards that failed. The move commands: see [moving a tenant](moves.md).

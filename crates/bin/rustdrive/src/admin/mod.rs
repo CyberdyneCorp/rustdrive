@@ -54,10 +54,3 @@ pub async fn run(config: &Config, command: AdminCommand) -> anyhow::Result<()> {
         AdminCommand::Report(cmd) => reports::run(config, cmd).await,
     }
 }
-
-/// The answer of a phase-8 command whose stream has not landed: a failure naming it. Async
-/// like the bodies that replace it.
-async fn arrives_with(command: &str, stream: &str) -> anyhow::Result<()> {
-    tokio::task::yield_now().await;
-    anyhow::bail!("`rustdrive {command}` is not implemented in this build (phase 8 {stream})")
-}

@@ -1,6 +1,7 @@
 //! The catalog database (phase 8, decisions T2, T3, T6–T8): `PgTenantDirectory` over the
 //! catalog pool ([`CatalogDb`]).
 //!
+//! - [`admin`]: what the operator commands read and write (`rustdrive admin`).
 //! - [`migrate`]: the pool, the catalog migration set and the `catalog` readiness probe.
 //! - `placements`: placements by tenant and organization, provisioning and activation.
 //! - `routing_keys`: the tenant-less keys of anonymous and credential entry points.
@@ -12,6 +13,7 @@
 //! Queries are checked at run time, not by `sqlx::query!`: the catalog's tables live in their
 //! own schema, which the offline query cache (built against a shard database) does not see.
 
+pub mod admin;
 mod listener;
 pub mod migrate;
 mod moves;

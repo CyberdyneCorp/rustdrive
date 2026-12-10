@@ -58,6 +58,8 @@ mod residency;
 mod s3_multipart;
 mod search;
 mod share_index;
+// Phase 8: the operator commands' view of a shard.
+pub mod shard_admin;
 mod share_links;
 // Phase 8: per-shard readiness (W2-RUNTIME).
 pub mod shard_probe;
