@@ -89,10 +89,15 @@ purged once its subscription is gone.
 `move` stops following an online move once an abort was requested: it prints where the move
 stands and exits 1 (`move-status` follows it from there).
 
-The design's WAL estimate in `planned` (the source's WAL rate times the sync time against
-`move.online.max_retained_wal_fraction` of `max_slot_wal_keep_size`) is not checked yet: it
-needs the WAL rate from the replication adapter's probe. Until then a sync that retains too
-much WAL is aborted when the sampled retained WAL reaches that share.
+An online move also estimates the WAL its sync retains: the source's WAL rate (the probe
+samples the WAL position over a second and takes the larger of that and the server's average
+since its statistics were reset, `pg_stat_wal`) times the estimated sync time (the tenant's
+rows at the estimate's copy rate, at least a second) must stay under
+`move.online.max_retained_wal_fraction` of the source's `max_slot_wal_keep_size`. `move`
+refuses (409) a move over it unless `--force`, naming `--mode fenced` as the alternative, and
+`planned` checks it again when the move starts; `check-replication` prints the measured rate.
+A rate the probe cannot measure (a source in recovery) is not refused. During the sync the
+sampled retained WAL still aborts the move when it reaches that share.
 
 At most `move.online.max_per_source_shard` online moves run out of a shard and
 `move.online.max_per_destination_shard` into one (1 each by default; each subscription

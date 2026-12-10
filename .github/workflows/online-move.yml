@@ -31,6 +31,9 @@ name: Online tenant move
 # and an event not moved_in (also one numbered below verified_seq that commits late) fail
 # pass 2, a suppressed change fails pass 3 and holds the source from the departed purge until
 # released, and --verify full skips passes 1 and 3.
+# crates/bin/rustdrive/tests/replication_janitor.rs (task 5.2, decision L11) starts moves there
+# and leaves them as a killed mover does: the janitors drop an aborted move's objects, keep a
+# running move's, and drop a move unknown to the catalog an hour after the shard recorded it.
 # Every test runs by name through scripts/run_named_tests.sh with --require, so a missing
 # variable fails the step instead of letting the tests skip.
 
@@ -44,9 +47,12 @@ on:
       - crates/adapters/postgres/tests/moves_support/**
       - migrations/**
       - crates/application/src/tenancy/moves/**
+      - crates/application/src/tenancy/replication_janitor.rs
+      - crates/application/src/tenancy/replication_janitor_tests.rs
       - crates/bin/rustdrive/src/admin/tenant_move.rs
       - crates/bin/rustdrive/src/wiring/moves.rs
       - crates/bin/rustdrive/tests/tenant_move_online.rs
+      - crates/bin/rustdrive/tests/replication_janitor.rs
       - scripts/pg_logical_pair.sh
       - scripts/run_named_tests.sh
       - .github/workflows/online-move.yml
@@ -137,6 +143,15 @@ jobs:
             a_late_event_below_verified_seq_arriving_without_moved_in_fails_pass_2 \
             a_suppressed_change_fails_pass_3_and_holds_the_source_until_released \
             a_move_verified_in_full_runs_neither_pass_1_nor_pass_3
+      - name: The replication janitor (task 5.2)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_URL \
+            --require RUSTDRIVE_LOGICAL_SUBSCRIBER_URL \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO \
+            rustdrive replication_janitor \
+            the_janitor_drops_an_aborted_moves_objects_and_keeps_a_running_ones \
+            a_move_unknown_to_the_catalog_is_dropped_an_hour_after_it_was_recorded
       - name: Server logs
         if: failure()
         run: |

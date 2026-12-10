@@ -159,9 +159,10 @@ pub fn export_metrics(runner: &JobRunner, db: &Database) {
 }
 
 /// Locks a shard's lock pool holds besides the registry's singletons: the departed purge
-/// (`tenants.departed_purge`), the audit writer's `audit.writer` (held by the node that leads
-/// it) and one spare.
-pub const LOCK_HEADROOM: usize = 3;
+/// (`tenants.departed_purge`), the replication janitor (`moves.replication_janitor`, with
+/// several shards), the audit writer's `audit.writer` (held by the node that leads it) and one
+/// spare.
+pub const LOCK_HEADROOM: usize = 4;
 
 /// Connections a node opens on each shard outside its pools: the event bus's `LISTEN`
 /// connection (one per process and database) and a readiness check's short-lived one.
@@ -215,7 +216,8 @@ pub fn singleton_lock(
         let key = shard_key(config, &shard.conn, "lock_connections");
         anyhow::bail!(
             "{key} = {size} is below the {registered} registered singletons plus \
-             {LOCK_HEADROOM} (departed purge, audit writer, one spare); set it to at least \
+             {LOCK_HEADROOM} (departed purge, replication janitor, audit writer, one spare); set \
+             it to at least \
              {needed}"
         );
     }
@@ -464,9 +466,9 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(err.contains("database.lock_connections = 18"), "{err}");
-        assert!(err.contains("plus 3 (departed purge"), "{err}");
-        assert!(err.contains("at least 19"), "{err}");
-        singleton_lock(&config, shard, 15).unwrap();
+        assert!(err.contains("plus 4 (departed purge"), "{err}");
+        assert!(err.contains("at least 20"), "{err}");
+        singleton_lock(&config, shard, 14).unwrap();
     }
 
     /// In the shard form each shard's lock pool is its own `lock_connections`, checked per
@@ -486,12 +488,12 @@ mod tests {
         }
         let expected = ExpectedIdentity::Claimed(Some(uuid::Uuid::from_u128(7)));
         let [s0, s1] = <[ServedShard; 2]>::try_from(shards(&config, expected)).unwrap();
-        let err = singleton_lock(&config, &s0, 3).err().unwrap().to_string();
+        let err = singleton_lock(&config, &s0, 2).err().unwrap().to_string();
         assert!(
             err.contains("database.shards.s0.lock_connections = 5"),
             "{err}"
         );
-        singleton_lock(&config, &s0, 2).unwrap();
+        singleton_lock(&config, &s0, 1).unwrap();
         let (_, pool) = singleton_lock(&config, &s1, 4).unwrap();
         // The lock pool checks the shard's identity like its request pool (T13).
         assert_eq!(pool.shard().as_str(), "s1");

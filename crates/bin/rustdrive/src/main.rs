@@ -50,8 +50,14 @@ enum Command {
         #[arg(long)]
         migrate_on_start: bool,
     },
-    /// Apply pending database migrations.
-    Migrate,
+    /// Apply pending database migrations. A shard taking part in an online tenant move is
+    /// refused, naming the moves (phase 9, L9).
+    Migrate {
+        /// Abort the online moves the shards record first (each is torn down and its
+        /// destination emptied; a move past cut-over cannot abort), then migrate.
+        #[arg(long)]
+        abort_online_moves: bool,
+    },
     /// Operator commands: key rotation and shredding, audit verification.
     #[command(subcommand)]
     Admin(AdminCommand),
@@ -127,7 +133,7 @@ fn main() -> ExitCode {
 fn service_name(command: &Command) -> String {
     match command {
         Command::Serve { roles, .. } => roles.replace(' ', ""),
-        Command::Migrate => "migrate".into(),
+        Command::Migrate { .. } => "migrate".into(),
         _ => "admin".into(),
     }
 }
@@ -141,7 +147,12 @@ async fn run(config: Config, command: Command) -> anyhow::Result<()> {
             let roles: RoleSet = roles.parse()?;
             runtime::serve(config, roles, migrate_on_start).await
         }
-        Command::Migrate => migrate(&config).await,
+        Command::Migrate { abort_online_moves } => {
+            if abort_online_moves {
+                abort_online_moves_first(&config).await?;
+            }
+            migrate(&config).await
+        }
         Command::Admin(command) => admin::run(&config, command).await,
         Command::Openapi | Command::Version | Command::Client(_) => Ok(()),
         #[cfg(feature = "tui")]
@@ -158,6 +169,33 @@ async fn migrate(config: &Config) -> anyhow::Result<()> {
         print_stdout(&format!("{}\n", outcome.line()));
     }
     wiring::postgres::ensure_migrated(&outcomes)
+}
+
+/// `rustdrive migrate --abort-online-moves`: aborts the online moves every configured shard
+/// records, printing each, and fails naming a shard where one is left (a move past cut-over,
+/// an abort that did not finish in time, a shard that cannot be reached).
+async fn abort_online_moves_first(config: &Config) -> anyhow::Result<()> {
+    let abort = wiring::moves::online_move_abort(config)?;
+    let mut failed = Vec::new();
+    for shard in config.database.shard_connections()?.into_keys() {
+        match abort.abort_on(&shard, "rustdrive migrate").await {
+            Ok(moves) => {
+                for id in moves {
+                    print_stdout(&format!("shard {shard}: aborted online move {id}\n"));
+                }
+            }
+            Err(err) => {
+                print_stdout(&format!("shard {shard}: failed: {err}\n"));
+                failed.push(shard.to_string());
+            }
+        }
+    }
+    anyhow::ensure!(
+        failed.is_empty(),
+        "online moves are left on {}; nothing was migrated",
+        failed.join(", ")
+    );
+    Ok(())
 }
 
 #[allow(

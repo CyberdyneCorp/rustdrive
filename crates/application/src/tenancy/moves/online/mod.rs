@@ -63,7 +63,9 @@ use super::machine::{Ctx, Outcome, StepError};
 use super::{MoveDeps, MoveRequest, MoveSettings};
 use crate::error::{AppError, ErrorCode};
 use crate::ports::tenant_moves::{MoveMode, MoveStep, TenantMove};
-use crate::ports::tenant_replicator::{Lsn, ReplicatedMove, ReplicationProgress, ReplicationSide};
+use crate::ports::tenant_replicator::{
+    Lsn, ProbeReport, ReplicatedMove, ReplicationProgress, ReplicationSide,
+};
 
 pub use post_verify::{POST_VERIFY, source_held};
 pub use unwired::UnwiredReplicator;
@@ -165,7 +167,7 @@ pub(super) async fn choose(
     }
     let report = deps.replicator.probe(plan.from, plan.to).await?;
     if report.ready() {
-        return online(deps, settings, plan, request.verify).await;
+        return online(deps, settings, plan, request.verify, &report).await;
     }
     let missing = report.describe_missing();
     if request.mode == MoveModeRequest::Online {
@@ -204,18 +206,23 @@ async fn fenced(
     })
 }
 
-/// An online move's checks: the fenced move's, without its budget (the fence stays short).
+/// An online move's checks: the fenced move's, without its budget (the fence stays short),
+/// and the WAL estimate ([`wal_over_budget`]) unless `--force`.
 async fn online(
     deps: &MoveDeps,
     settings: &MoveSettings,
     plan: &Plan<'_>,
     verify: Option<VerifyMode>,
+    report: &ProbeReport,
 ) -> Result<Chosen, AppError> {
     let unbounded = Plan {
         force: true,
         ..*plan
     };
     let estimate = estimate::check(deps, settings, &unbounded).await?;
+    if let Some(reason) = wal_over_budget(report, estimate, &settings.online, plan.force) {
+        return Err(AppError::conflict(reason));
+    }
     let max_fence = settings.online.max_fence.as_secs();
     if verify == Some(VerifyMode::Full) && estimate.seconds > max_fence {
         // The full checksum runs under the fence, which never outlasts max_fence_seconds.
@@ -236,6 +243,29 @@ async fn online(
         verify_mode: verify.unwrap_or(automatic),
         estimate,
     })
+}
+
+/// Why the source would retain too much WAL during the initial sync (L10): its WAL rate
+/// times the sync's estimated duration (the tenant's rows at the copy rate of
+/// [`estimate::ROWS_PER_SECOND`]) over `move.online.max_retained_wal_fraction` of its
+/// `max_slot_wal_keep_size`. `None` when it fits, with `--force`, or when the probe could not
+/// measure the rate: the sampled retained WAL ([`unhealthy`]) still aborts such a sync.
+pub(super) fn wal_over_budget(
+    report: &ProbeReport,
+    estimate: Estimate,
+    online: &OnlineSettings,
+    force: bool,
+) -> Option<String> {
+    if force {
+        return None;
+    }
+    let sync = Duration::from_secs(estimate.rows.div_ceil(estimate::ROWS_PER_SECOND));
+    let reason = report
+        .source_wal?
+        .over_budget(sync, online.max_retained_wal_fraction)?;
+    Some(format!(
+        "{reason}; move with --force to rely on the retained-WAL abort, or with --mode fenced"
+    ))
 }
 
 /// The step function of an online move at `m.step`.

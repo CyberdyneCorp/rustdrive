@@ -14,10 +14,6 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use super::publication::{self, published_tables};
 use super::{PgTenantReplicator, exec, ident, literal, step_err};
 
-/// The schema lock `rustdrive migrate` holds exclusively for its run (L9): `preparing`
-/// records the move under it, shared, so a move and a migration never overlap.
-const SCHEMA_LOCK: &str = "SELECT pg_advisory_xact_lock_shared(1380188166, 0)"; // 0x5244_0006
-
 /// Records the move on both shards, creates and checks the publication, then subscribes.
 /// Idempotent: a resumed `preparing` finds what the first run created.
 pub async fn start(
@@ -108,7 +104,12 @@ async fn record(
 ) -> Result<(), AppError> {
     let err = |e| step_err("record the move", e);
     let mut tx = conn.begin().await.map_err(err)?;
-    sqlx::query(SCHEMA_LOCK)
+    // The schema lock `rustdrive migrate` holds exclusively for its run (L9), shared here:
+    // a move and a migration never overlap.
+    let (key1, key2) = crate::migrate_guard::SCHEMA_LOCK;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2)")
+        .bind(key1)
+        .bind(key2)
         .execute(&mut *tx)
         .await
         .map_err(err)?;

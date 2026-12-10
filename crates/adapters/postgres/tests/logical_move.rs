@@ -1116,6 +1116,12 @@ async fn the_probe_names_each_missing_prerequisite() {
         let r = replicator(&source.url, &destination.url, url.clone(), true);
         let report = r.probe(&s("s0"), &s("s1")).await.unwrap();
         assert!(report.ready(), "{}", report.describe_missing());
+        // L10: the source's WAL rate (a busy server writes some) and its 1 GB slot limit.
+        let wal = report
+            .source_wal
+            .expect("the probe measures the source's WAL");
+        assert!(wal.bytes_per_second > 0, "{wal:?}");
+        assert_eq!(wal.keep_bytes, Some(1024 * 1024 * 1024));
         for (shard, db) in [("s0", &source), ("s1", &destination)] {
             let version: String = scalar(&db.url, "SHOW server_version").await;
             let check = report
