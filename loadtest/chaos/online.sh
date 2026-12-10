@@ -213,57 +213,123 @@ await_rest() {
   watch_move "$1" "$2" "$RESTED" >> "$3"
 }
 
-# hold_move ID STEPS SECONDS: waits up to SECONDS for move ID to be in one of STEPS (a
-# space-separated list) with a node holding its lease, then holds its catalog row (`FOR UPDATE`
-# in an open transaction), so that node stalls at its next record of the move. Sets HOLD_LINE to
-# `step<TAB>lease_owner` once it holds, to the move's step when it rested first or the time ran
-# out. The hold lasts until release_hold: the psql session runs in the background on file
-# descriptor 7 of the calling shell, so never call this in a command substitution.
-hold_move() {
-  local id=$1 steps fifo=$CHAOS_WORK/hold.fifo out=$CHAOS_WORK/hold.out
-  valid_uuid "$id"
-  # shellcheck disable=SC2086 # one quoted SQL literal per step
-  steps=$(printf "'%s'," $2)
-  rm -f "$fifo" "$out" && mkfifo "$fifo"
-  kc exec -i "$CHAOS_S0_POD" -c postgres -- env PGOPTIONS="$PG_OPTIONS" psql -XqtA -F $'\t' -U rustdrive \
-    -d "$CHAOS_CATALOG_DB" < "$fifo" > "$out" 2>&1 &
-  HOLD_PID=$!
-  exec 7> "$fifo"
-  cat >&7 << SQL
-BEGIN;
+# The stepper (mover_kill_online.sh): a psql session that holds move ID's catalog row (`FOR
+# UPDATE`) throughout and lets the move's records through one at a time: it commits whenever a
+# node waits on the row and locks the row again before that node's next record (the waiting node
+# holds the row's tuple lock, so it goes first). No step of the move passes unseen, however short.
+# When a node waits on the row while the row is in a step still to kill, that node is stalled at
+# its next record in the step: the stepper prints `HIT|n|step|lease_owner|addresses of the waiting
+# nodes` and keeps the row until gate n opens; then it terminates the statements still waiting on
+# the row (the killed node's, as its dead connection would be) and goes on. It prints `END|step`
+# when the move rests, no step is left or the time ran out. The gates are advisory locks that a
+# second session holds from the start. Both sessions run in the background on file descriptors 7
+# and 8 of the calling shell, so never call these in a command substitution.
+STEP_GATE_KEY=917400000
+
+catalog_session() {
+  kc exec -i "$CHAOS_S0_POD" -c postgres -- env PGOPTIONS="$PG_OPTIONS" psql -XqtA -U rustdrive \
+    -d "$CHAOS_CATALOG_DB"
+}
+
+# stepper_sql ID STEPS SECONDS: the stepper's statement (STEPS: quoted SQL literals, comma-separated).
+stepper_sql() {
+  cat << SQL
+SET lock_timeout = 0;
 DO \$\$
+DECLARE
+  remaining text[] := ARRAY[$2]::text[];
+  deadline timestamptz := clock_timestamp() + interval '$3 seconds';
+  n int := 0;
+  s text;
+  owner text;
+  waiting text;
 BEGIN
-  FOR i IN 1..($3 * 50) LOOP
-    PERFORM 1 FROM tenant_moves WHERE id = '$id' AND step IN (${steps%,})
-      AND lease_owner IS NOT NULL AND lease_until > clock_timestamp()
-      FOR UPDATE SKIP LOCKED;
-    EXIT WHEN FOUND;
-    PERFORM 1 FROM tenant_moves WHERE id = '$id' AND step IN ('cleanup_pending', 'done', 'aborted');
-    EXIT WHEN FOUND;
-    PERFORM pg_sleep(0.02);
+  LOOP
+    SELECT step, coalesce(lease_owner, '') INTO s, owner FROM tenant_moves WHERE id = '$1' FOR UPDATE;
+    IF s IN ('cleanup_pending', 'done', 'aborted') OR cardinality(remaining) = 0
+        OR clock_timestamp() > deadline THEN
+      RAISE NOTICE 'END|%', s;
+      RETURN;
+    END IF;
+    LOOP
+      PERFORM pg_stat_clear_snapshot();
+      SELECT string_agg(coalesce(host(client_addr), ''), ',') INTO waiting FROM pg_stat_activity
+        WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid));
+      EXIT WHEN waiting IS NOT NULL OR clock_timestamp() > deadline;
+      PERFORM pg_sleep(0.005);
+    END LOOP;
+    IF waiting IS NOT NULL AND s = ANY (remaining) THEN
+      n := n + 1;
+      remaining := array_remove(remaining, s);
+      RAISE NOTICE 'HIT|%|%|%|%', n, s, owner, waiting;
+      PERFORM pg_advisory_lock($STEP_GATE_KEY + n);
+      PERFORM pg_advisory_unlock($STEP_GATE_KEY + n);
+      PERFORM pg_stat_clear_snapshot();
+      PERFORM pg_terminate_backend(pid) FROM pg_stat_activity
+        WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid));
+    END IF;
+    COMMIT;
   END LOOP;
 END
 \$\$;
-SELECT step, coalesce(lease_owner, '') FROM tenant_moves WHERE id = '$id';
 SQL
-  chaos_until $(($3 + 30)) test -s "$out" || true
-  # shellcheck disable=SC2034 # read by mover_kill_online.sh
-  HOLD_LINE=$(head -n 1 "$out")
 }
 
-# release_hold: ends the hold. The stalled node's statement, still waiting on the row (a backend
-# blocked on a lock does not notice its client is gone), is terminated first, as the dead
-# node's connection would be, so it cannot commit after the hold.
-release_hold() {
-  cat >&7 << 'SQL'
-SELECT pg_stat_clear_snapshot();
-SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
-WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid));
-ROLLBACK;
-SQL
+# start_stepper ID STEPS SECONDS: starts the stepper for move ID, with STEPS (space-separated) to
+# kill in within SECONDS.
+start_stepper() {
+  local steps n
+  valid_uuid "$1"
+  [[ $3 =~ ^[0-9]+$ ]] || chaos_fail "unexpected stepper time: '$3'"
+  # shellcheck disable=SC2086 # one quoted SQL literal per step
+  steps=$(printf "'%s'," $2)
+  # shellcheck disable=SC2086 # one word per step
+  n=$(set -- $2 && echo $#)
+  STEP_OUT=$CHAOS_WORK/stepper.out
+  STEP_SEEN=0
+  rm -f "$CHAOS_WORK/gate.fifo" "$CHAOS_WORK/gate.out" "$CHAOS_WORK/stepper.fifo" "$STEP_OUT"
+  mkfifo "$CHAOS_WORK/gate.fifo" "$CHAOS_WORK/stepper.fifo"
+  catalog_session < "$CHAOS_WORK/gate.fifo" > "$CHAOS_WORK/gate.out" 2>&1 &
+  STEP_GATE_PID=$!
+  exec 8> "$CHAOS_WORK/gate.fifo"
+  echo "SELECT count(pg_advisory_lock($STEP_GATE_KEY + n)) FROM generate_series(1, $n) n;" >&8
+  chaos_until 60 test -s "$CHAOS_WORK/gate.out" || chaos_fail "the stepper's gates are not locked"
+  catalog_session < "$CHAOS_WORK/stepper.fifo" > "$STEP_OUT" 2>&1 &
+  STEP_PID=$!
+  exec 7> "$CHAOS_WORK/stepper.fifo"
+  stepper_sql "$1" "${steps%,}" "$3" >&7
+}
+
+STEPPER_LINE='^(NOTICE: +(HIT|END)\||ERROR:)'
+
+stepper_said() {
+  [ "$(grep -cE "$STEPPER_LINE" "$STEP_OUT")" -gt "$STEP_SEEN" ]
+}
+
+# next_hit SECONDS: waits up to SECONDS for the stepper's next line and sets STEP_LINE to it
+# (`HIT|…`, `END|…` or `ERROR: …`; empty when the time ran out).
+next_hit() {
+  STEP_LINE=
+  chaos_until "$1" stepper_said || return 0
+  STEP_SEEN=$((STEP_SEEN + 1))
+  # shellcheck disable=SC2034 # read by mover_kill_online.sh
+  STEP_LINE=$(grep -E "$STEPPER_LINE" "$STEP_OUT" | sed -n "${STEP_SEEN}p" | sed -E 's/^NOTICE: +//')
+}
+
+# open_gate N: lets the stepper go on after its Nth hit.
+open_gate() {
+  [[ $1 =~ ^[0-9]+$ ]] || chaos_fail "unexpected gate: '$1'"
+  echo "SELECT pg_advisory_unlock($STEP_GATE_KEY + $1);" >&8
+}
+
+# stop_stepper: ends both sessions (the gates open as the gate session ends, and the stepper's
+# transaction rolls back as its session ends) and appends what the stepper printed to STEP_LOG.
+stop_stepper() {
+  exec 8>&-
+  wait "$STEP_GATE_PID" 2> /dev/null || true
   exec 7>&-
-  wait "$HOLD_PID" 2> /dev/null || true
-  cat "$CHAOS_WORK/hold.out" >> "${HOLD_LOG:-/dev/null}"
+  wait "$STEP_PID" 2> /dev/null || true
+  cat "$STEP_OUT" >> "${STEP_LOG:-/dev/null}"
 }
 
 # connections_from IP: the catalog server's connections from IP that are not waiting on a lock.

@@ -10,14 +10,16 @@
 # quiescing, fencing, draining, final_sync, verifying, cutting_over, post_verifying), in whatever
 # order the move reaches them:
 #
-# 1. once the move is in that step under a node's lease, the scenario holds the move's catalog
-#    row (online.sh hold_move), so that node stalls at its next record of the move: it dies in
-#    the step, not after it;
-# 2. the pod of the lease holder (the worker running the CLI, or the worker whose
-#    `tenants.mover` singleton holds the move: its lease owner starts with the pod name) is
-#    force-deleted, and the scenario waits until its connections to the catalog are gone;
-# 3. the hold ends (the stalled statement terminated, as the dead node's would be), and another
-#    node must take the move over: hold its lease, or move it past the step, within
+# 1. the stepper (online.sh start_stepper) holds the move's catalog row and lets the move's
+#    records through one at a time, so even a step that lasts milliseconds is seen; once a node
+#    waits on the row in that step, the stepper keeps the row: the node stalls at its next record
+#    of the move and dies in the step, not after it;
+# 2. the pod running the move (the worker running the CLI, the worker whose `tenants.mover`
+#    singleton holds the lease: its lease owner starts with the pod name, or, while no node holds
+#    the lease, the node waiting on the row) is force-deleted, and the scenario waits until its
+#    connections to the catalog are gone;
+# 3. the stepper goes on (the stalled statement terminated, as the dead node's would be), and
+#    another node must take the move over: hold its lease, or move it past the step, within
 #    CHAOS_RESUME_SECONDS (300; the lease is 60 s).
 #
 # A kill under the fence costs a fence attempt (the next node unfences once the budget is spent),
@@ -49,15 +51,19 @@ trap 'rm -rf "$CHAOS_WORK"' EXIT
 org=${CHAOS_MOVER_ORG:-$(chaos_org p9b)}
 targets=${CHAOS_KILL_STEPS:-$ONLINE_STEPS}
 out=$CHAOS_OUT/mover_kill_online
-# What each hold's psql session printed (online.sh release_hold).
-HOLD_LOG=$out/holds.log
+# What the stepper printed (online.sh start_stepper).
+STEP_LOG=$out/stepper.log
+kill_wait=${CHAOS_KILL_WAIT_SECONDS:-2400}
 
-# holder_pod OWNER: the pod of a lease owner: the CLI's worker, or the pod a worker's ID names
-# (`<pod>:<pid>:<start>`, the worker's HOSTNAME being its pod name).
+# holder_pod OWNER ADDRESS: the pod running the move: the CLI's worker, the pod a worker's ID
+# names (`<pod>:<pid>:<start>`, the worker's HOSTNAME being its pod name), or, while no node
+# holds the lease, the pod at ADDRESS (the node waiting on the move's row).
 holder_pod() {
   case $1 in
     cli:*) echo "$MOVE_POD" ;;
-    *) echo "${1%%:*}" ;;
+    ?*) echo "${1%%:*}" ;;
+    *) kc get pods -o json | jq -r --arg ip "$2" \
+      'first(.items[] | select(.status.podIP == $ip) | .metadata.name) // empty' ;;
   esac
 }
 
@@ -65,19 +71,20 @@ no_connections_from() {
   [ "$(connections_from "$1")" = 0 ]
 }
 
-# kill_holder STEP OWNER: kills the lease holder's pod while the hold stalls it, ends the hold and
-# waits for another node to resume the move; appends the kill to kills.jsonl.
+# kill_holder N STEP OWNER ADDRESS: kills the pod running the move while the stepper stalls it at
+# its Nth hit, lets the stepper go on and waits for another node to resume the move; appends the
+# kill to kills.jsonl.
 kill_holder() {
-  local step=$1 owner=$2 pod ip killed=false resumed=false resumed_by='' line start
-  pod=$(holder_pod "$owner")
+  local n=$1 step=$2 owner=$3 pod ip killed=false resumed=false resumed_by='' line start
+  pod=$(holder_pod "$owner" "$4")
   ip=$(kc get pod "$pod" -o jsonpath='{.status.podIP}' 2> /dev/null || true)
   if [ -n "$ip" ] && chaos_delete "$pod"; then
     chaos_until 60 no_connections_from "$ip" && killed=true
   fi
-  release_hold
+  open_gate "$n"
   start=$(date +%s)
-  chaos_log "killed $pod ($owner) in $step: $killed; waiting for another node"
-  if line=$(await_resumed "$MOVE_ID" "$step" "$owner" "${CHAOS_RESUME_SECONDS:-300}" | tail -n 1); then
+  chaos_log "killed $pod (${owner:-no lease owner}) in $step: $killed; waiting for another node"
+  if line=$(await_resumed "$MOVE_ID" "$step" "${owner:--}" "${CHAOS_RESUME_SECONDS:-300}" | tail -n 1); then
     resumed=true
     resumed_by=$(cut -f3 <<< "$line")
     [ -n "$resumed_by" ] || resumed_by="(lease released; step $(cut -f4 <<< "$line"))"
@@ -90,22 +97,18 @@ kill_holder() {
   chaos_until "${CHAOS_RECOVERY_SECONDS:-300}" chaos_cluster_recovered || chaos_log "the release did not recover"
 }
 
-# kill_in_each_step: holds and kills in each step of `targets` the move reaches, until none is
-# left or the move rests.
+# kill_in_each_step: kills the node running the move in each step of `targets` the stepper stops
+# it in, until none is left, the move rests or CHAOS_KILL_WAIT_SECONDS (2400) ran out.
 kill_in_each_step() {
-  local remaining=$targets step owner
-  while [ -n "${remaining// /}" ]; do
-    hold_move "$MOVE_ID" "$remaining" "${CHAOS_KILL_WAIT_SECONDS:-900}"
-    step=$(cut -f1 <<< "$HOLD_LINE")
-    owner=$(cut -f2 <<< "$HOLD_LINE")
-    if [[ ! " $remaining " =~ \ $step\  ]] || [ -z "$owner" ]; then
-      release_hold
-      chaos_log "the move went on to '$step' with steps left: $remaining"
-      return
-    fi
-    kill_holder "$step" "$owner"
-    remaining=$(tr ' ' '\n' <<< "$remaining" | grep -vx "$step" | tr '\n' ' ' | sed 's/ *$//')
+  local kind n step owner waiting
+  start_stepper "$MOVE_ID" "$targets" "$kill_wait"
+  while next_hit $((kill_wait + 60)); do
+    IFS='|' read -r kind n step owner waiting <<< "$STEP_LINE"
+    [ "$kind" = HIT ] || break
+    kill_holder "$n" "$step" "$owner" "${waiting%%,*}"
   done
+  chaos_log "the stepper ended: ${STEP_LINE:-no answer in time}"
+  stop_stepper
 }
 
 report() {
