@@ -27,7 +27,19 @@ on:
       - migrations/**
       - migrations-catalog/**
       - crates/adapters/postgres/src/moves/**
+      - crates/adapters/postgres/src/residency.rs
+      - crates/adapters/postgres/src/error.rs
+      - crates/adapters/postgres/src/outbox/**
+      - crates/application/src/ports/shard_move_control.rs
+      - crates/application/src/ports/tenant_moves.rs
+      - crates/application/src/ports/tenant_mover.rs
+      - crates/application/src/outbox/**
+      - crates/interfaces/http/src/error.rs
       - crates/bin/rustdrive/src/admin/**
+      - crates/bin/rustdrive/src/wiring/**
+      - crates/bin/rustdrive/src/config.rs
+      - crates/bin/rustdrive/src/config/**
+      - deploy/rustfs/buckets.json
       - crates/bin/rustdrive/examples/test_issuer.rs
       - deploy/compose.shards.yaml
       - tests/sharding/**
