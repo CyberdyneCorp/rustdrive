@@ -40,7 +40,7 @@ While an online move copies and streams a tenant, the destination SHALL refuse e
 - **THEN** the move SHALL abort, and A SHALL stay writable on `s0`
 
 ### Requirement: The fence of an online move is short and bounded
-An online move SHALL fence the tenant's writes only once the destination is close to the source and the tenant's running background jobs have finished. During the fence the tenant SHALL stay readable and writes SHALL get the retryable 503 `tenant_moving`. The fence SHALL never exceed the configured maximum (5 seconds by default): if it would, the source SHALL be unfenced and the attempt retried, up to a configured number of attempts before the move aborts.
+An online move SHALL fence the tenant's writes only once the destination is close to the source and the tenant's running background jobs have finished. During the fence the tenant SHALL stay readable and writes SHALL get the retryable 503 `tenant_moving`. While its mover is alive, the fence SHALL never exceed the configured maximum (5 seconds by default): if it would, the source SHALL be unfenced and retried, up to a configured number of attempts, then the move aborts.
 
 #### Scenario: Fence under load
 - **WHEN** 20 tenants are moved online one after another while the mixed load runs
@@ -59,6 +59,12 @@ An online move SHALL fence the tenant's writes only once the destination is clos
 - **WHEN** tenant A has a job running for several minutes when its online move is ready to fence
 - **THEN** no new job of A SHALL start, A's writes SHALL keep being accepted, and the fence SHALL be set only after the job finished
 - **AND** jobs of A queued meanwhile SHALL run once, on `s1`, after cut-over
+
+#### Scenario: Mover dies under the fence
+- GIVEN a tenant fenced by an online move
+- WHEN the process holding the move dies before cut-over
+- THEN the node that claims the move after its lease expires SHALL count the time already fenced
+- AND the tenant SHALL be unfenced at once if the maximum has passed, so the fence SHALL NOT exceed the maximum plus the move lease
 
 ### Requirement: Write unavailability of online moves meets its objective
 On the reference cluster, the fenced time of online moves made under the mixed load SHALL have a p99 below 2 seconds, measured both by the mover and by the clients that write to the moving tenant.
