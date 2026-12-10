@@ -21,8 +21,13 @@ short-lived and rebuild themselves. Only the shard registry's states and weights
 history are lost if the catalog is lost without a backup.
 
 Object storage (RustFS), Pyloros and the KMS are not sharded; back them up as before. Blob rows
-move with their tenant between shards, objects never move (keys are `t/{short_id}/…`), so a
-shard restore never needs an object-store restore of its own.
+move with their tenant between shards, objects never move (keys are `t/{short_id}/…`), so the
+object store is not backed up or restored per shard. A shard restored to a point before blob GC
+deleted objects it still references does need those objects back: the restored blob rows point
+at objects GC removed after the restore point. Restore them from the object store's versioning
+or backup to the same point. A restore point less than `gc.grace_hours` old needs none: GC
+deletes an object only a grace period after its blob became unreferenced ([blob GC](../gc.md):
+keep the grace period at least as long as the restore window).
 
 ## Backups
 
@@ -45,13 +50,18 @@ shard restore never needs an object-store restore of its own.
 ## Restoring one shard
 
 1. Stop the nodes' traffic to the shard if it is still up (its tenants get 503
-   `shard_unavailable` while it is down; other shards' tenants are unaffected).
+   `shard_unavailable` while it is down; other shards' tenants are unaffected). Keep workers
+   off the restored shard until step 4 reports no conflict: set `worker.shards` on every worker
+   node to the other shards (empty means every configured shard). A restored copy of a tenant that another shard also holds `active` would
+   otherwise run jobs and blob GC for it, and GC of the older copy treats objects uploaded
+   after its restore point as orphans.
 2. Restore the shard's cluster to the chosen point in time with the PITR tooling. The restored
    database keeps its identity rows, so nodes accept it as the same shard.
 3. Check that its schema is current: `rustdrive migrate` (it applies nothing when it is).
 4. Run `rustdrive admin catalog reconcile`. A shard restored to a point before a tenant moved
    away holds that tenant `active` again while the destination holds it too: reconcile reports
-   the conflict. Resolve it as in [Two shards claim one tenant](#two-shards-claim-one-tenant).
+   the conflict. Resolve it as in [Two shards claim one tenant](#two-shards-claim-one-tenant),
+   then let the workers serve the shard again (`worker.shards`).
    A shard restored to a point before a tenant moved **in** no longer holds it: the tenant's
    writes since the move are on no shard, and its content must come from the destination's
    backup at a later point.
@@ -76,13 +86,26 @@ rustdrive admin catalog rebuild
 With no backup at all, `rustdrive admin catalog init` on an empty catalog database recreates
 it: it adopts the installation ID the shards carry, registers every configured shard and
 derives every placement and routing key. Shard states, intake and weights come back as
-`active`, accepting tenants, weight 1; set them again with `rustdrive admin shard set` and
-`shard drain`. Move history is gone.
+`active`, accepting tenants, weight 1; set them again with `rustdrive admin shard set`
+(`--state active|draining`, `--accepts-tenants`, `--weight`) and `shard drain`. Move history is
+gone.
 
 The rebuild reads every configured shard; the configuration must name every shard that holds
-tenants (`database.shards.<id>`). It refuses to run if a shard does not answer or if a
-configured database is not the shard its configuration names (its identity says another shard
-or another installation): nothing is written in either case.
+tenants (`database.shards.<id>`). It refuses to run, writing nothing, if:
+
+- a shard does not answer;
+- a configured database is not the shard its configuration names (its identity says another
+  shard or another installation);
+- the catalog registers a shard (other than a `retired` one) or places a tenant on a shard that
+  the configuration does not name. A shard that is gone for good can be named with
+  `--skip-shard <id>`: its tenants' placements and routing keys are then left as they are;
+- a tenant move is unfinished (`rustdrive admin tenant move-status`): wait for it or abort it.
+  While the rebuild writes, no move starts or takes a step.
+
+Run it with the movers otherwise idle. A placement that changes between the rebuild's read and
+its write (a provisioning request, an operator's `tenant place`) is not overwritten: it is
+reported (`its placement changed while the rebuild ran`) with its routing keys left as they
+are, and the command exits non-zero; run it again.
 
 ## What `catalog rebuild` decides
 
@@ -97,17 +120,20 @@ For each tenant recorded in some shard's `tenant_residency`:
 
 Routing keys are re-derived from the placed tenants' live keys: share links not revoked, file
 requests not closed, access keys and app passwords, and slugs of sites that are not
-unpublished. A key the catalog holds that no shard holds is removed once it is older than one
+unpublished. A key of a placed tenant that no shard holds is removed once it is older than one
 hour (a younger one may be a reservation whose shard commit is still in flight;
-`catalog.routes_reconcile` removes it later). Placements that no configured shard holds are
-reported and left as they are, except `provisioning` ones, which the next request completes.
+`catalog.routes_reconcile` removes it later). Keys of tenants the rebuild does not place (those
+it reports and leaves as they are) are never removed. Placements that no configured shard
+holds are reported and left as they are, except `provisioning` ones, which the next request
+completes.
 
 Every change is written in one transaction, and each changed placement notifies the routing
 caches of every node (`rustdrive_placements`). Running the rebuild again changes nothing.
 
 `rustdrive admin catalog reconcile` derives the same placements and keys and prints every
-difference without writing anything; it exits non-zero when there is one. Run it after any
-restore, and from monitoring if you like.
+difference without writing anything; it exits non-zero when there is one. Keys reserved less
+than an hour ago that no shard holds yet are listed as notes, not differences, so a link being
+created does not fail it. Run it after any restore, and from monitoring if you like.
 
 ## Two shards claim one tenant
 
@@ -120,20 +146,40 @@ and the wrong one loses writes. The rebuild therefore:
 - keeps the tenant's placement on the shard it names (or places it on the lowest-named claimant
   if the catalog has none) but at an epoch above every claimant's residency epoch.
 
-A shard's gate admits a tenant only when the placement's epoch is not above the shard's own
-residency epoch for it, so both claimants refuse the tenant (`tenant_not_here`) and its clients get 503 `shard_unavailable`
-until an operator decides. Repeated rebuilds keep the same epoch.
+A shard's gate admits a request transaction on an `active` copy only when the placement's
+epoch is not above the shard's own residency epoch for it, so neither `active` claimant admits
+the tenant's requests (`tenant_not_here`) and its clients get 503 `shard_unavailable` until an
+operator decides. Repeated rebuilds keep the same epoch.
 
-To resolve it, compare the two copies (the audit chain head of each is a good start:
-`rustdrive admin report audit`), keep the right one and mark the other departed on its shard:
+The epoch does not stop everything:
+
+- a `fenced` copy admits reads at any epoch (the conflict of two `fenced` copies serves reads
+  from the placed shard);
+- shard-bound workers (jobs, blob GC and its orphan reconciliation of `t/{short_id}/`, the
+  audit writer, the webhook dispatcher) check only that the copy is `active`, never the epoch,
+  so they keep running on both copies. Two copies' GC against one object prefix can delete the
+  live copy's objects.
+
+So the first step, before anything else, is to fence both copies, on each claimant's shard
+(under the tenant's gate lock, so no transaction in flight writes after it):
 
 ```sql
-UPDATE tenant_residency SET state = 'departed', changed_at = now()
+BEGIN;
+SELECT pg_advisory_xact_lock(1380188165, rustdrive_tenant_lock_key('<tenant>'));
+UPDATE tenant_residency SET state = 'fenced', changed_at = now()
 WHERE tenant_id = '<tenant>';
+COMMIT;
 ```
 
-then run `rustdrive admin catalog rebuild` again: the tenant is placed on the remaining shard
-at that shard's epoch. The departed copy's rows stay inert until `tenants.departed_purge`
+A fenced copy runs no jobs and no GC; only the drain tasks (audit writer, webhook dispatcher,
+outbox relay) still run for it, and they delete nothing. Alternatively keep workers off the
+restored shard (`worker.shards`) until the conflict is resolved.
+
+To resolve it, compare the two copies (the audit chain head of each is a good start:
+`rustdrive admin report audit`), keep the right one, mark the other `departed` and the kept
+one `active` again, each on its own shard with the same statement (`state = 'departed'`,
+`state = 'active'`), then run `rustdrive admin catalog rebuild` again: the tenant is placed
+on the remaining shard at that shard's epoch. The departed copy's rows stay inert until `tenants.departed_purge`
 removes them after `move.source_retention_hours`; it never deletes objects.
 
 ## The procedure, tested
@@ -142,5 +188,9 @@ removes them after `move.source_retention_hours`; it never deletes objects.
 a tenant with a share link is moved from `s0` to `s1` (staged as the mover leaves it), the
 catalog is restored from a copy taken before the move, and `catalog rebuild` points the tenant
 at `s1` at epoch 2, its share link's routing key at the tenant, `s1`'s gate admits it and `s0`'s
-refuses it, and the link opens on a node serving `s1`. The same file covers two shards claiming
-one tenant and a configured shard whose database is another shard.
+refuses it, and the link opens on a node serving `s1` alone. Opening the link through the
+rebuilt catalog on a node serving both shards waits for the catalog-routed entry points
+(phase 8 W2-ROUTES). The same file covers two shards claiming one tenant (fencing both copies
+and resolving the conflict), a configured shard whose database is another shard, a registered
+shard missing from the configuration, an unfinished move, and a placement that changes while
+the rebuild runs.

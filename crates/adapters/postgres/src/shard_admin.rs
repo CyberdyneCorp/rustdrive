@@ -6,13 +6,12 @@
 
 use rustdrive_application::AppError;
 use rustdrive_application::tenancy::reports::{AuditState, JobBacklog, TenantUsage};
-use rustdrive_domain::shard::{PlacementEpoch, Residency, RoutingKeyKind, ShardId};
+use rustdrive_domain::shard::{PlacementEpoch, Residency, RouteKey, RoutingKeyKind, ShardId};
 use rustdrive_domain::{OrgId, TenantId};
 use sqlx::PgPool;
 use sqlx::types::time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::catalog::admin::RouteKey;
 use crate::db::Database;
 use crate::error::db_err;
 

@@ -3,10 +3,16 @@
 //! - A catalog restored from a backup older than a tenant's move is rebuilt from the shards:
 //!   the tenant's placement points at `s1` again at its new epoch, its share link's routing key
 //!   leads to it, `s1`'s gate admits it at that epoch while `s0`'s refuses it, and the link opens
-//!   on a node serving `s1`.
+//!   on a node serving `s1` alone. That node does not resolve the link through the rebuilt
+//!   catalog yet (the catalog-routed entry points are W2-ROUTES'); until then the routing key
+//!   is asserted in the catalog directly, and tasks 2.5 and 7.4 stay open.
 //! - Two shards claiming one tenant are reported; the tenant keeps its placement at an epoch
-//!   neither shard holds, so both gates refuse it, and once one copy is departed a rebuild
-//!   places it again.
+//!   neither shard holds, so neither `active` copy admits a request, while shard-bound workers
+//!   still pass until the operator fences both copies (backups.md); once one copy is departed
+//!   a rebuild places it again.
+//! - A registered shard missing from the configuration stops the rebuild; skipped on purpose,
+//!   its tenants' routing keys survive. An unfinished move stops the rebuild, and a placement
+//!   that changes between the rebuild's read and its write is left as it is.
 //!
 //! The move is staged the way the mover leaves it (phase 8 W2-MOVE-CORE): the tenant's rows
 //! copied to `s1` (here the whole database, as a template copy), `s1` `active` at epoch 2,
@@ -32,6 +38,13 @@ use rustdrive_client::types::PageQuery;
 use rustdrive_client::types::drives::DriveKind;
 use rustdrive_client::types::files::{CreateFileRequest, CreateKind};
 use rustdrive_client::types::links::{CreateLinkRequest, LinkRole, PublicShareQuery};
+use rustdrive_domain::shard::{
+    Placement, PlacementEpoch, PlacementState, RouteKey, RoutingKeyKind, ShardId,
+};
+use rustdrive_domain::{OrgId, TenantId};
+use rustdrive_postgres::DbSettings;
+use rustdrive_postgres::catalog::CatalogDb;
+use rustdrive_postgres::catalog::admin::{CatalogAdmin, CatalogRebuild, PlacementChange};
 use uuid::Uuid;
 
 use support::issuer::TestIssuer;
@@ -88,6 +101,28 @@ fn psql(url: &str, sql: &str) -> String {
 fn gate(url: &str, tenant: &str, epoch: i64) -> String {
     let sql = format!("BEGIN; SELECT rustdrive_enter_tenant('{tenant}', {epoch}); COMMIT;");
     try_psql(url, &sql).unwrap_or_else(|err| err)
+}
+
+/// What a shard-bound worker's gate answers for `tenant`: `t` or `f`.
+fn worker_gate(url: &str, tenant: &str) -> String {
+    psql(
+        url,
+        &format!("SELECT rustdrive_gate_tenant('{tenant}', false)"),
+    )
+}
+
+/// Sets the tenant's residency on one shard under its gate lock, as backups.md says.
+fn set_residency(url: &str, tenant: &str, state: &str) {
+    psql(
+        url,
+        &format!(
+            "BEGIN;
+             SELECT pg_advisory_xact_lock(1380188165, rustdrive_tenant_lock_key('{tenant}'));
+             UPDATE tenant_residency SET state = '{state}', changed_at = now()
+             WHERE tenant_id = '{tenant}';
+             COMMIT;"
+        ),
+    );
 }
 
 fn placement(catalog: &str, tenant: &str) -> String {
@@ -344,32 +379,20 @@ fn two_shards_claiming_one_tenant_are_reported_and_the_tenant_is_left_unavailabl
     let Some(admin) = database() else {
         return;
     };
-    let (s0, s1) = (TestDatabase::new(&admin), TestDatabase::new(&admin));
-    for url in [&s0.url, &s1.url] {
-        // One database at a time: this build's `migrate` applies only the first shard of the
-        // shard form (W2-RUNTIME migrates them all).
-        succeeds(
-            &[("RUSTDRIVE_DATABASE__URL".to_owned(), url.clone())],
-            &["migrate"],
-        );
-    }
+    let (s0, s1, twice, once) = two_initialized_shards(&admin);
     let env = shard_env(&[("s0", &s0.url), ("s1", &s1.url)]);
     let (rebuild, reconcile) = (
         ["admin", "catalog", "rebuild"],
         ["admin", "catalog", "reconcile"],
     );
-    let (twice, once) = (Uuid::now_v7().to_string(), Uuid::now_v7().to_string());
-    seed_tenant(&s0.url, &twice, "org-twice");
-    seed_tenant(&s1.url, &once, "org-once");
-    succeeds(&env, &["admin", "catalog", "init"]);
     assert_eq!(placement(&s0.url, &twice), "s0 1 active");
     assert_eq!(placement(&s0.url, &once), "s1 1 active");
 
     // A restore gone wrong: s1 holds the tenant too, active.
-    seed_tenant(&s1.url, &twice, "org-twice");
+    seed_tenant(&s1.url, &twice, "org-here");
     let report = fails(&env, &rebuild);
     let conflict = format!(
-        "conflict: tenant {twice} (org org-twice) is claimed by shards s0, s1; left \
+        "conflict: tenant {twice} (org org-here) is claimed by shards s0, s1; left \
          unavailable at epoch 2"
     );
     assert!(report.contains(&conflict), "{report}");
@@ -397,14 +420,7 @@ fn two_shards_claiming_one_tenant_are_reported_and_the_tenant_is_left_unavailabl
         "the epoch does not creep"
     );
 
-    // The operator departs one copy; the rebuild places the tenant again.
-    psql(
-        &s1.url,
-        &format!("UPDATE tenant_residency SET state = 'departed' WHERE tenant_id = '{twice}'"),
-    );
-    succeeds(&env, &rebuild);
-    assert_eq!(placement(&s0.url, &twice), "s0 1 active");
-    assert_eq!(gate(&s0.url, &twice, 1), "active");
+    fence_both_then_resolve(&s0.url, &s1.url, &twice, &conflict);
 
     // A shard configured with another shard's database is refused before anything is written.
     let crossed = shard_env(&[("s0", &s0.url), ("s1", &s0.url)]);
@@ -413,4 +429,177 @@ fn two_shards_claiming_one_tenant_are_reported_and_the_tenant_is_left_unavailabl
         report.contains("the database configured as shard s1 is shard s0"),
         "{report}"
     );
+}
+
+/// The conflict procedure of backups.md for `tenant`, claimed `active` by `s0` and `s1`.
+fn fence_both_then_resolve(s0: &str, s1: &str, tenant: &str, conflict: &str) {
+    let env = shard_env(&[("s0", s0), ("s1", s1)]);
+    let rebuild = ["admin", "catalog", "rebuild"];
+    // The epoch stops request transactions only: shard-bound workers (jobs, blob GC) ignore
+    // it, so the operator fences both copies, which stops them and leaves reads.
+    let workers = || [worker_gate(s0, tenant), worker_gate(s1, tenant)];
+    assert_eq!(workers(), ["t", "t"], "both copies still run workers");
+    set_residency(s0, tenant, "fenced");
+    set_residency(s1, tenant, "fenced");
+    assert_eq!(workers(), ["f", "f"]);
+    assert_eq!(gate(s0, tenant, 2), "fenced", "reads at any epoch");
+    assert!(fails(&env, &rebuild).contains(conflict), "still a conflict");
+    assert_eq!(placement(s0, tenant), "s0 2 active");
+
+    // The operator departs one copy and reactivates the other; the rebuild places it again.
+    set_residency(s1, tenant, "departed");
+    set_residency(s0, tenant, "active");
+    succeeds(&env, &rebuild);
+    assert_eq!(placement(s0, tenant), "s0 1 active");
+    assert_eq!(gate(s0, tenant, 1), "active");
+}
+
+/// Two migrated shards with one tenant each after `catalog init`: (s0, s1, s0's tenant, s1's).
+fn two_initialized_shards(admin: &str) -> (TestDatabase, TestDatabase, String, String) {
+    let (s0, s1) = (TestDatabase::new(admin), TestDatabase::new(admin));
+    for url in [&s0.url, &s1.url] {
+        succeeds(
+            &[("RUSTDRIVE_DATABASE__URL".to_owned(), url.clone())],
+            &["migrate"],
+        );
+    }
+    let (here, there) = (Uuid::now_v7().to_string(), Uuid::now_v7().to_string());
+    seed_tenant(&s0.url, &here, "org-here");
+    seed_tenant(&s1.url, &there, "org-there");
+    let env = shard_env(&[("s0", &s0.url), ("s1", &s1.url)]);
+    succeeds(&env, &["admin", "catalog", "init"]);
+    (s0, s1, here, there)
+}
+
+/// Adds a catalog routing key of `tenant`, reserved two hours ago.
+fn old_route(catalog: &str, key: &str, tenant: &str) {
+    psql(
+        catalog,
+        &format!(
+            "INSERT INTO rustdrive_catalog.routing_keys (kind, key, tenant_id, created_at)
+             VALUES ('site_slug', '{key}', '{tenant}', now() - interval '2 hours')"
+        ),
+    );
+}
+
+fn route_of(catalog: &str, key: &str) -> String {
+    psql(
+        catalog,
+        &format!(
+            "SELECT coalesce(max(tenant_id::text), 'none') FROM rustdrive_catalog.routing_keys
+             WHERE kind = 'site_slug' AND key = '{key}'"
+        ),
+    )
+}
+
+#[test]
+fn a_shard_left_out_of_the_configuration_or_an_unfinished_move_stops_the_rebuild() {
+    let Some(admin) = database() else {
+        return;
+    };
+    let (s0, s1, here, there) = two_initialized_shards(&admin);
+    // `there`'s key lives on s1; `here`'s stale key is on no shard.
+    old_route(&s0.url, "docs", &there);
+    old_route(&s0.url, "stale", &here);
+    let only_s0 = shard_env(&[("s0", &s0.url)]);
+    let rebuild = ["admin", "catalog", "rebuild"];
+
+    // s1 is registered and places `there`, but is not configured: nothing is written.
+    let report = fails(&only_s0, &rebuild);
+    assert!(
+        report.contains("shard s1: registered or placing tenants in the catalog but not"),
+        "{report}"
+    );
+    assert_eq!(route_of(&s0.url, "stale"), here, "nothing written");
+    let reconcile = fails(&only_s0, &["admin", "catalog", "reconcile"]);
+    assert!(reconcile.contains("shard s1: registered"), "{reconcile}");
+
+    // Skipped on purpose: s1's tenant and its keys are left as they are; s0's are rebuilt.
+    let report = fails(
+        &only_s0,
+        &["admin", "catalog", "rebuild", "--skip-shard", "s1"],
+    );
+    assert!(
+        report.contains(&format!("tenant {there} (org org-there): placed on s1")),
+        "{report}"
+    );
+    assert_eq!(route_of(&s0.url, "docs"), there, "s1's routes survive");
+    assert_eq!(placement(&s0.url, &there), "s1 1 active");
+    assert_eq!(
+        route_of(&s0.url, "stale"),
+        "none",
+        "a placed tenant's stale key goes"
+    );
+
+    // An unfinished move stops the rebuild until it is finished.
+    let both = shard_env(&[("s0", &s0.url), ("s1", &s1.url)]);
+    psql(
+        &s0.url,
+        &format!(
+            "INSERT INTO rustdrive_catalog.tenant_moves (id, tenant_id, from_shard, to_shard,
+                 started_by)
+             VALUES ('{}', '{here}', 's0', 's1', 'test')",
+            Uuid::now_v7()
+        ),
+    );
+    let report = fails(&both, &rebuild);
+    assert!(report.contains("1 tenant moves are unfinished"), "{report}");
+    psql(
+        &s0.url,
+        "UPDATE rustdrive_catalog.tenant_moves SET step = 'aborted', finished_at = now()",
+    );
+    succeeds(&both, &rebuild);
+}
+
+fn placed_at(tenant: &str, org: &str, epoch: i64) -> Placement {
+    let tenant = TenantId::from_uuid(Uuid::parse_str(tenant).unwrap());
+    Placement {
+        tenant,
+        org: OrgId::new(org),
+        short_id: tenant.as_uuid().simple().to_string()[20..].to_owned(),
+        shard: ShardId::single(),
+        epoch: PlacementEpoch(epoch),
+        state: PlacementState::Active,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_placement_that_changed_since_the_rebuild_read_it_is_left_as_it_is() {
+    let Some(admin) = database() else {
+        return;
+    };
+    let (s0, _s1, here, _) = two_initialized_shards(&admin);
+    let catalog = CatalogDb::connect_lazy(&DbSettings {
+        url: s0.url.clone(),
+        max_connections: 2,
+    })
+    .unwrap();
+    let catalog = CatalogAdmin::new(&catalog);
+    let late = RouteKey {
+        kind: RoutingKeyKind::SiteSlug,
+        key: "late".into(),
+        tenant: placed_at(&here, "org-here", 1).tenant,
+    };
+    let rebuild = |seen_epoch| CatalogRebuild {
+        placements: vec![PlacementChange {
+            want: placed_at(&here, "org-here", 5),
+            seen: Some(placed_at(&here, "org-here", seen_epoch)),
+        }],
+        routes: vec![late.clone()],
+        placed: vec![late.tenant],
+        keep_reservations: Duration::from_secs(3600),
+    };
+
+    // The rebuild read epoch 3; the catalog holds epoch 1 (a mover or another writer changed it).
+    let applied = catalog.apply(&rebuild(3)).await.unwrap();
+    assert_eq!(applied.skipped, [late.tenant]);
+    assert_eq!((applied.placements, applied.routes), (0, 0));
+    assert_eq!(placement(&s0.url, &here), "s0 1 active", "not overwritten");
+    assert_eq!(route_of(&s0.url, "late"), "none", "nor its keys");
+
+    // What it read is what the catalog holds: written.
+    let applied = catalog.apply(&rebuild(1)).await.unwrap();
+    assert_eq!((applied.placements, applied.routes), (1, 1));
+    assert_eq!(applied.skipped, Vec::<TenantId>::new());
+    assert_eq!(placement(&s0.url, &here), "s0 5 active");
 }

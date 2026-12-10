@@ -10,22 +10,28 @@
 //! - `reconcile` compares the catalog with the shards and prints every difference, changing
 //!   nothing; it exits non-zero when there is one.
 //!
-//! Every shard must answer: a rebuild that cannot read a shard writes nothing. The commands
-//! also open the helpers the other phase-8 operator commands share ([`open_catalog`],
-//! [`open_shards`]).
+//! Every shard must answer: a rebuild that cannot read a shard writes nothing. `init` and
+//! `rebuild` refuse while a tenant move is unfinished, and when the catalog registers or places
+//! tenants on a shard the configuration does not name (unless `--skip-shard` names it: its
+//! tenants and their routing keys are then left as they are). A placement that changes while
+//! the rebuild runs is left as it is and reported. The commands also open the helpers the other
+//! phase-8 operator commands share ([`open_catalog`], [`open_shards`]).
 
 mod plan;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
 use clap::Subcommand;
 use rustdrive_application::ports::IdGen as _;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
-use rustdrive_domain::shard::{Shard, ShardId};
-use rustdrive_postgres::catalog::CatalogDb;
-use rustdrive_postgres::catalog::admin::{CatalogAdmin, CatalogRebuild};
+use rustdrive_application::ports::tenant_directory::TenantDirectory as _;
+use rustdrive_domain::TenantId;
+use rustdrive_domain::shard::{Placement, Shard, ShardId};
+use rustdrive_postgres::catalog::admin::{CatalogAdmin, CatalogRebuild, PlacementChange};
+use rustdrive_postgres::catalog::{CatalogDb, PgTenantDirectory};
 use rustdrive_postgres::shard_admin::ShardAdmin;
 use rustdrive_postgres::{Database, DbSettings};
 use secrecy::ExposeSecret as _;
@@ -48,17 +54,26 @@ pub enum CatalogCommand {
         /// The shard whose database holds the catalog until it moves (default `s0`).
         #[arg(long)]
         from: Option<String>,
+        /// A registered shard that is not configured; its tenants are left as they are.
+        #[arg(long = "skip-shard")]
+        skip: Vec<String>,
     },
     /// Re-derive placements and routing keys from every shard's residency and key tables.
-    Rebuild,
+    Rebuild {
+        /// A registered shard that is not configured; its tenants are left as they are.
+        #[arg(long = "skip-shard")]
+        skip: Vec<String>,
+    },
     /// Compare the catalog with the shards and report what differs.
     Reconcile,
 }
 
 pub async fn run(config: &Config, command: CatalogCommand) -> anyhow::Result<()> {
     match command {
-        CatalogCommand::Init { from } => init(config, from.as_deref()).await,
-        CatalogCommand::Rebuild => rebuild(config).await,
+        CatalogCommand::Init { from, skip } => {
+            init(config, from.as_deref(), &skip_list(&skip)?).await
+        }
+        CatalogCommand::Rebuild { skip } => rebuild(config, &skip_list(&skip)?).await,
         CatalogCommand::Reconcile => reconcile(config).await,
     }
 }
@@ -128,7 +143,13 @@ pub(super) async fn initialized(catalog: &CatalogDb) -> anyhow::Result<Uuid> {
         })
 }
 
-async fn init(config: &Config, from: Option<&str>) -> anyhow::Result<()> {
+fn skip_list(ids: &[String]) -> anyhow::Result<BTreeSet<ShardId>> {
+    ids.iter()
+        .map(|id| ShardId::parse(id).map_err(|e| anyhow!("--skip-shard {id}: {e}")))
+        .collect()
+}
+
+async fn init(config: &Config, from: Option<&str>, skip: &BTreeSet<ShardId>) -> anyhow::Result<()> {
     let catalog = open_catalog(config)?;
     let applied = catalog.migrate().await?;
     say(&format!("catalog: {} migrations applied", applied.len()));
@@ -143,10 +164,11 @@ async fn init(config: &Config, from: Option<&str>) -> anyhow::Result<()> {
             "copied {copied} shard registrations from the old catalog"
         ));
     }
+    refuse_unfinished_moves(&admin).await?;
     for shard in &shards {
         prepare_shard(&admin, shard, installation).await?;
     }
-    let plan = rebuild_from(&admin, &shards).await?;
+    let plan = rebuild_from(&catalog, &shards, skip).await?;
     if let Some(source) = &source {
         let copied = admin.copy_moves_from(source).await?;
         say(&format!(
@@ -236,12 +258,13 @@ async fn prepare_shard(
     Ok(())
 }
 
-async fn rebuild(config: &Config) -> anyhow::Result<()> {
+async fn rebuild(config: &Config, skip: &BTreeSet<ShardId>) -> anyhow::Result<()> {
     let catalog = open_catalog(config)?;
     let installation = initialized(&catalog).await?;
     let admin = CatalogAdmin::new(&catalog);
     let shards = open_shards(config)?;
     verify_identities(&shards, installation).await?;
+    refuse_unfinished_moves(&admin).await?;
     for shard in &shards {
         if admin
             .add_shard_if_missing(&Shard::open(shard.id.clone()))
@@ -254,8 +277,42 @@ async fn rebuild(config: &Config) -> anyhow::Result<()> {
             ));
         }
     }
-    let plan = rebuild_from(&admin, &shards).await?;
+    let plan = rebuild_from(&catalog, &shards, skip).await?;
     finish(&plan)
+}
+
+async fn refuse_unfinished_moves(admin: &CatalogAdmin) -> anyhow::Result<()> {
+    match admin.unfinished_moves().await? {
+        0 => Ok(()),
+        n => bail!(
+            "{n} tenant moves are unfinished: wait for them (`rustdrive admin tenant \
+             move-status`) or abort them, then run the command again"
+        ),
+    }
+}
+
+/// The shards the catalog registers (and has not retired) or places tenants on that are not
+/// configured, except those in `skip`.
+async fn unconfigured_shards(
+    catalog: &CatalogDb,
+    placements: &[Placement],
+    shards: &[OpenShard],
+    skip: &BTreeSet<ShardId>,
+) -> anyhow::Result<BTreeSet<ShardId>> {
+    let registered = PgTenantDirectory::new(catalog, Arc::new(UuidV7Ids))
+        .shards()
+        .await?;
+    let configured: BTreeSet<&ShardId> = shards.iter().map(|s| &s.id).collect();
+    let mut missing = plan::unconfigured(&registered, placements, &configured);
+    missing.retain(|id| !skip.contains(id));
+    Ok(missing)
+}
+
+fn unconfigured_line(id: &ShardId) -> String {
+    format!(
+        "shard {id}: registered or placing tenants in the catalog but not configured: add \
+         database.shards.{id}, or pass --skip-shard {id} to leave its tenants as they are"
+    )
 }
 
 async fn reconcile(config: &Config) -> anyhow::Result<()> {
@@ -266,8 +323,14 @@ async fn reconcile(config: &Config) -> anyhow::Result<()> {
     verify_identities(&shards, installation).await?;
     let scans = scan(&shards).await?;
     let (placements, routes) = (admin.placements().await?, admin.routes().await?);
+    let recent = admin.recent_routes(RESERVATION_GRACE).await?;
     let plan = plan::plan(&scans, &placements);
-    let differences = plan::differences(&plan, &placements, &routes);
+    let missing = unconfigured_shards(&catalog, &placements, &shards, &BTreeSet::new()).await?;
+    let mut differences: Vec<String> = missing.iter().map(unconfigured_line).collect();
+    differences.extend(plan::differences(&plan, &placements, &routes, &recent));
+    for line in plan::pending_reservations(&plan, &recent) {
+        say(&line);
+    }
     for line in &differences {
         say(line);
     }
@@ -328,12 +391,26 @@ async fn scan(shards: &[OpenShard]) -> anyhow::Result<Vec<ShardScan>> {
 }
 
 /// Derives placements and routing keys from the shards and writes them in one transaction.
-async fn rebuild_from(admin: &CatalogAdmin, shards: &[OpenShard]) -> anyhow::Result<Plan> {
+async fn rebuild_from(
+    catalog: &CatalogDb,
+    shards: &[OpenShard],
+    skip: &BTreeSet<ShardId>,
+) -> anyhow::Result<Plan> {
+    let admin = CatalogAdmin::new(catalog);
+    let existing = admin.placements().await?;
+    let missing = unconfigured_shards(catalog, &existing, shards, skip).await?;
+    if !missing.is_empty() {
+        for id in &missing {
+            say(&unconfigured_line(id));
+        }
+        bail!("the configuration does not name every shard of the catalog; nothing was written");
+    }
     let scans = scan(shards).await?;
-    let plan = plan::plan(&scans, &admin.placements().await?);
+    let mut plan = plan::plan(&scans, &existing);
     let rebuild = CatalogRebuild {
-        placements: plan.placements.clone(),
+        placements: changes(&plan, &existing),
         routes: plan.routes.clone(),
+        placed: plan.placements.iter().map(|p| p.tenant).collect(),
         keep_reservations: RESERVATION_GRACE,
     };
     let applied = admin.apply(&rebuild).await?;
@@ -345,7 +422,32 @@ async fn rebuild_from(admin: &CatalogAdmin, shards: &[OpenShard]) -> anyhow::Res
         plan.routes.len(),
         applied.routes_removed
     ));
+    plan.issues.extend(applied.skipped.iter().map(skipped_line));
     Ok(plan)
+}
+
+/// The placements of `plan` that differ from the catalog's, with what the catalog held.
+fn changes(plan: &Plan, existing: &[Placement]) -> Vec<PlacementChange> {
+    let seen: BTreeMap<TenantId, &Placement> = existing.iter().map(|p| (p.tenant, p)).collect();
+    plan.placements
+        .iter()
+        .filter(|want| {
+            seen.get(&want.tenant).is_none_or(|have| {
+                (&have.shard, have.epoch, have.state) != (&want.shard, want.epoch, want.state)
+            })
+        })
+        .map(|want| PlacementChange {
+            want: want.clone(),
+            seen: seen.get(&want.tenant).map(|p| (*p).clone()),
+        })
+        .collect()
+}
+
+fn skipped_line(tenant: &TenantId) -> String {
+    format!(
+        "tenant {tenant}: its placement changed while the rebuild ran; left as it is with its \
+         routing keys (run the rebuild again)"
+    )
 }
 
 /// Reports what the rebuild could not decide; non-zero when there is anything.
@@ -390,9 +492,24 @@ mod tests {
     #[test]
     fn the_command_line_takes_init_from_rebuild_and_reconcile() {
         let init = Cli::try_parse_from(["catalog", "init", "--from", "s0"]).unwrap();
-        assert!(matches!(init.command, CatalogCommand::Init { from: Some(s) } if s == "s0"));
+        assert!(matches!(init.command, CatalogCommand::Init { from: Some(s), .. } if s == "s0"));
         let rebuild = Cli::try_parse_from(["catalog", "rebuild"]).unwrap();
-        assert!(matches!(rebuild.command, CatalogCommand::Rebuild));
+        assert!(matches!(rebuild.command, CatalogCommand::Rebuild { skip } if skip.is_empty()));
+        let skipping = [
+            "catalog",
+            "rebuild",
+            "--skip-shard",
+            "s2",
+            "--skip-shard",
+            "s3",
+        ];
+        let skipping = Cli::try_parse_from(skipping).unwrap();
+        let CatalogCommand::Rebuild { skip } = skipping.command else {
+            panic!("rebuild");
+        };
+        let skip = skip_list(&skip).unwrap();
+        assert_eq!(skip.len(), 2);
+        assert!(skip_list(&["S2".to_owned()]).is_err());
         assert!(Cli::try_parse_from(["catalog", "reconcile"]).is_ok());
     }
 

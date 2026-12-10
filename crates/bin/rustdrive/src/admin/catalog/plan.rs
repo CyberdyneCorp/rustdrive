@@ -6,14 +6,19 @@
 //! shard where it is `active`; with none `active` and one `fenced` (a move between fence and
 //! cut-over), on the fenced one as `moving`. Two shards claiming it is never resolved by a
 //! guess: the tenant keeps its placement (or gets one on the first claimant) at an epoch above
-//! every claimant's, so the gate of every shard refuses it (`tenant_not_here`) until an
-//! operator departs one copy and rebuilds again.
+//! every claimant's. That stops request transactions on copies that are `active`
+//! (`rustdrive_enter_tenant` refuses a placement epoch above the shard's), and nothing more: a
+//! `fenced` copy still serves reads at any epoch, and shard-bound workers
+//! (`rustdrive_gate_tenant`: jobs, blob GC, the audit writer) ignore epochs. The rebuild writes
+//! only the catalog, so stopping them is the operator's step (backups.md: fence both copies, or
+//! keep workers off the restored shard) until one copy is departed and the rebuild runs again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rustdrive_domain::shard::{Placement, PlacementEpoch, PlacementState, Residency, ShardId};
+use rustdrive_domain::shard::{
+    Placement, PlacementEpoch, PlacementState, Residency, RouteKey, Shard, ShardId, ShardState,
+};
 use rustdrive_domain::{OrgId, TenantId};
-use rustdrive_postgres::catalog::admin::RouteKey;
 use rustdrive_postgres::shard_admin::TenantHolding;
 
 /// What one shard holds.
@@ -24,13 +29,13 @@ pub struct ShardScan {
     pub routes: Vec<RouteKey>,
 }
 
-/// A tenant several shards claim, left unavailable.
+/// A tenant several shards claim, left unavailable to request transactions on `active` copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
     pub tenant: TenantId,
     pub org: Option<OrgId>,
     pub shards: Vec<ShardId>,
-    /// The placement's epoch: above every claimant's, so no gate lets the tenant in.
+    /// The placement's epoch: above every claimant's, so no `active` copy admits a request.
     pub epoch: PlacementEpoch,
 }
 
@@ -129,7 +134,7 @@ impl Plan {
     }
 
     /// Several shards claim `tenant`: keep its placement (or place it on the first claimant)
-    /// at an epoch no claimant holds, so every gate refuses it.
+    /// at an epoch no claimant holds, so no `active` copy admits a request transaction.
     fn mark_unavailable(
         &mut self,
         tenant: TenantId,
@@ -280,10 +285,34 @@ fn route(kind: &str, key: &str, tenant: TenantId) -> RouteKey {
     }
 }
 
-/// How the catalog differs from `plan`, one line each (`catalog reconcile`).
-pub fn differences(plan: &Plan, placements: &[Placement], routes: &[RouteKey]) -> Vec<String> {
+/// The shards the catalog registers (other than retired ones) or places tenants on that are
+/// not in `configured`.
+pub fn unconfigured(
+    registered: &[Shard],
+    placements: &[Placement],
+    configured: &BTreeSet<&ShardId>,
+) -> BTreeSet<ShardId> {
+    let live = registered
+        .iter()
+        .filter(|s| s.state != ShardState::Retired)
+        .map(|s| &s.id);
+    live.chain(placements.iter().map(|p| &p.shard))
+        .filter(|id| !configured.contains(id))
+        .cloned()
+        .collect()
+}
+
+/// How the catalog differs from `plan`, one line each (`catalog reconcile`). Keys in `recent`
+/// (reserved within the grace period) that no shard holds yet are not differences: their shard
+/// commit may be in flight.
+pub fn differences(
+    plan: &Plan,
+    placements: &[Placement],
+    routes: &[RouteKey],
+    recent: &[RouteKey],
+) -> Vec<String> {
     let mut lines = placement_differences(plan, placements);
-    lines.extend(route_differences(plan, routes));
+    lines.extend(route_differences(plan, routes, recent));
     for c in &plan.conflicts {
         lines.push(conflict_line(c));
     }
@@ -323,14 +352,34 @@ fn placement_differences(plan: &Plan, placements: &[Placement]) -> Vec<String> {
         .collect()
 }
 
-fn route_differences(plan: &Plan, routes: &[RouteKey]) -> Vec<String> {
-    let index = |routes: &[RouteKey]| -> BTreeMap<(&'static str, String), TenantId> {
-        routes
-            .iter()
-            .map(|r| ((r.kind.as_str(), r.key.clone()), r.tenant))
-            .collect()
-    };
-    let (have, want) = (index(routes), index(&plan.routes));
+type RouteIndex = BTreeMap<(&'static str, String), TenantId>;
+
+fn route_index(routes: &[RouteKey]) -> RouteIndex {
+    routes
+        .iter()
+        .map(|r| ((r.kind.as_str(), r.key.clone()), r.tenant))
+        .collect()
+}
+
+/// The recently reserved keys no shard holds yet, as information lines (not differences).
+pub fn pending_reservations(plan: &Plan, recent: &[RouteKey]) -> Vec<String> {
+    let want = route_index(&plan.routes);
+    recent
+        .iter()
+        .filter(|r| !want.contains_key(&(r.kind.as_str(), r.key.clone())))
+        .map(|r| {
+            format!(
+                "routing key {} {}: reserved within the last hour, no shard holds it yet \
+                 (tenant {}); not a difference",
+                r.kind, r.key, r.tenant
+            )
+        })
+        .collect()
+}
+
+fn route_differences(plan: &Plan, routes: &[RouteKey], recent: &[RouteKey]) -> Vec<String> {
+    let (have, want) = (route_index(routes), route_index(&plan.routes));
+    let recent = route_index(recent);
     let mut lines = Vec::new();
     for ((kind, key), tenant) in &want {
         match have.get(&(*kind, key.clone())) {
@@ -344,7 +393,8 @@ fn route_differences(plan: &Plan, routes: &[RouteKey]) -> Vec<String> {
         }
     }
     for ((kind, key), tenant) in &have {
-        if !want.contains_key(&(*kind, key.clone())) {
+        let id = (*kind, key.clone());
+        if !want.contains_key(&id) && !recent.contains_key(&id) {
             lines.push(format!(
                 "routing key {kind} {key}: no shard holds it (tenant {tenant})"
             ));
@@ -558,7 +608,7 @@ mod tests {
         let wrong = key(RoutingKeyKind::SiteSlug, "blog", 1);
         let mut catalog = vec![placed(&plan, 1).clone()];
         catalog[0].epoch = PlacementEpoch(7);
-        let lines = differences(&plan, &catalog, &[stale, wrong]);
+        let lines = differences(&plan, &catalog, &[stale, wrong], &[]);
         let text = lines.join("\n");
         assert!(text.contains("the catalog says s0 epoch 7"), "{text}");
         assert!(text.contains("no placement"), "{text}");
@@ -570,8 +620,59 @@ mod tests {
             text.contains("routing key site_slug old: no shard holds it"),
             "{text}"
         );
-        let same = differences(&plan, &plan.placements, &plan.routes);
+        let same = differences(&plan, &plan.placements, &plan.routes, &[]);
         assert_eq!(same, plan.issues, "only what the plan could not decide");
+    }
+
+    #[test]
+    fn a_young_reservation_no_shard_holds_is_noted_not_a_difference() {
+        let scans = [scan("s0", vec![holding(1, Residency::Active, 1)], vec![])];
+        let plan = plan(&scans, &[]);
+        let young = key(RoutingKeyKind::ShareLink, &"cd".repeat(32), 1);
+        let old = key(RoutingKeyKind::SiteSlug, "old", 1);
+        let catalog = [young.clone(), old];
+        let lines = differences(
+            &plan,
+            &plan.placements,
+            &catalog,
+            std::slice::from_ref(&young),
+        );
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("site_slug old"), "{lines:?}");
+        let notes = pending_reservations(&plan, &[young]);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("not a difference"), "{notes:?}");
+    }
+
+    #[test]
+    fn two_fenced_copies_are_a_conflict_left_on_the_placed_shard() {
+        let scans = [
+            scan("s0", vec![holding(1, Residency::Fenced, 2)], vec![]),
+            scan("s1", vec![holding(1, Residency::Fenced, 3)], vec![]),
+        ];
+        let plan = plan(&scans, &[]);
+        assert_eq!(plan.conflicts.len(), 1);
+        let kept = placed(&plan, 1);
+        assert_eq!((kept.shard.as_str(), kept.epoch.0), ("s0", 4));
+    }
+
+    #[test]
+    fn unconfigured_shards_are_registered_live_ones_and_those_placing_tenants() {
+        let mut retired = Shard::open(shard("s3"));
+        retired.state = ShardState::Retired;
+        let registered = [Shard::open(shard("s0")), Shard::open(shard("s1")), retired];
+        let on_s2 = Placement {
+            tenant: tenant(1),
+            org: OrgId::new("org-1"),
+            short_id: "1".into(),
+            shard: shard("s2"),
+            epoch: PlacementEpoch(1),
+            state: PlacementState::Active,
+        };
+        let s0 = shard("s0");
+        let configured = BTreeSet::from([&s0]);
+        let missing = unconfigured(&registered, &[on_s2], &configured);
+        assert_eq!(missing, BTreeSet::from([shard("s1"), shard("s2")]));
     }
 
     #[test]
