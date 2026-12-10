@@ -88,35 +88,35 @@ metrics:
   - name: rustdrive_jobs_ready
     type: gauge
     unit: none
-    labels: [kind]
+    labels: [kind, shard]
     roles: [worker]
     owner: W2-METRICS
     help: Jobs ready to run, by kind
   - name: rustdrive_jobs_oldest_ready_seconds
     type: gauge
     unit: seconds
-    labels: [kind]
+    labels: [kind, shard]
     roles: [worker]
     owner: W2-METRICS
     help: Age of the oldest ready job, by kind
   - name: rustdrive_jobs_running
     type: gauge
     unit: none
-    labels: [kind]
+    labels: [kind, shard]
     roles: [worker]
     owner: W2-METRICS
     help: Jobs claimed and running in the cluster, by kind
   - name: rustdrive_jobs_dead
     type: gauge
     unit: none
-    labels: [kind]
+    labels: [kind, shard]
     roles: [worker]
     owner: W2-METRICS
     help: Dead-lettered jobs, by kind
   - name: rustdrive_jobs_finished_total
     type: counter
     unit: none
-    labels: [kind, outcome]
+    labels: [kind, outcome, shard]
     roles: [worker]
     owner: W2-METRICS
     help: Jobs this node finished, by kind and outcome
@@ -206,10 +206,10 @@ metrics:
   - name: rustdrive_singleton_held
     type: gauge
     unit: none
-    labels: [task]
+    labels: [task, shard]
     roles: [worker]
     owner: W2-METRICS
-    help: 1 while this node holds the singleton lock of the task, 0 otherwise
+    help: 1 while this node holds the singleton lock of the task, 0 otherwise (no shard for the catalog's)
 
   # Blob GC (application/src/content/gc/report.rs).
   - name: rustdrive_gc_candidates
@@ -287,7 +287,7 @@ metrics:
   - name: rustdrive_ready
     type: gauge
     unit: none
-    labels: [dependency]
+    labels: [dependency, shard]
     roles: [api, s3, dav, mcp, sites, worker, hooks]
     owner: W2-HEALTH
     help: 1 while the named dependency of this node's roles is reachable, 0 otherwise
@@ -305,7 +305,7 @@ metrics:
   - name: rustdrive_replica_reads_total
     type: counter
     unit: none
-    labels: [target]
+    labels: [target, shard]
     label_values:
       target: [replica, primary]
     roles: [api]
@@ -313,10 +313,10 @@ metrics:
     owner: W2-REPLICA
     help: Read transactions by the database that served them
 
-  # Phase 8 (tenant sharding, decision T22). Never a tenant label. The `shard` label joins the
-  # pool gauges (W2-GATE), the job gauges and counters, rustdrive_singleton_held,
-  # rustdrive_ready and rustdrive_replica_reads_total (W2-RUNTIME) as those streams land; W2-OBS
-  # checks one series per shard.
+  # Phase 8 (tenant sharding, decision T22). Never a tenant label. The `shard` label is on the
+  # pool gauges, the job gauges and counters, rustdrive_singleton_held (a shard's singletons;
+  # the catalog's tenants.mover has none), rustdrive_ready (the shard:<id> dependencies) and
+  # rustdrive_replica_reads_total; a node without shards labels them s0.
   - name: rustdrive_shard_ready
     type: gauge
     unit: none
@@ -357,7 +357,7 @@ metrics:
     label_values:
       state: [planned, preparing, syncing, catching_up, quiescing, fencing, draining, copying, final_sync, verifying, cutting_over, post_verifying, cleanup_pending]
     roles: [worker]
-    condition: the worker runs the tenants.mover singleton (shards configured)
+    condition: shards are configured, more than one; on the node holding tenants.mover, from its first tick
     owner: W2-MOVE-CORE
     help: Tenant moves not yet done, by step
   - name: rustdrive_tenant_move_step_seconds

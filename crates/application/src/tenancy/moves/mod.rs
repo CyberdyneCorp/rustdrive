@@ -52,7 +52,7 @@ use crate::ports::{Clock, IdGen};
 
 pub use estimate::ROWS_PER_SECOND;
 pub use machine::{
-    FENCED_BUCKETS, FENCED_SECONDS, MOVES, Mover, MoverTask, STEP_BUCKETS, STEP_SECONDS,
+    FENCED_BUCKETS, FENCED_SECONDS, MOVES, Mover, MoverTask, Progress, STEP_BUCKETS, STEP_SECONDS,
 };
 
 /// How a move runs (`move.*`, T15).

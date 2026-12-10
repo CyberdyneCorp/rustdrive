@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_domain::Timestamp;
+use rustdrive_domain::shard::ShardId;
 use tracing::Instrument;
 
 use crate::error::AppError;
@@ -48,6 +49,8 @@ pub struct JobRunner {
     clock: Arc<dyn Clock>,
     registry: Arc<JobRegistry>,
     settings: WorkerSettings,
+    /// The shard whose queue this runner works (phase 8, T11), as its metrics' `shard` label.
+    shard: Option<ShardId>,
 }
 
 impl JobRunner {
@@ -62,7 +65,21 @@ impl JobRunner {
             clock,
             registry,
             settings,
+            shard: None,
         }
+    }
+
+    /// Works `shard`'s queue: its outcomes, and the singletons run beside it, are reported
+    /// with that `shard` label.
+    #[must_use]
+    pub fn with_shard(mut self, shard: ShardId) -> Self {
+        self.shard = Some(shard);
+        self
+    }
+
+    /// The shard whose queue this runner works, when it was given one.
+    pub fn shard(&self) -> Option<&ShardId> {
+        self.shard.as_ref()
     }
 
     pub fn settings(&self) -> &WorkerSettings {
@@ -172,7 +189,7 @@ impl JobRunner {
             }
         };
         tx.commit().await?;
-        super::metrics::record_finished(&job.kind, &finished);
+        super::metrics::record_finished(&job.kind, self.shard.as_ref(), &finished);
         Ok(finished)
     }
 

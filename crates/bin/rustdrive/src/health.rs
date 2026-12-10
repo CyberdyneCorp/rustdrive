@@ -201,11 +201,12 @@ mod tests {
     use secrecy::SecretString;
 
     use super::*;
+    use crate::wiring::postgres::ExpectedIdentity;
 
     fn lazy_shards() -> NodeShards {
         let mut config = Config::default();
         config.database.url = Some(SecretString::from("postgres://u:p@127.0.0.1:1/none"));
-        NodeShards::open(&config).unwrap()
+        NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap()
     }
 
     fn names(probes: &[Arc<dyn HealthProbe>]) -> Vec<&'static str> {

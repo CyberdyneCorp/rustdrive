@@ -4,13 +4,19 @@
 //! processes create one tenant, the installation-wide rate limits live in the catalog, and a
 //! catalog with its own database is a readiness dependency (phase 8, task 2.4).
 //!
-//! These processes serve one shard, which provisions without the catalog (`Provisioner::new`).
-//! A node with several shards places through the catalog (`Provisioner::through_catalog`,
-//! `wiring/routing.rs`); its placement steps are covered on two Postgres shards in
-//! `crates/adapters/postgres/tests/tenancy.rs`, not yet by two processes here.
+//! Those processes serve one shard, which provisions without the catalog (`Provisioner::new`).
+//! Nodes with two shards place through the catalog (`Provisioner::through_catalog`, phase 8,
+//! task 2.2, decision T8): ten first requests on two such processes create one tenant on one
+//! shard; the policy weighs each shard's placements, never picks a closed shard and honours a
+//! pre-placement; and a placement left `provisioning` (a node that stopped after the catalog
+//! insert, simulated by inserting the row it would have left) is completed by the next request
+//! with the tenant it names. The placement steps, the injected fault included, are
+//! also covered against the adapters in `crates/adapters/postgres/tests/tenancy.rs`.
 //!
-//! Needs `RUSTDRIVE_TEST_DATABASE_URL` (and `psql`) and `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3
-//! store with the dev credentials); skipped when either is unset.
+//! Needs `RUSTDRIVE_TEST_DATABASE_URL` (and `psql`); the single-shard tests also need
+//! `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3 store with the dev credentials). The two-shard nodes
+//! run without an object store: provisioning and listing drives touch no content. Skipped when
+//! a variable is unset.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 mod support;
@@ -25,7 +31,7 @@ use rustdrive_client::types::PageQuery;
 use rustdrive_client::types::drives::DriveKind;
 
 use support::issuer::TestIssuer;
-use support::node::{Cluster, TestDatabase};
+use support::node::{Cluster, Node, TestDatabase};
 
 /// The admin URL and the S3 endpoint, or `None` (the test skips).
 fn environment() -> Option<(String, String)> {
@@ -162,4 +168,252 @@ async fn a_catalog_of_its_own_is_a_readiness_dependency() {
     let node = cluster.spawn("api", &[("RUSTDRIVE_DATABASE__CATALOG__URL", up)]);
     let body = node.readiness(200, within).await;
     assert!(body.contains("\"catalog\":\"ok\""), "{body}");
+}
+
+// Phase 8, task 2.2: placement through the catalog on nodes serving shards `s0` and `s1`.
+
+/// The text `sql` answers on `url`.
+fn text(url: &str, sql: &str) -> String {
+    let out = Command::new("psql")
+        .args([url, "-tA", "-v", "ON_ERROR_STOP=1", "-c", sql])
+        .output()
+        .expect("psql is needed");
+    assert!(out.status.success(), "{sql}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// An installation of two shards: `s0` (holding the catalog) set up by `catalog init` and `s1`
+/// added by `shard add`, as an operator would, and nodes configured with both.
+struct TwoShards {
+    cluster: Cluster,
+    issuer: Arc<TestIssuer>,
+    s0: String,
+    s1: String,
+    /// Dropped after the cluster's nodes.
+    _s1_db: TestDatabase,
+    _dir: tempfile::TempDir,
+}
+
+impl TwoShards {
+    fn new() -> Option<Self> {
+        let Ok(admin) = std::env::var("RUSTDRIVE_TEST_DATABASE_URL") else {
+            eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL unset");
+            return None;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
+        let s1_db = TestDatabase::new(&admin);
+        let cluster =
+            Cluster::without_object_store(TestDatabase::new(&admin), &issuer.url, dir.path());
+        let (s0, s1) = (cluster.database_url().to_owned(), s1_db.url.clone());
+        let url_file = dir.path().join("s1.url");
+        std::fs::write(&url_file, &s1).unwrap();
+        let mut shards = Self {
+            cluster,
+            issuer,
+            s0: s0.clone(),
+            s1: s1.clone(),
+            _s1_db: s1_db,
+            _dir: dir,
+        };
+        shards.admin(&["catalog", "init"]);
+        shards.admin(&[
+            "shard",
+            "add",
+            "s1",
+            "--url-file",
+            url_file.to_str().unwrap(),
+        ]);
+        // From here on the nodes serve both shards and place through the catalog.
+        shards.cluster.unset("RUSTDRIVE_DATABASE__URL");
+        shards
+            .cluster
+            .set("RUSTDRIVE_DATABASE__SHARDS__S0__URL", &s0);
+        shards
+            .cluster
+            .set("RUSTDRIVE_DATABASE__SHARDS__S1__URL", &s1);
+        Some(shards)
+    }
+
+    /// `rustdrive admin <args>`, which must succeed.
+    fn admin(&self, args: &[&str]) {
+        let args: Vec<&str> = ["admin"].iter().chain(args).copied().collect();
+        let out = self.cluster.run(&args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    /// An api node serving both shards, once it answers. Without an object store `/readyz`
+    /// is 503 (`blob_store`), and nothing else may fail.
+    async fn node(&self) -> Node {
+        let node = self.cluster.spawn("api", &[]);
+        let body = node.readiness(503, Duration::from_secs(30)).await;
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["failing"], serde_json::json!(["blob_store"]), "{body}");
+        assert!(body.get("degraded").is_none(), "{body}");
+        node
+    }
+
+    /// The drives `user` of `org` lists through `node` (its first request provisions).
+    async fn drives(&self, node: &Node, user: &str, org: &str) -> usize {
+        let token = self
+            .issuer
+            .member_token(user, org, Duration::from_secs(600));
+        let client = Client::new(&node.url()).unwrap().with_token(token);
+        let drives = client.list_drives(&PageQuery::default()).await.unwrap();
+        drives.drives.len()
+    }
+
+    /// `org`'s placement as `shard state tenant`.
+    fn placement(&self, org: &str) -> String {
+        text(
+            &self.s0,
+            &format!(
+                "SELECT shard_id || ' ' || state || ' ' || tenant_id \
+                 FROM rustdrive_catalog.tenant_placements WHERE org_id = '{org}'"
+            ),
+        )
+    }
+
+    /// `org`'s placement: its shard, once it is `active`.
+    fn shard_of(&self, org: &str) -> String {
+        let placement = self.placement(org);
+        let fields: Vec<&str> = placement.split(' ').collect();
+        assert_eq!(fields.get(1), Some(&"active"), "{org}: {placement}");
+        fields[0].to_owned()
+    }
+
+    /// `org`'s tenants on `s0` and on `s1`.
+    fn tenants(&self, org: &str) -> [i64; 2] {
+        let sql = format!("SELECT count(*) FROM tenants WHERE org_id = '{org}'");
+        [scalar(&self.s0, &sql), scalar(&self.s1, &sql)]
+    }
+
+    /// `n` placements on `shard` of tenants that exist only in the catalog, which the
+    /// placement policy counts.
+    fn seed_placements(&self, shard: &str, n: usize) {
+        for i in 0..n {
+            let short = format!("seed{shard}{i}");
+            text(
+                &self.s0,
+                &format!(
+                    "INSERT INTO rustdrive_catalog.tenant_placements \
+                     (tenant_id, org_id, short_id, shard_id, state) \
+                     VALUES (gen_random_uuid(), 'seed-{short}', '{short}', '{shard}', 'active')"
+                ),
+            );
+        }
+    }
+}
+
+/// Ten first requests at once, alternating between two api processes that serve both shards,
+/// for two users: one placement, one tenant on its shard and none on the other, one personal
+/// drive per user and one `tenant.created`.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_first_requests_on_two_sharded_processes_create_one_tenant_on_one_shard() {
+    let Some(shards) = TwoShards::new() else {
+        return;
+    };
+    let nodes = [shards.node().await, shards.node().await];
+    let requests = (0..10).map(|i| {
+        let user = ["alice", "bob"][i / 5];
+        let token = shards
+            .issuer
+            .member_token(user, "org-race", Duration::from_secs(600));
+        let client = Client::new(&nodes[i % 2].url()).unwrap().with_token(token);
+        tokio::spawn(async move { client.list_drives(&PageQuery::default()).await })
+    });
+    for joined in futures::future::join_all(requests).await {
+        let drives = joined.unwrap().unwrap();
+        assert_eq!(drives.drives.len(), 1, "{drives:?}");
+    }
+
+    let shard = shards.shard_of("org-race");
+    let (on, off) = if shard == "s0" {
+        (&shards.s0, &shards.s1)
+    } else {
+        (&shards.s1, &shards.s0)
+    };
+    let tenants = "SELECT count(*) FROM tenants WHERE org_id = 'org-race'";
+    assert_eq!((scalar(on, tenants), scalar(off, tenants)), (1, 0));
+    let personal = "SELECT count(*) FROM drives WHERE kind = 'personal'";
+    assert_eq!((scalar(on, personal), scalar(off, personal)), (2, 0));
+    let created = "SELECT count(*) FROM events WHERE kind = 'tenant.created'";
+    assert_eq!((scalar(on, created), scalar(off, created)), (1, 0));
+    let placements = "SELECT count(*) FROM rustdrive_catalog.tenant_placements";
+    assert_eq!(scalar(&shards.s0, placements), 1);
+}
+
+/// `least_tenants` weighs each shard's placements (2 on `s0` of weight 1 against 3 on `s1` of
+/// weight 2: `s1`), never picks a shard closed to new tenants (`s1`, though now far lighter),
+/// and a pre-placement lands on its shard even when that shard is closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn placement_weighs_shards_skips_a_closed_one_and_honours_a_pre_placement() {
+    let Some(shards) = TwoShards::new() else {
+        return;
+    };
+    shards.seed_placements("s0", 2);
+    shards.seed_placements("s1", 3);
+    shards.admin(&["shard", "set", "s1", "--weight", "2"]);
+    let node = shards.node().await;
+    assert_eq!(shards.drives(&node, "alice", "org-weighed").await, 1);
+    assert_eq!(shards.shard_of("org-weighed"), "s1");
+    assert_eq!(shards.tenants("org-weighed"), [0, 1]);
+    drop(node);
+
+    let s1 = [
+        "shard",
+        "set",
+        "s1",
+        "--weight",
+        "100",
+        "--accepts-tenants",
+        "false",
+    ];
+    shards.admin(&s1);
+    shards.admin(&["tenant", "place", "--org", "org-placed", "--shard", "s1"]);
+    let node = shards.node().await;
+    assert_eq!(shards.drives(&node, "alice", "org-closed").await, 1);
+    assert_eq!(
+        shards.shard_of("org-closed"),
+        "s0",
+        "s1 takes no new tenant"
+    );
+    assert_eq!(shards.tenants("org-closed"), [1, 0]);
+    assert_eq!(shards.drives(&node, "alice", "org-placed").await, 1);
+    assert_eq!(shards.shard_of("org-placed"), "s1", "pre-placed");
+    assert_eq!(shards.tenants("org-placed"), [0, 1]);
+}
+
+/// A node that stored the placement and stopped before provisioning (step 1 of T8 done, step 2
+/// not) leaves it `provisioning`: the next request provisions the tenant it names on its shard
+/// and marks it `active`. The crash is simulated by inserting the row step 1 would have left;
+/// the adapter-level test of the same name in `crates/adapters/postgres/tests/tenancy.rs`
+/// injects the fault between the two steps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_placement_left_provisioning_is_completed_by_the_next_request() {
+    let Some(shards) = TwoShards::new() else {
+        return;
+    };
+    let tenant = uuid::Uuid::new_v4();
+    text(
+        &shards.s0,
+        &format!(
+            "INSERT INTO rustdrive_catalog.tenant_placements \
+             (tenant_id, org_id, short_id, shard_id, state) \
+             VALUES ('{tenant}', 'org-crash', 'crash0000001', 's1', 'provisioning')"
+        ),
+    );
+    let node = shards.node().await;
+    assert_eq!(shards.drives(&node, "alice", "org-crash").await, 1);
+    assert_eq!(shards.placement("org-crash"), format!("s1 active {tenant}"));
+    assert_eq!(shards.tenants("org-crash"), [0, 1]);
+    let row = text(
+        &shards.s1,
+        "SELECT id || ' ' || short_id FROM tenants WHERE org_id = 'org-crash'",
+    );
+    assert_eq!(
+        row,
+        format!("{tenant} crash0000001"),
+        "the placement's tenant"
+    );
 }

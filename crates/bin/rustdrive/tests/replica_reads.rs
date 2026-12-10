@@ -69,8 +69,10 @@ async fn names(client: &Client, parent: Uuid) -> Vec<String> {
 }
 
 async fn reads(node: &Node, target: &str) -> u64 {
-    node.metric(&format!("{REPLICA_READS}{{target=\"{target}\"}}"))
-        .await
+    node.metric(&format!(
+        "{REPLICA_READS}{{target=\"{target}\",shard=\"s0\"}}"
+    ))
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]

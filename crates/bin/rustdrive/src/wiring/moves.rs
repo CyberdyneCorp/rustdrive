@@ -1,36 +1,40 @@
-//! Tenant moves (phase 8, decision T16): the catalog, a pool per configured shard, and the
-//! move use cases over them, for `rustdrive admin tenant move|move-status|move-abort` and the
-//! `tenants.mover` catalog singleton.
+//! Tenant moves (phase 8, decisions T16 and T18): the catalog, a pool per configured shard, and
+//! the move use cases over them, for `rustdrive admin tenant move|move-status|move-abort`
+//! ([`tenant_moves`]) and the worker ([`WorkerMoves`]).
 //!
 //! The rows move through [`PgTenantMover`]: each shard's API pool and a pool on its audit writer
-//! credential (`database.shards.<id>.audit_url`, else its `url`). The singleton is built here ([`mover_task`]); the worker does
-//! not register it yet, so a move runs in the `admin tenant move` process.
+//! credential (`database.shards.<id>.audit_url`, else its `url`). A worker shares one mover, over
+//! the node's shard pools, between the `tenants.mover` catalog singleton (on a node with more
+//! than one shard; [`WorkerMoves::catalog_runtime`]) and the `tenants.departed_purge`
+//! singleton of each shard it serves ([`WorkerMoves::departed_purge`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow};
+use rustdrive_application::jobs::SingletonTask;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
+use rustdrive_application::tenancy::departed_purge::DepartedPurge;
 use rustdrive_application::tenancy::moves::{MoveDeps, MoveSettings, MoverTask, TenantMoves};
 use rustdrive_domain::shard::ShardId;
 use rustdrive_postgres::catalog::{CatalogDb, PgMoveStore, PgShardMoveControl, PgTenantDirectory};
 use rustdrive_postgres::moves::{MoverShard, PgTenantMover};
-use rustdrive_postgres::{Database, DbSettings};
+use rustdrive_postgres::{Database, DbSettings, PgSingletonLock};
 use secrecy::ExposeSecret;
 
-use crate::config::Config;
-use crate::config::MoveConfig;
+use crate::config::{AuthzBackend, Config, MoveConfig};
+use crate::wiring::postgres::NodeShards;
+use crate::worker::CatalogRuntime;
 
-/// Connections per shard a move uses: its own statements and the copy's (one at a time).
-const SHARD_CONNECTIONS: u32 = 4;
+/// Connections per shard a move uses: its own statements and the copy's (one at a time). Also
+/// the size of each shard's audit-credential pool of the mover.
+pub const SHARD_CONNECTIONS: u32 = 4;
 /// How often the `tenants.mover` singleton looks for claimable moves.
-#[allow(
-    dead_code,
-    reason = "registered by the per-shard worker runtime (W2-RUNTIME)"
-)]
 pub const MOVER_INTERVAL: Duration = Duration::from_secs(5);
+/// The worker's lock pool on the catalog: the `tenants.mover` lock and one spare.
+pub const CATALOG_LOCK_CONNECTIONS: u32 = 2;
 
 /// The move settings of `move.*`.
 pub fn settings(config: &MoveConfig) -> MoveSettings {
@@ -43,23 +47,9 @@ pub fn settings(config: &MoveConfig) -> MoveSettings {
     }
 }
 
-/// The catalog's pool: `database.catalog.url`, else shard `s0`'s database (single-database
-/// installations and the shard form without a catalog of its own).
+/// The catalog's pool, as every other role finds it ([`super::postgres::catalog`]).
 pub fn catalog(config: &Config) -> anyhow::Result<CatalogDb> {
-    let catalog = config.database.catalog_connection();
-    let url = if let Some(url) = catalog.url {
-        url.expose_secret().to_owned()
-    } else {
-        let shards = config.database.shard_connections()?;
-        let s0 = shards
-            .get(&ShardId::single())
-            .ok_or_else(|| anyhow!("database.catalog.url is not set and there is no shard s0"))?;
-        s0.url.expose_secret().to_owned()
-    };
-    Ok(CatalogDb::connect_lazy(&DbSettings {
-        url,
-        max_connections: catalog.max_connections,
-    })?)
+    super::postgres::catalog(config)
 }
 
 /// A small pool on every configured shard.
@@ -84,16 +74,97 @@ pub fn tenant_moves(config: &Config) -> anyhow::Result<TenantMoves> {
     let catalog = catalog(config)?;
     let shards = shard_pools(config)?;
     let mover = Arc::new(tenant_mover(config, &shards)?);
+    Ok(moves_over(config, &catalog, shards, mover))
+}
+
+/// The move use cases over `catalog` and `shards`, copying with `mover`.
+fn moves_over(
+    config: &Config,
+    catalog: &CatalogDb,
+    shards: BTreeMap<ShardId, Database>,
+    mover: Arc<PgTenantMover>,
+) -> TenantMoves {
     let ids = Arc::new(UuidV7Ids);
     let deps = MoveDeps {
-        directory: Arc::new(PgTenantDirectory::new(&catalog, ids.clone())),
-        store: Arc::new(PgMoveStore::new(&catalog)),
-        control: Arc::new(PgShardMoveControl::new(shards)),
+        directory: Arc::new(PgTenantDirectory::new(catalog, ids.clone())),
+        store: Arc::new(PgMoveStore::new(catalog)),
+        control: Arc::new(control(config, shards)),
         mover,
         clock: Arc::new(SystemClock),
         ids,
     };
-    Ok(TenantMoves::new(deps, settings(&config.moves)))
+    TenantMoves::new(deps, settings(&config.moves))
+}
+
+/// The move's statements on `shards`. Without a graph no relay delivers the relationship
+/// outbox, so the drain does not wait for it and the copy carries its pending entries.
+fn control(config: &Config, shards: BTreeMap<ShardId, Database>) -> PgShardMoveControl {
+    let control = PgShardMoveControl::new(shards);
+    match config.authz.backend {
+        AuthzBackend::Pyloros => control,
+        AuthzBackend::Postgres => control.without_outbox_relay(),
+    }
+}
+
+/// A worker's moves (T11, T16, T18): the move use cases over the process's catalog pool and the
+/// node's shard pools, with one [`PgTenantMover`] over every configured shard.
+pub struct WorkerMoves {
+    moves: TenantMoves,
+    mover: Arc<PgTenantMover>,
+    batch_rows: u32,
+}
+
+impl std::fmt::Debug for WorkerMoves {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerMoves").finish_non_exhaustive()
+    }
+}
+
+impl WorkerMoves {
+    /// The moves of the node's shards: no connection until a move or a purge runs.
+    pub fn new(config: &Config, shards: &NodeShards) -> anyhow::Result<Self> {
+        let pools: BTreeMap<ShardId, Database> = shards
+            .shards()
+            .iter()
+            .map(|shard| (shard.id().clone(), shard.db.clone()))
+            .collect();
+        let copier = Arc::new(tenant_mover(config, &pools)?);
+        let moves = moves_over(config, shards.catalog_db(), pools, copier.clone());
+        Ok(Self {
+            moves,
+            mover: copier,
+            batch_rows: config.moves.copy_batch_rows,
+        })
+    }
+
+    /// The `tenants.departed_purge` singleton of `shard` (T18), to run on that shard's lock.
+    pub fn departed_purge(&self, shard: &ShardId) -> Arc<dyn SingletonTask> {
+        Arc::new(DepartedPurge::new(
+            self.mover.clone(),
+            shard.clone(),
+            self.batch_rows,
+        ))
+    }
+
+    /// The installation-wide singletons on a lock pool of their own on the catalog: the
+    /// `tenants.mover` (T16), leasing moves as `owner`. `None` on a node with one shard, where
+    /// no tenant has another shard to move to.
+    pub fn catalog_runtime(
+        &self,
+        config: &Config,
+        shards: &NodeShards,
+        owner: &str,
+    ) -> anyhow::Result<Option<CatalogRuntime>> {
+        if shards.catalog().is_none() {
+            return Ok(None);
+        }
+        let pool = super::postgres::catalog_sized(config, CATALOG_LOCK_CONNECTIONS)?;
+        let mover: Arc<dyn SingletonTask> = Arc::new(mover_task(&self.moves, owner));
+        Ok(Some(CatalogRuntime {
+            lock: Arc::new(PgSingletonLock::with_pool(pool.pool().clone())),
+            tasks: vec![mover],
+        }))
+    }
 }
 
 /// The copy over `shards` (their API pools), with a pool on each shard's audit writer
@@ -123,12 +194,7 @@ pub fn tenant_mover(
     Ok(PgTenantMover::new(movers, retention))
 }
 
-/// The `tenants.mover` singleton, to run on the catalog's lock pool
-/// (`PgSingletonLock::with_pool(catalog.pool())`), leasing moves as `owner`.
-#[allow(
-    dead_code,
-    reason = "registered by the per-shard worker runtime (W2-RUNTIME)"
-)]
+/// The `tenants.mover` singleton, to run on the catalog's lock pool, leasing moves as `owner`.
 pub fn mover_task(moves: &TenantMoves, owner: &str) -> MoverTask {
     MoverTask::new(moves.mover(owner), MOVER_INTERVAL)
 }
@@ -138,6 +204,7 @@ mod tests {
     use rustdrive_application::ports::tenant_mover::TenantMover;
 
     use super::*;
+    use crate::wiring::postgres::ExpectedIdentity;
 
     #[test]
     fn the_settings_follow_move_config() {
@@ -180,5 +247,74 @@ mod tests {
             tenant_mover(&config, &unknown).is_err(),
             "s9 is not configured"
         );
+    }
+
+    /// Only a relay with a graph to deliver to drains the outbox; without one (the default
+    /// backend) the drain does not wait for it (the copy carries the backlog).
+    #[tokio::test]
+    async fn the_drain_waits_for_the_outbox_only_with_a_relay() {
+        let mut config = sharded(&["s0", "s1"]);
+        let shards = shard_pools(&config).unwrap();
+        let postgres = format!("{:?}", control(&config, shards.clone()));
+        assert!(postgres.contains("relay: false"), "{postgres}");
+        config.authz.backend = AuthzBackend::Pyloros;
+        let pyloros = format!("{:?}", control(&config, shards));
+        assert!(pyloros.contains("relay: true"), "{pyloros}");
+    }
+
+    /// The CLI's moves find the catalog where the worker does: without `database.catalog.url`
+    /// and without a shard `s0`, in the first shard's database.
+    #[tokio::test]
+    async fn the_cli_finds_the_catalog_where_the_worker_does() {
+        let config = sharded(&["s1", "s2"]);
+        let url = |db: &CatalogDb| {
+            let options = db.pool().connect_options();
+            options.get_database().map(str::to_owned)
+        };
+        let cli = catalog(&config).unwrap();
+        let worker =
+            super::super::postgres::catalog_sized(&config, CATALOG_LOCK_CONNECTIONS).unwrap();
+        assert_eq!(url(&cli), Some("s1".into()));
+        assert_eq!(url(&cli), url(&worker));
+    }
+
+    fn sharded(ids: &[&str]) -> Config {
+        let mut config = Config::default();
+        for id in ids {
+            let shard = crate::config::ShardConfig {
+                url: Some(format!("postgres://rd:pw@127.0.0.1:1/{id}").into()),
+                ..crate::config::ShardConfig::default()
+            };
+            config.database.shards.insert((*id).into(), shard);
+        }
+        config
+    }
+
+    /// A worker runs `tenants.mover` on the catalog's lock only where a tenant has another
+    /// shard to move to, and a departed purge bound to each shard it serves (T11, T18).
+    #[tokio::test]
+    async fn a_worker_runs_the_mover_with_several_shards_and_a_purge_per_shard() {
+        let config = sharded(&["s0"]);
+        let shards = NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap();
+        let moves = WorkerMoves::new(&config, &shards).unwrap();
+        let none = moves.catalog_runtime(&config, &shards, "w1").unwrap();
+        assert!(none.is_none(), "one shard: nothing to move");
+        assert_eq!(
+            moves.departed_purge(&ShardId::single()).name(),
+            DepartedPurge::NAME
+        );
+
+        let config = sharded(&["s0", "s1"]);
+        let shards = NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap();
+        let moves = WorkerMoves::new(&config, &shards).unwrap();
+        let catalog = moves.catalog_runtime(&config, &shards, "w1").unwrap();
+        let names: Vec<String> = catalog
+            .expect("two shards: the mover runs")
+            .tasks
+            .iter()
+            .map(|t| t.name().to_owned())
+            .collect();
+        assert_eq!(names, [MoverTask::NAME]);
+        assert_eq!(mover_task(&moves.moves, "w1").interval(), MOVER_INTERVAL);
     }
 }

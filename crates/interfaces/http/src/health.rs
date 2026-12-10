@@ -2,7 +2,8 @@
 //! dependency names, never versions, hosts or error details.
 //!
 //! Every readiness check also sets the gauge [`READY`]`{dependency}` (1 ready, 0 not), so
-//! `/metrics` reports what readiness last saw (decision S10 of phase 7).
+//! `/metrics` reports what readiness last saw (decision S10 of phase 7). A shard's own probe
+//! (`shard:<id>`) adds that `shard` label (phase 8, decision T22).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
@@ -100,9 +101,18 @@ pub async fn check_all(state: &ApiState) -> Vec<(&'static str, bool)> {
         .map(|probe| check(probe.as_ref(), state.probe_timeout));
     let results = join_all(checks).await;
     for (name, ok) in &results {
-        metrics::gauge!(READY, "dependency" => *name).set(if *ok { 1.0 } else { 0.0 });
+        ready_gauge(name).set(if *ok { 1.0 } else { 0.0 });
     }
     results
+}
+
+/// [`READY`] of `dependency`, with the `shard` label when it is one shard's probe.
+fn ready_gauge(dependency: &'static str) -> metrics::Gauge {
+    if let Some(shard) = dependency.strip_prefix("shard:") {
+        metrics::gauge!(READY, "dependency" => dependency, "shard" => shard)
+    } else {
+        metrics::gauge!(READY, "dependency" => dependency)
+    }
 }
 
 #[allow(

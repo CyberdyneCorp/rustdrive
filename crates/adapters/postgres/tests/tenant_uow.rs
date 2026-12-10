@@ -458,10 +458,8 @@ async fn a_shard_url_pointing_at_another_shards_database_serves_nothing() {
         url: db.url.clone(),
         max_connections: 2,
     };
-    let expect = |shard: &str| ShardIdentity {
-        shard: ShardId::parse(shard).unwrap(),
-        installation: Some(installation),
-    };
+    let expect =
+        |shard: &str| ShardIdentity::claimed(ShardId::parse(shard).unwrap(), Some(installation));
     let wrong = Database::connect_shard_lazy(&settings, expect("s1")).unwrap();
     let problem = wrong.check().await.unwrap_err().0;
     assert!(problem.contains("expected shard s1"), "{problem}");
@@ -495,10 +493,7 @@ async fn a_database_that_claimed_no_identity_is_no_configured_shard() {
         url: db.url.clone(),
         max_connections: 2,
     };
-    let expected = ShardIdentity {
-        shard: ShardId::parse("s1").unwrap(),
-        installation: None,
-    };
+    let expected = ShardIdentity::claimed(ShardId::parse("s1").unwrap(), None);
     let unclaimed = Database::connect_shard_lazy(&settings, expected).unwrap();
     let uow = PgUnitOfWork::new(&unclaimed);
     assert_eq!(refused(&uow).await.code(), ErrorCode::Unavailable);
@@ -636,7 +631,7 @@ fn with_replica(db: &Database, replica: &TestDb) -> Database {
 
 fn reads(handle: &metrics_exporter_prometheus::PrometheusHandle, target: ReadTarget) -> u64 {
     let line = format!(
-        "rustdrive_replica_reads_total{{target=\"{}\"}} ",
+        "rustdrive_replica_reads_total{{target=\"{}\",shard=\"s0\"}} ",
         target.as_str()
     );
     handle

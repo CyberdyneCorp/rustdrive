@@ -21,6 +21,7 @@
 //! connection from `s0` (`sharded.rs`, phase 8).
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
+mod copy;
 mod fakes;
 mod postgres;
 mod probe;

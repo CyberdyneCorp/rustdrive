@@ -184,6 +184,10 @@ async fn a_node_configured_with_shard_s0_from_a_file_serves_requests() {
     );
     let migrate = cluster.run(&["migrate"]);
     assert!(migrate.status.success(), "{migrate:?}");
+    // The shard form checks that the database claims shard `s0` (T13): `catalog init` writes
+    // the installation and the shard's identity, as an operator moving to the shard form does.
+    let init = cluster.run(&["admin", "catalog", "init"]);
+    assert!(init.status.success(), "{init:?}");
     let node = cluster.start("api").await;
     let token = issuer.member_token("user-1", "org-sharded", Duration::from_secs(600));
     let client = Client::new(&node.url()).unwrap().with_token(token);

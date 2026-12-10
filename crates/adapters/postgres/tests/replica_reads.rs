@@ -198,7 +198,7 @@ fn recorder() -> PrometheusRecorder {
 
 fn reads(recorder: &PrometheusRecorder, target: ReadTarget) -> u64 {
     let line = format!(
-        "rustdrive_replica_reads_total{{target=\"{}\"}} ",
+        "rustdrive_replica_reads_total{{target=\"{}\",shard=\"s0\"}} ",
         target.as_str()
     );
     recorder

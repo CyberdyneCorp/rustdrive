@@ -8,10 +8,16 @@
 //!   finished, recorded by [`JobRunner::finish`](crate::jobs::JobRunner::finish).
 //! - **Leadership** (`rustdrive_singleton_held{task}`): 1 while this node holds the task's
 //!   singleton lock, 0 otherwise; the sum over the nodes is 1.
+//!
+//! Each series also carries a `shard` label when it belongs to one shard's runtime (phase 8,
+//! decision T22): a worker serving several shards reports each shard's queue, outcomes and
+//! leaders apart. Catalog singletons, and runners built without a shard, have none.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use metrics::Label;
+use rustdrive_domain::shard::ShardId;
 use tokio::time::Instant;
 
 use crate::error::AppError;
@@ -42,34 +48,50 @@ fn outcome(finished: &Finished) -> &'static str {
     }
 }
 
-/// Counts one finished attempt of `kind`.
-pub fn record_finished(kind: &str, finished: &Finished) {
+/// `labels`, then `shard` when the series belongs to one.
+fn labels(pairs: &[(&'static str, &str)], shard: Option<&ShardId>) -> Vec<Label> {
+    let shard = shard.map(|s| ("shard", s.as_str()));
+    pairs
+        .iter()
+        .copied()
+        .chain(shard)
+        .map(|(key, value)| Label::new(key, value.to_owned()))
+        .collect()
+}
+
+/// Counts one finished attempt of `kind` (of `shard`'s queue).
+pub fn record_finished(kind: &str, shard: Option<&ShardId>, finished: &Finished) {
     let outcome = outcome(finished);
-    metrics::counter!(JOBS_FINISHED, "kind" => kind.to_owned(), "outcome" => outcome).increment(1);
+    let labels = labels(&[("kind", kind), ("outcome", outcome)], shard);
+    metrics::counter!(JOBS_FINISHED, labels).increment(1);
 }
 
-/// Sets whether this node holds the singleton lock of `task`.
-pub fn record_singleton_held(task: &str, held: bool) {
-    metrics::gauge!(SINGLETON_HELD, "task" => task.to_owned()).set(if held { 1.0 } else { 0.0 });
+/// Sets whether this node holds the singleton lock of `task` (of `shard`).
+pub fn record_singleton_held(task: &str, shard: Option<&ShardId>, held: bool) {
+    let labels = labels(&[("task", task)], shard);
+    metrics::gauge!(SINGLETON_HELD, labels).set(if held { 1.0 } else { 0.0 });
 }
 
-/// Exposes the outcome counters of `kinds` at zero, so a worker's first scrape lists them.
-pub fn register_kinds<'a>(kinds: impl IntoIterator<Item = &'a str>) {
+/// Exposes the outcome counters of `kinds` (of `shard`'s queue) at zero, so a worker's first
+/// scrape lists them.
+pub fn register_kinds<'a>(kinds: impl IntoIterator<Item = &'a str>, shard: Option<&ShardId>) {
     for kind in kinds {
         for outcome in OUTCOMES {
-            metrics::counter!(JOBS_FINISHED, "kind" => kind.to_owned(), "outcome" => outcome)
-                .increment(0);
+            let labels = labels(&[("kind", kind), ("outcome", outcome)], shard);
+            metrics::counter!(JOBS_FINISHED, labels).increment(0);
         }
     }
 }
 
-/// The queue gauges of one worker node.
+/// The queue gauges of one worker node (of one shard's queue).
 #[derive(Debug, Clone)]
 pub struct QueueGauges {
     uow: Arc<dyn UnitOfWork>,
     clock: Arc<dyn Clock>,
     /// The kinds this node handles: always reported, at 0 when nothing is queued.
     kinds: Arc<[String]>,
+    /// The shard whose queue `uow` reads, as the `shard` label.
+    shard: Option<ShardId>,
     /// When the last query ran, and the kinds it reported (set back to 0 once they are gone).
     last: Arc<Mutex<Last>>,
 }
@@ -86,8 +108,16 @@ impl QueueGauges {
             uow,
             clock,
             kinds: kinds.into(),
+            shard: None,
             last: Arc::new(Mutex::new(Last::default())),
         }
+    }
+
+    /// Labels the gauges with `shard`, the shard whose queue they report.
+    #[must_use]
+    pub fn with_shard(mut self, shard: ShardId) -> Self {
+        self.shard = Some(shard);
+        self
     }
 
     /// Queries the queue and sets the gauges, unless the last query is less than
@@ -125,14 +155,15 @@ impl QueueGauges {
         let mut last = self.lock();
         let reported: Vec<String> = stats.iter().map(|s| s.kind.clone()).collect();
         let idle = self.kinds.iter().chain(&last.seen);
+        let shard = self.shard.as_ref();
         for kind in idle.filter(|k| !reported.contains(k)) {
-            set_kind(kind, 0, 0.0, 0, 0);
+            set_kind(kind, shard, [0, 0, 0], 0.0);
         }
         for s in stats {
             let age = s
                 .oldest_ready
                 .map_or(0.0, |at| (now - at).as_seconds_f64().max(0.0));
-            set_kind(&s.kind, s.ready, age, s.running, s.dead);
+            set_kind(&s.kind, shard, [s.ready, s.running, s.dead], age);
         }
         last.seen = reported;
     }
@@ -142,12 +173,12 @@ impl QueueGauges {
     clippy::cast_precision_loss,
     reason = "queue counts stay far below 2^52"
 )]
-fn set_kind(kind: &str, ready: u64, oldest_ready: f64, running: u64, dead: u64) {
+fn set_kind(kind: &str, shard: Option<&ShardId>, [ready, running, dead]: [u64; 3], oldest: f64) {
     let gauge = |name: &'static str, value: f64| {
-        metrics::gauge!(name, "kind" => kind.to_owned()).set(value);
+        metrics::gauge!(name, labels(&[("kind", kind)], shard)).set(value);
     };
     gauge(JOBS_READY, ready as f64);
-    gauge(JOBS_OLDEST_READY, oldest_ready);
+    gauge(JOBS_OLDEST_READY, oldest);
     gauge(JOBS_RUNNING, running as f64);
     gauge(JOBS_DEAD, dead as f64);
 }
@@ -276,9 +307,9 @@ mod tests {
     #[tokio::test]
     async fn the_held_gauge_and_registered_outcomes() {
         let ((), got) = recorded(async {
-            register_kinds(["k"]);
-            record_singleton_held("trash.purge", true);
-            record_singleton_held("audit.writer", false);
+            register_kinds(["k"], None);
+            record_singleton_held("trash.purge", None, true);
+            record_singleton_held("audit.writer", None, false);
         })
         .await;
         for outcome in OUTCOMES {
@@ -293,5 +324,43 @@ mod tests {
             got.value(SINGLETON_HELD, &[("task", "audit.writer")]),
             Some(0.0)
         );
+    }
+
+    /// A shard's runtime (phase 8, T22): its queue gauges, outcomes and leaders carry its
+    /// `shard` label, so two shards served by one node report apart.
+    #[tokio::test(start_paused = true)]
+    async fn a_shards_series_carry_its_shard_label() {
+        use crate::fakes::FakeSingletonLock;
+        use crate::jobs::SingletonRunner;
+        use crate::jobs::testing::CountingTask;
+
+        let world = FakeWorld::new();
+        let s1 = ShardId::parse("s1").unwrap();
+        let gauges = gauges(&world).with_shard(s1.clone());
+        let r = runner(&world, Arc::new(RecordingHandler::new("k"))).with_shard(s1.clone());
+        let lock = Arc::new(FakeSingletonLock::default());
+        let task = Arc::new(CountingTask::new("trash.purge"));
+        let mut leader = SingletonRunner::new(lock, task).with_shard(r.shard().cloned());
+        let ((), got) = recorded(async {
+            register_kinds(["k"], r.shard());
+            enqueue(&world, "k", 3).await;
+            enqueue(&world, "k", 3).await;
+            gauges.refresh().await.unwrap();
+            let job = r.claim().await.unwrap().unwrap();
+            r.run_claimed(&job).await.unwrap();
+            leader.step().await.unwrap();
+        })
+        .await;
+        let kind = [("kind", "k"), ("shard", "s1")];
+        assert_eq!(got.value(JOBS_READY, &kind), Some(2.0));
+        assert_eq!(got.value(JOBS_READY, &[("kind", "k")]), None, "unlabelled");
+        let idle = [("kind", "idle"), ("shard", "s1")];
+        assert_eq!(got.value(JOBS_DEAD, &idle), Some(0.0));
+        let done = [("kind", "k"), ("outcome", "succeeded"), ("shard", "s1")];
+        assert_eq!(got.value(JOBS_FINISHED, &done), Some(1.0));
+        let dead = [("kind", "k"), ("outcome", "dead"), ("shard", "s1")];
+        assert_eq!(got.value(JOBS_FINISHED, &dead), Some(0.0), "registered");
+        let held = [("task", "trash.purge"), ("shard", "s1")];
+        assert_eq!(got.value(SINGLETON_HELD, &held), Some(1.0));
     }
 }
