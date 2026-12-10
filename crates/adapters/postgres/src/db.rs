@@ -83,6 +83,16 @@ impl Database {
         &self.pool
     }
 
+    /// A database over a pool built elsewhere: the acquisition probe's counted pool
+    /// (`testing::acquire_probe`).
+    #[cfg(feature = "testing")]
+    pub(crate) fn from_pool(pool: PgPool) -> Self {
+        Self {
+            pool,
+            replica: None,
+        }
+    }
+
     /// Serves read transactions from `replica` (`database.replica_url`).
     #[must_use]
     pub fn with_replica(mut self, replica: ReplicaPool) -> Self {

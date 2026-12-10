@@ -9,6 +9,10 @@ mod db;
 mod error;
 mod tx;
 
+// Phase 8: test-only instruments (feature `testing`).
+#[cfg(feature = "testing")]
+pub mod testing;
+
 mod anchoring_settings;
 mod annotations;
 mod arweave_archives;
