@@ -108,21 +108,40 @@ Background work that reads or writes across tenants sees only the tenants the sh
 | Job claims (and dead-lettering of expired leases), every singleton: trash purge, upload and multipart expiry, quarantine sweep, DAV lock sweep, event purge, webhook and hook-run retention, confirmation purge, outbox prune, ReBAC backfill, IPFS orphan sweep, Arweave reconcile, IPNS republish, anchor scan, audit verification, blob GC and reconciliation | `active` |
 | The drain tasks: audit writer (chaining and checkpoints), webhook dispatcher, outbox relay | `active` and `fenced`, so a fenced tenant's pending work is finished before its move copies it |
 
-Each such query filters on `tenant_residency`, and a query that writes passes
-`rustdrive_gate_tenant(tenant, allow_fenced)` for the rows it picked, in the transaction that
-writes, so a fence waits for it and a row picked just before the fence is left alone. The
-audit writer's role may read the residency for that (migration 1108). Objects in RustFS are
-deleted only by the shard where their tenant is `active`: blob GC's object-key lock, which
-every object write and delete takes, refuses any other tenant. A job claimed while its tenant
-was `active` still runs to the end after a fence (the move's drain step waits for it), and a
-singleton that lists in one transaction and writes each item in another may finish an item it
-listed just before the fence; neither ever starts on a tenant that is not `active`.
+Each such query filters on `tenant_residency`, and every write passes
+`rustdrive_gate_tenant(tenant, allow_fenced)` in the transaction that writes, so a fence waits
+for it and a row picked just before the fence is left alone: a query that picks and writes in
+one statement gates the rows it picked, and a singleton that lists in one transaction and
+writes each item in another (trash purge, quarantine sweep, upload and multipart expiry, the
+multipart orphan sweep, IPFS orphan sweep, Arweave reconcile, anchor scan, ReBAC backfill,
+audit verification) calls `Tx::gate_tenant` first in each write transaction and skips the
+item when it is refused. The audit writer's role may read the residency for that (migration
+1108). The IPNS republish writes no rows: it lists only `active` tenants' sites.
+
+Objects in RustFS are deleted only under the tenant gate of the shard where their tenant is
+`active`: blob GC takes it with its object-key lock, upload expiry and the multipart orphan
+sweep delete staging objects in a transaction that passed it, and multipart expiry (like an
+S3 abort) deletes a part's staging object only after a gated transaction deleted the part's
+rows and recorded it as an orphan. A job claimed while its tenant was `active` still runs to
+the end after a fence (the move's drain step waits for it); apart from the drain tasks, no
+job or singleton write starts on a tenant that is not `active`.
+
+The change readers every API process runs (the decision-cache invalidator and the revocation
+follower) are not shard-bound writers: they read the event log with no residency filter and
+no gate, so a revocation written just before a tenant moved still evicts its cache entries,
+and they never queue behind a fence. The webhook dispatcher reads the same listing and gates
+each tenant it dispatches for.
 
 `postgres/tests/residency_sweep.rs` proves it: a tenant with every kind of row is set
 `importing`, `departed` and `fenced`, every registered singleton ticks and every job kind is
-claimed, and none of its rows or objects change, except what the drain tasks finish under
-`fenced`. `residency_sweep.txt` lists the singletons and kinds; a worker registering one that
-is missing there fails the binary's tests, so a new singleton cannot skip the sweep.
+claimed, and none of its rows, objects or IPNS records change, except what the drain tasks
+finish under `fenced`; back to `active`, every task succeeds, every kind is claimed and each
+singleton's own effect shows. A second test fences the tenant between each list-then-write
+singleton's listing and its write, and a third checks that the change readers see a departed
+tenant and do not wait for a pending fence. `residency_sweep.txt` lists the singletons and
+kinds; the binary's tests build the worker's registry for every combination of the settings
+that add a singleton or kind (a `ReBAC` graph, Arweave) and fail when their union differs from
+the list, so a new singleton cannot skip the sweep.
 
 Each shard database also carries its identity in `schema_meta` (`shard_id`,
 `installation_id`, written once by `rustdrive admin shard add` or `catalog init` through
