@@ -30,20 +30,22 @@ use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::shard_move_control::MoveLease;
 use crate::ports::singleton_lock::SingletonGuard;
-use crate::ports::tenant_moves::{MoveId, MoveStep, StepChange, TenantMove};
+use crate::ports::tenant_moves::{MoveId, MoveMode, MoveStep, StepChange, TenantMove};
 
 /// `rustdrive_tenant_moves{state}`: unfinished moves by step.
 pub const MOVES: &str = "rustdrive_tenant_moves";
-/// `rustdrive_tenant_move_step_seconds{step}`: how long each finished step took.
+/// `rustdrive_tenant_move_step_seconds{step, mode}`: how long each finished step took.
 pub const STEP_SECONDS: &str = "rustdrive_tenant_move_step_seconds";
-/// `rustdrive_tenant_fenced_seconds`: from the fence to cut-over or abort.
+/// `rustdrive_tenant_fenced_seconds{mode}`: from the fence to cut-over or abort.
 pub const FENCED_SECONDS: &str = "rustdrive_tenant_fenced_seconds";
 /// Buckets of [`STEP_SECONDS`] (the contract's).
 pub const STEP_BUCKETS: &[f64] = &[
     1.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0,
 ];
-/// Buckets of [`FENCED_SECONDS`] (the contract's).
-pub const FENCED_BUCKETS: &[f64] = &[1.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0];
+/// Buckets of [`FENCED_SECONDS`] (the contract's; below 1 s for online fences, L18).
+pub const FENCED_BUCKETS: &[f64] = &[
+    0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0,
+];
 
 /// What a step function decided.
 #[derive(Debug)]
@@ -348,7 +350,8 @@ impl Mover {
         };
         let now = self.deps.clock.now();
         let took = (now - m.step_started_at).as_seconds_f64().max(0.0);
-        metrics::histogram!(STEP_SECONDS, "step" => m.step.as_str()).record(took);
+        metrics::histogram!(STEP_SECONDS, "step" => m.step.as_str(), "mode" => m.mode.as_str())
+            .record(took);
         if matches!(next.step, MoveStep::CleanupPending | MoveStep::Aborted) {
             record_fenced(now, &next);
         }
@@ -401,6 +404,13 @@ async fn run_step(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     if m.abort_requested && m.step.can_abort() {
         return abort::run(ctx, m).await;
     }
+    // The online branch (phase 9 W2-ONLINE) is not in this build, which never starts an online
+    // move. One recorded by a newer node or an operator fails every step: before cut-over the
+    // failure requests an abort (the source still owns the tenant; the replication janitor
+    // drops what the abort leaves), after it the step is retried later.
+    if m.mode == MoveMode::Online {
+        return Err(online_not_implemented());
+    }
     match m.step {
         MoveStep::Planned => planned(ctx, m).await,
         MoveStep::Preparing => fence::prepare(ctx, m).await,
@@ -411,7 +421,17 @@ async fn run_step(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
         MoveStep::CuttingOver => cutover::cut_over(ctx, m).await,
         MoveStep::CleanupPending => Ok(cutover::cleanup(ctx, m)),
         MoveStep::Done | MoveStep::Aborted => Ok(Outcome::Rest),
+        // Online steps: a fenced move never records them (catalog 1240 refuses them).
+        MoveStep::Syncing
+        | MoveStep::CatchingUp
+        | MoveStep::Quiescing
+        | MoveStep::FinalSync
+        | MoveStep::PostVerifying => Err(online_not_implemented()),
     }
+}
+
+fn online_not_implemented() -> StepError {
+    StepError::Failed(AppError::not_implemented("online tenant moves"))
 }
 
 /// `planned`: the start checks again, at run time.
@@ -510,7 +530,7 @@ fn hex(bytes: &[u8]) -> String {
 fn record_fenced(now: Timestamp, m: &TenantMove) {
     if let Some(fenced_at) = m.fenced_at {
         let fenced = (now - fenced_at).as_seconds_f64().max(0.0);
-        metrics::histogram!(FENCED_SECONDS).record(fenced);
+        metrics::histogram!(FENCED_SECONDS, "mode" => m.mode.as_str()).record(fenced);
     }
 }
 

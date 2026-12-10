@@ -199,9 +199,16 @@ dashboards and alerts may name only metrics listed there (`scripts/check_metrics
 | `rustdrive_catalog_ready` | gauge | | every role with a database (phase 8) |
 | `rustdrive_routing_cache_requests_total` | counter | `result` | every role with a database (phase 8) |
 | `rustdrive_routing_retries_total` | counter | | every role with a database (phase 8) |
-| `rustdrive_tenant_moves` | gauge | `state` | worker (phase 8) |
-| `rustdrive_tenant_move_step_seconds` | histogram | `step` | worker (phase 8) |
-| `rustdrive_tenant_fenced_seconds` | histogram | | worker (phase 8) |
+| `rustdrive_tenant_moves` | gauge | `state` | worker (phase 8; online steps phase 9) |
+| `rustdrive_tenant_move_step_seconds` | histogram | `step`, `mode` | worker (phase 8; `mode` phase 9) |
+| `rustdrive_tenant_fenced_seconds` | histogram | `mode` | worker (phase 8; `mode` and buckets from 0.1 s phase 9) |
+| `rustdrive_tenant_move_replication_lag_bytes` | gauge | `shard` | worker running an online move (phase 9) |
+| `rustdrive_tenant_move_replication_lag_seconds` | gauge | `shard` | worker running an online move (phase 9) |
+| `rustdrive_tenant_move_retained_wal_bytes` | gauge | `shard` | worker running an online move (phase 9) |
+| `rustdrive_tenant_move_sync_tables` | gauge | `state` | worker running an online move (phase 9) |
+| `rustdrive_tenant_move_apply_errors_total` | counter | `shard`, `kind` | worker running an online move (phase 9) |
+| `rustdrive_tenant_move_fence_attempts_total` | counter | `result` | worker running an online move (phase 9) |
+| `rustdrive_tenant_move_orphaned_objects` | gauge | `shard`, `kind` | worker running `moves.replication_janitor` (phase 9) |
 
 Throughput counters count plaintext bytes through the encrypting and decrypting streams of the
 node that served the transfer, by `interface` (`api`, `share`, `s3`, `dav`, `mcp`, `sites`). Queue

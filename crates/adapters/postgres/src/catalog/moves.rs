@@ -15,7 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::tenant_moves::{
-    MoveId, MoveStep, MoveStore, NewMove, StepChange, TenantMove,
+    MoveId, MoveMode, MoveStep, MoveStore, NewMove, StepChange, TenantMove,
 };
 use rustdrive_domain::shard::{PlacementEpoch, PlacementState, ShardId};
 use rustdrive_domain::{TenantId, Timestamp};
@@ -30,7 +30,7 @@ use super::CatalogDb;
 use crate::error::db_err;
 
 /// The columns every query returns.
-const COLUMNS: &str = "id, tenant_id, from_shard, to_shard, from_epoch, step, force, \
+const COLUMNS: &str = "id, tenant_id, from_shard, to_shard, from_epoch, mode, step, force, \
     estimate_seconds, fenced_at, verification, error, abort_requested_at IS NOT NULL AS \
     abort_requested, lease_owner, started_by, started_at, step_started_at, run_after, \
     finished_at";
@@ -56,6 +56,7 @@ struct MoveRow {
     from_shard: String,
     to_shard: String,
     from_epoch: i64,
+    mode: String,
     step: String,
     force: bool,
     estimate_seconds: Option<i64>,
@@ -84,6 +85,7 @@ impl TryFrom<MoveRow> for TenantMove {
             from: shard(&row.from_shard)?,
             to: shard(&row.to_shard)?,
             from_epoch: PlacementEpoch(row.from_epoch),
+            mode: MoveMode::parse(&row.mode).ok_or_else(corrupt)?,
             step: MoveStep::parse(&row.step).ok_or_else(corrupt)?,
             force: row.force,
             estimate_seconds: row.estimate_seconds.and_then(|s| u64::try_from(s).ok()),
@@ -113,8 +115,14 @@ fn millis(lease: Duration) -> f64 {
     ms
 }
 
-/// The steps an abort may still be requested in.
-const ABORTABLE: &str = "('planned', 'preparing', 'fencing', 'draining', 'copying', 'verifying')";
+/// The steps an abort may still be requested in, of either mode.
+fn abortable() -> Vec<&'static str> {
+    MoveStep::ALL
+        .into_iter()
+        .filter(|step| step.can_abort())
+        .map(MoveStep::as_str)
+        .collect()
+}
 
 #[async_trait]
 impl MoveStore for PgMoveStore {
@@ -301,13 +309,14 @@ impl MoveStore for PgMoveStore {
             "UPDATE tenant_moves
              SET abort_requested_at = now(), error = left($2, 2048),
                  verification = coalesce($3, verification)
-             WHERE id = $1 AND abort_requested_at IS NULL AND step IN {ABORTABLE}
+             WHERE id = $1 AND abort_requested_at IS NULL AND step = ANY($4)
              RETURNING {COLUMNS}"
         );
         let row: Option<MoveRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(id.0)
             .bind(reason)
             .bind(verification)
+            .bind(abortable())
             .fetch_optional(&self.pool)
             .await
             .map_err(db_err)?;

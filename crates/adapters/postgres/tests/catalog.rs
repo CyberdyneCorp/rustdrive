@@ -200,7 +200,9 @@ async fn the_catalog_migrator_applies_into_an_empty_database_once() {
     let embedded: Vec<i64> = CATALOG_MIGRATOR.iter().map(|m| m.version).collect();
     assert_eq!(applied, embedded);
     assert!(
-        embedded.iter().all(|v| (1150..=1189).contains(v)),
+        embedded
+            .iter()
+            .all(|v| (1150..=1189).contains(v) || (1240..=1289).contains(v)),
         "{embedded:?}"
     );
     assert_eq!(

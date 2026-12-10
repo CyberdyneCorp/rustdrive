@@ -1,5 +1,6 @@
 //! Phase 8 (tenant sharding, decision T15): `database.catalog`, `database.shards.<id>`,
-//! `worker.shards`, `tenancy.placement` and `move.*`.
+//! `worker.shards`, `tenancy.placement` and `move.*`; phase 9 (L12, L22) adds each shard's
+//! `replication_url` and `move_admin_url` and `move.online.*` ([`OnlineMoveConfig`]).
 //!
 //! Two forms configure the databases, never both:
 //!
@@ -28,11 +29,18 @@ use rustdrive_domain::shard::{PlacementPolicy, ShardId};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 
+use super::online_moves::OnlineMoveConfig;
 use super::replica::MAX_REPLICA_WAIT_MS;
 use super::{ConfigError, DatabaseConfig, fill_secret, redacted};
 
 /// The connection-string settings of a shard, which may not appear in the config file.
-const SHARD_SECRETS: [&str; 3] = ["url", "audit_url", "replica_url"];
+const SHARD_SECRETS: [&str; 5] = [
+    "url",
+    "audit_url",
+    "replica_url",
+    "replication_url",
+    "move_admin_url",
+];
 
 /// `database.catalog`: the catalog database (T2).
 #[derive(Debug, Deserialize, Serialize)]
@@ -69,6 +77,16 @@ pub struct ShardConfig {
     #[serde(serialize_with = "redacted")]
     pub replica_url: Option<SecretString>,
     pub replica_url_file: Option<PathBuf>,
+    /// How other shards' subscriptions reach this shard as the source of an online move
+    /// (phase 9, L12): the `rustdrive_replication` role, `sslmode=verify-full`.
+    #[serde(serialize_with = "redacted")]
+    pub replication_url: Option<SecretString>,
+    pub replication_url_file: Option<PathBuf>,
+    /// The schema-owner connection that creates and drops this shard's publications and
+    /// subscriptions (phase 9, L12); `url` when unset.
+    #[serde(serialize_with = "redacted")]
+    pub move_admin_url: Option<SecretString>,
+    pub move_admin_url_file: Option<PathBuf>,
     pub max_connections: u32,
     pub lock_connections: u32,
     pub replica_max_wait_ms: u64,
@@ -85,6 +103,10 @@ impl Default for ShardConfig {
             audit_url_file: None,
             replica_url: None,
             replica_url_file: None,
+            replication_url: None,
+            replication_url_file: None,
+            move_admin_url: None,
+            move_admin_url_file: None,
             max_connections: single.max_connections,
             lock_connections: single.lock_connections,
             replica_max_wait_ms: single.replica_max_wait_ms,
@@ -100,6 +122,10 @@ pub struct ShardConnection {
     /// The audit writer's connection; `None` uses `url`.
     pub audit_url: Option<SecretString>,
     pub replica_url: Option<SecretString>,
+    /// How other shards replicate from this one (online moves); `None` in the single form.
+    pub replication_url: Option<SecretString>,
+    /// The mover's schema-owner connection; `None` uses `url`.
+    pub move_admin_url: Option<SecretString>,
     pub max_connections: u32,
     pub lock_connections: u32,
     pub replica_max_wait_ms: u64,
@@ -109,6 +135,15 @@ impl ShardConnection {
     /// The audit writer's connection: `audit_url`, else `url`.
     pub fn audit_url(&self) -> &str {
         self.audit_url.as_ref().unwrap_or(&self.url).expose_secret()
+    }
+
+    /// The connection that creates publications and subscriptions: `move_admin_url`, else
+    /// `url` (the connection `rustdrive migrate` uses).
+    pub fn move_admin_url(&self) -> &str {
+        self.move_admin_url
+            .as_ref()
+            .unwrap_or(&self.url)
+            .expose_secret()
     }
 }
 
@@ -165,6 +200,8 @@ pub struct MoveConfig {
     pub source_retention_hours: u64,
     /// Rows per transaction when copying and purging.
     pub copy_batch_rows: u32,
+    /// The online move (phase 9).
+    pub online: OnlineMoveConfig,
 }
 
 impl Default for MoveConfig {
@@ -174,6 +211,7 @@ impl Default for MoveConfig {
             drain_timeout_seconds: 120,
             source_retention_hours: 24,
             copy_batch_rows: 10_000,
+            online: OnlineMoveConfig::default(),
         }
     }
 }
@@ -265,6 +303,10 @@ impl DatabaseConfig {
             fill_secret(&key("audit_url"), &mut shard.audit_url, file)?;
             let file = shard.replica_url_file.as_deref();
             fill_secret(&key("replica_url"), &mut shard.replica_url, file)?;
+            let file = shard.replication_url_file.as_deref();
+            fill_secret(&key("replication_url"), &mut shard.replication_url, file)?;
+            let file = shard.move_admin_url_file.as_deref();
+            fill_secret(&key("move_admin_url"), &mut shard.move_admin_url, file)?;
         }
         Ok(())
     }
@@ -307,6 +349,8 @@ impl DatabaseConfig {
             url,
             audit_url: self.audit_url.clone(),
             replica_url: self.replica_url.clone(),
+            replication_url: None,
+            move_admin_url: None,
             max_connections: self.max_connections,
             lock_connections: self.lock_connections,
             replica_max_wait_ms: self.replica_max_wait_ms,
@@ -401,15 +445,45 @@ impl ShardConfig {
                 )));
             }
         }
-        let replica = self.replica_url.as_ref().map(ExposeSecret::expose_secret);
-        if replica.is_some_and(|u| !u.starts_with("postgres://") && !u.starts_with("postgresql://"))
-        {
-            return Err(ConfigError::Invalid(format!(
-                "{} must be a postgres:// or postgresql:// URL",
-                key("replica_url")
-            )));
+        let urls = [
+            ("replica_url", &self.replica_url),
+            ("replication_url", &self.replication_url),
+            ("move_admin_url", &self.move_admin_url),
+        ];
+        for (field, url) in urls {
+            let url = url.as_ref().map(ExposeSecret::expose_secret);
+            if url.is_some_and(|u| !u.starts_with("postgres://") && !u.starts_with("postgresql://"))
+            {
+                return Err(ConfigError::Invalid(format!(
+                    "{} must be a postgres:// or postgresql:// URL",
+                    key(field)
+                )));
+            }
         }
         Ok(())
+    }
+
+    /// Phase 9 (L12): the replication connection verifies the server's certificate and host
+    /// name, unless `move.online.allow_insecure_transport`. `true` when it does not and that
+    /// is allowed (the caller warns).
+    pub(super) fn ensure_secure_replication(
+        &self,
+        id: &str,
+        allow_insecure: bool,
+    ) -> Result<bool, ConfigError> {
+        let Some(url) = self.replication_url.as_ref() else {
+            return Ok(false);
+        };
+        if super::online_moves::verifies_server(url.expose_secret()) {
+            return Ok(false);
+        }
+        if allow_insecure {
+            return Ok(true);
+        }
+        Err(ConfigError::Invalid(format!(
+            "database.shards.{id}.replication_url must set sslmode=verify-full; \
+             move.online.allow_insecure_transport allows another mode in test environments only"
+        )))
     }
 
     fn connection(&self, id: &str) -> Result<ShardConnection, ConfigError> {
@@ -424,6 +498,8 @@ impl ShardConfig {
             url,
             audit_url: self.audit_url.clone(),
             replica_url: self.replica_url.clone(),
+            replication_url: self.replication_url.clone(),
+            move_admin_url: self.move_admin_url.clone(),
             max_connections: self.max_connections,
             lock_connections: self.lock_connections,
             replica_max_wait_ms: self.replica_max_wait_ms,
@@ -715,5 +791,131 @@ mod tests {
             .iter()
             .find(|(_, v, min, max)| !(min..=max).contains(&v));
         assert_eq!(broken.map(|l| l.0), Some("move.copy_batch_rows"));
+    }
+
+    #[test]
+    fn replication_secrets_come_from_files_and_are_never_printed() {
+        jailed(|jail| {
+            jail.create_file("s0-url", "postgres://s0:hunter2@db0/rd\n")?;
+            jail.create_file(
+                "s0-replication",
+                "postgres://rustdrive_replication:hunter2@db0/rd?sslmode=verify-full\n",
+            )?;
+            jail.create_file("s1-url", "postgres://s1:hunter2@db1/rd\n")?;
+            jail.create_file("s1-admin", "postgres://owner:hunter2@db1/rd\n")?;
+            jail.set_env("RUSTDRIVE_DATABASE__SHARDS__S0__URL_FILE", "s0-url");
+            jail.set_env(
+                "RUSTDRIVE_DATABASE__SHARDS__S0__REPLICATION_URL_FILE",
+                "s0-replication",
+            );
+            jail.set_env("RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE", "s1-url");
+            jail.set_env(
+                "RUSTDRIVE_DATABASE__SHARDS__S1__MOVE_ADMIN_URL_FILE",
+                "s1-admin",
+            );
+            let c = Config::load(None).unwrap();
+            let shards = c.database.shard_connections().unwrap();
+            let s0 = &shards[&ShardId::single()];
+            let replication = s0.replication_url.as_ref().map(ExposeSecret::expose_secret);
+            assert_eq!(
+                replication,
+                Some("postgres://rustdrive_replication:hunter2@db0/rd?sslmode=verify-full")
+            );
+            assert_eq!(s0.move_admin_url(), "postgres://s0:hunter2@db0/rd", "url");
+            let s1 = &shards[&ShardId::parse("s1").unwrap()];
+            assert_eq!(s1.move_admin_url(), "postgres://owner:hunter2@db1/rd");
+            assert!(s1.replication_url.is_none());
+            c.ensure_phase9_settings().unwrap();
+            let debug = format!("{c:?}");
+            let json = serde_json::to_string(&c).unwrap();
+            for text in [debug, json] {
+                assert!(!text.contains("hunter2"), "{text}");
+            }
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn replication_secrets_are_refused_in_the_file() {
+        jailed(|jail| {
+            for field in ["replication_url", "move_admin_url"] {
+                jail.create_file(
+                    "rd.toml",
+                    &format!("[database.shards.s1]\n{field} = \"postgres://u:hunter2@h/db\"\n"),
+                )?;
+                let err = Config::load(Some(std::path::Path::new("rd.toml"))).unwrap_err();
+                let text = err.to_string();
+                let key = format!("database.shards.s1.{field} holds a secret");
+                assert!(text.contains(&key), "{text}");
+                assert!(!text.contains("hunter2"), "{text}");
+            }
+            Ok(())
+        });
+    }
+
+    fn with_replication(url: &str, allow_insecure: bool) -> Config {
+        let mut c = Config::default();
+        let shard = ShardConfig {
+            url: Some(SecretString::from("postgres://u@h/db".to_owned())),
+            replication_url: Some(SecretString::from(url.to_owned())),
+            ..ShardConfig::default()
+        };
+        c.database.shards.insert("s0".into(), shard);
+        c.moves.online.allow_insecure_transport = allow_insecure;
+        c
+    }
+
+    #[test]
+    fn an_unverified_replication_transport_needs_the_test_override() {
+        let insecure = "postgres://r:hunter2@db0/rd?sslmode=require";
+        let err = invalid(
+            with_replication(insecure, false)
+                .ensure_phase9_settings()
+                .unwrap_err(),
+        );
+        assert!(
+            err.contains("database.shards.s0.replication_url must set sslmode=verify-full"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("hunter2") && !err.contains("require"),
+            "{err}"
+        );
+        with_replication(insecure, true)
+            .ensure_phase9_settings()
+            .unwrap();
+        let secure = "postgres://r:hunter2@db0/rd?sslmode=verify-full";
+        with_replication(secure, false)
+            .ensure_phase9_settings()
+            .unwrap();
+        let err = invalid(
+            with_replication("host=db0 sslmode=verify-full", true)
+                .database
+                .ensure_valid_shards()
+                .unwrap_err(),
+        );
+        assert!(err.contains("database.shards.s0.replication_url must be a postgres://"));
+    }
+
+    #[test]
+    fn online_move_settings_are_validated_at_startup() {
+        let mut c = Config::default();
+        c.moves.online.max_retained_wal_fraction = 1.5;
+        let err = invalid(c.ensure_phase9_settings().unwrap_err());
+        assert!(
+            err.contains("move.online.max_retained_wal_fraction"),
+            "{err}"
+        );
+        jailed(|jail| {
+            jail.set_env("RUSTDRIVE_MOVE__ONLINE__MAX_FENCE_SECONDS", "4");
+            jail.set_env("RUSTDRIVE_MOVE__ONLINE__MAX_RETAINED_WAL_FRACTION", "0.25");
+            let c = Config::load(None).unwrap();
+            assert_eq!(c.moves.online.max_fence_seconds, 4);
+            assert!((c.moves.online.max_retained_wal_fraction - 0.25).abs() < f64::EPSILON);
+            jail.set_env("RUSTDRIVE_MOVE__ONLINE__FENCE_MAX_LAG", "1");
+            let err = Config::load(None).unwrap_err().to_string();
+            assert!(err.contains("fence_max_lag"), "an unknown key: {err}");
+            Ok(())
+        });
     }
 }

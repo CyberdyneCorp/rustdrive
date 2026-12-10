@@ -9,7 +9,8 @@ and [streams](../../../openspec/changes/phase-8-tenant-sharding/streams.md) (T1â
 
 The other guides of this directory, each written by the stream that builds what it describes:
 `routing.md` (routing keys, the gate and the isolation tests), `runtime.md` (per-shard workers,
-pool sizing, events and readiness), `moves.md` (moving a tenant) and `backups.md` (per-shard
+pool sizing, events and readiness), `moves.md` (moving a tenant), `online-moves.md` (phase 9:
+moving a tenant with logical replication and a short fence) and `backups.md` (per-shard
 backups and catalog rebuild).
 
 ## Topology

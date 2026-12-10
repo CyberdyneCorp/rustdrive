@@ -34,6 +34,9 @@ owners:
   W2-GATE: phase 8, routing cache and retries (application/src/tenancy/router.rs)
   W2-RUNTIME: phase 8, per-shard and catalog readiness
   W2-MOVE-CORE: phase 8, tenant moves and their fence
+  W2-LOGICAL: phase 9, the online move's replication (postgres/src/moves/logical/)
+  W2-ONLINE: phase 9, the online move's steps and fence attempts (tenancy/moves/online/)
+  W2-SAFETY: phase 9, the replication janitor (tenancy/replication_janitor.rs)
 
 metrics:
   # HTTP requests (the layer in interfaces/http/src/metrics_layer.rs), recorded on every role that
@@ -352,7 +355,7 @@ metrics:
     unit: none
     labels: [state]
     label_values:
-      state: [planned, preparing, fencing, draining, copying, verifying, cutting_over, cleanup_pending]
+      state: [planned, preparing, syncing, catching_up, quiescing, fencing, draining, copying, final_sync, verifying, cutting_over, post_verifying, cleanup_pending]
     roles: [worker]
     condition: the worker runs the tenants.mover singleton (shards configured)
     owner: W2-MOVE-CORE
@@ -360,7 +363,9 @@ metrics:
   - name: rustdrive_tenant_move_step_seconds
     type: histogram
     unit: seconds
-    labels: [step]
+    labels: [step, mode]
+    label_values:
+      mode: [fenced, online]
     buckets: [1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600]
     roles: [worker]
     condition: a tenant move has finished a step on this node
@@ -369,9 +374,81 @@ metrics:
   - name: rustdrive_tenant_fenced_seconds
     type: histogram
     unit: seconds
-    labels: []
-    buckets: [1, 5, 15, 30, 60, 120, 300, 600, 1800]
+    labels: [mode]
+    label_values:
+      mode: [fenced, online]
+    buckets: [0.1, 0.25, 0.5, 1, 2, 5, 15, 30, 60, 120, 300, 600, 1800]
     roles: [worker]
     condition: a tenant move has cut over or aborted on this node
     owner: W2-MOVE-CORE
     help: How long a tenant's writes were fenced by a move, from the fence to cut-over or abort
+
+  # Phase 9 (online tenant move, decision L18). Never a tenant label; `shard` is the move's
+  # source shard. Each series is recorded by the worker running the move (the janitor's on every
+  # worker running moves.replication_janitor) and stays conditional until its owner emits it.
+  # rustdrive_tenant_moves gains the online steps; the step and fenced histograms gain `mode`
+  # (`fenced` until W2-ONLINE runs online moves) and the fenced one sub-second buckets.
+  - name: rustdrive_tenant_move_replication_lag_bytes
+    type: gauge
+    unit: bytes
+    labels: [shard]
+    roles: [worker]
+    condition: an online move is running (emitted once the owning phase-9 stream lands)
+    owner: W2-LOGICAL
+    help: Source WAL not yet confirmed by the subscription of the running online move from the shard
+  - name: rustdrive_tenant_move_replication_lag_seconds
+    type: gauge
+    unit: seconds
+    labels: [shard]
+    roles: [worker]
+    condition: an online move is running (emitted once the owning phase-9 stream lands)
+    owner: W2-LOGICAL
+    help: The walsender's flush lag for the subscription of the running online move from the shard
+  - name: rustdrive_tenant_move_retained_wal_bytes
+    type: gauge
+    unit: bytes
+    labels: [shard]
+    roles: [worker]
+    condition: an online move is running (emitted once the owning phase-9 stream lands)
+    owner: W2-LOGICAL
+    help: WAL held on the shard by the main and table-sync slots of the running online move
+  - name: rustdrive_tenant_move_sync_tables
+    type: gauge
+    unit: none
+    labels: [state]
+    label_values:
+      state: [init, data, finished, sync, ready]
+    roles: [worker]
+    condition: an online move is running (emitted once the owning phase-9 stream lands)
+    owner: W2-LOGICAL
+    help: Tables of running online moves by subscription sync state
+  - name: rustdrive_tenant_move_apply_errors_total
+    type: counter
+    unit: none
+    labels: [shard, kind]
+    label_values:
+      kind: [apply, sync, conflict]
+    roles: [worker]
+    condition: an online move is running (emitted once the owning phase-9 stream lands)
+    owner: W2-LOGICAL
+    help: Apply errors, sync errors and conflicts of online moves from the shard, as the destination's subscription statistics count them
+  - name: rustdrive_tenant_move_fence_attempts_total
+    type: counter
+    unit: none
+    labels: [result]
+    label_values:
+      result: [cut_over, unfenced, aborted]
+    roles: [worker]
+    condition: an online move has fenced on this node (emitted once the owning phase-9 stream lands)
+    owner: W2-ONLINE
+    help: Fence attempts of online moves, by how they ended
+  - name: rustdrive_tenant_move_orphaned_objects
+    type: gauge
+    unit: none
+    labels: [shard, kind]
+    label_values:
+      kind: [publication, subscription, slot]
+    roles: [worker]
+    condition: the worker runs moves.replication_janitor (emitted once the owning phase-9 stream lands)
+    owner: W2-SAFETY
+    help: Replication objects the janitor found on the shard without a running online move

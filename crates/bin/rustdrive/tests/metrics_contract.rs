@@ -296,13 +296,13 @@ fn the_contract_lists_the_phase_8_series_without_a_tenant_label() {
     };
     assert_eq!(labels("rustdrive_shard_ready"), ["shard"]);
     assert_eq!(labels("rustdrive_tenant_moves"), ["state"]);
-    assert_eq!(labels("rustdrive_tenant_move_step_seconds"), ["step"]);
+    assert_eq!(
+        labels("rustdrive_tenant_move_step_seconds"),
+        ["step", "mode"]
+    );
+    assert_eq!(labels("rustdrive_tenant_fenced_seconds"), ["mode"]);
     assert_eq!(labels("rustdrive_routing_cache_requests_total"), ["result"]);
-    for name in [
-        "rustdrive_catalog_ready",
-        "rustdrive_routing_retries_total",
-        "rustdrive_tenant_fenced_seconds",
-    ] {
+    for name in ["rustdrive_catalog_ready", "rustdrive_routing_retries_total"] {
         assert!(labels(name).is_empty(), "{name}");
     }
     for metric in &metrics {
@@ -383,7 +383,7 @@ fn shards_of_reads_one_metric_whatever_its_contract_labels() {
 fn an_unlisted_or_tenant_label_fails_the_scrape_check() {
     assert_labels_in_contract(
         "rustdrive_jobs_ready{kind=\"trash.purge\"} 0\n\
-         rustdrive_tenant_move_step_seconds_bucket{step=\"copying\",le=\"60\"} 1\n",
+         rustdrive_tenant_move_step_seconds_bucket{step=\"copying\",mode=\"fenced\",le=\"60\"} 1\n",
     );
     for bad in [
         "rustdrive_jobs_ready{kind=\"a\",colour=\"b\"} 0\n",
