@@ -334,7 +334,7 @@ async fn the_catalog_records_an_online_moves_state_and_an_unfence_clears_its_fen
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn job_claims_pause_and_resume_on_the_shard() {
+async fn claims_paused_at_is_set_and_cleared_on_the_shard() {
     let Some(shards) = Shards::local().await else {
         return;
     };

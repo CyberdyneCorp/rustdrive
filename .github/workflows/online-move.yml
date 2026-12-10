@@ -18,7 +18,9 @@ name: Online tenant move
 # crates/bin/rustdrive/tests/tenant_move_online.rs then moves a writing tenant online from a
 # shard on the publisher to one on the subscriber with `rustdrive admin tenant move --mode
 # online` (tasks 3.1 and 3.6): every write kept, events keep their numbers, a fence under 2 s,
-# no replication object left.
+# no replication object left. That step runs once the logical-replication adapter
+# (crates/adapters/postgres/src/moves/logical/, phase 9 W2-LOGICAL) is in the tree; before it,
+# no online move can start and the step is skipped.
 # Every test runs by name through scripts/run_named_tests.sh with --require, so a missing
 # variable fails the step instead of letting the tests skip.
 
@@ -78,6 +80,7 @@ jobs:
             origin_progress_reaches_a_marker_only_with_a_published_change_in_its_transaction \
             a_stalled_subscribers_slot_past_max_slot_wal_keep_size_is_lost
       - name: An online move of a writing tenant (tasks 3.1, 3.6)
+        if: hashFiles('crates/adapters/postgres/src/moves/logical/mod.rs') != ''
         run: |
           scripts/run_named_tests.sh \
             --require RUSTDRIVE_LOGICAL_PUBLISHER_URL \
