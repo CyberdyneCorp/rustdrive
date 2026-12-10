@@ -3,9 +3,8 @@
 //! - A catalog restored from a backup older than a tenant's move is rebuilt from the shards:
 //!   the tenant's placement points at `s1` again at its new epoch, its share link's routing key
 //!   leads to it, `s1`'s gate admits it at that epoch while `s0`'s refuses it, and the link opens
-//!   on a node serving `s1` alone. That node does not resolve the link through the rebuilt
-//!   catalog yet (the catalog-routed entry points are W2-ROUTES'); until then the routing key
-//!   is asserted in the catalog directly, and tasks 2.5 and 7.4 stay open.
+//!   on a node serving `s1` alone and on a node serving `s0` and `s1`, which resolves the link
+//!   through the rebuilt catalog's routing key and placement.
 //! - Two shards claiming one tenant are reported; the tenant keeps its placement at an epoch
 //!   neither shard holds, so neither `active` copy admits a request, while shard-bound workers
 //!   still pass until the operator fences both copies (backups.md); once one copy is departed
@@ -345,6 +344,16 @@ async fn a_catalog_restored_from_before_a_move_is_rebuilt_and_the_share_link_ope
         .await
         .unwrap();
     assert_eq!(opened.node.name, "handbook");
+
+    // And on a node serving both shards, which routes the link through the rebuilt catalog.
+    cluster.set("RUSTDRIVE_DATABASE__SHARDS__S0__URL", &s0);
+    let both = cluster.start("api").await;
+    let opened = Client::new(&both.url())
+        .unwrap()
+        .open_link(&token, None, &PublicShareQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(opened.node.name, "handbook", "routed to s1 through the catalog");
 }
 
 /// A tenant row (residency follows through migration 1105's trigger).

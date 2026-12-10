@@ -773,24 +773,26 @@ async fn admin_tenant_move_runs_reports_and_aborts_a_move() {
         text(&out)
     );
 
-    // This build copies nothing yet (W2-MOVE-COPY): the move is refused before anything is
-    // recorded or fenced.
-    let out = cli(&shards, &["move", "--org", "org-a", "--to", "s1"]);
-    assert!(!out.status.success(), "{}", text(&out));
-    let shown = text(&out);
-    assert!(shown.contains("not available in this build"), "{shown}");
-    assert_eq!(shards.residency(&s0(), a).await, Some(("active".into(), 1)));
-    assert_eq!(shards.residency(&s1(), a).await, None);
-    assert_eq!(shards.placement(a).await, ("s0".into(), 1, "active".into()));
-
-    let out = cli(&shards, &["move-status", "--org", "org-a"]);
-    assert!(
-        text(&out).contains("org-a has never moved"),
-        "{}",
-        text(&out)
-    );
     let out = cli(&shards, &["move-abort", "--org", "org-a"]);
     assert!(!out.status.success(), "nothing to abort");
+
+    // A whole move in the CLI's process, copied by `PgTenantMover`: cut over to s1, the source
+    // rows kept for the retention.
+    let b = shards.tenant("org-b").await.tenant;
+    settle(&shards.s0).await;
+    let out = cli(&shards, &["move", "--org", "org-b", "--to", "s1"]);
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(shown.contains("step: cleanup_pending"), "{shown}");
+    assert_eq!(shards.placement(b).await, ("s1".into(), 2, "active".into()));
+    assert_eq!(shards.residency(&s1(), b).await, Some(("active".into(), 2)));
+    assert_eq!(
+        shards.residency(&s0(), b).await,
+        Some(("departed".into(), 1))
+    );
+    let out = cli(&shards, &["move-status", "--org", "org-b"]);
+    assert!(text(&out).contains("source rows kept until"), "{}", text(&out));
+    assert_eq!(shards.residency(&s0(), a).await, Some(("active".into(), 1)));
 
     // A move to the tenant's own shard, an unknown shard and an unknown organization are
     // refused before anything changes.

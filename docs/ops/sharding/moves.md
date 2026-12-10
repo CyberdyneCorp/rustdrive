@@ -105,12 +105,10 @@ and an abort is logged at `WARN` with its reason.
 
 ## In this build
 
-The rows are copied by the `TenantMover` adapter of the copy stream (W2-MOVE-COPY). Until it
-lands, `move` is refused before anything changes (503 `unavailable`, "the tenant copy is not
-available in this build"; exit 1): no move is recorded and the tenant is never fenced. The
-worker registers the `tenants.mover` singleton with the per-shard runtime (W2-RUNTIME); until
-then a move runs only in the `move` command's process.
+The rows are copied by `PgTenantMover`, over each shard's `url` and its audit writer
+credential (`database.shards.<id>.audit_url`, else `url`). The worker does not register the
+`tenants.mover` singleton yet: a move runs in the `move` command's process, and a move whose
+command was interrupted is resumed by the next `move` or `move-abort` once its lease expires.
 
-The HTTP answer to a fenced tenant's write (503 `tenant_moving` with `Retry-After`) comes with
-the request gate (W2-GATE). Until it lands, the shard refuses the write (SQLSTATE 25006) and
-the API answers it as an internal error.
+A fenced tenant's write gets 503 `tenant_moving` with `Retry-After` (the shard refuses it with
+SQLSTATE 25006 and the request gate answers it).
