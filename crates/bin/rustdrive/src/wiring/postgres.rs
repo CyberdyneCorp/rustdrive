@@ -300,7 +300,7 @@ async fn migrate_shard(conn: &ShardConnection) -> Result<Vec<i64>, String> {
     db.migrate().await.map_err(|e| e.to_string())
 }
 
-/// Logs each database's outcome.
+/// Logs each database's outcome, with the report line (`schema is current; nothing applied`).
 #[allow(
     clippy::cognitive_complexity,
     reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 2"
@@ -308,7 +308,9 @@ async fn migrate_shard(conn: &ShardConnection) -> Result<Vec<i64>, String> {
 pub fn log_outcomes(outcomes: &[MigrationOutcome]) {
     for outcome in outcomes {
         match &outcome.result {
-            Ok(applied) => tracing::info!(target_db = %outcome.target, ?applied, "migrated"),
+            Ok(applied) => {
+                tracing::info!(target_db = %outcome.target, ?applied, "{}", outcome.line());
+            }
             Err(err) => {
                 tracing::error!(target_db = %outcome.target, error = %err, "migration failed");
             }
