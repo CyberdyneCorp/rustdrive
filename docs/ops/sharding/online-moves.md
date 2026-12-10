@@ -46,7 +46,7 @@ Every shard that may be a source or destination of an online move needs:
 | PostgreSQL 16 or later (17 pinned in compose and kind) | both shards | `pg_create_subscription`, `origin = none`, binary initial copy |
 | `wal_level = logical` (a restart) | source | logical decoding |
 | `max_replication_slots`, `max_wal_senders` for one slot plus `max_sync_workers_per_subscription` | source | the move's main and table-sync slots |
-| `max_slot_wal_keep_size` set (not `-1`), at least twice the peak WAL rate × the longest expected sync (32 GB floor on the reference cluster) | source | a stalled destination must never fill the source's disk; the move aborts at `move.online.max_retained_wal_fraction` of it |
+| `max_slot_wal_keep_size` set and positive (not `-1`, not `0`), at least twice the peak WAL rate × the longest expected sync (32 GB floor on the reference cluster) | source | a stalled destination must never fill the source's disk; the move aborts at `move.online.max_retained_wal_fraction` of it |
 | `idle_replication_slot_timeout = 1d` (PostgreSQL 18) | source | last backstop for a forgotten slot |
 | `max_logical_replication_workers`, `max_worker_processes` free | destination | the subscription's apply and table-sync workers |
 | Role `rustdrive_replication` (`LOGIN REPLICATION`, nothing else) | source | the subscription's connection |
@@ -61,8 +61,10 @@ Secrets, as files on the worker nodes that run the mover only (never API nodes):
 | `database.shards.<id>.replication_url_file` | How other shards reach shard `<id>` as a publisher: `postgres://rustdrive_replication:…@<host>/<db>?sslmode=verify-full` |
 | `database.shards.<id>.move_admin_url_file` | The schema-owner connection that creates and drops `<id>`'s publications and subscriptions; defaults to the shard's `url` |
 
-A `replication_url` without `sslmode=verify-full` stops startup unless
-`move.online.allow_insecure_transport = true`, which kind and CI set and production must not.
+A `replication_url` without exactly one `sslmode`, `verify-full` (a repeated or percent-encoded
+`sslmode` key counts), stops startup unless `move.online.allow_insecure_transport = true`, which
+kind and CI set and production must not. Every build honours that flag, with a warning at
+startup per shard.
 The connection string is stored in the destination's `pg_subscription` (readable by superusers
 only) for the move's duration; it is never logged and never written to the catalog. Every
 `move.online.*` setting is listed in [operations](../../operations.md#settings).

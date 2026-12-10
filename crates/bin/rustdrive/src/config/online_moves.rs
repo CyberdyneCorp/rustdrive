@@ -171,19 +171,46 @@ impl OnlineMoveConfig {
     }
 }
 
-/// The `sslmode` a PostgreSQL URL's query string sets, if any.
-pub fn sslmode(url: &str) -> Option<&str> {
-    let (_, query) = url.split_once('?')?;
+/// Every `sslmode` a PostgreSQL URL's query string sets, in order, keys and values
+/// percent-decoded as libpq reads them (libpq keeps the last one).
+pub fn sslmodes(url: &str) -> Vec<String> {
+    let Some((_, query)) = url.split_once('?') else {
+        return Vec::new();
+    };
     query
         .split('&')
         .filter_map(|pair| pair.split_once('='))
-        .find(|(key, _)| *key == "sslmode")
-        .map(|(_, value)| value)
+        .filter(|(key, _)| percent_decode(key) == "sslmode")
+        .map(|(_, value)| percent_decode(value))
+        .collect()
 }
 
-/// Whether a replication connection string verifies the server's certificate and host name.
+/// Whether a replication connection string verifies the server's certificate and host name:
+/// exactly one `sslmode`, `verify-full`. A repeated key is refused rather than resolved.
 pub fn verifies_server(url: &str) -> bool {
-    sslmode(url) == Some("verify-full")
+    sslmodes(url) == ["verify-full"]
+}
+
+/// `%XX` escapes decoded; an invalid escape is kept as written (libpq refuses the URL).
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let escaped = (bytes[i] == b'%')
+            .then(|| text.get(i + 1..i + 3))
+            .flatten()
+            .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        if let Some(byte) = escaped {
+            decoded.push(byte);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 #[cfg(test)]
@@ -265,12 +292,26 @@ mod tests {
         assert!(verifies_server(
             "postgres://r@db0/rd?application_name=x&sslmode=verify-full&sslrootcert=/ca.pem"
         ));
+        assert!(verifies_server(
+            "postgres://r@db0/rd?ssl%6Dode=verify%2Dfull"
+        ));
+        assert_eq!(
+            sslmodes("postgres://r@db0/rd?sslmode=a%zz&sslmode=%"),
+            ["a%zz", "%"]
+        );
+        assert_eq!(sslmodes("postgres://r@db0/rd?sslmode=%+1"), ["%+1"]);
         for url in [
             "postgres://r@db0/rd",
             "postgres://r@db0/rd?sslmode=require",
             "postgres://r@db0/rd?sslmode=verify-ca",
             "postgres://r@db0/rd?sslmode=disable",
             "postgres://r@db0/rd?xsslmode=verify-full",
+            // libpq takes the last value and decodes keys: neither hides a weaker mode.
+            "postgres://r@db0/rd?sslmode=verify-full&sslmode=disable",
+            "postgres://r@db0/rd?sslmode=verify-full&ssl%6Dode=require",
+            "postgres://r@db0/rd?ssl%6dode=disable&sslmode=verify-full",
+            "postgres://r@db0/rd?sslmode=verify-full&sslmode=verify-full",
+            "host=db0 sslmode=verify-full",
         ] {
             assert!(!verifies_server(url), "{url}");
         }
