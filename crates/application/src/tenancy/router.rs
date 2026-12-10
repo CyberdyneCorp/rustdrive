@@ -15,7 +15,7 @@
 //!   `rustdrive_routing_retries_total`. Later transactions of the request go there directly.
 //! - **Fail fast** (T23): after [`FAILURES_TO_OPEN`] consecutive connection failures a shard
 //!   answers `shard_unavailable` at once for [`OPEN_FOR`], so requests do not pile up on a
-//!   database that is down; then the next transaction probes it again.
+//!   database that is down; then one transaction probes it while the others keep failing fast.
 //!
 //! A router with one shard and no directory (single-database installations until the catalog
 //! is wired, and every test built on fakes) sends every tenant to that shard at epoch 1: there
@@ -80,8 +80,9 @@ impl TenantBinding for Unbound {
 }
 
 /// Rebuilds, over a tenant's unit of work, the ports the wiring built over the shard's own:
-/// the authorization port's node and drive reads and the relationship writes' outbox claims,
-/// so they pass the tenant gate (and follow a retry) like the use case's own transactions.
+/// the authorization port's reads (memberships, nodes, drives), the search index and the
+/// relationship writes' outbox claims, so they pass the tenant gate (and follow a retry) like
+/// the use case's own transactions.
 pub trait TenantPorts: Send + Sync + fmt::Debug {
     /// `services.uow` is already the tenant's; rebuild what reads or writes through it.
     fn rebind(&self, services: &mut Services);
@@ -331,7 +332,7 @@ impl TenantRouter {
             .shards
             .get(&placement.shard)
             .ok_or_else(AppError::shard_unavailable)?;
-        shard.breaker.admit()?;
+        shard.breaker.check()?;
         Ok(Bound {
             uow: shard.binding.bind(tenant, placement.epoch),
             shard: shard.clone(),
@@ -460,11 +461,29 @@ impl Breaker {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `shard_unavailable` while the shard fails fast.
-    fn admit(&self) -> Result<(), AppError> {
+    /// `shard_unavailable` while the shard fails fast; claims nothing (routing a request).
+    fn check(&self) -> Result<(), AppError> {
         match self.state().open_until {
             Some(until) if Instant::now() < until => Err(AppError::shard_unavailable()),
             _ => Ok(()),
+        }
+    }
+
+    /// Admits a transaction: `shard_unavailable` while the shard fails fast. Once the window
+    /// has passed, the first transaction admitted is the probe: the window starts again for
+    /// the others until the probe's result is recorded, so a down shard is tried by one
+    /// transaction, not by every waiting one. A probe that never records (cancelled) frees the
+    /// next window's probe.
+    fn admit(&self) -> Result<(), AppError> {
+        let mut state = self.state();
+        let now = Instant::now();
+        match state.open_until {
+            Some(until) if now < until => Err(AppError::shard_unavailable()),
+            Some(_) => {
+                state.open_until = Some(now + OPEN_FOR);
+                Ok(())
+            }
+            None => Ok(()),
         }
     }
 
@@ -480,5 +499,47 @@ impl Breaker {
         if state.failures >= FAILURES_TO_OPEN {
             state.open_until = Some(Instant::now() + OPEN_FOR);
         }
+    }
+}
+
+#[cfg(test)]
+mod breaker_tests {
+    use super::*;
+
+    fn opened() -> Breaker {
+        let breaker = Breaker::default();
+        for _ in 0..FAILURES_TO_OPEN {
+            breaker.admit().unwrap();
+            breaker.record(true);
+        }
+        breaker
+    }
+
+    /// After the window one transaction probes the shard; the others keep failing fast until
+    /// its result is recorded.
+    #[tokio::test(start_paused = true)]
+    async fn after_the_window_one_probe_is_admitted_and_the_others_fail_fast() {
+        let breaker = opened();
+        assert!(breaker.check().is_err() && breaker.admit().is_err());
+        tokio::time::advance(OPEN_FOR).await;
+        assert!(breaker.check().is_ok(), "the window is over");
+        breaker.admit().expect("the probe");
+        assert!(breaker.admit().is_err(), "a second transaction fails fast");
+        assert!(breaker.check().is_err(), "so does routing");
+        breaker.record(false);
+        breaker.admit().unwrap();
+        breaker.admit().unwrap();
+    }
+
+    /// A probe that never reports back (its request was cancelled) does not hold the shard
+    /// shut: the next window admits another one.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_that_never_reports_frees_the_next_windows_probe() {
+        let breaker = opened();
+        tokio::time::advance(OPEN_FOR).await;
+        breaker.admit().expect("the probe");
+        tokio::time::advance(OPEN_FOR).await;
+        breaker.admit().expect("the next probe");
+        assert!(breaker.admit().is_err());
     }
 }
