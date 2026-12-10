@@ -113,8 +113,10 @@ also shows that B's requests reached `s1`.
 
 Besides what its users create through the API, tenant A gets a row in every table a tenant move
 copies (`crates/adapters/postgres/tests/moves_support/every_kind.sql`, the move tests' seed)
-before its audit log is chained with a checkpoint every five entries, so the sweep runs over
-every kind of row. `copy.rs` seeds the same tenant and copies it from `s0` to `s1` with the
+before its audit log is chained with a checkpoint every five entries, so that a sweep-seeded
+tenant is copied with every kind of row. The sweep itself probes only the IDs and markers of
+what A's users created through the API, not these SQL rows. `copy.rs` seeds the same tenant
+and copies it from `s0` to `s1` with the
 production mover and roles: every table of the manifest arrives with the source's row count and
 checksum, the audit chain with the same head, and A's next event on `s1` is numbered past every
 copied one.

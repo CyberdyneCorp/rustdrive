@@ -9,8 +9,9 @@
 //! through the placement cache. Workers are off: nothing runs but the requests.
 //!
 //! Tenant A also gets a row in every table a tenant move copies (`every_kind.sql`, the move
-//! tests' seed), written in SQL before its audit log is chained, so the sweep runs over every
-//! kind of row and `copy.rs` copies the same tenant to `s1`.
+//! tests' seed), written in SQL before its audit log is chained, so that `copy.rs` copies a
+//! sweep-seeded tenant with every kind of row to `s1`. The sweep itself probes only what A's
+//! users created through the API (`TenantA`'s IDs and markers), not these rows.
 //!
 //! [`ShardedStack::misrouted`] builds the same stack with one route deliberately served by a
 //! router that sends every tenant to `s0`, as a route that skipped the router would: both the

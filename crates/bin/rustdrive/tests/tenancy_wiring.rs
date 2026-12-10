@@ -9,7 +9,8 @@
 //! task 2.2, decision T8): ten first requests on two such processes create one tenant on one
 //! shard; the policy weighs each shard's placements, never picks a closed shard and honours a
 //! pre-placement; and a placement left `provisioning` (a node that stopped after the catalog
-//! insert) is completed by the next request with the tenant it names. The placement steps are
+//! insert, simulated by inserting the row it would have left) is completed by the next request
+//! with the tenant it names. The placement steps, the injected fault included, are
 //! also covered against the adapters in `crates/adapters/postgres/tests/tenancy.rs`.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (and `psql`); the single-shard tests also need
@@ -384,8 +385,10 @@ async fn placement_weighs_shards_skips_a_closed_one_and_honours_a_pre_placement(
 }
 
 /// A node that stored the placement and stopped before provisioning (step 1 of T8 done, step 2
-/// not) leaves it `provisioning`: the next request, on another node, provisions the tenant it
-/// names on its shard and marks it `active`.
+/// not) leaves it `provisioning`: the next request provisions the tenant it names on its shard
+/// and marks it `active`. The crash is simulated by inserting the row step 1 would have left;
+/// the adapter-level test of the same name in `crates/adapters/postgres/tests/tenancy.rs`
+/// injects the fault between the two steps.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_placement_left_provisioning_is_completed_by_the_next_request() {
     let Some(shards) = TwoShards::new() else {

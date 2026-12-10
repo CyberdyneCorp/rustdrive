@@ -5,8 +5,8 @@
 --
 -- Shared by the move tests (`moves_support::seed`, which creates the tenant here) and the
 -- tenant-isolation sweep's two-shard stack (`crates/client/tests/tenant_isolation`), which
--- adds these rows to the tenant A its users created through the API, so the sweep runs, and the
--- tenant copies, with every kind of row. For an existing tenant the tenant row, its keys and
+-- adds these rows to the tenant A its users created through the API, so the tenant copies with
+-- every kind of row (the sweep probes only the API-created rows). For an existing tenant the tenant row, its keys and
 -- users, and the one-per-tenant settings it already has are kept (`ON CONFLICT DO NOTHING`).
 --
 -- Placeholders: `{tenant}` (the tenant ID) and `{events}` (how many audited events to add).

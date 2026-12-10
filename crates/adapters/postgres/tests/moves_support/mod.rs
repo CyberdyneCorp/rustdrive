@@ -1,8 +1,9 @@
 //! Shared by the tenant-move tests (`move_manifest.rs`, `tenant_copy.rs`, `departed_purge.rs`):
 //! fresh shard databases, the mover over them with the production roles, and a tenant seeded
 //! with a row in every table a move copies (`every_kind.sql`). The tenant-isolation sweep's
-//! two-shard stack adds the same rows to its tenant A, so the sweep and the copy of A
-//! (`crates/client/tests/tenant_isolation/copy.rs`) run over every kind of row too;
+//! two-shard stack adds the same rows to its tenant A, so the copy of that sweep-seeded tenant
+//! (`crates/client/tests/tenant_isolation/copy.rs`) runs over every kind of row too (the sweep
+//! itself probes only what A's users created through the API);
 //! `empty_tables` asserts the seed covers every copied table, so a table added without a seed
 //! row fails `tenant_copy.rs`.
 //!
