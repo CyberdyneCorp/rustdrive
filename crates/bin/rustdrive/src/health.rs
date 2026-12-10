@@ -13,6 +13,12 @@
 //! set. ³ with `ipfs.mode` on: added by the worker, it fails while the worker holds its IPFS
 //! work back (phase 6, decision C7; `wiring::ipfs_node::HeldProbe`).
 //!
+//! `database` is the probe of a node with one shard. A node with several (phase 8, T13) checks
+//! `catalog` and `shards` instead, which gate (the catalog is reachable; at least one shard is
+//! usable), and reports each shard as `shard:<id>` without gating: one shard down or behind the
+//! schema keeps the node ready while only its tenants get `shard_unavailable`
+//! (`wiring::postgres::NodeShards::probes`).
+//!
 //! A dependency gates readiness when the role cannot serve its traffic without it: every
 //! upload and download goes through the KMS, so `kms` gates every role that serves or
 //! processes content. `hooks` does not: without the hooks role only uploads bound to a
@@ -31,11 +37,11 @@ use async_trait::async_trait;
 use rustdrive_application::ports::Kms;
 use rustdrive_application::{HealthProbe, ProbeError};
 use rustdrive_auth_pyloros::DiscoveryProbe;
-use rustdrive_postgres::Database;
 
 use crate::config::Config;
 use crate::roles::{Role, RoleSet};
 use crate::wiring;
+use crate::wiring::postgres::NodeShards;
 
 /// What a role's readiness depends on, in report order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -72,19 +78,23 @@ pub struct NodeProbes {
 }
 
 impl NodeProbes {
-    /// Builds one probe per dependency the roles need. `db` is `None` only for a hooks-only
-    /// process, which has no dependency.
-    pub fn new(config: &Config, roles: &RoleSet, db: Option<&Database>) -> anyhow::Result<Self> {
-        let mut built: BTreeMap<Dependency, Arc<dyn HealthProbe>> = BTreeMap::new();
+    /// Builds the probes of each dependency the roles need. `shards` is `None` only for a
+    /// hooks-only process, which has no dependency.
+    pub fn new(
+        config: &Config,
+        roles: &RoleSet,
+        shards: Option<&NodeShards>,
+    ) -> anyhow::Result<Self> {
+        let mut built: BTreeMap<Dependency, Vec<Arc<dyn HealthProbe>>> = BTreeMap::new();
         let mut by_role = BTreeMap::new();
         for role in roles.iter() {
             let mut probes = Vec::new();
             for dep in dependencies(role, config) {
                 let probe = match built.entry(dep) {
                     Entry::Occupied(entry) => entry.get().clone(),
-                    Entry::Vacant(entry) => entry.insert(build(dep, config, db)?).clone(),
+                    Entry::Vacant(entry) => entry.insert(build(dep, config, shards)?).clone(),
                 };
-                probes.push(probe);
+                probes.extend(probe);
             }
             by_role.insert(role, probes);
         }
@@ -113,14 +123,17 @@ impl NodeProbes {
     }
 }
 
+/// The probes of `dep`: one, except the databases of a node with several shards.
 fn build(
     dep: Dependency,
     config: &Config,
-    db: Option<&Database>,
-) -> anyhow::Result<Arc<dyn HealthProbe>> {
-    let db = || db.context("a role that checks the database runs without one");
-    Ok(match dep {
-        Dependency::Database => Arc::new(db()?.clone()),
+    shards: Option<&NodeShards>,
+) -> anyhow::Result<Vec<Arc<dyn HealthProbe>>> {
+    Ok(vec![match dep {
+        Dependency::Database => {
+            let shards = shards.context("a role that checks the database runs without one")?;
+            return Ok(shards.probes());
+        }
         Dependency::BlobStore => Arc::new(wiring::blob::blob_store(config)?),
         Dependency::IdentityProvider => {
             let issuer = config.identity.issuer.as_deref().unwrap_or_default();
@@ -130,7 +143,7 @@ fn build(
         Dependency::Hooks => Arc::new(HooksProbe {
             endpoint: config.hooks.endpoint.clone().unwrap_or_default(),
         }),
-    })
+    }])
 }
 
 /// `kms`: asks the KMS for random bytes, which every backend serves and the documented Vault
@@ -185,17 +198,14 @@ impl HealthProbe for HooksProbe {
 
 #[cfg(test)]
 mod tests {
-    use rustdrive_postgres::DbSettings;
     use secrecy::SecretString;
 
     use super::*;
 
-    fn lazy_db() -> Database {
-        Database::connect_lazy(&DbSettings {
-            url: "postgres://u:p@127.0.0.1:1/none".into(),
-            max_connections: 1,
-        })
-        .unwrap()
+    fn lazy_shards() -> NodeShards {
+        let mut config = Config::default();
+        config.database.url = Some(SecretString::from("postgres://u:p@127.0.0.1:1/none"));
+        NodeShards::open(&config).unwrap()
     }
 
     fn names(probes: &[Arc<dyn HealthProbe>]) -> Vec<&'static str> {
@@ -207,7 +217,7 @@ mod tests {
     }
 
     fn node(config: &Config, list: &str) -> NodeProbes {
-        NodeProbes::new(config, &roles(list), Some(&lazy_db())).unwrap()
+        NodeProbes::new(config, &roles(list), Some(&lazy_shards())).unwrap()
     }
 
     /// Endpoints that answer nothing: probes are built, never run.

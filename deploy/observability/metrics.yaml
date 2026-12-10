@@ -319,15 +319,14 @@ metrics:
     unit: none
     labels: [shard]
     roles: [api, s3, dav, mcp, sites, worker]
-    condition: shards are configured (emitted once the owning phase-8 stream lands)
     owner: W2-RUNTIME
-    help: 1 while the shard is reachable, at the binary's schema and has the configured identity
+    help: 1 while the shard is reachable and at the binary's schema (its last readiness check passed)
   - name: rustdrive_catalog_ready
     type: gauge
     unit: none
     labels: []
     roles: [api, s3, dav, mcp, sites, worker]
-    condition: shards are configured (emitted once the owning phase-8 stream lands)
+    condition: more than one shard is configured (a single shard routes without the catalog)
     owner: W2-RUNTIME
     help: 1 while the catalog database is reachable and at the binary's catalog schema
   - name: rustdrive_routing_cache_requests_total

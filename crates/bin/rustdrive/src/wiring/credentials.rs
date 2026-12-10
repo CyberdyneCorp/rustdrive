@@ -20,18 +20,19 @@ use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{AppError, Services, UnitOfWork};
 use rustdrive_auth_pyloros::{PylorosRoleDirectory, PylorosRolesConfig};
 use rustdrive_domain::{Rate, SubjectId, TenantId};
-use rustdrive_postgres::Database;
 
+use super::postgres::NodeShards;
 use crate::config::{AccessKeysConfig, Config, PylorosAuthzConfig};
 
 /// The authenticator of one s3 or dav listener. Needs a Tokio runtime (the revocation
 /// follower).
 ///
-/// Access keys are looked up without a tenant, on the node's shard (`router`'s only one)
-/// until routing keys resolve them through the catalog (phase 8, W2-ROUTES).
+/// Access keys are looked up without a tenant, on the node's first shard until routing keys
+/// resolve them through the catalog (phase 8, W2-ROUTES), so the revocation follower follows
+/// that shard's event bus; per-shard followers come with per-shard lookups (T12).
 pub fn authenticator(
     config: &Config,
-    db: &Database,
+    shards: &NodeShards,
     router: &TenantRouter,
 ) -> anyhow::Result<Arc<dyn CredentialAuthenticator>> {
     let shard = router
@@ -43,7 +44,7 @@ pub fn authenticator(
     let roles = Arc::new(CachedRoleDirectory::new(roles));
     let verifier = CredentialVerifier::new(services, roles, settings(&config.access_keys));
     let follower = verifier.revocation_follower();
-    let bus = super::event_bus::event_bus(db);
+    let bus = super::event_bus::event_bus(&shards.first().db);
     tokio::spawn(follower.run(bus, |err| {
         tracing::warn!(error = %err, "credential revocation follower failed; cache cleared");
     }));

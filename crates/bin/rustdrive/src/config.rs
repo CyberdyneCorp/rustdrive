@@ -940,21 +940,6 @@ impl Config {
             .collect()
     }
 
-    /// The audit writer's connection: `database.audit_url`, else `database.url` (in the shard
-    /// form, the first shard's `audit_url`, else its `url`).
-    pub fn audit_database_url(&self) -> Option<&str> {
-        let first = self
-            .database
-            .first_shard()
-            .and_then(|(_, s)| s.audit_url.as_ref());
-        self.database
-            .audit_url
-            .as_ref()
-            .or(first)
-            .map(ExposeSecret::expose_secret)
-            .or_else(|| self.database_url())
-    }
-
     /// Checks that every setting the selected roles need is present.
     pub fn validate_for(&self, roles: &RoleSet) -> Result<(), ConfigError> {
         let mut missing = Vec::new();
@@ -1977,11 +1962,13 @@ mod tests {
         jailed(|jail| {
             jail.set_env("RUSTDRIVE_DATABASE__URL", "postgres://app@h/db");
             let c = Config::load(None).unwrap();
-            assert_eq!(c.audit_database_url(), Some("postgres://app@h/db"));
+            let served = c.database.served_shard().unwrap();
+            assert_eq!(served.audit_url(), "postgres://app@h/db");
             jail.create_file("audit-url", "postgres://audit@h/db\n")?;
             jail.set_env("RUSTDRIVE_DATABASE__AUDIT_URL_FILE", "audit-url");
             let c = Config::load(None).unwrap();
-            assert_eq!(c.audit_database_url(), Some("postgres://audit@h/db"));
+            let served = c.database.served_shard().unwrap();
+            assert_eq!(served.audit_url(), "postgres://audit@h/db");
             Ok(())
         });
     }

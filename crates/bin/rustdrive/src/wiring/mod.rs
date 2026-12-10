@@ -34,6 +34,8 @@ pub mod sites;
 pub mod audit_verify;
 pub mod blob_gc;
 pub mod replica;
+// Phase 8: the router over every served shard (W2-RUNTIME).
+pub mod routing;
 
 use std::sync::Arc;
 
@@ -43,61 +45,43 @@ use rustdrive_application::metadata_schemas::JsonSchemaValidator;
 use rustdrive_application::outbox::{DeliveryTiming, Relationships};
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
-use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::{BlobStore, RebacPort};
 use rustdrive_application::tenancy::{ShardServices, TenantPorts, TenantRouter};
-use rustdrive_application::usecases::tenancy::Provisioner;
-use rustdrive_domain::shard::ShardId;
 use rustdrive_http::AppState;
+use rustdrive_postgres::shard_probe::GuardedBinding;
 use rustdrive_postgres::{Database, PgSearchIndex, PgUnitOfWork};
 
 use crate::config::Config;
 
-/// The `/v1` routes' state: the tenant router over this node's shard, and the request
+/// The `/v1` routes' state: the tenant router over this node's shards, and the request
 /// authenticator.
-pub fn app_state(
-    config: &Config,
-    db: &Database,
-    blobs: Arc<dyn BlobStore>,
-) -> anyhow::Result<AppState> {
-    let shard = shard(config, db, blobs)?;
-    let tenants = Provisioner::new(shard.shard_wide(), KmsKeyId(config.kms.key_id.clone()));
-    Ok(AppState {
-        auth: auth::authenticator(config, Arc::new(tenants)),
-        router: Arc::new(TenantRouter::with_shard(shard)),
-    })
+pub fn app_state(config: &Config, routing: &routing::NodeRouting) -> AppState {
+    AppState {
+        auth: auth::authenticator(config, routing.tenants.clone()),
+        router: routing.router.clone(),
+    }
 }
 
-/// The shard `db` is: `s0` in the single-database form, else the first configured shard
-/// (`Config::database_url`), whose transactions the router binds to each tenant (phase 8,
-/// T4). Per-shard runtimes (W2-RUNTIME) build one per served shard with [`shard_services`].
-pub fn shard(
-    config: &Config,
-    db: &Database,
-    blobs: Arc<dyn BlobStore>,
-) -> anyhow::Result<ShardServices> {
-    let id = config
-        .database
-        .first_shard()
-        .map_or_else(ShardId::single, |(id, _)| id);
-    shard_services(config, id, db, blobs)
-}
-
-/// Shard `id`'s services over its database `db`.
+/// `shard`'s services over its database, whose transactions the router binds to each tenant
+/// (phase 8, T4) and which are refused while the shard is not usable (T13).
 pub fn shard_services(
     config: &Config,
-    id: ShardId,
-    db: &Database,
+    shard: &postgres::ServedShard,
     blobs: Arc<dyn BlobStore>,
 ) -> anyhow::Result<ShardServices> {
+    let db = &shard.db;
     let graph = authz::graph(config, db)?;
     let services = services_over(config, db, blobs, graph.clone());
     let binding = PgUnitOfWork::new(db).with_bus(event_bus::event_bus(db));
+    let guarded = GuardedBinding::new(Arc::new(binding), shard.health.clone());
     let ports = GatedPorts {
         graph,
         timing: outbox::timing(config),
     };
-    Ok(ShardServices::new(id, services, Arc::new(binding)).with_ports(Arc::new(ports)))
+    Ok(
+        ShardServices::new(shard.id().clone(), services, Arc::new(guarded))
+            .with_ports(Arc::new(ports)),
+    )
 }
 
 /// Rebuilds the ports that read or write the shard's tenant rows over each tenant's gated unit
@@ -123,15 +107,13 @@ impl TenantPorts for GatedPorts {
     }
 }
 
-/// The tenant router of a node that serves `db` only (the s3, dav and mcp roles).
+/// The tenant router of a node that serves `shards` (the s3, dav and mcp roles).
 pub fn router(
     config: &Config,
-    db: &Database,
-    blobs: Arc<dyn BlobStore>,
+    shards: &postgres::NodeShards,
+    blobs: &Arc<dyn BlobStore>,
 ) -> anyhow::Result<Arc<TenantRouter>> {
-    Ok(Arc::new(TenantRouter::with_shard(shard(
-        config, db, blobs,
-    )?)))
+    Ok(routing::routing(config, shards, blobs)?.router)
 }
 
 /// Every port the use cases need: the request roles' state, and job handlers that run use
@@ -160,7 +142,7 @@ fn services_over(
         blobs,
         keys: ContentKeys::new(kms.clone()),
         kms,
-        audit: audit::audit_log(config),
+        audit: audit::audit_log(db),
         hooks: hooks::hook_runner(config),
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),

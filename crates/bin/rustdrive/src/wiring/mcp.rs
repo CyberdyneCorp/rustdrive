@@ -6,35 +6,29 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use rustdrive_application::AppError;
-use rustdrive_application::ports::BlobStore;
-use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::page::PageCursor;
-use rustdrive_application::tenancy::TenantRouter;
-use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_domain::{TenantId, Timestamp};
 use rustdrive_http::PageTokens;
 use rustdrive_http::conventions::QueryBinding;
 use rustdrive_mcp::{McpSettings, McpState, PageTokenSigner};
-use rustdrive_postgres::Database;
 
+use super::routing::NodeRouting;
 use crate::config::Config;
 
+/// The role's state over the node's router (every served shard).
 pub fn mcp_state(
     config: &Config,
-    db: &Database,
-    blobs: Arc<dyn BlobStore>,
+    routing: &NodeRouting,
     page_tokens: PageTokens,
 ) -> anyhow::Result<McpState> {
-    let shard = super::shard(config, db, blobs)?;
-    let tenants = Provisioner::new(shard.shard_wide(), KmsKeyId(config.kms.key_id.clone()));
     let auth = super::auth::authenticator_for_audience(
         &config.identity,
         &config.mcp.audience,
-        Arc::new(tenants),
+        routing.tenants.clone(),
     );
     Ok(McpState {
         auth,
-        router: Arc::new(TenantRouter::with_shard(shard)),
+        router: routing.router.clone(),
         page_tokens: Arc::new(ApiPageTokens(page_tokens)),
         settings: Arc::new(settings(config)?),
     })
