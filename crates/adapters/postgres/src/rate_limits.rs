@@ -4,7 +4,9 @@
 //! The keys are client addresses and link IDs, known before (or without) a tenant, so the
 //! windows live in the catalog, which every node of every shard shares. The catalog's table has
 //! the definition of the shard's (0420), which shard migration 1210 drops (phase 9, L21); the
-//! queries name the table unqualified and the catalog pool's `search_path` resolves it.
+//! queries name the table unqualified and the catalog pool's `search_path` resolves it. They are
+//! checked at run time, not by `sqlx::query!`, as the rest of the catalog's: the offline query
+//! cache is built against a shard database, which has no `rate_limits` since 1210.
 //!
 //! Each key has one fixed window of `rate.per` holding at most `rate.burst` hits, counted in
 //! Postgres so the limit holds across api nodes: the first hit after a window ends starts a new
@@ -101,7 +103,7 @@ impl PgRateLimiter {
             }
             *last = Some(Instant::now());
         }
-        sqlx::query!("DELETE FROM rate_limits WHERE window_end <= now()")
+        sqlx::query("DELETE FROM rate_limits WHERE window_end <= now()")
             .execute(&self.pool)
             .await
             .map_err(db_err)?;
@@ -125,60 +127,62 @@ impl RateLimiter for PgRateLimiter {
             return Ok(Err(left));
         }
         self.prune().await?;
-        let hit = sqlx::query!(
-            r#"INSERT INTO rate_limits AS r (action, key, window_end, hits)
+        let (hits, left): (i64, f64) = sqlx::query_as(
+            "INSERT INTO rate_limits AS r (action, key, window_end, hits)
                VALUES ($1, $2, now() + make_interval(secs => $3), 1)
                ON CONFLICT (action, key) DO UPDATE SET
                    hits = CASE WHEN r.window_end <= now() THEN 1 ELSE r.hits + 1 END,
                    window_end = CASE WHEN r.window_end <= now()
                                      THEN now() + make_interval(secs => $3)
                                      ELSE r.window_end END
-               RETURNING hits, EXTRACT(EPOCH FROM window_end - now())::float8 AS "left!""#,
-            key.action,
-            key.key,
-            seconds(rate.per),
+               RETURNING hits, EXTRACT(EPOCH FROM window_end - now())::float8 AS left",
         )
+        .bind(key.action)
+        .bind(&key.key)
+        .bind(seconds(rate.per))
         .fetch_one(&self.pool)
         .await
         .map_err(db_err)?;
-        if hit.hits <= i64::from(rate.burst) {
+        if hits <= i64::from(rate.burst) {
             return Ok(Ok(()));
         }
-        Ok(Err(self.remember(key, wait(hit.left))))
+        Ok(Err(self.remember(key, wait(left))))
     }
 
     async fn check(&self, key: &RateKey, rate: Rate) -> Result<Result<(), Duration>, AppError> {
         if let Some(left) = self.known_block(key) {
             return Ok(Err(left));
         }
-        let window = sqlx::query!(
-            r#"SELECT hits, EXTRACT(EPOCH FROM window_end - now())::float8 AS "left!"
+        let window: Option<(i64, f64)> = sqlx::query_as(
+            "SELECT hits, EXTRACT(EPOCH FROM window_end - now())::float8 AS left
                FROM rate_limits
-               WHERE action = $1 AND key = $2 AND window_end > now()"#,
-            key.action,
-            key.key,
+               WHERE action = $1 AND key = $2 AND window_end > now()",
         )
+        .bind(key.action)
+        .bind(&key.key)
         .fetch_optional(&self.pool)
         .await
         .map_err(db_err)?;
         Ok(match window {
-            Some(w) if w.hits >= i64::from(rate.burst) => Err(self.remember(key, wait(w.left))),
+            Some((hits, left)) if hits >= i64::from(rate.burst) => {
+                Err(self.remember(key, wait(left)))
+            }
             _ => Ok(()),
         })
     }
 
     async fn release(&self, key: &RateKey, _rate: Rate) -> Result<(), AppError> {
         // The last hit of a window deletes it (`hits` stays positive); otherwise one hit less.
-        sqlx::query!(
-            r#"WITH last AS (
+        sqlx::query(
+            "WITH last AS (
                    DELETE FROM rate_limits
                    WHERE action = $1 AND key = $2 AND hits = 1
                )
                UPDATE rate_limits SET hits = hits - 1
-               WHERE action = $1 AND key = $2 AND hits > 1 AND window_end > now()"#,
-            key.action,
-            key.key,
+               WHERE action = $1 AND key = $2 AND hits > 1 AND window_end > now()",
         )
+        .bind(key.action)
+        .bind(&key.key)
         .execute(&self.pool)
         .await
         .map_err(db_err)?;

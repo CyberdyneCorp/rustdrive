@@ -8,7 +8,8 @@
 //!   with their rows and keep serving the limiter and the heartbeats;
 //! - the move manifest names neither table;
 //! - the migrate guard (what `rustdrive migrate` runs per shard) refuses the drop while the
-//!   shard takes part in an online move, and applies it once the move is torn down.
+//!   shard takes part in an online move, and applies it once the move is torn down;
+//! - the offline query cache names neither table (it is built against a shard database).
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL`; skipped otherwise. Each test runs in its own fresh
 //! database, dropped at the end.
@@ -63,6 +64,13 @@ async fn previous_release() -> Option<(TestDb, CatalogDb)> {
     Some((db, catalog))
 }
 
+/// Asserts that a run starting from the previous release applied [`DROP`] first, so later
+/// shard migrations (applied in the same run) do not break these tests.
+fn assert_drop_applied(applied: &[i64]) {
+    assert_eq!(applied.first(), Some(&DROP), "{applied:?}");
+    assert!(applied.iter().all(|v| *v >= DROP), "{applied:?}");
+}
+
 async fn on_shard(db: &TestDb, table: &str) -> bool {
     sqlx::query_scalar("SELECT to_regclass('public.' || $1) IS NOT NULL")
         .bind(table)
@@ -90,7 +98,7 @@ async fn the_drop_applies_with_rows_and_the_catalog_copies_keep_serving() {
         assert_eq!(rows(&db, &format!("public.{table}")).await, 1);
     }
 
-    assert_eq!(db.migrate().await.unwrap(), [DROP]);
+    assert_drop_applied(&db.migrate().await.unwrap());
 
     for table in LEGACY {
         assert!(
@@ -168,8 +176,25 @@ async fn the_migrate_guard_refuses_the_drop_while_an_online_move_runs() {
 
     // Torn down: the same run drops them.
     execute(&db, "DELETE FROM move_replication").await;
-    assert_eq!(migrate_guard::migrate_shard(&db).await.unwrap(), [DROP]);
+    assert_drop_applied(&migrate_guard::migrate_shard(&db).await.unwrap());
     for table in LEGACY {
         assert!(!on_shard(&db, table).await, "{table} dropped");
     }
+}
+
+/// The offline query cache (`.sqlx`) is built against a shard database, which has neither
+/// table since [`DROP`]: a compile-time checked query naming one would break the next
+/// `cargo sqlx prepare`. The limiter and the heartbeats use run-time checked queries.
+#[test]
+fn the_offline_query_cache_names_no_dropped_table() {
+    let cache = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.sqlx");
+    let mut offenders = Vec::new();
+    for entry in std::fs::read_dir(&cache).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        if LEGACY.iter().any(|table| text.contains(table)) {
+            offenders.push(path.display().to_string());
+        }
+    }
+    assert_eq!(offenders, Vec::<String>::new());
 }

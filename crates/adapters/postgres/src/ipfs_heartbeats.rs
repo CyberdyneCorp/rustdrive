@@ -7,7 +7,9 @@
 //! beat and the check, so clock skew between nodes does not matter. The table is
 //! installation-wide (no tenant) and holds no secret, so it lives in the catalog (phase 8
 //! decision T3, catalog migration 1152, with the definition of the shard's 0900, which shard
-//! migration 1210 drops in phase 9): workers of every shard count together.
+//! migration 1210 drops in phase 9): workers of every shard count together. The queries are
+//! checked at run time, not by `sqlx::query!`, as the rest of the catalog's: the offline query
+//! cache is built against a shard database, which has no such table since 1210.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -59,23 +61,23 @@ impl PgIpfsHeartbeats {
 
     /// Records that `beat.node_id` runs now, and forgets workers long gone.
     pub async fn beat(&self, beat: &IpfsHeartbeat) -> Result<(), AppError> {
-        sqlx::query!(
+        sqlx::query(
             "INSERT INTO ipfs_worker_heartbeats (node_id, mode, endpoint, seen_at)
              VALUES ($1, $2, $3, now())
              ON CONFLICT (node_id) DO UPDATE
                  SET mode = EXCLUDED.mode, endpoint = EXCLUDED.endpoint, seen_at = now()",
-            beat.node_id,
-            beat.mode.as_str(),
-            beat.endpoint,
         )
+        .bind(&beat.node_id)
+        .bind(beat.mode.as_str())
+        .bind(&beat.endpoint)
         .execute(&self.pool)
         .await
         .map_err(db_err)?;
-        sqlx::query!(
+        sqlx::query(
             "DELETE FROM ipfs_worker_heartbeats
              WHERE seen_at < now() - make_interval(secs => $1)",
-            FORGET_AFTER.as_secs_f64(),
         )
+        .bind(FORGET_AFTER.as_secs_f64())
         .execute(&self.pool)
         .await
         .map_err(db_err)?;
@@ -85,35 +87,33 @@ impl PgIpfsHeartbeats {
     /// Removes `node_id`'s row (a worker stopping cleanly), so a replacement is not counted
     /// twice during a restart.
     pub async fn forget(&self, node_id: &str) -> Result<(), AppError> {
-        sqlx::query!(
-            "DELETE FROM ipfs_worker_heartbeats WHERE node_id = $1",
-            node_id
-        )
-        .execute(&self.pool)
-        .await
-        .map_err(db_err)?;
+        sqlx::query("DELETE FROM ipfs_worker_heartbeats WHERE node_id = $1")
+            .bind(node_id)
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
         Ok(())
     }
 
     /// The workers seen within `window`, by node ID.
     pub async fn seen_within(&self, window: Duration) -> Result<Vec<IpfsHeartbeat>, AppError> {
-        let rows = sqlx::query!(
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
             "SELECT node_id, mode, endpoint FROM ipfs_worker_heartbeats
              WHERE seen_at > now() - make_interval(secs => $1)
              ORDER BY node_id",
-            window.as_secs_f64(),
         )
+        .bind(window.as_secs_f64())
         .fetch_all(&self.pool)
         .await
         .map_err(db_err)?;
         rows.into_iter()
-            .map(|row| {
-                let mode = IpfsMode::parse(&row.mode)
+            .map(|(node_id, mode, endpoint)| {
+                let mode = IpfsMode::parse(&mode)
                     .ok_or_else(|| AppError::internal("unknown ipfs_worker_heartbeats.mode"))?;
                 Ok(IpfsHeartbeat {
-                    node_id: row.node_id,
+                    node_id,
                     mode,
-                    endpoint: row.endpoint,
+                    endpoint,
                 })
             })
             .collect()
