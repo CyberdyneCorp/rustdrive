@@ -352,6 +352,33 @@ async fn a_repeated_copy_replaces_and_a_broken_link_is_refused() {
     );
 }
 
+/// An online move cancels a copy under the fence when the fence budget runs out (phase 9,
+/// L16): a copy cancelled at any point leaves no connection inside a `COPY` or a transaction
+/// for the next copy to trip over, and nothing of the cancelled copy is committed half-way.
+#[tokio::test]
+async fn a_copy_cancelled_at_any_point_leaves_the_next_copy_working() {
+    let Some(shards) = shards().await else { return };
+    let (s0, s1) = (shard("s0"), shard("s1"));
+    for step in 0..40_u64 {
+        let budget = Duration::from_micros(step * 250);
+        let cancelled = tokio::time::timeout(budget, async {
+            for table in shards.mover.tables() {
+                shards
+                    .mover
+                    .copy_table(&s0, &s1, tenant(1), &table)
+                    .await
+                    .unwrap();
+            }
+        });
+        let _ = cancelled.await;
+        copy_all(&shards).await;
+    }
+    assert_eq!(
+        mismatches(&shards.mover, tenant(1)).await,
+        Vec::<String>::new()
+    );
+}
+
 #[tokio::test]
 async fn a_copy_needs_a_fenced_source_an_importing_destination_and_equal_schemas() {
     let Some(shards) = shards().await else { return };
