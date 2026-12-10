@@ -8,6 +8,10 @@
 //! tenant's shard; the catalog places A on `s0` and B on `s1`, and the router finds them
 //! through the placement cache. Workers are off: nothing runs but the requests.
 //!
+//! Tenant A also gets a row in every table a tenant move copies (`every_kind.sql`, the move
+//! tests' seed), written in SQL before its audit log is chained, so the sweep runs over every
+//! kind of row and `copy.rs` copies the same tenant to `s1`.
+//!
 //! [`ShardedStack::misrouted`] builds the same stack with one route deliberately served by a
 //! router that sends every tenant to `s0`, as a route that skipped the router would: both the
 //! sweep and the routing probe must catch it.
@@ -48,7 +52,7 @@ pub(crate) struct ShardedStack {
     base: String,
     // Each shard's database (`s0`'s too) and the catalog's are dropped with their guards
     // (`DROP DATABASE ... WITH (FORCE)`), so the drop order does not matter.
-    _s1: ShardDb,
+    s1: ShardDb,
     _catalog: DropDatabase,
 }
 
@@ -102,9 +106,22 @@ impl ShardedStack {
             base: serve_app(served).await,
             s0,
             tenant_a,
-            _s1: s1,
+            s1,
             _catalog: catalog_guard,
         })
+    }
+
+    /// Tenant A's ID.
+    pub(crate) fn tenant(&self) -> TenantId {
+        self.tenant_a
+    }
+
+    /// The databases of `s0` (tenant A's) and `s1`, with their URLs.
+    pub(crate) fn shards(&self) -> [(&Database, &str); 2] {
+        [
+            (&self.s0.db, self.s0.url.as_str()),
+            (&self.s1.db, self.s1.url.as_str()),
+        ]
     }
 
     /// The routing probe's instrument on `s0`: every connection its pool hands out.
@@ -127,6 +144,7 @@ impl Stack for ShardedStack {
 
     async fn seed_admin_data(&self) -> Uuid {
         let job = dead_job(&self.s0.services, self.tenant_a).await;
+        every_kind_of_row(&self.s0.db, self.tenant_a).await;
         chain_audit(&self.s0.services).await;
         job
     }
@@ -141,6 +159,9 @@ impl Stack for ShardedStack {
 /// One shard: a fresh database behind a counted pool, and its services.
 struct ShardDb {
     id: ShardId,
+    /// The counted pool, as the schema owner, and its URL.
+    db: Database,
+    url: String,
     services: Services,
     uow: PgUnitOfWork,
     acquisitions: rustdrive_postgres::testing::AcquireCounter,
@@ -167,6 +188,8 @@ impl ShardDb {
         Self {
             services,
             id,
+            db,
+            url,
             uow,
             acquisitions,
             _bus: bus,
@@ -193,6 +216,19 @@ async fn claim_identity(db: &Database, id: &ShardId) {
     sqlx::query("SELECT rustdrive_claim_shard_identity($1, $2)")
         .bind(id.as_str())
         .bind(INSTALLATION)
+        .execute(db.pool())
+        .await
+        .unwrap();
+}
+
+/// The move tests' rows of every kind (`moves_support/every_kind.sql`), added to `tenant`.
+async fn every_kind_of_row(db: &Database, tenant: TenantId) {
+    const EVERY_KIND: &str =
+        include_str!("../../../adapters/postgres/tests/moves_support/every_kind.sql");
+    let sql = EVERY_KIND
+        .replace("{tenant}", &tenant.as_uuid().to_string())
+        .replace("{events}", "6");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .execute(db.pool())
         .await
         .unwrap();

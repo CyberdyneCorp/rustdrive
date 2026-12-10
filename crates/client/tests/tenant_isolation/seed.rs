@@ -52,7 +52,11 @@ pub(crate) async fn dead_job(s: &Services, tenant: TenantId) -> Uuid {
     id.as_uuid()
 }
 
-/// Appends every pending audited event to its tenant's chain, as the singleton writer does.
+/// Entries between two signed checkpoints of A's chain.
+const CHECKPOINT_EVERY: u16 = 5;
+
+/// Appends every pending audited event to its tenant's chain, as the singleton writer does,
+/// signing a checkpoint every [`CHECKPOINT_EVERY`] entries, so A's chain holds checkpoints.
 pub(crate) async fn chain_audit(s: &Services) {
     let writer = AuditWriter::new(
         s.audit.clone(),
@@ -60,11 +64,15 @@ pub(crate) async fn chain_audit(s: &Services) {
         s.kms.clone(),
         s.clock.clone(),
         WriterSettings {
-            batch: 1000,
-            checkpoints: CheckpointPolicy::default(),
+            batch: CHECKPOINT_EVERY,
+            checkpoints: CheckpointPolicy {
+                every_entries: u64::from(CHECKPOINT_EVERY),
+                every: Duration::from_hours(1),
+            },
             signing_key: KmsKeyId("audit".into()),
         },
     );
     let report = writer.tick().await.unwrap();
     assert!(report.appended > 0, "tenant A has audited events");
+    while writer.tick().await.unwrap().appended > 0 {}
 }
