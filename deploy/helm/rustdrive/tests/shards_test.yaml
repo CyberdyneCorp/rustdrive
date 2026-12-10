@@ -1,0 +1,347 @@
+suite: the catalog and shard databases (phase 8, task 8.1, decision T25)
+# One shard and two shards render; every shard and catalog connection string is a Secret mounted
+# as a file and named by a *_FILE variable; no ConfigMap holds one; each role mounts its shards'
+# secrets as it mounts the single-database ones; the migrate Job is one Job for every database;
+# a bad shard ID, both database forms, or a shard setting in `config` fails rendering.
+release:
+  name: rd
+templates:
+  - templates/configmap.yaml
+  - templates/deployment.yaml
+  - templates/migrate-job.yaml
+tests:
+  - it: renders one shard with its URL as a mounted file
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-api
+    set:
+      database.shards.s0.url: {secretName: db-s0, key: url}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S0__URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s0.url
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__URL_FILE
+            value: /var/run/secrets/rustdrive/database.url
+      - contains:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.sources
+          content:
+            secret:
+              name: db-s0
+              items:
+                - {key: url, path: database.shards.s0.url}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: secrets, mountPath: /var/run/secrets/rustdrive, readOnly: true}
+
+  - it: renders two shards and the catalog as mounted files on the api pods
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-api
+    values:
+      - ../ci/two-shards.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__CATALOG__URL_FILE
+            value: /var/run/secrets/rustdrive/database.catalog.url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S0__URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s0.url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S0__REPLICA_URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s0.replica_url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s1.url
+      # The audit writer's role is the worker's alone, as database.audit_url is.
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S0__AUDIT_URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s0.audit_url
+      - contains:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.sources
+          content:
+            secret:
+              name: rustdrive-catalog
+              items:
+                - {key: url, path: database.catalog.url}
+      - contains:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.sources
+          content:
+            secret:
+              name: rustdrive-db-s0-replica
+              items:
+                - {key: url, path: database.shards.s0.replica_url}
+      - contains:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.sources
+          content:
+            secret:
+              name: rustdrive-db-s1
+              items:
+                - {key: url, path: database.shards.s1.url}
+
+  - it: mounts each shard's audit URL on the worker pods
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-worker
+    values:
+      - ../ci/two-shards.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S0__AUDIT_URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s0.audit_url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s1.url
+      - contains:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.sources
+          content:
+            secret:
+              name: rustdrive-db-s0-audit
+              items:
+                - {key: url, path: database.shards.s0.audit_url}
+
+  - it: gives the hooks pods no database secret
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-hooks
+    values:
+      - ../ci/two-shards.yaml
+    set:
+      roles.hooks.enabled: true
+      secrets:
+        hooks.token: {secretName: hooks, key: token}
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[1].projected.sources
+          value:
+            - secret:
+                name: hooks
+                items:
+                  - {key: token, path: hooks.token}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__CATALOG__URL_FILE
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S0__URL_FILE
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S0__AUDIT_URL_FILE
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S0__REPLICA_URL_FILE
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE
+          any: true
+
+  - it: keeps every connection string out of the ConfigMap and passes the pool sizes there
+    template: templates/configmap.yaml
+    values:
+      - ../ci/two-shards.yaml
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__CATALOG__URL}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__CATALOG__URL_FILE}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__URL}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__URL_FILE}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__AUDIT_URL}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__AUDIT_URL_FILE}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__REPLICA_URL}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__REPLICA_URL_FILE}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S1__URL}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE}
+      - equal: {path: data.RUSTDRIVE_DATABASE__CATALOG__MAX_CONNECTIONS, value: "4"}
+      - equal: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__MAX_CONNECTIONS, value: "16"}
+      - equal: {path: data.RUSTDRIVE_DATABASE__SHARDS__S1__MAX_CONNECTIONS, value: "16"}
+      - equal: {path: data.RUSTDRIVE_DATABASE__SHARDS__S1__LOCK_CONNECTIONS, value: "24"}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__LOCK_CONNECTIONS}
+
+  - it: runs one migrate Job over the catalog and every shard
+    template: templates/migrate-job.yaml
+    values:
+      - ../ci/two-shards.yaml
+    asserts:
+      - hasDocuments: {count: 1}
+      - equal: {path: "spec.template.spec.containers[0].args", value: [migrate]}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__CATALOG__URL_FILE
+            value: /var/run/secrets/rustdrive/database.catalog.url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S0__URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s0.url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s1.url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUSTDRIVE_DATABASE__SHARDS__S1__MAX_CONNECTIONS, value: "16"}
+      # Only the database secrets.
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_KMS__VAULT_TOKEN_FILE
+            value: /var/run/secrets/rustdrive/kms.vault_token
+      - contains:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.sources
+          content:
+            secret:
+              name: rustdrive-db-s1
+              items:
+                - {key: url, path: database.shards.s1.url}
+
+  - it: refuses a shard ID with an upper-case letter (values.schema.json)
+    template: templates/configmap.yaml
+    set:
+      database.shards.S1.url: {secretName: db, key: url}
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses a shard ID that starts with a digit (values.schema.json)
+    template: templates/configmap.yaml
+    set:
+      database.shards.1s.url: {secretName: db, key: url}
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses a shard ID longer than 16 characters (values.schema.json)
+    template: templates/configmap.yaml
+    set:
+      database.shards.s12345678901234567.url: {secretName: db, key: url}
+    asserts:
+      - failedTemplate: {}
+
+  - it: accepts a 16-character shard ID
+    template: templates/configmap.yaml
+    set:
+      database.shards.s123456789012345.url: {secretName: db, key: url}
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a shard without its URL
+    template: templates/configmap.yaml
+    set:
+      database.shards.s1.maxConnections: 8
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses a shard URL given as a value instead of a Secret reference
+    template: templates/configmap.yaml
+    set:
+      database.shards.s1.url: postgres://rustdrive:secret@db/rustdrive
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses secrets.database.url beside shards
+    template: templates/configmap.yaml
+    set:
+      database.shards.s0.url: {secretName: db, key: url}
+      secrets:
+        database.url: {secretName: db, key: url}
+    asserts:
+      - failedTemplate:
+          errorPattern: "secrets.database.url and database.shards are both set"
+
+  - it: refuses secrets.database.replica_url beside shards
+    template: templates/configmap.yaml
+    set:
+      database.shards.s0.url: {secretName: db, key: url}
+      secrets:
+        database.replica_url: {secretName: db, key: url}
+    asserts:
+      - failedTemplate:
+          errorPattern: "secrets.database.replica_url and database.shards are both set"
+
+  - it: refuses secrets.database.catalog.url (database.catalog.url names it)
+    template: templates/configmap.yaml
+    set:
+      secrets:
+        database.catalog.url: {secretName: db, key: url}
+    asserts:
+      - failedTemplate:
+          errorPattern: "reference the catalog's Secret as database.catalog.url"
+
+  - it: refuses shard settings in config
+    template: templates/configmap.yaml
+    set:
+      config.database.shards.s1.max_connections: 8
+    asserts:
+      - failedTemplate:
+          errorPattern: "config.database.shards is set by the chart"
+
+  - it: refuses a shard URL in config
+    template: templates/configmap.yaml
+    set:
+      config.database.shards.s1.url: postgres://rustdrive:secret@db/rustdrive
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses catalog settings in config
+    template: templates/configmap.yaml
+    set:
+      config.database.catalog.max_connections: 8
+    asserts:
+      - failedTemplate:
+          errorPattern: "config.database.catalog is set by the chart"
+
+  - it: lets a layered values file replace the single database with shards (the kind values)
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-api
+    values:
+      - ../ci/reference.yaml
+      - ../../../kind/helm/values.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__URL_FILE
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s1.url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_BLOB__SECRET_ACCESS_KEY_FILE
+            value: /var/run/secrets/rustdrive/blob.secret_access_key

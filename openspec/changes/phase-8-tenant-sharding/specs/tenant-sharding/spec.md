@@ -110,7 +110,7 @@ The loss of one shard's database SHALL affect only the tenants placed on it. Oth
 #### Scenario: Shard down under load
 - **WHEN** shard `s1`'s primary is stopped during a mixed load run
 - **THEN** requests of `s0`'s tenants SHALL see no 5xx beyond the retry budget
-- **AND** requests of `s1`'s tenants SHALL get 503 `shard_unavailable` within 3 seconds rather than hang
+- **AND** requests of `s1`'s tenants SHALL get 503 `shard_unavailable` within 3.5 seconds (the shard pool's 3-second acquire timeout plus request overhead) rather than hang
 - **AND** within 30 seconds of `s1`'s return its tenants SHALL be served and its singletons led again
 
 ### Requirement: Shard configuration from files

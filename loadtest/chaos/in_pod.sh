@@ -5,8 +5,11 @@
 #                                      merged into OUT/NAME.json; exits as merge_summaries.py
 #   in_pod.sh mixed API PARTS          the mixed scenario, in the background of a chaos run
 #   in_pod.sh ledger API FOLDER        ledger.py upload until OUT/ledger.stop exists
+#   in_pod.sh probe API TOKEN          probe.py run as the member of /work/TOKEN until
+#                                      OUT/probe.stop exists, into OUT/probe.jsonl (phase 8)
 #
-# `mixed` and `ledger` are started detached (setsid), so a dropped exec stream stops nothing;
+# CHAOS_TENANTS, when set, is the k6 scenarios' tenant list (LOADTEST_TENANTS, written by
+# `run.sh up`). `mixed`, `ledger` and `probe` are started detached (setsid), so a dropped exec stream stops nothing;
 # each leaves OUT/<job>.done when it ends. Layout (copied by run.sh): /work/repo (loadtest/,
 # tests/events/, docs/api/), /work/bin/{k6,rustdrive}, /work/{member,admin}.token, OUT=/work/out;
 # CHAOS_POD_ROOT moves /work elsewhere (to try the script outside a pod).
@@ -25,6 +28,7 @@ k6_parts() {
   rm -f "$out/$name"-part-*.json
   for i in $(seq 1 "$parts"); do
     LOADTEST_URL=$api LOADTEST_TOKEN_FILE=$root/member.token LOADTEST_SEED=$out/seed.json \
+      LOADTEST_TENANTS=${CHAOS_TENANTS:-} \
       LOADTEST_THRESHOLDS=$profile LOADTEST_PARTS=$parts LOADTEST_SUMMARY=$out/$name-part-$i.json \
       "$root/bin/k6" run --quiet "$repo/loadtest/k6/$name.js" > "$out/$name-part-$i.log" 2>&1 || true &
   done
@@ -37,6 +41,12 @@ ledger() {
   python3 -I "$repo/loadtest/chaos/ledger.py" upload --api "$1" --token-file "$root/admin.token" \
     --folder "$2" --ledger "$out/ledger.jsonl" --stats "$out/ledger-stats.json" \
     --stop-file "$out/ledger.stop" > "$out/ledger.log" 2>&1
+}
+
+probe() {
+  rm -f "$out/probe.jsonl" "$out/probe.stop"
+  python3 -I "$repo/loadtest/chaos/probe.py" run --api "$1" --token-file "$root/$2" \
+    --out "$out/probe.jsonl" --stop-file "$out/probe.stop" > "$out/probe.log" 2>&1
 }
 
 # detached JOB ARGS...: runs the job in a new session (where setsid exists; macOS has none) and
@@ -52,16 +62,17 @@ detached() {
 
 case ${1:-} in
   scenario) k6_parts "$2" "$3" "$4" ;;
-  mixed | ledger) detached "$@" ;;
+  mixed | ledger | probe) detached "$@" ;;
   run)
     shift
     case $1 in
       mixed) k6_parts mixed "$2" "$3" || true ;;
       ledger) ledger "$2" "$3" ;;
+      probe) probe "$2" "$3" ;;
     esac
     ;;
   *)
-    echo "usage: in_pod.sh scenario NAME API PARTS | mixed API PARTS | ledger API FOLDER" >&2
+    echo "usage: in_pod.sh scenario NAME API PARTS | mixed API PARTS | ledger API FOLDER | probe API TOKEN" >&2
     exit 64
     ;;
 esac

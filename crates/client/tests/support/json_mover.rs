@@ -273,6 +273,11 @@ impl TenantMover for JsonMover {
         Ok(())
     }
 
+    /// Any shard, without the source retention: a test mover.
+    async fn may_receive(&self, _shard: &ShardId, _tenant: TenantId) -> Result<bool, AppError> {
+        Ok(true)
+    }
+
     /// Every `departed` tenant of `shard`, without the source retention: a test mover.
     async fn departed(&self, shard: &ShardId) -> Result<Vec<TenantId>, AppError> {
         let tenants: Vec<uuid::Uuid> = sqlx::query_scalar(

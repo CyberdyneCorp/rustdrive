@@ -10,7 +10,8 @@
 //!   refuses it.
 //! - A job running past the drain timeout aborts the move, and an abort during the copy
 //!   leaves the source writable and the destination without a row of the tenant.
-//! - `rustdrive admin tenant move|move-status|move-abort` end to end against both databases.
+//! - `rustdrive admin tenant move|move-status|move-abort` end to end against both databases, and
+//!   their argument checks and messages without any database (that test needs nothing).
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a superuser) and `psql`; skipped when unset.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
@@ -654,6 +655,10 @@ impl TenantMover for FailingAt {
         self.inner.advance_sequences(from, to).await
     }
 
+    async fn may_receive(&self, shard: &ShardId, tenant: TenantId) -> Result<bool, AppError> {
+        self.inner.may_receive(shard, tenant).await
+    }
+
     async fn departed(&self, shard: &ShardId) -> Result<Vec<TenantId>, AppError> {
         self.inner.departed(shard).await
     }
@@ -766,6 +771,63 @@ fn text(out: &Output) -> String {
     )
 }
 
+/// The command with nothing configured, so nothing can connect.
+fn unconfigured(args: &[&str]) -> Output {
+    Command::new(BIN)
+        .args(["admin", "tenant"])
+        .args(args)
+        .env_clear()
+        .output()
+        .expect("run rustdrive")
+}
+
+#[test]
+fn the_move_commands_check_their_arguments_before_connecting() {
+    // clap's usage errors: exit 2, naming the missing argument.
+    for (args, missing) in [
+        (&["move", "--org", "acme"][..], "--to"),
+        (&["move", "--to", "s1"][..], "--org"),
+        (&["move-status"][..], "--org"),
+        (&["move-abort"][..], "--org"),
+    ] {
+        let out = unconfigured(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains(missing), "{args:?}: {}", text(&out));
+    }
+    // A malformed destination is refused before the missing database is noticed.
+    let out = unconfigured(&["move", "--org", "acme", "--to", "S_1"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains("--to: invalid shard ID"),
+        "{}",
+        text(&out)
+    );
+    // Without a database the commands say what to set, and print no report.
+    for args in [
+        &["move", "--org", "acme", "--to", "s1"][..],
+        &["move-status", "--org", "acme"][..],
+        &["move-abort", "--org", "acme"][..],
+    ] {
+        let out = unconfigured(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {}", text(&out));
+        assert!(out.stdout.is_empty(), "{args:?}: {}", text(&out));
+        assert!(
+            text(&out).contains("database.url is not set"),
+            "{args:?}: {}",
+            text(&out)
+        );
+    }
+    let help = Command::new(BIN)
+        .args(["admin", "tenant", "--help"])
+        .env_clear()
+        .output()
+        .expect("run rustdrive");
+    assert!(help.status.success());
+    for command in ["move", "move-status", "move-abort"] {
+        assert!(text(&help).contains(command), "{}", text(&help));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn admin_tenant_move_runs_reports_and_aborts_a_move() {
     let Some(shards) = TwoShards::new().await else {
@@ -829,4 +891,65 @@ async fn admin_tenant_move_runs_reports_and_aborts_a_move() {
     assert!(text(&out).contains("abort requested"), "{}", text(&out));
     let aborted = node.drive(Some(started.id)).await.unwrap().unwrap();
     assert_eq!(aborted.step, MoveStep::Aborted);
+}
+
+/// The tenant's pending relationship outbox entries on `shard`, oldest first.
+async fn pending_outbox(shards: &TwoShards, shard: &ShardId, tenant: TenantId) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT payload::text FROM relationship_outbox
+         WHERE tenant_id = $1 AND state = 'pending' ORDER BY id",
+    )
+    .bind(tenant.as_uuid())
+    .fetch_all(shards.pool(shard))
+    .await
+    .unwrap()
+}
+
+/// Without a graph (`authz.backend = "postgres"`, the default) nothing delivers the outbox:
+/// the move does not wait for it (it used to time out in `draining`), and the pending entries
+/// arrive on the destination in their order, numbered there, for a later switch to the graph
+/// to deliver.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_without_a_graph_carries_the_pending_outbox_over() {
+    let Some(shards) = TwoShards::new().await else {
+        return;
+    };
+    // A tenant of s1 holds s1's first outbox numbers, which the moved tenant's entries carry
+    // on s0: copied with their numbers, they would collide.
+    let s1_services = services(&shards.s1);
+    let provisioner = Provisioner::new(&s1_services, KmsKeyId("test-master".into()));
+    let resident = Caller {
+        org: OrgId::new("org-s1"),
+        subject: SubjectId::new("root"),
+        roles: BTreeSet::from([Role::Admin]),
+    };
+    let resident = provisioner.resolve(&resident).await.unwrap();
+    assert_ne!(
+        pending_outbox(&shards, &s1(), resident).await,
+        Vec::<String>::new()
+    );
+    let admin = shards.tenant("org-c").await;
+    let c = admin.tenant;
+    let source = services(&shards.s0);
+    let drive = list_drives(&source, &admin).await.unwrap().remove(0).drive;
+    for name in ["one", "two", "three"] {
+        let folder = CreateFolder {
+            parent: drive.root,
+            name: name.into(),
+        };
+        create_folder(&source, &admin, folder).await.unwrap();
+    }
+    chain(&shards.s0).await;
+    let pending = pending_outbox(&shards, &s0(), c).await;
+    assert!(pending.len() >= 2, "{pending:?}");
+
+    let out = cli(&shards, &["move", "--org", "org-c", "--to", "s1"]);
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(shown.contains("step: cleanup_pending"), "{shown}");
+    assert_eq!(pending_outbox(&shards, &s1(), c).await, pending);
+    assert_ne!(
+        pending_outbox(&shards, &s1(), resident).await,
+        Vec::<String>::new()
+    );
 }

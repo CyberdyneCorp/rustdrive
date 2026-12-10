@@ -66,6 +66,31 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(stats.retried, ledger.UPLOAD_ATTEMPTS - 1)
         self.assertEqual(self.entries(), [])
 
+    def test_a_fenced_upload_is_retried_past_the_attempts_and_counted_as_fenced(self):
+        # Phase 8: a move fences the tenant; its 503 `tenant_moving` is a retry, not a loss.
+        self.state.fail = [(503, "tenant_moving")] * (ledger.UPLOAD_ATTEMPTS + 2) + [503]
+        stats = self.run_uploads(1)
+        self.assertEqual((stats.acknowledged, stats.final_5xx), (1, 0))
+        self.assertEqual(stats.fenced, ledger.UPLOAD_ATTEMPTS + 2)
+        self.assertEqual(stats.retried, ledger.UPLOAD_ATTEMPTS + 3)
+        self.assertLessEqual(stats.fenced_first, stats.fenced_last)
+        self.assertTrue(self.entries()[0]["name"].endswith(f"-a{ledger.UPLOAD_ATTEMPTS + 4}.bin"))
+
+    def test_a_fence_longer_than_the_wait_is_a_final_5xx(self):
+        times = iter(range(0, 1000, 100))
+        self.state.fail = [(503, "tenant_moving")] * 10
+        upload = ledger.upload_one(self.api, "folder", "base", b"x", no_sleep, lambda: float(next(times)))
+        self.assertEqual(len(upload.fenced_at), 5)  # 0 .. 400 s: past FENCE_WAIT_S
+        self.assertTrue(ledger.fenced(upload.answers[-1]))
+        stats = ledger.Stats()
+        stats.record(upload.answers, upload.fenced_at)
+        self.assertEqual((stats.final_5xx, stats.fenced), (1, 5))
+
+    def test_a_503_of_another_code_uses_up_the_attempts(self):
+        self.state.fail = [(503, "shard_unavailable")] * ledger.UPLOAD_ATTEMPTS
+        stats = self.run_uploads(1)
+        self.assertEqual((stats.acknowledged, stats.final_5xx, stats.fenced), (0, 1, 0))
+
     def test_a_client_error_is_not_retried(self):
         self.state.fail = [409]
         stats = self.run_uploads(1)

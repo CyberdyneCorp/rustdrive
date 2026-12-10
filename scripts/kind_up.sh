@@ -5,6 +5,12 @@
 # the test issuer) in namespace `rustdrive`, and the Helm chart with the reference topology
 # (ci/reference.yaml: 3 api, 2 worker). Re-running it reuses what already exists.
 #
+# Phase 8 (task 8.2, decision T25) runs two shards: s0 on `postgres` (with its delayed replica
+# and the catalog as the second database `rustdrive_catalog`) and s1 on `postgres-s1` (a primary
+# alone). Before the chart is installed, the catalog-init Job (deploy/kind/catalog-init.yaml)
+# migrates the three databases, initializes the catalog, adds s1 with `admin shard add`, and
+# pre-places the test issuer's two organizations, one on each shard.
+#
 #   scripts/fetch_ops_tools.sh kind kubectl helm    # pinned tools into .compat/tools
 #   KIND_BUILD=1 scripts/kind_up.sh                 # build the images too
 #   deploy/kind/smoke.sh                            # the API smoke test
@@ -21,8 +27,10 @@
 #                         deploy/ops-tools.env (refused by default)
 #
 # Output in $KIND_STATE_DIR: `kubeconfig` (the cluster's own; ~/.kube/config is not touched),
-# `token` and `admin-token` (a member and an admin of one organization, from the test issuer),
-# and `env` (KUBECONFIG, RUSTDRIVE_KIND_NAMESPACE, RUSTDRIVE_KIND_ISSUER) for other scripts.
+# `token` and `admin-token` (a member and an admin of the organization placed on s0, from the
+# test issuer), `token-s1` and `admin-token-s1` (the same subjects in the organization placed on
+# s1), and `env` (KUBECONFIG, RUSTDRIVE_KIND_NAMESPACE, RUSTDRIVE_KIND_ISSUER, and
+# RUSTDRIVE_KIND_ORG and RUSTDRIVE_KIND_ORG_S1, the two organizations) for other scripts.
 # Needs docker, kind, kubectl, helm, openssl and base64; tools in .compat/tools/bin win.
 set -euo pipefail
 
@@ -121,20 +129,34 @@ random_uuid() {
   printf '%s-%s-4%s-8%s-%s\n' "${h:0:8}" "${h:8:4}" "${h:13:3}" "${h:17:3}" "${h:20:12}"
 }
 
-# ensure_test_issuer_config: the test issuer's organization and its member's and admin's
-# subjects. The subjects must be UUIDs: the role read (authz.pyloros, answered by the test
+# ensure_test_issuer_config: the test issuer's two organizations (`org` on shard s0, `org_s1` on
+# s1) and its member's and admin's subjects. The subjects must be UUIDs: the role read (authz.pyloros, answered by the test
 # issuer) names accounts by UUID and gives any other subject no role, so a webhook owned by a
 # `smoke-admin` could never be authorized and nothing was delivered. A ConfigMap an earlier
 # run created without the subjects gets them.
 ensure_test_issuer_config() {
   if ! kubectl -n "$namespace" get configmap test-issuer >/dev/null 2>&1; then
     # A fresh organization per cluster: its tenant starts empty.
-    kubectl -n "$namespace" create configmap test-issuer --from-literal=org="kind-$(date +%s)" \
-      --from-literal=member="$(random_uuid)" --from-literal=admin="$(random_uuid)" >/dev/null
-  elif [ -z "$(kubectl -n "$namespace" get configmap test-issuer -o jsonpath='{.data.admin}')" ]; then
+    local org
+    org="kind-$(date +%s)"
+    kubectl -n "$namespace" create configmap test-issuer --from-literal=org="$org" \
+      --from-literal=org_s1="$org-s1" --from-literal=member="$(random_uuid)" \
+      --from-literal=admin="$(random_uuid)" >/dev/null
+    return
+  fi
+  if [ -z "$(issuer_config admin)" ]; then
     kubectl -n "$namespace" patch configmap test-issuer --type merge \
       -p "{\"data\":{\"member\":\"$(random_uuid)\",\"admin\":\"$(random_uuid)\"}}" >/dev/null
   fi
+  if [ -z "$(issuer_config org_s1)" ]; then
+    kubectl -n "$namespace" patch configmap test-issuer --type merge \
+      -p "{\"data\":{\"org_s1\":\"$(issuer_config org)-s1\"}}" >/dev/null
+  fi
+}
+
+# issuer_config KEY: one key of the test-issuer ConfigMap.
+issuer_config() {
+  kubectl -n "$namespace" get configmap test-issuer -o "jsonpath={.data.$1}"
 }
 
 create_secrets() {
@@ -147,6 +169,11 @@ create_secrets() {
   # For database.replica_url (decision S7), which W2-REPLICA adds to helm/values.yaml.
   ensure_secret rustdrive-database-replica url \
     "postgres://rustdrive:$(secret_value postgres-credentials password)@postgres-replica:5432/rustdrive"
+  # Phase 8: the catalog database on s0's server, and shard s1's own server.
+  ensure_secret rustdrive-catalog url \
+    "postgres://rustdrive:$(secret_value postgres-credentials password)@postgres:5432/rustdrive_catalog"
+  ensure_secret rustdrive-database-s1 url \
+    "postgres://rustdrive:$(secret_value postgres-credentials password)@postgres-s1:5432/rustdrive"
   ensure_secret rustdrive-blob secret_access_key "$(secret_value rustfs-credentials secret_key)"
   ensure_secret rustdrive-api signing_key "$(openssl rand -hex 32)"
   ensure_secret rustdrive-kms vault_token "$(secret_value vault-credentials root_token)"
@@ -155,11 +182,11 @@ create_secrets() {
 
 apply_dependencies() {
   local file
-  for file in postgres rustfs vault test-issuer; do
+  for file in postgres postgres-s1 rustfs vault test-issuer; do
     kubectl -n "$namespace" apply -f "$kind_dir/$file.yaml"
   done
-  for file in statefulset/postgres statefulset/postgres-replica statefulset/rustfs \
-    deployment/vault deployment/test-issuer; do
+  for file in statefulset/postgres statefulset/postgres-replica statefulset/postgres-s1 \
+    statefulset/rustfs deployment/vault deployment/test-issuer; do
     kubectl -n "$namespace" rollout status "$file" --timeout "$timeout"
   done
   kubectl -n "$namespace" wait --for=condition=complete job/rustfs-bucket job/vault-transit \
@@ -175,23 +202,58 @@ check_replica() {
   log "replica in recovery with recovery_min_apply_delay = 2s"
 }
 
-# The issuer's URL and tokens. The tokens appear once the issuer answers.
+# The catalog's database on shard s0's server (phase 8, T25): created here rather than by the
+# primary's initdb scripts, so a cluster started before phase 8 gets it too.
+ensure_catalog_database() {
+  local exists
+  exists=$(kubectl -n "$namespace" exec postgres-0 -c postgres -- psql -U rustdrive -d rustdrive \
+    -tAc "select 1 from pg_database where datname = 'rustdrive_catalog'")
+  [ "$exists" = 1 ] && return
+  kubectl -n "$namespace" exec postgres-0 -c postgres -- psql -U rustdrive -d rustdrive \
+    -qc "CREATE DATABASE rustdrive_catalog"
+  log "created the catalog database rustdrive_catalog on postgres"
+}
+
+# The catalog-init Job (deploy/kind/catalog-init.yaml): migrations, catalog, shard s1 and the
+# two pre-placed organizations. A finished Job is replaced, so a re-run checks everything again.
+init_catalog() {
+  kubectl -n "$namespace" delete job rustdrive-catalog-init --ignore-not-found --wait >/dev/null
+  kubectl -n "$namespace" apply -f "$kind_dir/catalog-init.yaml"
+  if ! kubectl -n "$namespace" wait --for=condition=complete job/rustdrive-catalog-init \
+    --timeout "$timeout"; then
+    kubectl -n "$namespace" logs job/rustdrive-catalog-init --all-containers >&2 || true
+    die "the catalog-init Job did not complete"
+  fi
+  kubectl -n "$namespace" logs job/rustdrive-catalog-init -c shards >&2
+}
+
+# read_token NAME FILE: one token file of the test issuer into $state/FILE.
+read_token() {
+  (
+    umask 077
+    kubectl -n "$namespace" exec deploy/test-issuer -c tokens -- cat "/tokens/$1" >"$state/$2"
+  )
+}
+
+# The issuer's URL and tokens. The tokens appear once the issuer answers; the member token of
+# the s0 organization is written last.
 read_issuer() {
-  local host tries=60
+  local host org_s1 tries=60
   host=$(kubectl -n "$namespace" get pod -l app.kubernetes.io/name=test-issuer \
     -o 'jsonpath={.items[0].status.hostIP}')
   [ -n "$host" ] || die "the test issuer has no host IP"
   issuer=http://$host:9400
-  until kubectl -n "$namespace" exec deploy/test-issuer -c tokens -- test -s /tokens/admin-token; do
+  until kubectl -n "$namespace" exec deploy/test-issuer -c tokens -- test -s /tokens/token; do
     tries=$((tries - 1))
     [ "$tries" -gt 0 ] || die "the test issuer wrote no tokens"
     sleep 1
   done
-  (
-    umask 077
-    kubectl -n "$namespace" exec deploy/test-issuer -c tokens -- cat /tokens/token >"$state/token"
-    kubectl -n "$namespace" exec deploy/test-issuer -c tokens -- cat /tokens/admin-token >"$state/admin-token"
-  )
+  org=$(issuer_config org)
+  org_s1=$(issuer_config org_s1)
+  read_token token token
+  read_token admin-token admin-token
+  read_token "token.$org_s1" token-s1
+  read_token "admin-token.$org_s1" admin-token-s1
 }
 
 install_chart() {
@@ -206,6 +268,8 @@ write_env() {
 export KUBECONFIG=$KUBECONFIG
 export RUSTDRIVE_KIND_NAMESPACE=$namespace
 export RUSTDRIVE_KIND_ISSUER=$issuer
+export RUSTDRIVE_KIND_ORG=$org
+export RUSTDRIVE_KIND_ORG_S1=$(issuer_config org_s1)
 EOF
 }
 
@@ -215,7 +279,9 @@ load_images
 create_secrets
 apply_dependencies
 check_replica
+ensure_catalog_database
 read_issuer
+init_catalog
 write_env
 if [ "${KIND_INSTALL:-1}" != 0 ]; then
   install_chart

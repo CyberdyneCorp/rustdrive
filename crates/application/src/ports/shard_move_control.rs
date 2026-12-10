@@ -34,7 +34,9 @@ pub struct DrainStatus {
     pub running_jobs: u64,
     /// Audited events of the tenant the audit writer has not chained yet.
     pub unchained_events: u64,
-    /// Relationship outbox entries of the tenant not delivered to the graph yet.
+    /// Relationship outbox entries of the tenant not delivered to the graph yet. Counted only
+    /// when a relay delivers them; without one (`authz.backend = "postgres"`) the control
+    /// reports 0 and the copy carries them to the destination.
     pub pending_outbox: u64,
     /// Events of a tenant with active webhook subscriptions that the dispatcher has not
     /// passed yet.

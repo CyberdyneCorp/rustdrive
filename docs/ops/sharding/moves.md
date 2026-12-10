@@ -51,6 +51,8 @@ A move is refused before anything changes when:
 - the destination is the tenant's own shard, or either shard is not `active` in the catalog;
 - the shards' migration sets differ (migrate both first);
 - the tenant has an unfinished move (one move per tenant at a time);
+- the tenant left the destination less than `move.source_retention_hours` ago (its old rows,
+  the audit chain among them, stay there until then; move it back after the retention);
 - the estimated fenced time (the tenant's rows at 20,000 rows/s, three passes: copy, checksum
   on each side) exceeds `move.max_fenced_seconds` and `--force` is not given.
 
@@ -175,6 +177,25 @@ The `tenants.mover` singleton goes on with the other moves meanwhile.
 
 Each step is logged (`tenant move step recorded`, with the move ID, tenant, shards and error),
 and an abort is logged at `WARN` with its reason.
+
+## End-to-end test
+
+`tests/sharding/move-cli.sh` runs the commands against a served installation of two shards
+(`deploy/compose.shards.yaml`: a catalog server, two shard servers and RustFS; the sharding
+workflow runs it): `migrate`, `catalog init` and `shard add s1` set it up; a tenant created
+through the API on `s0` with files and a webhook moves to `s1` while `move-status` is followed
+(its pending relationship outbox entries arrive in order), then downloads its files with their
+SHA-256 from `s1` and gets a webhook delivery from there, each event once; a second tenant's
+move, held in `draining` by events the stopped worker has not dispatched, refuses its upload and
+its folder creation with 503 `tenant_moving` and `Retry-After`, is aborted with `move-abort`,
+and the tenant is served by `s0` again, with no row left on `s1`.
+
+```sh
+docker compose -p rustdrive-shards -f deploy/compose.shards.yaml up -d --wait
+cargo build -p rustdrive --bin rustdrive --example test_issuer
+tests/sharding/move-cli.sh
+docker compose -p rustdrive-shards -f deploy/compose.shards.yaml down -v
+```
 
 ## In this build
 

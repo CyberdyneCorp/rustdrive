@@ -113,6 +113,15 @@ tests:
       - failedTemplate:
           errorPattern: secrets.database.password is not a secret setting
 
+  - it: refuses a misspelled secret removal
+    template: templates/configmap.yaml
+    set:
+      secrets:
+        databse.url: null
+    asserts:
+      - failedTemplate:
+          errorPattern: secrets.databse.url is not a secret setting
+
   - it: refuses a secret reference without a key
     template: templates/configmap.yaml
     set:

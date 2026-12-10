@@ -34,6 +34,24 @@ def binary_secret_keys() -> set[str]:
     return set(re.findall(r'"([a-z_.]+)"', block.group(1)))
 
 
+def chart_shard_settings() -> set[str]:
+    """The shard settings the chart mounts from `database.shards.<id>` (rustdrive.databaseSecrets)."""
+    text = CHART_CONFIG.read_text()
+    block = re.search(r'define "rustdrive\.databaseSecrets".*?:= dict ("url".*?) -\}\}', text, re.S)
+    if block is None:
+        raise AssertionError("rustdrive.databaseSecrets not found")
+    names = re.findall(r'"([A-Za-z_]+)"', block.group(1))
+    return set(names[1::2])
+
+
+def binary_shard_secrets() -> set[str]:
+    path = CONFIG_DIR / "shards.rs"
+    block = re.search(r"const SHARD_SECRETS: \[&str; \d+\] = \[(.*?)\];", path.read_text(), re.S)
+    if block is None:
+        raise AssertionError("SHARD_SECRETS not found in config/shards.rs")
+    return set(re.findall(r'"([a-z_]+)"', block.group(1)))
+
+
 def struct_fields(struct: str) -> dict[str, str]:
     """`field -> type` of `pub struct <struct>` in config.rs or config/*.rs."""
     for path in [CONFIG, *sorted(CONFIG_DIR.glob("*.rs"))]:
@@ -64,6 +82,14 @@ class ChartSecretSettings(unittest.TestCase):
         for setting in sorted(chart_secret_settings()):
             with self.subTest(setting=setting):
                 self.assertTrue(file_setting_exists(setting), f"RUSTDRIVE_{setting}_FILE")
+
+    def test_every_mounted_shard_secret_is_a_secret_shard_setting_of_the_binary(self):
+        settings = chart_shard_settings()
+        self.assertEqual(settings, {"url", "audit_url", "replica_url"})
+        self.assertLessEqual(settings, binary_shard_secrets())
+        for setting in sorted(settings):
+            with self.subTest(setting=setting):
+                self.assertIn(f"{setting}_file", struct_fields("ShardConfig"))
 
     def test_an_unknown_setting_is_caught(self):
         self.assertFalse(file_setting_exists("ipfs.cluster_secret"))

@@ -1,0 +1,67 @@
+# PostgreSQL of shard s1 (phase 8, task 8.2, decision T25): a primary alone, no replica, to fit
+# the 16 GB runner. Shard s0 is deploy/kind/postgres.yaml (primary, delayed replica, and the
+# catalog as a second database on the same server). Same image and password (the `password` key
+# of the `postgres-credentials` Secret) as s0; scripts/kind_up.sh writes the
+# `rustdrive-database-s1` Secret pointing here, and the catalog-init Job registers the database
+# as shard s1 (`rustdrive admin shard add`). It runs on the control-plane node, which the chaos
+# run never pauses; the `shard_down` chaos scenario stops it on purpose
+# (loadtest/chaos/shard_down.sh). Test data only: the volume goes with the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-s1
+  labels: {app.kubernetes.io/name: postgres-s1, app.kubernetes.io/part-of: rustdrive-kind}
+spec:
+  selector: {app.kubernetes.io/name: postgres-s1, app.kubernetes.io/component: primary}
+  ports:
+    - {name: postgres, port: 5432, targetPort: postgres}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres-s1
+  labels: {app.kubernetes.io/name: postgres-s1, app.kubernetes.io/part-of: rustdrive-kind}
+spec:
+  serviceName: postgres-s1
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: postgres-s1, app.kubernetes.io/component: primary}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: postgres-s1, app.kubernetes.io/component: primary}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext: {runAsUser: 70, runAsGroup: 70, fsGroup: 70}
+      # A stopped shard stops at once (the shard_down scenario deletes the pod with no grace).
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: postgres
+          image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+          # 5 rustdrive pods x database.shards.s1.max_connections (16), the workers' singleton
+          # locks, the setup Job and headroom (deploy/kind/helm/values.yaml).
+          args: ["-c", "max_connections=200"]
+          env:
+            - {name: POSTGRES_USER, value: rustdrive}
+            - {name: POSTGRES_DB, value: rustdrive}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-credentials, key: password}}
+          ports:
+            - {name: postgres, containerPort: 5432}
+          readinessProbe:
+            exec: {command: [pg_isready, -h, 127.0.0.1, -U, rustdrive, -d, rustdrive]}
+            periodSeconds: 2
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 200m, memory: 256Mi}
+            limits: {memory: 768Mi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 4Gi}}

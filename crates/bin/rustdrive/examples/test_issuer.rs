@@ -4,13 +4,20 @@
 //!
 //! ```text
 //! cargo run -p rustdrive --example test_issuer -- <listen addr> <token file> <org id> \
-//!     [<admin token file>]
+//!     [<admin token file> [<org id> <admin token file>]...]
 //! ```
+//!
+//! Each further pair writes an admin token of another organization for the same admin subject
+//! (tests/sharding/move-cli.sh moves two tenants).
 //!
 //! The subjects are `smoke-user` and `smoke-admin`, or the values of `TEST_ISSUER_MEMBER` and
 //! `TEST_ISSUER_ADMIN`. Access keys and app passwords need UUID subjects, because Rustdrive's
 //! role lookup (`auth-pyloros`, `roles.rs`) asks Pyloros only about those (`tests/s3/serve.sh`
 //! sets them).
+//!
+//! `TEST_ISSUER_EXTRA_ORGS` (comma-separated organization IDs) mints the same subjects' tokens
+//! for more organizations, as `<token file>.<org>` and `<admin token file>.<org>`: the kind
+//! cluster pre-places one organization on each shard (phase 8).
 //!
 //! The member token file appears last, once the issuer answers (written to a temporary name,
 //! then renamed), so a script can wait for it. The process serves until it is killed.
@@ -28,20 +35,34 @@ const TOKEN_LIFETIME: Duration = Duration::from_hours(12);
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (listen, token_file, org, admin_file) = match args.as_slice() {
-        [listen, token, org] => (listen, token, org, None),
-        [listen, token, org, admin] => (listen, token, org, Some(admin)),
+    let (listen, token_file, org, admins) = match args.as_slice() {
+        [listen, token, org, rest @ ..] if rest.is_empty() || rest.len() % 2 == 1 => {
+            (listen, token, org, rest)
+        }
         _ => anyhow::bail!(
-            "usage: test_issuer <listen addr> <token file> <org id> [<admin token file>]"
+            "usage: test_issuer <listen addr> <token file> <org id> \
+             [<admin token file> [<org id> <admin token file>]...]"
         ),
     };
     let listener = TcpListener::bind(listen).with_context(|| format!("bind {listen}"))?;
     let issuer = issuer::TestIssuer::start(listener);
-    if let Some(admin_file) = admin_file {
-        let admin = subject("TEST_ISSUER_ADMIN", "smoke-admin");
-        write_token(admin_file, &issuer.admin_token(&admin, org, TOKEN_LIFETIME))?;
-    }
     let member = subject("TEST_ISSUER_MEMBER", "smoke-user");
+    let admin = subject("TEST_ISSUER_ADMIN", "smoke-admin");
+    let admin_file = admins.first();
+    for extra in extra_orgs() {
+        let member_token = issuer.member_token(&member, &extra, TOKEN_LIFETIME);
+        write_token(&format!("{token_file}.{extra}"), &member_token)?;
+        if let Some(admin_file) = admin_file {
+            let admin_token = issuer.admin_token(&admin, &extra, TOKEN_LIFETIME);
+            write_token(&format!("{admin_file}.{extra}"), &admin_token)?;
+        }
+    }
+    if let Some((admin_file, others)) = admins.split_first() {
+        write_token(admin_file, &issuer.admin_token(&admin, org, TOKEN_LIFETIME))?;
+        for [other, file] in others.as_chunks::<2>().0 {
+            write_token(file, &issuer.admin_token(&admin, other, TOKEN_LIFETIME))?;
+        }
+    }
     write_token(
         token_file,
         &issuer.member_token(&member, org, TOKEN_LIFETIME),
@@ -57,6 +78,17 @@ fn subject(var: &str, default: &str) -> String {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default.to_owned())
+}
+
+/// The organizations of `TEST_ISSUER_EXTRA_ORGS`, without empty entries.
+fn extra_orgs() -> Vec<String> {
+    std::env::var("TEST_ISSUER_EXTRA_ORGS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|org| !org.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Writes `token` to `file` through a temporary name, so the file appears complete.

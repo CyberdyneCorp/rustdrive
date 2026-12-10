@@ -349,6 +349,12 @@ impl TenantMover for FakeTenantMover {
         Ok(())
     }
 
+    async fn may_receive(&self, shard: &ShardId, tenant: TenantId) -> Result<bool, AppError> {
+        let state = self.state();
+        Ok(state.residency(shard, tenant).is_none()
+            || state.purgeable(shard, tenant, self.retention))
+    }
+
     async fn departed(&self, shard: &ShardId) -> Result<Vec<TenantId>, AppError> {
         let state = self.state();
         Ok(state

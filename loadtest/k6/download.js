@@ -6,10 +6,10 @@
 import { download as downloadFile } from './lib/api.js';
 import { settings } from './lib/config.js';
 import { constantVus, scenarioOptions, summaryWriter } from './lib/scenario.js';
+import { tenant } from './lib/tenants.js';
 
 const CHECKED = ['download_mb_per_s', 'max_5xx', 'max_failed_checks'];
 const load = settings.profile.load.download;
-const files = settings.seed.download.files;
 
 export const options = scenarioOptions(
   { download: constantVus('download', load.vus, load.duration) },
@@ -17,6 +17,7 @@ export const options = scenarioOptions(
 );
 
 export function download() {
+  const files = tenant().seed.download.files;
   downloadFile(files[(__VU + __ITER) % files.length]);
 }
 

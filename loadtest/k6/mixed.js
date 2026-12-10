@@ -8,10 +8,10 @@ import crypto from 'k6/crypto';
 import { download as downloadFile, listFolder, upload as uploadFile } from './lib/api.js';
 import { settings } from './lib/config.js';
 import { constantVus, scenarioOptions, summaryWriter } from './lib/scenario.js';
+import { tenant } from './lib/tenants.js';
 
 const CHECKED = ['listing_p99_ms', 'max_5xx', 'max_failed_checks'];
 const load = settings.profile.load.mixed;
-const files = settings.seed.download.files;
 
 export const options = scenarioOptions(
   {
@@ -35,16 +35,17 @@ function stamp(iteration) {
 }
 
 export function listing() {
-  listFolder(settings.seed.listing.folder_id, settings.profile.seed.page_size);
+  listFolder(tenant().seed.listing.folder_id, settings.profile.seed.page_size);
 }
 
 export function download() {
+  const files = tenant().seed.download.files;
   downloadFile(files[(__VU + __ITER) % files.length]);
 }
 
 export function upload() {
   stamp(__ITER);
-  uploadFile(settings.seed.uploads.folder_id, `${settings.runId}-${__VU}-${__ITER}.bin`, body.buffer);
+  uploadFile(tenant().seed.uploads.folder_id, `${settings.runId}-${__VU}-${__ITER}.bin`, body.buffer);
 }
 
 export const handleSummary = summaryWriter('mixed', CHECKED);
