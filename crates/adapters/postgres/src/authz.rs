@@ -11,27 +11,38 @@
 //! that do not exist. Phase 2 replaces this adapter with Pyloros `ReBAC`; see `docs/authz.md`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use rustdrive_application::ports::AuthzPort;
-use rustdrive_application::{AppError, RequestContext};
+use rustdrive_application::{AppError, RequestContext, UnitOfWork};
 use rustdrive_domain::{Access, DriveId, DriveRole, NodeId, SubjectId};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::Database;
 use crate::error::db_err;
+use crate::reads::ReadSource;
 
-/// Answers access questions from `drives` and `drive_members`, outside any transaction.
+/// Answers access questions from `drives` and `drive_members`, outside the use case's
+/// transactions.
 #[derive(Debug, Clone)]
 pub struct PgAuthz {
-    pool: PgPool,
+    source: ReadSource,
 }
 
 impl PgAuthz {
+    /// Reads `db`'s pool directly: shard-wide work, which holds no tenant's gate.
     pub fn new(db: &Database) -> Self {
         Self {
-            pool: db.pool().clone(),
+            source: ReadSource::Pool(db.pool().clone()),
+        }
+    }
+
+    /// Reads in read transactions of `uow`: over a tenant's unit of work every decision
+    /// passes the tenant gate on the shard that holds the tenant (phase 8, T5).
+    pub fn over(uow: Arc<dyn UnitOfWork>) -> Self {
+        Self {
+            source: ReadSource::Uow(uow),
         }
     }
 }
@@ -84,6 +95,7 @@ impl AuthzPort for PgAuthz {
         ctx: &RequestContext,
         node: NodeId,
     ) -> Result<Option<Access>, AppError> {
+        let mut conn = self.source.open().await?;
         let grant = sqlx::query_as!(
             Grant,
             r#"SELECT d.kind, d.owner_id, m.role AS "role?"
@@ -96,9 +108,10 @@ impl AuthzPort for PgAuthz {
             node.as_uuid(),
             ctx.subject.as_str(),
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(conn.conn()?)
         .await
         .map_err(db_err)?;
+        conn.finish().await?;
         Ok(grant.and_then(|g| g.access(&ctx.subject)))
     }
 
@@ -108,6 +121,7 @@ impl AuthzPort for PgAuthz {
         nodes: &[NodeId],
     ) -> Result<Vec<Option<Access>>, AppError> {
         let ids: Vec<Uuid> = nodes.iter().map(NodeId::as_uuid).collect();
+        let mut conn = self.source.open().await?;
         let rows = sqlx::query_as!(
             NodeGrant,
             r#"SELECT n.id AS node_id, d.kind, d.owner_id, m.role AS "role?"
@@ -120,9 +134,10 @@ impl AuthzPort for PgAuthz {
             &ids,
             ctx.subject.as_str(),
         )
-        .fetch_all(&self.pool)
+        .fetch_all(conn.conn()?)
         .await
         .map_err(db_err)?;
+        conn.finish().await?;
         let by_node: HashMap<Uuid, Option<Access>> = rows
             .into_iter()
             .map(|r| {
@@ -145,6 +160,7 @@ impl AuthzPort for PgAuthz {
         ctx: &RequestContext,
         drive: DriveId,
     ) -> Result<Option<Access>, AppError> {
+        let mut conn = self.source.open().await?;
         let grant = sqlx::query_as!(
             Grant,
             r#"SELECT d.kind, d.owner_id, m.role AS "role?"
@@ -156,9 +172,10 @@ impl AuthzPort for PgAuthz {
             drive.as_uuid(),
             ctx.subject.as_str(),
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(conn.conn()?)
         .await
         .map_err(db_err)?;
+        conn.finish().await?;
         Ok(grant.and_then(|g| g.access(&ctx.subject)))
     }
 
@@ -166,6 +183,7 @@ impl AuthzPort for PgAuthz {
         &self,
         ctx: &RequestContext,
     ) -> Result<Vec<(DriveId, Access)>, AppError> {
+        let mut conn = self.source.open().await?;
         let rows = sqlx::query_as!(
             DriveGrant,
             r#"SELECT d.id, d.kind, d.owner_id, m.role AS "role?"
@@ -178,9 +196,10 @@ impl AuthzPort for PgAuthz {
             ctx.tenant.as_uuid(),
             ctx.subject.as_str(),
         )
-        .fetch_all(&self.pool)
+        .fetch_all(conn.conn()?)
         .await
         .map_err(db_err)?;
+        conn.finish().await?;
         Ok(rows
             .into_iter()
             .filter_map(|r| {

@@ -137,14 +137,10 @@ impl PgTenantUnitOfWork {
     /// Enters the gate in a transaction begun without it: a replica's, or the primary's that a
     /// replica read fell back to.
     async fn enter(&self, tx: &mut dyn Tx) -> Result<(), AppError> {
-        let tx = tx
-            .as_any_mut()
-            .and_then(|any| any.downcast_mut::<PgTx>())
-            .ok_or_else(|| AppError::internal("a Postgres read is not a PgTx"))?;
         sqlx::query("SELECT rustdrive_enter_tenant($1, $2)")
             .bind(self.tenant.as_uuid())
             .bind(self.epoch.0)
-            .execute(tx.conn())
+            .execute(pg_tx(tx)?.conn())
             .await
             .map_err(db_err)?;
         Ok(())
@@ -165,7 +161,8 @@ impl UnitOfWork for PgTenantUnitOfWork {
 
     /// A replica read enters the gate on the replica. A replica that does not hold the tenant
     /// (it has not replayed the tenant's creation yet) is no answer: the read goes to the
-    /// primary, whose residency decides.
+    /// primary, whose residency decides. The read is counted in
+    /// `rustdrive_replica_reads_total` where it is served.
     async fn begin_read(&self, consistency: ReadConsistency) -> Result<Box<dyn ReadTx>, AppError> {
         let Some(pool) = &self.shard.replica else {
             return self.primary_read().await;
@@ -173,20 +170,29 @@ impl UnitOfWork for PgTenantUnitOfWork {
         if consistency == ReadConsistency::Primary {
             return self.primary_read().await;
         }
-        let mut read = replica::begin_read(&self.shard, pool, consistency).await?;
-        match self.enter(read.repos()).await {
-            Ok(()) => Ok(read),
+        let mut read = replica::open_read(&self.shard, pool, consistency).await?;
+        let read = match self.enter(read.repos()).await {
+            Ok(()) => read,
             Err(err) if read.target() == ReadTarget::Replica && is_not_here(&err) => {
                 read.finish().await?;
-                self.primary_read().await
+                self.primary_read().await?
             }
-            Err(err) => Err(err),
-        }
+            Err(err) => return Err(err),
+        };
+        replica::count_read(read.target());
+        Ok(read)
     }
 }
 
 fn is_not_here(err: &AppError) -> bool {
     err.code() == ErrorCode::TenantNotHere
+}
+
+/// The [`PgTx`] behind a transaction of this adapter's units of work.
+pub(crate) fn pg_tx(tx: &mut dyn Tx) -> Result<&mut PgTx, AppError> {
+    tx.as_any_mut()
+        .and_then(|any| any.downcast_mut::<PgTx>())
+        .ok_or_else(|| AppError::internal("a Postgres transaction is not a PgTx"))
 }
 
 /// An open READ COMMITTED transaction.

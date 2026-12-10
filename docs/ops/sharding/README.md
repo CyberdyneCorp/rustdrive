@@ -88,9 +88,13 @@ a tenant created on the shard becomes `active` there.
 
 The shard provides the gate as SQL functions (1106), and every transaction of a request enters
 the tenant first: the unit of work sends `rustdrive_enter_tenant(tenant, epoch)` with its
-`BEGIN` in one round trip, as do the authorization port's reads and the relationship writes'
-outbox claims. Replica reads enter the gate on the replica; a replica that has not replayed the
-tenant's residency yet sends the read to the primary. Work that is not a request (provisioning,
+`BEGIN` in one round trip. The ports that read tenant rows outside the use case's own
+transactions (the authorization port's membership, node and drive reads, and the search index)
+and the relationship writes' outbox claims are rebuilt per request over that unit of work, so
+they pass the gate on the tenant's shard and follow a retry too. Replica reads enter the gate on
+the replica; a replica that has not replayed the tenant's residency yet (or holds it as
+departed) sends the read to the primary, and the read is counted in
+`rustdrive_replica_reads_total` where it was served. Work that is not a request (provisioning,
 credential and token lookups by key, worker runtimes) runs shard-wide and is not gated here:
 
 | Residency | Outcome |
@@ -101,8 +105,9 @@ credential and token lookups by key, worker runtimes) runs shard-wide and is not
 
 A node routing through the catalog also stops sending work to a shard that keeps failing: after
 three consecutive connection failures the shard's tenants get 503 `shard_unavailable` at once
-for 5 s, then the next transaction tries the shard again (and a failure starts another 5 s).
-Requests of other shards' tenants are not affected.
+for 5 s; then one transaction tries the shard again while the others keep failing fast (a
+failure starts another 5 s, a success serves everyone). Requests of other shards' tenants are
+not affected.
 
 The check takes the tenant's gate lock in shared mode (advisory namespace `0x52440005`), so a
 tenant's transactions never wait on each other; a move's fence takes it exclusively for the

@@ -21,18 +21,19 @@ use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::page::PageRequest;
 use rustdrive_application::ports::tree_repo::ChildQuery;
 use rustdrive_application::tenancy::{
-    DirectoryCache, ROUTING_RETRIES, ShardServices, TenantRouter, TenantServices,
+    DirectoryCache, ROUTING_RETRIES, ShardServices, TenantPorts, TenantRouter, TenantServices,
 };
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::usecases::{drives, tree};
 use rustdrive_application::{
-    AppError, ErrorCode, HealthProbe, ReadConsistency, RequestContext, Services, Settings,
-    UnitOfWork,
+    AppError, ErrorCode, HealthProbe, ReadConsistency, ReadTarget, RequestContext, Services,
+    Settings, UnitOfWork,
 };
 use rustdrive_domain::shard::{Placement, PlacementEpoch, PlacementState, Shard, ShardId};
-use rustdrive_domain::{NodeId, OrgId, Role, Scope, SubjectId, TenantId};
+use rustdrive_domain::{DriveRole, NodeId, OrgId, Role, Scope, SubjectId, TenantId};
 use rustdrive_postgres::{
-    Database, DbSettings, PgAuthz, PgRateLimiter, PgSearchIndex, PgUnitOfWork, ShardIdentity,
+    Database, DbSettings, PgAuthz, PgRateLimiter, PgSearchIndex, PgUnitOfWork, ReplicaPool,
+    ShardIdentity,
 };
 use sqlx::Connection;
 use uuid::Uuid;
@@ -74,11 +75,11 @@ impl Drop for TestDb {
     }
 }
 
-/// A fresh database with every migration applied.
-async fn migrated_db() -> Option<TestDb> {
+/// A fresh database name: a fixed prefix plus digits and underscores, so interpolating it into
+/// SQL is safe.
+fn fresh_name() -> String {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
-    let name = format!(
+    format!(
         "rd_test_uow_{}_{}_{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -86,27 +87,52 @@ async fn migrated_db() -> Option<TestDb> {
             .as_nanos(),
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    );
-    let mut admin = sqlx::PgConnection::connect(&admin_url).await.unwrap();
-    // `name` is a fixed prefix plus digits and underscores, so interpolating it is safe.
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+    )
+}
+
+/// Creates database `name` (`CREATE DATABASE {name} {suffix}`) and opens it.
+async fn create_db(admin_url: &str, name: String, suffix: &str) -> TestDb {
+    let mut admin = sqlx::PgConnection::connect(admin_url).await.unwrap();
+    let sql = format!("CREATE DATABASE {name} {suffix}");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .execute(&mut admin)
         .await
         .unwrap();
     let (base, _) = admin_url.rsplit_once('/').unwrap();
     let url = format!("{base}/{name}");
-    let db = Database::connect_lazy(&DbSettings {
-        url: url.clone(),
+    TestDb {
+        db: open(&url),
+        url,
+        admin_url: admin_url.to_owned(),
+        name,
+    }
+}
+
+fn open(url: &str) -> Database {
+    Database::connect_lazy(&DbSettings {
+        url: url.to_owned(),
         max_connections: 8,
     })
-    .unwrap();
+    .unwrap()
+}
+
+/// A fresh database with every migration applied.
+async fn migrated_db() -> Option<TestDb> {
+    let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
+    let db = create_db(&admin_url, fresh_name(), "").await;
     db.migrate().await.unwrap();
-    Some(TestDb {
-        db,
-        url,
-        admin_url,
-        name,
-    })
+    Some(db)
+}
+
+/// A copy of every row of `origin`, as a move's copy leaves the target shard. Copying needs
+/// `origin` without sessions, so its pool is closed and opened again: services built over
+/// it before are unusable.
+async fn fork(origin: &mut TestDb) -> TestDb {
+    origin.db.pool().close().await;
+    let template = format!("TEMPLATE {}", origin.name);
+    let copy = create_db(&origin.admin_url, fresh_name(), &template).await;
+    origin.db = open(&origin.url);
+    copy
 }
 
 /// The use cases' ports over `db`, with fakes for everything outside PostgreSQL.
@@ -130,10 +156,24 @@ fn services(db: &Database) -> Services {
     }
 }
 
+/// Rebuilds the ports that read tenant rows over the tenant's unit of work, as the binary's
+/// wiring does (`GatedPorts`): authorization and search then pass the gate and follow a retry.
+#[derive(Debug)]
+struct TenantReads;
+
+impl TenantPorts for TenantReads {
+    fn rebind(&self, services: &mut Services) {
+        services.authz = Arc::new(PgAuthz::over(services.uow.clone()));
+        services.search = Arc::new(PgSearchIndex::over(services.uow.clone()));
+        services.relationships = Relationships::without_graph(services.uow.clone());
+    }
+}
+
 /// Shard `id` over `db`, its transactions bound to each tenant through the gate.
 fn gated_shard(id: &str, db: &Database) -> ShardServices {
     let binding = Arc::new(PgUnitOfWork::new(db));
     ShardServices::new(ShardId::parse(id).unwrap(), services(db), binding)
+        .with_ports(Arc::new(TenantReads))
 }
 
 /// Provisions organization `acme` on `db` (shard-wide, as the authenticator does) and signs
@@ -147,9 +187,15 @@ async fn sign_in(db: &Database) -> RequestContext {
         roles: roles.clone(),
     };
     let tenant = provisioner.resolve(&caller).await.unwrap();
+    member(tenant, "alice")
+}
+
+/// `subject`, a member of `tenant`'s organization.
+fn member(tenant: TenantId, subject: &str) -> RequestContext {
+    let roles = BTreeSet::from([Role::Member]);
     RequestContext {
         tenant,
-        subject: SubjectId::new("alice"),
+        subject: SubjectId::new(subject),
         permissions: permissions_for(&roles),
         roles,
         scopes: BTreeSet::from([Scope::Read, Scope::Write]),
@@ -461,4 +507,196 @@ async fn a_database_that_claimed_no_identity_is_no_configured_shard() {
     let problem = unclaimed.check().await.unwrap_err().0;
     assert!(problem.contains("found no identity"), "{problem}");
     assert_eq!(unclaimed.pool().size(), 0, "no connection was admitted");
+}
+
+/// A tenant moved from `s0` to `s1`: on the origin, alice's shared drive `team` with bob as a
+/// member and folder `plans`; after the copy, bob was removed on `s1` and alice added folder
+/// `after-move` there. Residency: `s1` active at epoch 2, the origin departed at epoch 1.
+struct Moved {
+    origin: TestDb,
+    s1: TestDb,
+    alice: RequestContext,
+    bob: RequestContext,
+    team_root: NodeId,
+}
+
+async fn moved_tenant() -> Option<Moved> {
+    let mut origin = migrated_db().await?;
+    let alice = sign_in(&origin).await;
+    let bob = member(alice.tenant, "bob");
+    let bound = gated_shard("s0", &origin).for_tenant(alice.tenant, PlacementEpoch::FIRST);
+    let team = drives::create_shared_drive(&bound, &alice, "team".into());
+    let team = team.await.unwrap().drive;
+    let bob_id = bob.subject.clone();
+    drives::put_member(&bound, &alice, team.id, bob_id, DriveRole::Member)
+        .await
+        .unwrap();
+    create_folder(&bound, &alice, team.root, "plans").await;
+    assert_eq!(list(&bound, &bob, team.root).await.unwrap(), 1);
+    drop(bound);
+
+    let s1 = fork(&mut origin).await;
+    set_residency(&s1, alice.tenant, "active", 2).await;
+    set_residency(&origin, alice.tenant, "departed", 1).await;
+    sqlx::query("DELETE FROM drive_members WHERE tenant_id = $1 AND subject_id = 'bob'")
+        .bind(alice.tenant.as_uuid())
+        .execute(s1.pool())
+        .await
+        .unwrap();
+    let on_s1 = gated_shard("s1", &s1).for_tenant(alice.tenant, PlacementEpoch(2));
+    create_folder(&on_s1, &alice, team.root, "after-move").await;
+    Some(Moved {
+        origin,
+        s1,
+        alice,
+        bob,
+        team_root: team.root,
+    })
+}
+
+async fn create_folder(services: &Services, ctx: &RequestContext, parent: NodeId, name: &str) {
+    let cmd = tree::CreateFolder {
+        parent,
+        name: name.into(),
+    };
+    tree::create_folder(services, ctx, cmd).await.unwrap();
+}
+
+/// The tenant's services on a node whose placement cache still says `s0`, while the catalog
+/// says `s1` at epoch 2; and that node's router.
+async fn stale_services(
+    s0: &Database,
+    s1: &Database,
+    tenant: TenantId,
+) -> (TenantRouter, TenantServices) {
+    let directory = Arc::new(FakeTenantDirectory::new(Arc::new(UuidV7Ids)));
+    for id in ["s0", "s1"] {
+        directory.add_shard(Shard::open(ShardId::parse(id).unwrap()));
+    }
+    directory.put_placement(placement(tenant, "s0", 1));
+    let shards = [gated_shard("s0", s0), gated_shard("s1", s1)];
+    let router = TenantRouter::cached(shards, DirectoryCache::new(directory.clone()));
+    let services = router.services(tenant).await.unwrap();
+    assert_eq!(services.shard().as_str(), "s0", "the cache says s0");
+    directory.put_placement(placement(tenant, "s1", 2));
+    (router, services)
+}
+
+/// The origin still holds the departed copy, in which bob is a member. The authorization
+/// port reads through the tenant's unit of work, so its first read is refused on `s0` and
+/// retried on `s1`: bob, removed there after the cutover, is denied, and alice's listing is
+/// `s1`'s.
+#[tokio::test]
+async fn a_stale_placement_decides_access_on_the_tenants_shard_not_the_departed_copy() {
+    let Some(moved) = moved_tenant().await else {
+        return;
+    };
+    let tenant = moved.alice.tenant;
+    let (_, as_bob) = stale_services(&moved.origin, &moved.s1, tenant).await;
+    let err = list(&as_bob, &moved.bob, moved.team_root)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotFound, "revoked on s1");
+
+    let (router, as_alice) = stale_services(&moved.origin, &moved.s1, tenant).await;
+    let listed = list(&as_alice, &moved.alice, moved.team_root).await;
+    assert_eq!(listed.unwrap(), 2, "served from s1");
+    let again = router.services(tenant).await.unwrap();
+    assert_eq!(again.shard().as_str(), "s1", "the stale entry was dropped");
+}
+
+/// The origin has purged the tenant: the first authorization read is refused there, not
+/// answered with 404, so the listing is retried on `s1` and the cache follows.
+#[tokio::test]
+async fn a_stale_placement_on_a_purged_origin_is_served_from_the_tenants_shard() {
+    let (Some(moved), Some(purged)) = (moved_tenant().await, migrated_db().await) else {
+        return;
+    };
+    let tenant = moved.alice.tenant;
+    set_residency(&purged, tenant, "departed", 1).await;
+    let (router, services) = stale_services(&purged, &moved.s1, tenant).await;
+    let listed = list(&services, &moved.alice, moved.team_root).await;
+    assert_eq!(listed.unwrap(), 2, "served from s1");
+    let again = router.services(tenant).await.unwrap();
+    assert_eq!(again.shard().as_str(), "s1", "the stale entry was dropped");
+}
+
+/// `db` reading from a "replica" pool over `replica`'s database: a separate database, so its
+/// residency rows can differ from the primary's as a lagging replica's do. Its sessions are
+/// read-only, as a replica pool's always are.
+fn with_replica(db: &Database, replica: &TestDb) -> Database {
+    let settings = DbSettings {
+        url: replica.url.clone(),
+        max_connections: 2,
+    };
+    let pool = ReplicaPool::connect_lazy(&settings, std::time::Duration::ZERO).unwrap();
+    db.clone().with_replica(pool)
+}
+
+fn reads(handle: &metrics_exporter_prometheus::PrometheusHandle, target: ReadTarget) -> u64 {
+    let line = format!(
+        "rustdrive_replica_reads_total{{target=\"{}\"}} ",
+        target.as_str()
+    );
+    handle
+        .render()
+        .lines()
+        .find_map(|l| l.strip_prefix(&line).map(|v| v.parse().unwrap()))
+        .unwrap_or(0)
+}
+
+/// The target of an `Eventual` read of `uow`, after reading the tenant's row through it.
+async fn eventual_read(uow: &dyn UnitOfWork, tenant: TenantId) -> Result<ReadTarget, AppError> {
+    let mut read = uow.begin_read(ReadConsistency::Eventual).await?;
+    let found = read.repos().tenants().get(tenant).await.unwrap();
+    assert_eq!(found.map(|t| t.id), Some(tenant));
+    let target = read.target();
+    read.finish().await.unwrap();
+    Ok(target)
+}
+
+/// A tenant read enters the gate on the replica: it is served there while the replica holds
+/// the tenant, goes to the primary (and is counted there) while the replica lacks or has not
+/// replayed its residency, and is refused when neither holds the tenant.
+#[tokio::test]
+async fn a_replica_read_enters_the_gate_and_falls_back_to_the_primary() {
+    let Some(mut primary) = migrated_db().await else {
+        return;
+    };
+    let tenant = sign_in(&primary).await.tenant;
+    let replica = fork(&mut primary).await;
+    let db = with_replica(&primary, &replica);
+    let bound = PgUnitOfWork::new(&db).for_tenant(tenant, PlacementEpoch::FIRST);
+    let recorder = PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let _local = metrics::set_default_local_recorder(&recorder);
+
+    let target = eventual_read(&*bound, tenant).await.unwrap();
+    assert_eq!(target, ReadTarget::Replica, "active on both");
+    assert_eq!(reads(&handle, ReadTarget::Replica), 1);
+
+    sqlx::query("DELETE FROM tenant_residency WHERE tenant_id = $1")
+        .bind(tenant.as_uuid())
+        .execute(replica.pool())
+        .await
+        .unwrap();
+    let target = eventual_read(&*bound, tenant).await.unwrap();
+    assert_eq!(target, ReadTarget::Primary, "the replica lacks the row");
+    set_residency(&replica, tenant, "departed", 1).await;
+    let target = eventual_read(&*bound, tenant).await.unwrap();
+    assert_eq!(target, ReadTarget::Primary, "departed on the replica only");
+    assert_eq!(
+        (
+            reads(&handle, ReadTarget::Replica),
+            reads(&handle, ReadTarget::Primary)
+        ),
+        (1, 2),
+        "each read counted once, where it was served"
+    );
+
+    set_residency(&primary, tenant, "departed", 1).await;
+    let err = eventual_read(&*bound, tenant).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::TenantNotHere);
+    let consistent = bound.begin_read(ReadConsistency::Primary).await;
+    assert_eq!(consistent.err().unwrap().code(), ErrorCode::TenantNotHere);
 }

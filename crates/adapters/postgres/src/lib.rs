@@ -7,6 +7,7 @@
 pub mod catalog;
 mod db;
 mod error;
+mod reads;
 mod tx;
 
 mod anchoring_settings;

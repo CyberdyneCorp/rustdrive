@@ -180,14 +180,30 @@ pub(crate) async fn begin_read(
     if consistency == ReadConsistency::Primary {
         return Ok(Box::new(PrimaryRead::new(uow.begin().await?)));
     }
-    let read: Box<dyn ReadTx> = match replica.begin(consistency).await {
+    let read = open_read(uow, replica, consistency).await?;
+    count_read(read.target());
+    Ok(read)
+}
+
+/// [`begin_read`] without counting it, for a caller that may still move the read elsewhere
+/// (the tenant gate sends a read the replica cannot serve to the primary) and counts it with
+/// [`count_read`] where it is served. `consistency` is not `Primary`.
+pub(crate) async fn open_read(
+    uow: &PgUnitOfWork,
+    replica: &ReplicaPool,
+    consistency: ReadConsistency,
+) -> Result<Box<dyn ReadTx>, AppError> {
+    Ok(match replica.begin(consistency).await {
         Some(tx) => Box::new(ReplicaRead {
             tx: PgTx::read_only(tx),
         }),
         None => Box::new(PrimaryRead::new(uow.begin().await?)),
-    };
-    metrics::counter!(READS_METRIC, "target" => read.target().as_str()).increment(1);
-    Ok(read)
+    })
+}
+
+/// Counts a read that may use the replica in `rustdrive_replica_reads_total`, by where it ran.
+pub(crate) fn count_read(target: ReadTarget) {
+    metrics::counter!(READS_METRIC, "target" => target.as_str()).increment(1);
 }
 
 /// A read transaction on the replica.

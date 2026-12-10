@@ -22,29 +22,41 @@ mod filter;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
-use rustdrive_application::AppError;
 use rustdrive_application::ports::{
     SearchCursor, SearchIndex, SearchOrder, SearchOrderKey, SearchScope, SortValue,
 };
+use rustdrive_application::{AppError, UnitOfWork};
 use rustdrive_domain::{DriveId, FilterAst, Node, NodeId};
-use sqlx::{PgPool, Postgres, QueryBuilder};
+use sqlx::{Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use crate::Database;
 use crate::error::db_err;
 use crate::nodes::{COLUMNS, NodeRow, into_nodes};
+use crate::reads::ReadSource;
 
-/// Answers search candidates from the pool, outside any transaction.
+/// Answers search candidates outside the use case's transactions.
 #[derive(Debug, Clone)]
 pub struct PgSearchIndex {
-    pool: PgPool,
+    source: ReadSource,
 }
 
 impl PgSearchIndex {
+    /// Reads `db`'s pool directly.
     pub fn new(db: &Database) -> Self {
         Self {
-            pool: db.pool().clone(),
+            source: ReadSource::Pool(db.pool().clone()),
+        }
+    }
+
+    /// Reads in read transactions of `uow`: over a tenant's unit of work, behind the tenant
+    /// gate on the shard that holds the tenant (phase 8, T5).
+    pub fn over(uow: Arc<dyn UnitOfWork>) -> Self {
+        Self {
+            source: ReadSource::Uow(uow),
         }
     }
 }
@@ -66,11 +78,13 @@ impl SearchIndex for PgSearchIndex {
         push_statement(&mut qb, scope, filter, order, after)?;
         qb.push(" LIMIT ")
             .push_bind(i64::try_from(limit).unwrap_or(i64::MAX));
+        let mut conn = self.source.open().await?;
         let rows: Vec<NodeRow> = qb
             .build_query_as()
-            .fetch_all(&self.pool)
+            .fetch_all(conn.conn()?)
             .await
             .map_err(db_err)?;
+        conn.finish().await?;
         into_nodes(rows)
     }
 }
