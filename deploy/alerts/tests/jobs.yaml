@@ -1,5 +1,8 @@
 # promtool test rules: the dead-letter alert. Every worker reports the cluster-wide queue gauges,
 # so two workers report the same series and the alert fires once per kind.
+#
+# The alert reads a recording rule of another group, which promtool may evaluate one interval
+# later: a check right after the count changes waits one more interval.
 rule_files:
   - ../rules.yaml
 
@@ -19,7 +22,7 @@ tests:
       - eval_time: 15m
         alertname: RustdriveJobsDeadLettered
         exp_alerts: []
-      - eval_time: 21m
+      - eval_time: 22m
         alertname: RustdriveJobsDeadLettered
         exp_alerts:
           - exp_labels:
@@ -84,7 +87,7 @@ tests:
       - series: 'rustdrive_jobs_dead{kind="webhook.deliver", instance="worker-0"}'
         values: '1x30 _x10 2x20'
     alert_rule_test:
-      - eval_time: 42m
+      - eval_time: 43m
         alertname: RustdriveJobsDeadLettered
         exp_alerts:
           - exp_labels:
