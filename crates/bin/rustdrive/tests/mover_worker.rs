@@ -146,10 +146,11 @@ impl TwoShards {
         let deps = MoveDeps {
             directory: Arc::new(PgTenantDirectory::new(&self.catalog, ids.clone())),
             store: Arc::new(PgMoveStore::new(&self.catalog)),
-            control: Arc::new(PgShardMoveControl::new([
-                (s0(), self.s0.clone()),
-                (s1(), self.s1.clone()),
-            ])),
+            // The default backend (`postgres`): no relay, the outbox moves with the tenant.
+            control: Arc::new(
+                PgShardMoveControl::new([(s0(), self.s0.clone()), (s1(), self.s1.clone())])
+                    .without_outbox_relay(),
+            ),
             mover,
             clock: Arc::new(SystemClock),
             ids,
@@ -158,8 +159,8 @@ impl TwoShards {
     }
 
     /// Provisions `org` on `s0` through the use cases and records its placement; then chains
-    /// its audited events and delivers its relationship outbox, as a worker would, so a move
-    /// can drain.
+    /// its audited events, as a worker would, so a move can drain. Its relationship outbox
+    /// stays pending: without a graph nothing delivers it.
     async fn tenant(&self, org: &str) -> TenantId {
         let services = services(&self.s0);
         let provisioner = Provisioner::new(&services, KmsKeyId("test-master".into()));
@@ -279,8 +280,7 @@ fn services(db: &Database) -> Services {
     }
 }
 
-/// Chains every pending audited event of `db` and delivers its relationship outbox (no graph
-/// here, so a relay would only mark the entries delivered).
+/// Chains every pending audited event of `db`.
 async fn settle(db: &Database) {
     let writer = AuditWriter::new(
         Arc::new(PgAuditLog::new(db)),
@@ -297,13 +297,18 @@ async fn settle(db: &Database) {
         },
     );
     while writer.tick().await.unwrap().appended > 0 {}
-    sqlx::query(
-        "UPDATE relationship_outbox SET state = 'delivered', delivered_at = now()
-         WHERE state = 'pending'",
+}
+
+/// `tenant`'s pending relationship writes on `shard`, in commit order.
+async fn backlog(shards: &TwoShards, shard: &ShardId, tenant: TenantId) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT payload::text FROM relationship_outbox
+         WHERE tenant_id = $1 AND state = 'pending' ORDER BY id",
     )
-    .execute(db.pool())
+    .bind(tenant.as_uuid())
+    .fetch_all(shards.pool(shard))
     .await
-    .unwrap();
+    .unwrap()
 }
 
 /// A lock pool of its own on `url`, as each worker node has on the catalog.
@@ -404,6 +409,13 @@ async fn a_mover_killed_in_any_step_is_resumed_by_the_next_holder_of_the_singlet
         assert!(on_s1 > source_rows, "{killed_in}: {on_s1} > {source_rows}");
         let kept = shards.rows(copier.as_ref(), &s0(), tenant).await;
         assert_eq!(kept, source_rows, "{killed_in}: the source keeps its rows");
+        let carried = backlog(&shards, &s1(), tenant).await;
+        assert!(!carried.is_empty(), "{killed_in}: the outbox backlog moved");
+        assert_eq!(
+            carried,
+            backlog(&shards, &s0(), tenant).await,
+            "{killed_in}"
+        );
     }
 }
 
@@ -489,18 +501,16 @@ async fn draining_owner(shards: &TwoShards, id: MoveId, within: Duration) -> Str
     }
 }
 
-/// Marks `db`'s pending relationship outbox delivered, as a relay with a graph would.
-async fn deliver_outbox(db: Database) {
-    loop {
-        sqlx::query(
-            "UPDATE relationship_outbox SET state = 'delivered', delivered_at = now()
-             WHERE state = 'pending'",
-        )
-        .execute(db.pool())
-        .await
-        .unwrap();
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
+/// `tenant`'s outbox backlog moved to `s1` in commit order, starting with `pending` (the
+/// workers' backfill may have enqueued more before the fence).
+async fn assert_carried(shards: &TwoShards, tenant: TenantId, pending: &[String]) {
+    let carried = backlog(shards, &s1(), tenant).await;
+    assert_eq!(
+        carried,
+        backlog(shards, &s0(), tenant).await,
+        "carried over"
+    );
+    assert!(carried.starts_with(pending), "{carried:?}");
 }
 
 /// A job of `tenant` running on another worker for an hour: the move's drain waits for it.
@@ -551,8 +561,10 @@ async fn workers_run_the_mover_once_per_installation_and_purge_each_shard() {
         .await
         .unwrap();
 
-    // No graph is configured, so the workers' relay never delivers: stand in for one.
-    let relay = tokio::spawn(deliver_outbox(shards.s0.clone()));
+    // No graph is configured (the default backend): no relay delivers the provisioning's
+    // relationship writes, so the move must not wait for them; they move with the tenant.
+    let pending = backlog(&shards, &s0(), queued).await;
+    assert!(!pending.is_empty(), "provisioning enqueues relationships");
     let mut workers = [
         Worker::start(&shards, dir.path(), "worker-a"),
         Worker::start(&shards, dir.path(), "worker-b"),
@@ -566,6 +578,7 @@ async fn workers_run_the_mover_once_per_installation_and_purge_each_shard() {
         shards.placement(queued).await,
         ("s1".into(), 2, "active".into())
     );
+    assert_carried(&shards, queued, &pending).await;
     until(
         "the departed tenant's rows to be purged",
         within,
@@ -623,5 +636,4 @@ async fn workers_run_the_mover_once_per_installation_and_purge_each_shard() {
         ("s1".into(), 2, "active".into())
     );
     assert_eq!(shards.holders(&s0(), MoverTask::NAME).await, 1);
-    relay.abort();
 }

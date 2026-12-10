@@ -33,6 +33,9 @@ const GATE_LOCK: i32 = 0x5244_0005;
 #[derive(Debug, Clone)]
 pub struct PgShardMoveControl {
     shards: BTreeMap<ShardId, PgPool>,
+    /// The outbox relay delivers pending relationship writes (a graph is configured), so the
+    /// drain waits for them.
+    relay: bool,
 }
 
 impl PgShardMoveControl {
@@ -42,7 +45,16 @@ impl PgShardMoveControl {
                 .into_iter()
                 .map(|(id, db)| (id, db.pool().clone()))
                 .collect(),
+            relay: true,
         }
+    }
+
+    /// Without a graph (`authz.backend = "postgres"`) no relay delivers the outbox: the drain
+    /// does not wait for its pending entries, which the copy carries to the destination.
+    #[must_use]
+    pub fn without_outbox_relay(mut self) -> Self {
+        self.relay = false;
+        self
     }
 
     /// The pool of `shard`; 503 `shard_unavailable` for a shard this node has no connection to.
@@ -257,9 +269,10 @@ impl ShardMoveControl for PgShardMoveControl {
         tenant: TenantId,
     ) -> Result<DrainStatus, AppError> {
         // Unchained: audited events with no chain entry yet (the API role may not read
-        // `audit_pending`, 0101). Undispatched: only for a tenant with an active
-        // subscription, the events after the dispatcher's position (a dispatcher that never
-        // ran counts every event: it starts at the watermark and would skip them).
+        // `audit_pending`, 0101). Outbox: only where a relay delivers it. Undispatched: only
+        // for a tenant with an active subscription, the events after the dispatcher's
+        // position (a dispatcher that never ran counts every event: it starts at the watermark
+        // and would skip them).
         let (running_jobs, unchained, outbox, undispatched): (i64, i64, i64, i64) = sqlx::query_as(
             "SELECT
                    (SELECT count(*) FROM jobs WHERE tenant_id = $1 AND state = 'running'),
@@ -268,7 +281,7 @@ impl ShardMoveControl for PgShardMoveControl {
                       AND NOT EXISTS (SELECT 1 FROM audit_log a
                                       WHERE a.tenant_id = e.tenant_id AND a.event_seq = e.seq)),
                    (SELECT count(*) FROM relationship_outbox
-                    WHERE tenant_id = $1 AND state = 'pending'),
+                    WHERE $2 AND tenant_id = $1 AND state = 'pending'),
                    (SELECT count(*) FROM events e
                     WHERE e.tenant_id = $1 AND NOT e.moved_in
                       AND e.seq > coalesce(
@@ -277,6 +290,7 @@ impl ShardMoveControl for PgShardMoveControl {
                                   WHERE w.tenant_id = $1 AND w.status = 'active'))",
         )
         .bind(tenant.as_uuid())
+        .bind(self.relay)
         .fetch_one(self.pool(shard)?)
         .await
         .map_err(shard_err)?;

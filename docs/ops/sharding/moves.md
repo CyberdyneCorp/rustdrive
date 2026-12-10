@@ -58,7 +58,7 @@ move) wrote.
 | `planned` | The checks above, again | served by the source |
 | `preparing` | The destination records the tenant as `importing` at the next placement epoch | served by the source |
 | `fencing` | The source takes the tenant's gate lock exclusively (waiting up to 10 s for in-flight transactions, three tries), marks the tenant `fenced`, and the catalog placement becomes `moving` | reads only |
-| `draining` | Waits until the tenant has no running job, no audited event still to chain, no pending relationship write and, with an active webhook, no event still to dispatch; after `move.drain_timeout_seconds` from the fence, the move aborts | reads only |
+| `draining` | Waits until the tenant has no running job, no audited event still to chain, no pending relationship write (with `authz.backend = "pyloros"`; with `postgres` nothing delivers them, so the copy carries them to the destination in commit order) and, with an active webhook, no event still to dispatch; after `move.drain_timeout_seconds` from the fence, the move aborts | reads only |
 | `copying` | Copies every tenant table to the destination in foreign-key order, and advances the destination's sequences (event numbers among them) past the source's; checks the fence budget before each table | reads only |
 | `verifying` | Compares row counts and checksums of every table, and the audit chain heads, on both sides; any difference aborts; checks the fence budget before each table | reads only |
 | `cutting_over` | The destination becomes `active` and appends `tenant.moved` (from, to, epoch) to the tenant's events, the catalog placement switches to the destination at the new epoch, and the source marks the tenant `departed` | served by the destination |

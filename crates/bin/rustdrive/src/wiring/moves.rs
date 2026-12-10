@@ -24,8 +24,7 @@ use rustdrive_postgres::moves::{MoverShard, PgTenantMover};
 use rustdrive_postgres::{Database, DbSettings, PgSingletonLock};
 use secrecy::ExposeSecret;
 
-use crate::config::Config;
-use crate::config::MoveConfig;
+use crate::config::{AuthzBackend, Config, MoveConfig};
 use crate::wiring::postgres::NodeShards;
 use crate::worker::CatalogRuntime;
 
@@ -48,23 +47,9 @@ pub fn settings(config: &MoveConfig) -> MoveSettings {
     }
 }
 
-/// The catalog's pool: `database.catalog.url`, else shard `s0`'s database (single-database
-/// installations and the shard form without a catalog of its own).
+/// The catalog's pool, as every other role finds it ([`super::postgres::catalog`]).
 pub fn catalog(config: &Config) -> anyhow::Result<CatalogDb> {
-    let catalog = config.database.catalog_connection();
-    let url = if let Some(url) = catalog.url {
-        url.expose_secret().to_owned()
-    } else {
-        let shards = config.database.shard_connections()?;
-        let s0 = shards
-            .get(&ShardId::single())
-            .ok_or_else(|| anyhow!("database.catalog.url is not set and there is no shard s0"))?;
-        s0.url.expose_secret().to_owned()
-    };
-    Ok(CatalogDb::connect_lazy(&DbSettings {
-        url,
-        max_connections: catalog.max_connections,
-    })?)
+    super::postgres::catalog(config)
 }
 
 /// A small pool on every configured shard.
@@ -103,12 +88,22 @@ fn moves_over(
     let deps = MoveDeps {
         directory: Arc::new(PgTenantDirectory::new(catalog, ids.clone())),
         store: Arc::new(PgMoveStore::new(catalog)),
-        control: Arc::new(PgShardMoveControl::new(shards)),
+        control: Arc::new(control(config, shards)),
         mover,
         clock: Arc::new(SystemClock),
         ids,
     };
     TenantMoves::new(deps, settings(&config.moves))
+}
+
+/// The move's statements on `shards`. Without a graph no relay delivers the relationship
+/// outbox, so the drain does not wait for it and the copy carries its pending entries.
+fn control(config: &Config, shards: BTreeMap<ShardId, Database>) -> PgShardMoveControl {
+    let control = PgShardMoveControl::new(shards);
+    match config.authz.backend {
+        AuthzBackend::Pyloros => control,
+        AuthzBackend::Postgres => control.without_outbox_relay(),
+    }
 }
 
 /// A worker's moves (T11, T16, T18): the move use cases over the process's catalog pool and the
@@ -250,6 +245,35 @@ mod tests {
             tenant_mover(&config, &unknown).is_err(),
             "s9 is not configured"
         );
+    }
+
+    /// Only a relay with a graph to deliver to drains the outbox; without one (the default
+    /// backend) the drain does not wait for it (the copy carries the backlog).
+    #[tokio::test]
+    async fn the_drain_waits_for_the_outbox_only_with_a_relay() {
+        let mut config = sharded(&["s0", "s1"]);
+        let shards = shard_pools(&config).unwrap();
+        let postgres = format!("{:?}", control(&config, shards.clone()));
+        assert!(postgres.contains("relay: false"), "{postgres}");
+        config.authz.backend = AuthzBackend::Pyloros;
+        let pyloros = format!("{:?}", control(&config, shards));
+        assert!(pyloros.contains("relay: true"), "{pyloros}");
+    }
+
+    /// The CLI's moves find the catalog where the worker does: without `database.catalog.url`
+    /// and without a shard `s0`, in the first shard's database.
+    #[tokio::test]
+    async fn the_cli_finds_the_catalog_where_the_worker_does() {
+        let config = sharded(&["s1", "s2"]);
+        let url = |db: &CatalogDb| {
+            let options = db.pool().connect_options();
+            options.get_database().map(str::to_owned)
+        };
+        let cli = catalog(&config).unwrap();
+        let worker =
+            super::super::postgres::catalog_sized(&config, CATALOG_LOCK_CONNECTIONS).unwrap();
+        assert_eq!(url(&cli), Some("s1".into()));
+        assert_eq!(url(&cli), url(&worker));
     }
 
     fn sharded(ids: &[&str]) -> Config {
