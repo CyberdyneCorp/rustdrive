@@ -41,6 +41,8 @@ A move is refused before anything changes when:
 - the destination is the tenant's own shard, or either shard is not `active` in the catalog;
 - the shards' migration sets differ (migrate both first);
 - the tenant has an unfinished move (one move per tenant at a time);
+- the tenant left the destination less than `move.source_retention_hours` ago (its old rows,
+  the audit chain among them, stay there until then; move it back after the retention);
 - the estimated fenced time (the tenant's rows at 20,000 rows/s, three passes: copy, checksum
   on each side) exceeds `move.max_fenced_seconds` and `--force` is not given.
 
@@ -58,8 +60,8 @@ move) wrote.
 | `planned` | The checks above, again | served by the source |
 | `preparing` | The destination records the tenant as `importing` at the next placement epoch | served by the source |
 | `fencing` | The source takes the tenant's gate lock exclusively (waiting up to 10 s for in-flight transactions, three tries), marks the tenant `fenced`, and the catalog placement becomes `moving` | reads only |
-| `draining` | Waits until the tenant has no running job, no audited event still to chain, no pending relationship write and, with an active webhook, no event still to dispatch; after `move.drain_timeout_seconds` from the fence, the move aborts | reads only |
-| `copying` | Copies every tenant table to the destination in foreign-key order, and advances the destination's sequences (event numbers among them) past the source's; checks the fence budget before each table | reads only |
+| `draining` | Waits until the tenant has no running job, no audited event still to chain, no pending relationship write (only with `authz.backend = "pyloros"`, whose relay delivers them) and, with an active webhook, no event still to dispatch; after `move.drain_timeout_seconds` from the fence, the move aborts | reads only |
+| `copying` | Copies every tenant table to the destination in foreign-key order, and advances the destination's sequences (event numbers among them) past the source's; checks the fence budget before each table. The relationship outbox arrives in its order and is numbered by the destination: with `authz.backend = "postgres"` nothing delivers its pending entries, so they move with the tenant and a later switch to Pyloros delivers them from the destination | reads only |
 | `verifying` | Compares row counts and checksums of every table, and the audit chain heads, on both sides; any difference aborts; checks the fence budget before each table | reads only |
 | `cutting_over` | The destination becomes `active` and appends `tenant.moved` (from, to, epoch) to the tenant's events, the catalog placement switches to the destination at the new epoch, and the source marks the tenant `departed` | served by the destination |
 | `cleanup_pending` | The source rows stay, inert, for `move.source_retention_hours` | served by the destination |
@@ -108,10 +110,12 @@ and an abort is logged at `WARN` with its reason.
 `tests/sharding/move-cli.sh` runs the commands against a served installation of two shards
 (`deploy/compose.shards.yaml`: a catalog server, two shard servers and RustFS; the sharding
 workflow runs it): `migrate`, `catalog init` and `shard add s1` set it up; a tenant created
-through the API on `s0` with files and a webhook moves to `s1` while `move-status` is followed,
-then downloads its files with their SHA-256 from `s1` and gets a webhook delivery from there; a
-second tenant's move, held in `draining`, refuses its writes with `tenant_moving`, is aborted
-with `move-abort`, and the tenant is served by `s0` again.
+through the API on `s0` with files and a webhook moves to `s1` while `move-status` is followed
+(its pending relationship outbox entries arrive in order), then downloads its files with their
+SHA-256 from `s1` and gets a webhook delivery from there, each event once; a second tenant's
+move, held in `draining` by events the stopped worker has not dispatched, refuses its upload and
+its folder creation with 503 `tenant_moving` and `Retry-After`, is aborted with `move-abort`,
+and the tenant is served by `s0` again, with no row left on `s1`.
 
 ```sh
 docker compose -p rustdrive-shards -f deploy/compose.shards.yaml up -d --wait

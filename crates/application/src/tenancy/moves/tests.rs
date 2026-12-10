@@ -536,6 +536,8 @@ impl ShardMoveControl for FakeShards {
         match state.residency.get(&key).copied() {
             Some((Residency::Fenced | Residency::Departed, e)) if e == epoch => {
                 state.residency.insert(key, (Residency::Departed, epoch));
+                // The shard served the tenant and left it now: the retention starts here.
+                self.mover.set_residency(shard, tenant, Residency::Fenced);
                 self.mover.depart(shard, tenant);
                 Ok(())
             }
@@ -1172,6 +1174,91 @@ async fn a_drain_that_finishes_lets_the_copy_start() {
 }
 
 #[tokio::test]
+async fn pending_outbox_entries_hold_the_drain_only_when_a_relay_delivers_them() {
+    let world = World::new();
+    let pending = DrainStatus {
+        pending_outbox: 4,
+        ..DrainStatus::default()
+    };
+    world
+        .shards
+        .lock()
+        .drain
+        .insert((s0(), world.tenant), pending);
+    let without_relay = MoveSettings {
+        outbox_relay: false,
+        ..settings()
+    };
+    let moves = world.moves_with(world.mover.clone(), without_relay);
+    let started = moves.start(&world.org, &s1(), false, "op").await.unwrap();
+    let rested = moves
+        .mover("a")
+        .drive(Some(started.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rested.step, MoveStep::CleanupPending, "{:?}", rested.error);
+    world.assert_moved().await;
+
+    // With a relay the same entries hold the move until the drain timeout.
+    let (other, org) = world.add_tenant(0xb, "org-b");
+    world.shards.lock().drain.insert((s0(), other), pending);
+    let started = world.moves.start(&org, &s1(), false, "op").await.unwrap();
+    let a = world.node("a");
+    let claimed = a.claim(Some(started.id)).await.unwrap().unwrap();
+    let draining = world.step_until(&a, claimed, MoveStep::Draining).await;
+    assert!(matches!(
+        a.step(&draining).await.unwrap(),
+        Progress::Wait(_)
+    ));
+    world.clock.advance(settings().drain_timeout);
+    let aborted = a.drive(Some(started.id)).await.unwrap().unwrap();
+    assert_eq!(aborted.step, MoveStep::Aborted);
+    let error = aborted.error.unwrap();
+    assert!(error.contains("4 pending outbox entries"), "{error}");
+}
+
+#[tokio::test]
+async fn a_move_back_within_the_retention_is_refused_before_the_fence() {
+    let world = World::new();
+    let first = world.start().await;
+    world
+        .node("a")
+        .drive(Some(first.id))
+        .await
+        .unwrap()
+        .unwrap();
+    world.clock.advance(settings().source_retention);
+    world.node("a").drive(Some(first.id)).await.unwrap();
+    let calls = world.mover.calls().len();
+
+    // The shard's own departure time counts, not the move's: `s0` keeps the tenant's rows
+    // until its retention ends.
+    let err = world
+        .moves
+        .start(&world.org, &s0(), false, "operator")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict);
+    assert!(err.detail().contains("cannot move back yet"), "{err:?}");
+    assert_eq!(
+        world.shards.residency_of(&s1(), world.tenant),
+        Some((Residency::Active, PlacementEpoch(2))),
+        "nothing fenced"
+    );
+    assert_eq!(world.mover.calls().len(), calls, "nothing copied");
+
+    world.mover.pass_time(settings().source_retention);
+    let back = world
+        .moves
+        .start(&world.org, &s0(), false, "operator")
+        .await
+        .unwrap();
+    let rested = world.node("a").drive(Some(back.id)).await.unwrap().unwrap();
+    assert_eq!(rested.step, MoveStep::CleanupPending);
+}
+
+#[tokio::test]
 async fn a_fence_lock_never_granted_aborts() {
     let world = World::new();
     world.shards.lock().busy_locks.insert(s0(), 3);
@@ -1424,6 +1511,8 @@ async fn a_moved_tenant_can_move_back() {
         .await
         .unwrap()
         .unwrap();
+    // `s0` keeps the tenant's rows for the retention after it left.
+    world.mover.pass_time(settings().source_retention);
     let back = world
         .moves
         .start(&world.org, &s0(), false, "operator")
@@ -1514,6 +1603,10 @@ impl TenantMover for SlowCopy {
 
     async fn advance_sequences(&self, from: &ShardId, to: &ShardId) -> Result<(), AppError> {
         self.inner.advance_sequences(from, to).await
+    }
+
+    async fn may_receive(&self, shard: &ShardId, tenant: TenantId) -> Result<bool, AppError> {
+        self.inner.may_receive(shard, tenant).await
     }
 
     async fn departed(&self, shard: &ShardId) -> Result<Vec<TenantId>, AppError> {

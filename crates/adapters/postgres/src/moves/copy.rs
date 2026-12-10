@@ -126,6 +126,11 @@ async fn plan(
             entry.table
         )));
     }
+    // A renumbered column is left to the destination's identity.
+    let columns = columns
+        .into_iter()
+        .filter(|(name, _)| entry.renumbered() != Some(name.as_str()))
+        .collect();
     Ok(Plan { entry, columns })
 }
 

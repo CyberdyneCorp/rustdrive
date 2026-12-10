@@ -115,6 +115,10 @@ impl TenantMover for PgTenantMover {
         sequences::advance(&self.shard(from)?.api, &self.shard(to)?.api).await
     }
 
+    async fn may_receive(&self, shard: &ShardId, tenant: TenantId) -> Result<bool, AppError> {
+        purge::may_receive(&self.shard(shard)?.api, tenant, self.retention).await
+    }
+
     async fn departed(&self, shard: &ShardId) -> Result<Vec<TenantId>, AppError> {
         purge::departed(&self.shard(shard)?.api, self.retention).await
     }

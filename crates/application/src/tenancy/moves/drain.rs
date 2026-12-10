@@ -4,13 +4,21 @@
 //! not delivered, and events the webhook dispatcher has not passed (the drain tasks keep
 //! working for a fenced tenant, T5). The wait is bounded by `move.drain_timeout_seconds` from
 //! the fence; past it the move aborts and the tenant gets its writes back.
+//!
+//! Pending outbox entries count only when a relay delivers them ([`MoveSettings::outbox_relay`]):
+//! without one they would never drain, and the copy carries them over in order instead.
+//!
+//! [`MoveSettings::outbox_relay`]: super::MoveSettings::outbox_relay
 
 use super::machine::{Ctx, Outcome, StepError};
 use crate::ports::tenant_moves::{MoveStep, StepChange, TenantMove};
 
 pub(super) async fn drain(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     ctx.hold(m).await?;
-    let status = ctx.deps.control.drain_status(&m.from, m.tenant).await?;
+    let mut status = ctx.deps.control.drain_status(&m.from, m.tenant).await?;
+    if !ctx.settings.outbox_relay {
+        status.pending_outbox = 0;
+    }
     if status.is_drained() {
         return Ok(Outcome::To(StepChange::to(MoveStep::Copying)));
     }

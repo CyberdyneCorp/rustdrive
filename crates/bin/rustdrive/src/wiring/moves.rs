@@ -20,8 +20,7 @@ use rustdrive_postgres::moves::{MoverShard, PgTenantMover};
 use rustdrive_postgres::{Database, DbSettings};
 use secrecy::ExposeSecret;
 
-use crate::config::Config;
-use crate::config::MoveConfig;
+use crate::config::{AuthzBackend, Config, MoveConfig};
 
 /// Connections per shard a move uses: its own statements and the copy's (one at a time).
 const SHARD_CONNECTIONS: u32 = 4;
@@ -32,13 +31,17 @@ const SHARD_CONNECTIONS: u32 = 4;
 )]
 pub const MOVER_INTERVAL: Duration = Duration::from_secs(5);
 
-/// The move settings of `move.*`.
-pub fn settings(config: &MoveConfig) -> MoveSettings {
+/// The move settings of `move.*`. The drain waits for pending relationship outbox entries
+/// only when a relay delivers them (`authz.backend = "pyloros"`, [`super::outbox::register`]);
+/// otherwise the copy carries them over.
+pub fn settings(config: &Config) -> MoveSettings {
+    let moves: &MoveConfig = &config.moves;
     MoveSettings {
-        max_fenced: Duration::from_secs(config.max_fenced_seconds),
-        drain_timeout: Duration::from_secs(config.drain_timeout_seconds),
-        source_retention: Duration::from_hours(config.source_retention_hours),
-        batch_rows: config.copy_batch_rows,
+        max_fenced: Duration::from_secs(moves.max_fenced_seconds),
+        drain_timeout: Duration::from_secs(moves.drain_timeout_seconds),
+        source_retention: Duration::from_hours(moves.source_retention_hours),
+        batch_rows: moves.copy_batch_rows,
+        outbox_relay: config.authz.backend == AuthzBackend::Pyloros,
         ..MoveSettings::default()
     }
 }
@@ -93,7 +96,7 @@ pub fn tenant_moves(config: &Config) -> anyhow::Result<TenantMoves> {
         clock: Arc::new(SystemClock),
         ids,
     };
-    Ok(TenantMoves::new(deps, settings(&config.moves)))
+    Ok(TenantMoves::new(deps, settings(config)))
 }
 
 /// The copy over `shards` (their API pools), with a pool on each shard's audit writer
@@ -141,12 +144,15 @@ mod tests {
 
     #[test]
     fn the_settings_follow_move_config() {
-        let config = MoveConfig {
-            max_fenced_seconds: 30,
-            drain_timeout_seconds: 7,
-            source_retention_hours: 2,
-            copy_batch_rows: 500,
-            ..MoveConfig::default()
+        let config = Config {
+            moves: MoveConfig {
+                max_fenced_seconds: 30,
+                drain_timeout_seconds: 7,
+                source_retention_hours: 2,
+                copy_batch_rows: 500,
+                ..MoveConfig::default()
+            },
+            ..Config::default()
         };
         let settings = settings(&config);
         assert_eq!(settings.max_fenced, Duration::from_secs(30));
@@ -154,6 +160,14 @@ mod tests {
         assert_eq!(settings.source_retention, Duration::from_hours(2));
         assert_eq!(settings.batch_rows, 500);
         assert_eq!(settings.retry_after, MoveSettings::default().retry_after);
+    }
+
+    #[test]
+    fn the_drain_waits_for_the_outbox_only_with_a_relay() {
+        let mut config = Config::default();
+        assert!(!settings(&config).outbox_relay, "authz.backend = postgres");
+        config.authz.backend = AuthzBackend::Pyloros;
+        assert!(settings(&config).outbox_relay);
     }
 
     /// The CLI's moves copy through `PgTenantMover`: a manifest, and a shard each (no

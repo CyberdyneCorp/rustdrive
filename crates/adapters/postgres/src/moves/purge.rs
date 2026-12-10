@@ -45,6 +45,23 @@ pub(super) async fn departed(
     Ok(ids.into_iter().map(TenantId::from_uuid).collect())
 }
 
+/// No residency of `tenant` on the shard, or one the departed purge may delete.
+pub(super) async fn may_receive(
+    pool: &PgPool,
+    tenant: TenantId,
+    retention: Duration,
+) -> Result<bool, AppError> {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM tenant_residency WHERE tenant_id = $1)
+                OR rustdrive_departed_purgeable($1, make_interval(secs => $2))",
+    )
+    .bind(tenant.as_uuid())
+    .bind(retention.as_secs_f64())
+    .fetch_one(pool)
+    .await
+    .map_err(shard_err)
+}
+
 pub(super) async fn purge(
     pool: &PgPool,
     tenant: TenantId,

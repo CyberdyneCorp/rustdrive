@@ -28,9 +28,15 @@ pub enum Rule {
     CopyAudit,
     /// `credit_ledger`: copied with its identity values, then the identity is advanced.
     CopyIdentity,
+    /// `relationship_outbox`: copied without its identity column, in identity order; the
+    /// destination numbers the rows anew, so the tenant's entries keep their delivery order
+    /// and no number can collide with another tenant's there. With an outbox relay the drain
+    /// step waits until no entry is pending; without one (`authz.backend = "postgres"`)
+    /// nothing delivers them, so the pending entries move with the tenant and a later switch
+    /// to the graph delivers them from the destination.
+    CopyRenumbered,
     /// Must be empty for the tenant before the copy (the move's drain step) and is not
-    /// copied: `audit_pending`, and the pending `relationship_outbox` entries (its delivered
-    /// history stays behind).
+    /// copied: `audit_pending`.
     Drain,
     /// Shard-local evidence that does not move with the tenant (`blob_orphan_sightings`).
     Skip,
@@ -86,8 +92,17 @@ impl Entry {
     pub fn copied(&self) -> bool {
         matches!(
             self.rule,
-            Rule::Copy | Rule::CopyEvents | Rule::CopyAudit | Rule::CopyIdentity
+            Rule::Copy
+                | Rule::CopyEvents
+                | Rule::CopyAudit
+                | Rule::CopyIdentity
+                | Rule::CopyRenumbered
         )
+    }
+
+    /// The column a copy leaves for the destination to number ([`Rule::CopyRenumbered`]).
+    pub fn renumbered(&self) -> Option<&'static str> {
+        (self.rule == Rule::CopyRenumbered).then_some("id")
     }
 
     /// Rows go through the destination's audit role.
@@ -96,17 +111,20 @@ impl Entry {
     }
 
     /// The order the source streams rows in: chain order for the audit log, so each entry
-    /// arrives after the one it links to.
+    /// arrives after the one it links to; identity order for a renumbered table, so the
+    /// destination's numbers keep it.
     pub fn order_by(&self) -> Option<&'static str> {
-        (self.table == "audit_log").then_some("seq")
+        (self.table == "audit_log")
+            .then_some("seq")
+            .or_else(|| self.renumbered())
     }
 
-    /// Copied columns the checksum leaves out: the destination sets them on import.
+    /// Columns the checksum leaves out: the destination sets them on import.
     pub fn checksum_skips(&self) -> &'static [&'static str] {
-        if self.rule == Rule::CopyEvents {
-            &["moved_in"]
-        } else {
-            &[]
+        match self.rule {
+            Rule::CopyEvents => &["moved_in"],
+            Rule::CopyRenumbered => &["id"],
+            _ => &[],
         }
     }
 }
@@ -192,7 +210,7 @@ pub const MANIFEST: &[Entry] = &[
     copy("audit_anchors"),
     copy("audit_verify_progress"),
     entry("audit_pending", Rule::Drain, Purge::Audit),
-    entry("relationship_outbox", Rule::Drain, Purge::Rows),
+    entry("relationship_outbox", Rule::CopyRenumbered, Purge::Rows),
     entry("blob_orphan_sightings", Rule::Skip, Purge::Rows),
     entry("tenant_residency", Rule::None, Purge::Never),
     entry("webhook_dispatch_state", Rule::None, Purge::Never),
@@ -279,9 +297,11 @@ pub async fn check(pool: &PgPool) -> Result<Vec<String>, AppError> {
 /// A copied column drawing from a sequence the move does not advance: the moved tenant's next
 /// number on the destination could repeat one it brought along.
 fn sequence_problem(table: &str, column: &str) -> Option<String> {
-    let copied = entry_of(table).is_some_and(Entry::copied);
+    let entry = entry_of(table);
+    let copied = entry.is_some_and(Entry::copied);
+    let renumbered = entry.and_then(Entry::renumbered) == Some(column);
     let advanced = super::sequences::ADVANCED.contains(&(table, column));
-    (copied && !advanced)
+    (copied && !advanced && !renumbered)
         .then(|| format!("column {table}.{column} draws from a sequence the move does not advance"))
 }
 
@@ -350,7 +370,7 @@ mod tests {
     fn tenants_come_first_and_only_tenant_rows_are_copied() {
         let copied = copied_tables();
         assert_eq!(copied.first().map(String::as_str), Some("tenants"));
-        for skipped in ["audit_pending", "relationship_outbox", "tenant_residency"] {
+        for skipped in ["audit_pending", "tenant_residency", "blob_orphan_sightings"] {
             assert!(!copied.iter().any(|t| t == skipped), "{skipped}");
         }
         assert_eq!(entry_of("tenants").map(Entry::key), Some("id"));
@@ -377,12 +397,24 @@ mod tests {
     }
 
     #[test]
+    fn the_outbox_is_copied_in_order_and_renumbered() {
+        let outbox = entry_of("relationship_outbox").unwrap();
+        assert!(outbox.copied());
+        assert_eq!(outbox.renumbered(), Some("id"));
+        assert_eq!(outbox.order_by(), Some("id"));
+        assert_eq!(outbox.checksum_skips(), ["id"]);
+        let nodes = entry_of("nodes").unwrap();
+        assert_eq!((nodes.renumbered(), nodes.order_by()), (None, None));
+        assert_eq!(entry_of("audit_log").unwrap().order_by(), Some("seq"));
+    }
+
+    #[test]
     fn only_advanced_sequences_of_copied_tables_pass() {
         assert_eq!(sequence_problem("events", "seq"), None);
         assert_eq!(
             sequence_problem("relationship_outbox", "id"),
             None,
-            "not copied"
+            "renumbered by the destination"
         );
         assert!(sequence_problem("labels", "rank").is_some());
     }

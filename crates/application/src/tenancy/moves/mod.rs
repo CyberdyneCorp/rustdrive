@@ -79,6 +79,10 @@ pub struct MoveSettings {
     /// How long a move whose step failed (a cut-over or an abort that keeps failing, say on
     /// an unreachable shard) waits before it is claimable again.
     pub retry_after: Duration,
+    /// An outbox relay delivers the relationship outbox (`authz.backend = "pyloros"`): the
+    /// drain waits for the tenant's pending entries. Without one nothing would ever deliver
+    /// them, so the drain leaves them to the copy, which carries them over in order.
+    pub outbox_relay: bool,
 }
 
 impl Default for MoveSettings {
@@ -93,6 +97,7 @@ impl Default for MoveSettings {
             fence_attempts: 3,
             poll: Duration::from_secs(1),
             retry_after: Duration::from_secs(30),
+            outbox_relay: true,
         }
     }
 }

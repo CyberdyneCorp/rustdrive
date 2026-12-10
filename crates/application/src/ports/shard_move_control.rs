@@ -34,7 +34,8 @@ pub struct DrainStatus {
     pub running_jobs: u64,
     /// Audited events of the tenant the audit writer has not chained yet.
     pub unchained_events: u64,
-    /// Relationship outbox entries of the tenant not delivered to the graph yet.
+    /// Relationship outbox entries of the tenant not delivered to the graph yet (the move
+    /// waits for them only when a relay delivers them; otherwise the copy carries them).
     pub pending_outbox: u64,
     /// Events of a tenant with active webhook subscriptions that the dispatcher has not
     /// passed yet.

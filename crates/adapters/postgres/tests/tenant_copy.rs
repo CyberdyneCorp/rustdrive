@@ -218,6 +218,57 @@ async fn the_destination_numbers_past_every_copied_value() {
     assert!(next_id > ledger_max, "{next_id} > {ledger_max}");
 }
 
+/// `(id, payload)` of `tenant`'s relationship outbox entries on `db`, in id order.
+async fn outbox(db: &Database, tenant: TenantId) -> Vec<(i64, String, String)> {
+    sqlx::query_as(
+        "SELECT id, payload::text, state FROM relationship_outbox
+         WHERE tenant_id = $1 ORDER BY id",
+    )
+    .bind(tenant.as_uuid())
+    .fetch_all(db.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_outbox_arrives_in_order_numbered_by_the_destination() {
+    let Some(shards) = shards().await else { return };
+    let (s0, s1) = (&shards.s0, &shards.s1);
+    // Tenant 3's entries hold `s1`'s first numbers, which tenant 1's carry on `s0`.
+    let resident = outbox(s1, tenant(3)).await;
+    let source = outbox(s0, tenant(1)).await;
+    assert!(
+        source
+            .iter()
+            .any(|(id, ..)| resident.iter().any(|r| r.0 == *id))
+    );
+
+    copy_all(&shards).await;
+
+    let copied = outbox(s1, tenant(1)).await;
+    let rows = |entries: &[(i64, String, String)]| -> Vec<(String, String)> {
+        entries
+            .iter()
+            .map(|(_, p, s)| (p.clone(), s.clone()))
+            .collect()
+    };
+    assert_eq!(
+        rows(&copied),
+        rows(&source),
+        "every entry, pending ones in order"
+    );
+    let resident_max = resident.iter().map(|r| r.0).max().unwrap();
+    assert!(
+        copied.iter().all(|(id, ..)| *id > resident_max),
+        "{copied:?}"
+    );
+    assert_eq!(outbox(s1, tenant(3)).await, resident, "the resident's stay");
+    assert_eq!(
+        mismatches(&shards.mover, tenant(1)).await,
+        Vec::<String>::new()
+    );
+}
+
 #[tokio::test]
 async fn a_tampered_row_and_a_missing_audit_entry_fail_their_tables() {
     let Some(shards) = shards().await else { return };
@@ -339,7 +390,7 @@ async fn a_copy_needs_a_fenced_source_an_importing_destination_and_equal_schemas
         ErrorCode::Conflict
     );
 
-    for table in ["audit_pending", "tenant_residency", "relationship_outbox"] {
+    for table in ["audit_pending", "tenant_residency", "blob_orphan_sightings"] {
         assert_eq!(
             copy(table).await.unwrap_err().code(),
             ErrorCode::InvalidRequest
@@ -438,6 +489,10 @@ async fn a_tenant_cannot_move_back_within_the_retention() {
         assert_eq!(sqlstate(&mut api, &sql).await, None, "{state}");
     }
 
+    // A move asks first, before it fences anything; a shard without the tenant may receive it.
+    let mover = &shards.mover;
+    assert!(!mover.may_receive(&shard("s0"), tenant(1)).await.unwrap());
+    assert!(mover.may_receive(&shard("s1"), tenant(2)).await.unwrap());
     // Copying it back would delete the chain `s0` must keep for the retention.
     let back = shards
         .mover
@@ -549,6 +604,12 @@ async fn purge_all(mover: &dyn TenantMover, shard: &ShardId) {
     {}
 }
 
+/// Whether `shard` may receive tenant 1 is `want`.
+async fn expect_receive(mover: &dyn TenantMover, shard: &ShardId, want: bool, why: &str) {
+    let got = mover.may_receive(shard, tenant(1)).await.unwrap();
+    assert_eq!(got, want, "{shard}: {why}");
+}
+
 /// The contract both movers keep.
 async fn contract(world: &dyn World) {
     copy_contract(world).await;
@@ -589,6 +650,7 @@ async fn abort_contract(world: &dyn World) {
     let fenced = mover.purge_departed(&s0, t, 10).await;
     assert_eq!(fenced.unwrap_err().code(), ErrorCode::Conflict);
     world.set("s1", Residency::Departed).await;
+    expect_receive(mover, &s1, true, "never served there").await;
     assert_eq!(mover.departed(&s1).await.unwrap(), [t]);
     purge_all(mover, &s1).await;
     assert_eq!(mover.checksum(&s1, t, "tenants").await.unwrap().rows, 0);
@@ -598,12 +660,15 @@ async fn abort_contract(world: &dyn World) {
 async fn source_contract(world: &dyn World) {
     let (s0, t) = (shard("s0"), tenant(1));
     let mover = world.mover();
+    expect_receive(mover, &s0, false, "fenced there").await;
     world.set("s0", Residency::Departed).await;
     let early = mover.purge_departed(&s0, t, 10).await;
     assert_eq!(early.unwrap_err().code(), ErrorCode::Conflict);
     assert_eq!(mover.departed(&s0).await.unwrap(), Vec::<TenantId>::new());
+    expect_receive(mover, &s0, false, "left a moment ago").await;
     world.age("s0", RETENTION).await;
     assert_eq!(mover.departed(&s0).await.unwrap(), [t]);
+    expect_receive(mover, &s0, true, "left a retention ago").await;
     purge_all(mover, &s0).await;
     assert_eq!(mover.checksum(&s0, t, "tenants").await.unwrap().rows, 0);
 }

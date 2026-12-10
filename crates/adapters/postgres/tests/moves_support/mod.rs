@@ -459,6 +459,10 @@ BEGIN
     INSERT INTO audit_verify_progress (tenant_id, status) VALUES (t, 'ok');
     INSERT INTO relationship_outbox (tenant_id, payload, state, delivered_at, objects)
     VALUES (t, '{}', 'delivered', now(), '{drive:x}');
+    -- Pending entries (nothing delivers them without a graph), in their delivery order.
+    INSERT INTO relationship_outbox (tenant_id, payload, objects)
+    VALUES (t, '{"n": 1}', '{drive:x}'), (t, '{"n": 2}', '{drive:x}'),
+           (t, '{"n": 3}', '{drive:x}');
     INSERT INTO blob_orphan_sightings (tenant_id, object_key, first_seen_at, last_seen_at)
     VALUES (t, 't/' || tag || '/stray', now(), now());
 END
