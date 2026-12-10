@@ -55,6 +55,7 @@ pub(super) struct Store {
     leases: Mutex<Leases>,
     /// The next `advance` fails, as if the node died after the step's writes.
     fail_next_advance: Mutex<bool>,
+    fail_next_step_change: Mutex<bool>,
 }
 
 pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -69,6 +70,7 @@ impl Store {
             moves: Mutex::default(),
             leases: Mutex::default(),
             fail_next_advance: Mutex::new(false),
+            fail_next_step_change: Mutex::new(false),
         }
     }
 
@@ -78,6 +80,11 @@ impl Store {
 
     pub(super) fn fail_next_advance(&self) {
         *locked(&self.fail_next_advance) = true;
+    }
+
+    /// Fails the next record of a step's end (not one recorded within a step).
+    pub(super) fn fail_next_step_change(&self) {
+        *locked(&self.fail_next_step_change) = true;
     }
 
     fn holds(&self, id: MoveId, owner: &str) -> bool {
@@ -191,7 +198,10 @@ impl MoveStore for Store {
         from: MoveStep,
         change: &StepChange,
     ) -> Result<Option<TenantMove>, AppError> {
-        if std::mem::take(&mut *locked(&self.fail_next_advance)) {
+        let step_change = change.step.is_some_and(|step| step != from);
+        if std::mem::take(&mut *locked(&self.fail_next_advance))
+            || (step_change && std::mem::take(&mut *locked(&self.fail_next_step_change)))
+        {
             return Err(AppError::unavailable("the catalog is unavailable"));
         }
         if !self.holds(id, owner) {

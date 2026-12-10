@@ -350,6 +350,9 @@ pub(super) struct Replication {
     /// When `preparing` created the replication (unix seconds): `move.online.max_sync_hours`
     /// counts from here.
     pub since: Option<i64>,
+    /// When the current fence attempt started, recorded in `fencing` before the fence is
+    /// taken (L16): `fenced_at` counts from here.
+    pub fence_started: Option<Timestamp>,
     /// The current fence's marker, once emitted (L8).
     pub marker: Option<Lsn>,
     /// `quiescing` already gave the running jobs a second chance.
@@ -373,6 +376,10 @@ impl Replication {
                 .and_then(Value::as_u64)
                 .and_then(|oid| u32::try_from(oid).ok()),
             since: value.get("since").and_then(Value::as_i64),
+            fence_started: value
+                .get("fence_started_ms")
+                .and_then(Value::as_i64)
+                .and_then(from_unix_ms),
             marker: text("marker").and_then(Lsn::parse),
             quiesce_retried: value
                 .get("quiesce_retried")
@@ -388,12 +395,23 @@ impl Replication {
             "name": self.name,
             "subscription_oid": self.subscription_oid,
             "since": self.since,
+            "fence_started_ms": self.fence_started.map(unix_ms),
             "marker": self.marker.map(|lsn| lsn.to_string()),
             "quiesce_retried": self.quiesce_retried,
             "pass1": self.pass1.to_value(),
             "snapshot": self.snapshot.as_ref().map(post_verify::Snapshot::to_value),
         })
     }
+}
+
+/// `at` in whole milliseconds since the epoch (rounded down, so a budget counted from it is
+/// never longer).
+fn unix_ms(at: Timestamp) -> i64 {
+    i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000)).unwrap_or(i64::MAX)
+}
+
+fn from_unix_ms(ms: i64) -> Option<Timestamp> {
+    Timestamp::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
 }
 
 /// Why replication `progress` must abort the move (L7, L10): an apply or sync error, a

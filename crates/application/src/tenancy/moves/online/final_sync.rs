@@ -30,10 +30,47 @@ use crate::tenancy::moves::abort;
 use crate::tenancy::moves::machine::{Ctx, FENCE_ATTEMPTS, Outcome, StepError};
 
 /// `fencing`: up to `fence_lock_attempts` waits of `fence_lock_timeout` for the gate lock.
+///
+/// The attempt's start is recorded first (`replication.fence_started`), and the fence budget
+/// counts from it: a node that dies fenced, before `draining` is recorded, leaves the next
+/// node the time already spent fenced, so that node unfences once the budget is spent instead
+/// of starting it over.
 pub(super) async fn fence(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
+    let mut state = Replication::of(m);
+    let Some(started) = state.fence_started else {
+        state.fence_started = Some(ctx.now());
+        return Ok(Outcome::To(StepChange {
+            replication: Some(state.to_value()),
+            ..StepChange::default()
+        }));
+    };
     let online = &ctx.settings.online;
     let attempt = m.fence_attempts + 1;
-    let mut fenced = false;
+    if !take_fence(ctx, m).await? {
+        // A node that died in this step may have fenced the tenant: give its writes back
+        // (nothing to do otherwise; the gate does not lock the residency row).
+        abort::restore_source(ctx, m).await?;
+        let reason = format!(
+            "the fence lock was not granted in {} waits of {} ms",
+            online.fence_lock_attempts,
+            online.fence_lock_timeout.as_millis()
+        );
+        return retry_or_abort(ctx, m, attempt, &reason).await;
+    }
+    ctx.set_placement(m, &m.from, m.from_epoch, PlacementState::Moving)
+        .await?;
+    state.fence_started = None;
+    Ok(Outcome::To(StepChange {
+        fenced_at: Some(started),
+        fence_attempts: Some(attempt),
+        replication: Some(state.to_value()),
+        ..StepChange::to(MoveStep::Draining)
+    }))
+}
+
+/// Fences the tenant on its source; `false` when the gate lock was not granted in time.
+async fn take_fence(ctx: &Ctx<'_>, m: &TenantMove) -> Result<bool, StepError> {
+    let online = &ctx.settings.online;
     for _ in 0..online.fence_lock_attempts.max(1) {
         let lease = ctx.lease(m);
         let tried = ctx
@@ -47,26 +84,11 @@ pub(super) async fn fence(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, Step
                 &lease,
             )
             .await;
-        fenced = lease.check(tried)?;
-        if fenced {
-            break;
+        if lease.check(tried)? {
+            return Ok(true);
         }
     }
-    if !fenced {
-        let reason = format!(
-            "the fence lock was not granted in {} waits of {} ms",
-            online.fence_lock_attempts,
-            online.fence_lock_timeout.as_millis()
-        );
-        return retry_or_abort(ctx, m, attempt, &reason).await;
-    }
-    ctx.set_placement(m, &m.from, m.from_epoch, PlacementState::Moving)
-        .await?;
-    Ok(Outcome::To(StepChange {
-        fenced_at: Some(ctx.now()),
-        fence_attempts: Some(attempt),
-        ..StepChange::to(MoveStep::Draining)
-    }))
+    Ok(false)
 }
 
 /// `draining`: nothing of the tenant still running or queued on the source.
@@ -188,7 +210,8 @@ async fn retry_or_abort(
     back_to_catching_up(ctx, m, attempt, false).await
 }
 
-/// Claims resumed, the marker forgotten, the move back in `catching_up`.
+/// Claims resumed, the marker and the attempt's start forgotten, the move back in
+/// `catching_up`.
 async fn back_to_catching_up(
     ctx: &Ctx<'_>,
     m: &TenantMove,
@@ -198,6 +221,7 @@ async fn back_to_catching_up(
     super::resume_claims(ctx, m).await?;
     let state = Replication {
         marker: None,
+        fence_started: None,
         ..Replication::of(m)
     };
     Ok(Outcome::To(StepChange {

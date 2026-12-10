@@ -18,9 +18,11 @@
 //!   events keep their numbers (`moved_in`) and the next one follows them, the writes were
 //!   refused as `tenant_moving` for under 2 s, the departed source refuses the writer, and
 //!   neither database keeps a replication object of the move;
-//! - task 3.1: a mover killed in each online step (its lease dropped after the step's writes,
-//!   before their record, as phase 8's mover tests kill it) is resumed by another node, on
-//!   connections of its own, which repeats the step and finishes the move;
+//! - task 3.1: a mover killed in each online step (its lease dropped at the step's first
+//!   record, and at the record that ends it, as phase 8's mover tests kill it) is resumed by
+//!   another node, on connections of its own, which repeats the step and finishes the move;
+//!   killed fenced and resumed after `move.online.max_fence_seconds`, the next node counts the
+//!   time already spent fenced and unfences before fencing again;
 //! - task 3.2: a subscriber lagging over `fence_max_lag_bytes` keeps the move in
 //!   `catching_up` without fencing; a job of the tenant still running keeps it in
 //!   `quiescing`, its claims paused, without refusing a write; a fence lock not granted in
@@ -810,25 +812,43 @@ async fn finish(moves: &TenantMoves, store: &PgMoveStore, owner: &str, id: MoveI
     rested
 }
 
-/// The catalog's move store, killing its node at the first record of step `at`: the lease is
-/// dropped mid-step (expired in the catalog) after the step's writes and before its record,
-/// as a node that dies there leaves the move.
+/// Which record of a step a [`Killing`] store kills its node at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KillPoint {
+    /// The step's first record: one it makes within the step when it makes one (`fencing`'s
+    /// start, `final_sync`'s marker, pass 1's progress in `catching_up`), else its end.
+    First,
+    /// The record that ends the step, after every write of it.
+    Leaving,
+}
+
+/// The catalog's move store, killing its node at a record of step `at`: the lease is dropped
+/// mid-step (expired in the catalog) after the writes before that record and before the
+/// record itself, as a node that dies there leaves the move.
 #[derive(Debug)]
 struct Killing {
     inner: PgMoveStore,
     catalog: PgPool,
     at: MoveStep,
+    point: KillPoint,
     killed: AtomicBool,
 }
 
 impl Killing {
-    fn new(shards: &Shards, at: MoveStep) -> Self {
+    fn new(shards: &Shards, at: MoveStep, point: KillPoint) -> Self {
         Self {
             inner: PgMoveStore::new(&shards.catalog),
             catalog: shards.s0.pool().clone(),
             at,
+            point,
             killed: AtomicBool::new(false),
         }
+    }
+
+    /// Whether recording `change` from step `from` is where the node dies.
+    fn kills_at(&self, from: MoveStep, change: &StepChange) -> bool {
+        let leaving = change.step.is_some_and(|step| step != from);
+        from == self.at && (self.point == KillPoint::First || leaving)
     }
 
     fn killed(&self) -> bool {
@@ -870,7 +890,7 @@ impl MoveStore for Killing {
         from: MoveStep,
         change: &StepChange,
     ) -> Result<Option<TenantMove>, AppError> {
-        if from == self.at && !self.killed.swap(true, Ordering::AcqRel) {
+        if self.kills_at(from, change) && !self.killed.swap(true, Ordering::AcqRel) {
             sqlx::query(
                 "UPDATE rustdrive_catalog.tenant_moves
                  SET lease_until = now() - interval '1 second' WHERE id = $1",
@@ -1387,6 +1407,12 @@ async fn fence_not_granted(shards: &Shards, moves: &TenantMoves, id: MoveId, wri
         .execute(&mut *in_flight)
         .await
         .unwrap();
+    let started = step_once(moves, id).await;
+    assert_eq!(
+        started.step,
+        MoveStep::Fencing,
+        "the attempt's start: {started:?}"
+    );
     let back = step_once(moves, id).await;
     assert_eq!(back.step, MoveStep::CatchingUp, "{back:?}");
     assert_eq!((back.fenced_at, back.fence_attempts), (None, 1), "{back:?}");
@@ -1408,9 +1434,9 @@ async fn step_once(moves: &TenantMoves, id: MoveId) -> TenantMove {
 
 /// A fence that outlasts `move.online.max_fence_seconds` in every attempt unfences (the
 /// tenant writes again in between) and the last attempt aborts: the source active at its
-/// epoch, nothing of the tenant on the destination, no replication object left. Each attempt
-/// cancels the calls under the fence, so none may leave a connection the next attempt trips
-/// over.
+/// epoch, nothing of the tenant on the destination, no replication object left. The budget
+/// (1 ms) is spent before `draining` checks it, so no call under the fence runs (a call
+/// cancelled mid-copy is `tenant_copy.rs`'s).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fence_over_the_budget_unfences_then_the_last_attempt_aborts() {
     let Some(pair) = Pair::from_env() else {
@@ -1460,9 +1486,12 @@ async fn assert_back_on_source(shards: &Shards, tenant: TenantId, ledger: &Ledge
     assert_eq!(move_objects(shards.pool(&s1())).await, 0);
 }
 
-/// Task 3.1: a mover killed in each online step (its lease dropped after the step's writes,
-/// before their record) is resumed by another node, which repeats the step and finishes the
-/// move of a writing tenant.
+/// Task 3.1: a mover killed in each online step (its lease dropped at the step's first record
+/// and, in another run, at the record that ends it, after all of its writes) is resumed by
+/// another node, which repeats the step and finishes the move of a writing tenant. Killed
+/// fenced (ending `fencing` through `verifying`) with the next node coming only after
+/// `move.online.max_fence_seconds`, the time already spent fenced counts: the next node
+/// unfences, and a second fence cuts over.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mover_killed_in_each_online_step_is_resumed_by_another_node() {
     let Some(pair) = Pair::from_env() else {
@@ -1475,30 +1504,49 @@ async fn a_mover_killed_in_each_online_step_is_resumed_by_another_node() {
 
 async fn killed_in_each_step(pair: &Pair, shards: &Shards) {
     let store = shards.store();
-    for (n, killed_in) in ONLINE_STEPS.into_iter().enumerate() {
+    let points = ONLINE_STEPS
+        .into_iter()
+        .flat_map(|step| [(step, KillPoint::First), (step, KillPoint::Leaving)]);
+    for (n, (killed_in, point)) in points.enumerate() {
         let org = format!("org-{n}");
         let writing = Writing::start(shards, &org).await;
-        let killing = Arc::new(Killing::new(shards, killed_in));
+        let killing = Arc::new(Killing::new(shards, killed_in, point));
         let a = shards.node(pair, killing.clone(), quick()).await;
         let started = start(&a, &org, VerifyMode::Incremental).await;
         drive_until(&a, "node-a", started.id, |_| killing.killed()).await;
-        // Node A is gone, with its connections; node B takes the move over at once (A's
-        // lease expired) and repeats the step.
+        // Node A is gone, with its connections; its lease expired. Node B takes the move
+        // over, at once or once a fence A left has outlasted its budget, and repeats the step.
         drop(a);
+        let fenced = point == KillPoint::Leaving
+            && (MoveStep::Fencing..=MoveStep::Verifying).contains(&killed_in);
+        if fenced {
+            assert_eq!(shards.residency(&s0(), started.tenant).await, "fenced");
+            tokio::time::sleep(quick().online.max_fence + Duration::from_millis(500)).await;
+        }
         let b = shards.node(pair, store.clone(), quick()).await;
         let rested = finish(&b, &store, "node-b", started.id).await;
         let ledger = writing.stop().await;
-        let context = format!("killed in {killed_in}");
+        let context = format!("killed in {killed_in} at {point:?}");
         assert_eq!(
             rested.step,
             MoveStep::CleanupPending,
             "{context}: {rested:?}"
         );
         assert_eq!(rested.error, None, "{context}");
+        if fenced {
+            assert_eq!(
+                rested.fence_attempts, 2,
+                "{context}: unfenced, then fenced again"
+            );
+        }
         assert_moved(shards, started.tenant, &ledger, &context).await;
-        // Pass 3 reads the snapshot exported at cut-over; one exported by node A went with it.
+        // Pass 3 reads the snapshot exported at cut-over; one node A exported and recorded
+        // went with it (A killed at cut-over's first record had not recorded it: B exports
+        // its own).
         let pass3 = &rested.verification.as_ref().unwrap()["post_verify"]["result"];
-        let expected = if killed_in == MoveStep::PostVerifying {
+        let snapshot_lost = killed_in == MoveStep::PostVerifying
+            || (killed_in, point) == (MoveStep::CuttingOver, KillPoint::Leaving);
+        let expected = if snapshot_lost {
             "incomplete"
         } else {
             "matched"
