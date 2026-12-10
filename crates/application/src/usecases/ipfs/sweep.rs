@@ -55,6 +55,10 @@ impl SingletonTask for OrphanSweep {
         let orphans = tx.ipfs_pins().orphans(BATCH).await?;
         let now = self.ports.clock.now();
         for orphan in orphans {
+            // Listed before the tenant's gate lock was taken (phase 8, T5).
+            if !tx.gate_tenant(orphan.tenant, false).await? {
+                continue;
+            }
             let locked = tx
                 .ipfs_pins()
                 .get_for_update(orphan.tenant, orphan.id)

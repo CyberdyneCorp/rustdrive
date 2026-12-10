@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE blobs SET state = 'collecting', locator = NULL\n               WHERE tenant_id = $1 AND id = ANY($2) AND refcount = 0 AND state <> 'collecting'\n                 AND rustdrive_gate_tenant($1, false)\n               RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "blobs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f98d79497ab52872bcb6bb3e91a62d381731480f06af919e7aa7cbd11e5f5162"
+}

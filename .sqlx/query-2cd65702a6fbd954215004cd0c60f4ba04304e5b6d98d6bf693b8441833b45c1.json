@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM hook_runs\n             WHERE (tenant_id, id) IN (\n                 SELECT p.tenant_id, p.id FROM (\n                     SELECT tenant_id, id FROM hook_runs\n                     WHERE created_at < $1\n                       AND tenant_id IN (SELECT tenant_id FROM tenant_residency\n                                         WHERE state = 'active')\n                     ORDER BY created_at\n                     LIMIT $2\n                     FOR UPDATE SKIP LOCKED) p\n                 WHERE rustdrive_gate_tenant(p.tenant_id, false)\n             )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2cd65702a6fbd954215004cd0c60f4ba04304e5b6d98d6bf693b8441833b45c1"
+}

@@ -82,7 +82,7 @@ use crate::credentials::Principal;
 use crate::error::{AppError, ErrorCode};
 use crate::ports::blob_store::BlobError;
 use crate::ports::{BlobStore, MultipartUpload};
-use crate::uow::UnitOfWork;
+use crate::uow::{Tx, UnitOfWork};
 use crate::usecases::object_paths::{self, Resolved};
 use crate::usecases::{Services, access};
 
@@ -214,7 +214,16 @@ async fn forget_upload(
     store: &dyn BlobStore,
     upload: &MultipartUpload,
 ) -> Result<bool, AppError> {
-    let mut tx = uow.begin().await?;
+    forget_in(uow.begin().await?, store, upload).await
+}
+
+/// [`forget_upload`] in `tx`, which it commits: the expiry hands it a transaction that passed
+/// the tenant gate (phase 8, T5).
+async fn forget_in(
+    mut tx: Box<dyn Tx>,
+    store: &dyn BlobStore,
+    upload: &MultipartUpload,
+) -> Result<bool, AppError> {
     let parts = tx.s3_multipart().parts(upload.tenant, upload.id).await?;
     let existed = tx.s3_multipart().delete(upload.tenant, upload.id).await?;
     tx.commit().await?;

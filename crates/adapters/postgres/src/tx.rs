@@ -426,6 +426,14 @@ impl Tx for PgTx {
         self
     }
 
+    async fn gate_tenant(
+        &mut self,
+        tenant: TenantId,
+        allow_fenced: bool,
+    ) -> Result<bool, AppError> {
+        crate::residency::passes(&mut self.tx, tenant, allow_fenced).await
+    }
+
     async fn commit(self: Box<Self>) -> Result<(), AppError> {
         // A span per commit, so a trace shows the transaction a request or job committed.
         let span = tracing::info_span!("db.commit", otel.kind = "client");

@@ -75,11 +75,15 @@ impl AnchoringSettingsRepo for PgTx {
         Ok(())
     }
 
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
     async fn enabled(&mut self) -> Result<Vec<AnchoringSettings>, AppError> {
         let rows = sqlx::query_as!(
             Row,
             "SELECT tenant_id, enabled, interval_minutes, updated_by, updated_at
-             FROM audit_anchoring WHERE enabled ORDER BY tenant_id",
+             FROM audit_anchoring
+             WHERE enabled
+               AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
+             ORDER BY tenant_id",
         )
         .fetch_all(self.conn())
         .await

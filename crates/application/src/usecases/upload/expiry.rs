@@ -39,9 +39,14 @@ impl UploadExpiry {
         }
     }
 
-    /// Removes one upload, unless a request extended or removed it meanwhile.
+    /// Removes one upload, unless a request extended or removed it meanwhile or the shard no
+    /// longer holds its tenant `active` (phase 8, T5: its staged objects are deleted under the
+    /// tenant gate, before the commit).
     async fn expire(&self, upload: &Upload, now: Timestamp) -> Result<(), AppError> {
         let mut tx = self.uow.begin().await?;
+        if !tx.gate_tenant(upload.tenant, false).await? {
+            return Ok(());
+        }
         let current = tx
             .uploads()
             .get_for_update(upload.tenant, upload.id)

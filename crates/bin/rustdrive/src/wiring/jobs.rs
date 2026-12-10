@@ -387,6 +387,48 @@ mod tests {
         singleton_lock(&config, &s1, 4).unwrap();
     }
 
+    /// Phase 8 (W2-RESIDENCY): the residency sweep (`postgres/tests/residency_sweep.rs`) runs
+    /// every singleton and claims every kind against a tenant this shard does not hold (or
+    /// holds fenced). A singleton or kind registered without being listed there fails here, so
+    /// none escapes the sweep. Registration depends on two settings only (a `ReBAC` graph adds
+    /// the outbox relay, Arweave its reconcile and real handlers); every combination is built,
+    /// and their union must be the list.
+    #[tokio::test]
+    async fn every_singleton_and_kind_is_in_the_residency_sweep() {
+        use std::collections::BTreeSet;
+
+        let swept = include_str!("../../../../adapters/postgres/tests/residency_sweep.txt");
+        let listed = |what: &str| -> BTreeSet<String> {
+            swept
+                .lines()
+                .filter_map(|line| line.strip_prefix(what))
+                .map(|name| name.trim().to_owned())
+                .collect()
+        };
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://127.0.0.1:1/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut singletons, mut kinds) = (BTreeSet::new(), BTreeSet::new());
+        for (rebac, arweave) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut config = if arweave {
+                crate::wiring::publishing::direct_worker_config(Some(dir.path()))
+            } else {
+                worker_config()
+            };
+            if rebac {
+                config.authz = rebac_worker_config().authz;
+            }
+            let registry = registry(&config, &db).unwrap();
+            singletons.extend(registry.singletons().iter().map(|t| t.name().to_owned()));
+            kinds.extend(registry.limits().into_iter().map(|l| l.kind));
+        }
+        assert_eq!(singletons, listed("singleton "), "singletons");
+        assert_eq!(kinds, listed("kind "), "job kinds");
+    }
+
     /// A worker with the Pyloros backend; nothing connects to it while registering.
     fn rebac_worker_config() -> Config {
         use crate::config::AuthzBackend;

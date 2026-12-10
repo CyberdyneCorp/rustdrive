@@ -221,6 +221,7 @@ impl IpfsPinRepo for PgTx {
         u64::try_from(count).map_err(AppError::internal)
     }
 
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
     async fn orphans(&mut self, limit: u32) -> Result<Vec<IpfsPin>, AppError> {
         let rows = sqlx::query_as!(
             Row,
@@ -228,6 +229,7 @@ impl IpfsPinRepo for PgTx {
                     remote_state, remote_request_id, created_at, updated_at
              FROM ipfs_pins p
              WHERE state IN ('pinning', 'pinned', 'unpinning')
+               AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
                AND NOT EXISTS (
                    SELECT 1 FROM versions v
                    WHERE v.tenant_id = p.tenant_id AND v.id = p.version_id)

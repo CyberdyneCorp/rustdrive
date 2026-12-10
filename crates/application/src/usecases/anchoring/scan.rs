@@ -102,10 +102,14 @@ impl AnchorScan {
         Ok(enabled)
     }
 
-    /// Plans and applies one tenant's step in one transaction.
+    /// Plans and applies one tenant's step in one transaction, unless the shard no longer
+    /// holds the tenant `active` (phase 8, T5).
     async fn scan(&self, settings: &AnchoringSettings) -> Result<(), AppError> {
         let tenant = settings.tenant;
         let mut tx = self.ports.uow.begin().await?;
+        if !tx.gate_tenant(tenant, false).await? {
+            return Ok(());
+        }
         let Some(checkpoint) = tx.audit_anchors().newest_checkpoint(tenant).await? else {
             return Ok(());
         };

@@ -68,6 +68,7 @@ impl TryFrom<Row> for VerifyProgress {
 
 #[async_trait]
 impl AuditVerifyProgress for PgAuditVerifyProgress {
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
     async fn all(&self) -> Result<Vec<VerifyProgress>, AppError> {
         let rows = sqlx::query_as!(
             Row,
@@ -80,6 +81,7 @@ impl AuditVerifyProgress for PgAuditVerifyProgress {
                       p.failure_reason AS "failure_reason?"
                FROM tenants t
                LEFT JOIN audit_verify_progress p ON p.tenant_id = t.id
+               WHERE t.id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
                ORDER BY t.id"#,
         )
         .fetch_all(&self.pool)
@@ -93,6 +95,10 @@ impl AuditVerifyProgress for PgAuditVerifyProgress {
             VerifyStatus::Ok => ("ok", None, None),
             VerifyStatus::Failed { seq, reason } => ("failed", Some(*seq), Some(reason.as_str())),
         };
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        if !crate::residency::passes(&mut tx, progress.tenant, false).await? {
+            return Ok(());
+        }
         sqlx::query!(
             "INSERT INTO audit_verify_progress (tenant_id, verified_seq, verified_hash,
                                                 verified_at, status, failed_seq,
@@ -114,9 +120,9 @@ impl AuditVerifyProgress for PgAuditVerifyProgress {
             failed_seq,
             reason,
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-        Ok(())
+        tx.commit().await.map_err(db_err)
     }
 }

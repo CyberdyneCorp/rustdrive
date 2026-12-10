@@ -320,6 +320,7 @@ impl MultipartRepo for PgTx {
         Ok(())
     }
 
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
     async fn expired(
         &mut self,
         before: Timestamp,
@@ -331,6 +332,7 @@ impl MultipartRepo for PgTx {
                     mime_type, metadata, created_by, created_at, expires_at
              FROM s3_multipart_uploads
              WHERE expires_at < $1
+               AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
              ORDER BY expires_at, tenant_id, id
              LIMIT $2",
             before,
@@ -342,9 +344,11 @@ impl MultipartRepo for PgTx {
         uploads(rows)
     }
 
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
     async fn orphans(&mut self, limit_rows: u32) -> Result<Vec<OrphanedPart>, AppError> {
         let rows = sqlx::query!(
             "SELECT tenant_id, staging_key FROM s3_multipart_orphans
+             WHERE tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
              ORDER BY recorded_at, tenant_id, staging_key
              LIMIT $1",
             limit(limit_rows),

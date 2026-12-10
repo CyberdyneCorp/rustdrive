@@ -48,8 +48,9 @@ impl TrashPurge {
         self
     }
 
-    /// Deletes one expired item, unless it was restored (or deleted) in the meantime. Returns
-    /// whether it deleted anything.
+    /// Deletes one expired item, unless it was restored (or deleted) in the meantime or the
+    /// shard no longer holds its tenant `active` (phase 8, T5). Returns whether it deleted
+    /// anything.
     async fn purge_one(
         &self,
         tenant: TenantId,
@@ -57,6 +58,9 @@ impl TrashPurge {
         cutoff: Timestamp,
     ) -> Result<bool, AppError> {
         let mut tx = self.uow.begin().await?;
+        if !tx.gate_tenant(tenant, false).await? {
+            return Ok(false);
+        }
         let Some(node) = tx.tree().get_for_update(tenant, id).await? else {
             return Ok(false);
         };
@@ -186,6 +190,35 @@ mod tests {
         tick(&world).await;
 
         assert!(stored(&world, a.id).await.is_some());
+    }
+
+    /// Phase 8 (T5): an item listed before its tenant was fenced (the fake's listing ignores
+    /// residency, as a listing just before the fence does) is left alone, and so is one of a
+    /// tenant the shard does not hold.
+    #[tokio::test]
+    async fn an_item_of_a_tenant_not_active_here_is_not_purged() {
+        use crate::fakes::FakeResidency;
+
+        for residency in [FakeResidency::Fenced, FakeResidency::NotHere] {
+            let world = FakeWorld::new();
+            let (_, root) = world.personal_drive("alice").await;
+            let a = folder(&world, "alice", root.id, "a").await;
+            trash_node(&world.services, &world.ctx("alice"), a.id)
+                .await
+                .unwrap();
+            world.clock.advance(40 * DAY);
+            world
+                .uow
+                .set_residency(world.tenant(), Some(residency))
+                .await;
+
+            tick(&world).await;
+
+            assert!(stored(&world, a.id).await.is_some(), "{residency:?}");
+            world.uow.set_residency(world.tenant(), None).await;
+            tick(&world).await;
+            assert!(stored(&world, a.id).await.is_none(), "active again");
+        }
     }
 
     #[tokio::test]

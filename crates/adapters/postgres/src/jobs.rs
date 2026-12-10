@@ -13,6 +13,10 @@
 //! - **Acknowledgements** (`heartbeat`, `succeed`, `fail`) only touch a job still `running`
 //!   under the caller's `worker` name, so a worker whose lease expired and was reclaimed cannot
 //!   overwrite the new holder's state.
+//! - **Residency** (phase 8, T5): claims and dead-lettering take only jobs of tenants `active`
+//!   on this shard, and the claim passes the tenant gate (`rustdrive_gate_tenant`) in its own
+//!   transaction, so a fence waits for it and no job of an `importing`, `fenced` or `departed`
+//!   tenant starts here. A claim whose job's tenant was fenced meanwhile returns nothing.
 //! - **Trace context** (phase 7, S13): `enqueue` stores the current span's `traceparent`, so the
 //!   worker that runs the job continues the request's trace.
 
@@ -166,6 +170,8 @@ impl PgTx {
     }
 
     /// Dead-letters running jobs of the claimed kinds whose lease expired on their last attempt.
+    /// The rows are picked in a materialized CTE first, so the tenant gate runs once per picked
+    /// row, never once per scanned job (see `residency.rs`).
     async fn bury_expired(
         &mut self,
         kinds: &[String],
@@ -173,12 +179,21 @@ impl PgTx {
         now: Timestamp,
     ) -> Result<(), AppError> {
         sqlx::query!(
-            r#"UPDATE jobs j
+            r#"WITH expired AS MATERIALIZED (
+                   SELECT e.tenant_id, e.id FROM jobs e
+                   JOIN unnest($1::text[], $2::int4[]) AS c (kind, max_attempts)
+                     ON e.kind = c.kind
+                   WHERE e.state = 'running' AND e.locked_until < $3
+                     AND e.attempts >= LEAST(e.max_attempts, c.max_attempts)
+                     AND e.tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                         WHERE state = 'active'))
+               UPDATE jobs j
                SET state = 'dead', last_error = 'lease expired on the last attempt',
                    locked_by = NULL, locked_until = NULL, updated_at = $3
-               FROM unnest($1::text[], $2::int4[]) AS c (kind, max_attempts)
-               WHERE j.kind = c.kind AND j.state = 'running' AND j.locked_until < $3
-                 AND j.attempts >= LEAST(j.max_attempts, c.max_attempts)"#,
+               FROM expired x
+               WHERE j.tenant_id = x.tenant_id AND j.id = x.id
+                 AND j.state = 'running' AND j.locked_until < $3
+                 AND rustdrive_gate_tenant(x.tenant_id, false)"#,
             kinds,
             max_attempts,
             now,
@@ -242,6 +257,8 @@ impl JobQueue for PgTx {
                    JOIN caps c ON c.kind = j.kind
                    LEFT JOIN busy b ON b.kind = j.kind
                    WHERE COALESCE(b.running, 0) < c.cap
+                     AND j.tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                         WHERE state = 'active')
                      AND ((j.state = 'queued' AND j.run_at <= $3)
                           OR (j.state = 'running' AND j.locked_until < $3
                               AND j.attempts < LEAST(j.max_attempts, c.max_attempts)))
@@ -254,6 +271,7 @@ impl JobQueue for PgTx {
                                locked_by = $4, locked_until = $5, updated_at = $3
                FROM next
                WHERE jobs.tenant_id = next.tenant_id AND jobs.id = next.id
+                 AND rustdrive_gate_tenant(next.tenant_id, false)
                RETURNING jobs.tenant_id, jobs.id, jobs.kind, jobs.payload, jobs.state,
                          jobs.attempts, jobs.max_attempts, jobs.run_at, jobs.locked_by,
                          jobs.locked_until, jobs.last_error, jobs.created_at, jobs.updated_at,

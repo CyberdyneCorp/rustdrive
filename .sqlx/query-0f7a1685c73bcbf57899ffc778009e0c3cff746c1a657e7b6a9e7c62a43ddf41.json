@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM webhook_deliveries\n             WHERE (tenant_id, id) IN (\n                 SELECT p.tenant_id, p.id FROM (\n                     SELECT tenant_id, id FROM webhook_deliveries\n                     WHERE created_at < $1\n                       AND tenant_id IN (SELECT tenant_id FROM tenant_residency\n                                         WHERE state = 'active')\n                     LIMIT $2) p\n                 WHERE rustdrive_gate_tenant(p.tenant_id, false))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0f7a1685c73bcbf57899ffc778009e0c3cff746c1a657e7b6a9e7c62a43ddf41"
+}

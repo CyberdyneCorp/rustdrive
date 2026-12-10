@@ -22,6 +22,7 @@ struct LinkRow {
 
 #[async_trait]
 impl RebacBackfillRepo for PgTx {
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
     async fn tenants_pending(
         &mut self,
         step: BackfillStep,
@@ -31,6 +32,7 @@ impl RebacBackfillRepo for PgTx {
             r#"SELECT t.id FROM tenants t
                LEFT JOIN rebac_backfill_progress p ON p.tenant_id = t.id AND p.step = $1
                WHERE p.done IS NOT TRUE
+                 AND t.id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
                ORDER BY t.id LIMIT $2"#,
             step.as_str(),
             i64::from(limit.max(1)),

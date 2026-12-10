@@ -322,14 +322,20 @@ impl WebhookDeliveryRepo for PgTx {
         Ok(failing)
     }
 
+    /// Only tenants `active` on this shard, through the tenant gate (phase 8, T5; see
+    /// `residency.rs`).
     async fn delete_before(&mut self, before: Timestamp, limit: u32) -> Result<u64, AppError> {
         // Attempts go with their delivery (`ON DELETE CASCADE`).
         let deleted = sqlx::query!(
             "DELETE FROM webhook_deliveries
              WHERE (tenant_id, id) IN (
-                 SELECT tenant_id, id FROM webhook_deliveries
-                 WHERE created_at < $1
-                 LIMIT $2)",
+                 SELECT p.tenant_id, p.id FROM (
+                     SELECT tenant_id, id FROM webhook_deliveries
+                     WHERE created_at < $1
+                       AND tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                         WHERE state = 'active')
+                     LIMIT $2) p
+                 WHERE rustdrive_gate_tenant(p.tenant_id, false))",
             before,
             i64::from(limit),
         )

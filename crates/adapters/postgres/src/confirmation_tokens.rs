@@ -116,11 +116,18 @@ impl ConfirmationTokenRepo for PgTx {
         Ok(done.rows_affected() == 1)
     }
 
+    /// Only tenants `active` on this shard, through the tenant gate (phase 8, T5; see
+    /// `residency.rs`).
     async fn purge_expired(&mut self, before: Timestamp, limit: u32) -> Result<u64, AppError> {
         let done = sqlx::query!(
             "DELETE FROM confirmation_tokens WHERE token_hash IN (
-                 SELECT token_hash FROM confirmation_tokens
-                 WHERE expires_at < $1 ORDER BY expires_at LIMIT $2)",
+                 SELECT p.token_hash FROM (
+                     SELECT token_hash, tenant_id FROM confirmation_tokens
+                     WHERE expires_at < $1
+                       AND tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                         WHERE state = 'active')
+                     ORDER BY expires_at LIMIT $2) p
+                 WHERE rustdrive_gate_tenant(p.tenant_id, false))",
             before,
             i64::from(limit),
         )
