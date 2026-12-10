@@ -90,6 +90,34 @@ T22_NAMES = {
     "rustdrive_tenant_fenced_seconds",
 }
 
+# Decision T22: the series that gain a `shard` label (also pinned by the two-shard scrape in
+# crates/bin/rustdrive/tests/metrics_contract.rs).
+T22_SHARD_LABELLED = {
+    "rustdrive_db_pool_connections",
+    "rustdrive_jobs_ready",
+    "rustdrive_jobs_running",
+    "rustdrive_jobs_dead",
+    "rustdrive_jobs_oldest_ready_seconds",
+    "rustdrive_jobs_finished_total",
+    "rustdrive_singleton_held",
+    "rustdrive_replica_reads_total",
+    "rustdrive_ready",
+    "rustdrive_shard_ready",
+}
+# Those whose owner stream (W2-GATE, W2-RUNTIME) has not yet added the label to the contract.
+# The stream that adds it removes the name here: the test fails until it does.
+T22_SHARD_LABEL_PENDING = {
+    "rustdrive_db_pool_connections",
+    "rustdrive_jobs_ready",
+    "rustdrive_jobs_running",
+    "rustdrive_jobs_dead",
+    "rustdrive_jobs_oldest_ready_seconds",
+    "rustdrive_jobs_finished_total",
+    "rustdrive_singleton_held",
+    "rustdrive_replica_reads_total",
+    "rustdrive_ready",
+}
+
 GAUGE = {
     "name": "rustdrive_things",
     "type": "gauge",
@@ -147,6 +175,16 @@ class RepositoryContract(unittest.TestCase):
         self.assertEqual(metrics["rustdrive_tenant_move_step_seconds"]["labels"], ["step"])
         # The fence alert's budget (300 s, move.max_fenced_seconds) is a bucket boundary.
         self.assertIn(300, metrics["rustdrive_tenant_fenced_seconds"]["buckets"])
+
+    def test_t22_series_list_shard_unless_still_pending(self) -> None:
+        metrics = {m["name"]: m for m in repo_contract()["metrics"]}
+        self.assertEqual(T22_SHARD_LABEL_PENDING - T22_SHARD_LABELLED, set())
+        for name in sorted(T22_SHARD_LABELLED):
+            labelled = "shard" in metrics[name]["labels"]
+            if name in T22_SHARD_LABEL_PENDING:
+                self.assertFalse(labelled, f"{name} lists shard: remove it from T22_SHARD_LABEL_PENDING")
+            else:
+                self.assertTrue(labelled, f"{name} must list the shard label (T22)")
 
     def test_request_metrics_cover_every_http_role(self) -> None:
         metrics = {m["name"]: m for m in repo_contract()["metrics"]}

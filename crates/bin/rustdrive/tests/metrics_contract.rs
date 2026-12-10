@@ -11,7 +11,8 @@
 //!   every contract metric of its roles whose condition shards satisfy, once its owner stream
 //!   emits it (the contract marks the others pending); a contract metric with a `shard` label
 //!   has series for both shards; every exposed label is in the contract, and none names a
-//!   tenant.
+//!   tenant. The ignored `a_two_shard_node_labels_every_t22_series_per_shard` checks the pinned
+//!   T22 set (`SHARD_LABELLED`) for both shards until the streams that label it land.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (Postgres whose role may create databases, and `psql`)
 //! and `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3 store with the dev credentials); skips without.
@@ -39,6 +40,19 @@ const CONTRACT: &str = include_str!("../../../../deploy/observability/metrics.ya
 const PENDING: &str = "emitted once the owning phase-8 stream lands";
 /// The condition a node configured with shards satisfies.
 const SHARDS_CONFIGURED: &str = "shards are configured";
+/// The series decision T22 gives one series per shard (pools, jobs, singletons, replica reads,
+/// shard readiness), pinned here so a stream that never labels them cannot pass by leaving the
+/// contract unchanged.
+const SHARD_LABELLED: [&str; 8] = [
+    "rustdrive_db_pool_connections",
+    "rustdrive_jobs_ready",
+    "rustdrive_jobs_running",
+    "rustdrive_jobs_dead",
+    "rustdrive_jobs_oldest_ready_seconds",
+    "rustdrive_singleton_held",
+    "rustdrive_replica_reads_total",
+    "rustdrive_shard_ready",
+];
 /// Labels that would name a tenant (decision T22: never a tenant label).
 const TENANT_LABELS: [&str; 6] = [
     "tenant",
@@ -218,6 +232,16 @@ fn shards_by_metric(text: &str) -> BTreeMap<String, BTreeSet<String>> {
     shards
 }
 
+/// The `shard` values of the series of `name` in a scrape, whatever the contract lists.
+fn shards_of(text: &str, name: &str) -> BTreeSet<String> {
+    text.lines()
+        .filter(|l| l.split(['{', ' ']).next() == Some(name))
+        .flat_map(series_labels)
+        .filter(|(k, _)| k == "shard")
+        .map(|(_, v)| v)
+        .collect()
+}
+
 /// The metric names a scrape lists (`# TYPE <name> <type>` lines).
 fn exposed(text: &str) -> BTreeSet<String> {
     text.lines()
@@ -332,6 +356,27 @@ fn shard_series_are_grouped_by_metric() {
         shards["rustdrive_shard_ready"],
         ["s0", "s1"].map(str::to_owned).into()
     );
+}
+
+#[test]
+fn the_pinned_t22_series_are_in_the_contract() {
+    let names: BTreeSet<String> = contract().into_iter().map(|m| m.name).collect();
+    for name in SHARD_LABELLED {
+        assert!(names.contains(name), "{name} is not in the contract");
+    }
+}
+
+#[test]
+fn shards_of_reads_one_metric_whatever_its_contract_labels() {
+    let text = "rustdrive_db_pool_connections{pool=\"primary\",state=\"idle\",shard=\"s0\"} 2\n\
+                rustdrive_db_pool_connections{pool=\"primary\",state=\"idle\",shard=\"s1\"} 2\n\
+                rustdrive_db_pool_connections_other{shard=\"s2\"} 1\n\
+                rustdrive_jobs_ready{kind=\"a\"} 0\n";
+    assert_eq!(
+        shards_of(text, "rustdrive_db_pool_connections"),
+        ["s0", "s1"].map(str::to_owned).into()
+    );
+    assert!(shards_of(text, "rustdrive_jobs_ready").is_empty());
 }
 
 #[test]
@@ -504,15 +549,11 @@ async fn an_api_worker_node_exposes_every_contract_metric_of_its_roles() {
     assert_labels_in_contract(&text);
 }
 
-/// Phase 8 (T22): a node configured with shards `s0` and `s1` (two databases, the catalog in
-/// `s0`'s) exposes every phase-8 series its owner stream emits, one series per shard of every
-/// contract metric with a `shard` label (the pool gauges among them, once their stream labels
-/// them), and no label outside the contract.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_two_shard_api_worker_node_exposes_the_phase_8_series_per_shard() {
-    let Some(mut env) = Env::new().await else {
-        return;
-    };
+/// The scrape of an `api,worker` node configured with shards `s0` and `s1` (two databases, the
+/// catalog in `s0`'s; with `replicas`, each shard its own database as its replica) after one
+/// read; `None` without the test services.
+async fn two_shard_scrape(replicas: bool) -> Option<String> {
+    let mut env = Env::new().await?;
     let admin = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").unwrap();
     let s1 = TestDatabase::new(&admin);
     let s0 = env.cluster.database_url().to_owned();
@@ -520,9 +561,16 @@ async fn a_two_shard_api_worker_node_exposes_the_phase_8_series_per_shard() {
     let migrate = env.cluster.run(&["migrate"]);
     assert!(migrate.status.success(), "migrate s1: {migrate:?}");
     env.cluster.unset("RUSTDRIVE_DATABASE__URL");
-    env.cluster.set("RUSTDRIVE_DATABASE__SHARDS__S0__URL", &s0);
-    env.cluster
-        .set("RUSTDRIVE_DATABASE__SHARDS__S1__URL", &s1.url);
+    for (shard, url) in [("S0", s0.as_str()), ("S1", s1.url.as_str())] {
+        env.cluster
+            .set(&format!("RUSTDRIVE_DATABASE__SHARDS__{shard}__URL"), url);
+        if replicas {
+            env.cluster.set(
+                &format!("RUSTDRIVE_DATABASE__SHARDS__{shard}__REPLICA_URL"),
+                url,
+            );
+        }
+    }
 
     let node = env.cluster.start("api,worker").await;
     env.client(&node)
@@ -531,7 +579,18 @@ async fn a_two_shard_api_worker_node_exposes_the_phase_8_series_per_shard() {
         .unwrap();
     let text = node.scrape().await;
     drop(node);
+    drop(s1);
+    Some(text)
+}
 
+/// Phase 8 (T22): a node configured with shards `s0` and `s1` exposes every phase-8 series its
+/// owner stream emits, one series per shard of every contract metric with a `shard` label, and
+/// no label outside the contract. The pinned T22 set is checked by the ignored test below.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_two_shard_api_worker_node_exposes_the_phase_8_series_per_shard() {
+    let Some(text) = two_shard_scrape(false).await else {
+        return;
+    };
     let missing: Vec<_> = expected_for(&["api", "worker"], true)
         .difference(&exposed(&text))
         .cloned()
@@ -542,6 +601,27 @@ async fn a_two_shard_api_worker_node_exposes_the_phase_8_series_per_shard() {
     for (name, shards) in shards_by_metric(&text) {
         assert_eq!(shards, both, "{name} needs one series per shard in\n{text}");
     }
+}
+
+/// Phase 8 (T22, spec scenario "Shard label on pool metrics"): the pinned series carry one
+/// series per shard, whatever the contract says. Ignored until their streams label them; the
+/// contract side of the same list is tracked by `scripts/test_check_metrics_contract.py`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "until W2-GATE and W2-RUNTIME emit per-shard pool, job, singleton and replica series"]
+async fn a_two_shard_node_labels_every_t22_series_per_shard() {
+    let Some(text) = two_shard_scrape(true).await else {
+        return;
+    };
+    let both: BTreeSet<String> = ["s0", "s1"].map(str::to_owned).into();
+    let wrong: Vec<_> = SHARD_LABELLED
+        .iter()
+        .map(|name| (name, shards_of(&text, name)))
+        .filter(|(_, shards)| *shards != both)
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "need series for s0 and s1: {wrong:?} in\n{text}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
