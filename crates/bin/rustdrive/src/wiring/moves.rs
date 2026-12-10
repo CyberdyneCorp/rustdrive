@@ -16,15 +16,18 @@ use anyhow::{Context as _, anyhow};
 use rustdrive_application::jobs::SingletonTask;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
+use rustdrive_application::ports::tenant_replicator::TenantReplicator;
 use rustdrive_application::tenancy::departed_purge::DepartedPurge;
-use rustdrive_application::tenancy::moves::{MoveDeps, MoveSettings, MoverTask, TenantMoves};
+use rustdrive_application::tenancy::moves::{
+    MoveDeps, MoveSettings, MoverTask, OnlineSettings, TenantMoves, UnwiredReplicator,
+};
 use rustdrive_domain::shard::ShardId;
 use rustdrive_postgres::catalog::{CatalogDb, PgMoveStore, PgShardMoveControl, PgTenantDirectory};
 use rustdrive_postgres::moves::{MoverShard, PgTenantMover};
 use rustdrive_postgres::{Database, DbSettings, PgSingletonLock};
 use secrecy::ExposeSecret;
 
-use crate::config::{AuthzBackend, Config, MoveConfig};
+use crate::config::{AuthzBackend, Config, MoveConfig, OnlineMoveConfig};
 use crate::wiring::postgres::NodeShards;
 use crate::worker::CatalogRuntime;
 
@@ -43,8 +46,33 @@ pub fn settings(config: &MoveConfig) -> MoveSettings {
         drain_timeout: Duration::from_secs(config.drain_timeout_seconds),
         source_retention: Duration::from_hours(config.source_retention_hours),
         batch_rows: config.copy_batch_rows,
+        online: online_settings(&config.online),
         ..MoveSettings::default()
     }
+}
+
+/// The online move's settings of `move.online.*` (phase 9).
+pub fn online_settings(config: &OnlineMoveConfig) -> OnlineSettings {
+    OnlineSettings {
+        fence_max_lag_bytes: config.fence_max_lag_bytes,
+        fence_max_lag: Duration::from_millis(config.fence_max_lag_ms),
+        fence_stable_samples: config.fence_stable_samples,
+        fence_lock_timeout: Duration::from_millis(config.fence_lock_timeout_ms),
+        max_fence: Duration::from_secs(config.max_fence_seconds),
+        max_fence_attempts: config.max_fence_attempts,
+        max_sync: Duration::from_hours(config.max_sync_hours),
+        max_retained_wal_fraction: config.max_retained_wal_fraction,
+        max_per_source_shard: config.max_per_source_shard,
+        max_per_destination_shard: config.max_per_destination_shard,
+        ..OnlineSettings::default()
+    }
+}
+
+/// The online move's replication. The logical-replication adapter (`PgTenantReplicator`,
+/// phase 9 W2-LOGICAL) is not wired yet: the probe reports every prerequisite missing, so
+/// `--mode auto` moves fenced and `--mode online` refuses.
+pub fn replicator(_config: &Config) -> Arc<dyn TenantReplicator> {
+    Arc::new(UnwiredReplicator)
 }
 
 /// The catalog's pool, as every other role finds it ([`super::postgres::catalog`]).
@@ -90,6 +118,7 @@ fn moves_over(
         store: Arc::new(PgMoveStore::new(catalog)),
         control: Arc::new(control(config, shards)),
         mover,
+        replicator: replicator(config),
         clock: Arc::new(SystemClock),
         ids,
     };
@@ -221,6 +250,44 @@ mod tests {
         assert_eq!(settings.source_retention, Duration::from_hours(2));
         assert_eq!(settings.batch_rows, 500);
         assert_eq!(settings.retry_after, MoveSettings::default().retry_after);
+    }
+
+    #[test]
+    fn the_online_settings_follow_move_online_config() {
+        let config = OnlineMoveConfig {
+            fence_max_lag_bytes: 1024,
+            fence_max_lag_ms: 250,
+            fence_stable_samples: 5,
+            fence_lock_timeout_ms: 200,
+            max_fence_seconds: 4,
+            max_fence_attempts: 2,
+            max_sync_hours: 6,
+            max_retained_wal_fraction: 0.25,
+            max_per_source_shard: 2,
+            max_per_destination_shard: 3,
+            ..OnlineMoveConfig::default()
+        };
+        let online = online_settings(&config);
+        assert_eq!(online.fence_max_lag_bytes, 1024);
+        assert_eq!(online.fence_max_lag, Duration::from_millis(250));
+        assert_eq!(online.fence_stable_samples, 5);
+        assert_eq!(online.fence_lock_timeout, Duration::from_millis(200));
+        assert_eq!(online.max_fence, Duration::from_secs(4));
+        assert_eq!(online.max_fence_attempts, 2);
+        assert_eq!(online.max_sync, Duration::from_hours(6));
+        assert!((online.max_retained_wal_fraction - 0.25).abs() < f64::EPSILON);
+        assert_eq!(
+            (
+                online.max_per_source_shard,
+                online.max_per_destination_shard
+            ),
+            (2, 3)
+        );
+        assert_eq!(
+            online_settings(&OnlineMoveConfig::default()),
+            OnlineSettings::default(),
+            "the defaults agree"
+        );
     }
 
     /// The CLI's moves copy through `PgTenantMover`: a manifest, and a shard each (no

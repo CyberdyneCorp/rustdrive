@@ -21,6 +21,16 @@ use crate::ports::shard_move_control::MovedFacts;
 use crate::ports::tenant_moves::{MoveStep, StepChange, TenantMove};
 
 pub(super) async fn cut_over(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
+    switch(ctx, m).await?;
+    let retention = ctx.settings.source_retention;
+    Ok(Outcome::To(StepChange {
+        run_after: Some(ctx.now() + retention),
+        ..StepChange::to(MoveStep::CleanupPending)
+    }))
+}
+
+/// The three writes of cut-over (shared with the online move's `cutting_over`).
+pub(super) async fn switch(ctx: &Ctx<'_>, m: &TenantMove) -> Result<(), StepError> {
     let deps = ctx.deps;
     let facts = MovedFacts {
         from: m.from.clone(),
@@ -36,12 +46,7 @@ pub(super) async fn cut_over(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, S
         .control
         .depart(&m.from, m.tenant, m.from_epoch, &lease)
         .await;
-    lease.check(departed)?;
-    let retention = ctx.settings.source_retention;
-    Ok(Outcome::To(StepChange {
-        run_after: Some(ctx.now() + retention),
-        ..StepChange::to(MoveStep::CleanupPending)
-    }))
+    lease.check(departed)
 }
 
 /// `done` once the source retention has passed; until then the move rests (it is not

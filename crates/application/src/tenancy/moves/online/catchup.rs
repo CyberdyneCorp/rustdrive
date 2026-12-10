@@ -1,2 +1,63 @@
-//! `catching_up` of an online move (L7, L15, L16): verification pass 1 and the lag threshold
-//! over stable samples. Filled by W2-ONLINE.
+//! `catching_up` of an online move (L7, L8, L15, L16): the destination's applied-key log turned
+//! on (verification pass 1 starts here; its chunked checksum is W2-VERIFY's), then the lag
+//! under `move.online.fence_max_lag_bytes` and `fence_max_lag_ms` for
+//! `fence_stable_samples` consecutive samples. A lag over either limit never fences: the move
+//! is deferred and samples again later. The tenant writes normally meanwhile.
+
+use std::time::Duration;
+
+use super::unhealthy;
+use crate::ports::tenant_moves::{MoveStep, StepChange, TenantMove};
+use crate::ports::tenant_replicator::{ReplicatedMove, ReplicationProgress};
+use crate::tenancy::moves::machine::{Ctx, Outcome, StepError};
+
+pub(super) async fn catch_up(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
+    let replicator = &ctx.deps.replicator;
+    let rm = ReplicatedMove::of(m);
+    ctx.hold(m).await?;
+    replicator.start_tracking(&rm).await?;
+    let online = &ctx.settings.online;
+    for sample in 0..online.fence_stable_samples.max(1) {
+        if sample > 0 {
+            tokio::time::sleep(online.sample_interval).await;
+        }
+        let progress = replicator.progress(&rm).await?;
+        if let Some(reason) = unhealthy(ctx, m, &progress) {
+            return Ok(Outcome::abort(reason));
+        }
+        if !progress.enabled {
+            // Re-enabled by an unfence that did not finish; sample again later.
+            replicator.enable(&rm).await?;
+            return Ok(Outcome::Defer(online.recheck));
+        }
+        if !within_limits(&progress, online.fence_max_lag_bytes, online.fence_max_lag) {
+            return Ok(Outcome::Defer(online.recheck));
+        }
+    }
+    Ok(Outcome::To(StepChange::to(MoveStep::Quiescing)))
+}
+
+/// The lag is within both limits. The walsender reports no `flush_lag` once it is idle and
+/// caught up, so a missing one counts as none; the byte lag is always known.
+fn within_limits(progress: &ReplicationProgress, max_bytes: u64, max_lag: Duration) -> bool {
+    progress.lag_bytes <= max_bytes && progress.lag.is_none_or(|lag| lag <= max_lag)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_limits_must_hold() {
+        let progress = |lag_bytes, lag| ReplicationProgress {
+            lag_bytes,
+            lag,
+            ..ReplicationProgress::default()
+        };
+        let ms = Duration::from_millis;
+        assert!(within_limits(&progress(10, Some(ms(500))), 10, ms(500)));
+        assert!(within_limits(&progress(0, None), 10, ms(500)), "idle");
+        assert!(!within_limits(&progress(11, Some(ms(1))), 10, ms(500)));
+        assert!(!within_limits(&progress(0, Some(ms(501))), 10, ms(500)));
+    }
+}

@@ -71,6 +71,8 @@ mod shards;
 // Phase 9: the online tenant move (L22).
 mod online_moves;
 
+pub use online_moves::OnlineMoveConfig;
+
 pub use shards::{
     CatalogConfig, MoveConfig, ShardConfig, ShardConnection, TenancyConfig, WorkerConfig,
 };
