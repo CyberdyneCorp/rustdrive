@@ -186,9 +186,7 @@ async fn start_roles(
             Role::Sites => {
                 let stop = lifecycle.clone().stopped();
                 let health = health_state(config, probes.of(role), &lifecycle.draining);
-                // Sites resolve by slug on the first shard until slugs route (W2-ROUTES).
-                let db = shards.first().db.clone();
-                let fut = crate::sites::run_sites(config, db, health, stop).await?;
+                let fut = crate::sites::run_sites(config, shards, health, stop).await?;
                 tasks.spawn(fut.instrument(span));
             }
             // Started by `serve`, with or without a database.
