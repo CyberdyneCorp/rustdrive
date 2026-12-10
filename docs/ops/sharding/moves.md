@@ -107,8 +107,9 @@ and an abort is logged at `WARN` with its reason.
 
 The rows are copied by `PgTenantMover`, over each shard's `url` and its audit writer
 credential (`database.shards.<id>.audit_url`, else `url`). The worker does not register the
-`tenants.mover` singleton yet: a move runs in the `move` command's process, and a move whose
-command was interrupted is resumed by the next `move` or `move-abort` once its lease expires.
+`tenants.mover` singleton yet: a move runs in the `move` command's process. A move whose
+command was interrupted stays at its step until `move-abort` carries out the abort once the
+lease has expired; nothing resumes it forward.
 
 A fenced tenant's write gets 503 `tenant_moving` with `Retry-After` (the shard refuses it with
 SQLSTATE 25006 and the request gate answers it).

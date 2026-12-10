@@ -4,8 +4,7 @@
 //!
 //! The rows move through [`PgTenantMover`]: each shard's API pool and a pool on its audit writer
 //! credential (`database.shards.<id>.audit_url`, else its `url`). The singleton is built here ([`mover_task`]); the worker does
-//! not register it yet, so a move runs in the `admin tenant move` process (which resumes it
-//! after an interruption once the lease expires).
+//! not register it yet, so a move runs in the `admin tenant move` process.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
