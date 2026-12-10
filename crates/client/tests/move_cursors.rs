@@ -19,8 +19,8 @@
 //! publisher and `s1` on the subscriber of `scripts/pg_logical_pair.sh` (its `env`:
 //! `RUSTDRIVE_LOGICAL_PUBLISHER_URL`, `RUSTDRIVE_LOGICAL_SUBSCRIBER_URL`,
 //! `RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO`; skipped when unset), every PostgreSQL move adapter,
-//! and the tenant writing through the API all along the move while the source's worker chains,
-//! dispatches and delivers. The changes written before, during (refused only under the short
+//! and the tenant writing through the API all along the move while both shards' workers chain,
+//! dispatch and deliver (the destination's on what the replication brings it). The changes written before, during (refused only under the short
 //! fence) and after the move are each listed, streamed and delivered once, in order.
 //!
 //! Requests go through each shard's tenant gate (`PgUnitOfWork::for_tenant`), as an api node's
@@ -213,20 +213,24 @@ async fn a_cursor_a_stream_and_a_webhook_span_an_online_move_of_a_writing_tenant
         )
         .await
         .unwrap();
-    let last_event_id = read_changes(&mut stream, 3).await.pop().unwrap().0;
+    let streamed = read_changes(&mut stream, 3).await;
     drop(stream);
+    assert_eq!(streamed.iter().map(|m| m.1).collect::<Vec<_>>(), folders);
+    let last_event_id = streamed.last().unwrap().0.clone();
     world.deliver(&s0()).await;
 
-    // The tenant writes all along the move; the source's worker keeps chaining, dispatching
-    // and delivering until the move is over.
-    let (stop, source) = (AtomicBool::new(false), s0());
-    let ((), during, ()) = tokio::join!(
+    // The tenant writes all along the move; both shards' workers keep chaining, dispatching
+    // and delivering until the move is over: the destination's while the replication brings
+    // it the tenant's events, outbox rows and queued deliveries.
+    let (stop, source, destination) = (AtomicBool::new(false), s0(), s1());
+    let ((), during, (), ()) = tokio::join!(
         async {
             world.move_a_online(&pair).await;
             stop.store(true, Ordering::Release);
         },
         write_folders(&client, root, &stop),
         world.work(&source, &stop),
+        world.work(&destination, &stop),
     );
     assert!(!during.is_empty(), "the tenant wrote during the move");
     folders.extend(during);
