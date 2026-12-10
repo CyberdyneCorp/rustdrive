@@ -21,6 +21,7 @@ use rustdrive_application::usecases::upload::UploadExpiry;
 // Phase 4a.
 use rustdrive_application::usecases::dav_locks::LockSweep;
 use rustdrive_application::usecases::s3_multipart::MultipartExpiry;
+use rustdrive_postgres::catalog::CatalogDb;
 use rustdrive_postgres::{Database, DbSettings, PgSingletonLock};
 use secrecy::ExposeSecret;
 
@@ -29,16 +30,27 @@ use crate::admin;
 use crate::config::{Config, JobsConfig, ShardConnection};
 use crate::worker::LoopSettings;
 
-/// Every job kind and singleton task this build runs, with the configured limits.
-pub fn registry(config: &Config, db: &Database) -> anyhow::Result<JobRegistry> {
+/// Every job kind and singleton task this build runs on the shard `db`, with the configured
+/// limits; the ports that live in the catalog use the process's pool `catalog`
+/// (`NodeShards::catalog_db`), so a worker opens one catalog pool whatever it serves.
+pub fn registry(
+    config: &Config,
+    db: &Database,
+    catalog: &CatalogDb,
+) -> anyhow::Result<JobRegistry> {
     let mut registry = JobRegistry::with_max_attempts(config.jobs.max_attempts)?;
-    register(&mut registry, config, db)?;
+    register(&mut registry, config, db, catalog)?;
     apply_overrides(&mut registry, &config.jobs)?;
     Ok(registry)
 }
 
 /// Registers every job handler and singleton task (one line per kind or task).
-fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyhow::Result<()> {
+fn register(
+    registry: &mut JobRegistry,
+    config: &Config,
+    db: &Database,
+    catalog: &CatalogDb,
+) -> anyhow::Result<()> {
     let settings = config.app_settings();
     registry.register_singleton(Arc::new(TrashPurge::new(
         super::postgres::unit_of_work(db),
@@ -76,7 +88,7 @@ fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyho
     )))?;
     // Phase 5: each stream fills its own wiring file.
     super::webhooks::register(registry, config, db)?;
-    super::hooks::register(registry, config, db)?;
+    super::hooks::register(registry, config, db, catalog)?;
     // Phase 6: each stream fills its own wiring file.
     super::ipfs::register(registry, config, db)?;
     super::arweave::register(registry, config, db)?;
@@ -102,11 +114,11 @@ fn apply_overrides(registry: &mut JobRegistry, jobs: &JobsConfig) -> anyhow::Res
     Ok(())
 }
 
-pub fn runner(config: &Config, db: &Database) -> anyhow::Result<JobRunner> {
+pub fn runner(config: &Config, db: &Database, catalog: &CatalogDb) -> anyhow::Result<JobRunner> {
     Ok(JobRunner::new(
         super::postgres::unit_of_work(db),
         Arc::new(SystemClock),
-        Arc::new(registry(config, db)?),
+        Arc::new(registry(config, db, catalog)?),
         WorkerSettings {
             worker_id: worker_id(),
             lease: Duration::from_secs(config.jobs.lease_seconds.max(1)),
@@ -146,16 +158,22 @@ pub fn export_metrics(runner: &JobRunner, db: &Database) {
     });
 }
 
-/// Locks a node takes besides its registered singletons: the audit writer's `audit.writer`
-/// (held by the node that leads it) and one spare.
-pub const LOCK_HEADROOM: usize = 2;
+/// Locks a shard's lock pool holds besides the registry's singletons: the departed purge
+/// (`tenants.departed_purge`), the audit writer's `audit.writer` (held by the node that leads
+/// it) and one spare.
+pub const LOCK_HEADROOM: usize = 3;
+
+/// Connections a node opens on each shard outside its pools: the event bus's `LISTEN`
+/// connection (one per process and database) and a readiness check's short-lived one.
+pub const UNPOOLED_CONNECTIONS: u32 = 2;
 
 /// A worker node's database connections at most: the connection budget of
 /// `docs/ops/sharding/runtime.md` (phase 8, T11). For every shard the node opens, its work
-/// pool, its replica pool when it has one and the mover's audit-credential pool; for every
-/// shard it serves, its lock pool and its audit writer's pool; and once per node the catalog
-/// pool and, with more than one shard, the catalog lock pool of `tenants.mover`. Pools are
-/// lazy, so this is what the node can reach under load, not what it opens at start.
+/// pool, its replica pool when it has one, the mover's audit-credential pool, the `LISTEN`
+/// connection and a readiness check's; for every shard it serves, its lock pool and its audit
+/// writer's pool; and once per node the catalog pool, which every shard's ports share, and,
+/// with more than one shard, the catalog lock pool of `tenants.mover`. Pools are lazy, so this
+/// is what the node can reach under load, not what it opens at start.
 pub fn worker_connections(config: &Config, shards: &NodeShards) -> u32 {
     let opened: u32 = shards.shards().iter().map(|s| opened(&s.conn)).sum();
     let served: u32 = shards
@@ -176,27 +194,29 @@ fn opened(shard: &ShardConnection) -> u32 {
         .replica_url
         .as_ref()
         .map_or(0, |_| shard.max_connections);
-    shard.max_connections + replica + super::moves::SHARD_CONNECTIONS
+    shard.max_connections + replica + super::moves::SHARD_CONNECTIONS + UNPOOLED_CONNECTIONS
 }
 
 /// `shard`'s singleton locks, on a pool of its own of `lock_connections` (phase 7, S3c): each
 /// lock a node leads keeps one of its connections, so leading never takes a job slot's or a
 /// request's connection, and job slots never delay a takeover. The locks live in the shard's
 /// database, so each shard elects its own holders under the same names (phase 8, T11).
-/// Refuses a pool too small to lead all `singletons` at once plus [`LOCK_HEADROOM`]: a starved
-/// lock shows only as tick warnings. Returns the pool too, for its metrics.
+/// Refuses a pool too small to lead the `registered` singletons of the registry at once plus
+/// [`LOCK_HEADROOM`]: a starved lock shows only as tick warnings. Returns the pool too, for
+/// its metrics.
 pub fn singleton_lock(
     config: &Config,
     shard: &ShardConnection,
-    singletons: usize,
+    registered: usize,
 ) -> anyhow::Result<(Arc<dyn SingletonLock>, Database)> {
     let size = shard.lock_connections;
-    let needed = singletons + LOCK_HEADROOM;
+    let needed = registered + LOCK_HEADROOM;
     if usize::try_from(size).is_ok_and(|size| size < needed) {
         let key = shard_key(config, shard, "lock_connections");
         anyhow::bail!(
-            "{key} = {size} is below the {singletons} registered singletons plus \
-             {LOCK_HEADROOM}; set it to at least {needed}"
+            "{key} = {size} is below the {registered} registered singletons plus \
+             {LOCK_HEADROOM} (departed purge, audit writer, one spare); set it to at least \
+             {needed}"
         );
     }
     let pool = Database::connect_lazy(&DbSettings {
@@ -258,7 +278,7 @@ mod tests {
             max_connections: 1,
         })
         .unwrap();
-        let err = registry(&Config::default(), &db).unwrap_err();
+        let err = registry(&Config::default(), &db, &CatalogDb::within(&db)).unwrap_err();
         assert!(err.to_string().contains("blob.endpoint"), "{err}");
     }
 
@@ -270,7 +290,7 @@ mod tests {
             max_connections: 1,
         })
         .unwrap();
-        let registry = registry(&config, &db).unwrap();
+        let registry = registry(&config, &db, &CatalogDb::within(&db)).unwrap();
         let names: Vec<_> = registry
             .singletons()
             .iter()
@@ -286,7 +306,7 @@ mod tests {
             max_connections: 1,
         })
         .unwrap();
-        let registry = registry(&worker_config(), &db).unwrap();
+        let registry = registry(&worker_config(), &db, &CatalogDb::within(&db)).unwrap();
         let names: Vec<_> = registry
             .singletons()
             .iter()
@@ -309,7 +329,7 @@ mod tests {
         })
         .unwrap();
         // The largest set: a ReBAC backend adds the outbox relay.
-        let registry = registry(&rebac_worker_config(), &db).unwrap();
+        let registry = registry(&rebac_worker_config(), &db, &CatalogDb::within(&db)).unwrap();
         let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
         for name in [
             "ipfs.orphan_sweep",
@@ -350,7 +370,7 @@ mod tests {
         // With `gc.mode = "off"` the GC singletons tick without touching the database.
         let mut config = worker_config();
         config.gc.mode = crate::config::gc::GcMode::Off;
-        let registry = registry(&config, &db).unwrap();
+        let registry = registry(&config, &db, &CatalogDb::within(&db)).unwrap();
         let expected = [
             (BlobGc::NAME, Duration::from_mins(5)),
             (BlobReconcile::NAME, Duration::from_hours(6)),
@@ -389,7 +409,8 @@ mod tests {
         config.database.url = Some("postgres://127.0.0.1:1/unused".to_owned().into());
         let one = NodeShards::open(&config).unwrap();
         let db = &config.database;
-        let shard = db.max_connections + db.lock_connections + 2 + 4;
+        // Work, lock, audit writer and mover pools, the `LISTEN` and readiness connections.
+        let shard = db.max_connections + db.lock_connections + 2 + 4 + 2;
         let catalog = db.catalog_connection().max_connections;
         assert_eq!(worker_connections(&config, &one), shard + catalog);
 
@@ -415,6 +436,26 @@ mod tests {
         );
     }
 
+    /// Every shard's registry uses the process's catalog pool and never opens one of its own,
+    /// so a worker holds one catalog pool whatever number of shards it serves (the budget
+    /// above counts it once).
+    #[tokio::test]
+    async fn the_registry_uses_the_process_catalog_pool() {
+        let mut config = worker_config();
+        config.database.url = Some("postgres://127.0.0.1:1/unused".to_owned().into());
+        config.database.catalog.url = Some("not a database url".to_owned().into());
+        assert!(
+            crate::wiring::postgres::catalog(&config).is_err(),
+            "opening a catalog pool of its own would fail"
+        );
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://127.0.0.1:1/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        registry(&config, &db, &CatalogDb::within(&db)).unwrap();
+    }
+
     /// A lock pool smaller than the registered singletons would leave some of them starved
     /// with only tick warnings to show for it, so the worker refuses to start.
     #[tokio::test]
@@ -423,13 +464,15 @@ mod tests {
         config.database.url = Some("postgres://127.0.0.1:1/unused".to_owned().into());
         config.database.lock_connections = 18;
         let shard = &shards(&config)[0];
-        let err = singleton_lock(&config, shard, 17)
+        // 16 registered + the departed purge, the audit writer and a spare.
+        let err = singleton_lock(&config, shard, 16)
             .err()
             .unwrap()
             .to_string();
         assert!(err.contains("database.lock_connections = 18"), "{err}");
+        assert!(err.contains("plus 3 (departed purge"), "{err}");
         assert!(err.contains("at least 19"), "{err}");
-        singleton_lock(&config, shard, 16).unwrap();
+        singleton_lock(&config, shard, 15).unwrap();
     }
 
     /// In the shard form each shard's lock pool is its own `lock_connections`, checked per
@@ -448,12 +491,12 @@ mod tests {
             config.database.shards.insert(id.into(), shard);
         }
         let [s0, s1] = <[ShardConnection; 2]>::try_from(shards(&config)).unwrap();
-        let err = singleton_lock(&config, &s0, 4).err().unwrap().to_string();
+        let err = singleton_lock(&config, &s0, 3).err().unwrap().to_string();
         assert!(
             err.contains("database.shards.s0.lock_connections = 5"),
             "{err}"
         );
-        singleton_lock(&config, &s0, 3).unwrap();
+        singleton_lock(&config, &s0, 2).unwrap();
         singleton_lock(&config, &s1, 4).unwrap();
     }
 
@@ -491,7 +534,7 @@ mod tests {
             if rebac {
                 config.authz = rebac_worker_config().authz;
             }
-            let registry = registry(&config, &db).unwrap();
+            let registry = registry(&config, &db, &CatalogDb::within(&db)).unwrap();
             singletons.extend(registry.singletons().iter().map(|t| t.name().to_owned()));
             kinds.extend(registry.limits().into_iter().map(|l| l.kind));
         }
@@ -552,7 +595,7 @@ mod tests {
             max_connections: 1,
         })
         .unwrap();
-        let registry = registry(&worker_config(), &db).unwrap();
+        let registry = registry(&worker_config(), &db, &CatalogDb::within(&db)).unwrap();
         assert!(registry.handler("keys.rotate").is_some());
     }
 
@@ -563,7 +606,7 @@ mod tests {
             max_connections: 1,
         })
         .unwrap();
-        let registry = registry(&worker_config(), &db).unwrap();
+        let registry = registry(&worker_config(), &db, &CatalogDb::within(&db)).unwrap();
         assert!(registry.handler("virus_scan").is_some());
         let limit = registry
             .limits()
@@ -594,7 +637,7 @@ mod tests {
             max_connections: 1,
         })
         .unwrap();
-        let registry = registry(&worker_config(), &db).unwrap();
+        let registry = registry(&worker_config(), &db, &CatalogDb::within(&db)).unwrap();
         let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
         assert!(names.contains(&TrashPurge::NAME), "{names:?}");
         assert!(names.contains(&QuarantineSweep::NAME), "{names:?}");
@@ -608,7 +651,7 @@ mod tests {
             max_connections: 1,
         })
         .unwrap();
-        let registry = registry(&worker_config(), &db).unwrap();
+        let registry = registry(&worker_config(), &db, &CatalogDb::within(&db)).unwrap();
         let names: Vec<&str> = registry.singletons().iter().map(|t| t.name()).collect();
         assert!(names.contains(&RebacBackfill::NAME), "{names:?}");
         assert!(!names.contains(&OutboxRelay::NAME), "{names:?}");

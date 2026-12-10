@@ -70,7 +70,7 @@ advisory lock; the others stand by. There is no other leader election and no lea
 - **Connections.** Locks are held on their own pool (`database.lock_connections`, default 32):
   each lock a worker holds keeps one connection checked out for as long as it leads, apart from
   the work pool (`database.max_connections`). A worker refuses to start when the lock pool is
-  smaller than its singletons plus 3 (the departed purge and 2 spare).
+  smaller than its registered singletons + 3 (departed purge, audit writer, one spare).
 - **Which node leads.** `rustdrive_singleton_held{task,shard}` is 1 on the holder and 0 elsewhere.
   The sum over nodes should be 1 for every task and shard; the alerts in `deploy/alerts/rules.yaml` fire when it
   is 0 for a minute or above 1.

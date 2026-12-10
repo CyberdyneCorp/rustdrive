@@ -16,6 +16,7 @@ use rustdrive_application::usecases::hooks::post_commit::PostCommitJob;
 use rustdrive_application::usecases::hooks::retention::RunRetention;
 use rustdrive_hooks_client::{ClientSettings, HooksClient};
 use rustdrive_postgres::Database;
+use rustdrive_postgres::catalog::CatalogDb;
 use secrecy::ExposeSecret;
 
 use crate::config::Config;
@@ -42,9 +43,14 @@ pub fn hook_runner(config: &Config) -> Arc<dyn HookRunner> {
 /// for every other handler here, which also build their own ports. On a node that is both
 /// api and worker that is a second set of clients (blob store, KMS, Pyloros and its decision
 /// cache, rate limiter); sharing one would mean threading `Services` through the registry.
-pub fn register(registry: &mut JobRegistry, config: &Config, db: &Database) -> anyhow::Result<()> {
+pub fn register(
+    registry: &mut JobRegistry,
+    config: &Config,
+    db: &Database,
+    catalog: &CatalogDb,
+) -> anyhow::Result<()> {
     let blobs: Arc<dyn BlobStore> = Arc::new(super::blob::blob_store(config)?);
-    let services = super::services(config, db, blobs)?;
+    let services = super::services(config, db, catalog, blobs)?;
     registry.register(
         Arc::new(PostCommitJob::new(services)),
         MAX_RUNNING_POST_COMMIT,

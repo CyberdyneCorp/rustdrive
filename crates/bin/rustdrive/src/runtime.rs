@@ -21,6 +21,7 @@ use rustdrive_http::metrics_layer::ServedRole;
 use rustdrive_http::watch::ShardHubs;
 use rustdrive_http::{ApiState, PrometheusHandle};
 use rustdrive_postgres::Database;
+use rustdrive_postgres::catalog::CatalogDb;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::Instrument;
@@ -413,7 +414,7 @@ fn run_worker(
     let served = shards.for_worker(config);
     anyhow::ensure!(!served.is_empty(), "the worker serves no shard");
     let moves = wiring::moves::WorkerMoves::new(config, shards)?;
-    let runtimes = shard_runtimes(config, &served, &moves)?;
+    let runtimes = shard_runtimes(config, &served, shards.catalog_db(), &moves)?;
     let settings = wiring::jobs::loop_settings(config);
     let worker_id = runtimes[0].runner.settings().worker_id.clone();
     let catalog = moves.catalog_runtime(config, shards, &worker_id)?;
@@ -452,12 +453,13 @@ fn run_worker(
 fn shard_runtimes(
     config: &Config,
     served: &[&ServedShard],
+    catalog: &CatalogDb,
     moves: &wiring::moves::WorkerMoves,
 ) -> anyhow::Result<Vec<ShardRuntime>> {
     let mut runtimes = Vec::new();
     let mut lock_pools = Vec::new();
     for shard in served {
-        let (runtime, pool) = shard_runtime(config, shard, moves)?;
+        let (runtime, pool) = shard_runtime(config, shard, catalog, moves)?;
         wiring::jobs::export_metrics(&runtime.runner, &shard.db);
         runtimes.push(runtime);
         lock_pools.push(pool);
@@ -467,18 +469,19 @@ fn shard_runtimes(
 }
 
 /// `shard`'s job runner, singleton locks, audit chain writer and departed purge, and its lock
-/// pool (for the pool metrics).
+/// pool (for the pool metrics). The catalog's ports use the process's pool `catalog`.
 fn shard_runtime(
     config: &Config,
     shard: &ServedShard,
+    catalog: &CatalogDb,
     moves: &wiring::moves::WorkerMoves,
 ) -> anyhow::Result<(ShardRuntime, Database)> {
-    let runner = wiring::jobs::runner(config, &shard.db)?.with_shard(shard.id().clone());
+    let runner = wiring::jobs::runner(config, &shard.db, catalog)?.with_shard(shard.id().clone());
     let runner = Arc::new(runner);
     let purge = moves.departed_purge(shard.id());
-    // The registry's singletons and the departed purge; the audit writer is in the headroom.
-    let singletons = runner.registry().singletons().len() + 1;
-    let (lock, pool) = wiring::jobs::singleton_lock(config, &shard.conn, singletons)?;
+    // The departed purge and the audit writer are in the lock pool's headroom.
+    let registered = runner.registry().singletons().len();
+    let (lock, pool) = wiring::jobs::singleton_lock(config, &shard.conn, registered)?;
     let kms = wiring::kms::kms(config);
     let writer = wiring::audit::WriterTask {
         writer: wiring::audit::audit_writer(config, &shard.conn, lock.clone(), kms)
