@@ -100,7 +100,8 @@ async fn migrate_refuses_the_legacy_drop_while_an_online_move_runs() {
     let out = migrate(&database.url);
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(out.status.success(), "{text}");
-    assert!(text.contains("shard s0: applied [1210]"), "{text}");
+    // 1210 first; shard migrations added later run in the same pass.
+    assert!(text.contains("shard s0: applied [1210"), "{text}");
     assert_eq!(legacy_tables(&db).await, 0, "both dropped");
     db.pool().close().await;
 }

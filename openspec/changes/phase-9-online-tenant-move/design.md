@@ -68,7 +68,7 @@ The publication's table list and filters are generated from the phase-8 manifest
 | `copy`, `copy_events`, `copy_audit`, `copy_identity` | Published with `WHERE (tenant_id = '<X>')`; `tenants` with `WHERE (id = '<X>')`; `move_markers` (not in the manifest) with `WHERE (tenant_id = '<X>')`, only for the final-position marker (L8) |
 | `drain` (`relationship_outbox`, `audit_pending`) | Not published. They keep moving on the source while the tenant writes; the phase-8 drain empties them under the fence, as before |
 | `skip` (`blob_orphan_sightings`) | Not published (shard-local evidence) |
-| `none` (`webhook_dispatch_state`, `schema_meta`, `tenant_residency`, legacy `rate_limits`, `ipfs_worker_heartbeats`) | Not published: no `tenant_id`, or per-shard state |
+| `none` (`webhook_dispatch_state`, `schema_meta`, `tenant_residency`) | Not published: no `tenant_id`, or per-shard state. The legacy `rate_limits` and `ipfs_worker_heartbeats` are no longer shard tables: migration 1210 drops them (L21), and they leave the manifest |
 
 Before creating the subscription, the mover reads `pg_publication_tables` (table set and `rowfilter`) and `pg_publication` (`pubtruncate = false`, `puballtables = false`) back and refuses unless they equal what the manifest generated. The manifest test of phase 8 gains the online checks (L5): every published table has a replica identity containing `tenant_id` (`id` in `tenants`): `default` with such a primary key, or `USING INDEX` on a unique index holding it (1206), is a plain logged table, has no stored generated column, no `oid`/`lo` column, and carries the replica-only tracking trigger (L8).
 
