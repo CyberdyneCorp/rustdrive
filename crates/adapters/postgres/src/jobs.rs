@@ -17,6 +17,11 @@
 //!   on this shard, and the claim passes the tenant gate (`rustdrive_gate_tenant`) in its own
 //!   transaction, so a fence waits for it and no job of an `importing`, `fenced` or `departed`
 //!   tenant starts here. A claim whose job's tenant was fenced meanwhile returns nothing.
+//! - **Paused claims** (phase 9, L16): a queued job of a tenant whose claims an online move
+//!   paused (`tenant_residency.claims_paused_at`, 1203) is not claimed; it waits, and runs where
+//!   the tenant is next active with claims allowed (the destination after cut-over, the source
+//!   after an unfence or an abort). A running job whose lease expired is still reclaimed: it
+//!   was already started, and the move's `quiescing` waits for it to finish either way.
 //! - **Trace context** (phase 7, S13): `enqueue` stores the current span's `traceparent`, so the
 //!   worker that runs the job continues the request's trace.
 
@@ -259,6 +264,9 @@ impl JobQueue for PgTx {
                    WHERE COALESCE(b.running, 0) < c.cap
                      AND j.tenant_id IN (SELECT tenant_id FROM tenant_residency
                                          WHERE state = 'active')
+                     AND (j.state = 'running'
+                          OR j.tenant_id NOT IN (SELECT tenant_id FROM tenant_residency
+                                                 WHERE claims_paused_at IS NOT NULL))
                      AND ((j.state = 'queued' AND j.run_at <= $3)
                           OR (j.state = 'running' AND j.locked_until < $3
                               AND j.attempts < LEAST(j.max_attempts, c.max_attempts)))

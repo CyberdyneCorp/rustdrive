@@ -12,6 +12,11 @@
 //! trigger never marks them, and this adapter holds no blob store: the objects stay, in use
 //! by the shard the tenant moved to. Audit rows go through `rustdrive_purge_departed_audit`
 //! (migration 1122), which re-checks the same predicate itself.
+//!
+//! Neither is allowed while the shard records the tenant in an online move
+//! (`move_replication`, phase 9, L11): on a source its publication would replicate the
+//! deletes, and on a destination the subscription could re-insert rows. The move's teardown
+//! deletes the record, so a finished or aborted move's rows are purged afterwards.
 
 use std::time::Duration;
 
@@ -36,6 +41,7 @@ pub(super) async fn departed(
          WHERE r.state = 'departed'
            AND rustdrive_departed_purgeable(r.tenant_id, make_interval(secs => $1))
            AND EXISTS (SELECT 1 FROM tenants t WHERE t.id = r.tenant_id)
+           AND NOT EXISTS (SELECT 1 FROM move_replication m WHERE m.tenant_id = r.tenant_id)
          ORDER BY r.changed_at, r.tenant_id",
     )
     .bind(retention.as_secs_f64())
@@ -85,19 +91,41 @@ async fn require_departed(
     )
     .bind(tenant.as_uuid())
     .bind(retention.as_secs_f64())
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(shard_err)?;
     match found
         .as_ref()
         .map(|(state, purgeable)| (state.as_str(), *purgeable))
     {
-        Some((_, true)) => Ok(()),
+        Some((_, true)) => require_no_replication(conn, tenant).await,
         Some(("departed" | "importing", false)) => Err(AppError::conflict(
             "the shard served the tenant less than the retention ago",
         )),
         _ => Err(AppError::conflict("the tenant has not departed this shard")),
     }
+}
+
+/// 409 `conflict` while the shard records the tenant in an online move (see the module
+/// documentation). Read while the residency row is held: a new move of the tenant from this
+/// shard needs it `active`, and one to this shard makes it `importing` (which waits for the
+/// row, and is not purgeable within the hour) before it records itself.
+async fn require_no_replication(conn: &mut PgConnection, tenant: TenantId) -> Result<(), AppError> {
+    let moves: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT move_id FROM move_replication WHERE tenant_id = $1 ORDER BY move_id",
+    )
+    .bind(tenant.as_uuid())
+    .fetch_all(conn)
+    .await
+    .map_err(shard_err)?;
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = moves.iter().map(|id| id.to_string()).collect();
+    Err(AppError::conflict(format!(
+        "the shard still takes part in online move {} of the tenant",
+        names.join(", ")
+    )))
 }
 
 /// One purge call's budget.
