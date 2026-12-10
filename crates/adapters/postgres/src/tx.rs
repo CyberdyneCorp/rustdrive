@@ -7,6 +7,12 @@
 //!
 //! With an [`EventBus`], a transaction that appended events publishes the highest `seq` it
 //! wrote once it has committed (decision B4); a failed publish only loses the wake-up.
+//!
+//! [`PgTenantUnitOfWork`] binds a shard's transactions to one tenant (phase 8, decision T5):
+//! each enters the shard's tenant gate, `rustdrive_enter_tenant` (migration 1106), sent with its
+//! `BEGIN` in one round trip. The shard refuses a tenant it does not hold (`tenant_not_here`,
+//! which the router retries once) and makes a fenced tenant's transactions read-only, so their
+//! first write fails with `tenant_moving`.
 
 use std::sync::Arc;
 
@@ -19,13 +25,16 @@ use rustdrive_application::ports::{
     TreeRepo, UploadRepo, VersionHistory, VersionWriter,
 };
 use rustdrive_application::tenancy::TenantBinding;
-use rustdrive_application::{AppError, PrimaryRead, ReadConsistency, ReadTx, Tx, UnitOfWork};
+use rustdrive_application::{
+    AppError, ErrorCode, PrimaryRead, ReadConsistency, ReadTarget, ReadTx, Tx, UnitOfWork,
+};
 use rustdrive_domain::shard::PlacementEpoch;
 use rustdrive_domain::{EventSeq, TenantId};
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres, Transaction};
 use tracing::Instrument;
 
 use crate::Database;
+use crate::db::{IdentityCheck, refusal};
 use crate::error::db_err;
 use crate::replica::{self, ReplicaPool};
 
@@ -36,6 +45,9 @@ pub struct PgUnitOfWork {
     pool: PgPool,
     replica: Option<ReplicaPool>,
     bus: Option<Arc<dyn EventBus>>,
+    /// The pool's shard identity check (phase 8, T13): while the database is known to be
+    /// another shard's, transactions fail fast with `shard_unavailable`.
+    identity: Option<Arc<IdentityCheck>>,
 }
 
 impl PgUnitOfWork {
@@ -44,6 +56,7 @@ impl PgUnitOfWork {
             pool: db.pool().clone(),
             replica: db.replica().cloned(),
             bus: None,
+            identity: db.identity_check(),
         }
     }
 
@@ -54,13 +67,30 @@ impl PgUnitOfWork {
         self
     }
 
-    /// This shard's transactions for `tenant` at placement `epoch` (phase 8, decision T5): the
-    /// router's binding of a tenant to its shard. Until the tenant gate is wired (W2-GATE's
-    /// `PgTenantUnitOfWork`, which calls `rustdrive_enter_tenant` after `BEGIN`), the
-    /// transactions are the shard's own.
+    /// This shard's transactions for `tenant` at placement `epoch` (phase 8, decision T5), each
+    /// behind the shard's tenant gate: the router's binding of a tenant to its shard.
     pub fn for_tenant(&self, tenant: TenantId, epoch: PlacementEpoch) -> Arc<dyn UnitOfWork> {
-        let _ = (tenant, epoch);
-        Arc::new(self.clone())
+        Arc::new(PgTenantUnitOfWork {
+            shard: self.clone(),
+            tenant,
+            epoch,
+        })
+    }
+
+    /// A transaction begun with `statement`, or a plain `BEGIN`.
+    async fn open(&self, statement: Option<String>) -> Result<PgTx, AppError> {
+        if let Some(refused) = self.identity.as_deref().and_then(refusal) {
+            return Err(refused);
+        }
+        let tx = match statement {
+            None => self.pool.begin().await,
+            Some(statement) => self.pool.begin_with(AssertSqlSafe(statement)).await,
+        };
+        Ok(PgTx {
+            tx: tx.map_err(db_err)?,
+            bus: self.bus.clone(),
+            last_event: None,
+        })
     }
 }
 
@@ -73,12 +103,7 @@ impl TenantBinding for PgUnitOfWork {
 #[async_trait]
 impl UnitOfWork for PgUnitOfWork {
     async fn begin(&self) -> Result<Box<dyn Tx>, AppError> {
-        let tx = self.pool.begin().await.map_err(db_err)?;
-        Ok(Box::new(PgTx {
-            tx,
-            bus: self.bus.clone(),
-            last_event: None,
-        }))
+        Ok(Box::new(self.open(None).await?))
     }
 
     async fn begin_read(&self, consistency: ReadConsistency) -> Result<Box<dyn ReadTx>, AppError> {
@@ -87,6 +112,87 @@ impl UnitOfWork for PgUnitOfWork {
             None => Ok(Box::new(PrimaryRead::new(self.begin().await?))),
         }
     }
+}
+
+/// A shard's transactions for one tenant at one placement epoch: each enters the tenant gate
+/// right after `BEGIN` (phase 8, decision T5). Built by [`PgUnitOfWork::for_tenant`].
+#[derive(Debug, Clone)]
+pub struct PgTenantUnitOfWork {
+    shard: PgUnitOfWork,
+    tenant: TenantId,
+    epoch: PlacementEpoch,
+}
+
+impl PgTenantUnitOfWork {
+    /// `BEGIN` and the gate as one simple query: one round trip, as a plain `BEGIN` takes.
+    /// The tenant ID is a UUID and the epoch an integer, so both are safe to interpolate.
+    fn begin_statement(&self) -> String {
+        format!(
+            "BEGIN; SELECT rustdrive_enter_tenant('{}'::uuid, {})",
+            self.tenant.as_uuid(),
+            self.epoch.0
+        )
+    }
+
+    /// Enters the gate in a transaction begun without it: a replica's, or the primary's that a
+    /// replica read fell back to.
+    async fn enter(&self, tx: &mut dyn Tx) -> Result<(), AppError> {
+        sqlx::query("SELECT rustdrive_enter_tenant($1, $2)")
+            .bind(self.tenant.as_uuid())
+            .bind(self.epoch.0)
+            .execute(pg_tx(tx)?.conn())
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// A gated read on the primary.
+    async fn primary_read(&self) -> Result<Box<dyn ReadTx>, AppError> {
+        Ok(Box::new(PrimaryRead::new(self.begin().await?)))
+    }
+}
+
+#[async_trait]
+impl UnitOfWork for PgTenantUnitOfWork {
+    async fn begin(&self) -> Result<Box<dyn Tx>, AppError> {
+        let tx = self.shard.open(Some(self.begin_statement())).await?;
+        Ok(Box::new(tx))
+    }
+
+    /// A replica read enters the gate on the replica. A replica that does not hold the tenant
+    /// (it has not replayed the tenant's creation yet) is no answer: the read goes to the
+    /// primary, whose residency decides. The read is counted in
+    /// `rustdrive_replica_reads_total` where it is served.
+    async fn begin_read(&self, consistency: ReadConsistency) -> Result<Box<dyn ReadTx>, AppError> {
+        let Some(pool) = &self.shard.replica else {
+            return self.primary_read().await;
+        };
+        if consistency == ReadConsistency::Primary {
+            return self.primary_read().await;
+        }
+        let mut read = replica::open_read(&self.shard, pool, consistency).await?;
+        let read = match self.enter(read.repos()).await {
+            Ok(()) => read,
+            Err(err) if read.target() == ReadTarget::Replica && is_not_here(&err) => {
+                read.finish().await?;
+                self.primary_read().await?
+            }
+            Err(err) => return Err(err),
+        };
+        replica::count_read(read.target());
+        Ok(read)
+    }
+}
+
+fn is_not_here(err: &AppError) -> bool {
+    err.code() == ErrorCode::TenantNotHere
+}
+
+/// The [`PgTx`] behind a transaction of this adapter's units of work.
+pub(crate) fn pg_tx(tx: &mut dyn Tx) -> Result<&mut PgTx, AppError> {
+    tx.as_any_mut()
+        .and_then(|any| any.downcast_mut::<PgTx>())
+        .ok_or_else(|| AppError::internal("a Postgres transaction is not a PgTx"))
 }
 
 /// An open READ COMMITTED transaction.

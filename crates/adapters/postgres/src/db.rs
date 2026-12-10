@@ -1,13 +1,17 @@
-//! Connection pool, embedded migrations and the readiness probe.
+//! Connection pool, embedded migrations, the shard identity check and the readiness probe.
 
 use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_application::{HealthProbe, ProbeError};
-use sqlx::PgPool;
+use rustdrive_application::{AppError, HealthProbe, ProbeError};
+use rustdrive_domain::shard::ShardId;
 use sqlx::migrate::Migrator;
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Connection, PgConnection, PgPool};
+use uuid::Uuid;
 
 use crate::error::redact;
 use crate::replica::ReplicaPool;
@@ -15,6 +19,12 @@ use crate::replica::ReplicaPool;
 /// Migrations from `migrations/`, embedded in the binary. Forward-only (decision A2): a merged
 /// migration is never edited, and a second run applies nothing.
 pub static MIGRATOR: Migrator = sqlx::migrate!("../../../migrations");
+
+/// How long a pool waits for a connection, and the probe for its identity check.
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// SQLSTATE `undefined_function`: a database without migration 1107 has no identity.
+const UNDEFINED_FUNCTION: &str = "42883";
 
 /// Connection settings.
 #[derive(Clone)]
@@ -56,31 +66,214 @@ impl SchemaStatus {
     }
 }
 
-/// The connection pool, shared by every role in the process, and the optional replica pool of
-/// read transactions (phase 7, decision S7).
+/// Which shard of which installation a database must be (`schema_meta`, migration 1107; phase
+/// 8, decision T13). Without an installation only the shard ID is compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShardIdentity {
+    pub shard: ShardId,
+    pub installation: Option<Uuid>,
+}
+
+impl fmt::Display for ShardIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "shard {}", self.shard)?;
+        match self.installation {
+            Some(installation) => write!(f, " of installation {installation}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// What the database says it is; `None` where it has claimed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FoundIdentity {
+    shard: Option<String>,
+    installation: Option<Uuid>,
+}
+
+impl FoundIdentity {
+    fn matches(&self, expected: &ShardIdentity) -> bool {
+        self.shard.as_deref() == Some(expected.shard.as_str())
+            && expected
+                .installation
+                .is_none_or(|id| self.installation == Some(id))
+    }
+}
+
+impl fmt::Display for FoundIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.shard, self.installation) {
+            (None, None) => f.write_str("no identity (run `rustdrive admin shard add`)"),
+            (shard, installation) => {
+                write!(f, "shard {}", shard.as_deref().unwrap_or("(none)"))?;
+                match installation {
+                    Some(id) => write!(f, " of installation {id}"),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+}
+
+/// The identity check of a shard's pool: every new connection reads the database's identity
+/// and is refused unless it is the configured one, so a URL pointing at another shard's
+/// database serves nothing. A mismatch is remembered: transactions fail fast with
+/// `shard_unavailable` until a probe finds the right identity again.
+#[derive(Debug)]
+pub(crate) struct IdentityCheck {
+    expected: ShardIdentity,
+    /// `None` until a connection was checked; the mismatch's description once one failed.
+    state: Mutex<Option<Result<(), String>>>,
+}
+
+impl IdentityCheck {
+    fn new(expected: ShardIdentity) -> Self {
+        Self {
+            expected,
+            state: Mutex::default(),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, Option<Result<(), String>>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The mismatch found by the last check, if it failed.
+    fn refused(&self) -> Option<String> {
+        self.state().clone().and_then(Result::err)
+    }
+
+    /// Checks `conn` and remembers the outcome. A query error is passed on and changes nothing.
+    async fn verify(&self, conn: &mut PgConnection) -> Result<Result<(), String>, sqlx::Error> {
+        let found = read_identity(conn).await?;
+        let outcome = if found.matches(&self.expected) {
+            Ok(())
+        } else {
+            let mismatch = format!(
+                "shard identity mismatch: expected {}, found {found}",
+                self.expected
+            );
+            tracing::error!(expected = %self.expected, found = %found, "{mismatch}");
+            Err(mismatch)
+        };
+        *self.state() = Some(outcome.clone());
+        Ok(outcome)
+    }
+
+    /// The pool's `after_connect`: a connection to the wrong database is closed.
+    async fn on_connect(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        self.verify(conn)
+            .await?
+            .map_err(|mismatch| sqlx::Error::Configuration(mismatch.into()))
+    }
+
+    /// The probe's check: once a check passed, the pool's own checks are enough; otherwise a
+    /// connection of its own outside the pool (which would retry a refused connection until
+    /// its acquire timeout) settles it.
+    async fn probe(&self, options: &PgConnectOptions) -> Result<(), String> {
+        if matches!(*self.state(), Some(Ok(()))) {
+            return Ok(());
+        }
+        let connect = tokio::time::timeout(ACQUIRE_TIMEOUT, PgConnection::connect_with(options));
+        let mut conn = match connect.await {
+            Ok(conn) => conn.map_err(|e| redact(&e))?,
+            Err(_) => return Err("cannot reach the database: timed out".into()),
+        };
+        let outcome = self.verify(&mut conn).await.map_err(|e| redact(&e));
+        let _ = conn.close().await;
+        outcome?
+    }
+}
+
+/// `rustdrive_shard_identity()`; nothing on a database migrated before phase 8.
+async fn read_identity(conn: &mut PgConnection) -> Result<FoundIdentity, sqlx::Error> {
+    let row: Result<(Option<String>, Option<Uuid>), sqlx::Error> =
+        sqlx::query_as("SELECT shard_id, installation_id FROM rustdrive_shard_identity()")
+            .fetch_one(&mut *conn)
+            .await;
+    match row {
+        Ok((shard, installation)) => Ok(FoundIdentity {
+            shard,
+            installation,
+        }),
+        Err(sqlx::Error::Database(db)) if db.code().as_deref() == Some(UNDEFINED_FUNCTION) => {
+            Ok(FoundIdentity {
+                shard: None,
+                installation: None,
+            })
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// The connection pool of one shard, shared by every role in the process, and the optional
+/// replica pool of read transactions (phase 7, decision S7).
 #[derive(Debug, Clone)]
 pub struct Database {
     pool: PgPool,
     replica: Option<ReplicaPool>,
+    /// The `shard` label of the pool gauges.
+    shard: ShardId,
+    identity: Option<Arc<IdentityCheck>>,
 }
 
 impl Database {
     /// Builds a lazy pool: no connection is made until first use, so the process can start and
-    /// report `database` as failing on `/readyz` instead of crashing.
+    /// report `database` as failing on `/readyz` instead of crashing. The database's identity
+    /// is not checked; its pool gauges are labelled shard `s0`.
     pub fn connect_lazy(settings: &DbSettings) -> Result<Self, DbError> {
-        let pool = PgPoolOptions::new()
-            .max_connections(settings.max_connections)
-            .acquire_timeout(Duration::from_secs(3))
+        let pool = pool_options(settings)
             .connect_lazy(&settings.url)
             .map_err(|e| DbError::Connect(redact(&e)))?;
         Ok(Self {
             pool,
             replica: None,
+            shard: ShardId::single(),
+            identity: None,
+        })
+    }
+
+    /// A lazy pool to shard `expected.shard`'s database (phase 8, T13): each connection checks
+    /// that the database claims `expected` (`rustdrive admin shard add`), and one that does not
+    /// (another shard's database, or one that claimed nothing) is closed. Transactions then
+    /// fail with `shard_unavailable` and [`HealthProbe::check`] names both identities.
+    ///
+    /// Only [`HealthProbe::check`] clears a recorded mismatch once the operator fixed the URL
+    /// or the identity, so the runtime must register every shard's `Database` as a readiness
+    /// probe (W2-RUNTIME); a shard that is never probed stays refused. A replica attached with
+    /// [`Database::with_replica`] is not checked: it replays this database, and a tenant read
+    /// there still passes the gate against residency rows replayed from this primary.
+    pub fn connect_shard_lazy(
+        settings: &DbSettings,
+        expected: ShardIdentity,
+    ) -> Result<Self, DbError> {
+        let options: PgConnectOptions = settings
+            .url
+            .parse()
+            .map_err(|e| DbError::Connect(redact(&e)))?;
+        let check = Arc::new(IdentityCheck::new(expected.clone()));
+        let on_connect = check.clone();
+        let pool = pool_options(settings)
+            .after_connect(move |conn, _| {
+                let check = on_connect.clone();
+                Box::pin(async move { check.on_connect(conn).await })
+            })
+            .connect_lazy_with(options);
+        Ok(Self {
+            pool,
+            replica: None,
+            shard: expected.shard,
+            identity: Some(check),
         })
     }
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// The shard this database is: the configured one, `s0` without an identity check.
+    pub fn shard(&self) -> &ShardId {
+        &self.shard
     }
 
     /// Serves read transactions from `replica` (`database.replica_url`).
@@ -95,11 +288,17 @@ impl Database {
         self.replica.as_ref()
     }
 
-    /// Sets `rustdrive_db_pool_connections{pool,state}` for this pool, named `pool`
-    /// (`primary` or `lock`; phase 7, S12). The metrics scrape calls it.
+    /// The identity check, for the unit of work's fail-fast ([`refusal`]).
+    pub(crate) fn identity_check(&self) -> Option<Arc<IdentityCheck>> {
+        self.identity.clone()
+    }
+
+    /// Sets `rustdrive_db_pool_connections{pool,state,shard}` for this pool, named `pool`
+    /// (`primary` or `lock`; phase 7, S12; the `shard` label is phase 8's, T22). The metrics
+    /// scrape calls it.
     pub fn record_pool_metrics(&self, pool: &'static str) {
         let (size, idle) = (self.pool.size(), self.pool.num_idle());
-        rustdrive_application::metrics::record_pool(pool, size, idle);
+        rustdrive_application::metrics::record_pool(self.shard.as_str(), pool, size, idle);
     }
 
     /// Applies pending migrations in order. Running it again applies nothing.
@@ -138,14 +337,35 @@ impl Database {
     }
 }
 
+fn pool_options(settings: &DbSettings) -> PgPoolOptions {
+    PgPoolOptions::new()
+        .max_connections(settings.max_connections)
+        .acquire_timeout(ACQUIRE_TIMEOUT)
+}
+
+/// The 503 a transaction fails with while the database is known to be another shard's:
+/// `shard_unavailable`, naming the mismatch in its source (never shown to clients).
+pub(crate) fn refusal(check: &IdentityCheck) -> Option<AppError> {
+    check
+        .refused()
+        .map(|mismatch| AppError::shard_unavailable().with_source(mismatch))
+}
+
 #[async_trait]
 impl HealthProbe for Database {
     fn name(&self) -> &'static str {
         "database"
     }
 
-    /// Ready when the database answers and its schema matches this binary's migrations.
+    /// Ready when the database answers, is the configured shard (when an identity is
+    /// configured) and its schema matches this binary's migrations.
     async fn check(&self) -> Result<(), ProbeError> {
+        if let Some(check) = &self.identity {
+            check
+                .probe(&self.pool.connect_options())
+                .await
+                .map_err(ProbeError)?;
+        }
         let status = self.status().await.map_err(|e| ProbeError(e.to_string()))?;
         if status.is_current() {
             Ok(())
@@ -155,5 +375,54 @@ impl HealthProbe for Database {
                 status.pending
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn expected(installation: Option<Uuid>) -> ShardIdentity {
+        ShardIdentity {
+            shard: ShardId::parse("s1").unwrap(),
+            installation,
+        }
+    }
+
+    #[test]
+    fn an_identity_matches_its_shard_and_installation_when_one_is_expected() {
+        let installation = Uuid::from_u128(7);
+        let found = FoundIdentity {
+            shard: Some("s1".into()),
+            installation: Some(installation),
+        };
+        assert!(found.matches(&expected(None)));
+        assert!(found.matches(&expected(Some(installation))));
+        assert!(!found.matches(&expected(Some(Uuid::from_u128(8)))));
+        let other = FoundIdentity {
+            shard: Some("s0".into()),
+            installation: Some(installation),
+        };
+        assert!(!other.matches(&expected(None)));
+        let unclaimed = FoundIdentity {
+            shard: None,
+            installation: None,
+        };
+        assert!(!unclaimed.matches(&expected(None)));
+    }
+
+    #[test]
+    fn a_mismatch_names_both_identities() {
+        let found = FoundIdentity {
+            shard: Some("s0".into()),
+            installation: None,
+        };
+        let text = format!("expected {}, found {found}", expected(None));
+        assert_eq!(text, "expected shard s1, found shard s0");
+        let unclaimed = FoundIdentity {
+            shard: None,
+            installation: None,
+        };
+        assert!(unclaimed.to_string().starts_with("no identity"));
     }
 }

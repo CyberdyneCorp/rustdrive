@@ -7,21 +7,58 @@
 //! interfaces hold the router instead of a `Services`, so a path that skips routing does not
 //! compile.
 //!
+//! With a catalog, the tenant's unit of work is routed ([`RoutedUow`]):
+//!
+//! - **Retry once** (T5): a shard that refuses the tenant (`tenant_not_here`: the cached
+//!   placement is stale) ran nothing, so the router drops the cached placement, reads the
+//!   catalog again and begins once more on the shard it names, counting
+//!   `rustdrive_routing_retries_total`. Later transactions of the request go there directly.
+//! - **Fail fast** (T23): after [`FAILURES_TO_OPEN`] consecutive connection failures a shard
+//!   answers `shard_unavailable` at once for [`OPEN_FOR`], so requests do not pile up on a
+//!   database that is down; then one transaction probes it while the others keep failing fast.
+//!
 //! A router with one shard and no directory (single-database installations until the catalog
-//! is wired, and every test built on fakes) sends every tenant to that shard at epoch 1.
+//! is wired, and every test built on fakes) sends every tenant to that shard at epoch 1: there
+//! is no other shard to retry on or to keep serving.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use rustdrive_domain::TenantId;
 use rustdrive_domain::shard::{PlacementEpoch, RoutingKeyKind, ShardId};
+use tokio::time::Instant;
 
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 use crate::ports::tenant_directory::TenantDirectory;
-use crate::uow::UnitOfWork;
+use crate::tenancy::DirectoryCache;
+use crate::uow::{ReadConsistency, ReadTx, Tx, UnitOfWork};
 use crate::usecases::{Services, Settings};
+
+/// Transactions a shard refused as `tenant_not_here` and the router retried (T6, T22).
+pub const ROUTING_RETRIES: &str = "rustdrive_routing_retries_total";
+/// Placement lookups of the routing cache, by `result`: `hit`, `miss`, `stale` (T6, T22).
+pub const ROUTING_CACHE_REQUESTS: &str = "rustdrive_routing_cache_requests_total";
+
+/// Consecutive connection failures after which a shard fails fast (T23).
+pub const FAILURES_TO_OPEN: u32 = 3;
+/// How long a shard fails fast before it is probed again (T23).
+pub const OPEN_FOR: Duration = Duration::from_secs(5);
+
+/// HELP texts of the routing metrics.
+pub(crate) fn describe_metrics() {
+    metrics::describe_counter!(
+        ROUTING_RETRIES,
+        "Transactions a shard refused as tenant_not_here and the router retried after \
+         re-reading the placement"
+    );
+    metrics::describe_counter!(
+        ROUTING_CACHE_REQUESTS,
+        "Placement lookups of the routing cache, by result"
+    );
+}
 
 /// Binds a shard's transactions to one tenant (T5). The Postgres adapter
 /// (`PgUnitOfWork::for_tenant`) enters the shard's tenant gate right after `BEGIN`: the shard
@@ -32,7 +69,7 @@ pub trait TenantBinding: Send + Sync + fmt::Debug {
 }
 
 /// The binding of a shard whose transactions are not gated: the shard's own unit of work for
-/// every tenant. Fakes use it; so does a shard before its gate is wired.
+/// every tenant. Fakes use it.
 #[derive(Debug, Clone)]
 pub struct Unbound(pub Arc<dyn UnitOfWork>);
 
@@ -42,12 +79,23 @@ impl TenantBinding for Unbound {
     }
 }
 
+/// Rebuilds, over a tenant's unit of work, the ports the wiring built over the shard's own:
+/// the authorization port's reads (memberships, nodes, drives), the search index and the
+/// relationship writes' outbox claims, so they pass the tenant gate (and follow a retry) like
+/// the use case's own transactions.
+pub trait TenantPorts: Send + Sync + fmt::Debug {
+    /// `services.uow` is already the tenant's; rebuild what reads or writes through it.
+    fn rebind(&self, services: &mut Services);
+}
+
 /// One shard's ports: every PostgreSQL-backed port built over that shard's database.
 #[derive(Debug, Clone)]
 pub struct ShardServices {
     id: ShardId,
     services: Arc<Services>,
     binding: Arc<dyn TenantBinding>,
+    ports: Option<Arc<dyn TenantPorts>>,
+    breaker: Arc<Breaker>,
 }
 
 impl ShardServices {
@@ -56,6 +104,8 @@ impl ShardServices {
             id,
             services: Arc::new(services),
             binding,
+            ports: None,
+            breaker: Arc::default(),
         }
     }
 
@@ -63,6 +113,13 @@ impl ShardServices {
     pub fn unbound(id: ShardId, services: Services) -> Self {
         let binding = Arc::new(Unbound(services.uow.clone()));
         Self::new(id, services, binding)
+    }
+
+    /// Rebuilds `ports` over each tenant's unit of work ([`TenantPorts`]).
+    #[must_use]
+    pub fn with_ports(mut self, ports: Arc<dyn TenantPorts>) -> Self {
+        self.ports = Some(ports);
+        self
     }
 
     pub fn id(&self) -> &ShardId {
@@ -77,14 +134,19 @@ impl ShardServices {
         &self.services
     }
 
-    /// The shard's services for `tenant`: every transaction of the unit of work runs for it.
-    ///
-    /// Only `uow` is rebound. Ports the wiring built over the shard's unit of work keep the
-    /// unbound one (`authz`'s decision reads, `relationships`' outbox writes), so W2-GATE must
-    /// rebind them too, or build them per binding, before the gate is enforced.
+    /// The shard's services for `tenant`: every transaction of the unit of work runs for it,
+    /// and so do the ports [`TenantPorts`] rebuilds.
     pub fn for_tenant(&self, tenant: TenantId, epoch: PlacementEpoch) -> TenantServices {
+        self.over(self.binding.bind(tenant, epoch), tenant)
+    }
+
+    /// The shard's services with `uow` as the tenant's unit of work.
+    fn over(&self, uow: Arc<dyn UnitOfWork>, tenant: TenantId) -> TenantServices {
         let mut services = Services::clone(&self.services);
-        services.uow = self.binding.bind(tenant, epoch);
+        services.uow = uow;
+        if let Some(ports) = &self.ports {
+            ports.rebind(&mut services);
+        }
         TenantServices {
             shard: self.id.clone(),
             tenant: Some(tenant),
@@ -112,7 +174,7 @@ pub struct TenantServices {
 }
 
 impl TenantServices {
-    /// The shard the services run on. Never shown to clients (T20).
+    /// The shard the services run on (where the request began). Never shown to clients (T20).
     pub fn shard(&self) -> &ShardId {
         &self.shard
     }
@@ -140,9 +202,11 @@ impl Deref for TenantServices {
 /// Hands each tenant the services of its shard.
 #[derive(Debug, Clone)]
 pub struct TenantRouter {
-    shards: BTreeMap<ShardId, ShardServices>,
+    shards: Arc<BTreeMap<ShardId, ShardServices>>,
     /// `None`: one shard, which holds every tenant.
     directory: Option<Arc<dyn TenantDirectory>>,
+    /// The placement cache in front of `directory`, dropped for a tenant a shard refused.
+    cache: Option<DirectoryCache>,
 }
 
 impl TenantRouter {
@@ -155,12 +219,15 @@ impl TenantRouter {
     /// One shard holding every tenant, without a catalog (single-database mode).
     pub fn with_shard(shard: ShardServices) -> Self {
         Self {
-            shards: BTreeMap::from([(shard.id().clone(), shard)]),
+            shards: Arc::new(BTreeMap::from([(shard.id().clone(), shard)])),
             directory: None,
+            cache: None,
         }
     }
 
-    /// `shards` (at least one), with `directory` saying which holds each tenant.
+    /// `shards` (at least one), with `directory` saying which holds each tenant. A retry
+    /// reads `directory` again; when it is a cache, prefer [`TenantRouter::cached`], which
+    /// drops the stale entry first.
     ///
     /// # Panics
     ///
@@ -172,27 +239,38 @@ impl TenantRouter {
         let shards: BTreeMap<_, _> = shards.into_iter().map(|s| (s.id().clone(), s)).collect();
         assert!(!shards.is_empty(), "a router needs at least one shard");
         Self {
-            shards,
+            shards: Arc::new(shards),
             directory: Some(directory),
+            cache: None,
         }
     }
 
+    /// `shards` routed through the placement cache `cache` (T6).
+    ///
+    /// # Panics
+    ///
+    /// When `shards` is empty.
+    pub fn cached(shards: impl IntoIterator<Item = ShardServices>, cache: DirectoryCache) -> Self {
+        let mut router = Self::new(shards, Arc::new(cache.clone()));
+        router.cache = Some(cache);
+        router
+    }
+
     /// The services of `tenant`'s shard, bound to it. 503 `shard_unavailable` when the tenant
-    /// has no placement or its shard is not served by this process; a directory error (the
-    /// catalog down with nothing cached) is passed on.
+    /// has no placement, its shard is not served by this process or fails fast (T23); a
+    /// directory error (the catalog down with nothing cached) is passed on.
     pub async fn services(&self, tenant: TenantId) -> Result<TenantServices, AppError> {
-        let Some(directory) = &self.directory else {
+        if self.directory.is_none() {
             return Ok(self.sole()?.for_tenant(tenant, PlacementEpoch::FIRST));
-        };
-        let placement = directory
-            .placement(tenant)
-            .await?
-            .ok_or_else(AppError::shard_unavailable)?;
-        let shard = self
-            .shards
-            .get(&placement.shard)
-            .ok_or_else(AppError::shard_unavailable)?;
-        Ok(shard.for_tenant(tenant, placement.epoch))
+        }
+        let bound = self.locate(tenant).await?;
+        let shard = bound.shard.clone();
+        let uow = Arc::new(RoutedUow {
+            router: self.clone(),
+            tenant,
+            bound: Mutex::new(bound),
+        });
+        Ok(shard.over(uow, tenant))
     }
 
     /// The services that answer a tenant-less key (a share-link or file-request token hash, an
@@ -238,5 +316,230 @@ impl TenantRouter {
             Some(shard) if self.shards.len() == 1 => Ok(shard),
             _ => Err(AppError::shard_unavailable()),
         }
+    }
+
+    /// `tenant`'s shard by its placement, and the shard's unit of work bound to it.
+    async fn locate(&self, tenant: TenantId) -> Result<Bound, AppError> {
+        let directory = self
+            .directory
+            .as_ref()
+            .ok_or_else(AppError::shard_unavailable)?;
+        let placement = directory
+            .placement(tenant)
+            .await?
+            .ok_or_else(AppError::shard_unavailable)?;
+        let shard = self
+            .shards
+            .get(&placement.shard)
+            .ok_or_else(AppError::shard_unavailable)?;
+        shard.breaker.check()?;
+        Ok(Bound {
+            uow: shard.binding.bind(tenant, placement.epoch),
+            shard: shard.clone(),
+        })
+    }
+
+    /// [`TenantRouter::locate`] after dropping the cached placement a shard refused.
+    async fn relocate(&self, tenant: TenantId) -> Result<Bound, AppError> {
+        if let Some(cache) = &self.cache {
+            cache.invalidate(tenant);
+        }
+        self.locate(tenant).await
+    }
+}
+
+/// A shard and its unit of work for one tenant.
+#[derive(Debug, Clone)]
+struct Bound {
+    shard: ShardServices,
+    uow: Arc<dyn UnitOfWork>,
+}
+
+impl Bound {
+    /// Opens a transaction through `open`, unless the shard fails fast, and counts a
+    /// connection failure against the shard. Such a failure is `shard_unavailable`, so the
+    /// shard's tenants see the same answer whether the shard just failed or fails fast.
+    async fn open<T, F, Fut>(&self, open: &F) -> Result<T, AppError>
+    where
+        F: Fn(Arc<dyn UnitOfWork>) -> Fut,
+        Fut: Future<Output = Result<T, AppError>>,
+    {
+        self.shard.breaker.admit()?;
+        let opened = open(self.uow.clone()).await;
+        let failed = opened.as_ref().err().is_some_and(is_connection_failure);
+        self.shard.breaker.record(failed);
+        opened.map_err(|err| {
+            if failed {
+                AppError::shard_unavailable().with_source(err)
+            } else {
+                err
+            }
+        })
+    }
+}
+
+/// An error of `begin` that says the database could not be used: unreachable, its pool
+/// exhausted, or another shard's database.
+fn is_connection_failure(err: &AppError) -> bool {
+    matches!(
+        err.code(),
+        ErrorCode::Unavailable | ErrorCode::ShardUnavailable
+    )
+}
+
+/// A tenant's unit of work on a sharded router: the transactions of its shard, re-routed once
+/// when the shard refuses the tenant.
+#[derive(Debug)]
+struct RoutedUow {
+    router: TenantRouter,
+    tenant: TenantId,
+    /// Where the request's transactions go; moved by a successful retry.
+    bound: Mutex<Bound>,
+}
+
+impl RoutedUow {
+    fn bound(&self) -> Bound {
+        self.bound
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    async fn open<T, F, Fut>(&self, open: F) -> Result<T, AppError>
+    where
+        F: Fn(Arc<dyn UnitOfWork>) -> Fut,
+        Fut: Future<Output = Result<T, AppError>>,
+    {
+        match self.bound().open(&open).await {
+            Err(err) if err.code() == ErrorCode::TenantNotHere => self.retry(&open).await,
+            opened => opened,
+        }
+    }
+
+    /// The shard refused the tenant before anything ran: read the placement again and begin
+    /// once more where it points.
+    async fn retry<T, F, Fut>(&self, open: &F) -> Result<T, AppError>
+    where
+        F: Fn(Arc<dyn UnitOfWork>) -> Fut,
+        Fut: Future<Output = Result<T, AppError>>,
+    {
+        metrics::counter!(ROUTING_RETRIES).increment(1);
+        let fresh = self.router.relocate(self.tenant).await?;
+        let opened = fresh.open(open).await?;
+        *self.bound.lock().unwrap_or_else(PoisonError::into_inner) = fresh;
+        Ok(opened)
+    }
+}
+
+#[async_trait::async_trait]
+impl UnitOfWork for RoutedUow {
+    async fn begin(&self) -> Result<Box<dyn Tx>, AppError> {
+        self.open(|uow| async move { uow.begin().await }).await
+    }
+
+    async fn begin_read(&self, consistency: ReadConsistency) -> Result<Box<dyn ReadTx>, AppError> {
+        self.open(|uow| async move { uow.begin_read(consistency).await })
+            .await
+    }
+}
+
+/// A shard's fail-fast state (T23): consecutive connection failures, and until when the shard
+/// answers `shard_unavailable` without being tried.
+#[derive(Debug, Default)]
+struct Breaker {
+    state: Mutex<BreakerState>,
+}
+
+#[derive(Debug, Default)]
+struct BreakerState {
+    failures: u32,
+    open_until: Option<Instant>,
+}
+
+impl Breaker {
+    fn state(&self) -> std::sync::MutexGuard<'_, BreakerState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `shard_unavailable` while the shard fails fast; claims nothing (routing a request).
+    fn check(&self) -> Result<(), AppError> {
+        match self.state().open_until {
+            Some(until) if Instant::now() < until => Err(AppError::shard_unavailable()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Admits a transaction: `shard_unavailable` while the shard fails fast. Once the window
+    /// has passed, the first transaction admitted is the probe: the window starts again for
+    /// the others until the probe's result is recorded, so a down shard is tried by one
+    /// transaction, not by every waiting one. A probe that never records (cancelled) frees the
+    /// next window's probe.
+    fn admit(&self) -> Result<(), AppError> {
+        let mut state = self.state();
+        let now = Instant::now();
+        match state.open_until {
+            Some(until) if now < until => Err(AppError::shard_unavailable()),
+            Some(_) => {
+                state.open_until = Some(now + OPEN_FOR);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Counts an attempt. Any answer of the database closes the breaker; a failure past the
+    /// threshold opens it again, so a probe that fails fails fast for another window.
+    fn record(&self, failed: bool) {
+        let mut state = self.state();
+        if !failed {
+            *state = BreakerState::default();
+            return;
+        }
+        state.failures = state.failures.saturating_add(1);
+        if state.failures >= FAILURES_TO_OPEN {
+            state.open_until = Some(Instant::now() + OPEN_FOR);
+        }
+    }
+}
+
+#[cfg(test)]
+mod breaker_tests {
+    use super::*;
+
+    fn opened() -> Breaker {
+        let breaker = Breaker::default();
+        for _ in 0..FAILURES_TO_OPEN {
+            breaker.admit().unwrap();
+            breaker.record(true);
+        }
+        breaker
+    }
+
+    /// After the window one transaction probes the shard; the others keep failing fast until
+    /// its result is recorded.
+    #[tokio::test(start_paused = true)]
+    async fn after_the_window_one_probe_is_admitted_and_the_others_fail_fast() {
+        let breaker = opened();
+        assert!(breaker.check().is_err() && breaker.admit().is_err());
+        tokio::time::advance(OPEN_FOR).await;
+        assert!(breaker.check().is_ok(), "the window is over");
+        breaker.admit().expect("the probe");
+        assert!(breaker.admit().is_err(), "a second transaction fails fast");
+        assert!(breaker.check().is_err(), "so does routing");
+        breaker.record(false);
+        breaker.admit().unwrap();
+        breaker.admit().unwrap();
+    }
+
+    /// A probe that never reports back (its request was cancelled) does not hold the shard
+    /// shut: the next window admits another one.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_that_never_reports_frees_the_next_windows_probe() {
+        let breaker = opened();
+        tokio::time::advance(OPEN_FOR).await;
+        breaker.admit().expect("the probe");
+        tokio::time::advance(OPEN_FOR).await;
+        breaker.admit().expect("the next probe");
+        assert!(breaker.admit().is_err());
     }
 }

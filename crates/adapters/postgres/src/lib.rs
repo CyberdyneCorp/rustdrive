@@ -7,6 +7,7 @@
 pub mod catalog;
 mod db;
 mod error;
+mod reads;
 mod tx;
 
 mod anchoring_settings;
@@ -72,7 +73,7 @@ pub use blob_holds::PgBlobHolds;
 mod authz;
 
 pub use authz::PgAuthz;
-pub use db::{Database, DbError, DbSettings, MIGRATOR, SchemaStatus};
+pub use db::{Database, DbError, DbSettings, MIGRATOR, SchemaStatus, ShardIdentity};
 pub use event_bus::PgEventBus;
 pub use ipfs_heartbeats::{
     HEARTBEAT_INTERVAL, IpfsHeartbeat, IpfsTopologyProbe, PgIpfsHeartbeats, SEEN_WINDOW,
@@ -82,4 +83,4 @@ pub use rate_limits::PgRateLimiter;
 pub use replica::{POLL_INTERVAL, PgWalPositions, RETRY_AFTER, ReplicaPool};
 pub use search::PgSearchIndex;
 pub use singleton::{PgSingletonGuard, PgSingletonLock};
-pub use tx::{PgTx, PgUnitOfWork};
+pub use tx::{PgTenantUnitOfWork, PgTx, PgUnitOfWork};

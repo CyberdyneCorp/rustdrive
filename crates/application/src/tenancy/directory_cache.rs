@@ -128,6 +128,11 @@ impl DirectoryCache {
     }
 }
 
+/// Counts a placement lookup in `rustdrive_routing_cache_requests_total{result}`.
+fn count_lookup(result: &'static str) {
+    metrics::counter!(super::ROUTING_CACHE_REQUESTS, "result" => result).increment(1);
+}
+
 #[async_trait]
 impl TenantDirectory for DirectoryCache {
     async fn placement(&self, tenant: TenantId) -> Result<Option<Placement>, AppError> {
@@ -135,16 +140,25 @@ impl TenantDirectory for DirectoryCache {
         if let Some(hit) = &cached
             && hit.fetched.elapsed() < self.ttl
         {
+            count_lookup("hit");
             return Ok(Some(hit.placement.clone()));
         }
         let read_at = self.generation();
-        match self.inner.placement(tenant).await {
-            Ok(found) => {
+        match (self.inner.placement(tenant).await, cached) {
+            (Ok(found), _) => {
+                count_lookup("miss");
                 self.store(tenant, found.as_ref(), read_at);
                 Ok(found)
             }
             // Stale beats nothing: the shard's gate refuses a tenant it does not own.
-            Err(err) => cached.map(|stale| Some(stale.placement)).ok_or(err),
+            (Err(_), Some(stale)) => {
+                count_lookup("stale");
+                Ok(Some(stale.placement))
+            }
+            (Err(err), None) => {
+                count_lookup("miss");
+                Err(err)
+            }
         }
     }
 

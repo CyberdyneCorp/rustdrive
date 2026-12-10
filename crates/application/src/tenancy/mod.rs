@@ -24,4 +24,8 @@ pub mod routes_reconcile;
 mod tests;
 
 pub use directory_cache::{DirectoryCache, TTL};
-pub use router::{ShardServices, TenantBinding, TenantRouter, TenantServices, Unbound};
+pub(crate) use router::describe_metrics;
+pub use router::{
+    FAILURES_TO_OPEN, OPEN_FOR, ROUTING_CACHE_REQUESTS, ROUTING_RETRIES, ShardServices,
+    TenantBinding, TenantPorts, TenantRouter, TenantServices, Unbound,
+};
