@@ -1,0 +1,4 @@
+[
+  {"token_file": "loadtest/k6/lib/testdata/token-a", "seed": "loadtest/k6/lib/testdata/seed-a.json"},
+  {"token_file": "loadtest/k6/lib/testdata/token-b", "seed": "loadtest/k6/lib/testdata/seed-b.json"}
+]

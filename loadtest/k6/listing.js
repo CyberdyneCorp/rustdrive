@@ -4,6 +4,7 @@
 import { listFolder } from './lib/api.js';
 import { settings } from './lib/config.js';
 import { constantVus, scenarioOptions, summaryWriter } from './lib/scenario.js';
+import { tenant } from './lib/tenants.js';
 
 const CHECKED = ['listing_p99_ms', 'max_5xx', 'max_failed_checks'];
 const load = settings.profile.load.listing;
@@ -14,7 +15,7 @@ export const options = scenarioOptions(
 );
 
 export function listing() {
-  listFolder(settings.seed.listing.folder_id, settings.profile.seed.page_size);
+  listFolder(tenant().seed.listing.folder_id, settings.profile.seed.page_size);
 }
 
 export const handleSummary = summaryWriter('listing', CHECKED);
