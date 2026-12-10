@@ -16,6 +16,7 @@ api pod with one of the new image created at `pods_at`; `get events` lists `even
 """
 
 import json
+import os
 import sys
 import uuid
 from pathlib import Path
@@ -30,7 +31,11 @@ def as_item(pod):
     metadata = {"name": pod["name"], "uid": pod["uid"], "labels": pod["labels"]}
     return {
         "metadata": dict(metadata, creationTimestamp=pod.get("created", "2026-01-01T00:00:00Z")),
-        "status": {"podIP": pod["ip"], "conditions": [{"type": "Ready", "status": "True"}]},
+        "status": {
+            "phase": pod.get("phase", "Running"),
+            "podIP": pod["ip"],
+            "conditions": [{"type": "Ready", "status": "True"}],
+        },
         "spec": {"nodeName": pod["node"], "containers": [{"image": pod.get("image", "rustdrive:dev")}]},
     }
 
@@ -124,9 +129,17 @@ def kubectl(state, args):
     raise SystemExit(f"fake kubectl: unexpected {args}")
 
 
+def save(path: Path, state: dict) -> None:
+    """Replaces STATE atomically: a concurrent call never reads a half-written file."""
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(state))
+    os.replace(temporary, path)
+
+
 def main():
     path = Path(sys.argv[1])
-    state = json.loads(path.read_text())
+    text = path.read_text()
+    state = json.loads(text)
     tool, args = sys.argv[2], sys.argv[3:]
     if tool == "docker":
         state["log"].append(" ".join(args))
@@ -135,7 +148,11 @@ def main():
         output = helm(state, args)
     else:
         output = kubectl(state, args)
-    path.write_text(json.dumps(state))
+    # Only a mutating call writes, and atomically. kube.sh runs reads concurrently (the two
+    # process substitutions of chaos_partition_node); a read that rewrote the file in place
+    # could truncate it under the other, which then failed to parse it and listed no pods.
+    if json.dumps(state) != json.dumps(json.loads(text)):
+        save(path, state)
     if output is None:
         return 1
     sys.stdout.write(output)

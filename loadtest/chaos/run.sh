@@ -62,6 +62,10 @@ in_client() {
   kc exec -i "$CHAOS_CLIENT" -c client -- "$@"
 }
 
+client_running() {
+  in_client true 2> /dev/null
+}
+
 in_pod() {
   in_client bash /work/repo/loadtest/chaos/in_pod.sh "$@"
 }
@@ -87,12 +91,15 @@ up() {
   chaos_log "starting the client pod"
   sed -e "s/__DATABASE_SECRET__/${CHAOS_DATABASE_SECRET:-rustdrive-database}/" \
     -e "s/__DATABASE_KEY__/${CHAOS_DATABASE_KEY:-url}/" "$chaos_dir/client.yaml" | kc apply -f - > /dev/null
-  chaos_until 300 in_client true || chaos_fail "the client pod did not start"
+  # `kubectl exec` fails with `container not found` until the client container runs.
+  chaos_until 300 client_running || chaos_fail "the client pod did not start"
   tar -C "$(stage)" -cf - . | in_client tar -xf - -C /work
   in_client touch /work/ready
   kc wait --for=condition=Ready "pod/$CHAOS_CLIENT" --timeout=120s > /dev/null
   chaos_log "seeding"
-  in_client python3 -I /work/repo/loadtest/seed/seed.py --server "$api" --token-file /work/member.token \
+  # The api Service speaks plain HTTP inside the cluster (no TLS in kind): --insecure-http lets
+  # the CLI send the token to that host alone (RUSTDRIVE_INSECURE_HTTP_HOSTS).
+  in_client python3 -I /work/repo/loadtest/seed/seed.py --server "$api" --insecure-http --token-file /work/member.token \
     --rustdrive /work/bin/rustdrive --thresholds /work/repo/loadtest/thresholds/kind.json \
     --work /work/seed --out /work/out/seed.json
 }
@@ -110,8 +117,9 @@ scenario() {
   return "$status"
 }
 
+# in_client_done JOB: whether the detached job ended (polled: a missing file is no error).
 in_client_done() {
-  in_client test -f "/work/out/$1.done"
+  in_client test -f "/work/out/$1.done" 2> /dev/null
 }
 
 start_load() {

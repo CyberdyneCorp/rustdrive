@@ -1,7 +1,8 @@
 # The test identity provider of the kind cluster (decision S17): the `test_issuer` example from
 # the image's `test-tools` stage, as in the CI smoke job. It serves a discovery document and a
 # JWKS, answers the role read in place of Pyloros, and writes a member and an admin token of one
-# organization (the `org` key of the `test-issuer` ConfigMap, written by scripts/kind_up.sh).
+# organization (the `org` key of the `test-issuer` ConfigMap, written by scripts/kind_up.sh),
+# for the UUID subjects of its `member` and `admin` keys.
 #
 # The example names itself after the address it binds (`iss` = http://<bind address>), so it
 # must bind an address every pod can reach: it runs on the host network of the control-plane
@@ -48,6 +49,11 @@ spec:
               valueFrom: {fieldRef: {fieldPath: status.hostIP}}
             - name: ORG_ID
               valueFrom: {configMapKeyRef: {name: test-issuer, key: org}}
+            # UUID subjects: the role read gives any other subject no role (kind_up.sh).
+            - name: TEST_ISSUER_MEMBER
+              valueFrom: {configMapKeyRef: {name: test-issuer, key: member}}
+            - name: TEST_ISSUER_ADMIN
+              valueFrom: {configMapKeyRef: {name: test-issuer, key: admin}}
           ports:
             - {name: http, containerPort: 9400}
           readinessProbe:

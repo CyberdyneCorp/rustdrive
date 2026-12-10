@@ -114,6 +114,29 @@ ensure_secret() {
 
 random() { openssl rand -hex 24; }
 
+# A random (version 4) UUID.
+random_uuid() {
+  local h
+  h=$(openssl rand -hex 16)
+  printf '%s-%s-4%s-8%s-%s\n' "${h:0:8}" "${h:8:4}" "${h:13:3}" "${h:17:3}" "${h:20:12}"
+}
+
+# ensure_test_issuer_config: the test issuer's organization and its member's and admin's
+# subjects. The subjects must be UUIDs: the role read (authz.pyloros, answered by the test
+# issuer) names accounts by UUID and gives any other subject no role, so a webhook owned by a
+# `smoke-admin` could never be authorized and nothing was delivered. A ConfigMap an earlier
+# run created without the subjects gets them.
+ensure_test_issuer_config() {
+  if ! kubectl -n "$namespace" get configmap test-issuer >/dev/null 2>&1; then
+    # A fresh organization per cluster: its tenant starts empty.
+    kubectl -n "$namespace" create configmap test-issuer --from-literal=org="kind-$(date +%s)" \
+      --from-literal=member="$(random_uuid)" --from-literal=admin="$(random_uuid)" >/dev/null
+  elif [ -z "$(kubectl -n "$namespace" get configmap test-issuer -o jsonpath='{.data.admin}')" ]; then
+    kubectl -n "$namespace" patch configmap test-issuer --type merge \
+      -p "{\"data\":{\"member\":\"$(random_uuid)\",\"admin\":\"$(random_uuid)\"}}" >/dev/null
+  fi
+}
+
 create_secrets() {
   kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   ensure_secret postgres-credentials password "$(random)" replication_password "$(random)"
@@ -127,9 +150,7 @@ create_secrets() {
   ensure_secret rustdrive-blob secret_access_key "$(secret_value rustfs-credentials secret_key)"
   ensure_secret rustdrive-api signing_key "$(openssl rand -hex 32)"
   ensure_secret rustdrive-kms vault_token "$(secret_value vault-credentials root_token)"
-  # A fresh organization per cluster: its tenant starts empty.
-  kubectl -n "$namespace" get configmap test-issuer >/dev/null 2>&1 \
-    || kubectl -n "$namespace" create configmap test-issuer --from-literal=org="kind-$(date +%s)" >/dev/null
+  ensure_test_issuer_config
 }
 
 apply_dependencies() {

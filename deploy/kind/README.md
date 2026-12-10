@@ -73,6 +73,9 @@ read their own write even once reads go to the delayed replica.
 - **Vault** keeps its keys in memory (dev mode), so its pod must not be restarted while the
   release holds data. The chaos scenarios kill api, worker and RustFS pods, never Vault or
   Postgres.
+- **Placement.** Postgres (primary and replica), Vault and the test issuer run on the
+  control-plane node, which the chaos run never pauses, so the worker nodes hold only the
+  release's pods and RustFS and any of them can be partitioned (`loadtest/chaos/kube.sh`).
 - **Replica reads.** The replica runs, but the release does not read from it yet: the binary
   has no `database.replica_url` until W2-REPLICA (decision S7). W2-REPLICA adds one line to
   `helm/values.yaml`, `secrets: {database.replica_url: {secretName: rustdrive-database-replica,

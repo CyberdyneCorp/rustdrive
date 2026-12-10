@@ -45,8 +45,28 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("| tee ", self.workflow)
 
     def test_pull_requests_run_the_harness_when_its_inputs_change(self):
-        for path in ("loadtest/chaos/**", "tests/events/receiver.py", "deploy/compose.yaml", "docs/api/webhooks.md"):
+        for path in ("loadtest/chaos/**", "loadtest/seed/**", "tests/events/receiver.py", "deploy/compose.yaml",
+                     "docs/api/webhooks.md"):
             self.assertIn(f"      - {path}\n", self.workflow)
+        self.assertIn("python3 -m unittest discover -s loadtest/seed", self.workflow)
+
+    def resumable_step(self):
+        start = self.workflow.index("- name: Resumable upload across a deleted api pod")
+        return self.workflow[start:self.workflow.index("- name:", start + 1)]
+
+    def test_the_resumable_upload_finishes_through_the_service_not_a_pod_port_forward(self):
+        # Regression: the second endpoint was a port-forward to one surviving pod; it ended on
+        # a forwarding error and the resume saw only transport errors for its whole wait.
+        step = self.resumable_step()
+        forwards = re.findall(r"kubectl .*port-forward (\S+)", step)
+        self.assertEqual(forwards, ['"pod/$first"'], "one port-forward, to the pod that is killed")
+        self.assertIn("--type NodePort", step)
+        self.assertIn('RUSTDRIVE_RESUMABLE_ENDPOINTS="http://127.0.0.1:18081,$service"', step)
+
+    def test_the_seed_may_use_plain_http_to_the_api_service(self):
+        # Regression: the CLI refused http://rustdrive-api:8080 (not a loopback address).
+        run = (HERE / "run.sh").read_text()
+        self.assertRegex(run, r"seed\.py --server \"\$api\" --insecure-http ")
 
 
 class ValuesTest(unittest.TestCase):

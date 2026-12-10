@@ -3,7 +3,8 @@
 # lost when this pod restarts, so chaos runs never kill it. The root token comes from the
 # `vault-credentials` Secret that scripts/kind_up.sh generates; kind_up.sh hands the same value
 # to Rustdrive as kms.vault_token. The `vault-transit` Job enables the transit engine and creates
-# the two keys docs/operations.md names (kms.key_id and kms.signing_key_id defaults).
+# the two keys docs/operations.md names (kms.key_id and kms.signing_key_id defaults). Vault runs
+# on the control-plane node, which the chaos run never pauses (loadtest/chaos/kube.sh partition).
 apiVersion: v1
 kind: Service
 metadata:
@@ -28,6 +29,9 @@ spec:
       labels: {app.kubernetes.io/name: vault}
     spec:
       automountServiceAccountToken: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
       containers:
         - name: vault
           image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
