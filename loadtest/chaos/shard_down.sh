@@ -13,8 +13,9 @@
 #
 # - the s0 tenant's 5xx answers and unanswered requests stay within 0.1% of its requests;
 # - the s1 tenant gets 503 `shard_unavailable` within 3 s of the shard going down, and nothing
-#   but a retryable 503 while it is down (never a denial: authorization does not fail open);
-# - its reads succeed again within 30 s of the shard being ready.
+#   but a 200 or a retryable 503 from then on (never a denial or a hang: authorization does not
+#   fail open);
+# - its reads succeed again within 30 s of the shard's pod turning Ready.
 #
 # The report is CHAOS_OUT/shard_down/shard-down-report.json; the exit code says whether the
 # scenario passed. CHAOS_S1_STATEFULSET (postgres-s1) and CHAOS_S1_SELECTOR
@@ -58,12 +59,22 @@ stop_s1() {
   echo "$at"
 }
 
+# s1_ready_at: when s1's pod turned Ready (its condition's lastTransitionTime, whole seconds,
+# so never later than the real moment); the current time if the cluster does not say.
+s1_ready_at() {
+  local at
+  at=$(kc get pods -l "$s1_selector" -o json | jq -r 'first(.items[]
+    | select(.metadata.deletionTimestamp == null) | .status.conditions[]?
+    | select(.type == "Ready" and .status == "True") | .lastTransitionTime | fromdateiso8601) // empty')
+  if [ -n "$at" ]; then echo "$at"; else now; fi
+}
+
 # start_s1: scales the StatefulSet back; prints when its pod was ready again.
 start_s1() {
   chaos_log "starting shard s1 ($s1)"
   kc scale statefulset "$s1" --replicas=1 > /dev/null
   chaos_until "${CHAOS_RECOVERY_SECONDS:-300}" s1_ready || return 1
-  now
+  s1_ready_at
 }
 
 wait_jobs() {

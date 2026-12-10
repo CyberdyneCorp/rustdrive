@@ -143,6 +143,38 @@ class ShardDownTest(unittest.TestCase):
             self.assertFalse(result["checks"]["only_retryable_503s"], status)
             self.assertEqual(result["unexpected_count"], 1)
 
+    def test_a_probe_sent_before_the_fault_that_hangs_fails(self):
+        # Sent just before the kubectl call, no answer within the probe's 10 s timeout.
+        def hang(rows):
+            rows[2] = probe(99.9, 0, took=10.0)
+
+        result = self.verdict(self.rows(hang))
+        self.assertFalse(result["checks"]["only_retryable_503s"])
+        self.assertEqual(result["unexpected_count"], 1)
+        self.assertEqual(result["stopped_after_s"], 0.0)
+
+    def test_a_denial_after_the_shard_is_back_fails(self):
+        # A stale or undetermined authorization answer turned into a denial before the first 200.
+        def denied(rows):
+            rows[-3] = probe(201, 403, "forbidden")
+
+        result = self.verdict(self.rows(denied))
+        self.assertFalse(result["checks"]["only_retryable_503s"])
+        self.assertTrue(result["checks"]["recovered"])
+
+    def test_a_shard_slow_to_die_fails(self):
+        # The first failing probe is sent more than 2 s after the kubectl call: that time
+        # would otherwise escape the 3 s detection limit.
+        def slow(rows):
+            rows[3] = probe(101, 200)
+            rows[4] = probe(102.5, 200)
+            rows.insert(5, probe(103, 503, "shard_unavailable"))
+
+        result = self.verdict(self.rows(slow))
+        self.assertEqual(result["stopped_after_s"], 3.0)
+        self.assertTrue(result["checks"]["detected"])
+        self.assertFalse(result["checks"]["stopped_promptly"])
+
     def test_recovering_later_than_30_s_fails(self):
         def slow(rows):
             rows[-2] = probe(231, 503, "shard_unavailable")

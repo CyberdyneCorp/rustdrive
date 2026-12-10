@@ -27,12 +27,15 @@
 - `audit`: `rustdrive admin audit verify` passed for every tenant (`org_id<TAB>exit code` lines);
   no tenant at all is a failure.
 - `shard-down` (phase 8, shard_down.sh): while shard s1 is down from `--down-at` until it is
-  ready again at `--up-at` (Unix seconds), the s0 tenants' mixed load stays within the 0.1% error
-  budget; the s1 organization's probe (probe.py) gets 503 `shard_unavailable` within 3 s of the
-  shard going down (from the sending of the first probe that did not succeed: the kubectl
-  calls that stop the shard take a moment), and nothing but 503 `shard_unavailable` or `unavailable` until it is back
-  (never a denial, a 404 or a 500: authorization does not fail open); and its first success
-  comes within 30 s of the shard being ready, with the last probe answer a success.
+  ready again at `--up-at` (Unix seconds; the pod's Ready transition), the s0 tenants' mixed load
+  stays within the 0.1% error budget; the s1 organization's probe (probe.py) gets 503
+  `shard_unavailable` within 3 s of the shard going down, counted from the sending of the first
+  probe answered after `--down-at` that did not succeed (the kubectl calls that stop the shard
+  take a moment), which must itself be sent within 2 s of `--down-at`; every probe answer from
+  `--down-at` on is a 200 or a retryable 503 (`shard_unavailable` or `unavailable`), never a
+  denial, a 404, a 500 or no answer (authorization does not fail open), also between the shard's
+  return and the first success; and that first success comes within 30 s of the shard being
+  ready, with the last probe answer a success.
 - `move` (phase 8, move_under_load.sh): `rustdrive admin tenant move` exited 0 and its
   `move-status` reached `cleanup_pending` or `done`; reports the fenced time from the status
   (fence to cut-over) and the fence the ledger's client saw (first to last `tenant_moving`).
@@ -57,6 +60,9 @@ DEFAULT_LIMIT = 0.001
 # W2-SCALE (phase 8): how soon a down shard's tenants must see it, and how soon they recover.
 SHARD_DOWN_DETECT_S = 3.0
 SHARD_DOWN_RECOVER_S = 30.0
+# How long after the kubectl call the first failing probe may be sent: a shard that is slow to
+# die must not hide time from the detection limit.
+SHARD_DOWN_STOP_S = 2.0
 # A down shard's tenants may get these 503s, which are neither a denial nor an allow.
 SHARD_DOWN_CODES = ("shard_unavailable", "unavailable")
 # The steps of a move that cut over.
@@ -122,10 +128,11 @@ def unavailable(row: dict) -> bool:
 
 
 def stopped_at(rows: list[dict], down_at: float) -> float:
-    """When the shard stopped serving: the sending of the first probe after `down_at` that did
-    not succeed (the kubectl calls that stop it take a moment), else `down_at`."""
-    failing = (row["sent"] for row in rows if row["sent"] >= down_at and row["status"] != 200)
-    return next(failing, down_at)
+    """When the shard stopped serving: the sending of the first probe answered after `down_at`
+    that did not succeed (the kubectl calls that stop it take a moment), never before `down_at`;
+    `down_at` when every probe succeeded."""
+    failing = (row["sent"] for row in rows if row["answered"] >= down_at and row["status"] != 200)
+    return max(next(failing, down_at), down_at)
 
 
 def shard_down(k6: dict | None, rows: list[dict], down_at: float, up_at: float, limit: float) -> dict:
@@ -133,14 +140,15 @@ def shard_down(k6: dict | None, rows: list[dict], down_at: float, up_at: float, 
     stopped = stopped_at(rows, down_at)
     detected = first_at(rows, stopped, lambda row: unavailable(row) and row.get("code") == "shard_unavailable")
     recovered = first_at(rows, up_at, lambda row: row["status"] == 200)
-    # Sent once the shard was down, answered before it was back: a 200 may come before the
-    # nodes notice; anything else must be a retryable 503.
+    # Answered once the shard went down: a 200 may come before the nodes notice and after it
+    # is back; anything else, a hang included, must be a retryable 503.
     wrong = [
         row for row in rows
-        if row["sent"] >= down_at and row["answered"] < up_at and row["status"] != 200 and not unavailable(row)
+        if row["answered"] >= down_at and row["status"] != 200 and not unavailable(row)
     ]
     checks = {
         "s0_budget": s0["ok"],
+        "stopped_promptly": stopped - down_at <= SHARD_DOWN_STOP_S,
         "detected": detected is not None and detected <= SHARD_DOWN_DETECT_S,
         "only_retryable_503s": not wrong,
         "recovered": recovered is not None and recovered <= SHARD_DOWN_RECOVER_S,
@@ -150,6 +158,7 @@ def shard_down(k6: dict | None, rows: list[dict], down_at: float, up_at: float, 
         "s0": s0,
         "probes": len(rows),
         "stopped_after_s": round(stopped - down_at, 3),
+        "stop_limit_s": SHARD_DOWN_STOP_S,
         "detected_s": detected,
         "detect_limit_s": SHARD_DOWN_DETECT_S,
         "recovered_s": recovered,
