@@ -53,6 +53,8 @@ mod replica;
 mod s3_multipart;
 mod search;
 mod share_index;
+// Phase 8: the operator commands' view of a shard.
+pub mod shard_admin;
 mod share_links;
 mod singleton;
 mod site_snapshots;

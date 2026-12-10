@@ -1,0 +1,301 @@
+//! What the operator commands read and write on one shard (phase 8, decisions T13, T20, T21):
+//! the shard's identity, the tenants it holds, its routing keys, and the cross-shard reports.
+//!
+//! Queries are checked at run time: these commands also run against databases that are not
+//! (yet) migrated, where a compile-time query would not describe the schema.
+
+use rustdrive_application::AppError;
+use rustdrive_application::tenancy::reports::{AuditState, JobBacklog, TenantUsage};
+use rustdrive_domain::shard::{PlacementEpoch, Residency, RoutingKeyKind, ShardId};
+use rustdrive_domain::{OrgId, TenantId};
+use sqlx::PgPool;
+use sqlx::types::time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::catalog::admin::RouteKey;
+use crate::db::Database;
+use crate::error::db_err;
+
+/// Which shard of which installation a database is (`schema_meta`, migration 1107).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShardIdentity {
+    /// As stored; compared with the configuration, so it is not parsed.
+    pub shard: String,
+    pub installation: Uuid,
+}
+
+/// A tenant a shard records in `tenant_residency`, with its `tenants` row's organization and
+/// object-key prefix (`None` once the departed purge removed that row).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantHolding {
+    pub tenant: TenantId,
+    pub residency: Residency,
+    pub epoch: PlacementEpoch,
+    pub org: Option<OrgId>,
+    pub short_id: Option<String>,
+}
+
+/// The residency states whose tenant this shard serves (`fenced`: reads only, while it moves).
+const HELD: &str = "SELECT tenant_id FROM tenant_residency WHERE state IN ('active', 'fenced')";
+
+/// One shard's database, as the operator commands see it.
+#[derive(Debug, Clone)]
+pub struct ShardAdmin {
+    pool: PgPool,
+}
+
+impl ShardAdmin {
+    pub fn new(db: &Database) -> Self {
+        Self {
+            pool: db.pool().clone(),
+        }
+    }
+
+    /// The database's identity; `None` before it is claimed or migrated.
+    pub async fn identity(&self) -> Result<Option<ShardIdentity>, AppError> {
+        let migrated: bool =
+            sqlx::query_scalar("SELECT to_regprocedure('rustdrive_shard_identity()') IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(db_err)?;
+        if !migrated {
+            return Ok(None);
+        }
+        let (shard, installation): (Option<String>, Option<Uuid>) =
+            sqlx::query_as("SELECT shard_id, installation_id FROM rustdrive_shard_identity()")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(db_err)?;
+        match (shard, installation) {
+            (Some(shard), Some(installation)) => Ok(Some(ShardIdentity {
+                shard,
+                installation,
+            })),
+            (None, None) => Ok(None),
+            _ => Err(AppError::internal(
+                "the database holds half a shard identity",
+            )),
+        }
+    }
+
+    /// How many tenants the database holds; 0 for a database without Rustdrive's schema.
+    pub async fn tenant_count(&self) -> Result<u64, AppError> {
+        let exists: bool = sqlx::query_scalar("SELECT to_regclass('tenants') IS NOT NULL")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+        if !exists {
+            return Ok(0);
+        }
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tenants")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(db_err)?;
+        Ok(unsigned(count))
+    }
+
+    /// Writes the identity once; the same identity again is a no-op, another is a conflict.
+    pub async fn claim_identity(
+        &self,
+        shard: &ShardId,
+        installation: Uuid,
+    ) -> Result<(), AppError> {
+        sqlx::query("SELECT rustdrive_claim_shard_identity($1, $2)")
+            .bind(shard.as_str())
+            .bind(installation)
+            .execute(&self.pool)
+            .await
+            .map_err(|err| match &err {
+                sqlx::Error::Database(db) if db.code().as_deref() == Some("RD002") => {
+                    AppError::conflict("the database belongs to another shard")
+                }
+                _ => db_err(err),
+            })?;
+        Ok(())
+    }
+
+    /// Records every tenant of `tenants` without a residency row as `active` (migration 1105
+    /// did this once). Returns how many were added.
+    pub async fn backfill_residency(&self) -> Result<u64, AppError> {
+        let done = sqlx::query(
+            "INSERT INTO tenant_residency (tenant_id, state, epoch)
+             SELECT id, 'active', 1 FROM tenants
+             ON CONFLICT (tenant_id) DO NOTHING",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(done.rows_affected())
+    }
+
+    /// Every tenant the shard records, in any residency state.
+    pub async fn holdings(&self) -> Result<Vec<TenantHolding>, AppError> {
+        type Row = (Uuid, String, i64, Option<String>, Option<String>);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT r.tenant_id, r.state, r.epoch, t.org_id, t.short_id
+             FROM tenant_residency r LEFT JOIN tenants t ON t.id = r.tenant_id
+             ORDER BY r.tenant_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter()
+            .map(|(tenant, state, epoch, org, short_id)| {
+                Ok(TenantHolding {
+                    tenant: TenantId::from_uuid(tenant),
+                    residency: residency(&state)?,
+                    epoch: PlacementEpoch(epoch),
+                    org: org.map(OrgId::new),
+                    short_id,
+                })
+            })
+            .collect()
+    }
+
+    /// The live tenant-less keys of the tenants the shard serves: share links not revoked,
+    /// file requests not closed, access keys and app passwords, and slugs of sites that are not
+    /// unpublished (T7).
+    pub async fn routing_keys(&self) -> Result<Vec<RouteKey>, AppError> {
+        let sql = format!(
+            "SELECT 'share_link', encode(token_hash, 'hex'), tenant_id FROM share_links
+             WHERE revoked_at IS NULL AND tenant_id IN ({HELD})
+             UNION ALL
+             SELECT 'file_request', encode(token_hash, 'hex'), tenant_id FROM file_requests
+             WHERE closed_at IS NULL AND tenant_id IN ({HELD})
+             UNION ALL
+             SELECT 'access_key', key_id, tenant_id FROM access_keys
+             WHERE tenant_id IN ({HELD})
+             UNION ALL
+             SELECT 'site_slug', slug, tenant_id FROM sites
+             WHERE state <> 'unpublished' AND tenant_id IN ({HELD})"
+        );
+        let rows: Vec<(String, String, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+        rows.into_iter()
+            .map(|(kind, key, tenant)| {
+                let kind = RoutingKeyKind::parse(&kind)
+                    .ok_or_else(|| AppError::internal("unknown routing key kind"))?;
+                Ok(RouteKey {
+                    kind,
+                    key,
+                    tenant: TenantId::from_uuid(tenant),
+                })
+            })
+            .collect()
+    }
+
+    /// `report usage`: each served tenant's live blobs and bytes.
+    pub async fn usage(&self) -> Result<Vec<TenantUsage>, AppError> {
+        type Row = (Uuid, String, String, Option<i64>, i64, i64);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT t.id, t.org_id, r.state, t.quota_bytes,
+                    count(b.id) FILTER (WHERE b.state = 'active'),
+                    coalesce(sum(b.size) FILTER (WHERE b.state = 'active'), 0)::bigint
+             FROM tenant_residency r
+             JOIN tenants t ON t.id = r.tenant_id
+             LEFT JOIN blobs b ON b.tenant_id = t.id
+             WHERE r.state IN ('active', 'fenced')
+             GROUP BY t.id, t.org_id, r.state, t.quota_bytes
+             ORDER BY t.org_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        rows.into_iter()
+            .map(|(tenant, org, state, quota, blobs, bytes)| {
+                Ok(TenantUsage {
+                    tenant: TenantId::from_uuid(tenant),
+                    org: OrgId::new(org),
+                    residency: residency(&state)?,
+                    blobs: unsigned(blobs),
+                    bytes: unsigned(bytes),
+                    quota_bytes: quota.map(unsigned),
+                })
+            })
+            .collect()
+    }
+
+    /// `report jobs`: queued, running and dead jobs of the served tenants, by kind.
+    pub async fn job_backlog(&self) -> Result<Vec<JobBacklog>, AppError> {
+        let sql = format!(
+            "SELECT kind,
+                    count(*) FILTER (WHERE state = 'queued'),
+                    count(*) FILTER (WHERE state = 'running'),
+                    count(*) FILTER (WHERE state = 'dead'),
+                    extract(epoch FROM now() - min(run_at)
+                        FILTER (WHERE state = 'queued' AND run_at <= now()))::bigint
+             FROM jobs
+             WHERE state IN ('queued', 'running', 'dead') AND tenant_id IN ({HELD})
+             GROUP BY kind
+             ORDER BY kind"
+        );
+        let rows: Vec<(String, i64, i64, i64, Option<i64>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .fetch_all(&self.pool)
+                .await
+                .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(|(kind, queued, running, dead, oldest)| JobBacklog {
+                kind,
+                queued: unsigned(queued),
+                running: unsigned(running),
+                dead: unsigned(dead),
+                oldest_due_seconds: oldest.map(unsigned),
+            })
+            .collect())
+    }
+
+    /// `report audit`: each served tenant's chain head and its last periodic verification.
+    pub async fn audit_states(&self) -> Result<Vec<AuditState>, AppError> {
+        type Row = (
+            Uuid,
+            String,
+            Option<i64>,
+            Option<i64>,
+            Option<OffsetDateTime>,
+            Option<String>,
+            Option<i64>,
+            Option<String>,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT t.id, t.org_id,
+                    (SELECT max(a.seq) FROM audit_log a WHERE a.tenant_id = t.id),
+                    p.verified_seq, p.verified_at, p.status, p.failed_seq, p.failure_reason
+             FROM tenant_residency r
+             JOIN tenants t ON t.id = r.tenant_id
+             LEFT JOIN audit_verify_progress p ON p.tenant_id = t.id
+             WHERE r.state IN ('active', 'fenced')
+             ORDER BY t.org_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_err)?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(tenant, org, head, verified, at, status, failed, reason)| AuditState {
+                    tenant: TenantId::from_uuid(tenant),
+                    org: OrgId::new(org),
+                    head_seq: head.map(unsigned),
+                    verified_seq: verified.map_or(0, unsigned),
+                    verified_at: at,
+                    status,
+                    failed_seq: failed.map(unsigned),
+                    failure_reason: reason,
+                },
+            )
+            .collect())
+    }
+}
+
+fn residency(state: &str) -> Result<Residency, AppError> {
+    Residency::parse(state).ok_or_else(|| AppError::internal("unknown residency state"))
+}
+
+/// Counts and sizes the schema keeps non-negative.
+fn unsigned(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
