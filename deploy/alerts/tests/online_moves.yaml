@@ -63,6 +63,22 @@ tests:
               summary: "An online tenant move from shard s0 has lagged behind its source for 30 minutes"
               description: "The destination applies slower than shard s0 writes, so the move cannot fence; see the lag runbook in docs/ops/sharding/online-moves.md."
 
+  - name: a stale lag in seconds of a caught-up move does not fire
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_singleton_held{task="tenants.mover", instance="worker-0"}'
+        values: '1x60'
+      # Caught up: no byte behind, the walsender reports no flush_lag and an older binary keeps
+      # the last 0.7 s it measured.
+      - series: 'rustdrive_tenant_move_replication_lag_bytes{shard="s0", instance="worker-0"}'
+        values: '0x60'
+      - series: 'rustdrive_tenant_move_replication_lag_seconds{shard="s0", instance="worker-0"}'
+        values: '0.7x60'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: RustdriveTenantMoveReplicationLagHigh
+        exp_alerts: []
+
   - name: retained WAL over 80 % of the mover's limit for 5 minutes fires
     interval: 1m
     input_series:

@@ -211,11 +211,14 @@ groups:
       # source for 30 minutes by more than the fence's lag limits, so the move cannot fence.
       # Keep the thresholds equal to move.online.fence_max_lag_bytes (16 MiB) and
       # move.online.fence_max_lag_ms (500 ms). Only the `tenants.mover` holder's values count.
+      # The seconds clause counts only while the same node reports bytes behind: a caught-up
+      # walsender reports no flush_lag, which the mover counts as no lag (an older binary kept
+      # the last lag_seconds then).
       - alert: RustdriveTenantMoveReplicationLagHigh
         expr: >-
           max by (shard) (rustdrive_tenant_move_replication_lag_bytes * on (instance) group_left () (rustdrive_singleton_held{task="tenants.mover"} == 1))
           > 16 * 1024 ^ 2
-          or max by (shard) (rustdrive_tenant_move_replication_lag_seconds * on (instance) group_left () (rustdrive_singleton_held{task="tenants.mover"} == 1))
+          or max by (shard) ((rustdrive_tenant_move_replication_lag_seconds and on (shard, instance) rustdrive_tenant_move_replication_lag_bytes > 0) * on (instance) group_left () (rustdrive_singleton_held{task="tenants.mover"} == 1))
           > 0.5
         for: 30m
         labels:
@@ -227,7 +230,8 @@ groups:
       # The online move's slots keep more than 80 % of the WAL the mover allows before it aborts
       # the move (move.online.max_retained_wal_fraction of the source's max_slot_wal_keep_size).
       # The limit is not exported: keep the literal at 0.8 x fraction x max_slot_wal_keep_size of
-      # the smallest source shard (here 0.8 x 0.5 x the 32 GiB of the reference cluster).
+      # the smallest source shard (here 0.8 x 0.5 x the 32 GiB of the reference cluster). Deferred
+      # in phase-9 streams.md (W2-OBS): export the limit per shard and join on it.
       - alert: RustdriveTenantMoveRetainedWalHigh
         expr: >-
           max by (shard) (rustdrive_tenant_move_retained_wal_bytes * on (instance) group_left () (rustdrive_singleton_held{task="tenants.mover"} == 1))

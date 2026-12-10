@@ -181,7 +181,7 @@ the tenant):
 | Each published table's sync state (`init`, `data`, `finished`, `sync`, `ready`) | `pg_subscription_rel` (destination) | `rustdrive_tenant_move_sync_tables{state}` |
 | Subscription enabled | `pg_subscription.subenabled` (destination) | — |
 | Lag in bytes: source WAL the subscription has not confirmed | `pg_current_wal_lsn() - confirmed_flush_lsn` of the main slot (source) | `rustdrive_tenant_move_replication_lag_bytes{shard}` |
-| Lag in seconds | the walsender's `flush_lag` (`pg_stat_replication`, source; needs `pg_read_all_stats` for the mover's role, otherwise unreported) | `rustdrive_tenant_move_replication_lag_seconds{shard}` |
+| Lag in seconds | the walsender's `flush_lag` (`pg_stat_replication`, source; needs `pg_read_all_stats` for the mover's role; unreported when idle and caught up or without that role, which the mover's limits and the gauge count as 0 s) | `rustdrive_tenant_move_replication_lag_seconds{shard}` |
 | Retained WAL of the main and table-sync slots, and the limit | oldest `restart_lsn`; `max_slot_wal_keep_size` (source) | `rustdrive_tenant_move_retained_wal_bytes{shard}` |
 | A slot invalidated (`wal_status = lost`), or the main slot gone | `pg_replication_slots` (source) | — (the move aborts) |
 | Apply errors, sync errors, conflicts (PostgreSQL 18) | `pg_stat_subscription_stats` (destination) | `rustdrive_tenant_move_apply_errors_total{shard,kind}` |
