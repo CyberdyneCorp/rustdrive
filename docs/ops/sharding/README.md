@@ -79,6 +79,23 @@ in the single-database form, else the first configured shard by ID, with that sh
 routed to it. A node configured with more shards logs a warning at startup naming the shards it
 does not serve.
 
+## Placing new tenants
+
+With the catalog wired into the router, an organization's first request places its tenant in
+three steps, each safe to repeat: the catalog stores a `provisioning` placement (a fresh
+tenant ID and `short_id`, on the shard `tenancy.placement` picks or the one
+`rustdrive admin tenant place` named); that shard stores the tenant, its first KEK and
+`tenant.created`; the placement turns `active`. Concurrent first requests on any number of
+nodes get the one placement the catalog kept. A request that finds the placement still
+`provisioning` (a crash between the steps, or a pre-placement) completes it. Until the router
+routes through the catalog (W2-RUNTIME), a node provisions on the one shard it serves.
+
+The catalog also holds the installation-wide state: the rate-limit windows of anonymous
+actions and the IPFS worker heartbeats, so limits and the sidecar rule hold across every node
+of every shard. `rustdrive migrate` (and `serve --migrate-on-start`) applies the catalog's
+migrations before the shard's; in the single-database form the catalog schema
+`rustdrive_catalog` lives in the same database.
+
 ## What each shard enforces
 
 Every shard records the tenants it holds in `tenant_residency` (migration 1105): `importing`

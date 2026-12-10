@@ -159,6 +159,22 @@ Only **W1-CORE** edits these in phase 8, with append-only hunks where possible. 
 - **Fakes (W2-MOVE-CORE).** `FakeTenantMover` models residency like 1121 (`set_residency`, `pass_time`, `with_retention`), copy groups (`grouped`) and, with `strict()`, the copy's residency checks. `depart` keeps its meaning (a shard that never served the tenant purges at once). Move tests that track residency in their own fake can mirror it into the mover and switch to `strict()`.
 - **Seed (W2-ISOLATION).** `postgres/tests/moves_support` seeds its own every-table tenant in SQL instead of the isolation-sweep seed, which is not merged yet; `empty_tables` asserts it covers every copied table. Switch to the sweep's seed once it lands.
 
+**Handoffs from W2-PLACEMENT.** W2-PLACEMENT ships `Provisioner::through_catalog` and moves
+the rate limits and IPFS heartbeats to the catalog, but the binary still builds
+`Provisioner::new`, so a node provisions on its one shard. Task 2.2 is ticked only when these
+land:
+
+- **W2-RUNTIME**: wire `TenantRouter::new` and `Provisioner::through_catalog` over one shared
+  `DirectoryCache` in `wiring/mod.rs`, so placement runs in the binary, and extend
+  `tenancy_wiring.rs`'s two-process test to two shards. Build one process-wide `CatalogDb`
+  and pass it to `services()`, the worker's heartbeat and readiness. Today each `services()`
+  call and `run_worker` open their own lazy catalog pool. Count that pool in the connection
+  budget sizing test. The interim `catalog` probe, registered in `runtime.rs` only when
+  `database.catalog.url` is set, gives way to the T13 `catalog` and `shard:<id>` probes.
+- **W2-OPS**: `catalog init` back-fills a placement for every tenant created before the
+  catalog, using the shard row's `short_id`, before any node routes through the catalog.
+  Otherwise the first request of a legacy organization would place a second tenant.
+
 ### 2.6 Wave 3: exit gate (1 stream)
 
 | Stream | Branch | Tasks | Owns exclusively | Verify |

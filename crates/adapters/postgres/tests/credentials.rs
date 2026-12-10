@@ -88,6 +88,11 @@ async fn fresh_db() -> Option<TestDb> {
     })
     .unwrap();
     db.migrate().await.unwrap();
+    // The authenticator's rate limits live in the catalog (phase 8, T3), here in this database.
+    rustdrive_postgres::catalog::CatalogDb::within(&db)
+        .migrate()
+        .await
+        .unwrap();
     Some(TestDb {
         db,
         admin_url,

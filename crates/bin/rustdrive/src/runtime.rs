@@ -59,6 +59,10 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
         stop: stop_rx,
     };
     let mut probes = NodeProbes::new(&config, &roles, shards.as_ref())?;
+    if shards.as_ref().is_some_and(|s| s.catalog().is_none()) {
+        // A node with several shards probes the catalog with them (`NodeShards::probes`).
+        add_catalog_probe(&config, &roles, &mut probes)?;
+    }
     // The recorder first, so the roles' metrics are recorded from the start.
     let recorder = rustdrive_http::metrics::install_recorder().map_err(|e| anyhow!(e))?;
     register_role_metrics(&roles);
@@ -86,8 +90,25 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
     drained.and(observed)
 }
 
-/// Every shard's database (and the catalog of a node with several), checked or migrated
-/// (`NodeShards::check_schema`). The hooks role alone holds none (decision C14 of phase 5).
+/// On a single-shard node whose catalog has a database of its own, every role that reaches a
+/// database depends on it: the rate limits and the IPFS heartbeats live there. With a database of its own, every role that reaches a database depends on it: the
+/// rate limits and the IPFS heartbeats live there.
+fn add_catalog_probe(
+    config: &Config,
+    roles: &RoleSet,
+    probes: &mut NodeProbes,
+) -> anyhow::Result<()> {
+    let Some(catalog) = wiring::catalog::probe(config)? else {
+        return Ok(());
+    };
+    for role in roles.iter().filter(|role| *role != Role::Hooks) {
+        probes.add(role, catalog.clone());
+    }
+    Ok(())
+}
+
+/// Every shard's database and the catalog, checked or migrated (the catalog first, as
+/// `rustdrive migrate` does; T13). The hooks role alone holds none (decision C14 of phase 5).
 async fn open_shards(
     config: &Config,
     roles: &RoleSet,
@@ -97,6 +118,10 @@ async fn open_shards(
         return Ok(None);
     }
     let shards = NodeShards::open(config)?;
+    if !migrate_on_start {
+        // Migrating on start migrates the catalog with the shards (`migrate_all`).
+        wiring::catalog::check(config).await?;
+    }
     shards.check_schema(config, migrate_on_start).await?;
     shards.export_pool_metrics();
     Ok(Some(shards))
@@ -374,7 +399,7 @@ async fn refresh_readiness(health: ApiState) -> std::convert::Infallible {
 /// shard the worker serves (`worker.shards`; phase 8, T11).
 ///
 /// With IPFS on, adds the worker's `ipfs` readiness probe to `probes`: it fails while the
-/// heartbeat holds IPFS work back. The heartbeat lives in the first served shard.
+/// heartbeat holds IPFS work back. The heartbeat lives in the catalog.
 fn run_worker(
     config: &Config,
     shards: &NodeShards,
@@ -395,7 +420,9 @@ fn run_worker(
     wiring::jobs::export_metrics(&runtimes[0].runner, &first.db);
     let settings = wiring::jobs::loop_settings(config);
     let worker_id = runtimes[0].runner.settings().worker_id.clone();
-    let ipfs_heartbeat = wiring::ipfs_node::IpfsHeartbeatLoop::new(config, &first.db, &worker_id);
+    // The heartbeats live in the catalog (T3), so workers of every shard count together.
+    let catalog = wiring::catalog::catalog(config)?;
+    let ipfs_heartbeat = wiring::ipfs_node::IpfsHeartbeatLoop::new(config, &catalog, &worker_id);
     let hold = ipfs_heartbeat.as_ref().map_or_else(
         crate::worker::Hold::none,
         wiring::ipfs_node::IpfsHeartbeatLoop::hold,

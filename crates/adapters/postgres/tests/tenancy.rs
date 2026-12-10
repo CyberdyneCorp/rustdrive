@@ -1,4 +1,5 @@
-//! Tenancy, drives and the interim authorization rule against PostgreSQL (tasks 3.2, 3.3, 4.3).
+//! Tenancy, drives and the interim authorization rule against PostgreSQL (tasks 3.2, 3.3, 4.3),
+//! and placement through the catalog on two shards (phase 8, task 2.2).
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role allowed to create databases); skipped otherwise.
 //! Each test runs in its own fresh, migrated database. The KMS is the in-memory fake.
@@ -15,13 +16,17 @@ use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::page::PageRequest;
-use rustdrive_application::usecases::tenancy::Provisioner;
+use rustdrive_application::ports::tenant_directory::TenantDirectory;
+use rustdrive_application::tenancy::{DirectoryCache, ShardServices, TenantRouter};
+use rustdrive_application::usecases::tenancy::{PlacementCatalog, Provisioner};
 use rustdrive_application::usecases::{access, drives};
 use rustdrive_application::{ErrorCode, RequestContext, Services, Settings};
+use rustdrive_domain::shard::{Placement, PlacementPolicy, PlacementState, Shard, ShardId};
 use rustdrive_domain::{
     Access, DriveRole, KekState, KekVersion, KeyRotation, OrgId, Role, RotationState, Scope,
     SubjectId, TenantId, TenantKek,
 };
+use rustdrive_postgres::catalog::{CatalogDb, PgTenantDirectory};
 use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgRateLimiter, PgUnitOfWork};
 use sqlx::Connection;
 use uuid::Uuid;
@@ -36,10 +41,21 @@ struct World {
 async fn world() -> Option<World> {
     let db = fresh_db().await?;
     db.migrate().await.unwrap();
+    let services = services(&db);
+    let provisioner = Provisioner::new(&services, KmsKeyId("test-master".into()));
+    Some(World {
+        services,
+        provisioner,
+        db,
+    })
+}
+
+/// Every port over `db`, with fakes for the KMS, blobs, audit and hooks.
+fn services(db: &Database) -> Services {
     let kms = Arc::new(FakeKms);
-    let services = Services {
-        uow: Arc::new(PgUnitOfWork::new(&db)),
-        authz: Arc::new(PgAuthz::new(&db)),
+    Services {
+        uow: Arc::new(PgUnitOfWork::new(db)),
+        authz: Arc::new(PgAuthz::new(db)),
         blobs: Arc::new(FakeBlobStore::default()),
         keys: rustdrive_application::content::ContentKeys::new(kms.clone()),
         kms,
@@ -47,18 +63,12 @@ async fn world() -> Option<World> {
         hooks: Arc::new(FakeHooks::default()),
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
-        relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db))),
-        rate_limiter: Arc::new(PgRateLimiter::new(&db)),
-        search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db)),
+        relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(db))),
+        rate_limiter: Arc::new(PgRateLimiter::new(db)),
+        search: Arc::new(rustdrive_postgres::PgSearchIndex::new(db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
         settings: Settings::default(),
-    };
-    let provisioner = Provisioner::new(&services, KmsKeyId("test-master".into()));
-    Some(World {
-        services,
-        provisioner,
-        db,
-    })
+    }
 }
 
 impl World {
@@ -474,6 +484,13 @@ struct TestDb {
     name: String,
 }
 
+impl TestDb {
+    fn url(&self) -> String {
+        let (base, _) = self.admin_url.rsplit_once('/').unwrap();
+        format!("{base}/{}", self.name)
+    }
+}
+
 impl std::ops::Deref for TestDb {
     type Target = Database;
     fn deref(&self) -> &Database {
@@ -535,4 +552,359 @@ async fn fresh_db() -> Option<TestDb> {
         name,
     };
     Some(db)
+}
+
+// Placement through the catalog (phase 8, task 2.2, decision T8): shards `s0` and `s1` and the
+// catalog, each its own database. A "node" has its own pools on every database and its own
+// placement cache, as another process would.
+
+/// Two migrated shard databases and a catalog database.
+struct Sharded {
+    shards: [TestDb; 2],
+    catalog: TestDb,
+}
+
+fn shard_id(id: &str) -> ShardId {
+    ShardId::parse(id).unwrap()
+}
+
+/// The shards `s0` and `s1` as given, registered in a fresh catalog.
+async fn sharded(s0: Shard, s1: Shard) -> Option<Sharded> {
+    let shards = [fresh_db().await?, fresh_db().await?];
+    for shard in &shards {
+        shard.migrate().await.unwrap();
+    }
+    let catalog = fresh_db().await?;
+    let sharded = Sharded { shards, catalog };
+    let pool = sharded.catalog_pool();
+    pool.migrate().await.unwrap();
+    let directory = PgTenantDirectory::new(&pool, Arc::new(UuidV7Ids));
+    for shard in [s0, s1] {
+        directory.register_shard(&shard).await.unwrap();
+    }
+    Some(sharded)
+}
+
+impl Sharded {
+    fn catalog_pool(&self) -> CatalogDb {
+        CatalogDb::within(&self.catalog)
+    }
+
+    /// The catalog without a cache, for seeding and checking.
+    fn directory(&self) -> PgTenantDirectory {
+        PgTenantDirectory::new(&self.catalog_pool(), Arc::new(UuidV7Ids))
+    }
+
+    /// A node serving both shards; `s0` is reached through `s0_db`.
+    fn node_on(&self, s0_db: &Database) -> Provisioner {
+        let directory: Arc<dyn TenantDirectory> =
+            Arc::new(DirectoryCache::new(Arc::new(self.directory())));
+        let shards = [("s0", s0_db), ("s1", &self.shards[1].db)].map(|(id, db)| {
+            let binding = Arc::new(PgUnitOfWork::new(db));
+            ShardServices::new(shard_id(id), services(db), binding)
+        });
+        let router = Arc::new(TenantRouter::new(shards, directory.clone()));
+        let catalog = PlacementCatalog {
+            directory,
+            policy: PlacementPolicy::LeastTenants,
+        };
+        Provisioner::through_catalog(router, catalog, KmsKeyId("test-master".into()))
+    }
+
+    /// A node of its own: fresh pools on every database, a cold cache.
+    fn node(&self) -> Provisioner {
+        let s0 = Database::connect_lazy(&DbSettings {
+            url: self.shards[0].url(),
+            max_connections: 8,
+        })
+        .unwrap();
+        self.node_on(&s0)
+    }
+
+    async fn placement(&self, org: &str) -> Placement {
+        self.directory()
+            .by_org(&OrgId::new(org))
+            .await
+            .unwrap()
+            .expect("a placement")
+    }
+
+    /// The rows of `table` (a constant) for `org`'s tenant on `s0` and on `s1`.
+    async fn rows(&self, sql: &'static str, org: &str) -> [i64; 2] {
+        let mut counts = [0; 2];
+        for (count, shard) in counts.iter_mut().zip(&self.shards) {
+            *count = sqlx::query_scalar(sql)
+                .bind(org)
+                .fetch_one(shard.pool())
+                .await
+                .unwrap();
+        }
+        counts
+    }
+
+    async fn tenants(&self, org: &str) -> [i64; 2] {
+        self.rows("SELECT count(*) FROM tenants WHERE org_id = $1", org)
+            .await
+    }
+
+    /// Places `n` organizations on `shard` in the catalog only.
+    async fn seed(&self, shard: &str, n: usize) {
+        let directory = self.directory();
+        let policy = PlacementPolicy::Shard(shard_id(shard));
+        for i in 0..n {
+            let org = OrgId::new(format!("seed-{shard}-{i}"));
+            directory.provision(&org, &policy).await.unwrap();
+        }
+    }
+}
+
+fn closed(id: &str) -> Shard {
+    Shard {
+        accepts_tenants: false,
+        ..Shard::open(shard_id(id))
+    }
+}
+
+#[tokio::test]
+async fn placement_weighs_each_shards_tenants() {
+    let s1 = Shard {
+        weight: 2,
+        ..Shard::open(shard_id("s1"))
+    };
+    let Some(c) = sharded(Shard::open(shard_id("s0")), s1).await else {
+        return;
+    };
+    c.seed("s0", 10).await;
+    c.seed("s1", 10).await;
+
+    // 10/1 against 10/2: s1.
+    let tenant = c
+        .node()
+        .resolve(&caller("acme", "alice", Role::Member))
+        .await
+        .unwrap();
+
+    let placement = c.placement("acme").await;
+    assert_eq!(placement.tenant, tenant);
+    assert_eq!(placement.shard, shard_id("s1"));
+    assert_eq!(placement.state, PlacementState::Active);
+    assert_eq!(c.tenants("acme").await, [0, 1]);
+    let short_id: String = sqlx::query_scalar("SELECT short_id FROM tenants WHERE id = $1")
+        .bind(tenant.as_uuid())
+        .fetch_one(c.shards[1].pool())
+        .await
+        .unwrap();
+    assert_eq!(short_id, placement.short_id);
+    let resident: String =
+        sqlx::query_scalar("SELECT state FROM tenant_residency WHERE tenant_id = $1")
+            .bind(tenant.as_uuid())
+            .fetch_one(c.shards[1].pool())
+            .await
+            .unwrap();
+    assert_eq!(resident, "active");
+}
+
+#[tokio::test]
+async fn a_closed_shard_is_never_chosen_and_a_pre_placed_organization_lands_on_it() {
+    let Some(c) = sharded(Shard::open(shard_id("s0")), closed("s1")).await else {
+        return;
+    };
+    c.seed("s0", 10).await;
+    let node = c.node();
+    for org in ["a", "b", "c"] {
+        node.resolve(&caller(org, "alice", Role::Member))
+            .await
+            .unwrap();
+        assert_eq!(c.placement(org).await.shard, shard_id("s0"));
+        assert_eq!(c.tenants(org).await, [1, 0]);
+    }
+
+    // `rustdrive admin tenant place --org acme --shard s1`, then the first request.
+    let policy = PlacementPolicy::Shard(shard_id("s1"));
+    let placed = c
+        .directory()
+        .provision(&OrgId::new("acme"), &policy)
+        .await
+        .unwrap();
+    assert_eq!(placed.state, PlacementState::Provisioning);
+    let tenant = node
+        .resolve(&caller("acme", "alice", Role::Member))
+        .await
+        .unwrap();
+    assert_eq!(tenant, placed.tenant);
+    assert_eq!(c.tenants("acme").await, [0, 1]);
+    assert_eq!(c.placement("acme").await.state, PlacementState::Active);
+}
+
+/// Ten first requests at once, alternating between two nodes, for two users.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ten_concurrent_first_requests_on_two_nodes_create_one_tenant_on_one_shard() {
+    let Some(c) = sharded(Shard::open(shard_id("s0")), Shard::open(shard_id("s1"))).await else {
+        return;
+    };
+    let nodes = [c.node(), c.node()];
+    let requests = (0..10).map(|i| {
+        let node = nodes[i % 2].clone();
+        let user = caller("acme", ["alice", "bob"][i / 5], Role::Member);
+        tokio::spawn(async move { node.resolve(&user).await })
+    });
+    let tenants: BTreeSet<TenantId> = futures::future::join_all(requests)
+        .await
+        .into_iter()
+        .map(|joined| joined.unwrap().unwrap())
+        .collect();
+
+    assert_eq!(tenants.len(), 1, "{tenants:?}");
+    let tenant = *tenants.first().unwrap();
+    let placement = c.placement("acme").await;
+    assert_eq!(placement.tenant, tenant);
+    assert_eq!(placement.state, PlacementState::Active);
+    let on = usize::from(placement.shard == shard_id("s1"));
+    let mut expected = [0, 0];
+    expected[on] = 1;
+    assert_eq!(c.tenants("acme").await, expected);
+    let created = c
+        .rows(
+            "SELECT count(*) FROM events e JOIN tenants t ON t.id = e.tenant_id
+             WHERE e.kind = 'tenant.created' AND t.org_id = $1",
+            "acme",
+        )
+        .await;
+    assert_eq!(created, expected);
+    let owners: Vec<String> = sqlx::query_scalar(
+        "SELECT owner_id FROM drives WHERE tenant_id = $1 AND kind = 'personal'
+         ORDER BY owner_id",
+    )
+    .bind(tenant.as_uuid())
+    .fetch_all(c.shards[on].pool())
+    .await
+    .unwrap();
+    assert_eq!(owners, ["alice", "bob"]);
+}
+
+/// A node stores the placement, then cannot reach its shard (a crash between steps 1 and 2):
+/// the next request, on another node, completes the tenant.
+#[tokio::test]
+async fn a_placement_left_provisioning_is_completed_by_the_next_request() {
+    let Some(c) = sharded(Shard::open(shard_id("s0")), closed("s1")).await else {
+        return;
+    };
+    let unreachable = Database::connect_lazy(&DbSettings {
+        url: "postgres://rustdrive:rustdrive@127.0.0.1:1/none".into(),
+        max_connections: 1,
+    })
+    .unwrap();
+    let failing = c.node_on(&unreachable);
+    failing
+        .resolve(&caller("acme", "alice", Role::Member))
+        .await
+        .unwrap_err();
+    let placement = c.placement("acme").await;
+    assert_eq!(placement.state, PlacementState::Provisioning);
+    assert_eq!(c.tenants("acme").await, [0, 0]);
+
+    let tenant = c
+        .node()
+        .resolve(&caller("acme", "alice", Role::Member))
+        .await
+        .unwrap();
+    assert_eq!(tenant, placement.tenant);
+    assert_eq!(c.tenants("acme").await, [1, 0]);
+    assert_eq!(c.placement("acme").await.state, PlacementState::Active);
+
+    // The shard already holds it while the placement says provisioning (a crash between
+    // steps 2 and 3): the next request only marks it active, creating nothing.
+    sqlx::query("UPDATE tenant_placements SET state = 'provisioning' WHERE org_id = 'acme'")
+        .execute(c.catalog_pool().pool())
+        .await
+        .unwrap();
+    c.node()
+        .resolve(&caller("acme", "bob", Role::Member))
+        .await
+        .unwrap();
+    assert_eq!(c.tenants("acme").await, [1, 0]);
+    let keks = c
+        .rows(
+            "SELECT count(*) FROM tenant_keks k JOIN tenants t ON t.id = k.tenant_id
+             WHERE t.org_id = $1",
+            "acme",
+        )
+        .await;
+    assert_eq!(keks, [1, 0]);
+    assert_eq!(c.placement("acme").await.state, PlacementState::Active);
+}
+
+/// What Postgres does to the loser when two inserts of one tenant ID both pass the arbiter's
+/// pre-check on the organization: it waits for the winner on the primary key, then raises a
+/// unique violation of `tenants_pkey`. The window is microseconds wide, so this trigger plays
+/// it on every pair: each insert waits (up to 10 s) until two are in flight; the first takes a lock and
+/// goes on, the second waits for the first to commit and raises that violation, counted in
+/// `test_lost_races` (a sequence, so the count survives the rollback).
+const LOSE_THE_RACE: &str = r#"
+    CREATE SEQUENCE test_lost_races;
+    CREATE FUNCTION test_lose_the_race() RETURNS trigger LANGUAGE plpgsql AS $$
+    DECLARE
+        waited int := 0;
+    BEGIN
+        WHILE waited < 1000 AND (SELECT count(*) FROM pg_stat_activity
+                                 WHERE datname = current_database()
+                                   AND query LIKE 'INSERT INTO tenants %') < 2 LOOP
+            PERFORM pg_sleep(0.01);
+            PERFORM pg_stat_clear_snapshot();
+            waited := waited + 1;
+        END LOOP;
+        IF pg_try_advisory_xact_lock(8022) THEN
+            RETURN NEW;
+        END IF;
+        PERFORM pg_advisory_xact_lock(8022);
+        PERFORM nextval('test_lost_races');
+        RAISE unique_violation USING CONSTRAINT = 'tenants_pkey',
+            MESSAGE = 'duplicate key value violates unique constraint "tenants_pkey"';
+    END $$;
+    CREATE TRIGGER test_lose_the_race BEFORE INSERT ON tenants
+        FOR EACH ROW EXECUTE FUNCTION test_lose_the_race();"#;
+
+/// Two nodes complete one pre-placed placement at once. Both insert the placement's tenant ID
+/// and the shard arbitrates on the organization only, so the loser can fail on the primary key
+/// instead of finding the winner's row: both requests must still resolve the tenant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_nodes_completing_one_placement_at_once_both_resolve_it() {
+    let Some(c) = sharded(Shard::open(shard_id("s0")), closed("s1")).await else {
+        return;
+    };
+    sqlx::raw_sql(LOSE_THE_RACE)
+        .execute(c.shards[0].pool())
+        .await
+        .unwrap();
+    let policy = PlacementPolicy::Shard(shard_id("s0"));
+    let placed = c
+        .directory()
+        .provision(&OrgId::new("acme"), &policy)
+        .await
+        .unwrap();
+
+    let requests = [c.node(), c.node()].map(|node| {
+        tokio::spawn(async move { node.resolve(&caller("acme", "alice", Role::Member)).await })
+    });
+    for joined in futures::future::join_all(requests).await {
+        assert_eq!(joined.unwrap().unwrap(), placed.tenant);
+    }
+
+    let lost: i64 = sqlx::query_scalar(
+        "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM test_lost_races",
+    )
+    .fetch_one(c.shards[0].pool())
+    .await
+    .unwrap();
+    assert_eq!(lost, 1, "one request lost the race on the primary key");
+    assert_eq!(c.tenants("acme").await, [1, 0]);
+    let created = c
+        .rows(
+            "SELECT count(*) FROM events e JOIN tenants t ON t.id = e.tenant_id
+             WHERE e.kind = 'tenant.created' AND t.org_id = $1",
+            "acme",
+        )
+        .await;
+    assert_eq!(created, [1, 0]);
+    assert_eq!(c.placement("acme").await.state, PlacementState::Active);
 }

@@ -72,6 +72,11 @@ pub trait TenantDirectory: Send + Sync + fmt::Debug {
     async fn provision(&self, org: &OrgId, policy: &PlacementPolicy)
     -> Result<Placement, AppError>;
 
+    /// Marks `tenant`'s `provisioning` placement `active`: its shard holds the tenant now (T8,
+    /// step 3). A placement in any other state, or none, is left as it is, so a repeated or late
+    /// call changes nothing.
+    async fn activate(&self, tenant: TenantId) -> Result<(), AppError>;
+
     /// Every registered shard, by ID.
     async fn shards(&self) -> Result<Vec<Shard>, AppError>;
 

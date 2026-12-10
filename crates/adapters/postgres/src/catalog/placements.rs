@@ -113,6 +113,19 @@ pub(super) async fn provision(
     ))
 }
 
+/// Marks a `provisioning` placement `active`; any other state is left as it is.
+pub(super) async fn activate(pool: &PgPool, tenant: TenantId) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE tenant_placements SET state = 'active', updated_at = now()
+         WHERE tenant_id = $1 AND state = 'provisioning'",
+    )
+    .bind(tenant.as_uuid())
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
 /// Inserts a `provisioning` placement, or nothing if the organization already has one.
 async fn insert(
     pool: &PgPool,

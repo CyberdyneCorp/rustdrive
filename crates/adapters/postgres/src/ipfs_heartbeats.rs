@@ -5,7 +5,9 @@
 //! mode readiness fails while more than one worker was seen within [`SEEN_WINDOW`]: several
 //! nodes need IPFS Cluster, whose pin set is replicated. The database clock times both the
 //! beat and the check, so clock skew between nodes does not matter. The table is
-//! installation-wide (no tenant) and holds no secret.
+//! installation-wide (no tenant) and holds no secret, so it lives in the catalog (phase 8
+//! decision T3, catalog migration 1152, with the definition of the shard's 0900, which stays
+//! unused until phase 9 drops it): workers of every shard count together.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,6 +19,7 @@ use rustdrive_domain::IpfsMode;
 use sqlx::PgPool;
 
 use crate::Database;
+use crate::catalog::CatalogDb;
 use crate::error::db_err;
 
 /// How often a worker beats.
@@ -34,17 +37,24 @@ pub struct IpfsHeartbeat {
     pub endpoint: Option<String>,
 }
 
-/// `ipfs_worker_heartbeats` on the shared pool.
+/// The catalog's `ipfs_worker_heartbeats`.
 #[derive(Debug, Clone)]
 pub struct PgIpfsHeartbeats {
     pool: PgPool,
 }
 
 impl PgIpfsHeartbeats {
-    pub fn new(db: &Database) -> Self {
+    /// The heartbeats in `catalog`, the catalog every worker of the installation reaches.
+    pub fn on_catalog(catalog: &CatalogDb) -> Self {
         Self {
-            pool: db.pool().clone(),
+            pool: catalog.pool().clone(),
         }
+    }
+
+    /// The heartbeats of a single-database installation: the catalog schema inside `db`'s
+    /// database ([`CatalogDb::within`]).
+    pub fn new(db: &Database) -> Self {
+        Self::on_catalog(&CatalogDb::within(db))
     }
 
     /// Records that `beat.node_id` runs now, and forgets workers long gone.

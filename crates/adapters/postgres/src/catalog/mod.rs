@@ -2,7 +2,7 @@
 //! catalog pool ([`CatalogDb`]).
 //!
 //! - [`migrate`]: the pool, the catalog migration set and the `catalog` readiness probe.
-//! - `placements`: placements by tenant and organization, and provisioning.
+//! - `placements`: placements by tenant and organization, provisioning and activation.
 //! - `routing_keys`: the tenant-less keys of anonymous and credential entry points.
 //! - `shards`: the shard registry.
 //! - `listener`: `rustdrive_placements` notifications for the routing caches.
@@ -92,6 +92,10 @@ impl TenantDirectory for PgTenantDirectory {
         policy: &PlacementPolicy,
     ) -> Result<Placement, AppError> {
         placements::provision(&self.pool, self.ids.as_ref(), org, policy).await
+    }
+
+    async fn activate(&self, tenant: TenantId) -> Result<(), AppError> {
+        placements::activate(&self.pool, tenant).await
     }
 
     async fn shards(&self) -> Result<Vec<Shard>, AppError> {

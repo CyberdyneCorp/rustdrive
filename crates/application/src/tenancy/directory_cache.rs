@@ -209,6 +209,14 @@ impl TenantDirectory for DirectoryCache {
         self.inner.provision(org, policy).await
     }
 
+    /// Drops the cached placement too, so this node sees the new state before the catalog's
+    /// notification arrives.
+    async fn activate(&self, tenant: TenantId) -> Result<(), AppError> {
+        let activated = self.inner.activate(tenant).await;
+        self.invalidate(tenant);
+        activated
+    }
+
     async fn shards(&self) -> Result<Vec<Shard>, AppError> {
         self.inner.shards().await
     }

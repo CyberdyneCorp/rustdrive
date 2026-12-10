@@ -8,6 +8,7 @@ pub mod audit;
 pub mod auth;
 pub mod authz;
 pub mod blob;
+pub mod catalog;
 pub mod conventions;
 pub mod event_bus;
 pub mod jobs;
@@ -73,7 +74,7 @@ pub fn shard_services(
 ) -> anyhow::Result<ShardServices> {
     let db = &shard.db;
     let graph = authz::graph(config, db)?;
-    let services = services_over(config, db, blobs, graph.clone());
+    let services = services_over(config, db, blobs, graph.clone())?;
     let binding = PgUnitOfWork::new(db).with_bus(event_bus::event_bus(db));
     let guarded = GuardedBinding::new(Arc::new(binding), shard.health.clone());
     let ports = GatedPorts {
@@ -126,7 +127,7 @@ pub fn services(
     blobs: Arc<dyn BlobStore>,
 ) -> anyhow::Result<Services> {
     let graph = authz::graph(config, db)?;
-    Ok(services_over(config, db, blobs, graph))
+    services_over(config, db, blobs, graph)
 }
 
 /// [`services`] checking and writing relationships through `graph`.
@@ -135,10 +136,10 @@ fn services_over(
     db: &Database,
     blobs: Arc<dyn BlobStore>,
     graph: Option<Arc<dyn RebacPort>>,
-) -> Services {
+) -> anyhow::Result<Services> {
     let kms = kms::kms(config);
     let uow = postgres::unit_of_work(db);
-    Services {
+    Ok(Services {
         authz: authz::authz(db, uow.clone(), graph.clone()),
         uow,
         blobs,
@@ -149,11 +150,11 @@ fn services_over(
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
         relationships: outbox::relationships(config, db, graph),
-        rate_limiter: rate_limiter::rate_limiter(db),
+        rate_limiter: rate_limiter::rate_limiter(config, db)?,
         search: postgres::search_index(db),
         schemas: Arc::new(JsonSchemaValidator::new()),
         settings: config.app_settings(),
-    }
+    })
 }
 
 /// The 503 the placeholders answer with when their settings are unusable.

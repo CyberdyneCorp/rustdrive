@@ -8,28 +8,24 @@
 //!
 //! - One shard: the router sends every tenant to it, without the catalog, as before.
 //! - Several: the router reads placements from the catalog through the placement cache, which
-//!   follows the catalog's `rustdrive_placements` notifications. An organization is resolved on
-//!   the shard its placement names, through the tenant's own (gated) unit of work, and only to
-//!   the placement's tenant: nothing is provisioned. An organization without a placement, or
-//!   whose placed tenant the shard does not hold, gets `shard_unavailable` until provisioning
-//!   through the catalog lands (W2-PLACEMENT).
+//!   follows the catalog's `rustdrive_placements` notifications. An organization is resolved
+//!   through the catalog (`Provisioner::through_catalog`, T8): a new one is placed by
+//!   `tenancy.placement` and provisioned on its shard; a known one is admitted on the shard its
+//!   placement names, through the tenant's own (gated) unit of work, so a shard that does not
+//!   hold the placed tenant refuses it (`tenant_not_here`, then `shard_unavailable`) and
+//!   nothing is created there.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use rustdrive_application::AppError;
-use rustdrive_application::auth::{Caller, TenantResolver};
+use rustdrive_application::auth::TenantResolver;
 use rustdrive_application::ports::BlobStore;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::tenant_directory::TenantDirectory;
-use rustdrive_application::tenancy::{DirectoryCache, ShardServices, TenantRouter};
-use rustdrive_application::uow::UnitOfWork;
-use rustdrive_application::usecases::tenancy::Provisioner;
-use rustdrive_domain::shard::{Placement, ShardId};
-use rustdrive_domain::{OrgId, TenantId};
+use rustdrive_application::tenancy::{DirectoryCache, TenantRouter};
+use rustdrive_application::usecases::tenancy::{PlacementCatalog, Provisioner};
 use rustdrive_postgres::catalog::PgTenantDirectory;
 use tokio::task::JoinHandle;
 
@@ -79,12 +75,28 @@ pub fn routing(
         let cache = follower.clone();
         async move { cache.follow().await }
     });
-    let tenants = ShardedTenants::new(Arc::new(cache.clone()), &served, &master);
+    let router = Arc::new(TenantRouter::cached(served, cache.clone()));
+    let tenants = provisioner(router.clone(), Arc::new(cache), config, master);
     Ok(NodeRouting {
-        router: Arc::new(TenantRouter::new(served, Arc::new(cache))),
+        router,
         tenants: Arc::new(tenants),
         catalog: Some(raw),
     })
+}
+
+/// Places new organizations through `directory` by `tenancy.placement` and provisions each on
+/// `router`'s shard of its placement.
+fn provisioner(
+    router: Arc<TenantRouter>,
+    directory: Arc<dyn TenantDirectory>,
+    config: &Config,
+    master: KmsKeyId,
+) -> Provisioner {
+    let catalog = PlacementCatalog {
+        directory,
+        policy: config.tenancy.placement_policy(),
+    };
+    Provisioner::through_catalog(router, catalog, master)
 }
 
 /// Runs `follow` (which starts a subscription and returns its task) again whenever it fails to
@@ -116,91 +128,19 @@ fn warn_unfollowed(what: &str, err: &AppError) {
     tracing::warn!(what, error = ?err, "cannot follow catalog placement changes yet; retrying");
 }
 
-/// Resolves an organization on the shard its placement names, to the placement's tenant.
-#[derive(Debug)]
-struct ShardedTenants {
-    directory: Arc<dyn TenantDirectory>,
-    by_shard: BTreeMap<ShardId, (ShardServices, Provisioner)>,
-}
-
-impl ShardedTenants {
-    fn new(
-        directory: Arc<dyn TenantDirectory>,
-        shards: &[ShardServices],
-        master: &KmsKeyId,
-    ) -> Self {
-        let by_shard = shards
-            .iter()
-            .map(|shard| {
-                let provisioner = Provisioner::new(shard.shard_wide(), master.clone());
-                (shard.id().clone(), (shard.clone(), provisioner))
-            })
-            .collect();
-        Self {
-            directory,
-            by_shard,
-        }
-    }
-}
-
-#[async_trait]
-impl TenantResolver for ShardedTenants {
-    /// Every transaction runs on the tenant's own unit of work (the shard's health and
-    /// residency gates). The shard must hold the placement's tenant for the organization;
-    /// otherwise the answer is `shard_unavailable` and nothing is created.
-    async fn resolve(&self, caller: &Caller) -> Result<TenantId, AppError> {
-        let placement = self
-            .directory
-            .by_org(&caller.org)
-            .await?
-            .ok_or_else(AppError::shard_unavailable)?;
-        let (shard, provisioner) = self
-            .by_shard
-            .get(&placement.shard)
-            .ok_or_else(AppError::shard_unavailable)?;
-        let bound = shard.for_tenant(placement.tenant, placement.epoch);
-        let held = held_tenant(bound.uow.as_ref(), &caller.org).await?;
-        if held != Some(placement.tenant) {
-            warn_not_held(&placement, held);
-            return Err(AppError::shard_unavailable());
-        }
-        let provisioner = provisioner.bound_to(bound.uow.clone());
-        provisioner.admit(caller, placement.tenant).await?;
-        Ok(placement.tenant)
-    }
-}
-
-/// The tenant the shard holds for `org`.
-async fn held_tenant(uow: &dyn UnitOfWork, org: &OrgId) -> Result<Option<TenantId>, AppError> {
-    let mut tx = uow.begin().await?;
-    Ok(tx.tenants().find_by_org(org).await?.map(|t| t.id))
-}
-
-#[allow(
-    clippy::cognitive_complexity,
-    reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 0"
-)]
-fn warn_not_held(placement: &Placement, held: Option<TenantId>) {
-    tracing::warn!(
-        org = %placement.org,
-        placed = %placement.tenant,
-        shard = %placement.shard,
-        held = ?held,
-        "the placed tenant is not on its shard; refusing the organization until it is provisioned"
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
+    use async_trait::async_trait;
     use rustdrive_application::ErrorCode;
+    use rustdrive_application::auth::Caller;
     use rustdrive_application::fakes::FakeWorld;
     use rustdrive_application::fakes::tenant_directory::FakeTenantDirectory;
-    use rustdrive_application::tenancy::Unbound;
-    use rustdrive_application::uow::Tx;
-    use rustdrive_domain::shard::{PlacementEpoch, PlacementState};
-    use rustdrive_domain::{Role, SubjectId};
+    use rustdrive_application::tenancy::{ShardServices, Unbound};
+    use rustdrive_application::uow::{Tx, UnitOfWork};
+    use rustdrive_domain::shard::{Placement, PlacementEpoch, PlacementState, Shard, ShardId};
+    use rustdrive_domain::{OrgId, Role, SubjectId, TenantId};
     use rustdrive_postgres::shard_probe::{GuardedBinding, ShardHealth};
 
     use super::*;
@@ -228,10 +168,18 @@ mod tests {
         }
     }
 
-    /// `world` as shard `id`, whose tenant transactions are guarded by `health`.
-    fn served(id: &str, world: &FakeWorld, health: &Arc<ShardHealth>) -> ShardServices {
+    /// `world` as shard `id`, whose tenant transactions are guarded by `health`. Without
+    /// `shard_wide`, only the tenant's own unit of work may be used.
+    fn served(
+        id: &str,
+        world: &FakeWorld,
+        health: &Arc<ShardHealth>,
+        shard_wide: bool,
+    ) -> ShardServices {
         let mut services = world.services.clone();
-        services.uow = Arc::new(ShardWide);
+        if !shard_wide {
+            services.uow = Arc::new(ShardWide);
+        }
         let binding = GuardedBinding::new(Arc::new(Unbound(world.uow.clone())), health.clone());
         ShardServices::new(shard(id), services, Arc::new(binding))
     }
@@ -248,15 +196,16 @@ mod tests {
     }
 
     struct TwoShards {
-        tenants: ShardedTenants,
+        tenants: Provisioner,
         directory: Arc<FakeTenantDirectory>,
         s0: FakeWorld,
         s1: FakeWorld,
         health: Arc<ShardHealth>,
     }
 
-    /// Two fake shards and a directory placing `org-b`'s tenant (provisioned on `s1`) there.
-    async fn two_shards() -> TwoShards {
+    /// Two fake shards and a catalog placing `org-b`'s tenant (provisioned on `s1`) there. With
+    /// `shard_wide`, the shards' own units of work may be used (provisioning needs them).
+    async fn two_shards(shard_wide: bool) -> TwoShards {
         let (s0, s1) = (FakeWorld::new(), FakeWorld::new());
         let master = KmsKeyId("master".into());
         let tenant = Provisioner::new(&s1.services, master.clone())
@@ -264,13 +213,16 @@ mod tests {
             .await
             .unwrap();
         let directory = Arc::new(FakeTenantDirectory::new(Arc::new(UuidV7Ids)));
+        directory.add_shard(Shard::open(shard("s0")));
+        directory.add_shard(Shard::open(shard("s1")));
         place(&directory, "org-b", tenant, "s1");
         let health = ShardHealth::new(shard("s1"));
         let shards = [
-            served("s0", &s0, &ShardHealth::new(shard("s0"))),
-            served("s1", &s1, &health),
+            served("s0", &s0, &ShardHealth::new(shard("s0")), shard_wide),
+            served("s1", &s1, &health, shard_wide),
         ];
-        let tenants = ShardedTenants::new(directory.clone(), &shards, &master);
+        let router = Arc::new(TenantRouter::new(shards, directory.clone()));
+        let tenants = provisioner(router, directory.clone(), &Config::default(), master);
         TwoShards {
             tenants,
             directory,
@@ -278,10 +230,6 @@ mod tests {
             s1,
             health,
         }
-    }
-
-    fn new_tenant() -> TenantId {
-        TenantId::from_uuid(uuid::Uuid::now_v7())
     }
 
     /// The tenants `world` holds for `org`.
@@ -300,7 +248,7 @@ mod tests {
     /// only (the shard-wide one fails).
     #[tokio::test]
     async fn an_organization_resolves_on_the_shard_of_its_placement() {
-        let two = two_shards().await;
+        let two = two_shards(false).await;
         let mut member = caller("org-b");
         member.roles.insert(Role::Member);
         let tenant = two.tenants.resolve(&member).await.unwrap();
@@ -308,47 +256,35 @@ mod tests {
         assert!(state.tenants.tenants.contains_key(&tenant), "found on s1");
         drop(state);
         assert_eq!(tenants_of(&two.s1, "org-b").await, 1);
+        assert_eq!(tenants_of(&two.s0, "org-b").await, 0);
     }
 
+    /// A new organization is placed in the catalog and provisioned on that shard alone.
     #[tokio::test]
-    async fn an_organization_without_a_placement_is_not_created_anywhere() {
-        let two = two_shards().await;
-        let err = two.tenants.resolve(&caller("org-new")).await.unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ShardUnavailable);
-        assert_eq!(tenants_of(&two.s0, "org-new").await, 0);
-        assert_eq!(tenants_of(&two.s1, "org-new").await, 0);
-    }
-
-    /// A placement whose tenant the shard does not hold (placed before it was provisioned):
-    /// refused, and no tenant with another ID is created for the organization.
-    #[tokio::test]
-    async fn a_placed_tenant_missing_on_its_shard_is_refused_and_not_created() {
-        let two = two_shards().await;
-        place(&two.directory, "org-c", new_tenant(), "s0");
-        let err = two.tenants.resolve(&caller("org-c")).await.unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ShardUnavailable);
-        assert_eq!(tenants_of(&two.s0, "org-c").await, 0);
-    }
-
-    /// The shard's tenant of the organization is not the placement's: refused.
-    #[tokio::test]
-    async fn a_shard_holding_another_tenant_for_the_organization_is_refused() {
-        let two = two_shards().await;
-        let state = two.s0.uow.state().await;
-        let held = state.tenants.tenants.values().next().unwrap().org.clone();
-        drop(state);
-        place(&two.directory, held.as_str(), new_tenant(), "s0");
-        let err = two
-            .tenants
-            .resolve(&caller(held.as_str()))
+    async fn a_new_organization_is_placed_through_the_catalog_and_provisioned_on_its_shard() {
+        let two = two_shards(true).await;
+        let tenant = two.tenants.resolve(&caller("org-new")).await.unwrap();
+        let placement = two
+            .directory
+            .by_org(&OrgId::new("org-new"))
             .await
-            .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ShardUnavailable);
+            .unwrap()
+            .expect("placed");
+        assert_eq!(placement.tenant, tenant);
+        assert_eq!(placement.state, PlacementState::Active);
+        let (on, off) = match placement.shard.as_str() {
+            "s0" => (&two.s0, &two.s1),
+            _ => (&two.s1, &two.s0),
+        };
+        assert_eq!(tenants_of(on, "org-new").await, 1);
+        assert_eq!(tenants_of(off, "org-new").await, 0);
+        let again = two.tenants.resolve(&caller("org-new")).await.unwrap();
+        assert_eq!(again, tenant, "resolved to the placement's tenant again");
     }
 
     #[tokio::test]
     async fn an_unusable_shard_answers_shard_unavailable() {
-        let two = two_shards().await;
+        let two = two_shards(false).await;
         two.health.record_check(false);
         let err = two.tenants.resolve(&caller("org-b")).await.unwrap_err();
         assert_eq!(err.code(), ErrorCode::ShardUnavailable);
