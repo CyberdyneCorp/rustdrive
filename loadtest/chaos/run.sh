@@ -9,6 +9,11 @@
 #                                            CHAOS_UPGRADE_TAG: no failed request, migration first
 #   loadtest/chaos/run.sh down               removes the client pod and its Service
 #
+# Phase 8 (task 8.3): with CHAOS_TOKEN_FILE_S1 (a member's token of the organization placed on
+# shard s1), `up` seeds that organization too and writes the tenant lists k6 takes
+# (LOADTEST_TENANTS: /work/out/tenants.json for both, tenants-s0.json for s0's alone), which
+# shard_down.sh and move_under_load.sh load.
+#
 # `chaos` runs k6's mixed scenario and the upload ledger (ledger.py) in the client pod while it
 # kills a random API pod, a random worker pod, the worker holding `audit.writer` and one RustFS
 # pod (CHAOS_FAULTS; add `partition` to pause a kind node), one after the other. Then it checks:
@@ -26,7 +31,8 @@
 # CHAOS_FAULTS ("api worker leader rustfs"), CHAOS_RUSTFS_SELECTOR
 # (app.kubernetes.io/name=rustfs), CHAOS_DATABASE_SECRET (rustdrive-database) and
 # CHAOS_DATABASE_KEY (url), CHAOS_OUT (.compat/chaos-out), CHAOS_WARMUP_SECONDS (60),
-# CHAOS_SETTLE_SECONDS (30), CHAOS_DELIVERY_TIMEOUT (900); kube.sh lists the fault timings.
+# CHAOS_SETTLE_SECONDS (30), CHAOS_DELIVERY_TIMEOUT (900), CHAOS_TOKEN_FILE_S1; kube.sh lists
+# the fault timings. The shared pieces are in client.sh.
 set -euo pipefail
 
 chaos_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -35,20 +41,10 @@ repo_root=$(cd "$chaos_dir/../.." && pwd)
 . "$chaos_dir/lib.sh"
 # shellcheck source=loadtest/chaos/kube.sh
 . "$chaos_dir/kube.sh"
+# shellcheck source=loadtest/chaos/client.sh
+. "$chaos_dir/client.sh"
 
-CHAOS_NAMESPACE=${CHAOS_NAMESPACE:-rustdrive}
-CHAOS_RELEASE=${CHAOS_RELEASE:-rustdrive}
-CHAOS_RUSTFS_SELECTOR=${CHAOS_RUSTFS_SELECTOR:-app.kubernetes.io/name=rustfs}
-CHAOS_CLIENT=rustdrive-p7-chaos-client
-CHAOS_OUT=${CHAOS_OUT:-$repo_root/.compat/chaos-out}
 CHAOS_WORK=$(mktemp -d)
-CHAOS_EVENTS=$CHAOS_OUT/timeline.jsonl
-profile=${CHAOS_PROFILE:-$repo_root/loadtest/thresholds/kind.json}
-parts=${CHAOS_PARTS:-2}
-# The API as the client pod reaches it: the api role's Service, spread by kube-proxy.
-api=${CHAOS_API_URL:-http://$CHAOS_RELEASE-api:8080}
-receiver_target=http://rustdrive-p7-chaos-receiver:8080/rustdrive
-mkdir -p "$CHAOS_OUT"
 
 cleanup() {
   local status=$?
@@ -57,18 +53,6 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-
-in_client() {
-  kc exec -i "$CHAOS_CLIENT" -c client -- "$@"
-}
-
-client_running() {
-  in_client true 2> /dev/null
-}
-
-in_pod() {
-  in_client bash /work/repo/loadtest/chaos/in_pod.sh "$@"
-}
 
 # stage: what the client pod needs, laid out as in_pod.sh expects.
 stage() {
@@ -82,6 +66,7 @@ stage() {
   install -m 0755 "$CHAOS_RUSTDRIVE" "$dir/bin/rustdrive"
   install -m 0600 "$CHAOS_TOKEN_FILE" "$dir/member.token"
   install -m 0600 "$CHAOS_ADMIN_TOKEN_FILE" "$dir/admin.token"
+  [ -z "${CHAOS_TOKEN_FILE_S1:-}" ] || install -m 0600 "$CHAOS_TOKEN_FILE_S1" "$dir/member-s1.token"
   find "$dir" -name __pycache__ -prune -exec rm -rf {} +
   echo "$dir"
 }
@@ -97,15 +82,31 @@ up() {
   in_client touch /work/ready
   kc wait --for=condition=Ready "pod/$CHAOS_CLIENT" --timeout=120s > /dev/null
   chaos_log "seeding"
-  # The api Service speaks plain HTTP inside the cluster (no TLS in kind): --insecure-http lets
-  # the CLI send the token to that host alone (RUSTDRIVE_INSECURE_HTTP_HOSTS).
-  in_client python3 -I /work/repo/loadtest/seed/seed.py --server "$api" --insecure-http --token-file /work/member.token \
-    --rustdrive /work/bin/rustdrive --thresholds /work/repo/loadtest/thresholds/kind.json \
-    --work /work/seed --out /work/out/seed.json
+  seed member.token /work/repo/loadtest/thresholds/kind.json seed.json
+  tenant_list "$TENANTS_S0" member.token:seed.json
+  [ -n "${CHAOS_TOKEN_FILE_S1:-}" ] || return 0
+  chaos_log "seeding the organization on shard s1"
+  # Fewer large files: the s1 organization is probed and moved, not measured for throughput.
+  jq '.seed.download_files = 2' "$profile" | in_client sh -c 'cat > /work/out/seed-s1-profile.json'
+  seed member-s1.token /work/out/seed-s1-profile.json seed-s1.json
+  tenant_list "$TENANTS_ALL" member.token:seed.json member-s1.token:seed-s1.json
 }
 
-collect() {
-  in_client tar -C /work/out -cf - . | tar -xf - -C "$CHAOS_OUT"
+# seed TOKEN PROFILE OUT: seed.py as the member of /work/TOKEN, writing /work/out/OUT.
+seed() {
+  # The api Service speaks plain HTTP inside the cluster (no TLS in kind): --insecure-http lets
+  # the CLI send the token to that host alone (RUSTDRIVE_INSECURE_HTTP_HOSTS).
+  in_client python3 -I /work/repo/loadtest/seed/seed.py --server "$api" --insecure-http --token-file "/work/$1" \
+    --rustdrive /work/bin/rustdrive --thresholds "$2" --work "/work/${3%.json}" --out "/work/out/$3"
+}
+
+# tenant_list FILE TOKEN:SEED...: a LOADTEST_TENANTS list in the pod (loadtest/k6/lib/tenants.js).
+tenant_list() {
+  local file=$1 pair
+  shift
+  for pair in "$@"; do
+    jq -n --arg token "/work/${pair%%:*}" --arg seed "/work/out/${pair#*:}" '{token_file: $token, seed: $seed}'
+  done | jq -s . | in_client sh -c "cat > $file"
 }
 
 scenario() {
@@ -115,24 +116,6 @@ scenario() {
   collect
   cat "$CHAOS_OUT/$1.json"
   return "$status"
-}
-
-# in_client_done JOB: whether the detached job ended (polled: a missing file is no error).
-in_client_done() {
-  in_client test -f "/work/out/$1.done" 2> /dev/null
-}
-
-start_load() {
-  local folder subscription
-  folder=$(in_client python3 -I /work/repo/loadtest/chaos/ledger.py prepare --api "$api" \
-    --token-file /work/admin.token --name "chaos-$(date -u +%Y%m%dT%H%M%S)")
-  subscription=$(in_client python3 -I /work/repo/loadtest/chaos/webhooks.py setup --api "$api" \
-    --token-file /work/admin.token --folder "$folder" --target "$receiver_target" \
-    --receiver http://127.0.0.1:8080)
-  echo "$subscription" > "$CHAOS_WORK/subscription"
-  chaos_log "ledger folder $folder, webhook subscription $subscription"
-  in_pod ledger "$api" "$folder"
-  in_pod mixed "$api" "$parts"
 }
 
 # inject_faults: each fault runs under the mixed load; a fault the load no longer covers (slow
@@ -150,42 +133,6 @@ inject_faults() {
     chaos_fault "$fault"
     chaos_settle
   done
-}
-
-stop_load() {
-  chaos_log "waiting for the mixed scenario to end"
-  chaos_until "${CHAOS_MIXED_TIMEOUT:-3600}" in_client_done mixed || chaos_log "the mixed scenario did not end"
-  in_client touch /work/out/ledger.stop
-  chaos_until 300 in_client_done ledger || chaos_log "the ledger did not stop"
-}
-
-# audit_results: `org_id<TAB>exit code` of `rustdrive admin audit verify` for every tenant, run in
-# an API pod (the image's binary with the pod's configuration).
-audit_results() {
-  local pod tenant status
-  pod=$(chaos_live_pods "$(chaos_role api)" | head -n 1 | cut -f1)
-  # shellcheck disable=SC2016 # expanded by the psql container's shell
-  kc exec "$CHAOS_CLIENT" -c psql -- sh -c 'psql "$DATABASE_URL" -XAtqc "SELECT org_id FROM tenants ORDER BY org_id"' |
-    while read -r tenant; do
-      status=0
-      kc exec "$pod" -c rustdrive -- rustdrive admin audit verify --tenant "$tenant" >> "$CHAOS_OUT/audit.txt" 2>&1 || status=$?
-      printf '%s\t%s\n' "$tenant" "$status"
-    done
-}
-
-verify() {
-  chaos_log "verifying the ledger"
-  in_client python3 -I /work/repo/loadtest/chaos/ledger.py verify --api "$api" --token-file /work/admin.token \
-    --ledger /work/out/ledger.jsonl --out /work/out/ledger-verify.json || true
-  chaos_log "checking webhook deliveries"
-  in_client python3 -I /work/repo/loadtest/chaos/webhooks.py check --api "$api" --token-file /work/admin.token \
-    --subscription "$(cat "$CHAOS_WORK/subscription")" --receiver http://127.0.0.1:8080 \
-    --ledger /work/out/ledger.jsonl --timeout "${CHAOS_DELIVERY_TIMEOUT:-900}" --out /work/out/webhooks.json || true
-  collect
-  chaos_log "verifying the audit chains"
-  # A failed tenant query leaves audit.tsv empty or partial, which fails the audit verdict; the
-  # report is still written.
-  audit_results > "$CHAOS_OUT/audit.tsv" || chaos_log "listing or verifying the tenants failed"
 }
 
 report() {
@@ -234,13 +181,11 @@ fault_under_load() {
 # profile passed through the jq FILTER, and FAULT injected while it runs; passes only without a
 # single failed request (verdict.py restart, CHAOS_OUT/NAME/NAME.json).
 under_mixed() {
-  local name=$1 filter=$2 fault=$3 out=$CHAOS_OUT/$1 pod_profile=/work/out/$1-profile.json
+  local name=$1 filter=$2 fault=$3 out=$CHAOS_OUT/$1
   mkdir -p "$out"
   rm -f "$CHAOS_EVENTS"
   chaos_until "${CHAOS_RECOVERY_SECONDS:-300}" chaos_cluster_recovered || chaos_fail "the release is not ready"
-  jq --arg load "${CHAOS_RESTART_LOAD:-4m}" ".load.mixed.duration = \$load | $filter" "$profile" |
-    in_client sh -c "cat > $pod_profile"
-  in_client env CHAOS_PROFILE="$pod_profile" bash /work/repo/loadtest/chaos/in_pod.sh mixed "$api" "$parts"
+  start_mixed "$name" ".load.mixed.duration = \"${CHAOS_RESTART_LOAD:-4m}\" | $filter"
   sleep "${CHAOS_WARMUP_SECONDS:-60}"
   fault_under_load "$fault"
   chaos_log "waiting for the mixed scenario to end"
