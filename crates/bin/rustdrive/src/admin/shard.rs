@@ -1,5 +1,6 @@
 //! `rustdrive admin shard list|add|set|drain` (phase 8, decision T20): the shard registry in the
-//! catalog.
+//! catalog. `check-replication` (phase 9, L13) runs the online move's prerequisites probe
+//! between two shards without moving anything.
 //!
 //! `add` takes an empty database: it refuses one that is another shard's (its identity names
 //! that shard) or that already holds tenants, migrates it, writes its identity and registers
@@ -13,6 +14,7 @@ use anyhow::{Context as _, anyhow, bail};
 use clap::Subcommand;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::tenant_directory::TenantDirectory as _;
+use rustdrive_application::ports::tenant_replicator::ProbeReport;
 use rustdrive_domain::shard::{Shard, ShardId, ShardState};
 use rustdrive_postgres::catalog::admin::CatalogAdmin;
 use rustdrive_postgres::catalog::{CatalogDb, PgTenantDirectory};
@@ -46,9 +48,21 @@ pub enum ShardCommand {
     },
     /// Stop placing tenants on a shard (its tenants stay until moved).
     Drain { id: String },
+    /// Check every prerequisite of an online move from one shard to another (exit 1 when one
+    /// is missing).
+    CheckReplication {
+        /// The source shard.
+        from: String,
+        /// The destination shard.
+        to: String,
+    },
 }
 
 pub async fn run(config: &Config, command: ShardCommand) -> anyhow::Result<()> {
+    // The probe needs the shards' connections only, not the catalog.
+    if let ShardCommand::CheckReplication { from, to } = &command {
+        return check_replication(config, &parse_id(from)?, &parse_id(to)?).await;
+    }
     let catalog = open_catalog(config)?;
     let installation = initialized(&catalog).await?;
     match command {
@@ -70,6 +84,9 @@ pub async fn run(config: &Config, command: ShardCommand) -> anyhow::Result<()> {
                 shard.weight = weight.unwrap_or(shard.weight);
             })
             .await
+        }
+        ShardCommand::CheckReplication { from, to } => {
+            check_replication(config, &parse_id(&from)?, &parse_id(&to)?).await
         }
         ShardCommand::Drain { id } => {
             update(&catalog, &id, |shard| {
@@ -174,6 +191,46 @@ async fn ensure_claimable(
     }
 }
 
+/// Probes the prerequisites of an online move from `from` to `to` and prints each check.
+async fn check_replication(config: &Config, from: &ShardId, to: &ShardId) -> anyhow::Result<()> {
+    let report = crate::wiring::moves::replicator(config)
+        .probe(from, to)
+        .await?;
+    say(&render_probe(&report));
+    if !report.ready() {
+        bail!(
+            "an online move from {from} to {to} is not possible: {}",
+            report.describe_missing()
+        );
+    }
+    Ok(())
+}
+
+fn render_probe(report: &ProbeReport) -> String {
+    let mut lines = vec![format!(
+        "{:<16}  {:<32}  {:<6}  FOUND",
+        "SHARD", "PREREQUISITE", "OK"
+    )];
+    for check in &report.checks {
+        let ok = if check.ok { "yes" } else { "no" };
+        lines.push(format!(
+            "{:<16}  {:<32}  {ok:<6}  {}",
+            check.shard.as_str(),
+            check.item.as_str(),
+            check.found
+        ));
+    }
+    for (shard, item) in report.unchecked() {
+        lines.push(format!(
+            "{:<16}  {:<32}  {:<6}  not checked",
+            shard.as_str(),
+            item.as_str(),
+            "no"
+        ));
+    }
+    lines.join("\n")
+}
+
 /// Changes a registered shard with `change`.
 async fn update(
     catalog: &CatalogDb,
@@ -241,6 +298,35 @@ mod tests {
             ShardCommand::Set { state: Some(s), .. } if s == "active"
         ));
         assert!(Cli::try_parse_from(["shard", "set", "s1", "--state", "retired"]).is_err());
+    }
+
+    #[test]
+    fn check_replication_takes_two_shards_and_reports_every_item() {
+        let parsed = Cli::try_parse_from(["shard", "check-replication", "s0", "s1"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            ShardCommand::CheckReplication { from, to } if from == "s0" && to == "s1"
+        ));
+        assert!(Cli::try_parse_from(["shard", "check-replication", "s0"]).is_err());
+        let (s0, s1) = (parse_id("s0").unwrap(), parse_id("s1").unwrap());
+        let report = ProbeReport {
+            from: s0.clone(),
+            to: s1,
+            checks: vec![
+                rustdrive_application::ports::tenant_replicator::PrerequisiteCheck {
+                    shard: s0,
+                    item: rustdrive_application::ports::tenant_replicator::Prerequisite::WalLevel,
+                    found: "replica".into(),
+                    ok: false,
+                },
+            ],
+        };
+        let text = render_probe(&report);
+        assert!(
+            text.contains("wal_level") && text.contains("replica"),
+            "{text}"
+        );
+        assert!(text.contains("create subscription") && text.contains("not checked"));
     }
 
     #[test]
