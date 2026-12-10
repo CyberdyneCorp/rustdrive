@@ -29,6 +29,12 @@ config:
   authz:
     pyloros:
       client_id: chaos
+  # Phase 9 (mover_kill_online.sh): a mover killed under the fence costs a fence attempt (the
+  # next node unfences once the budget is spent), and the scenario kills it in four fenced steps
+  # (fencing, draining, final_sync, verifying) before the attempt that cuts over.
+  move:
+    online:
+      max_fence_attempts: 10
 
 secrets:
   authz.pyloros.client_secret: {secretName: rustdrive-p7-chaos, key: pyloros_client_secret}
