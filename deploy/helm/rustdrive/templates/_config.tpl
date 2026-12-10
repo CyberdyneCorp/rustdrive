@@ -58,7 +58,8 @@ A shard's connection secrets count as their single-database names (rustdrive.sec
 variable can name, a bad `secrets` entry, or the hooks role without its token. configmap.yaml
 calls it once per render. The secret and chart-owned checks compare exact names: checkKeys
 first refuses any key that is not lower case, because the loader lower-cases variable names
-and `config.database.URL` would otherwise reach database.url. */}}
+and `config.database.URL` would otherwise reach database.url. Secret names are checked with
+their null (removal) entries, so a misspelled removal fails instead of removing nothing. */}}
 {{- define "rustdrive.validateConfig" -}}
 {{- $secrets := include "rustdrive.secrets" . | fromJson -}}
 {{- include "rustdrive.checkKeys" .Values.config -}}
@@ -75,11 +76,11 @@ and `config.database.URL` would otherwise reach database.url. */}}
 {{- fail (printf "config.%s is set by the chart (from roles.*.port, ports.metrics, hosts.sites or roles.hooks); remove it" $setting) -}}
 {{- end -}}
 {{- end -}}
-{{- range $setting, $ref := $secrets -}}
+{{- range $setting, $ref := .Values.secrets -}}
 {{- if not (has $setting $known) -}}
 {{- fail (printf "secrets.%s is not a secret setting; known: %s" $setting (join ", " $known)) -}}
 {{- end -}}
-{{- if not (and (kindIs "map" $ref) $ref.secretName $ref.key) -}}
+{{- if and (not (kindIs "invalid" $ref)) (not (and (kindIs "map" $ref) $ref.secretName $ref.key)) -}}
 {{- fail (printf "secrets.%s needs secretName and key" $setting) -}}
 {{- end -}}
 {{- end -}}

@@ -173,7 +173,12 @@ database:
   (`deploy/kind/catalog-init.yaml`).
 - A layered values file switches a single-database values file to shards by removing the old
   secret with `null` (`secrets: {database.url: null}`), as `deploy/kind/helm/values.yaml` does
-  over `ci/reference.yaml`.
+  over `ci/reference.yaml`. A removal must name a known secret setting: a misspelled one fails
+  rendering rather than removing nothing.
+- Online moves (phase 9) are not yet configurable through the chart: a shard has no
+  `replicationUrl` or `moveAdminUrl` (`database.shards.<id>.replication_url` and
+  `move_admin_url`, [operations.md](../operations.md)), so workers installed by the chart can
+  run fenced moves only.
 
 ### Domains
 
