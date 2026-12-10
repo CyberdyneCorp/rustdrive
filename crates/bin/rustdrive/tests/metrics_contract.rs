@@ -588,7 +588,17 @@ async fn two_shard_scrape(replicas: bool) -> Option<String> {
         .list_drives(&PageQuery::default())
         .await
         .unwrap();
-    let text = node.scrape().await;
+    // Some series appear only after a task's first tick (`rustdrive_tenant_moves` once the node
+    // holds `tenants.mover`): scrape until every expected one is there, or 30 s have passed.
+    let expected = expected_for(&["api", "worker"], true);
+    let start = Instant::now();
+    let text = loop {
+        let text = node.scrape().await;
+        if expected.is_subset(&exposed(&text)) || start.elapsed() > Duration::from_secs(30) {
+            break text;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
     drop(node);
     drop(s1);
     Some(text)

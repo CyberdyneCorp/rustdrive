@@ -354,7 +354,7 @@ metrics:
     label_values:
       state: [planned, preparing, fencing, draining, copying, verifying, cutting_over, cleanup_pending]
     roles: [worker]
-    condition: shards are configured (the worker runs the tenants.mover singleton)
+    condition: shards are configured, more than one; on the node holding tenants.mover, from its first tick
     owner: W2-MOVE-CORE
     help: Tenant moves not yet done, by step
   - name: rustdrive_tenant_move_step_seconds
