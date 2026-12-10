@@ -346,14 +346,17 @@ impl Node {
         let start = Instant::now();
         let url = format!("{}/readyz", self.url());
         loop {
-            if let Ok(response) = reqwest::get(&url).await
-                && response.status().is_success()
-            {
-                return;
-            }
+            let last = match reqwest::get(&url).await {
+                Ok(response) if response.status().is_success() => return,
+                Ok(response) => {
+                    let status = response.status();
+                    format!("{status}: {}", response.text().await.unwrap_or_default())
+                }
+                Err(error) => error.to_string(),
+            };
             assert!(
                 start.elapsed() < Duration::from_secs(30),
-                "node on port {} never became ready",
+                "node on port {} never became ready; last /readyz: {last}",
                 self.port
             );
             tokio::time::sleep(Duration::from_millis(200)).await;
