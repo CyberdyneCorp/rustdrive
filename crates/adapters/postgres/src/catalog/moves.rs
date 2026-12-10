@@ -351,6 +351,26 @@ impl MoveStore for PgMoveStore {
         )))
     }
 
+    async fn release_source(&self, id: MoveId, by: &str) -> Result<Option<TenantMove>, AppError> {
+        let sql = format!(
+            "UPDATE tenant_moves
+             SET verification = jsonb_set(
+                     jsonb_set(verification, '{{post_verify,source_held}}', 'false'),
+                     '{{post_verify,released_by}}', to_jsonb($2::text)),
+                 run_after = now()
+             WHERE id = $1 AND finished_at IS NULL
+               AND verification #>> '{{post_verify,source_held}}' = 'true'
+             RETURNING {COLUMNS}"
+        );
+        let row: Option<MoveRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(id.0)
+            .bind(by)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_err)?;
+        to_move(row)
+    }
+
     async fn unfinished(&self) -> Result<Vec<(MoveStep, u64)>, AppError> {
         let rows: Vec<(String, i64)> = sqlx::query_as(
             "SELECT step, count(*) FROM tenant_moves WHERE finished_at IS NULL GROUP BY step",

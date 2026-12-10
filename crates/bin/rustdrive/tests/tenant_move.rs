@@ -144,6 +144,12 @@ impl TwoShards {
             ])),
             mover,
             replicator: Arc::new(UnwiredReplicator),
+            verifier: Arc::new(rustdrive_postgres::moves::PgMoveVerifier::new(
+                std::collections::BTreeMap::from([
+                    (s0(), self.s0.pool().clone()),
+                    (s1(), self.s1.pool().clone()),
+                ]),
+            )),
             clock: Arc::new(SystemClock),
             ids,
         };

@@ -18,11 +18,15 @@
 //!   applied, the subscription disabled) and the fence budget: past
 //!   `move.online.max_fence_seconds` the move unfences and returns to `catching_up`, and
 //!   aborts after `move.online.max_fence_attempts`.
-//! - `verify`: `verifying` under the fence.
+//! - `pass1`: verification pass 1 in `catching_up` (L15), chunk by chunk, before the lag
+//!   samples.
+//! - `verify`: `verifying` under the fence (pass 2, or the full checksum).
 //! - `cutover`: `cutting_over` (the destination's subscription dropped first, sequences
-//!   advanced, then the fenced move's cut-over) and `post_verifying` (the source's
-//!   publication and slots dropped).
-//! - `post_verify` (W2-VERIFY): verification pass 3 after cut-over.
+//!   advanced, the destination's snapshot exported for pass 3, then the fenced move's
+//!   cut-over).
+//! - `post_verify`: `post_verifying` (the source's publication and slots dropped, then
+//!   verification pass 3 on the snapshot) and `cleanup_pending`, which keeps the source rows
+//!   while pass 3 holds them.
 //!
 //! Before the fence every step leaves the tenant writable on its source; replication runs
 //! inside PostgreSQL, so a mover that dies loses nothing: another node resumes the step, and
@@ -37,6 +41,7 @@
 mod catchup;
 mod cutover;
 mod final_sync;
+mod pass1;
 mod post_verify;
 mod quiesce;
 mod sync;
@@ -44,6 +49,8 @@ mod sync;
 mod tests;
 mod unwired;
 mod verify;
+#[cfg(test)]
+mod verify_tests;
 
 use std::time::Duration;
 
@@ -58,6 +65,7 @@ use crate::error::{AppError, ErrorCode};
 use crate::ports::tenant_moves::{MoveMode, MoveStep, TenantMove};
 use crate::ports::tenant_replicator::{Lsn, ReplicatedMove, ReplicationProgress, ReplicationSide};
 
+pub use post_verify::{POST_VERIFY, source_held};
 pub use unwired::UnwiredReplicator;
 
 /// Copied tables the publication leaves out (L5): `relationship_outbox` (manifest rule
@@ -98,6 +106,10 @@ pub struct OnlineSettings {
     pub recheck: Duration,
     /// The pause between two checks while the tenant is fenced.
     pub fence_poll: Duration,
+    /// Rows per chunk of verification pass 1.
+    pub verify_chunk_rows: u32,
+    /// How long verification pass 3 may hold the destination's snapshot.
+    pub post_verify_timeout: Duration,
 }
 
 impl Default for OnlineSettings {
@@ -117,6 +129,8 @@ impl Default for OnlineSettings {
             max_per_destination_shard: 1,
             recheck: Duration::from_secs(5),
             fence_poll: Duration::from_millis(50),
+            verify_chunk_rows: 10_000,
+            post_verify_timeout: Duration::from_hours(1),
         }
     }
 }
@@ -237,8 +251,8 @@ pub(super) async fn run_step(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, S
         MoveStep::FinalSync => final_sync::final_sync(ctx, m).await,
         MoveStep::Verifying => verify::verify(ctx, m).await,
         MoveStep::CuttingOver => cutover::cut_over(ctx, m).await,
-        MoveStep::PostVerifying => cutover::post_verify(ctx, m).await,
-        MoveStep::CleanupPending => Ok(super::cutover::cleanup(ctx, m)),
+        MoveStep::PostVerifying => post_verify::post_verify(ctx, m).await,
+        MoveStep::CleanupPending => Ok(post_verify::cleanup(ctx, m)),
         MoveStep::Done | MoveStep::Aborted => Ok(Outcome::Rest),
         MoveStep::Copying => Err(StepError::Failed(AppError::internal(
             "an online move is at the fenced copy step",
@@ -310,6 +324,10 @@ pub(super) struct Replication {
     pub marker: Option<Lsn>,
     /// `quiescing` already gave the running jobs a second chance.
     pub quiesce_retried: bool,
+    /// Verification pass 1's progress (L15).
+    pub pass1: pass1::Pass1,
+    /// The destination's snapshot exported at cut-over for pass 3.
+    pub snapshot: Option<post_verify::Snapshot>,
 }
 
 impl Replication {
@@ -330,6 +348,8 @@ impl Replication {
                 .get("quiesce_retried")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            pass1: value.get("pass1").map(pass1::Pass1::of).unwrap_or_default(),
+            snapshot: value.get("snapshot").and_then(post_verify::Snapshot::of),
         }
     }
 
@@ -340,6 +360,8 @@ impl Replication {
             "since": self.since,
             "marker": self.marker.map(|lsn| lsn.to_string()),
             "quiesce_retried": self.quiesce_retried,
+            "pass1": self.pass1.to_value(),
+            "snapshot": self.snapshot.as_ref().map(post_verify::Snapshot::to_value),
         })
     }
 }

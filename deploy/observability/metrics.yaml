@@ -37,6 +37,7 @@ owners:
   W2-LOGICAL: phase 9, the online move's replication (postgres/src/moves/logical/)
   W2-ONLINE: phase 9, the online move's steps and fence attempts (tenancy/moves/online/)
   W2-SAFETY: phase 9, the replication janitor (tenancy/replication_janitor.rs)
+  W2-VERIFY: phase 9, the online move's verification after cut-over (tenancy/moves/online/post_verify.rs)
 
 metrics:
   # HTTP requests (the layer in interfaces/http/src/metrics_layer.rs), recorded on every role that
@@ -442,6 +443,16 @@ metrics:
     condition: an online move has fenced on this node (emitted once the owning phase-9 stream lands)
     owner: W2-ONLINE
     help: Fence attempts of online moves, by how they ended
+  - name: rustdrive_tenant_move_post_verify_total
+    type: counter
+    unit: none
+    labels: [result]
+    label_values:
+      result: [matched, mismatch, incomplete, skipped]
+    roles: [worker]
+    condition: an online move has finished verification pass 3 on this node
+    owner: W2-VERIFY
+    help: Online moves verified after cut-over against the destination snapshot, by result; mismatch holds the source rows and needs an operator
   - name: rustdrive_tenant_move_orphaned_objects
     type: gauge
     unit: none

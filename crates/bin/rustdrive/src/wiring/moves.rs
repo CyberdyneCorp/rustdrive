@@ -24,7 +24,8 @@ use rustdrive_application::tenancy::moves::{
 use rustdrive_domain::shard::ShardId;
 use rustdrive_postgres::catalog::{CatalogDb, PgMoveStore, PgShardMoveControl, PgTenantDirectory};
 use rustdrive_postgres::moves::{
-    MoverShard, PgTenantMover, PgTenantReplicator, ReplicationShard, ReplicatorSettings,
+    MoverShard, PgMoveVerifier, PgTenantMover, PgTenantReplicator, ReplicationShard,
+    ReplicatorSettings,
 };
 use rustdrive_postgres::{Database, DbSettings, PgSingletonLock};
 use secrecy::ExposeSecret;
@@ -66,6 +67,8 @@ pub fn online_settings(config: &OnlineMoveConfig) -> OnlineSettings {
         max_retained_wal_fraction: config.max_retained_wal_fraction,
         max_per_source_shard: config.max_per_source_shard,
         max_per_destination_shard: config.max_per_destination_shard,
+        verify_chunk_rows: config.verify_chunk_rows,
+        post_verify_timeout: Duration::from_secs(config.post_verify_timeout_seconds),
         ..OnlineSettings::default()
     }
 }
@@ -135,12 +138,17 @@ fn moves_over(
     mover: Arc<PgTenantMover>,
 ) -> anyhow::Result<TenantMoves> {
     let ids = Arc::new(UuidV7Ids);
+    let api_pools = shards
+        .iter()
+        .map(|(id, db)| (id.clone(), db.pool().clone()))
+        .collect();
     let deps = MoveDeps {
         directory: Arc::new(PgTenantDirectory::new(catalog, ids.clone())),
         store: Arc::new(PgMoveStore::new(catalog)),
         control: Arc::new(control(config, shards)),
         mover,
         replicator: replicator(config)?,
+        verifier: Arc::new(PgMoveVerifier::new(api_pools)),
         clock: Arc::new(SystemClock),
         ids,
     };
@@ -162,6 +170,8 @@ fn control(config: &Config, shards: BTreeMap<ShardId, Database>) -> PgShardMoveC
 pub struct WorkerMoves {
     moves: TenantMoves,
     mover: Arc<PgTenantMover>,
+    /// The catalog's moves, for the purge's source holds (phase 9, L15).
+    store: Arc<PgMoveStore>,
     batch_rows: u32,
 }
 
@@ -184,17 +194,16 @@ impl WorkerMoves {
         Ok(Self {
             moves,
             mover: copier,
+            store: Arc::new(PgMoveStore::new(shards.catalog_db())),
             batch_rows: config.moves.copy_batch_rows,
         })
     }
 
-    /// The `tenants.departed_purge` singleton of `shard` (T18), to run on that shard's lock.
+    /// The `tenants.departed_purge` singleton of `shard` (T18), to run on that shard's lock;
+    /// it leaves the rows a move holds after a failed verification (phase 9, L15).
     pub fn departed_purge(&self, shard: &ShardId) -> Arc<dyn SingletonTask> {
-        Arc::new(DepartedPurge::new(
-            self.mover.clone(),
-            shard.clone(),
-            self.batch_rows,
-        ))
+        let purge = DepartedPurge::new(self.mover.clone(), shard.clone(), self.batch_rows);
+        Arc::new(purge.holding_sources(self.store.clone()))
     }
 
     /// The installation-wide singletons on a lock pool of their own on the catalog: the
@@ -287,6 +296,8 @@ mod tests {
             max_retained_wal_fraction: 0.25,
             max_per_source_shard: 2,
             max_per_destination_shard: 3,
+            verify_chunk_rows: 500,
+            post_verify_timeout_seconds: 120,
             ..OnlineMoveConfig::default()
         };
         let online = online_settings(&config);
@@ -305,6 +316,8 @@ mod tests {
             ),
             (2, 3)
         );
+        assert_eq!(online.verify_chunk_rows, 500);
+        assert_eq!(online.post_verify_timeout, Duration::from_secs(120));
         assert_eq!(
             online_settings(&OnlineMoveConfig::default()),
             OnlineSettings::default(),
