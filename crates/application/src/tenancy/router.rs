@@ -20,6 +20,7 @@ use rustdrive_domain::shard::{PlacementEpoch, RoutingKeyKind, ShardId};
 
 use crate::error::AppError;
 use crate::ports::tenant_directory::TenantDirectory;
+use crate::tenancy::RoutingKeys;
 use crate::uow::UnitOfWork;
 use crate::usecases::{Services, Settings};
 
@@ -92,6 +93,14 @@ impl ShardServices {
         }
     }
 
+    /// The shard with its use cases reserving routing keys in `routes` (T7).
+    fn with_routes(mut self, routes: RoutingKeys) -> Self {
+        let mut services = Services::clone(&self.services);
+        services.routes = routes;
+        self.services = Arc::new(services);
+        self
+    }
+
     /// The shard's services for a lookup by a tenant-less key: the shard re-checks the key.
     fn for_key(&self) -> TenantServices {
         TenantServices {
@@ -160,7 +169,8 @@ impl TenantRouter {
         }
     }
 
-    /// `shards` (at least one), with `directory` saying which holds each tenant.
+    /// `shards` (at least one), with `directory` saying which holds each tenant. Their use
+    /// cases reserve routing keys in `directory` (T7).
     ///
     /// # Panics
     ///
@@ -169,7 +179,11 @@ impl TenantRouter {
         shards: impl IntoIterator<Item = ShardServices>,
         directory: Arc<dyn TenantDirectory>,
     ) -> Self {
-        let shards: BTreeMap<_, _> = shards.into_iter().map(|s| (s.id().clone(), s)).collect();
+        let routes = RoutingKeys::catalog(directory.clone());
+        let shards: BTreeMap<_, _> = shards
+            .into_iter()
+            .map(|s| (s.id().clone(), s.with_routes(routes.clone())))
+            .collect();
         assert!(!shards.is_empty(), "a router needs at least one shard");
         Self {
             shards,
@@ -211,6 +225,14 @@ impl TenantRouter {
             Some(tenant) => self.services(tenant).await.map(Some),
             None => Ok(None),
         }
+    }
+
+    /// The services of any shard, bound to no tenant: for the answer to a key the catalog does
+    /// not know, which reads no tenant's rows but still counts against the installation-wide
+    /// rate limits an unknown key costs (T7).
+    pub fn keyless(&self) -> TenantServices {
+        let any = self.shards.values().next();
+        any.expect("a router has at least one shard").for_key()
     }
 
     /// The use-case settings, the same on every shard: for answers that need no tenant (the

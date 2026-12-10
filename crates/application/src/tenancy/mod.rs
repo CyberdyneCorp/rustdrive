@@ -3,6 +3,7 @@
 //! - [`TenantRouter`]: the one router point (T4); [`TenantServices`] are the services of a
 //!   tenant's shard, bound to that tenant.
 //! - [`DirectoryCache`]: the placement cache in front of the catalog (T6).
+//! - [`RoutingKeys`]: the use cases' reservations of tenant-less keys (T7).
 //! - `directory_contract` (feature `fakes`): the contract every
 //!   [`TenantDirectory`](crate::ports::tenant_directory::TenantDirectory) adapter passes.
 //!
@@ -20,8 +21,10 @@ pub mod moves;
 pub mod reports;
 mod router;
 pub mod routes_reconcile;
+mod routing_keys;
 #[cfg(test)]
 mod tests;
 
-pub use directory_cache::{DirectoryCache, TTL};
+pub use directory_cache::{DirectoryCache, TTL, UNKNOWN_SLUG_TTL};
 pub use router::{ShardServices, TenantBinding, TenantRouter, TenantServices, Unbound};
+pub use routing_keys::{RoutingKeys, token_key};

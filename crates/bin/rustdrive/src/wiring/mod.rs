@@ -129,6 +129,7 @@ pub fn services(
         rate_limiter: rate_limiter::rate_limiter(db),
         search: postgres::search_index(db),
         schemas: Arc::new(JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: config.app_settings(),
     })
 }

@@ -600,6 +600,7 @@ impl FakeWorld {
             rate_limiter: Arc::new(FakeRateLimiter::new(clock.clone())),
             search: Arc::new(FakeSearchIndex::new(uow.shared_state())),
             schemas: Arc::new(FakeSchemaValidator),
+            routes: crate::tenancy::RoutingKeys::local(),
             settings: Settings::default(),
         };
         Self {
