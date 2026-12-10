@@ -16,10 +16,11 @@
 //!   takes over at once. A job cut off by the drain deadline is reclaimed after its lease.
 //! - **Shards** (phase 8, T11): a worker runs one [`ShardRuntime`] per shard it serves
 //!   (`worker.shards`, every shard by default): the shard's job runner, its singletons on its
-//!   own lock pool and its audit chain writer. Advisory locks live in each shard's database, so
-//!   the singletons keep their names and each shard elects its own holders. The runtimes are
-//!   independent: a shard that is down fails its own claims and ticks, which are retried at
-//!   the poll interval, while the others keep ticking. Catalog singletons run once per
+//!   own lock pool, its audit chain writer and its departed purge. Advisory locks live in each
+//!   shard's database, so the singletons keep their names and each shard elects its own
+//!   holders; their metrics carry the shard's `shard` label. The runtimes are independent: a
+//!   shard that is down fails its own claims and ticks, which are retried at the poll
+//!   interval, while the others keep ticking. Catalog singletons (`tenants.mover`) run once per
 //!   installation on the catalog's lock ([`CatalogRuntime`]).
 
 use std::collections::HashMap;
@@ -88,8 +89,9 @@ pub struct ShardRuntime {
     pub runner: Arc<JobRunner>,
     /// The shard's singleton locks.
     pub lock: Arc<dyn SingletonLock>,
-    /// The shard's audit chain writer (`audit.writer`), on `lock`.
-    pub writer: SingletonRunner,
+    /// The shard's singletons outside the job registry, on `lock`: its audit chain writer
+    /// (`audit.writer`) and its departed purge (`tenants.departed_purge`). Never held back.
+    pub singletons: Vec<SingletonRunner>,
 }
 
 /// The installation-wide singletons, on the catalog's lock.
@@ -120,9 +122,13 @@ pub async fn run_shards(
         let (hold, stop) = (hold.clone(), stop.clone());
         let name = format!("shard {}", shard.shard);
         let work = async move {
+            let mut own = JoinSet::new();
+            for singleton in shard.singletons {
+                own.spawn(run_singleton(singleton, Hold::none(), stop.clone()));
+            }
             tokio::join!(
                 run(shard.runner, shard.lock, settings, hold, stop.clone()),
-                run_singleton(shard.writer, Hold::none(), stop),
+                join_unwinding(own),
             );
         };
         names.insert(runtimes.spawn(work.instrument(span)).id(), name);
@@ -156,10 +162,16 @@ pub async fn run(
 ) {
     let mut loops = JoinSet::new();
     for task in runner.registry().singletons() {
-        let singleton = SingletonRunner::new(lock.clone(), task.clone());
+        let singleton =
+            SingletonRunner::new(lock.clone(), task.clone()).with_shard(runner.shard().cloned());
         loops.spawn(run_singleton(singleton, hold.clone(), stop.clone()));
     }
     loops.spawn(run_jobs(runner, settings, hold, stop));
+    join_unwinding(loops).await;
+}
+
+/// Waits for every loop of `loops`; one that panicked panics here too.
+async fn join_unwinding(mut loops: JoinSet<()>) {
     while let Some(joined) = loops.join_next().await {
         if let Err(err) = joined
             && err.is_panic()
@@ -729,6 +741,34 @@ mod tests {
         assert_eq!(held().as_deref(), Some("0"), "released on stop");
     }
 
+    /// A shard's registered singletons report `rustdrive_singleton_held{task,shard}` with the
+    /// shard of its runner (phase 8, T22).
+    #[tokio::test]
+    async fn a_shards_singletons_report_their_shard() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let series = r#"rustdrive_singleton_held{task="trash.purge",shard="s1"} 1"#;
+        let world = FakeWorld::new();
+        let mut registry = JobRegistry::new();
+        registry
+            .register_singleton(Arc::new(CountingTask::new("trash.purge")))
+            .unwrap();
+        let s1 = ShardId::parse("s1").unwrap();
+        let node = Arc::new(Arc::unwrap_or_clone(runner(&world, registry, "n0")).with_shard(s1));
+        let lock: Arc<dyn SingletonLock> = Arc::new(FakeSingletonLock::default());
+        let (stop_tx, stop) = watch::channel(false);
+        let worker = run(node, lock, FAST, Hold::none(), stop);
+        let held = async {
+            until("the labelled held gauge", async || {
+                handle.render().contains(series)
+            })
+            .await;
+            stop_tx.send(true).unwrap();
+        };
+        tokio::join!(worker, held);
+    }
+
     #[test]
     fn a_hold_admits_what_it_does_not_name_or_while_lifted() {
         let (lift, flag) = watch::channel(true);
@@ -763,7 +803,7 @@ mod tests {
             shard: ShardId::parse(id).unwrap(),
             runner: Arc::new(runner),
             lock: lock.clone(),
-            writer: SingletonRunner::new(lock.clone(), audit),
+            singletons: vec![SingletonRunner::new(lock.clone(), audit)],
         };
         (runtime, purge, jobs)
     }
@@ -903,7 +943,10 @@ mod tests {
         let (s0, _, _) = shard_runtime("s0", (&w0, w0.uow.clone()), &lock, "n0");
         let other: Arc<dyn SingletonLock> = Arc::new(FakeSingletonLock::default());
         let (mut s1, _, _) = shard_runtime("s1", (&w1, w1.uow.clone()), &other, "n0");
-        s1.writer = SingletonRunner::new(other, Arc::new(Panicking("audit.writer")));
+        s1.singletons = vec![SingletonRunner::new(
+            other,
+            Arc::new(Panicking("audit.writer")),
+        )];
         let err = failure_of(vec![s0, s1]).await;
         assert!(err.contains("shard s1"), "{err}");
     }
@@ -933,7 +976,10 @@ mod tests {
             shard: ShardId::parse("s0").unwrap(),
             runner: Arc::new(runner),
             lock: lock.clone(),
-            writer: SingletonRunner::new(lock, Arc::new(CountingTask::new("audit.writer"))),
+            singletons: vec![SingletonRunner::new(
+                lock,
+                Arc::new(CountingTask::new("audit.writer")),
+            )],
         };
         let err = failure_of(vec![runtime]).await;
         assert!(err.contains("shard s0"), "{err}");

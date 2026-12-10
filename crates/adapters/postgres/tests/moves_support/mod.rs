@@ -459,6 +459,9 @@ BEGIN
     INSERT INTO audit_verify_progress (tenant_id, status) VALUES (t, 'ok');
     INSERT INTO relationship_outbox (tenant_id, payload, state, delivered_at, objects)
     VALUES (t, '{}', 'delivered', now(), '{drive:x}');
+    -- A backlog nothing delivers without a graph: it moves with the tenant, in this order.
+    INSERT INTO relationship_outbox (tenant_id, payload, objects)
+    VALUES (t, '{"n": 1}', '{node:a}'), (t, '{"n": 2}', '{node:a}');
     INSERT INTO blob_orphan_sightings (tenant_id, object_key, first_seen_at, last_seen_at)
     VALUES (t, 't/' || tag || '/stray', now(), now());
 END

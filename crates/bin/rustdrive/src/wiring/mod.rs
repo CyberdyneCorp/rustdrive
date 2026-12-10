@@ -123,15 +123,16 @@ pub fn router(
 }
 
 /// Every port the use cases need: the request roles' state, and job handlers that run use
-/// cases (`hook.post_commit`).
+/// cases (`hook.post_commit`). `catalog` is the process's catalog pool
+/// (`NodeShards::catalog_db`).
 pub fn services(
     config: &Config,
     db: &Database,
+    catalog: &CatalogDb,
     blobs: Arc<dyn BlobStore>,
 ) -> anyhow::Result<Services> {
     let graph = authz::graph(config, db)?;
-    let catalog = rate_limiter::catalog_of(config, db)?;
-    Ok(services_over(config, db, &catalog, blobs, graph))
+    Ok(services_over(config, db, catalog, blobs, graph))
 }
 
 /// [`services`] checking and writing relationships through `graph`.

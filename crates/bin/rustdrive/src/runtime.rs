@@ -14,13 +14,14 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use rustdrive_application::HealthProbe;
-use rustdrive_application::jobs::SingletonRunner;
+use rustdrive_application::jobs::{SingletonRunner, SingletonTask};
 use rustdrive_application::ports::BlobStore;
 use rustdrive_application::usecases::changes::watch::WatchHub;
 use rustdrive_http::metrics_layer::ServedRole;
 use rustdrive_http::watch::ShardHubs;
 use rustdrive_http::{ApiState, PrometheusHandle};
 use rustdrive_postgres::Database;
+use rustdrive_postgres::catalog::CatalogDb;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::Instrument;
@@ -324,6 +325,7 @@ async fn run_api(
     let app = rustdrive_http::egress::layer(app, wiring::egress::egress_client(config));
     let app = rustdrive_http::publishing::layer(app, wiring::publishing::publishing(config)?);
     let app = rustdrive_http::consistency::layer(app, wiring::replica::wal_positions(shards));
+    wiring::replica::register_metrics(shards);
     let app = match cors {
         Some(cors) => app.layer(cors),
         None => app,
@@ -394,10 +396,15 @@ async fn refresh_readiness(health: ApiState) -> std::convert::Infallible {
 
 /// Runs queued jobs and singleton tasks until stopped, then drains (see `worker`), and the
 /// audit chain writer (decision A3), a singleton of its own (`audit.writer`): one runtime per
-/// shard the worker serves (`worker.shards`; phase 8, T11).
+/// shard the worker serves (`worker.shards`; phase 8, T11), each with its departed purge (T18),
+/// and on a node with several shards the `tenants.mover` catalog singleton (T16).
 ///
 /// With IPFS on, adds the worker's `ipfs` readiness probe to `probes`: it fails while the
 /// heartbeat holds IPFS work back. The heartbeat lives in the catalog.
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "clippy counts expanded tracing macros; its SonarSource cognitive complexity is 2"
+)]
 fn run_worker(
     config: &Config,
     shards: &NodeShards,
@@ -405,19 +412,12 @@ fn run_worker(
     lifecycle: Lifecycle,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
     let served = shards.for_worker(config);
-    let first = served.first().context("the worker serves no shard")?;
-    let mut runtimes = Vec::new();
-    let mut lock_pools = Vec::new();
-    for shard in &served {
-        let (runtime, pool) = shard_runtime(config, shard)?;
-        runtimes.push(runtime);
-        lock_pools.push(pool);
-    }
-    wiring::postgres::export_pool_metrics(lock_pools, "lock");
-    // Queue gauges from the first served shard (per-shard labels are W2-GATE's).
-    wiring::jobs::export_metrics(&runtimes[0].runner, &first.db);
+    anyhow::ensure!(!served.is_empty(), "the worker serves no shard");
+    let moves = wiring::moves::WorkerMoves::new(config, shards)?;
+    let runtimes = shard_runtimes(config, &served, shards.catalog_db(), &moves)?;
     let settings = wiring::jobs::loop_settings(config);
     let worker_id = runtimes[0].runner.settings().worker_id.clone();
+    let catalog = moves.catalog_runtime(config, shards, &worker_id)?;
     // The heartbeats live in the catalog (T3), so workers of every shard count together.
     let ipfs_heartbeat =
         wiring::ipfs_node::IpfsHeartbeatLoop::new(config, shards.catalog_db(), &worker_id);
@@ -429,7 +429,8 @@ fn run_worker(
         probes.add(Role::Worker, Arc::new(beat.readiness_probe()));
     }
     let shard_ids: Vec<String> = served.iter().map(|s| s.id().to_string()).collect();
-    tracing::info!(worker = %worker_id, shards = ?shard_ids, "worker started");
+    let connections = wiring::jobs::worker_connections(config, shards);
+    tracing::info!(worker = %worker_id, shards = ?shard_ids, connections, "worker started");
     Ok(async move {
         let stop = lifecycle.stop;
         // A shard runtime that fails ends the role at once (the heartbeat is dropped with it).
@@ -438,7 +439,7 @@ fn run_worker(
             anyhow::Ok(())
         };
         tokio::try_join!(
-            crate::worker::run_shards(runtimes, None, settings, &hold, &stop),
+            crate::worker::run_shards(runtimes, catalog, settings, &hold, &stop),
             heartbeat,
         )?;
         // Only once the drained jobs are done: a draining worker still counts.
@@ -447,24 +448,53 @@ fn run_worker(
     })
 }
 
-/// `shard`'s job runner, singleton locks and audit chain writer, and its lock pool (for the
-/// pool metrics).
-fn shard_runtime(config: &Config, shard: &ServedShard) -> anyhow::Result<(ShardRuntime, Database)> {
-    let runner = Arc::new(wiring::jobs::runner(config, &shard.db)?);
-    let singletons = runner.registry().singletons().len();
-    let (lock, pool) = wiring::jobs::singleton_lock(config, &shard.conn, singletons)?;
+/// The runtime of every served shard, with its metrics: the lock pools' gauges, and each
+/// shard's queue gauges and outcome counters under its `shard` label (T22).
+fn shard_runtimes(
+    config: &Config,
+    served: &[&ServedShard],
+    catalog: &CatalogDb,
+    moves: &wiring::moves::WorkerMoves,
+) -> anyhow::Result<Vec<ShardRuntime>> {
+    let mut runtimes = Vec::new();
+    let mut lock_pools = Vec::new();
+    for shard in served {
+        let (runtime, pool) = shard_runtime(config, shard, catalog, moves)?;
+        wiring::jobs::export_metrics(&runtime.runner, &shard.db);
+        runtimes.push(runtime);
+        lock_pools.push(pool);
+    }
+    wiring::postgres::export_pool_metrics(lock_pools, "lock");
+    Ok(runtimes)
+}
+
+/// `shard`'s job runner, singleton locks, audit chain writer and departed purge, and its lock
+/// pool (for the pool metrics). The catalog's ports use the process's pool `catalog`.
+fn shard_runtime(
+    config: &Config,
+    shard: &ServedShard,
+    catalog: &CatalogDb,
+    moves: &wiring::moves::WorkerMoves,
+) -> anyhow::Result<(ShardRuntime, Database)> {
+    let runner = wiring::jobs::runner(config, &shard.db, catalog)?.with_shard(shard.id().clone());
+    let runner = Arc::new(runner);
+    let purge = moves.departed_purge(shard.id());
+    // The departed purge and the audit writer are in the lock pool's headroom.
+    let registered = runner.registry().singletons().len();
+    let (lock, pool) = wiring::jobs::singleton_lock(config, &shard.conn, registered)?;
     let kms = wiring::kms::kms(config);
     let writer = wiring::audit::WriterTask {
         writer: wiring::audit::audit_writer(config, &shard.conn, lock.clone(), kms)
             .with_context(|| format!("audit chain writer of shard {}", shard.id()))?,
         interval: Duration::from_millis(config.jobs.poll_interval_ms),
     };
-    let writer = SingletonRunner::new(lock.clone(), Arc::new(writer));
+    let own = [Arc::new(writer) as Arc<dyn SingletonTask>, purge]
+        .map(|task| SingletonRunner::new(lock.clone(), task).with_shard(Some(shard.id().clone())));
     let runtime = ShardRuntime {
         shard: shard.id().clone(),
         runner,
         lock,
-        writer,
+        singletons: own.into(),
     };
     Ok((runtime, pool))
 }

@@ -28,7 +28,7 @@ use rustdrive_application::tenancy::TenantBinding;
 use rustdrive_application::{
     AppError, ErrorCode, PrimaryRead, ReadConsistency, ReadTarget, ReadTx, Tx, UnitOfWork,
 };
-use rustdrive_domain::shard::PlacementEpoch;
+use rustdrive_domain::shard::{PlacementEpoch, ShardId};
 use rustdrive_domain::{EventSeq, TenantId};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres, Transaction};
 use tracing::Instrument;
@@ -48,6 +48,8 @@ pub struct PgUnitOfWork {
     /// The pool's shard identity check (phase 8, T13): while the database is known to be
     /// another shard's, transactions fail fast with `shard_unavailable`.
     identity: Option<Arc<IdentityCheck>>,
+    /// The database's shard, as the replica read counter's `shard` label (T22).
+    shard: ShardId,
 }
 
 impl PgUnitOfWork {
@@ -57,7 +59,13 @@ impl PgUnitOfWork {
             replica: db.replica().cloned(),
             bus: None,
             identity: db.identity_check(),
+            shard: db.shard().clone(),
         }
+    }
+
+    /// The shard this unit of work's database is.
+    pub(crate) fn shard(&self) -> &ShardId {
+        &self.shard
     }
 
     /// Publishes committed events on `bus`.
@@ -169,7 +177,7 @@ impl UnitOfWork for PgTenantUnitOfWork {
         };
         if consistency == ReadConsistency::Primary {
             let read = self.primary_read().await?;
-            replica::count_refused(read.as_ref());
+            replica::count_refused(self.shard.shard(), read.as_ref());
             return Ok(read);
         }
         let mut read = replica::open_read(&self.shard, pool, consistency).await?;
@@ -181,7 +189,7 @@ impl UnitOfWork for PgTenantUnitOfWork {
             }
             Err(err) => return Err(err),
         };
-        replica::count_read(read.target());
+        replica::count_read(self.shard.shard(), read.target());
         Ok(read)
     }
 }

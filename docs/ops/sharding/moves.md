@@ -58,7 +58,7 @@ move) wrote.
 | `planned` | The checks above, again | served by the source |
 | `preparing` | The destination records the tenant as `importing` at the next placement epoch | served by the source |
 | `fencing` | The source takes the tenant's gate lock exclusively (waiting up to 10 s for in-flight transactions, three tries), marks the tenant `fenced`, and the catalog placement becomes `moving` | reads only |
-| `draining` | Waits until the tenant has no running job, no audited event still to chain, no pending relationship write and, with an active webhook, no event still to dispatch; after `move.drain_timeout_seconds` from the fence, the move aborts | reads only |
+| `draining` | Waits until the tenant has no running job, no audited event still to chain, no pending relationship write (with `authz.backend = "pyloros"`; with `postgres` nothing delivers them, so the copy carries them to the destination in commit order) and, with an active webhook, no event still to dispatch; after `move.drain_timeout_seconds` from the fence, the move aborts | reads only |
 | `copying` | Copies every tenant table to the destination in foreign-key order, and advances the destination's sequences (event numbers among them) past the source's; checks the fence budget before each table | reads only |
 | `verifying` | Compares row counts and checksums of every table, and the audit chain heads, on both sides; any difference aborts; checks the fence budget before each table | reads only |
 | `cutting_over` | The destination becomes `active` and appends `tenant.moved` (from, to, epoch) to the tenant's events, the catalog placement switches to the destination at the new epoch, and the source marks the tenant `departed` | served by the destination |
@@ -106,10 +106,14 @@ and an abort is logged at `WARN` with its reason.
 ## In this build
 
 The rows are copied by `PgTenantMover`, over each shard's `url` and its audit writer
-credential (`database.shards.<id>.audit_url`, else `url`). The worker does not register the
-`tenants.mover` singleton yet: a move runs in the `move` command's process. A move whose
-command was interrupted stays at its step until `move-abort` carries out the abort once the
-lease has expired; nothing resumes it forward.
+credential (`database.shards.<id>.audit_url`, else `url`). On a node with more than one shard,
+every worker runs the `tenants.mover` singleton on a lock in the catalog's database (one holder
+for the installation, on a 2-connection lock pool of its own): every poll interval (5 s) its
+holder claims a move whose lease has expired and runs it on, repeating the step it was in. A
+move whose command or worker died therefore cuts over (or aborts) about one lease (60 s) later
+on whichever worker holds the singleton. Each worker also runs `tenants.departed_purge` on the
+lock of each shard it serves: hourly, it deletes the rows of tenants that left the shard more
+than `move.source_retention_hours` ago (at least an hour), with no blob-store call.
 
 A fenced tenant's write gets 503 `tenant_moving` with `Retry-After` (the shard refuses it with
 SQLSTATE 25006 and the request gate answers it).

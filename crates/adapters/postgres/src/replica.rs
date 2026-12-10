@@ -20,7 +20,8 @@
 //! ([`consistency::note_replica_skipped`]), so one listing waits at most once. Replica sessions
 //! are read-only (`default_transaction_read_only`), so a write sent to one fails even on a server
 //! that would accept it. Each read that may use the replica counts in
-//! `rustdrive_replica_reads_total{target}` by where it ran; reads that must use the primary
+//! `rustdrive_replica_reads_total{target,shard}` by where it ran and the shard it read (phase 8,
+//! T22: `s0` in the single-database form); reads that must use the primary
 //! ([`ReadConsistency::Primary`]) are not counted, except the first read of a request whose
 //! token is for another database (a moved tenant's earlier placement, phase 8 T10): the replica
 //! could not serve it, so it counts as `target="primary"`
@@ -37,6 +38,7 @@ use rustdrive_application::ports::WalPositions;
 use rustdrive_application::{
     AppError, PrimaryRead, ReadConsistency, ReadTarget, ReadTx, Tx, UnitOfWork, WalPosition,
 };
+use rustdrive_domain::shard::ShardId;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::time::Instant;
@@ -182,11 +184,11 @@ pub(crate) async fn begin_read(
 ) -> Result<Box<dyn ReadTx>, AppError> {
     if consistency == ReadConsistency::Primary {
         let read = PrimaryRead::new(uow.begin().await?);
-        count_refused(&read);
+        count_refused(uow.shard(), &read);
         return Ok(Box::new(read));
     }
     let read = open_read(uow, replica, consistency).await?;
-    count_read(read.target());
+    count_read(uow.shard(), read.target());
     Ok(read)
 }
 
@@ -206,17 +208,31 @@ pub(crate) async fn open_read(
     })
 }
 
-/// Counts a read that may use the replica in `rustdrive_replica_reads_total`, by where it ran.
-pub(crate) fn count_read(target: ReadTarget) {
-    metrics::counter!(READS_METRIC, "target" => target.as_str()).increment(1);
+/// Counts a read of `shard` that may use the replica in `rustdrive_replica_reads_total`, by
+/// where it ran.
+pub(crate) fn count_read(shard: &ShardId, target: ReadTarget) {
+    reads(shard, target).increment(1);
+}
+
+fn reads(shard: &ShardId, target: ReadTarget) -> metrics::Counter {
+    let shard = shard.as_str().to_owned();
+    metrics::counter!(READS_METRIC, "target" => target.as_str(), "shard" => shard)
+}
+
+/// Exposes `rustdrive_replica_reads_total` of `shard` at zero for both targets, so a node's
+/// first scrape lists every shard that has a replica (T22).
+pub fn register_reads(shard: &ShardId) {
+    for target in [ReadTarget::Replica, ReadTarget::Primary] {
+        reads(shard, target).increment(0);
+    }
 }
 
 /// Counts a primary read in `rustdrive_replica_reads_total` when it is the first the replica
 /// refused because the request's token is from another placement
 /// ([`consistency::take_refused_read`]).
-pub(crate) fn count_refused(read: &dyn ReadTx) {
+pub(crate) fn count_refused(shard: &ShardId, read: &dyn ReadTx) {
     if consistency::take_refused_read() {
-        count_read(read.target());
+        count_read(shard, read.target());
     }
 }
 

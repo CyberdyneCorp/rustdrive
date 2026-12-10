@@ -166,6 +166,50 @@ async fn a_seeded_tenant_copies_completely_and_verifies() {
     assert_eq!(report.checkpoints_checked, 2);
 }
 
+/// The tenant's outbox entries on `db`: `(state, payload)` in `id` (commit) order, and ids.
+async fn outbox(db: &Database, tenant: TenantId) -> (Vec<(String, String)>, Vec<i64>) {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, state, payload::text FROM relationship_outbox
+         WHERE tenant_id = $1 ORDER BY id",
+    )
+    .bind(tenant.as_uuid())
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    let ids = rows.iter().map(|r| r.0).collect();
+    (rows.into_iter().map(|(_, s, p)| (s, p)).collect(), ids)
+}
+
+/// Without a graph nothing delivers the outbox, so its pending entries move with the tenant:
+/// in commit order, numbered by the destination's own identity (its other tenants' entries
+/// already use the source's numbers there), and still pending.
+#[tokio::test]
+async fn the_outbox_backlog_moves_in_commit_order_with_new_ids() {
+    let Some(shards) = shards().await else { return };
+    let (s0, s1) = (&shards.s0, &shards.s1);
+    let (source, source_ids) = outbox(s0, tenant(1)).await;
+    let (_, neighbour_ids) = outbox(s1, tenant(3)).await;
+    assert_eq!(
+        source.iter().filter(|(s, _)| s == "pending").count(),
+        2,
+        "the seed's backlog"
+    );
+
+    copy_all(&shards).await;
+
+    let (copied, ids) = outbox(s1, tenant(1)).await;
+    assert_eq!(copied, source, "same entries, same order");
+    assert!(
+        ids.iter().all(|id| !neighbour_ids.contains(id)),
+        "{ids:?} drawn past {neighbour_ids:?}"
+    );
+    assert_ne!(ids, source_ids, "the destination numbered them");
+    assert_eq!(
+        mismatches(&shards.mover, tenant(1)).await,
+        Vec::<String>::new()
+    );
+}
+
 #[tokio::test]
 async fn the_destination_numbers_past_every_copied_value() {
     let Some(shards) = shards().await else { return };
@@ -339,7 +383,7 @@ async fn a_copy_needs_a_fenced_source_an_importing_destination_and_equal_schemas
         ErrorCode::Conflict
     );
 
-    for table in ["audit_pending", "tenant_residency", "relationship_outbox"] {
+    for table in ["audit_pending", "tenant_residency", "blob_orphan_sightings"] {
         assert_eq!(
             copy(table).await.unwrap_err().code(),
             ErrorCode::InvalidRequest

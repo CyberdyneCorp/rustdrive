@@ -217,6 +217,13 @@ pub fn database(config: &Config) -> anyhow::Result<Database> {
 /// The catalog's pool: `database.catalog.url`, else shard `s0`'s database (the first shard's
 /// when there is no `s0`), where the catalog lives in schema `rustdrive_catalog`.
 pub fn catalog(config: &Config) -> anyhow::Result<CatalogDb> {
+    let size = config.database.catalog_connection().max_connections;
+    catalog_sized(config, size)
+}
+
+/// A pool of `max_connections` on the catalog's database, as [`catalog`] finds it: the
+/// worker's catalog lock pool.
+pub fn catalog_sized(config: &Config, max_connections: u32) -> anyhow::Result<CatalogDb> {
     let catalog = config.database.catalog_connection();
     let url = if let Some(url) = catalog.url {
         url
@@ -230,7 +237,7 @@ pub fn catalog(config: &Config) -> anyhow::Result<CatalogDb> {
     };
     Ok(CatalogDb::connect_lazy(&DbSettings {
         url: url.expose_secret().to_owned(),
-        max_connections: catalog.max_connections,
+        max_connections,
     })?)
 }
 

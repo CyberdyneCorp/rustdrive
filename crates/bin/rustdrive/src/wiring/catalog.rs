@@ -15,12 +15,6 @@ use rustdrive_postgres::catalog::CatalogDb;
 
 use crate::config::Config;
 
-/// The catalog's lazy pool: `database.catalog.url`, else shard `s0`'s database
-/// ([`super::postgres::catalog`]).
-pub fn catalog(config: &Config) -> anyhow::Result<CatalogDb> {
-    super::postgres::catalog(config)
-}
-
 /// The `catalog` readiness probe of a single-shard node whose catalog has a database of its
 /// own (`database.catalog.url`), over the process's pool `catalog`; `None` in the
 /// single-database form, where the `database` probe reaches the same database. A node with
