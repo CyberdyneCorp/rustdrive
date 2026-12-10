@@ -77,6 +77,11 @@ Before the fence, an online move SHALL compare row counts and content checksums 
 #### Scenario: Mismatch found after cut-over
 - **WHEN** the comparison after cut-over finds a table of tenant A that differs from the source
 - **THEN** an alert SHALL fire, the move's record SHALL name the table, and A's rows on `s0` SHALL be kept past the retention period
+- **AND** a new move of tenant A SHALL be refused (409) until an operator releases the source rows with `rustdrive admin tenant move-release-source`, after which the move finishes and the source rows are purged after the retention
+
+#### Scenario: Comparison after cut-over that cannot finish
+- **WHEN** the comparison after cut-over runs past `move.online.post_verify_timeout_seconds` or the process holding the destination's snapshot stops
+- **THEN** the move's record SHALL say `incomplete` with the reason, and the move SHALL go on to its cleanup
 
 #### Scenario: Audit chain after an online move
 - **WHEN** tenant A has moved online to `s1`

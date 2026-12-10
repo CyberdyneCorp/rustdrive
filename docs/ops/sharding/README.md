@@ -200,7 +200,7 @@ Neither names a shard or another tenant ([API conventions](../../api/conventions
 
 ## Operator commands
 
-`rustdrive admin shard list|add|set|drain`, `rustdrive admin tenant list|show|place|move|move-status|move-abort`,
+`rustdrive admin shard list|add|set|drain`, `rustdrive admin tenant list|show|place|move|move-status|move-abort|move-release-source`,
 `rustdrive admin catalog init|rebuild|reconcile` and `rustdrive admin report usage|jobs|audit`.
 `shard add` migrates an empty database, writes its identity and registers it (it refuses
 another shard's database or one holding tenants); `catalog init` upgrades a phase-7 install

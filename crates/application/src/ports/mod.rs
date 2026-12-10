@@ -66,6 +66,8 @@ pub mod shard_move_control;
 pub mod tenant_moves;
 // Phase 9 (online tenant moves, decisions L1–L13).
 pub mod tenant_replicator;
+// Phase 9 (online tenant moves, decision L15).
+pub mod move_verifier;
 pub mod tenant_repo;
 pub mod tree_repo;
 pub mod upload_repo;

@@ -41,7 +41,8 @@ pub(super) async fn planned(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, St
 
 /// Whether older online moves already use the source's or the destination's share
 /// (`move.online.max_per_source_shard`, `max_per_destination_shard`). A move counts from
-/// `preparing` until its source side is torn down at the end of `post_verifying`; one still
+/// `preparing` until it reaches `post_verifying`, whose first action tears its source side
+/// down (pass 3, which may last `post_verify_timeout_seconds`, decodes no WAL); one still
 /// `planned` counts when it is older, so two waiting moves start in order.
 async fn over_limit(ctx: &Ctx<'_>, m: &TenantMove) -> Result<bool, StepError> {
     let running = ctx.deps.store.running().await?;
@@ -49,7 +50,7 @@ async fn over_limit(ctx: &Ctx<'_>, m: &TenantMove) -> Result<bool, StepError> {
         .iter()
         .filter(|o| o.id != m.id && o.mode == MoveMode::Online && !o.step.is_finished())
         .filter(|o| {
-            let replicating = o.step > MoveStep::Planned && o.step <= MoveStep::PostVerifying;
+            let replicating = o.step > MoveStep::Planned && o.step < MoveStep::PostVerifying;
             let older = (o.started_at, o.id) < (m.started_at, m.id);
             replicating || (o.step == MoveStep::Planned && older)
         })

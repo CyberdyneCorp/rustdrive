@@ -46,6 +46,7 @@ use rustdrive_domain::shard::{MoveModeRequest, PlacementState, ShardId, VerifyMo
 use uuid::Uuid;
 
 use crate::error::AppError;
+use crate::ports::move_verifier::MoveVerifier;
 use crate::ports::shard_move_control::ShardMoveControl;
 use crate::ports::tenant_directory::TenantDirectory;
 use crate::ports::tenant_mover::TenantMover;
@@ -58,7 +59,7 @@ pub use machine::{
     FENCE_ATTEMPTS, FENCED_BUCKETS, FENCED_SECONDS, MOVES, Mover, MoverTask, Progress,
     STEP_BUCKETS, STEP_SECONDS,
 };
-pub use online::{OnlineSettings, UnwiredReplicator};
+pub use online::{OnlineSettings, POST_VERIFY, UnwiredReplicator, source_held};
 
 /// How a move runs (`move.*`, T15).
 #[derive(Debug, Clone, PartialEq)]
@@ -114,6 +115,8 @@ pub struct MoveDeps {
     pub mover: Arc<dyn TenantMover>,
     /// The online move's replication (phase 9).
     pub replicator: Arc<dyn TenantReplicator>,
+    /// The online move's verification passes (phase 9, L15).
+    pub verifier: Arc<dyn MoveVerifier>,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
 }
@@ -201,6 +204,15 @@ impl TenantMoves {
                 placement.state
             )));
         }
+        let previous = self.deps.store.latest(placement.tenant).await?;
+        if let Some(held) = previous.filter(source_held) {
+            return Err(AppError::conflict(format!(
+                "the tenant's move {} keeps its rows on {} after verification found tables \
+                 that differ; release them with `rustdrive admin tenant move-release-source` \
+                 first",
+                held.id, held.from
+            )));
+        }
         let plan = estimate::Plan {
             tenant: placement.tenant,
             from: &placement.shard,
@@ -250,6 +262,24 @@ impl TenantMoves {
             .store
             .request_abort(current.id, &reason, None)
             .await
+    }
+
+    /// Releases the source rows `org`'s last move holds after verification pass 3 found
+    /// tables that differ (L15), once an operator repaired the destination: the move finishes
+    /// at its next run and `tenants.departed_purge` may purge the source after the retention.
+    /// 404 without a move, 409 when it holds nothing.
+    pub async fn release_source(&self, org: &OrgId, by: &str) -> Result<TenantMove, AppError> {
+        let current = self.status(org).await?.ok_or_else(AppError::not_found)?;
+        if !source_held(&current) {
+            return Err(AppError::conflict(
+                "the tenant's last move holds no source rows",
+            ));
+        }
+        self.deps
+            .store
+            .release_source(current.id, by)
+            .await?
+            .ok_or_else(|| AppError::conflict("the move changed meanwhile; try again"))
     }
 
     /// A runner of moves that leases them as `owner` (unique per process).

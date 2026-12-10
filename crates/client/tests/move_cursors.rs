@@ -388,6 +388,12 @@ impl World {
             ])),
             mover: Arc::new(JsonMover::new(pools, self.s0.pool()).await),
             replicator: Arc::new(UnwiredReplicator),
+            verifier: Arc::new(rustdrive_postgres::moves::PgMoveVerifier::new(
+                std::collections::BTreeMap::from([
+                    (s0(), self.s0.pool().clone()),
+                    (s1(), self.s1.pool().clone()),
+                ]),
+            )),
             clock: Arc::new(SystemClock),
             ids,
         };

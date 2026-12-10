@@ -180,6 +180,12 @@ pub trait MoveStore: Send + Sync + fmt::Debug {
         verification: Option<&Value>,
     ) -> Result<TenantMove, AppError>;
 
+    /// Releases the source rows move `id` holds after verification pass 3 found a mismatch
+    /// (phase 9, L15): sets `verification.post_verify.source_held` to `false`, records
+    /// `released_by` there, and makes the move claimable now, so it finishes at its next run.
+    /// `None`, with nothing written, unless the move is unfinished and holds its source.
+    async fn release_source(&self, id: MoveId, by: &str) -> Result<Option<TenantMove>, AppError>;
+
     /// Unfinished moves by step, for `rustdrive_tenant_moves{state}`.
     async fn unfinished(&self) -> Result<Vec<(MoveStep, u64)>, AppError>;
 

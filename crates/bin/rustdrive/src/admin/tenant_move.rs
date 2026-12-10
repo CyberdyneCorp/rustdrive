@@ -1,4 +1,4 @@
-//! `rustdrive admin tenant move|move-status|move-abort` (phase 8, decision T16, and phase 9,
+//! `rustdrive admin tenant move|move-status|move-abort|move-release-source` (phase 8, decision T16, and phase 9,
 //! L13; operators only, no tenant-facing interface reaches these).
 //!
 //! `move` checks and records the move, then runs it in this process until it rests: through
@@ -13,6 +13,10 @@
 //!
 //! `move-abort` records the abort and, when no other node holds the move, carries it out here.
 //!
+//! `move-release-source` releases the source rows an online move keeps after verification
+//! pass 3 found tables that differ (phase 9, L15), once the operator repaired the destination:
+//! the move then finishes and the source rows are purged after the retention.
+//!
 //! Exit status: 0 when the move cut over (or the abort finished), 1 otherwise.
 
 use std::fmt::Write as _;
@@ -21,7 +25,7 @@ use std::time::Duration;
 use anyhow::bail;
 use clap::Subcommand;
 use rustdrive_application::ports::tenant_moves::{MoveMode, MoveStep, TenantMove};
-use rustdrive_application::tenancy::moves::{MoveRequest, TenantMoves};
+use rustdrive_application::tenancy::moves::{MoveRequest, TenantMoves, source_held};
 use rustdrive_domain::OrgId;
 use rustdrive_domain::shard::{MoveModeRequest, ShardId, VerifyMode};
 
@@ -60,6 +64,12 @@ pub enum MoveCommand {
         #[arg(long)]
         org: String,
     },
+    /// Release the source rows the organization's last move keeps after verification found
+    /// tables that differ (after repairing the destination).
+    MoveReleaseSource {
+        #[arg(long)]
+        org: String,
+    },
 }
 
 pub async fn run(config: &Config, command: MoveCommand) -> anyhow::Result<()> {
@@ -83,6 +93,7 @@ pub async fn run(config: &Config, command: MoveCommand) -> anyhow::Result<()> {
         }
         MoveCommand::MoveStatus { org } => status(&moves, &OrgId::new(org)).await,
         MoveCommand::MoveAbort { org } => abort(&moves, &OrgId::new(org)).await,
+        MoveCommand::MoveReleaseSource { org } => release(&moves, &OrgId::new(org)).await,
     }
 }
 
@@ -131,6 +142,17 @@ async fn abort(moves: &TenantMoves, org: &OrgId) -> anyhow::Result<()> {
         MoveStep::Aborted => Ok(()),
         _ => bail!("the abort is recorded; the node holding the move carries it out"),
     }
+}
+
+async fn release(moves: &TenantMoves, org: &OrgId) -> anyhow::Result<()> {
+    let released = moves.release_source(org, &operator()).await?;
+    print_stdout(&render(org, &released));
+    print_stdout(&format!(
+        "the rows of {org} on {} are released: the departed purge deletes them after the \
+         retention\n",
+        released.from
+    ));
+    Ok(())
 }
 
 /// Runs `m` here until it rests (following an online move while it waits on replication);
@@ -199,7 +221,13 @@ fn render(org: &OrgId, m: &TenantMove) -> String {
     if let Some(report) = &m.verification {
         let _ = writeln!(out, "verification: {report}");
     }
-    if let Some(due) = m.run_after.filter(|_| m.step == MoveStep::CleanupPending) {
+    if source_held(m) {
+        let _ = writeln!(
+            out,
+            "source rows held: verification after cut-over found tables that differ; repair \
+             the destination, then run move-release-source"
+        );
+    } else if let Some(due) = m.run_after.filter(|_| m.step == MoveStep::CleanupPending) {
         let _ = writeln!(out, "source rows kept until: {due}");
     }
     out
@@ -275,5 +303,19 @@ mod tests {
             "an abort that keeps failing is reported, not followed forever"
         );
         assert!(outcome(&aborting).is_err(), "exit 1");
+    }
+
+    #[test]
+    fn a_held_source_is_reported_with_its_release_command() {
+        let held = TenantMove {
+            step: MoveStep::CleanupPending,
+            verification: Some(serde_json::json!({
+                "post_verify": {"result": "mismatch", "tables": ["nodes"], "source_held": true},
+            })),
+            ..waiting()
+        };
+        let report = render(&OrgId::new("acme"), &held);
+        assert!(report.contains("run move-release-source"), "{report}");
+        assert!(!report.contains("source rows kept until"), "{report}");
     }
 }

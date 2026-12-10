@@ -25,6 +25,7 @@ use super::machine::Progress;
 use super::{MoveDeps, MoveSettings, Mover, TenantMoves};
 use crate::ErrorCode;
 use crate::error::AppError;
+use crate::fakes::move_verifier::FakeMoveVerifier;
 use crate::fakes::tenant_directory::FakeTenantDirectory;
 use crate::fakes::tenant_mover::{FakeTenantMover, MoverOp};
 use crate::fakes::tenant_replicator::FakeTenantReplicator;
@@ -261,6 +262,28 @@ impl MoveStore for Store {
             m.verification = Some(report.clone());
         }
         Ok(m.clone())
+    }
+
+    async fn release_source(&self, id: MoveId, by: &str) -> Result<Option<TenantMove>, AppError> {
+        let now = self.now();
+        let mut moves = locked(&self.moves);
+        let Some(m) = moves
+            .iter_mut()
+            .find(|m| m.id == id && super::source_held(m))
+        else {
+            return Ok(None);
+        };
+        if let Some(report) = m
+            .verification
+            .as_mut()
+            .and_then(|v| v.get_mut("post_verify"))
+            .and_then(Value::as_object_mut)
+        {
+            report.insert("source_held".into(), Value::Bool(false));
+            report.insert("released_by".into(), Value::String(by.to_owned()));
+        }
+        m.run_after = Some(now);
+        Ok(Some(m.clone()))
     }
 
     async fn unfinished(&self) -> Result<Vec<(MoveStep, u64)>, AppError> {
@@ -608,6 +631,7 @@ pub(super) struct World {
     pub(super) shards: Arc<FakeShards>,
     pub(super) mover: Arc<FakeTenantMover>,
     pub(super) replicator: Arc<FakeTenantReplicator>,
+    pub(super) verifier: Arc<FakeMoveVerifier>,
     pub(super) deps: MoveDeps,
     pub(super) moves: TenantMoves,
     pub(super) tenant: TenantId,
@@ -645,6 +669,7 @@ impl World {
         let directory = Arc::new(FakeTenantDirectory::new(Arc::new(FakeIds::default())));
         let mover = Arc::new(FakeTenantMover::new(&TABLES));
         let replicator = Arc::new(FakeTenantReplicator::new(&TABLES));
+        let verifier = Arc::new(FakeMoveVerifier::new(mover.clone()));
         let store = Arc::new(Store::new(clock.clone(), directory.clone()));
         let shards = Arc::new(FakeShards {
             state: Mutex::default(),
@@ -690,6 +715,7 @@ impl World {
             control: shards.clone(),
             mover: mover.clone(),
             replicator: replicator.clone(),
+            verifier: verifier.clone(),
             clock: clock.clone(),
             ids: Arc::new(FakeIds::default()),
         };
@@ -701,6 +727,7 @@ impl World {
             shards,
             mover,
             replicator,
+            verifier,
             deps,
             moves: commands,
             tenant,
