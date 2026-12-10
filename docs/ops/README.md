@@ -10,6 +10,7 @@ Kubernetes installation, and load and chaos testing. Configuration keys are list
 | [`gc.md`](gc.md) | Blob garbage collection: modes (`off`, `dry_run`, `enforce`), grace period, holds, the missing-object alert |
 | [`observability.md`](observability.md) | Health and readiness, tracing, metrics, logs, Sentry, dashboards and alerts |
 | `helm.md` | Installing the chart, sizing the reference deployment, upgrades |
+| [`upgrades.md`](upgrades.md) | Release ordering of schema changes: expand, then contract in a later release (the legacy shard tables dropped by migration 1210) |
 | `chaos.md` | The chaos harness and what it asserts |
 | `reference-runs/` | The exit gate on the reference cluster: how to run it, and each run's reports |
 | `loadtest/README.md` | Running the k6 load scenarios and the 5 GB resumable upload test |
