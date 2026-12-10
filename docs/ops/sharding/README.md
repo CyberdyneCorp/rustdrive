@@ -142,4 +142,4 @@ Neither names a shard or another tenant ([API conventions](../../api/conventions
 `rustdrive admin shard list|add|set|drain`, `rustdrive admin tenant list|show|place|move|move-status|move-abort`,
 `rustdrive admin catalog init|rebuild|reconcile` and `rustdrive admin report usage|jobs|audit`.
 Their command lines are fixed; they answer "not implemented in this build" until the phase-8
-streams that implement them land (W2-OPS, W2-MOVE-CORE).
+streams that implement them land (W2-OPS). The move commands work: see [moving a tenant](moves.md).

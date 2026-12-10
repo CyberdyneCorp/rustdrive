@@ -1,9 +1,27 @@
-//! `rustdrive admin tenant move|move-status|move-abort` (phase 8, decision T16). Stub: the
-//! command line is the contract; W2-MOVE-CORE fills the bodies.
+//! `rustdrive admin tenant move|move-status|move-abort` (phase 8, decision T16; operators
+//! only, no tenant-facing interface reaches these).
+//!
+//! `move` checks and records the move, then runs it in this process until it rests: through
+//! cut-over to `cleanup_pending` (the source rows wait for the retention, then the worker's
+//! `tenants.mover` marks it `done`), or to `aborted`. A node that already holds the move's
+//! lease keeps it; this command then reports where the move stands. Interrupting the command
+//! leaves the move to be resumed by the worker once the lease expires.
+//!
+//! `move-abort` records the abort and, when no other node holds the move, carries it out here.
+//!
+//! Exit status: 0 when the move cut over (or the abort finished), 1 otherwise.
 
+use std::fmt::Write as _;
+
+use anyhow::bail;
 use clap::Subcommand;
+use rustdrive_application::ports::tenant_moves::{MoveStep, TenantMove};
+use rustdrive_application::tenancy::moves::TenantMoves;
+use rustdrive_domain::OrgId;
+use rustdrive_domain::shard::ShardId;
 
 use crate::config::Config;
+use crate::wiring;
 
 #[derive(Debug, Subcommand)]
 pub enum MoveCommand {
@@ -30,6 +48,106 @@ pub enum MoveCommand {
     },
 }
 
-pub async fn run(_config: &Config, _command: MoveCommand) -> anyhow::Result<()> {
-    super::arrives_with("admin tenant move", "W2-MOVE-CORE").await
+pub async fn run(config: &Config, command: MoveCommand) -> anyhow::Result<()> {
+    let moves = wiring::moves::tenant_moves(config)?;
+    match command {
+        MoveCommand::Move { org, to, force } => {
+            let to = ShardId::parse(&to).map_err(|e| anyhow::anyhow!("--to: {e}"))?;
+            start(&moves, &OrgId::new(org), &to, force).await
+        }
+        MoveCommand::MoveStatus { org } => status(&moves, &OrgId::new(org)).await,
+        MoveCommand::MoveAbort { org } => abort(&moves, &OrgId::new(org)).await,
+    }
+}
+
+/// Who started a move: the operator's login, as the process sees it.
+fn operator() -> String {
+    let user = std::env::var("USER").unwrap_or_else(|_| "operator".to_owned());
+    format!("cli:{user}")
+}
+
+async fn start(moves: &TenantMoves, org: &OrgId, to: &ShardId, force: bool) -> anyhow::Result<()> {
+    let started = moves.start(org, to, force, &operator()).await?;
+    print_stdout(&format!(
+        "move {} of {org}: {} -> {}, estimated fenced time {} s\n",
+        started.id,
+        started.from,
+        started.to,
+        started.estimate_seconds.unwrap_or_default()
+    ));
+    let ended = drive(moves, &started).await?;
+    print_stdout(&render(org, &ended));
+    outcome(&ended)
+}
+
+async fn status(moves: &TenantMoves, org: &OrgId) -> anyhow::Result<()> {
+    match moves.status(org).await? {
+        Some(current) => print_stdout(&render(org, &current)),
+        None => print_stdout(&format!("{org} has never moved\n")),
+    }
+    Ok(())
+}
+
+async fn abort(moves: &TenantMoves, org: &OrgId) -> anyhow::Result<()> {
+    let requested = moves.abort(org, &operator()).await?;
+    let ended = drive(moves, &requested).await?;
+    print_stdout(&render(org, &ended));
+    match ended.step {
+        MoveStep::Aborted => Ok(()),
+        _ => bail!("the abort is recorded; the node holding the move carries it out"),
+    }
+}
+
+/// Runs `m` here until it rests; when another node holds it, the move as stored.
+async fn drive(moves: &TenantMoves, m: &TenantMove) -> anyhow::Result<TenantMove> {
+    let runner = moves.mover(TenantMoves::owner_id("cli"));
+    if let Some(rested) = runner.drive(Some(m.id)).await? {
+        return Ok(rested);
+    }
+    moves
+        .get(m.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("move {} vanished from the catalog", m.id))
+}
+
+/// Exit 1 unless the move cut over.
+fn outcome(m: &TenantMove) -> anyhow::Result<()> {
+    match m.step {
+        MoveStep::CleanupPending | MoveStep::Done => Ok(()),
+        MoveStep::Aborted => bail!(
+            "the move aborted: {}; the tenant stays on {}",
+            m.error.as_deref().unwrap_or("no reason recorded"),
+            m.from
+        ),
+        step => bail!("the move is at {step}, held by another node; follow it with move-status"),
+    }
+}
+
+fn render(org: &OrgId, m: &TenantMove) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "move {} of {org}: {} -> {}", m.id, m.from, m.to);
+    let _ = writeln!(out, "step: {}", m.step);
+    let _ = writeln!(out, "started: {} by {}", m.started_at, m.started_by);
+    if let Some(fenced_at) = m.fenced_at {
+        let until = m.finished_at.unwrap_or(m.step_started_at);
+        let _ = writeln!(out, "fenced at: {fenced_at} (until {until} or later)");
+    }
+    if m.abort_requested && !m.step.is_finished() {
+        let _ = writeln!(out, "abort requested");
+    }
+    if let Some(error) = &m.error {
+        let _ = writeln!(out, "error: {error}");
+    }
+    if let Some(report) = &m.verification {
+        let _ = writeln!(out, "verification: {report}");
+    }
+    if let Some(due) = m.run_after.filter(|_| m.step == MoveStep::CleanupPending) {
+        let _ = writeln!(out, "source rows kept until: {due}");
+    }
+    out
+}
+
+#[allow(clippy::print_stdout, reason = "the command prints its report")]
+fn print_stdout(text: &str) {
+    print!("{text}");
 }

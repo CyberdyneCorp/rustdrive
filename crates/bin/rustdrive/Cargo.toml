@@ -79,6 +79,8 @@ rustdrive-application = { workspace = true, features = ["fakes"] }
 rustdrive-client.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# The tenant-move tests (tests/tenant_move.rs) query both shard databases.
+sqlx.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full"] }
 tower.workspace = true

@@ -36,6 +36,8 @@ pub mod blob_gc;
 pub mod replica;
 // Phase 8: the router over every served shard (W2-RUNTIME).
 pub mod routing;
+// Phase 8: each wave-2 stream fills its own file (streams.md section 2.1).
+pub mod moves;
 
 use std::sync::Arc;
 
