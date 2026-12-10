@@ -1,0 +1,38 @@
+# Every singleton and job kind a worker registers (phase 8, W2-RESIDENCY).
+#
+# `residency_sweep.rs` runs each of them against a tenant that is `importing`, `departed` and
+# `fenced` on the shard; the binary's `wiring::jobs` tests fail when the worker registers a
+# singleton or kind missing here. A new one is added here and to the sweep's registry, after
+# its cross-tenant queries filter on the tenant's residency (`postgres/src/residency.rs`).
+singleton arweave.reconcile
+singleton audit.anchor_scan
+singleton audit.verify
+singleton blob.gc
+singleton blob.reconcile
+singleton changes.purge
+singleton confirmations.purge
+singleton dav.lock_sweep
+singleton hooks.run_retention
+singleton ipfs.orphan_sweep
+singleton rebac.backfill
+singleton rebac.outbox_prune
+singleton rebac.outbox_relay
+singleton s3.multipart_expiry
+singleton sites.ipns_republish
+singleton trash.purge
+singleton upload.expiry
+singleton virus_scan.sweep
+singleton webhooks.dispatch
+singleton webhooks.retention
+kind arweave.poll
+kind arweave.upload
+kind audit.anchor
+kind hook.post_commit
+kind ipfs.pin
+kind ipfs.unpin
+kind keys.rotate
+kind site.build
+kind site.unpublish
+kind virus_scan
+kind webhook.deliver
+kind webhook.replay

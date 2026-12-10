@@ -7,7 +7,14 @@
 pub mod catalog;
 mod db;
 mod error;
+mod reads;
+// Phase 8: the tenant mover.
+pub mod moves;
 mod tx;
+
+// Phase 8: test-only instruments (feature `testing`).
+#[cfg(feature = "testing")]
+pub mod testing;
 
 mod anchoring_settings;
 mod annotations;
@@ -50,10 +57,16 @@ mod rebac_backfill;
 mod remote_pinning;
 // Phase 7.
 mod replica;
+// Phase 8.
+mod residency;
 mod s3_multipart;
 mod search;
 mod share_index;
+// Phase 8: the operator commands' view of a shard.
+pub mod shard_admin;
 mod share_links;
+// Phase 8: per-shard readiness (W2-RUNTIME).
+pub mod shard_probe;
 mod singleton;
 mod site_snapshots;
 mod sites;
@@ -72,7 +85,7 @@ pub use blob_holds::PgBlobHolds;
 mod authz;
 
 pub use authz::PgAuthz;
-pub use db::{Database, DbError, DbSettings, MIGRATOR, SchemaStatus};
+pub use db::{Database, DbError, DbSettings, MIGRATOR, SchemaStatus, ShardIdentity};
 pub use event_bus::PgEventBus;
 pub use ipfs_heartbeats::{
     HEARTBEAT_INTERVAL, IpfsHeartbeat, IpfsTopologyProbe, PgIpfsHeartbeats, SEEN_WINDOW,
@@ -82,4 +95,4 @@ pub use rate_limits::PgRateLimiter;
 pub use replica::{POLL_INTERVAL, PgWalPositions, RETRY_AFTER, ReplicaPool};
 pub use search::PgSearchIndex;
 pub use singleton::{PgSingletonGuard, PgSingletonLock};
-pub use tx::{PgTx, PgUnitOfWork};
+pub use tx::{PgTenantUnitOfWork, PgTx, PgUnitOfWork};

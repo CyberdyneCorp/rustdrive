@@ -308,7 +308,7 @@ async fn deleting_keeps_the_files_and_the_token_stops_working() {
     let deleted = env.world.uow.events_of(EventKind::FileRequestDeleted).await;
     assert_eq!(deleted.len(), 1);
     assert!(deleted[0].audited);
-    let err = open_request(s, None, &secret(&created.token))
+    let err = open_request(s, None, &secret(&created.token), None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);

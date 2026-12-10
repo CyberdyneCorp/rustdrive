@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"count!\" FROM blobs\n               WHERE gc_revived_at > $1 AND gc_revived_at <= $2\n                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "685455588310e88f24bef8e702d86dd2bb69c9b3d37d77430ab986e87f1d5be3"
+}

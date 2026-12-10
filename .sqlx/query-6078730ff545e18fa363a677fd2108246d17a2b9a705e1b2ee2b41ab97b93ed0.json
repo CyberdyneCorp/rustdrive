@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM relationship_outbox WHERE id IN (\n                   SELECT p.id FROM (\n                       SELECT id, tenant_id FROM relationship_outbox\n                       WHERE state IN ('delivered', 'cancelled')\n                         AND created_at < now() - $1::bigint * interval '1 millisecond'\n                         AND tenant_id IN (SELECT tenant_id FROM tenant_residency\n                                           WHERE state = 'active')\n                       ORDER BY created_at LIMIT $2) p\n                   WHERE rustdrive_gate_tenant(p.tenant_id, false))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6078730ff545e18fa363a677fd2108246d17a2b9a705e1b2ee2b41ab97b93ed0"
+}

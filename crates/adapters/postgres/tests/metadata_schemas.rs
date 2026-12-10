@@ -122,6 +122,7 @@ async fn world() -> Option<World> {
         rate_limiter: Arc::new(PgRateLimiter::new(&db.db)),
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db.db)),
         schemas: Arc::new(JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: Settings::default(),
     };
     let admin = sign_in(&services, "acme", "root").await;

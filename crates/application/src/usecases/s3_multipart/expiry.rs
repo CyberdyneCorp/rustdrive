@@ -1,11 +1,13 @@
 //! The `s3.multipart_expiry` singleton (decision C9 of D-4a.6).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rustdrive_domain::TenantId;
 
-use super::{delete_staged, forget_upload};
+use super::{delete_staged, forget_in};
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::multipart_repo::OrphanedPart;
@@ -41,10 +43,14 @@ impl MultipartExpiry {
         Self { uow, blobs, clock }
     }
 
-    /// Deletes one upload and its staged parts; a staged object left behind is the orphan
-    /// sweep's.
+    /// Deletes one upload and its staged parts, unless the shard no longer holds its tenant
+    /// `active` (phase 8, T5); a staged object left behind is the orphan sweep's.
     async fn expire(&self, upload: &MultipartUpload) -> Result<(), AppError> {
-        forget_upload(&*self.uow, &*self.blobs, upload).await?;
+        let mut tx = self.uow.begin().await?;
+        if !tx.gate_tenant(upload.tenant, false).await? {
+            return Ok(());
+        }
+        forget_in(tx, &*self.blobs, upload).await?;
         Ok(())
     }
 
@@ -92,29 +98,52 @@ impl MultipartExpiry {
         Ok(())
     }
 
-    /// Deletes a batch of orphaned parts' objects and forgets them; returns how many there
-    /// were. A failed deletion keeps its record for the next pass.
+    /// Deletes a batch of orphaned parts' objects and forgets them, tenant by tenant; returns
+    /// how many there were. A failed deletion keeps its record for the next pass.
     async fn sweep_orphans(&self) -> Result<usize, AppError> {
         let mut tx = self.uow.begin().await?;
         let orphans = tx.s3_multipart().orphans(BATCH).await?;
         drop(tx);
-        let mut deleted: Vec<OrphanedPart> = Vec::with_capacity(orphans.len());
-        let mut failure = None;
+        let mut by_tenant: BTreeMap<TenantId, Vec<OrphanedPart>> = BTreeMap::new();
         for orphan in &orphans {
-            match delete_staged(&*self.blobs, &orphan.staging_key).await {
-                Ok(()) => deleted.push(orphan.clone()),
+            by_tenant
+                .entry(orphan.tenant)
+                .or_default()
+                .push(orphan.clone());
+        }
+        let mut failure = None;
+        for (tenant, parts) in &by_tenant {
+            if let Err(err) = self.sweep_tenant(*tenant, parts).await {
+                failure.get_or_insert(err);
+            }
+        }
+        match failure {
+            None => Ok(orphans.len()),
+            Some(err) => Err(err),
+        }
+    }
+
+    /// Deletes `tenant`'s orphaned `parts` and forgets those deleted, in a transaction that
+    /// passed the tenant gate (phase 8, T5): a tenant the shard no longer holds `active` keeps
+    /// its objects and records.
+    async fn sweep_tenant(&self, tenant: TenantId, parts: &[OrphanedPart]) -> Result<(), AppError> {
+        let mut tx = self.uow.begin().await?;
+        if !tx.gate_tenant(tenant, false).await? {
+            return Ok(());
+        }
+        let mut deleted: Vec<OrphanedPart> = Vec::with_capacity(parts.len());
+        let mut failure = None;
+        for part in parts {
+            match delete_staged(&*self.blobs, &part.staging_key).await {
+                Ok(()) => deleted.push(part.clone()),
                 Err(err) => {
                     failure.get_or_insert(err);
                 }
             }
         }
-        let mut tx = self.uow.begin().await?;
         tx.s3_multipart().forget_orphans(&deleted).await?;
         tx.commit().await?;
-        match failure {
-            None => Ok(orphans.len()),
-            Some(err) => Err(err),
-        }
+        failure.map_or(Ok(()), Err)
     }
 }
 

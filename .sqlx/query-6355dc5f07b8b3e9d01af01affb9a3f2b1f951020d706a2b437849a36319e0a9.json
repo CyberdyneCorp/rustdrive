@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM events WHERE (tenant_id, seq) IN (\n                   SELECT p.tenant_id, p.seq FROM (\n                       SELECT e.tenant_id, e.seq FROM events e\n                       WHERE e.at < $1\n                         AND e.tenant_id IN (SELECT tenant_id FROM tenant_residency\n                                             WHERE state = 'active')\n                         AND (NOT e.audited\n                              OR EXISTS (SELECT 1 FROM audit_log a\n                                         WHERE a.tenant_id = e.tenant_id\n                                           AND a.event_seq = e.seq))\n                       ORDER BY e.at\n                       LIMIT $2) p\n                   WHERE rustdrive_gate_tenant(p.tenant_id, false))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6355dc5f07b8b3e9d01af01affb9a3f2b1f951020d706a2b437849a36319e0a9"
+}

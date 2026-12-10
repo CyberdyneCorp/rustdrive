@@ -110,6 +110,7 @@ async fn world(n: u128) -> Option<(World, Vec<(BlobId, Vec<u8>)>)> {
         rate_limiter: Arc::new(PgRateLimiter::new(&db.db)),
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db.db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: Settings::default(),
     };
     let tenant = Provisioner::new(&services, KmsKeyId("test-master".into()))

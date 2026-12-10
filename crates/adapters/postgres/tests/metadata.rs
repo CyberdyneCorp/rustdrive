@@ -128,6 +128,7 @@ async fn world() -> Option<World> {
         rate_limiter: Arc::new(PgRateLimiter::new(&db.db)),
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db.db)),
         schemas: Arc::new(FakeSchemaValidator),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: Settings::default(),
     };
     let alice = sign_in(&services, "alice").await;

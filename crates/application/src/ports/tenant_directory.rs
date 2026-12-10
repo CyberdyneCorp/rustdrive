@@ -30,6 +30,16 @@ pub enum PlacementChange {
     Resync,
 }
 
+/// What [`TenantDirectory::reserve_route`] did with a key the tenant may claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reservation {
+    /// This call created the route: a failed shard commit gives it back.
+    Fresh,
+    /// The tenant held the key already (a republish, a retried or concurrent create): the
+    /// route is someone else's to give back, so a failed shard commit keeps it.
+    AlreadyHeld,
+}
+
 /// The catalog's change notifications, in commit order.
 pub type PlacementChanges = Pin<Box<dyn Stream<Item = PlacementChange> + Send>>;
 
@@ -45,16 +55,18 @@ pub trait TenantDirectory: Send + Sync + fmt::Debug {
     /// a known one, so a stale route ends in the same 404 as an unknown key.
     async fn route(&self, kind: RoutingKeyKind, key: &str) -> Result<Option<TenantId>, AppError>;
 
-    /// Claims `key` for `tenant` before the shard commits the row it names. Claiming a key the
-    /// tenant already holds succeeds (a retried create); a key another tenant holds fails with
-    /// 409 (`slug_taken` for a site slug, `conflict` otherwise). A key of the wrong shape is
-    /// 400 `invalid`.
+    /// Claims `key` for `tenant` before the shard commits the row it names, and says whether
+    /// this call created the route. Claiming a key the tenant already holds succeeds
+    /// ([`Reservation::AlreadyHeld`]) and restarts the route's age, so a reconciliation grace
+    /// period covers the commit in flight; a key another tenant holds fails with 409
+    /// (`slug_taken` for a site slug, `conflict` otherwise). A key of the wrong shape is 400
+    /// `invalid`.
     async fn reserve_route(
         &self,
         kind: RoutingKeyKind,
         key: &str,
         tenant: TenantId,
-    ) -> Result<(), AppError>;
+    ) -> Result<Reservation, AppError>;
 
     /// Gives back `tenant`'s claim on `key` (a failed shard commit, a deleted row). A key the
     /// tenant does not hold is left alone.
@@ -71,6 +83,11 @@ pub trait TenantDirectory: Send + Sync + fmt::Debug {
     /// `unavailable` when no shard can take the tenant.
     async fn provision(&self, org: &OrgId, policy: &PlacementPolicy)
     -> Result<Placement, AppError>;
+
+    /// Marks `tenant`'s `provisioning` placement `active`: its shard holds the tenant now (T8,
+    /// step 3). A placement in any other state, or none, is left as it is, so a repeated or late
+    /// call changes nothing.
+    async fn activate(&self, tenant: TenantId) -> Result<(), AppError>;
 
     /// Every registered shard, by ID.
     async fn shards(&self) -> Result<Vec<Shard>, AppError>;

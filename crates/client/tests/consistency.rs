@@ -1,6 +1,6 @@
-//! The client echoes `X-Rustdrive-Consistency` (phase 7, decision S7): it sends the greatest
-//! token any response gave it, on every later request, from every clone. A stub server hands
-//! out tokens and records what it receives.
+//! The client echoes `X-Rustdrive-Consistency` (phase 7, decision S7; phase 8, T10): it sends
+//! the latest token any response gave it, on every later request, from every clone. A stub
+//! server hands out tokens and records what it receives.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::sync::{Arc, Mutex};
@@ -64,6 +64,34 @@ async fn sends_back_the_greatest_token_received_from_every_clone() {
     let expected = [None, Some("0/10"), Some("0/10"), Some("0/10"), Some("1/0")];
     assert_eq!(received, expected.map(|t| t.map(str::to_owned)));
     assert_eq!(clone.consistency_token().as_deref(), Some("1/0"));
+}
+
+/// Phase 8 (T10): tokens name the tenant's placement epoch. The client echoes them as received;
+/// after a move the new epoch wins though its position is lower, and a phase-7 token (epoch 1)
+/// gives way to it.
+#[tokio::test]
+async fn echoes_the_epoch_form_and_keeps_the_latest_placement() {
+    let answers = vec![
+        Some("16/B374D848"),
+        Some("e1:16/B374D849"),
+        Some("e2:0/5"),
+        Some("e1:FF/0"),
+        None,
+    ];
+    let (url, script) = serve(answers).await;
+    let client = Client::new(&url).unwrap().with_token("t");
+    for _ in 0..5 {
+        client.list_drives(&PageQuery::default()).await.unwrap();
+    }
+    let received = script.lock().unwrap().received.clone();
+    let expected = [
+        None,
+        Some("16/B374D848"),
+        Some("e1:16/B374D849"),
+        Some("e2:0/5"),
+        Some("e2:0/5"),
+    ];
+    assert_eq!(received, expected.map(|t| t.map(str::to_owned)));
 }
 
 #[tokio::test]

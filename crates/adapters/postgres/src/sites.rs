@@ -288,6 +288,7 @@ impl SiteRepo for PgTx {
         Ok(Page { items: sites, next })
     }
 
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
     async fn published_ipfs(
         &mut self,
         after: Option<SiteId>,
@@ -301,6 +302,7 @@ impl SiteRepo for PgTx {
                     published_at, unpublished_at
              FROM sites
              WHERE state = 'published' AND target = 'ipfs'
+               AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
                AND ($1::uuid IS NULL OR id > $1)
              ORDER BY id
              LIMIT $2",

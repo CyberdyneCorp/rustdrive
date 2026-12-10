@@ -26,6 +26,7 @@ on:
       - crates/application/src/usecases/sharing/**
       - crates/bin/rustdrive/tests/sharing_nodes.rs
       - crates/bin/rustdrive/tests/revocation_under_load.rs
+      - crates/bin/rustdrive/tests/shards_runtime.rs
       - web/tests/stack/clone-pyloros.sh
       - .github/actions/setup-rust/**
       - .github/workflows/pyloros.yml
@@ -141,6 +142,15 @@ jobs:
           RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive
           RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:29000
         run: python3 tests/pyloros/rebac_contract.py --package rustdrive --test revocation_under_load
+      # Phase-8 task 4.3: two nodes serving shards s0 and s1; a grant removed on one, for a tenant
+      # on s1, is refused by the other within 2 s (each shard's bus feeds its decision cache).
+      - name: Revocation across nodes on a second shard
+        env:
+          RUSTDRIVE_TEST_DATABASE_URL: postgres://rustdrive:rustdrive@127.0.0.1:25432/rustdrive
+          RUSTDRIVE_CONFORMANCE_ENDPOINT: http://127.0.0.1:29000
+        run: >-
+          python3 tests/pyloros/rebac_contract.py --package rustdrive --test shards_runtime --
+          a_permission_removed_on_s1_is_refused_by_another_node_within_two_seconds
       - name: The installed model matches the repo copy
         run: deploy/pyloros/setup.sh --check
       # Its own compose project on other ports: idempotency, --check after drift, role catalog.

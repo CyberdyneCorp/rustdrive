@@ -1,0 +1,69 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.id AS \"tenant_id!\", head.seq AS \"seq!\", head.entry_hash AS \"entry_hash!\",\n                      COALESCE(signed.seq, 0) AS \"signed_seq!\", oldest.at AS \"oldest_at!\"\n               FROM tenants t\n               CROSS JOIN LATERAL (\n                   SELECT seq, entry_hash FROM audit_log a\n                   WHERE a.tenant_id = t.id ORDER BY seq DESC LIMIT 1\n               ) head\n               LEFT JOIN LATERAL (\n                   SELECT seq FROM audit_checkpoints c\n                   WHERE c.tenant_id = t.id ORDER BY seq DESC LIMIT 1\n               ) signed ON true\n               JOIN audit_log oldest\n                 ON oldest.tenant_id = t.id AND oldest.seq = COALESCE(signed.seq, 0) + 1\n               WHERE head.seq > COALESCE(signed.seq, 0)\n                 AND t.id IN (SELECT tenant_id FROM tenant_residency\n                              WHERE state IN ('active', 'fenced'))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tenants",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "seq!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "audit_log",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "entry_hash!",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "audit_log",
+            "name": "entry_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "signed_seq!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "oldest_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "audit_log",
+            "name": "at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "b122f40825d3d142ed4d6c9b2039c48980d44c6b4450a6e0f83b97e8d0dfd5f4"
+}

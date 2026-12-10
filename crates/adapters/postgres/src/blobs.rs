@@ -1,6 +1,11 @@
 //! `BlobRepo`: blob rows, dedup by locator, exact reference counts, shredding, the rotation
 //! job's batches, and blob GC's claims, object-key locks and orphan sightings (migrations 1000
 //! and 1001).
+//!
+//! Blob GC sees only tenants `active` on this shard and writes through the tenant gate (phase 8,
+//! T5, `residency.rs`): its candidates, claims, `collecting` rows, revival count, reconciled
+//! tenants and orphan sightings are filtered, and the object-key lock, which every object write
+//! and delete takes, refuses a tenant that is not `active` here.
 
 use std::collections::HashSet;
 
@@ -13,6 +18,7 @@ use sqlx::types::Uuid;
 use sqlx::types::time::OffsetDateTime;
 
 use crate::error::db_err;
+use crate::residency::gate_tenant;
 use crate::singleton::lock_key;
 use crate::tx::PgTx;
 
@@ -374,11 +380,14 @@ impl BlobRepo for PgTx {
     }
 
     /// Transaction-scoped: released by the commit or rollback, so an error cannot leak it.
+    /// Passes the tenant gate first (phase 8, T5): only the shard where the tenant is `active`
+    /// writes or deletes its objects.
     async fn lock_object_key(
         &mut self,
         tenant: TenantId,
         object_key: &str,
     ) -> Result<(), AppError> {
+        gate_tenant(self.conn(), tenant, false).await?;
         sqlx::query_scalar!(
             r#"SELECT 1 AS "locked!" FROM pg_advisory_xact_lock($1, $2)"#,
             OBJECT_KEY_NAMESPACE,
@@ -401,6 +410,7 @@ impl BlobRepo for PgTx {
             r#"SELECT tenant_id, id, object_key, size, state, gc_candidate_at
                FROM blobs
                WHERE refcount = 0 AND gc_candidate_at <= $1 AND state <> 'collecting'
+                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
                  AND ($3::timestamptz IS NULL OR (gc_candidate_at, id) > ($3, $4::uuid))
                ORDER BY gc_candidate_at, id
                LIMIT $2
@@ -425,6 +435,7 @@ impl BlobRepo for PgTx {
         let claimed = sqlx::query_scalar!(
             r#"UPDATE blobs SET state = 'collecting', locator = NULL
                WHERE tenant_id = $1 AND id = ANY($2) AND refcount = 0 AND state <> 'collecting'
+                 AND rustdrive_gate_tenant($1, false)
                RETURNING id"#,
             tenant.as_uuid(),
             &ids,
@@ -441,6 +452,7 @@ impl BlobRepo for PgTx {
             r#"SELECT tenant_id, id, object_key, size, state, gc_candidate_at
                FROM blobs
                WHERE state = 'collecting'
+                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
                ORDER BY tenant_id, id
                LIMIT $1"#,
             i64::from(limit),
@@ -487,7 +499,8 @@ impl BlobRepo for PgTx {
     ) -> Result<u64, AppError> {
         let count = sqlx::query_scalar!(
             r#"SELECT count(*) AS "count!" FROM blobs
-               WHERE gc_revived_at > $1 AND gc_revived_at <= $2"#,
+               WHERE gc_revived_at > $1 AND gc_revived_at <= $2
+                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')"#,
             after,
             upto,
         )
@@ -498,10 +511,14 @@ impl BlobRepo for PgTx {
     }
 
     async fn gc_tenants(&mut self) -> Result<Vec<GcTenant>, AppError> {
-        let rows = sqlx::query!(r#"SELECT id, short_id FROM tenants ORDER BY id"#)
-            .fetch_all(self.conn())
-            .await
-            .map_err(db_err)?;
+        let rows = sqlx::query!(
+            r#"SELECT id, short_id FROM tenants
+               WHERE id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
+               ORDER BY id"#
+        )
+        .fetch_all(self.conn())
+        .await
+        .map_err(db_err)?;
         Ok(rows
             .into_iter()
             .map(|r| GcTenant {
@@ -578,6 +595,7 @@ impl BlobRepo for PgTx {
         let rows = sqlx::query!(
             r#"INSERT INTO blob_orphan_sightings (tenant_id, object_key, first_seen_at, last_seen_at)
                SELECT $1, k, $3, $3 FROM unnest($2::text[]) AS k
+               WHERE rustdrive_gate_tenant($1, false)
                ON CONFLICT (tenant_id, object_key) DO UPDATE
                    SET last_seen_at = GREATEST(blob_orphan_sightings.last_seen_at,
                                                EXCLUDED.last_seen_at)
@@ -613,7 +631,8 @@ impl BlobRepo for PgTx {
         seen_before: Timestamp,
     ) -> Result<u64, AppError> {
         let done = sqlx::query!(
-            r#"DELETE FROM blob_orphan_sightings WHERE tenant_id = $1 AND last_seen_at < $2"#,
+            r#"DELETE FROM blob_orphan_sightings
+               WHERE tenant_id = $1 AND last_seen_at < $2 AND rustdrive_gate_tenant($1, false)"#,
             tenant.as_uuid(),
             seen_before,
         )

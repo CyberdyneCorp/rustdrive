@@ -2,7 +2,7 @@
 //! served at `<slug>.<sites.domain>`, a different registrable domain from the app.
 //!
 //! - [`host`]: `Host` → slug (anything but `<slug>.<sites.domain>` is 404, the apex a fixed
-//!   page).
+//!   page), and slug → the server of the shard holding it ([`host::SiteShards`]).
 //! - [`headers`]: the response headers every answer carries: no `Set-Cookie` ever, the site's
 //!   `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Referrer-Policy:
 //!   no-referrer`, `Cross-Origin-Resource-Policy: same-site`.
@@ -24,12 +24,13 @@ use std::sync::Arc;
 use axum::Router;
 use axum::http::HeaderValue;
 use axum::middleware;
-use rustdrive_application::usecases::sites::serve::SiteServer;
+
+use crate::host::SiteShards;
 
 /// What the handlers share.
 #[derive(Debug, Clone)]
 pub struct SitesState {
-    pub(crate) server: Arc<SiteServer>,
+    pub(crate) sites: SiteShards,
     /// `sites.domain`, lower case, without a trailing dot.
     pub(crate) domain: Arc<str>,
     /// `sites.default_csp`.
@@ -49,11 +50,16 @@ impl std::fmt::Display for InvalidCsp {
 impl std::error::Error for InvalidCsp {}
 
 impl SitesState {
-    pub fn new(server: SiteServer, domain: &str, default_csp: &str) -> Result<Self, InvalidCsp> {
+    /// `sites` is one `SiteServer`, or a server per shard ([`SiteShards::routed`]).
+    pub fn new(
+        sites: impl Into<SiteShards>,
+        domain: &str,
+        default_csp: &str,
+    ) -> Result<Self, InvalidCsp> {
         let default_csp = HeaderValue::from_str(default_csp).map_err(|_| InvalidCsp)?;
         let domain = domain.trim_end_matches('.').to_ascii_lowercase();
         Ok(Self {
-            server: Arc::new(server),
+            sites: sites.into(),
             domain: domain.into(),
             default_csp,
         })

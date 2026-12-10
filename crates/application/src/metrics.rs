@@ -138,11 +138,13 @@ pub fn register_webhooks() {
     metrics::counter!(WEBHOOK_AUTO_DISABLED).increment(0);
 }
 
-/// Sets the connections of database pool `pool` (`primary`, `replica`, `lock`).
-pub fn record_pool(pool: &'static str, size: u32, idle: usize) {
+/// Sets the connections of shard `shard`'s database pool `pool` (`primary`, `replica`, `lock`).
+pub fn record_pool(shard: &str, pool: &'static str, size: u32, idle: usize) {
     let idle = u32::try_from(idle).unwrap_or(u32::MAX).min(size);
     let gauge = |state: &'static str, value: u32| {
-        metrics::gauge!(DB_POOL_CONNECTIONS, "pool" => pool, "state" => state).set(value);
+        let shard = shard.to_owned();
+        metrics::gauge!(DB_POOL_CONNECTIONS, "pool" => pool, "state" => state, "shard" => shard)
+            .set(value);
     };
     gauge("idle", idle);
     gauge("in_use", size - idle);
@@ -177,6 +179,7 @@ pub fn describe() {
         "Database pool connections, by pool and state"
     );
     crate::jobs::metrics::describe();
+    crate::tenancy::describe_metrics();
 }
 
 #[cfg(test)]
@@ -263,9 +266,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pool_gauges_split_idle_and_in_use() {
-        let ((), got) = recorded(async { record_pool("lock", 5, 2) }).await;
-        let value = |state| got.value(DB_POOL_CONNECTIONS, &[("pool", "lock"), ("state", state)]);
-        assert_eq!((value("idle"), value("in_use")), (Some(2.0), Some(3.0)));
+    async fn pool_gauges_split_idle_and_in_use_per_shard() {
+        let ((), got) = recorded(async {
+            record_pool("s0", "lock", 5, 2);
+            record_pool("s1", "lock", 4, 4);
+        })
+        .await;
+        let value = |shard, state| {
+            let labels = [("pool", "lock"), ("state", state), ("shard", shard)];
+            got.value(DB_POOL_CONNECTIONS, &labels)
+        };
+        assert_eq!(
+            (value("s0", "idle"), value("s0", "in_use")),
+            (Some(2.0), Some(3.0))
+        );
+        assert_eq!(
+            (value("s1", "idle"), value("s1", "in_use")),
+            (Some(4.0), Some(0.0))
+        );
     }
 }

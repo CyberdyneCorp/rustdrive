@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use anyhow::Context;
+use rustdrive_application::ports::BlobStore;
 use rustdrive_http::metrics_layer::ServedRole;
-use rustdrive_postgres::Database;
 use rustdrive_s3::S3Gateway;
 use rustdrive_webdav::DavGateway;
 use secrecy::ExposeSecret;
@@ -14,18 +14,19 @@ use tokio::net::TcpListener;
 
 use crate::config::Config;
 use crate::wiring;
+use crate::wiring::postgres::NodeShards;
 
 /// What a role's runner returns: the serving future, once its listener is bound.
 type Serving = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
 
 pub async fn run_s3(
     config: &Config,
-    db: &Database,
+    shards: &NodeShards,
     stopped: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<Serving> {
-    let blobs = Arc::new(wiring::blob::blob_store(config)?);
-    let router = wiring::router(config, db, blobs)?;
-    let credentials = wiring::credentials::authenticator(config, db, &router)?;
+    let blobs: Arc<dyn BlobStore> = Arc::new(wiring::blob::blob_store(config)?);
+    let router = wiring::router(config, shards, &blobs)?;
+    let credentials = wiring::credentials::authenticator(config, shards, &router)?;
     let gateway = S3Gateway::new(router, credentials, config.s3.gateway_settings());
     let gateway = s3_request_rules(config, gateway)?;
     let addr = config.s3.listen;
@@ -62,12 +63,12 @@ fn s3_request_rules(config: &Config, gateway: S3Gateway) -> anyhow::Result<S3Gat
 )]
 pub async fn run_dav(
     config: &Config,
-    db: &Database,
+    shards: &NodeShards,
     stopped: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<Serving> {
-    let blobs = Arc::new(wiring::blob::blob_store(config)?);
-    let router = wiring::router(config, db, blobs)?;
-    let credentials = wiring::credentials::authenticator(config, db, &router)?;
+    let blobs: Arc<dyn BlobStore> = Arc::new(wiring::blob::blob_store(config)?);
+    let router = wiring::router(config, shards, &blobs)?;
+    let credentials = wiring::credentials::authenticator(config, shards, &router)?;
     let gateway = DavGateway::new(router, credentials, config.dav.gateway_settings())
         .trusting(config.trusted_proxies()?);
     if config.dav.allow_insecure_http {

@@ -810,6 +810,7 @@ impl TreeRepo for PgTx {
             .collect())
     }
 
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
     async fn trash_roots_before(
         &mut self,
         cutoff: Timestamp,
@@ -818,6 +819,7 @@ impl TreeRepo for PgTx {
         let rows = sqlx::query!(
             r#"SELECT tenant_id, id FROM nodes
                WHERE trash_root_id = id AND trashed_at < $1
+                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
                ORDER BY trashed_at
                LIMIT $2"#,
             cutoff,
@@ -861,6 +863,7 @@ impl TreeRepo for PgTx {
         set_quarantined(self.conn(), tenant, id, false).await
     }
 
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
     async fn quarantined_before(
         &mut self,
         cutoff: Timestamp,
@@ -869,6 +872,7 @@ impl TreeRepo for PgTx {
         let rows = sqlx::query!(
             r#"SELECT tenant_id, id FROM nodes
                WHERE quarantined AND created_at < $1
+                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
                ORDER BY created_at, id
                LIMIT $2"#,
             cutoff,

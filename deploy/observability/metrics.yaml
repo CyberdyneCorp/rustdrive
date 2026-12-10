@@ -272,13 +272,13 @@ metrics:
   - name: rustdrive_db_pool_connections
     type: gauge
     unit: none
-    labels: [pool, state]
+    labels: [pool, state, shard]
     label_values:
       pool: [primary, replica, lock]
       state: [idle, in_use]
     roles: [api, s3, dav, mcp, worker]
     owner: W2-METRICS
-    help: Database pool connections, by pool and state
+    help: Database pool connections, by pool, state and shard (s0 in the single-database form)
 
   # Readiness (the observability listener's /readyz).
   - name: rustdrive_ready
@@ -319,15 +319,14 @@ metrics:
     unit: none
     labels: [shard]
     roles: [api, s3, dav, mcp, sites, worker]
-    condition: shards are configured (emitted once the owning phase-8 stream lands)
     owner: W2-RUNTIME
-    help: 1 while the shard is reachable, at the binary's schema and has the configured identity
+    help: 1 while the shard is reachable and at the binary's schema (its last readiness check passed)
   - name: rustdrive_catalog_ready
     type: gauge
     unit: none
     labels: []
     roles: [api, s3, dav, mcp, sites, worker]
-    condition: shards are configured (emitted once the owning phase-8 stream lands)
+    condition: more than one shard is configured (a single shard routes without the catalog)
     owner: W2-RUNTIME
     help: 1 while the catalog database is reachable and at the binary's catalog schema
   - name: rustdrive_routing_cache_requests_total
@@ -337,7 +336,7 @@ metrics:
     label_values:
       result: [hit, miss, stale]
     roles: [api, s3, dav, mcp, sites, worker]
-    condition: shards are configured (emitted once the owning phase-8 stream lands)
+    condition: the node routes through the catalog (database.catalog and shards configured)
     owner: W2-GATE
     help: Placement lookups of the routing cache, by result (stale serves a cached placement on a catalog error)
   - name: rustdrive_routing_retries_total
@@ -345,7 +344,7 @@ metrics:
     unit: none
     labels: []
     roles: [api, s3, dav, mcp, sites, worker]
-    condition: shards are configured (emitted once the owning phase-8 stream lands)
+    condition: the node routes through the catalog and a shard refused a stale placement
     owner: W2-GATE
     help: Transactions a shard refused as tenant_not_here and the router retried after re-reading the placement
   - name: rustdrive_tenant_moves
@@ -355,7 +354,7 @@ metrics:
     label_values:
       state: [planned, preparing, fencing, draining, copying, verifying, cutting_over, cleanup_pending]
     roles: [worker]
-    condition: shards are configured (emitted once the owning phase-8 stream lands)
+    condition: the worker runs the tenants.mover singleton (shards configured)
     owner: W2-MOVE-CORE
     help: Tenant moves not yet done, by step
   - name: rustdrive_tenant_move_step_seconds
@@ -364,7 +363,7 @@ metrics:
     labels: [step]
     buckets: [1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600]
     roles: [worker]
-    condition: shards are configured (emitted once the owning phase-8 stream lands)
+    condition: a tenant move has finished a step on this node
     owner: W2-MOVE-CORE
     help: Duration of each finished step of a tenant move
   - name: rustdrive_tenant_fenced_seconds
@@ -373,6 +372,6 @@ metrics:
     labels: []
     buckets: [1, 5, 15, 30, 60, 120, 300, 600, 1800]
     roles: [worker]
-    condition: shards are configured (emitted once the owning phase-8 stream lands)
+    condition: a tenant move has cut over or aborted on this node
     owner: W2-MOVE-CORE
     help: How long a tenant's writes were fenced by a move, from the fence to cut-over or abort

@@ -149,16 +149,15 @@ async fn run(config: Config, command: Command) -> anyhow::Result<()> {
     }
 }
 
+/// Migrates the catalog and every shard, printing one line per database (phase 8, T14), and
+/// fails naming those that failed.
 async fn migrate(config: &Config) -> anyhow::Result<()> {
-    let db = wiring::postgres::database(config)?;
-    let applied = db.migrate().await?;
-    let outcome = if applied.is_empty() {
-        "schema is current; nothing applied"
-    } else {
-        "migrations applied"
-    };
-    tracing::info!(?applied, "{outcome}");
-    Ok(())
+    let outcomes = wiring::postgres::migrate_all(config).await;
+    wiring::postgres::log_outcomes(&outcomes);
+    for outcome in &outcomes {
+        print_stdout(&format!("{}\n", outcome.line()));
+    }
+    wiring::postgres::ensure_migrated(&outcomes)
 }
 
 #[allow(

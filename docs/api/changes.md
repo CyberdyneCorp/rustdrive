@@ -106,6 +106,15 @@ A cursor is valid for `changes.retention_days` (30 by default) after the time of
 
 The `changes.purge` singleton on worker nodes deletes events older than the retention window plus one day (`GRACE`), so a cursor that has not expired never resumes past a deleted event. Events flagged for the audit log stay until the audit writer has chained them.
 
+## Tenant moves
+
+An operator can move an organization to another database shard ([moving a tenant](../ops/sharding/moves.md)). Clients do not need to do anything:
+
+- Cursors, SSE message `id`s and `Last-Event-ID` keep working. Events keep their numbers when they move, and the new shard numbers later events after them. A cursor handed out before the move continues right after its position: every change appears once, in commit order.
+- While the move holds the organization's writes (while its data is copied, at most `move.max_fenced_seconds` unless the operator forces a longer move), reads and the change feed keep answering. Writes answer **503** `tenant_moving` with `Retry-After`; retry them after that delay. *(Phase 8, with the request gate; this release refuses them without the `tenant_moving` code.)*
+- A live stream is ended when the organization's shard changes. The client reconnects with `Last-Event-ID` as after any other end of the stream. *(Phase 8, with the per-shard runtime.)*
+- Each webhook event is delivered once per `webhook-id`. Deliveries made before the move are not sent again, and pending ones carry on from the new shard. *(Phase 8, with the request gate's residency filter on delivery claims.)*
+
 ## Live stream
 
 `GET /v1/changes/watch` pushes the feed as [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html) instead of making the client poll. It shows exactly what `GET /v1/changes` would, in the same order, authorized the same way, so a client can switch between the two at any time.
@@ -133,7 +142,7 @@ data: {"kind":"file.renamed","fileId":"0190a5e0-...","driveId":"0190a5e0-...","a
 - Each message carries one change as `data` (the same JSON as an entry of `changes` in `GET /v1/changes`) and its cursor as `id`. Messages have no `event:` name. The `id` is a feed cursor: `GET /v1/changes?cursor=<id>` continues right after that change, and a feed cursor works as `Last-Event-ID`.
 - A message with an `id` and no `data` is a checkpoint: the stream read past changes the caller may not see (other drives, nodes the caller cannot read, kinds outside `kinds`), and resuming from that `id` skips them. `EventSource` records it as `lastEventId` without firing an event. A checkpoint follows each read while the stream catches up over a backlog, and replaces the keep-alive comment otherwise.
 - A `:` comment line is sent after `changes.watch_keepalive_seconds` (20 by default) without a message, so proxies and clients can tell an idle stream from a dead one.
-- On a server with a read replica, a `: consistency <lsn>` comment line comes before each batch of changes: a [consistency token](conventions.md#consistency-tokens) to send with the requests the changes prompt. `EventSource` ignores it like any comment.
+- On a server with a read replica, a `: consistency <token>` comment line (`e{epoch}:{lsn}`, opaque to clients) comes before each batch of changes: a [consistency token](conventions.md#consistency-tokens) to send with the requests the changes prompt. `EventSource` ignores it like any comment.
 - The server ends a stream after `changes.watch_max_seconds` (900 by default), when the node shuts down (both also while it catches up over a backlog or has changes read but not yet sent), or when a read fails (for example after the caller lost read access to the `driveId` drive). The client reconnects with `Last-Event-ID` set to the last `id` it received, and a fresh access token: the token is only checked when the stream opens.
 - Responses carry `Cache-Control: no-store` and `X-Accel-Buffering: no`. Proxies in front of the API must not buffer `text/event-stream` (see [Operating Rustdrive](../operations.md#event-bus)).
 

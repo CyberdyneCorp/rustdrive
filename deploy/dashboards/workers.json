@@ -2,7 +2,7 @@
   "annotations": {
     "list": []
   },
-  "description": "Singleton leadership (one holder per task), webhook delivery, upload hooks and audit chain verification.",
+  "description": "Singleton leadership (one holder per task and shard), webhook delivery, upload hooks and audit chain verification.",
   "editable": true,
   "graphTooltip": 1,
   "links": [
@@ -36,7 +36,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Nodes holding each singleton lock: 1 normally, 0 during a failover (alert after 60 s), never above 1.",
+      "description": "Nodes holding each singleton lock, per shard (each shard elects its own holder): 1 normally, 0 during a failover (alert after 60 s), never above 1.",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -60,8 +60,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (task) (rustdrive_singleton_held)",
-          "legendFormat": "{{task}}",
+          "expr": "sum by (task, shard) (rustdrive_singleton_held{shard=~\"$shard\"})",
+          "legendFormat": "{{task}} {{shard}}",
           "refId": "A"
         }
       ],
@@ -107,8 +107,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "rustdrive_singleton_held == 1",
-          "legendFormat": "{{task}} on {{instance}}",
+          "expr": "rustdrive_singleton_held{shard=~\"$shard\"} == 1",
+          "legendFormat": "{{task}} {{shard}} on {{instance}}",
           "refId": "A"
         }
       ],
@@ -572,6 +572,31 @@
         "refresh": 1,
         "regex": "",
         "type": "datasource"
+      },
+      {
+        "allValue": ".*",
+        "current": {},
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(rustdrive_shard_ready, shard)",
+        "description": "Database shards (phase 8). All also matches series without a shard label (a node of one database).",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Shard",
+        "multi": true,
+        "name": "shard",
+        "options": [],
+        "query": {
+          "qryType": 1,
+          "query": "label_values(rustdrive_shard_ready, shard)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
       }
     ]
   },

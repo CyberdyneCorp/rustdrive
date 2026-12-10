@@ -1,14 +1,31 @@
-//! Lazy tenant provisioning (KEK and tenant secrets) and personal drives (task 3.2). Implements
-//! [`crate::auth::TenantResolver`].
+//! Lazy tenant provisioning (KEK and tenant secrets) and personal drives (task 3.2), placed
+//! through the catalog (phase 8, decision T8). Implements [`crate::auth::TenantResolver`].
 //!
 //! The first request of an organization creates its tenant: a KEK and three tenant secrets
 //! (convergence, locator, object; decision A8) are drawn from the KMS and stored wrapped by the
 //! master key. The first request of a non-guest user creates their personal drive (decision
 //! A12). Every caller is recorded as a user of the tenant (the member directory that grants
-//! resolve users through), once per process and user. These are safe under concurrent first
-//! requests: key material is generated outside any
-//! transaction, and the insert is decided by the database's unique indexes
-//! ([`TenantRepo::insert_if_absent`], [`DriveRepo::insert_if_absent`]); the losers' candidates
+//! resolve users through), once per process and user.
+//!
+//! With a catalog ([`Provisioner::through_catalog`]) a new organization is placed in three
+//! steps, each safe to repeat:
+//!
+//! 1. the catalog stores a `provisioning` placement: a fresh tenant ID and `short_id`, on the
+//!    shard the placement policy picks (or the one an operator pre-placed the organization on);
+//!    concurrent first requests on every node get the one placement the catalog kept;
+//! 2. that shard stores the tenant, its first KEK and `tenant.created` in one transaction (its
+//!    residency becomes `active` with the tenant row, migration 1105);
+//! 3. the catalog marks the placement `active`.
+//!
+//! A request that finds the placement still `provisioning` (a crash between the steps, a
+//! concurrent first request, an operator pre-placement) runs steps 2 and 3 again; a shard that
+//! already holds the tenant skips step 2. Without a catalog ([`Provisioner::new`]: one shard,
+//! the single-database form until the router routes through the catalog) the shard alone
+//! decides.
+//!
+//! Every step is safe under concurrent first requests: key material is generated outside any
+//! transaction, and the insert is decided by unique indexes ([`TenantDirectory::provision`],
+//! [`TenantRepo::insert_if_absent`], [`DriveRepo::insert_if_absent`]); the losers' candidates
 //! are dropped.
 //!
 //! [`TenantRepo::insert_if_absent`]: crate::ports::TenantRepo::insert_if_absent
@@ -18,6 +35,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rustdrive_domain::shard::{Placement, PlacementPolicy, PlacementState, short_id_for};
 use rustdrive_domain::{
     Cipher, Drive, DriveId, DriveKind, DriveSlug, EventKind, KekState, KekVersion, NewEvent,
     NodeId, OrgId, SubjectId, Tenant, TenantId, TenantKek,
@@ -25,12 +43,11 @@ use rustdrive_domain::{
 
 use crate::auth::{Caller, TenantResolver};
 use crate::error::AppError;
-use crate::outbox::Relationships;
 use crate::outbox::tuples::{enqueue, new_drive, writes};
 use crate::outbox::undo::KeepDrive;
 use crate::ports::kms::{KeyMaterial, KmsKeyId};
-use crate::ports::{Clock, IdGen, Kms};
-use crate::uow::UnitOfWork;
+use crate::ports::tenant_directory::TenantDirectory;
+use crate::tenancy::TenantRouter;
 use crate::usecases::Services;
 
 /// Length of KEKs and tenant secrets in bytes.
@@ -39,15 +56,21 @@ pub const SECRET_LEN: usize = 32;
 /// Name of every new personal drive (and of its root folder).
 pub const PERSONAL_DRIVE_NAME: &str = "My Drive";
 
+/// Where new organizations are placed: the catalog and its placement policy (T8).
+#[derive(Debug, Clone)]
+pub struct PlacementCatalog {
+    pub directory: Arc<dyn TenantDirectory>,
+    /// The policy for an organization no operator pre-placed (`tenancy.placement`).
+    pub policy: PlacementPolicy,
+}
+
 /// Resolves an organization to its tenant, provisioning the tenant and the caller's personal
 /// drive on first use.
 #[derive(Debug, Clone)]
 pub struct Provisioner {
-    uow: Arc<dyn UnitOfWork>,
-    kms: Arc<dyn Kms>,
-    clock: Arc<dyn Clock>,
-    ids: Arc<dyn IdGen>,
-    relationships: Relationships,
+    router: Arc<TenantRouter>,
+    /// `None`: the router's one shard decides alone.
+    catalog: Option<PlacementCatalog>,
     /// The KMS master key that wraps new tenants' KEKs and secrets (`kms.key_id`).
     master_key: KmsKeyId,
     /// Users this process has recorded in the member directory already.
@@ -60,13 +83,30 @@ const KNOWN_USERS: u64 = 100_000;
 const KNOWN_FOR: Duration = Duration::from_hours(1);
 
 impl Provisioner {
+    /// Provisions on the one shard `services` serve, without a catalog.
     pub fn new(services: &Services, master_key: KmsKeyId) -> Self {
+        let router = TenantRouter::single(services.clone());
+        Self::build(Arc::new(router), None, master_key)
+    }
+
+    /// Places new organizations through `catalog` and provisions each on the router's shard of
+    /// its placement. `router` must route by the same directory.
+    pub fn through_catalog(
+        router: Arc<TenantRouter>,
+        catalog: PlacementCatalog,
+        master_key: KmsKeyId,
+    ) -> Self {
+        Self::build(router, Some(catalog), master_key)
+    }
+
+    fn build(
+        router: Arc<TenantRouter>,
+        catalog: Option<PlacementCatalog>,
+        master_key: KmsKeyId,
+    ) -> Self {
         Self {
-            uow: services.uow.clone(),
-            kms: services.kms.clone(),
-            clock: services.clock.clone(),
-            ids: services.ids.clone(),
-            relationships: services.relationships.clone(),
+            router,
+            catalog,
             master_key,
             known: moka::sync::Cache::builder()
                 .max_capacity(KNOWN_USERS)
@@ -81,8 +121,11 @@ impl Provisioner {
         if self.known.contains_key(&key) {
             return Ok(());
         }
-        let mut tx = self.uow.begin().await?;
-        tx.members().record(tenant, user, self.clock.now()).await?;
+        let services = self.router.services(tenant).await?;
+        let mut tx = services.uow.begin().await?;
+        tx.members()
+            .record(tenant, user, services.clock.now())
+            .await?;
         tx.commit().await?;
         self.known.insert(key, ());
         Ok(())
@@ -94,23 +137,10 @@ impl Provisioner {
         org: &OrgId,
         actor: &SubjectId,
     ) -> Result<TenantId, AppError> {
-        if let Some(tenant) = self.find_tenant(org).await? {
-            return Ok(tenant);
+        match &self.catalog {
+            Some(catalog) => self.ensure_placed(catalog, org, actor).await,
+            None => self.ensure_on_sole_shard(org, actor).await,
         }
-        let (tenant, kek) = self.new_tenant(org).await?;
-        let mut tx = self.uow.begin().await?;
-        let stored = tx.tenants().insert_if_absent(&tenant).await?;
-        if stored.id != tenant.id {
-            // A concurrent first request created it; ours is dropped.
-            return Ok(stored.id);
-        }
-        tx.tenants().insert_kek(&kek).await?;
-        let event = NewEvent::new(tenant.id, EventKind::TenantCreated, Some(actor.clone()))
-            .field("org", org.as_str())
-            .field("kek_version", kek.version.0);
-        tx.events().append(&event).await?;
-        tx.commit().await?;
-        Ok(tenant.id)
     }
 
     /// The personal drive of `owner`, created with its root folder if it does not exist yet.
@@ -119,11 +149,12 @@ impl Provisioner {
         tenant: TenantId,
         owner: &SubjectId,
     ) -> Result<Drive, AppError> {
-        let mut tx = self.uow.begin().await?;
+        let services = self.router.services(tenant).await?;
+        let mut tx = services.uow.begin().await?;
         if let Some(drive) = tx.drives().personal(tenant, owner).await? {
             return Ok(drive);
         }
-        let id = DriveId::from_uuid(self.ids.next());
+        let id = DriveId::from_uuid(services.ids.next());
         let drive = Drive {
             id,
             tenant,
@@ -133,61 +164,134 @@ impl Provisioner {
             name: PERSONAL_DRIVE_NAME.to_owned(),
             // Never a bucket: the owner reaches it as `personal` (decision C6 of D-4a.6).
             slug: DriveSlug::personal(id),
-            root: NodeId::from_uuid(self.ids.next()),
+            root: NodeId::from_uuid(services.ids.next()),
             created_by: owner.clone(),
-            created_at: self.clock.now(),
+            created_at: services.clock.now(),
         };
         if !tx.drives().insert_if_absent(&drive).await? {
             drop(tx);
-            return self.existing_personal_drive(tenant, owner).await;
+            return existing_personal_drive(&services, tenant, owner).await;
         }
         tx.events().append(&drive_created(&drive)).await?;
         let pending = enqueue(tx.as_mut(), writes(new_drive(&drive)?)).await?;
         tx.commit().await?;
-        self.relationships
+        services
+            .relationships
             .deliver(tenant, &pending, &KeepDrive)
             .await?;
         Ok(drive)
     }
 
-    async fn find_tenant(&self, org: &OrgId) -> Result<Option<TenantId>, AppError> {
-        let mut tx = self.uow.begin().await?;
-        Ok(tx.tenants().find_by_org(org).await?.map(|t| t.id))
+    /// Records `caller` as a user of `tenant`, which exists, and gives them their personal
+    /// drive if their roles get one. Both writes run on the tenant's own (gated) unit of work.
+    pub async fn admit(&self, caller: &Caller, tenant: TenantId) -> Result<(), AppError> {
+        self.ensure_user(tenant, &caller.subject).await?;
+        let gets_personal_drive = caller.roles.iter().any(|r| r.has_personal_drive());
+        if gets_personal_drive {
+            self.ensure_personal_drive(tenant, &caller.subject).await?;
+        }
+        Ok(())
     }
 
-    async fn existing_personal_drive(
+    /// The organization's placement, created if missing (step 1), and completed while it is
+    /// `provisioning` (steps 2 and 3).
+    async fn ensure_placed(
         &self,
-        tenant: TenantId,
-        owner: &SubjectId,
-    ) -> Result<Drive, AppError> {
-        let mut tx = self.uow.begin().await?;
-        tx.drives()
-            .personal(tenant, owner)
-            .await?
-            .ok_or_else(|| AppError::internal("the concurrently created personal drive vanished"))
+        catalog: &PlacementCatalog,
+        org: &OrgId,
+        actor: &SubjectId,
+    ) -> Result<TenantId, AppError> {
+        let placement = match catalog.directory.by_org(org).await? {
+            Some(placement) => placement,
+            None => catalog.directory.provision(org, &catalog.policy).await?,
+        };
+        if placement.state == PlacementState::Provisioning {
+            self.complete(catalog.directory.as_ref(), &placement, actor)
+                .await?;
+        }
+        Ok(placement.tenant)
     }
 
-    /// A new tenant and its first KEK, with fresh key material wrapped by the master key.
-    async fn new_tenant(&self, org: &OrgId) -> Result<(Tenant, TenantKek), AppError> {
-        let id = TenantId::from_uuid(self.ids.next());
-        let at = self.clock.now();
+    /// Steps 2 and 3 of a `provisioning` placement. The shard is reached without a tenant
+    /// binding: until step 2 commits it holds no residency for the tenant, so its gate would
+    /// refuse a bound transaction.
+    async fn complete(
+        &self,
+        directory: &dyn TenantDirectory,
+        placement: &Placement,
+        actor: &SubjectId,
+    ) -> Result<(), AppError> {
+        let shard = self
+            .router
+            .shard(&placement.shard)
+            .ok_or_else(AppError::shard_unavailable)?;
+        let services = shard.shard_wide();
+        if !holds(services, placement.tenant).await? {
+            let short_id = placement.short_id.clone();
+            let candidate = self
+                .new_tenant(services, placement.tenant, short_id, &placement.org)
+                .await?;
+            let stored = create_placed(services, candidate, actor).await?;
+            if stored != placement.tenant {
+                // Never guessed: the catalog rebuild reports such a pair for an operator.
+                return Err(AppError::internal(
+                    "the placed shard holds the organization under another tenant",
+                ));
+            }
+        }
+        directory.activate(placement.tenant).await
+    }
+
+    /// Without a catalog: the shard's unique index on the organization decides.
+    async fn ensure_on_sole_shard(
+        &self,
+        org: &OrgId,
+        actor: &SubjectId,
+    ) -> Result<TenantId, AppError> {
+        let shard = self
+            .router
+            .shards()
+            .next()
+            .ok_or_else(AppError::shard_unavailable)?;
+        let services = shard.shard_wide();
+        let mut tx = services.uow.begin().await?;
+        if let Some(tenant) = tx.tenants().find_by_org(org).await? {
+            return Ok(tenant.id);
+        }
+        drop(tx);
+        let id = TenantId::from_uuid(services.ids.next());
+        let candidate = self.new_tenant(services, id, short_id_for(id), org).await?;
+        create(services, candidate, actor).await
+    }
+
+    /// A new tenant `id` of `org` with the object-key prefix `short_id` and its first KEK, with
+    /// fresh key material wrapped by the master key. Through the catalog, `short_id` is the
+    /// placement's, which the catalog keeps unique across shards.
+    async fn new_tenant(
+        &self,
+        services: &Services,
+        id: TenantId,
+        short_id: String,
+        org: &OrgId,
+    ) -> Result<(Tenant, TenantKek), AppError> {
+        let at = services.clock.now();
         let tenant = Tenant {
             id,
             org: org.clone(),
             name: org.as_str().to_owned(),
-            short_id: short_id(id),
+            short_id,
             cipher: Cipher::default(),
             kms_key_id: self.master_key.0.clone(),
-            convergence_secret_wrapped: self.wrapped_secret().await?,
-            locator_secret_wrapped: self.wrapped_secret().await?,
-            object_secret_wrapped: self.wrapped_secret().await?,
+            convergence_secret_wrapped: self.wrapped_secret(services).await?,
+            locator_secret_wrapped: self.wrapped_secret(services).await?,
+            object_secret_wrapped: self.wrapped_secret(services).await?,
             quota_bytes: None,
             created_at: at,
         };
         let kek = TenantKek {
             tenant: id,
             version: KekVersion::FIRST,
-            wrapped: Some(self.wrapped_secret().await?),
+            wrapped: Some(self.wrapped_secret(services).await?),
             kms_key_id: self.master_key.0.clone(),
             state: KekState::Active,
             created_at: at,
@@ -197,30 +301,81 @@ impl Provisioner {
 
     /// Fresh random key material from the KMS, wrapped by the master key. The plaintext is
     /// dropped (and overwritten) before this returns.
-    async fn wrapped_secret(&self) -> Result<Vec<u8>, AppError> {
-        let secret: KeyMaterial = self.kms.random(SECRET_LEN).await?;
-        self.kms.wrap(&self.master_key, &secret).await
+    async fn wrapped_secret(&self, services: &Services) -> Result<Vec<u8>, AppError> {
+        let secret: KeyMaterial = services.kms.random(SECRET_LEN).await?;
+        services.kms.wrap(&self.master_key, &secret).await
     }
+}
+
+/// Whether the shard of `services` holds `tenant` already.
+async fn holds(services: &Services, tenant: TenantId) -> Result<bool, AppError> {
+    let mut tx = services.uow.begin().await?;
+    Ok(tx.tenants().get(tenant).await?.is_some())
+}
+
+/// Stores the tenant, its KEK and `tenant.created` unless the shard holds a tenant of the
+/// organization already, and returns the stored tenant's ID. The store answers with our
+/// candidate only when it kept it; otherwise a concurrent first request's tenant won and ours
+/// is dropped.
+async fn create(
+    services: &Services,
+    (tenant, kek): (Tenant, TenantKek),
+    actor: &SubjectId,
+) -> Result<TenantId, AppError> {
+    let mut tx = services.uow.begin().await?;
+    let stored = tx.tenants().insert_if_absent(&tenant).await?;
+    if stored != tenant {
+        return Ok(stored.id);
+    }
+    tx.tenants().insert_kek(&kek).await?;
+    let event = NewEvent::new(tenant.id, EventKind::TenantCreated, Some(actor.clone()))
+        .field("org", tenant.org.as_str())
+        .field("kek_version", kek.version.0);
+    tx.events().append(&event).await?;
+    tx.commit().await?;
+    Ok(tenant.id)
+}
+
+/// Step 2 of a placement: [`create`] with the placement's tenant ID and `short_id`. Requests
+/// completing one placement at once insert the same ID, and the shard arbitrates only on the
+/// organization, so a loser can fail on the tenant's other unique indexes instead (ID,
+/// `short_id`). A failure after which the shard holds the tenant is that race, lost to a
+/// request that stored it; any other failure stands.
+async fn create_placed(
+    services: &Services,
+    candidate: (Tenant, TenantKek),
+    actor: &SubjectId,
+) -> Result<TenantId, AppError> {
+    let id = candidate.0.id;
+    match create(services, candidate, actor).await {
+        Ok(stored) => Ok(stored),
+        Err(err) if holds(services, id).await.unwrap_or(false) => {
+            tracing::debug!(error = %err, tenant = %id, "a concurrent request stored the placed tenant");
+            Ok(id)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn existing_personal_drive(
+    services: &Services,
+    tenant: TenantId,
+    owner: &SubjectId,
+) -> Result<Drive, AppError> {
+    let mut tx = services.uow.begin().await?;
+    tx.drives()
+        .personal(tenant, owner)
+        .await?
+        .ok_or_else(|| AppError::internal("the concurrently created personal drive vanished"))
 }
 
 #[async_trait]
 impl TenantResolver for Provisioner {
     async fn resolve(&self, caller: &Caller) -> Result<TenantId, AppError> {
         let tenant = self.ensure_tenant(&caller.org, &caller.subject).await?;
-        self.ensure_user(tenant, &caller.subject).await?;
-        let gets_personal_drive = caller.roles.iter().any(|r| r.has_personal_drive());
-        if gets_personal_drive {
-            self.ensure_personal_drive(tenant, &caller.subject).await?;
-        }
+        self.admit(caller, tenant).await?;
         Ok(tenant)
     }
-}
-
-/// The object-key prefix: the last 12 hex digits of the tenant ID. For `UUIDv7` IDs these are
-/// random bits, so the prefix reveals neither the organization nor the creation time.
-fn short_id(id: TenantId) -> String {
-    let hex = id.as_uuid().simple().to_string();
-    hex[hex.len() - 12..].to_owned()
 }
 
 /// The `drive.created` event of a new drive.
@@ -248,6 +403,7 @@ mod tests {
     use rustdrive_domain::Role;
 
     use crate::fakes::FakeWorld;
+    use crate::ports::Kms;
 
     fn provisioner(world: &FakeWorld) -> Provisioner {
         Provisioner::new(&world.services, KmsKeyId("fake-master".into()))
@@ -433,6 +589,371 @@ mod tests {
         let id = TenantId::from_uuid(uuid::Uuid::from_u128(
             0x0123_4567_89ab_cdef_0011_2233_4455_6677,
         ));
-        assert_eq!(short_id(id), "223344556677");
+        assert_eq!(short_id_for(id), "223344556677");
+    }
+}
+
+/// Placement through the catalog (phase 8, T8): two fake shards behind a fake catalog.
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    use rustdrive_domain::Role;
+    use rustdrive_domain::shard::{Shard, ShardId, ShardState};
+
+    use crate::fakes::tenant_directory::FakeTenantDirectory;
+    use crate::fakes::{FakeIds, FakeWorld};
+    use crate::tenancy::{DirectoryCache, ShardServices};
+
+    fn s(id: &str) -> ShardId {
+        ShardId::parse(id).unwrap()
+    }
+
+    fn member(org: &str, subject: &str) -> Caller {
+        Caller {
+            org: OrgId::new(org),
+            subject: SubjectId::new(subject),
+            roles: BTreeSet::from([Role::Member]),
+        }
+    }
+
+    /// Shards `s0` and `s1`, each a fake world, and the catalog that places tenants on them.
+    struct Cluster {
+        shards: [FakeWorld; 2],
+        catalog: Arc<FakeTenantDirectory>,
+    }
+
+    impl Cluster {
+        fn new(shards: [Shard; 2]) -> Self {
+            // Tenant IDs apart from the IDs the shards draw.
+            let ids = FakeIds::default();
+            ids.continue_after(0x10_0000);
+            let catalog = Arc::new(FakeTenantDirectory::new(Arc::new(ids)));
+            for shard in shards {
+                catalog.add_shard(shard);
+            }
+            Self {
+                shards: [FakeWorld::new(), FakeWorld::new()],
+                catalog,
+            }
+        }
+
+        fn open() -> Self {
+            Self::new([Shard::open(s("s0")), Shard::open(s("s1"))])
+        }
+
+        /// One node: its own placement cache in front of the shared catalog.
+        fn node(&self) -> Provisioner {
+            let directory: Arc<dyn TenantDirectory> =
+                Arc::new(DirectoryCache::new(self.catalog.clone()));
+            let shards = ["s0", "s1"]
+                .iter()
+                .zip(&self.shards)
+                .map(|(id, world)| ShardServices::unbound(s(id), world.services.clone()));
+            let router = Arc::new(TenantRouter::new(shards, directory.clone()));
+            let catalog = PlacementCatalog {
+                directory,
+                policy: PlacementPolicy::LeastTenants,
+            };
+            Provisioner::through_catalog(router, catalog, KmsKeyId("fake-master".into()))
+        }
+
+        fn world(&self, shard: &ShardId) -> &FakeWorld {
+            &self.shards[usize::from(shard == &s("s1"))]
+        }
+
+        async fn placement(&self, org: &str) -> Placement {
+            self.catalog
+                .by_org(&OrgId::new(org))
+                .await
+                .unwrap()
+                .expect("a placement")
+        }
+
+        /// The tenants of `org` on each shard.
+        async fn tenants_of(&self, org: &str) -> [usize; 2] {
+            let mut counts = [0; 2];
+            for (count, world) in counts.iter_mut().zip(&self.shards) {
+                let state = world.uow.state().await;
+                *count = state
+                    .tenants
+                    .tenants
+                    .values()
+                    .filter(|t| t.org.as_str() == org)
+                    .count();
+            }
+            counts
+        }
+
+        /// `tenant.created` events on both shards.
+        async fn created_events(&self) -> usize {
+            let mut total = 0;
+            for world in &self.shards {
+                total += world.uow.events_of(EventKind::TenantCreated).await.len();
+            }
+            total
+        }
+
+        /// Places `n` organizations on `shard` directly in the catalog.
+        async fn seed(&self, shard: &str, n: usize) {
+            for i in 0..n {
+                let org = OrgId::new(format!("seed-{shard}-{i}"));
+                let policy = PlacementPolicy::Shard(s(shard));
+                self.catalog.provision(&org, &policy).await.unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_tenant_lives_on_its_placed_shard_and_its_placement_turns_active() {
+        let cluster = Cluster::open();
+        let tenant = cluster
+            .node()
+            .resolve(&member("acme", "alice"))
+            .await
+            .unwrap();
+
+        let placement = cluster.placement("acme").await;
+        assert_eq!(placement.tenant, tenant);
+        assert_eq!(placement.state, PlacementState::Active);
+        let world = cluster.world(&placement.shard);
+        let state = world.uow.state().await;
+        let stored = &state.tenants.tenants[&tenant];
+        assert_eq!(stored.short_id, placement.short_id);
+        assert_eq!(
+            state.tenants.keks[&(tenant, KekVersion::FIRST)].tenant,
+            tenant
+        );
+        assert!(state.drives.drives.values().any(|d| d.tenant == tenant));
+        drop(state);
+        assert_eq!(cluster.tenants_of("acme").await.iter().sum::<usize>(), 1);
+        assert_eq!(cluster.created_events().await, 1);
+    }
+
+    /// 10 tenants on `s0` (weight 1) against 10 on `s1` (weight 2): `s1` is the emptier.
+    #[tokio::test]
+    async fn placement_weighs_each_shards_tenants() {
+        let cluster = Cluster::new([
+            Shard::open(s("s0")),
+            Shard {
+                weight: 2,
+                ..Shard::open(s("s1"))
+            },
+        ]);
+        cluster.seed("s0", 10).await;
+        cluster.seed("s1", 10).await;
+
+        cluster
+            .node()
+            .resolve(&member("acme", "alice"))
+            .await
+            .unwrap();
+
+        assert_eq!(cluster.placement("acme").await.shard, s("s1"));
+        assert_eq!(cluster.tenants_of("acme").await, [0, 1]);
+    }
+
+    #[tokio::test]
+    async fn a_closed_or_draining_shard_is_never_chosen() {
+        for closed in [
+            Shard {
+                accepts_tenants: false,
+                ..Shard::open(s("s1"))
+            },
+            Shard {
+                state: ShardState::Draining,
+                ..Shard::open(s("s1"))
+            },
+        ] {
+            let cluster = Cluster::new([Shard::open(s("s0")), closed]);
+            cluster.seed("s0", 10).await;
+            let node = cluster.node();
+            for org in ["a", "b", "c"] {
+                node.resolve(&member(org, "alice")).await.unwrap();
+                assert_eq!(cluster.placement(org).await.shard, s("s0"));
+            }
+        }
+    }
+
+    /// An operator pre-placed the organization on a shard closed to the policy: its first
+    /// request provisions it there.
+    #[tokio::test]
+    async fn a_pre_placed_organization_is_provisioned_on_its_shard() {
+        let cluster = Cluster::new([
+            Shard::open(s("s0")),
+            Shard {
+                accepts_tenants: false,
+                ..Shard::open(s("s1"))
+            },
+        ]);
+        let policy = PlacementPolicy::Shard(s("s1"));
+        let placed = cluster
+            .catalog
+            .provision(&OrgId::new("acme"), &policy)
+            .await
+            .unwrap();
+
+        let tenant = cluster
+            .node()
+            .resolve(&member("acme", "alice"))
+            .await
+            .unwrap();
+
+        assert_eq!(tenant, placed.tenant);
+        assert_eq!(cluster.tenants_of("acme").await, [0, 1]);
+        let placement = cluster.placement("acme").await;
+        assert_eq!(placement.state, PlacementState::Active);
+        assert_eq!(placement.shard, s("s1"));
+    }
+
+    /// Ten concurrent first requests, half on each of two nodes, for two users.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_first_requests_on_two_nodes_create_one_tenant() {
+        let cluster = Cluster::open();
+        let nodes = [cluster.node(), cluster.node()];
+        let requests = (0..10).map(|i| {
+            let node = nodes[i % 2].clone();
+            let caller = member("acme", ["alice", "bob"][i / 5]);
+            tokio::spawn(async move { node.resolve(&caller).await })
+        });
+        let tenants: BTreeSet<TenantId> = futures::future::join_all(requests)
+            .await
+            .into_iter()
+            .map(|joined| joined.unwrap().unwrap())
+            .collect();
+
+        assert_eq!(tenants.len(), 1);
+        let tenant = *tenants.first().unwrap();
+        assert_eq!(cluster.tenants_of("acme").await.iter().sum::<usize>(), 1);
+        assert_eq!(cluster.created_events().await, 1);
+        let placement = cluster.placement("acme").await;
+        assert_eq!(placement.state, PlacementState::Active);
+        let state = cluster.world(&placement.shard).uow.state().await;
+        let owners: Vec<_> = state
+            .drives
+            .drives
+            .values()
+            .filter(|d| d.tenant == tenant)
+            .map(|d| match &d.kind {
+                DriveKind::Personal { owner } => owner.as_str().to_owned(),
+                DriveKind::Shared => "shared".to_owned(),
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        assert_eq!(owners, ["alice", "bob"]);
+        let drives = state.drives.drives.values().filter(|d| d.tenant == tenant);
+        assert_eq!(drives.count(), 2);
+    }
+
+    /// The shard commit fails after the catalog stored the placement (a crash between steps 1
+    /// and 2): the next request completes the tenant.
+    #[tokio::test]
+    async fn a_placement_left_provisioning_is_completed_by_the_next_request() {
+        let cluster = Cluster::new([
+            Shard::open(s("s0")),
+            Shard {
+                accepts_tenants: false,
+                ..Shard::open(s("s1"))
+            },
+        ]);
+        let node = cluster.node();
+        cluster.shards[0].uow.fail_next_commit();
+
+        node.resolve(&member("acme", "alice")).await.unwrap_err();
+        let placement = cluster.placement("acme").await;
+        assert_eq!(placement.state, PlacementState::Provisioning);
+        assert_eq!(cluster.tenants_of("acme").await, [0, 0]);
+
+        let tenant = node.resolve(&member("acme", "alice")).await.unwrap();
+        assert_eq!(tenant, placement.tenant);
+        assert_eq!(cluster.tenants_of("acme").await, [1, 0]);
+        assert_eq!(cluster.created_events().await, 1);
+        assert_eq!(
+            cluster.placement("acme").await.state,
+            PlacementState::Active
+        );
+    }
+
+    /// The shard holds the tenant but the catalog never heard (a crash between steps 2 and
+    /// 3): the next request only marks the placement active.
+    #[tokio::test]
+    async fn a_tenant_the_shard_holds_is_not_created_again() {
+        let cluster = Cluster::open();
+        let node = cluster.node();
+        node.resolve(&member("acme", "alice")).await.unwrap();
+        let placement = cluster.placement("acme").await;
+        let before = cluster
+            .world(&placement.shard)
+            .uow
+            .state()
+            .await
+            .tenants
+            .tenants[&placement.tenant]
+            .clone();
+        cluster.catalog.put_placement(Placement {
+            state: PlacementState::Provisioning,
+            ..placement.clone()
+        });
+
+        let other = cluster.node();
+        assert_eq!(
+            other.resolve(&member("acme", "bob")).await.unwrap(),
+            placement.tenant
+        );
+        let state = cluster.world(&placement.shard).uow.state().await;
+        assert_eq!(state.tenants.tenants[&placement.tenant], before);
+        drop(state);
+        assert_eq!(cluster.created_events().await, 1);
+        assert_eq!(cluster.placement("acme").await, placement);
+    }
+
+    /// A shard that holds the organization under another tenant ID is an inconsistency an
+    /// operator resolves; it is never papered over.
+    #[tokio::test]
+    async fn a_shard_holding_the_organization_under_another_tenant_is_an_error() {
+        let cluster = Cluster::new([
+            Shard::open(s("s0")),
+            Shard {
+                accepts_tenants: false,
+                ..Shard::open(s("s1"))
+            },
+        ]);
+        // The organization was provisioned on `s0` without the catalog (a legacy tenant).
+        Provisioner::new(&cluster.shards[0].services, KmsKeyId("fake-master".into()))
+            .ensure_tenant(&OrgId::new("acme"), &SubjectId::new("a"))
+            .await
+            .unwrap();
+
+        let err = cluster
+            .node()
+            .resolve(&member("acme", "alice"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), crate::ErrorCode::Internal);
+        assert_eq!(
+            cluster.placement("acme").await.state,
+            PlacementState::Provisioning
+        );
+    }
+
+    /// The catalog placed the tenant on a shard this node does not serve.
+    #[tokio::test]
+    async fn a_placement_on_a_shard_the_node_does_not_serve_is_unavailable() {
+        let cluster = Cluster::open();
+        cluster.catalog.add_shard(Shard::open(s("s9")));
+        let policy = PlacementPolicy::Shard(s("s9"));
+        cluster
+            .catalog
+            .provision(&OrgId::new("acme"), &policy)
+            .await
+            .unwrap();
+        let err = cluster
+            .node()
+            .resolve(&member("acme", "alice"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), crate::ErrorCode::ShardUnavailable);
     }
 }

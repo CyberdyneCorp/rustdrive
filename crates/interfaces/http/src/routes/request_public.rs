@@ -11,6 +11,11 @@
 //! sign-in answer 401 without a session; uploads are rate limited per token and per client
 //! (429 `rate_limited` with `Retry-After`) and refused with 413 or 415 past the request's
 //! limits.
+//!
+//! The token is routed to its tenant's shard through the catalog (phase 8, T7). A token the
+//! catalog does not know (never issued, closed or deleted) answers the 404 of an unknown
+//! token; an upload with one first passes the per-client upload limit, as every upload does.
+//! The shard re-checks the request's tenant against the route: a mismatch answers the same 404.
 
 use std::marker::PhantomData;
 
@@ -20,8 +25,9 @@ use axum::http::HeaderMap;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::request::Parts;
 use rustdrive_api_types::file_requests::{PublicFileRequest, RequestUploadQuery, UploadReceipt};
-use rustdrive_application::RequestContext;
+use rustdrive_application::tenancy::TenantServices;
 use rustdrive_application::usecases::file_requests::{self as uc, RequestUploadCmd};
+use rustdrive_application::{AppError, RequestContext};
 use rustdrive_domain::shard::RoutingKeyKind;
 
 use super::files_upload::{Interface, counted};
@@ -66,10 +72,9 @@ pub(crate) async fn open_file_request(
     State(app): State<AppState>,
     MaybeCaller(caller, _): MaybeCaller<Read>,
 ) -> ApiResult<Json<PublicFileRequest>> {
-    let services = app
-        .services_for_token(RoutingKeyKind::FileRequest, token.secret())
-        .await?;
-    let request = uc::open_request(&services, caller.as_ref(), token.secret()).await?;
+    let services = route(&app, &token).await?.ok_or_else(AppError::not_found)?;
+    let routed_to = services.tenant();
+    let request = uc::open_request(&services, caller.as_ref(), token.secret(), routed_to).await?;
     let limits = request.limits;
     Ok(Json(PublicFileRequest {
         title: request.title,
@@ -112,6 +117,12 @@ pub(crate) async fn upload_to_file_request(
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    let Some(services) = route(&app, &token).await? else {
+        let keyless = app.router.keyless();
+        return Err(uc::unknown_request_upload(&keyless, token.client_ip)
+            .await
+            .into());
+    };
     let cmd = RequestUploadCmd {
         secret: *token.secret(),
         client_ip: token.client_ip,
@@ -119,10 +130,8 @@ pub(crate) async fn upload_to_file_request(
         uploader_name: query.uploader_name,
         declared_type,
         body: counted(Interface::Share, body),
+        routed_to: services.tenant(),
     };
-    let services = app
-        .services_for_token(RoutingKeyKind::FileRequest, token.secret())
-        .await?;
     let receipt = uc::upload_to_request(&services, caller.as_ref(), cmd).await?;
     Ok((
         StatusCode::CREATED,
@@ -132,4 +141,11 @@ pub(crate) async fn upload_to_file_request(
             received_at: receipt.received_at,
         }),
     ))
+}
+
+/// The services of the shard holding the request; `None` for a token the catalog does not
+/// know.
+async fn route(app: &AppState, token: &PublicToken) -> Result<Option<TenantServices>, AppError> {
+    app.route_token(RoutingKeyKind::FileRequest, token.secret())
+        .await
 }

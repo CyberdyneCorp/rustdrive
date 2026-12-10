@@ -105,6 +105,7 @@ async fn services(db: &Database) -> (Services, RequestContext) {
         rate_limiter: Arc::new(PgRateLimiter::new(db)),
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: Settings::default(),
     };
     let roles = BTreeSet::from([Role::Member]);

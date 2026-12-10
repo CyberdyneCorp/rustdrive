@@ -1,5 +1,10 @@
 //! Creating, listing, changing, closing and deleting file requests (task 6.1).
+//!
+//! With a catalog (phase 8, T7) a request's token hash is reserved there before the request is
+//! stored, and released once it is closed or deleted: its token then answers as an unknown
+//! one.
 
+use rustdrive_domain::shard::RoutingKeyKind;
 use rustdrive_domain::{
     Access, EventKind, FileRequest, FileRequestId, NewEvent, NodeId, Scope, Timestamp, UploadLimits,
 };
@@ -8,6 +13,7 @@ use super::token::{self, CreatedRequest};
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::ports::page::{Page, PageRequest};
+use crate::tenancy::token_key;
 use crate::usecases::{Services, access};
 
 const MAX_TITLE_CHARS: usize = 255;
@@ -55,36 +61,45 @@ pub async fn create_request(
     let now = s.clock.now();
     future(cmd.expires_at, now)?;
     let secret = token::generate()?;
-
-    let mut tx = s.uow.begin().await?;
-    let folder = tx
-        .tree()
-        .get_for_update(ctx.tenant, cmd.folder)
-        .await?
-        .ok_or_else(AppError::not_found)?;
-    folder.ensure_live_folder()?;
-    let request = FileRequest {
-        id: FileRequestId::from_uuid(s.ids.next()),
-        tenant: ctx.tenant,
-        drive: folder.drive,
-        folder: folder.id,
-        title: cmd.title.trim().to_owned(),
-        instructions: cmd.instructions,
-        limits: normalized(cmd.limits),
-        require_sign_in: cmd.require_sign_in,
-        token_hash: token::hash(&secret),
-        expires_at: cmd.expires_at,
-        closed_at: None,
-        uploads: 0,
-        bytes: 0,
-        created_by: ctx.subject.clone(),
-        created_at: now,
+    let token_hash = token::hash(&secret);
+    let key = token_key(&token_hash);
+    let store = async {
+        let mut tx = s.uow.begin().await?;
+        let folder = tx
+            .tree()
+            .get_for_update(ctx.tenant, cmd.folder)
+            .await?
+            .ok_or_else(AppError::not_found)?;
+        folder.ensure_live_folder()?;
+        let request = FileRequest {
+            id: FileRequestId::from_uuid(s.ids.next()),
+            tenant: ctx.tenant,
+            drive: folder.drive,
+            folder: folder.id,
+            title: cmd.title.trim().to_owned(),
+            instructions: cmd.instructions,
+            limits: normalized(cmd.limits),
+            require_sign_in: cmd.require_sign_in,
+            token_hash,
+            expires_at: cmd.expires_at,
+            closed_at: None,
+            uploads: 0,
+            bytes: 0,
+            created_by: ctx.subject.clone(),
+            created_at: now,
+        };
+        validate(s, &request)?;
+        tx.file_requests().insert(&request).await?;
+        let event =
+            event(ctx, EventKind::FileRequestCreated, &request).field("title", &*request.title);
+        tx.events().append(&event).await?;
+        tx.commit().await?;
+        Ok(request)
     };
-    validate(s, &request)?;
-    tx.file_requests().insert(&request).await?;
-    let event = event(ctx, EventKind::FileRequestCreated, &request).field("title", &*request.title);
-    tx.events().append(&event).await?;
-    tx.commit().await?;
+    let request = s
+        .routes
+        .reserved(RoutingKeyKind::FileRequest, &key, ctx.tenant, store)
+        .await?;
 
     let token = token::encode(&secret);
     let base = s.settings.file_requests.public_base_url.as_deref();
@@ -144,6 +159,9 @@ pub async fn update_request(
         tx.events().append(&event).await?;
     }
     tx.commit().await?;
+    if close {
+        release(s, &request).await;
+    }
     Ok(request)
 }
 
@@ -160,7 +178,17 @@ pub async fn delete_request(
     tx.file_requests().delete(ctx.tenant, id).await?;
     let event = event(ctx, EventKind::FileRequestDeleted, &request);
     tx.events().append(&event).await?;
-    tx.commit().await
+    tx.commit().await?;
+    release(s, &request).await;
+    Ok(())
+}
+
+/// Gives the routing key of a closed or deleted request back (T7).
+async fn release(s: &Services, request: &FileRequest) {
+    let key = token_key(&request.token_hash);
+    s.routes
+        .release(RoutingKeyKind::FileRequest, &key, request.tenant)
+        .await;
 }
 
 /// Fails unless the caller may manage request `id`: its creator while they can write the

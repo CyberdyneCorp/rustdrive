@@ -1,4 +1,10 @@
-//! `RateLimiter` over `rate_limits` (design D-2.6, migration 0420).
+//! `RateLimiter` over the catalog's `rate_limits` (design D-2.6; migration 1152 of the catalog,
+//! phase 8 decision T3).
+//!
+//! The keys are client addresses and link IDs, known before (or without) a tenant, so the
+//! windows live in the catalog, which every node of every shard shares. The catalog's table has
+//! the definition of the shard's (0420), which stays unused until phase 9 drops it; the
+//! queries name the table unqualified and the catalog pool's `search_path` resolves it.
 //!
 //! Each key has one fixed window of `rate.per` holding at most `rate.burst` hits, counted in
 //! Postgres so the limit holds across api nodes: the first hit after a window ends starts a new
@@ -24,6 +30,7 @@ use rustdrive_domain::Rate;
 use sqlx::PgPool;
 
 use crate::Database;
+use crate::catalog::CatalogDb;
 use crate::error::db_err;
 
 /// How often a node deletes expired windows.
@@ -40,12 +47,19 @@ pub struct PgRateLimiter {
 }
 
 impl PgRateLimiter {
-    pub fn new(db: &Database) -> Self {
+    /// The limiter over `catalog`, the catalog every node of the installation reaches.
+    pub fn on_catalog(catalog: &CatalogDb) -> Self {
         Self {
-            pool: db.pool().clone(),
+            pool: catalog.pool().clone(),
             blocked: Mutex::default(),
             last_prune: Mutex::default(),
         }
+    }
+
+    /// The limiter of a single-database installation: the catalog schema inside `db`'s
+    /// database ([`CatalogDb::within`]).
+    pub fn new(db: &Database) -> Self {
+        Self::on_catalog(&CatalogDb::within(db))
     }
 
     /// The remaining block on `key`, if this node saw it blocked.

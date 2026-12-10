@@ -27,25 +27,35 @@ export function apiUrl(baseUrl: string, path: string): URL {
 
 /**
  * The read-your-writes token (docs/api/conventions.md, "Consistency tokens"). A server with a read
- * replica answers a request that wrote with the primary's WAL position, `XXXXXXXX/XXXXXXXX` in hex.
+ * replica answers a request that wrote with `e{epoch}:{lsn}`: the tenant's placement epoch and the
+ * primary's WAL position, `XXXXXXXX/XXXXXXXX` in hex (`e2:16/B374D848`). A token without an epoch
+ * (a phase-7 server's) is epoch 1.
  */
 export const CONSISTENCY_HEADER = 'X-Rustdrive-Consistency';
 
-const WAL_POSITION = /^([0-9A-Fa-f]{1,8})\/([0-9A-Fa-f]{1,8})$/;
+const TOKEN = /^(?:e([1-9][0-9]{0,18}):)?([0-9A-Fa-f]{1,8})\/([0-9A-Fa-f]{1,8})$/;
+const MAX_EPOCH = 2n ** 63n - 1n;
 
-/** A WAL position as `[high, low]`, or `null` for anything else. */
-function walPosition(token: string): [number, number] | null {
-	const match = WAL_POSITION.exec(token);
-	return match ? [parseInt(match[1]!, 16), parseInt(match[2]!, 16)] : null;
+/** A token as `[epoch, position]`, compared in that order, or `null` for anything else. */
+type Order = [bigint, bigint];
+
+function tokenOrder(token: string): Order | null {
+	const match = TOKEN.exec(token);
+	if (!match) return null;
+	const epoch = BigInt(match[1] ?? '1');
+	if (epoch > MAX_EPOCH) return null;
+	return [epoch, (BigInt(`0x${match[2]!}`) << 32n) | BigInt(`0x${match[3]!}`)];
 }
 
 /**
- * The greatest consistency token seen, kept per `ApiFetch` (one per tab). Responses can arrive out
- * of order, and an older token would weaken the next read, so only a later position replaces it.
+ * The latest consistency token seen, kept per `ApiFetch` (one per tab). Responses can arrive out
+ * of order, and an older token would weaken the next read, so only a later one replaces it: a
+ * later placement epoch (the tenant moved; positions of different shards do not compare), or a
+ * later position on the same placement. Tokens are echoed as received.
  */
 export class ConsistencyToken {
 	#token: string | null = null;
-	#position: [number, number] | null = null;
+	#order: Order | null = null;
 
 	get current(): string | null {
 		return this.#token;
@@ -56,18 +66,18 @@ export class ConsistencyToken {
 		if (token !== null) this.offer(token);
 	}
 
-	/** Keeps `token` if it is a later position than the current one; ignores anything else. */
+	/** Keeps `token` if it is later than the current one; ignores anything else. */
 	offer(token: string): void {
-		const position = walPosition(token);
-		if (position === null || !this.#isLater(position)) return;
+		const order = tokenOrder(token);
+		if (order === null || !this.#isLater(order)) return;
 		this.#token = token;
-		this.#position = position;
+		this.#order = order;
 	}
 
-	#isLater([high, low]: [number, number]): boolean {
-		if (this.#position === null) return true;
-		const [currentHigh, currentLow] = this.#position;
-		return high > currentHigh || (high === currentHigh && low > currentLow);
+	#isLater([epoch, position]: Order): boolean {
+		if (this.#order === null) return true;
+		const [currentEpoch, currentPosition] = this.#order;
+		return epoch > currentEpoch || (epoch === currentEpoch && position > currentPosition);
 	}
 }
 

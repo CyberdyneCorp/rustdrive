@@ -190,6 +190,7 @@ impl ArweaveArchiveRepo for PgTx {
         Ok(done.rows_affected() == 1)
     }
 
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
     async fn orphaned(
         &mut self,
         before: Timestamp,
@@ -202,6 +203,7 @@ impl ArweaveArchiveRepo for PgTx {
                       a.failed_reason, a.created_at, a.submitted_at, a.updated_at
                FROM arweave_archives a
                WHERE a.state IN ('pending', 'submitted') AND a.updated_at < $1
+                 AND a.tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
                  AND NOT EXISTS (
                      SELECT 1 FROM jobs j
                      WHERE j.tenant_id = a.tenant_id

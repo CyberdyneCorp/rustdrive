@@ -13,6 +13,8 @@ name: Read replicas
 #   replica, a tokenless client reads the replica, and without a replica nothing changes;
 # - rustdrive-postgres/audit_verify: the audit.verify singleton reads the chains on the lagging
 #   replica, with the primary deciding while the replica is behind (task 1.9).
+# - rustdrive/shards_runtime: a node serving shards s0 (with the two-second replica) and s1
+#   (without): each shard's tenants read their own writes (phase 8, task 4.4).
 
 on:
   pull_request:
@@ -92,6 +94,14 @@ jobs:
             rustdrive replica_reads \
             without_a_replica_nothing_changes \
             a_client_reads_its_own_writes_through_a_lagging_replica
+      - name: Per-shard replicas, two-second replica on s0 and none on s1 (phase-8 task 4.4)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_CONFORMANCE_ENDPOINT \
+            --require RUSTDRIVE_TEST_REPLICA_PRIMARY_URL \
+            --require RUSTDRIVE_TEST_REPLICA_URL \
+            rustdrive shards_runtime \
+            each_shard_reads_its_own_writes_with_a_delayed_replica_on_s0_only
       - name: audit.verify reads the chains on the two-second replica (task 1.9)
         run: |
           scripts/run_named_tests.sh \

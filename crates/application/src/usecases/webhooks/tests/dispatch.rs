@@ -242,3 +242,31 @@ async fn a_long_backlog_is_dispatched_in_batches_within_one_tick() {
     );
     assert_eq!(env.queued().await.len(), count);
 }
+
+/// Phase 8 (T5): the dispatcher is a drain task. It dispatches a `fenced` tenant's events, so
+/// they are delivered before the tenant moves, and passes over a tenant the shard does not
+/// hold (its events were dispatched where it was `active`).
+#[tokio::test]
+async fn a_fenced_tenant_is_dispatched_and_a_tenant_not_here_is_passed_over() {
+    use crate::fakes::FakeResidency;
+
+    let env = Env::new().await;
+    let (sub, _) = env.subscribe("alice", WebhookFilter::default()).await;
+    let tenant = env.world.tenant();
+    env.upload(&env.alice, &env.root, "a.txt", "text/plain")
+        .await;
+    let uow = &env.world.uow;
+    uow.set_residency(tenant, Some(FakeResidency::NotHere))
+        .await;
+    env.dispatch().await;
+    assert!(env.deliveries(&sub).await.is_empty(), "not here");
+    assert!(env.queued().await.is_empty(), "not here");
+
+    env.upload(&env.alice, &env.root, "b.txt", "text/plain")
+        .await;
+    uow.set_residency(tenant, Some(FakeResidency::Fenced)).await;
+    env.dispatch().await;
+    let delivered = env.deliveries(&sub).await;
+    assert!(!delivered.is_empty(), "fenced: the drain dispatches");
+    assert_eq!(env.queued().await.len(), delivered.len());
+}

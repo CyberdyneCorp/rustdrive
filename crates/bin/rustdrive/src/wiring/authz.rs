@@ -54,6 +54,15 @@ pub fn authz(
     select(Arc::new(PgAuthz::new(db)), uow, graph)
 }
 
+/// [`authz`] for one tenant: the membership rows are read through the tenant's unit of work
+/// too, so every decision passes the tenant gate on the tenant's shard (phase 8, T5).
+pub fn tenant_authz(
+    uow: Arc<dyn UnitOfWork>,
+    graph: Option<Arc<dyn RebacPort>>,
+) -> Arc<dyn AuthzPort> {
+    select(Arc::new(PgAuthz::over(uow.clone())), uow, graph)
+}
+
 fn select(
     memberships: Arc<dyn AuthzPort>,
     uow: Arc<dyn UnitOfWork>,

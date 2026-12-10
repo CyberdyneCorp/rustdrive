@@ -98,13 +98,18 @@ impl Dispatcher {
         Ok(end == up_to)
     }
 
-    /// Inserts the deliveries of `tenant`'s events in `window`.
+    /// Inserts the deliveries of `tenant`'s events in `window`, unless the shard does not hold
+    /// the tenant: the dispatcher is a drain task, so it passes the tenant gate while the tenant
+    /// is `fenced` (phase 8, T5), and a tenant that moved away was dispatched before it left.
     async fn dispatch_tenant(
         &self,
         tx: &mut dyn Tx,
         tenant: TenantId,
         window: Window,
     ) -> Result<(), AppError> {
+        if !tx.gate_tenant(tenant, true).await? {
+            return Ok(());
+        }
         let subscriptions = tx.webhooks().active(tenant).await?;
         if subscriptions.is_empty() {
             return Ok(());

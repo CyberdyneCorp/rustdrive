@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use async_trait::async_trait;
 use rustdrive_domain::{
     Blob, BlobId, FileRequest, JobId, LinkGone, NewNode, Node, NodeKind, NodeName, Rate, ReceiptId,
-    RequestUpload, Timestamp, UploadRefused, UploadTarget, Version,
+    RequestUpload, TenantId, Timestamp, UploadRefused, UploadTarget, Version,
 };
 
 use super::TOKEN_BYTES;
@@ -44,6 +44,8 @@ pub struct RequestUploadCmd {
     /// The client's `Content-Type`: believed only for text without a signature.
     pub declared_type: Option<String>,
     pub body: ByteStream,
+    /// The tenant the catalog routed the token to; see [`super::open_request`].
+    pub routed_to: Option<TenantId>,
 }
 
 impl std::fmt::Debug for RequestUploadCmd {
@@ -78,10 +80,8 @@ pub async fn upload_to_request(
     cmd: RequestUploadCmd,
 ) -> Result<RequestUpload, AppError> {
     let settings = &s.settings.file_requests;
-    let per_client = RateKey::new("request.upload.client", client_key(cmd.client_ip));
-    let rate = Rate::per_minute(settings.uploads_per_minute);
-    s.rate_limiter.require(&per_client, rate).await?;
-    let request = resolve(s, caller, &cmd.secret).await?;
+    require_client_rate(s, cmd.client_ip).await?;
+    let request = resolve(s, caller, &cmd.secret, cmd.routed_to).await?;
     let per_request = RateKey::new("request.upload.request", request.id.to_string());
     let rate = Rate::per_minute(settings.request_uploads_per_minute);
     s.rate_limiter.require(&per_request, rate).await?;
@@ -111,6 +111,23 @@ pub async fn upload_to_request(
     // Best effort: an object left behind is deleted by blob reconciliation.
     let _ = s.blobs.delete(&file.staged.key).await;
     outcome
+}
+
+/// The answer to an upload with a token no tenant holds in the catalog (phase 8, T7): the 404
+/// of an unknown token, after the per-client limit every upload passes first. `s` may be any
+/// shard's services: it reads no tenant's rows.
+pub async fn unknown_request_upload(s: &Services, client_ip: Option<IpAddr>) -> AppError {
+    match require_client_rate(s, client_ip).await {
+        Ok(()) => AppError::not_found(),
+        Err(limited) => limited,
+    }
+}
+
+/// 429 past the per-client upload limit.
+async fn require_client_rate(s: &Services, client_ip: Option<IpAddr>) -> Result<(), AppError> {
+    let per_client = RateKey::new("request.upload.client", client_key(client_ip));
+    let rate = Rate::per_minute(s.settings.file_requests.uploads_per_minute);
+    s.rate_limiter.require(&per_client, rate).await
 }
 
 /// The per-client rate-limit key: an IPv4 address, or the /64 network of an IPv6 one, since

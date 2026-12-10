@@ -9,6 +9,13 @@
 //! (`migrations/1104_audit_pending_tenant.sql`). Events a move imported (`moved_in`) are never
 //! queued: the source shard chained them before the move. The other reads work with the API
 //! role too.
+//!
+//! The writer is a drain task (phase 8, T5, `residency.rs`): it chains and signs the tenants
+//! `active` or `fenced` on this shard, and its append and checkpoint pass the tenant gate with
+//! `allow_fenced`, so a fenced tenant's chain is completed before its move copies it and a
+//! tenant this shard no longer holds (or does not hold yet) is never written.
+
+use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use rustdrive_application::AppError;
@@ -23,6 +30,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::error::db_err;
+use crate::residency::gate_tenant;
 use crate::{Database, ReplicaPool};
 
 /// The audit tables over their own pool.
@@ -162,6 +170,8 @@ impl AuditLog for PgAuditLog {
                       e.at
                FROM audit_pending p
                JOIN events e ON e.tenant_id = p.tenant_id AND e.seq = p.event_seq
+               WHERE p.tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                     WHERE state IN ('active', 'fenced'))
                ORDER BY p.event_seq, p.tenant_id
                LIMIT $1"#,
             i64::from(limit),
@@ -189,6 +199,10 @@ impl AuditLog for PgAuditLog {
 
     async fn append(&self, entries: &[AuditEntry]) -> Result<(), AppError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let gated: BTreeSet<TenantId> = entries.iter().map(|e| e.tenant).collect();
+        for tenant in gated {
+            gate_tenant(&mut tx, tenant, true).await?;
+        }
         for e in entries {
             sqlx::query!(
                 "INSERT INTO audit_log (tenant_id, seq, event_seq, prev_hash, entry_hash,
@@ -266,6 +280,8 @@ impl AuditLog for PgAuditLog {
     }
 
     async fn add_checkpoint(&self, c: &Checkpoint) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        gate_tenant(&mut tx, c.tenant, true).await?;
         sqlx::query!(
             "INSERT INTO audit_checkpoints (tenant_id, seq, entry_hash, signature, kms_key_id, at)
              VALUES ($1, $2, $3, $4, $5, $6)",
@@ -276,10 +292,10 @@ impl AuditLog for PgAuditLog {
             c.kms_key_id,
             c.at,
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(append_err)?;
-        Ok(())
+        tx.commit().await.map_err(append_err)
     }
 
     async fn unsigned_heads(&self) -> Result<Vec<UnsignedHead>, AppError> {
@@ -298,7 +314,9 @@ impl AuditLog for PgAuditLog {
                ) signed ON true
                JOIN audit_log oldest
                  ON oldest.tenant_id = t.id AND oldest.seq = COALESCE(signed.seq, 0) + 1
-               WHERE head.seq > COALESCE(signed.seq, 0)"#,
+               WHERE head.seq > COALESCE(signed.seq, 0)
+                 AND t.id IN (SELECT tenant_id FROM tenant_residency
+                              WHERE state IN ('active', 'fenced'))"#,
         )
         .fetch_all(&self.pool)
         .await
