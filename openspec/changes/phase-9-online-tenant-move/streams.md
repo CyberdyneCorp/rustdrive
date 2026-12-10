@@ -62,7 +62,7 @@ Each gap names the decision (section 0.2) that resolves it.
 
 ## 1. Open questions for the product owner
 
-Each has a recommended answer; the decisions above assume it, so work can start before the owner answers.
+Each has a recommended answer; the decisions above assume it. **The product owner accepted all twelve recommended answers on 2026-12-09.**
 
 1. **Native subscription or a mover-streamed copy?** Recommended: **native subscription** (L1). It reuses PostgreSQL's copy, decoding and apply, survives mover failover, and needs only SQL from us; its cost is a network path from each shard server to the others, which phase 8 already listed as a phase-9 prerequisite. A mover-streamed variant (exported snapshot, our own `pgoutput` apply) goes to the backlog for deployments that cannot open shard-to-shard paths; they keep the fenced move.
 2. **Default `--mode` of `rustdrive admin tenant move`?** Recommended: **`auto`**: online when the probe passes, otherwise the phase-8 fenced move when its estimate fits `move.max_fenced_seconds`, otherwise refuse with the missing prerequisites. Operators who want a guarantee pass `--mode online` or `--mode fenced`.
