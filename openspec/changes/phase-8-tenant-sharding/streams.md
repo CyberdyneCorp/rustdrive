@@ -152,6 +152,22 @@ Only **W1-CORE** edits these in phase 8, with append-only hunks where possible. 
 | **W2-SCALE** | `p8/w2-scale` | c | 8.3 | `loadtest/seed/**` (tenants on both shards), `loadtest/k6/lib/tenants.js`, `loadtest/chaos/{shard_down,move_under_load}.sh`, the phase-8 jobs of `.github/workflows/scale.yml`, `docs/ops/chaos.md` (phase-8 section) | One green nightly `scale.yml` with kind thresholds: during `shard_down` the `s0` tenants' 5xx stay within budget, `s1` tenants get `shard_unavailable` within 3 s, and recovery takes under 30 s after `s1` returns; during `move_under_load` (a seeded tenant moved `s0` → `s1` while the mixed scenario runs) every acknowledged upload downloads with its SHA-256, each webhook delivery arrives once, `audit verify` passes for every tenant, and the fenced time is reported | Merges after W2-DEPLOY and W2-MOVE-CORE. The move scenario's fence makes the moved tenant's writes 503: the client ledger counts those as retried, not lost |
 | **W2-MOVE-ONLINE** | `p9/…` (phase 9) | — | (phase 9; only joins phase 8 if open question 1 is answered "phase 8") | `postgres/src/moves/logical.rs` (publication with per-table row filters, subscription with `copy_data`, catch-up to the fence LSN, teardown), the `online` mode in `tenancy/moves/machine.rs` | An online move under load whose fence lasts under 10 s; an aborted online move drops its slot and publication; a destination outage during catch-up aborts without filling the source's disk (`max_slot_wal_keep_size`) | Needs `wal_level = logical`, a replication role and a network path between shard servers on every environment |
 
+**Handoffs from W2-PLACEMENT.** W2-PLACEMENT ships `Provisioner::through_catalog` and moves
+the rate limits and IPFS heartbeats to the catalog, but the binary still builds
+`Provisioner::new`, so a node provisions on its one shard. Task 2.2 is ticked only when these
+land:
+
+- **W2-RUNTIME**: wire `TenantRouter::new` and `Provisioner::through_catalog` over one shared
+  `DirectoryCache` in `wiring/mod.rs`, so placement runs in the binary, and extend
+  `tenancy_wiring.rs`'s two-process test to two shards. Build one process-wide `CatalogDb`
+  and pass it to `services()`, the worker's heartbeat and readiness. Today each `services()`
+  call and `run_worker` open their own lazy catalog pool. Count that pool in the connection
+  budget sizing test. The interim `catalog` probe, registered in `runtime.rs` only when
+  `database.catalog.url` is set, gives way to the T13 `catalog` and `shard:<id>` probes.
+- **W2-OPS**: `catalog init` back-fills a placement for every tenant created before the
+  catalog, using the shard row's `short_id`, before any node routes through the catalog.
+  Otherwise the first request of a legacy organization would place a second tenant.
+
 ### 2.6 Wave 3: exit gate (1 stream)
 
 | Stream | Branch | Tasks | Owns exclusively | Verify |
