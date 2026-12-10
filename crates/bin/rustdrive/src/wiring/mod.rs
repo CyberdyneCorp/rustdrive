@@ -40,11 +40,12 @@ use std::sync::Arc;
 use rustdrive_application::Services;
 use rustdrive_application::content::ContentKeys;
 use rustdrive_application::metadata_schemas::JsonSchemaValidator;
-use rustdrive_application::ports::BlobStore;
+use rustdrive_application::outbox::{DeliveryTiming, Relationships};
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
-use rustdrive_application::tenancy::{ShardServices, TenantRouter};
+use rustdrive_application::ports::{BlobStore, RebacPort};
+use rustdrive_application::tenancy::{ShardServices, TenantPorts, TenantRouter};
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_domain::shard::ShardId;
 use rustdrive_http::AppState;
@@ -89,9 +90,36 @@ pub fn shard_services(
     db: &Database,
     blobs: Arc<dyn BlobStore>,
 ) -> anyhow::Result<ShardServices> {
-    let services = services(config, db, blobs)?;
+    let graph = authz::graph(config, db)?;
+    let services = services_over(config, db, blobs, graph.clone());
     let binding = PgUnitOfWork::new(db).with_bus(event_bus::event_bus(db));
-    Ok(ShardServices::new(id, services, Arc::new(binding)))
+    let ports = GatedPorts {
+        db: db.clone(),
+        graph,
+        timing: outbox::timing(config),
+    };
+    Ok(ShardServices::new(id, services, Arc::new(binding)).with_ports(Arc::new(ports)))
+}
+
+/// Rebuilds the ports that read or write through a unit of work over each tenant's gated one
+/// (phase 8, T5): the authorization port's node and drive reads and the relationship writes'
+/// outbox claims, sharing the shard's graph and decision cache.
+#[derive(Debug)]
+struct GatedPorts {
+    db: Database,
+    graph: Option<Arc<dyn RebacPort>>,
+    timing: DeliveryTiming,
+}
+
+impl TenantPorts for GatedPorts {
+    fn rebind(&self, services: &mut Services) {
+        let uow = services.uow.clone();
+        services.authz = authz::authz(&self.db, uow.clone(), self.graph.clone());
+        services.relationships = match &self.graph {
+            Some(graph) => Relationships::new(graph.clone(), uow, self.timing),
+            None => Relationships::without_graph(uow),
+        };
+    }
 }
 
 /// The tenant router of a node that serves `db` only (the s3, dav and mcp roles).
@@ -112,10 +140,20 @@ pub fn services(
     db: &Database,
     blobs: Arc<dyn BlobStore>,
 ) -> anyhow::Result<Services> {
+    let graph = authz::graph(config, db)?;
+    Ok(services_over(config, db, blobs, graph))
+}
+
+/// [`services`] checking and writing relationships through `graph`.
+fn services_over(
+    config: &Config,
+    db: &Database,
+    blobs: Arc<dyn BlobStore>,
+    graph: Option<Arc<dyn RebacPort>>,
+) -> Services {
     let kms = kms::kms(config);
     let uow = postgres::unit_of_work(db);
-    let graph = authz::graph(config, db)?;
-    Ok(Services {
+    Services {
         authz: authz::authz(db, uow.clone(), graph.clone()),
         uow,
         blobs,
@@ -130,7 +168,7 @@ pub fn services(
         search: postgres::search_index(db),
         schemas: Arc::new(JsonSchemaValidator::new()),
         settings: config.app_settings(),
-    })
+    }
 }
 
 /// The 503 the placeholders answer with when their settings are unusable.

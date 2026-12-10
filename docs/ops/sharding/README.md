@@ -86,16 +86,23 @@ Every shard records the tenants it holds in `tenant_residency` (migration 1105):
 away: rows inert until purged). The table is back-filled `active` for every existing tenant, and
 a tenant created on the shard becomes `active` there.
 
-The shard provides the gate as SQL functions (1106). Once the unit of work calls it
-(W2-GATE), every tenant-bound transaction enters the tenant first
-(`rustdrive_enter_tenant`); in this build no transaction calls it yet, so residency is
-recorded but not enforced:
+The shard provides the gate as SQL functions (1106), and every transaction of a request enters
+the tenant first: the unit of work sends `rustdrive_enter_tenant(tenant, epoch)` with its
+`BEGIN` in one round trip, as do the authorization port's reads and the relationship writes'
+outbox claims. Replica reads enter the gate on the replica; a replica that has not replayed the
+tenant's residency yet sends the read to the primary. Work that is not a request (provisioning,
+credential and token lookups by key, worker runtimes) runs shard-wide and is not gated here:
 
 | Residency | Outcome |
 | --- | --- |
 | `active` at the caller's placement epoch or a later one | The transaction runs; `rustdrive.tenant` is set for it |
 | `fenced` | Reads run; the first write fails, and the client gets 503 `tenant_moving` |
-| `importing`, `departed`, no row, or an earlier epoch | Refused (`tenant_not_here`); a client sees 503 `shard_unavailable`. With W2-GATE the router re-reads the placement and retries once on the right shard first |
+| `importing`, `departed`, no row, or an earlier epoch | Refused (`tenant_not_here`, before anything ran). With a catalog the router drops the cached placement, reads it again and begins once more on the shard it names (`rustdrive_routing_retries_total`); the request's later transactions go there directly. A second refusal reaches the client as 503 `shard_unavailable` |
+
+A node routing through the catalog also stops sending work to a shard that keeps failing: after
+three consecutive connection failures the shard's tenants get 503 `shard_unavailable` at once
+for 5 s, then the next transaction tries the shard again (and a failure starts another 5 s).
+Requests of other shards' tenants are not affected.
 
 The check takes the tenant's gate lock in shared mode (advisory namespace `0x52440005`), so a
 tenant's transactions never wait on each other; a move's fence takes it exclusively for the
@@ -107,9 +114,14 @@ deleted only by the shard where their tenant is `active`.
 
 Each shard database also carries its identity in `schema_meta` (`shard_id`,
 `installation_id`, written once by `rustdrive admin shard add` or `catalog init` through
-`rustdrive_claim_shard_identity`, migration 1107). With the per-shard runtimes (W2-RUNTIME) a
-node compares it with its configuration at connect and never routes to a database that is
-another shard; this build does not check it yet.
+`rustdrive_claim_shard_identity`, migration 1107). A shard pool built with its expected
+identity (the per-shard runtimes, W2-RUNTIME) reads it on every new connection and closes a
+connection to a database that is another shard, or that claimed no identity: that shard's
+transactions fail with 503 `shard_unavailable`, nothing is read or written through the URL, and
+its readiness probe names both identities, for example `shard identity mismatch: expected
+shard s1 of installation …, found shard s0 of installation …`. The probe checks again on its own
+connection, so the shard is used as soon as its identity is right. The single-database form
+checks no identity.
 
 ## Errors clients see
 
