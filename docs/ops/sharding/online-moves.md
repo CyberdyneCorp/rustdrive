@@ -71,10 +71,115 @@ only) for the move's duration; it is never logged and never written to the catal
 
 ## Replication
 
-Filled by W2-LOGICAL: the publication's definition and its check against the manifest, the
-subscription's options, progress and lag, teardown, and
-`rustdrive admin shard check-replication`.
+The mover drives replication through `PgTenantReplicator`
+(`crates/adapters/postgres/src/moves/logical/`), over each shard's `move_admin_url`. Every
+object of a move is named `rd_move_<move id, 32 hex>`: the publication on the source, the
+subscription on the destination and the subscription's slot on the source. Table-sync slots are
+named by PostgreSQL, `pg_<subscription oid>_sync_<relid>_<system id>`; each shard records the
+subscription's OID in its `move_replication` row, so the source can find and drop them.
 
+**Publication** (source). Generated from the move manifest, never written by hand:
+
+```sql
+CREATE PUBLICATION rd_move_<id> FOR TABLE
+  ONLY public.tenants WHERE (id = '<tenant>'),
+  ONLY public.tenant_keks WHERE (tenant_id = '<tenant>'),
+  …                                     -- every copied table of the manifest
+  ONLY public.move_markers WHERE (tenant_id = '<tenant>')
+WITH (publish = 'insert, update, delete');
+```
+
+Published: the tables the manifest copies verbatim (`copy`, `copy_events`, `copy_audit`,
+`copy_identity`: 56 tables) and `move_markers`. Not published: `relationship_outbox` and
+`audit_pending` (drained under the fence), `blob_orphan_sightings` (shard-local) and every
+table without a tenant (`none`). `truncate` is never published: row filters do not apply to it,
+so a replicated `TRUNCATE` would empty the table for every tenant of the destination.
+
+Before anything subscribes, the mover reads the publication back from `pg_publication`,
+`pg_publication_rel` and `pg_publication_namespace` and refuses the move (409) naming each
+difference: a missing or extra table, another row filter, a column list, `truncate` or another
+operation published, `FOR ALL TABLES` or a published schema. It also refuses when the
+destination already holds a row of the tenant in any published table.
+
+**Subscription** (destination), created only after that check:
+
+```sql
+CREATE SUBSCRIPTION rd_move_<id> CONNECTION '<source replication_url>' PUBLICATION rd_move_<id>
+WITH (copy_data = true, binary = true, streaming = parallel, origin = none,
+      disable_on_error = true, synchronous_commit = off);
+```
+
+`failover = true` is added where the sources' standbys synchronize slots (PostgreSQL 17 or
+later). `start` is idempotent: a resumed `preparing` finds the records, the publication and the
+subscription the first run made. The records go into `move_replication` on both shards under
+the shared schema lock, so a running `rustdrive migrate` makes them wait. The connection string
+is passed as a literal on a connection without statement logging; errors name the step and the
+SQLSTATE, never the statement or the server's message.
+
+**Progress**, read on every poll and exported as metrics (labelled with the source shard, never
+the tenant):
+
+| Reported | Read from | Metric |
+| --- | --- | --- |
+| Each published table's sync state (`init`, `data`, `finished`, `sync`, `ready`) | `pg_subscription_rel` (destination) | `rustdrive_tenant_move_sync_tables{state}` |
+| Subscription enabled | `pg_subscription.subenabled` (destination) | — |
+| Lag in bytes: source WAL the subscription has not confirmed | `pg_current_wal_lsn() - confirmed_flush_lsn` of the main slot (source) | `rustdrive_tenant_move_replication_lag_bytes{shard}` |
+| Lag in seconds | the walsender's `flush_lag` (`pg_stat_replication`, source; needs `pg_read_all_stats` for the mover's role, otherwise unreported) | `rustdrive_tenant_move_replication_lag_seconds{shard}` |
+| Retained WAL of the main and table-sync slots, and the limit | oldest `restart_lsn`; `max_slot_wal_keep_size` (source) | `rustdrive_tenant_move_retained_wal_bytes{shard}` |
+| A slot invalidated (`wal_status = lost`), or the main slot gone | `pg_replication_slots` (source) | — (the move aborts) |
+| Apply errors, sync errors, conflicts (PostgreSQL 18) | `pg_stat_subscription_stats` (destination) | `rustdrive_tenant_move_apply_errors_total{shard,kind}` |
+
+**Final position** (L8). `emit_marker` inserts the move's `move_markers` row and calls
+`pg_logical_emit_message(true, 'rustdrive.move', '<move id>')` in one source transaction and
+returns the message's position; the row is what makes the transaction reach the subscription.
+`applied_through` compares that position with the destination's replication origin progress
+(`pg_replication_origin_progress('pg_<oid>', true)`, flushed applies only): once it is reached,
+every earlier change of the tenant is on the destination. A disabled subscription never reaches
+it. `start_tracking` turns on the destination's applied-key log (`move_applied_keys`), read
+back by verification pass 2; `disable` and `enable` stop and resume the apply.
+
+**Teardown**, per side, idempotent, working with the other shard down:
+
+- destination: `ALTER SUBSCRIPTION … DISABLE`, `SET (slot_name = NONE)`, `DROP SUBSCRIPTION`
+  (detached, it needs no connection to the source), then the move's applied keys, markers and
+  `move_replication` row;
+- source: terminate the walsenders holding the move's slots, drop the main slot and every
+  table-sync slot of the recorded subscription (retried while a subscriber takes them back; 503
+  if it keeps doing so), `DROP PUBLICATION`, then the markers (after the publication, so their
+  deletion does not replicate) and the `move_replication` row.
+
+A shard that cannot be reached answers 503 `shard_unavailable`; teardown is retried until each
+side is done. `list_objects` lists a shard's `rd_move_%` publications, subscriptions and slots,
+its table-sync slots (tied to a move through the recorded OID) and its records: the replication
+janitor's work list.
+
+**Privileges of `move_admin_url`.** On a source: owner of the published tables (to create the
+publication), `REPLICATION` (to drop slots) and the right to terminate the replication role's
+walsenders (`pg_signal_backend`). On a destination: `pg_create_subscription`, `CREATE` on the
+database and `EXECUTE` on `pg_replication_origin_progress(text, boolean)` (granted to superusers
+only by default). The schema owner `rustdrive migrate` uses is a natural choice; a superuser
+works too.
+
+**Prerequisites probe.** `TenantReplicator::probe` checks, without changing anything:
+
+| Item | Shard | Passes when |
+| --- | --- | --- |
+| `server_version` | both | PostgreSQL 16 or later |
+| `wal_level` | source | `logical` |
+| `max_replication_slots`, `max_wal_senders` | source | at least 1 + the destination's `max_sync_workers_per_subscription` free |
+| `max_slot_wal_keep_size` | source | greater than 0 (`-1`, unbounded, and `0`, which keeps no WAL, are refused) |
+| `rustdrive_replication role` | source | exists with `LOGIN REPLICATION`, not a superuser |
+| `rustdrive_replication grants` | source | `SELECT` on all 57 published tables (`SELECT rustdrive_grant_replication();`) |
+| `replication_url` | source | `database.shards.<id>.replication_url` configured |
+| `sslmode` | source | exactly one `sslmode`, `verify-full` (or `move.online.allow_insecure_transport`) |
+| `max_logical_replication_workers` | destination | at least 1 + `max_sync_workers_per_subscription` free |
+| `create subscription` | destination | the three destination privileges above |
+
+Each finding carries what was found (a setting or a count, never a connection string); a
+shard that cannot be reached is 503, never a pass. `rustdrive admin shard check-replication
+<from> <to>` prints this report (its command is added with the online steps, W2-ONLINE).
+Reachability between the servers is proven only by creating the subscription; a connection
+error there aborts the move cleanly.
 ## Runbooks
 
 Filled by W2-SAFETY: lag above the fence threshold, retained WAL near the limit, orphaned
