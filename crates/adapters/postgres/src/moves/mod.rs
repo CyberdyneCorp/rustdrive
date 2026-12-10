@@ -6,6 +6,7 @@
 //!   `COPY`, explicit column lists and `rustdrive.tenant_import = on`.
 //! - `checksum`: row count and order-independent digest of a tenant's rows of one table.
 //! - `sequences`: the destination's sequences advanced past every copied value.
+//! - [`logical`]: the replication plane of an online move (phase 9), [`PgTenantReplicator`].
 //! - `purge`: a departed tenant's rows deleted in batches, children first; never the blob
 //!   store, which this adapter cannot even reach.
 //!
@@ -16,6 +17,7 @@
 
 mod checksum;
 mod copy;
+pub mod logical;
 pub mod manifest;
 mod purge;
 mod sequences;
@@ -34,6 +36,8 @@ use rustdrive_domain::shard::ShardId;
 use sqlx::{PgConnection, PgPool};
 
 use crate::error::redact;
+
+pub use logical::{PgTenantReplicator, ReplicationShard, ReplicatorSettings};
 
 /// One shard as the mover reaches it.
 #[derive(Debug, Clone)]

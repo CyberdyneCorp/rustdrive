@@ -35,7 +35,7 @@ impl fmt::Display for MoveId {
 }
 
 /// The steps of a move (T16, L7): defined in the domain with the move modes.
-pub use rustdrive_domain::shard::{MoveMode, MoveStep};
+pub use rustdrive_domain::shard::{MoveMode, MoveModeRequest, MoveStep, VerifyMode};
 
 /// One move as the catalog records it.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,8 +46,10 @@ pub struct TenantMove {
     pub to: ShardId,
     /// The placement epoch on the source; the destination holds the tenant at the next one.
     pub from_epoch: PlacementEpoch,
-    /// Fenced or online (L7); this build runs fenced moves only.
+    /// Fenced or online (L7).
     pub mode: MoveMode,
+    /// How an online move verifies under the fence (L15); `full` for a fenced move.
+    pub verify_mode: VerifyMode,
     pub step: MoveStep,
     /// Started with `--force`: the fenced-time budget does not apply.
     pub force: bool,
@@ -56,6 +58,11 @@ pub struct TenantMove {
     pub fenced_at: Option<Timestamp>,
     /// Per-table counts and checksums and the audit heads, from the `verifying` step.
     pub verification: Option<Value>,
+    /// An online move's replication state (object names, subscription OID, marker position,
+    /// what its steps remember across nodes); `None` for a fenced move.
+    pub replication: Option<Value>,
+    /// How many times an online move fenced the tenant (or tried to, L16).
+    pub fence_attempts: u32,
     /// Why the move aborted (or is aborting).
     pub error: Option<String>,
     /// An abort was requested (by an operator or a failed step) and runs at the next step.
@@ -86,6 +93,8 @@ pub struct NewMove {
     pub from: ShardId,
     pub to: ShardId,
     pub from_epoch: PlacementEpoch,
+    pub mode: MoveMode,
+    pub verify_mode: VerifyMode,
     pub force: bool,
     pub estimate_seconds: u64,
     pub started_by: String,
@@ -95,10 +104,16 @@ pub struct NewMove {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StepChange {
     pub step: Option<MoveStep>,
-    /// Set once, by `fencing`; later values are ignored.
+    /// Set by `fencing`; later values are ignored until an unfence clears it.
     pub fenced_at: Option<Timestamp>,
     pub verification: Option<Value>,
     pub run_after: Option<Timestamp>,
+    /// Replaces the online move's replication state.
+    pub replication: Option<Value>,
+    /// Replaces the fence attempts count.
+    pub fence_attempts: Option<u32>,
+    /// The online move gave the tenant its writes back (L16): clears `fenced_at`.
+    pub unfenced: bool,
 }
 
 impl StepChange {
@@ -167,6 +182,9 @@ pub trait MoveStore: Send + Sync + fmt::Debug {
 
     /// Unfinished moves by step, for `rustdrive_tenant_moves{state}`.
     async fn unfinished(&self) -> Result<Vec<(MoveStep, u64)>, AppError>;
+
+    /// Every unfinished move, oldest first (the online concurrency limits, L14).
+    async fn running(&self) -> Result<Vec<TenantMove>, AppError>;
 
     /// Points the placement of `m`'s tenant at `shard` with `epoch` and `state`, notifying the
     /// routing caches, in one transaction that also holds `m`'s row: only while `owner` holds

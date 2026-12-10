@@ -1,7 +1,10 @@
 # Moving a tenant
 
 A tenant (one organization) moves from its shard to another with
-`rustdrive admin tenant move`. The move is **fenced**: from the fence to the cut-over the
+`rustdrive admin tenant move`, **online** or **fenced** ([Modes](#modes)). This page describes
+the fenced move; the [online move](online-moves.md) streams the rows with logical replication
+before a fence of a few seconds and shares its checks, cut-over, aborts and commands. In a
+fenced move, from the fence to the cut-over the
 tenant's reads keep working and the source shard refuses its writes (`tenant_moving`; see
 [In this build](#in-this-build) for the HTTP answer). Other tenants of both shards are not
 affected. Event numbers, the audit chain and its anchors,
@@ -11,8 +14,10 @@ Design: decision T16 of the [phase-8 design](../../../openspec/changes/phase-8-t
 ## Commands
 
 ```sh
-rustdrive admin tenant move --org acme --to s1           # check, record and run the move
-rustdrive admin tenant move --org acme --to s1 --force   # also when over the fence budget
+rustdrive admin tenant move --org acme --to s1           # check, record and run the move (--mode auto)
+rustdrive admin tenant move --org acme --to s1 --mode online --verify full
+rustdrive admin tenant move --org acme --to s1 --mode fenced --force   # also when over the fence budget
+rustdrive admin shard check-replication s0 s1            # an online move's prerequisites
 rustdrive admin tenant move-status --org acme            # the current or last move
 rustdrive admin tenant move-abort --org acme             # accepted until cutting_over
 ```
@@ -43,6 +48,62 @@ A move is refused before anything changes when:
 - the tenant has an unfinished move (one move per tenant at a time);
 - the estimated fenced time (the tenant's rows at 20,000 rows/s, three passes: copy, checksum
   on each side) exceeds `move.max_fenced_seconds` and `--force` is not given.
+
+## Modes
+
+`--mode` chooses how the rows get across (decision L13):
+
+| Mode | What it does |
+|---|---|
+| `auto` (default) | Runs the prerequisites probe (`rustdrive admin shard check-replication <from> <to>`): online when every prerequisite holds, else fenced when the fenced estimate fits `move.max_fenced_seconds` (or `--force` is given), else refuses naming the missing prerequisites and the budget |
+| `online` | Online, or refused (409) naming each missing prerequisite with its shard and what the probe found |
+| `fenced` | The fenced move described here, whatever the probe says |
+
+A probe that cannot reach a shard fails the command (503); it never falls back. An online move
+checks the prerequisites again when it starts running, and aborts naming them if one went
+missing meanwhile.
+
+`--verify` chooses what an online move checks under its fence: `full` runs this page's
+checksum of every table; `incremental` compares row counts (and, once verification passes 2
+and 3 land, the rows changed since the pre-fence check, with a full checksum after
+cut-over). Without `--verify`, a tenant whose full checksum takes under a second (fewer than
+about 6,600 rows) is verified in full, a larger one incrementally. `--verify full` is refused
+(409) when the fenced estimate of the tenant exceeds `move.online.max_fence_seconds`: the fence
+never outlasts it, so such a check could never finish. A fenced move always verifies in full;
+`--verify incremental` is refused with `--mode fenced`, and with `--mode auto` when the move
+would fall back to fenced.
+
+Under the fence every call (the drain check, the marker wait, the copies, the verification)
+runs within what is left of `move.online.max_fence_seconds`; when it runs out the call is
+cancelled and the tenant unfenced. Before the fence, a shard that cannot be reached makes the
+move wait (released, checked again later) until `move.online.max_sync_hours`, then abort. An
+abort tears the replication down on each shard as soon as that shard is reachable: the
+source's publication and slots go even while the destination is down, and the destination is
+purged once its subscription is gone.
+
+`move` stops following an online move once an abort was requested: it prints where the move
+stands and exits 1 (`move-status` follows it from there).
+
+The design's WAL estimate in `planned` (the source's WAL rate times the sync time against
+`move.online.max_retained_wal_fraction` of `max_slot_wal_keep_size`) is not checked yet: it
+needs the WAL rate from the replication adapter's probe. Until then a sync that retains too
+much WAL is aborted when the sampled retained WAL reaches that share.
+
+At most `move.online.max_per_source_shard` online moves run out of a shard and
+`move.online.max_per_destination_shard` into one (1 each by default; each subscription
+decodes the source's whole WAL). A move over a limit waits in `planned`, released, and starts
+when the older moves of those shards have dropped their replication; `move` follows it
+meanwhile. Fenced moves keep one move per tenant as their only limit.
+
+`move-status` shows the mode, the verification mode and, for an online move, how many times
+it fenced the tenant:
+
+```text
+move 01a25d38-b3d9-72c5-8792-b4bcf9c90bb7 of acme: s0 -> s1
+mode: online (verify incremental)
+step: cleanup_pending
+fence attempts: 1
+```
 
 ## Steps
 
@@ -97,13 +158,24 @@ The `tenants.mover` singleton goes on with the other moves meanwhile.
 | Metric | Meaning |
 |---|---|
 | `rustdrive_tenant_moves{state}` | Unfinished moves by step, set by the `tenants.mover` singleton |
-| `rustdrive_tenant_move_step_seconds{step}` | Time each finished step took |
-| `rustdrive_tenant_fenced_seconds` | Time from the fence to the cut-over (or the abort) |
+| `rustdrive_tenant_move_step_seconds{step, mode}` | Time each finished step took |
+| `rustdrive_tenant_fenced_seconds{mode}` | Time from the fence to the cut-over (or the abort; for an online move also to an unfence) |
+| `rustdrive_tenant_move_fence_attempts_total{result}` | Online fences by how they ended: `cut_over`, `unfenced`, `aborted` (also the last fence-lock attempt, never granted, that aborts the move) |
 
 Each step is logged (`tenant move step recorded`, with the move ID, tenant, shards and error),
 and an abort is logged at `WARN` with its reason.
 
 ## In this build
+
+Online moves replicate through `PgTenantReplicator`, over each shard's `move_admin_url` (its
+`url` when unset), reaching a source through its `replication_url`. A shard without
+`replication_url`, or failing any other prerequisite, fails the probe: `auto` moves its tenants
+fenced, `online` is refused, and `check-replication` exits 1 naming what is missing.
+Subscriptions are created without slot failover.
+
+`quiescing` sets `tenant_residency.claims_paused_at` on the source, but the PostgreSQL job
+claim query does not read it yet (phase 9 W2-SAFETY): until then the pause holds back no job,
+and the drain under the fence waits for jobs claimed after `quiescing`.
 
 The rows are copied by `PgTenantMover`, over each shard's `url` and its audit writer
 credential (`database.shards.<id>.audit_url`, else `url`). On a node with more than one shard,

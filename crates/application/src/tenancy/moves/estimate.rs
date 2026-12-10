@@ -23,14 +23,30 @@ pub(super) struct Plan<'a> {
     pub force: bool,
 }
 
-/// Checks `plan` and returns its estimated fenced time in seconds. 400 for a move to the
-/// tenant's own shard; 503 `unavailable` when this build cannot copy a tenant (an empty
-/// manifest); 409 naming the failed check otherwise.
+/// The tenant's size and the fenced time of moving it with the fenced copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Estimate {
+    /// The tenant's rows in the manifest's tables.
+    pub rows: u64,
+    /// The estimated fenced time in seconds ([`fenced_seconds`]).
+    pub seconds: u64,
+}
+
+impl Estimate {
+    /// The fenced copy (or a full verification) would take less than a second.
+    pub fn under_a_second(self) -> bool {
+        self.rows.saturating_mul(3) < ROWS_PER_SECOND
+    }
+}
+
+/// Checks `plan` and returns its estimate. 400 for a move to the tenant's own shard; 503
+/// `unavailable` when this build cannot copy a tenant (an empty manifest); 409 naming the
+/// failed check otherwise.
 pub(super) async fn check(
     deps: &MoveDeps,
     settings: &MoveSettings,
     plan: &Plan<'_>,
-) -> Result<u64, AppError> {
+) -> Result<Estimate, AppError> {
     if plan.from == plan.to {
         return Err(AppError::invalid("the tenant already lives on that shard"));
     }
@@ -55,7 +71,10 @@ pub(super) async fn check(
              move.max_fenced_seconds ({budget} s); move with --force in a maintenance window"
         )));
     }
-    Ok(estimate)
+    Ok(Estimate {
+        rows,
+        seconds: estimate,
+    })
 }
 
 /// The estimated fenced time of copying and verifying `rows` rows: each row is copied once
@@ -108,5 +127,16 @@ mod tests {
         assert_eq!(fenced_seconds(1), 1);
         assert_eq!(fenced_seconds(ROWS_PER_SECOND), 3);
         assert_eq!(fenced_seconds(u64::MAX), u64::MAX / ROWS_PER_SECOND + 1);
+    }
+
+    #[test]
+    fn under_a_second_means_the_full_check_fits() {
+        let estimate = |rows| Estimate {
+            rows,
+            seconds: fenced_seconds(rows),
+        };
+        assert!(estimate(0).under_a_second());
+        assert!(estimate(ROWS_PER_SECOND / 3 - 1).under_a_second());
+        assert!(!estimate(ROWS_PER_SECOND / 3 + 1).under_a_second());
     }
 }
