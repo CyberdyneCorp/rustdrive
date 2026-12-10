@@ -179,6 +179,8 @@ impl EventReader for PgTx {
         rows.into_iter().map(EventRow::into_event).collect()
     }
 
+    /// A drain task's read: tenants `active` or `fenced` on this shard, through the tenant gate
+    /// with `allow_fenced` (phase 8, T5; see `residency.rs`).
     async fn tenants_with_kinds(
         &mut self,
         after: EventSeq,
@@ -187,8 +189,12 @@ impl EventReader for PgTx {
     ) -> Result<Vec<TenantId>, AppError> {
         let kinds: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
         let tenants = sqlx::query_scalar!(
-            "SELECT DISTINCT tenant_id FROM events
-             WHERE seq > $1 AND seq <= $2 AND kind = ANY($3) AND NOT moved_in",
+            r#"SELECT w.tenant_id AS "tenant_id!" FROM (
+                   SELECT DISTINCT tenant_id FROM events
+                   WHERE seq > $1 AND seq <= $2 AND kind = ANY($3) AND NOT moved_in
+                     AND tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                       WHERE state IN ('active', 'fenced'))) w
+               WHERE rustdrive_gate_tenant(w.tenant_id, true)"#,
             after.0,
             up_to.0,
             &kinds as &[&str],
@@ -214,13 +220,18 @@ impl EventReader for PgTx {
     async fn purge_before(&mut self, before: Timestamp, limit: u32) -> Result<u64, AppError> {
         let done = sqlx::query!(
             r#"DELETE FROM events WHERE (tenant_id, seq) IN (
-                   SELECT e.tenant_id, e.seq FROM events e
-                   WHERE e.at < $1
-                     AND (NOT e.audited
-                          OR EXISTS (SELECT 1 FROM audit_log a
-                                     WHERE a.tenant_id = e.tenant_id AND a.event_seq = e.seq))
-                   ORDER BY e.at
-                   LIMIT $2)"#,
+                   SELECT p.tenant_id, p.seq FROM (
+                       SELECT e.tenant_id, e.seq FROM events e
+                       WHERE e.at < $1
+                         AND e.tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                             WHERE state = 'active')
+                         AND (NOT e.audited
+                              OR EXISTS (SELECT 1 FROM audit_log a
+                                         WHERE a.tenant_id = e.tenant_id
+                                           AND a.event_seq = e.seq))
+                       ORDER BY e.at
+                       LIMIT $2) p
+                   WHERE rustdrive_gate_tenant(p.tenant_id, false))"#,
             before,
             i64::from(limit),
         )

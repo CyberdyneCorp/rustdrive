@@ -374,6 +374,7 @@ impl UploadRepo for PgTx {
         Ok(())
     }
 
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
     async fn expired(&mut self, now: Timestamp, limit: u16) -> Result<Vec<Upload>, AppError> {
         let rows = sqlx::query_as!(
             UploadRow,
@@ -381,7 +382,9 @@ impl UploadRepo for PgTx {
                       length, "offset", staging_key, multipart_id, parts, wrapped_dek,
                       kek_version, cipher, sealed_state, state, created_at, updated_at,
                       expires_at
-               FROM uploads WHERE expires_at < $1
+               FROM uploads
+               WHERE expires_at < $1
+                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
                ORDER BY expires_at
                LIMIT $2"#,
             now,

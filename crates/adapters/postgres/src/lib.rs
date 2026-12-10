@@ -50,6 +50,8 @@ mod rebac_backfill;
 mod remote_pinning;
 // Phase 7.
 mod replica;
+// Phase 8.
+mod residency;
 mod s3_multipart;
 mod search;
 mod share_index;

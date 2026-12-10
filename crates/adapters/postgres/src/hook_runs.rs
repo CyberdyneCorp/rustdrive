@@ -148,15 +148,21 @@ impl HookRunRepo for PgTx {
         Ok(exists)
     }
 
+    /// Only tenants `active` on this shard, through the tenant gate (phase 8, T5; see
+    /// `residency.rs`).
     async fn delete_before(&mut self, before: Timestamp, limit: u32) -> Result<u64, AppError> {
         let deleted = sqlx::query!(
             "DELETE FROM hook_runs
              WHERE (tenant_id, id) IN (
-                 SELECT tenant_id, id FROM hook_runs
-                 WHERE created_at < $1
-                 ORDER BY created_at
-                 LIMIT $2
-                 FOR UPDATE SKIP LOCKED
+                 SELECT p.tenant_id, p.id FROM (
+                     SELECT tenant_id, id FROM hook_runs
+                     WHERE created_at < $1
+                       AND tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                         WHERE state = 'active')
+                     ORDER BY created_at
+                     LIMIT $2
+                     FOR UPDATE SKIP LOCKED) p
+                 WHERE rustdrive_gate_tenant(p.tenant_id, false)
              )",
             before,
             i64::from(limit),

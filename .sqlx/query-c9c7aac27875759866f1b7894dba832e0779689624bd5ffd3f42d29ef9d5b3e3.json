@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE jobs j\n               SET state = 'dead', last_error = 'lease expired on the last attempt',\n                   locked_by = NULL, locked_until = NULL, updated_at = $3\n               FROM unnest($1::text[], $2::int4[]) AS c (kind, max_attempts)\n               WHERE j.kind = c.kind AND j.state = 'running' AND j.locked_until < $3\n                 AND j.attempts >= LEAST(j.max_attempts, c.max_attempts)\n                 AND j.tenant_id IN (SELECT tenant_id FROM tenant_residency\n                                     WHERE state = 'active')\n                 AND rustdrive_gate_tenant(j.tenant_id, false)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int4Array",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c9c7aac27875759866f1b7894dba832e0779689624bd5ffd3f42d29ef9d5b3e3"
+}

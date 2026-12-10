@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT w.tenant_id AS \"tenant_id!\" FROM (\n                   SELECT DISTINCT tenant_id FROM events\n                   WHERE seq > $1 AND seq <= $2 AND kind = ANY($3) AND NOT moved_in\n                     AND tenant_id IN (SELECT tenant_id FROM tenant_residency\n                                       WHERE state IN ('active', 'fenced'))) w\n               WHERE rustdrive_gate_tenant(w.tenant_id, true)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tenant_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "tenant_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "278683101beb701d59a733e22416ba7478e4bc390134edd842a6de18a9aa7f14"
+}

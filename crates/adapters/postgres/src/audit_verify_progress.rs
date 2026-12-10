@@ -68,6 +68,7 @@ impl TryFrom<Row> for VerifyProgress {
 
 #[async_trait]
 impl AuditVerifyProgress for PgAuditVerifyProgress {
+    /// Only tenants `active` on this shard (phase 8, T5; see `residency.rs`).
     async fn all(&self) -> Result<Vec<VerifyProgress>, AppError> {
         let rows = sqlx::query_as!(
             Row,
@@ -80,6 +81,7 @@ impl AuditVerifyProgress for PgAuditVerifyProgress {
                       p.failure_reason AS "failure_reason?"
                FROM tenants t
                LEFT JOIN audit_verify_progress p ON p.tenant_id = t.id
+               WHERE t.id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')
                ORDER BY t.id"#,
         )
         .fetch_all(&self.pool)

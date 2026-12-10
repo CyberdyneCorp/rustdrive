@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM idempotency_keys\n               WHERE (tenant_id, actor_id, key) IN (\n                   SELECT p.tenant_id, p.actor_id, p.key FROM (\n                       SELECT tenant_id, actor_id, key FROM idempotency_keys\n                       WHERE expires_at <= $1\n                         AND tenant_id IN (SELECT tenant_id FROM tenant_residency\n                                           WHERE state = 'active')\n                       LIMIT $2\n                       FOR UPDATE SKIP LOCKED) p\n                   WHERE rustdrive_gate_tenant(p.tenant_id, false))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b4b9133c1dc36454e60efe5db5fa111b043228567a11a5094e221ddcf2f8eb6e"
+}

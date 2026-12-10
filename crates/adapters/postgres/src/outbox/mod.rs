@@ -13,6 +13,10 @@
 //!   claim gathers the overlapping pending entries in a materialized CTE keyed on the entry's
 //!   own `objects` only: with the ID or tenant range in the same scan, the planner prefers a
 //!   B-tree walk over the whole backlog.
+//! - Residency (phase 8, T5): the relay drains the tenants `active` or `fenced` on this shard
+//!   (a fenced tenant's pending entries must reach the graph before its move copies it), and its
+//!   lease passes the tenant gate with `allow_fenced`; the prune deletes only `active` tenants'
+//!   entries, through the gate.
 //!
 //! Times are the database's (`now()`), never the application clock's.
 
@@ -247,6 +251,8 @@ impl RelationshipOutbox for PgTx {
         row.map(Row::into_claim).transpose()
     }
 
+    /// A drain task's read: tenants `active` or `fenced` on this shard, through the tenant gate
+    /// with `allow_fenced` (phase 8, T5; see `residency.rs`).
     async fn claim_pending(
         &mut self,
         older_than: Duration,
@@ -258,7 +264,10 @@ impl RelationshipOutbox for PgTx {
             Row,
             r#"SELECT id, tenant_id, payload, state, attempts, last_error, created_at,
                       lease_token, lease_until, retry_at
-               FROM relationship_outbox WHERE state = 'pending'
+               FROM relationship_outbox
+               WHERE state = 'pending'
+                 AND tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                   WHERE state IN ('active', 'fenced'))
                ORDER BY id LIMIT $1 FOR UPDATE"#,
             window,
         )
@@ -277,7 +286,7 @@ impl RelationshipOutbox for PgTx {
             r#"UPDATE relationship_outbox
                SET lease_token = gen_random_uuid(),
                    lease_until = now() + $2::bigint * interval '1 millisecond'
-               WHERE id = ANY($1)
+               WHERE id = ANY($1) AND rustdrive_gate_tenant(tenant_id, true)
                RETURNING id, tenant_id, payload, state, attempts, last_error, created_at,
                          lease_token, lease_until, retry_at"#,
             &taken,
@@ -354,13 +363,19 @@ impl RelationshipOutbox for PgTx {
         Ok(done.rows_affected() == 1)
     }
 
+    /// Only tenants `active` on this shard, through the tenant gate (phase 8, T5; see
+    /// `residency.rs`).
     async fn prune(&mut self, older_than: Duration, limit: u32) -> Result<u64, AppError> {
         let done = sqlx::query!(
             r#"DELETE FROM relationship_outbox WHERE id IN (
-                   SELECT id FROM relationship_outbox
-                   WHERE state IN ('delivered', 'cancelled')
-                     AND created_at < now() - $1::bigint * interval '1 millisecond'
-                   ORDER BY created_at LIMIT $2)"#,
+                   SELECT p.id FROM (
+                       SELECT id, tenant_id FROM relationship_outbox
+                       WHERE state IN ('delivered', 'cancelled')
+                         AND created_at < now() - $1::bigint * interval '1 millisecond'
+                         AND tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                           WHERE state = 'active')
+                       ORDER BY created_at LIMIT $2) p
+                   WHERE rustdrive_gate_tenant(p.tenant_id, false))"#,
             millis(older_than),
             i64::from(limit),
         )

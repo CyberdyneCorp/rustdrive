@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM dav_locks\n               WHERE (tenant_id, token) IN (\n                   SELECT p.tenant_id, p.token FROM (\n                       SELECT tenant_id, token FROM dav_locks\n                       WHERE expires_at < $1\n                         AND tenant_id IN (SELECT tenant_id FROM tenant_residency\n                                           WHERE state = 'active')\n                       ORDER BY expires_at\n                       LIMIT $2\n                       FOR UPDATE SKIP LOCKED) p\n                   WHERE rustdrive_gate_tenant(p.tenant_id, false))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "49298aafeb7ae4c85e850bb61b43d6f06da6fd42123aac3f15b989d5530b20d7"
+}

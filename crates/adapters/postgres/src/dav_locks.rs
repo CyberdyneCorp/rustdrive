@@ -203,15 +203,21 @@ impl DavLockRepo for PgTx {
         Ok(done.rows_affected() > 0)
     }
 
+    /// Only tenants `active` on this shard, through the tenant gate (phase 8, T5; see
+    /// `residency.rs`).
     async fn delete_expired(&mut self, before: Timestamp, limit: u32) -> Result<u64, AppError> {
         let done = sqlx::query!(
             r#"DELETE FROM dav_locks
                WHERE (tenant_id, token) IN (
-                   SELECT tenant_id, token FROM dav_locks
-                   WHERE expires_at < $1
-                   ORDER BY expires_at
-                   LIMIT $2
-                   FOR UPDATE SKIP LOCKED)"#,
+                   SELECT p.tenant_id, p.token FROM (
+                       SELECT tenant_id, token FROM dav_locks
+                       WHERE expires_at < $1
+                         AND tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                           WHERE state = 'active')
+                       ORDER BY expires_at
+                       LIMIT $2
+                       FOR UPDATE SKIP LOCKED) p
+                   WHERE rustdrive_gate_tenant(p.tenant_id, false))"#,
             before,
             i64::from(limit),
         )

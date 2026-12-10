@@ -180,14 +180,20 @@ impl IdempotencyStore for PgTx {
         Ok(())
     }
 
+    /// Only tenants `active` on this shard, through the tenant gate (phase 8, T5; see
+    /// `residency.rs`).
     async fn purge_expired(&mut self, now: Timestamp, limit: u32) -> Result<u64, AppError> {
         let result = sqlx::query!(
             r#"DELETE FROM idempotency_keys
                WHERE (tenant_id, actor_id, key) IN (
-                   SELECT tenant_id, actor_id, key FROM idempotency_keys
-                   WHERE expires_at <= $1
-                   LIMIT $2
-                   FOR UPDATE SKIP LOCKED)"#,
+                   SELECT p.tenant_id, p.actor_id, p.key FROM (
+                       SELECT tenant_id, actor_id, key FROM idempotency_keys
+                       WHERE expires_at <= $1
+                         AND tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                           WHERE state = 'active')
+                       LIMIT $2
+                       FOR UPDATE SKIP LOCKED) p
+                   WHERE rustdrive_gate_tenant(p.tenant_id, false))"#,
             now,
             i64::from(limit),
         )
