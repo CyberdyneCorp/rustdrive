@@ -208,6 +208,7 @@ dashboards and alerts may name only metrics listed there (`scripts/check_metrics
 | `rustdrive_tenant_move_sync_tables` | gauge | `state` | worker running an online move (phase 9) |
 | `rustdrive_tenant_move_apply_errors_total` | counter | `shard`, `kind` | worker running an online move (phase 9) |
 | `rustdrive_tenant_move_fence_attempts_total` | counter | `result` | worker running an online move (phase 9) |
+| `rustdrive_tenant_move_post_verify_total` | counter | `result` | worker that ran an online move's verification after cut-over (phase 9) |
 | `rustdrive_tenant_move_orphaned_objects` | gauge | `shard`, `kind` | worker running `moves.replication_janitor` (phase 9) |
 
 Throughput counters count plaintext bytes through the encrypting and decrypting streams of the

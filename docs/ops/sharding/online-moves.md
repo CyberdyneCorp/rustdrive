@@ -26,12 +26,12 @@ planned → preparing → syncing → catching_up → quiescing → fencing → 
   manifest (filtered to the tenant, inserts, updates and deletes only, never `TRUNCATE`); the
   destination, `importing` behind its residency gate, subscribes.
 - `syncing`, `catching_up`: PostgreSQL copies each table, then streams changes; verification
-  pass 1 compares checksums before the fence.
+  pass 1 compares chunk checksums before the fence.
 - `quiescing`: the tenant's job claims pause until none runs; writes continue.
 - `fencing` to `cutting_over`: the short fence. A fence that would outlast
   `move.online.max_fence_seconds` is lifted and retried later.
 - `post_verifying`: a full checksum of the destination as of cut-over against the departed
-  source.
+  source (pass 3, see [Verification](#verification)).
 
 Each shard records its part in a move in `move_replication`; while a row exists there,
 `rustdrive migrate` refuses to change that shard's schema and the departed purge leaves the
@@ -197,6 +197,40 @@ failure there is reported as an error of the `create the subscription` step (wha
 does is the online steps' policy). The source's own `move_admin_url` privileges (`REPLICATION`,
 `pg_signal_backend`) are not probed: check them with the list above, or a teardown fails with
 42501 naming its step.
+
+## Verification
+
+`--verify` picks how a move is verified (decision L15). `full`, the default when the phase-8
+estimate of the checksum fits under a second, runs the fenced move's checksum of every table
+under the fence. `incremental` splits the work into three passes so the fence only checks what
+changed:
+
+| Pass | When | Compares | On a difference |
+| --- | --- | --- | --- |
+| 1 | `catching_up`, before the fence | every replicated table in chunks of `move.online.verify_chunk_rows` rows (key order, count and digest as `rustdrive_move_checksum`) | compared again on the next poll; aborts when a chunk still differs after 3 comparisons made with the destination caught up and the source chunk unchanged |
+| 2 | `verifying`, under the fence | row counts; every row the apply wrote since pass 1 (`move_applied_keys`) against the source; the audit tail after pass 1's head; events above `verified_seq` not `moved_in`; pass-1 chunks still unresolved | aborts naming the tables |
+| 3 | `post_verifying`, after cut-over | every table: the destination's snapshot exported at cut-over against the departed source | records `mismatch`, holds the source rows (see below) |
+
+The verification report (`move-status`) carries `pass2` (rows and chunks compared again) and
+`post_verify` (`result`: `matched`, `mismatch`, `incomplete` or `skipped`; `tables`; `reason`;
+`source_held`). Pass 1's progress is recorded every 16 chunks, so another node resumes the walk
+where it stopped.
+
+- **Waiting.** While a chunk differs with the replication caught up, the move does not fence; it
+  rechecks every 5 seconds. A tenant that stops writing never advances the
+  subscription's position, so its chunks never count as caught up: the exact comparison under
+  the fence decides them.
+- **Snapshot.** The worker that cuts over exports the destination's snapshot and holds it in an
+  open transaction for at most `move.online.post_verify_timeout_seconds`. Pass 3 must run in
+  that process: if the worker stops, pass 3 records `incomplete` (nothing is held), as it does
+  when the time runs out. Exporting holds back the destination's vacuum for that long.
+- **Mismatch.** The source rows stay: the departed purge skips the tenant, the move stays at
+  `cleanup_pending` past the retention, and a new move of the tenant is refused (409 naming
+  `move-release-source`). `rustdrive_tenant_move_post_verify_total{result="mismatch"}` counts it
+  and the worker logs an error naming the tables. Compare the named tables on both shards,
+  repair the destination (the tenant has been writing there since cut-over), then run
+  `rustdrive admin tenant move-release-source --org <org>`; the move finishes and the purge
+  deletes the source rows after the retention.
 
 ## Runbooks
 
