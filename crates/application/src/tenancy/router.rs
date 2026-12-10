@@ -184,8 +184,9 @@ impl TenantRouter {
     /// checked against the placement epoch ([`consistency::note_placement`]).
     pub async fn services(&self, tenant: TenantId) -> Result<TenantServices, AppError> {
         let Some(directory) = &self.directory else {
-            consistency::note_placement(PlacementEpoch::FIRST);
-            return Ok(self.sole()?.for_tenant(tenant, PlacementEpoch::FIRST));
+            let sole = self.sole()?;
+            consistency::note_placement(sole.id(), PlacementEpoch::FIRST);
+            return Ok(sole.for_tenant(tenant, PlacementEpoch::FIRST));
         };
         let placement = directory
             .placement(tenant)
@@ -195,7 +196,7 @@ impl TenantRouter {
             .shards
             .get(&placement.shard)
             .ok_or_else(AppError::shard_unavailable)?;
-        consistency::note_placement(placement.epoch);
+        consistency::note_placement(shard.id(), placement.epoch);
         Ok(shard.for_tenant(tenant, placement.epoch))
     }
 
@@ -209,7 +210,9 @@ impl TenantRouter {
         key: &str,
     ) -> Result<Option<TenantServices>, AppError> {
         let Some(directory) = &self.directory else {
-            return Ok(Some(self.sole()?.for_key()));
+            let sole = self.sole()?;
+            consistency::note_placement(sole.id(), PlacementEpoch::FIRST);
+            return Ok(Some(sole.for_key()));
         };
         match directory.route(kind, key).await? {
             Some(tenant) => self.services(tenant).await.map(Some),

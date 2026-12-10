@@ -15,7 +15,11 @@
 //!   open, so it sends the token as a `: consistency <token>` comment before each batch
 //!   ([`comment`]), read from the [`Positions`] extension this layer adds to every request.
 //! - The epoch is the placement the router found for the request's tenant
-//!   ([`tenancy::consistency::note_placement`]); epoch 1 when the request named no tenant.
+//!   ([`tenancy::consistency::note_placement`]); epoch 1 when the request named no tenant. The
+//!   position is read on the shard of that placement ([`ShardPositions`]): a position from
+//!   another shard's database, under the right epoch, would be trusted on this shard's replica.
+//!   A request routed to a shard with no position source, or routed nowhere on a node with
+//!   several, gets no token rather than another database's.
 //! - Idempotent writes (`Idempotency-Key`) run their handler on a spawned task, outside the
 //!   scope, so the handler's own commit is not seen here. The key's claim commits inside the
 //!   scope first, and the position is read after the handler has finished, so the response
@@ -26,6 +30,7 @@
 //!   moved since), reads the primary.
 //! - Any other method reads the primary.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Router;
@@ -36,33 +41,73 @@ use axum::response::Response;
 use rustdrive_application::consistency;
 use rustdrive_application::ports::WalPositions;
 use rustdrive_application::tenancy;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::tenancy::consistency::{ConsistencyToken, Placement};
 use rustdrive_application::{AppError, ReadConsistency};
-use rustdrive_domain::shard::PlacementEpoch;
+use rustdrive_domain::shard::{PlacementEpoch, ShardId};
 
 /// The request and response header.
 pub const HEADER: &str = rustdrive_api_types::headers::CONSISTENCY;
+
+/// Each served shard's primary WAL positions: a token's position comes from the database of
+/// the tenant's shard.
+#[derive(Debug, Clone)]
+pub struct ShardPositions(Arc<BTreeMap<ShardId, Arc<dyn WalPositions>>>);
+
+impl ShardPositions {
+    /// `positions` for the only shard `router` serves. `None` when it serves several: one
+    /// database's positions would be stamped on another shard's tokens, so the layer is not
+    /// mounted and every read goes to the primary until each shard has its own source.
+    pub fn sole(router: &TenantRouter, positions: Arc<dyn WalPositions>) -> Option<Self> {
+        let mut shards = router.shards();
+        let (Some(shard), None) = (shards.next(), shards.next()) else {
+            tracing::warn!("no consistency tokens: several shards share one WAL position source");
+            return None;
+        };
+        Some(Self::new([(shard.id().clone(), positions)]))
+    }
+
+    pub fn new(shards: impl IntoIterator<Item = (ShardId, Arc<dyn WalPositions>)>) -> Self {
+        Self(Arc::new(shards.into_iter().collect()))
+    }
+
+    /// The positions of `shard`; with no shard (a request routed to no tenant), those of the
+    /// only shard, if there is one.
+    fn of(&self, shard: Option<&ShardId>) -> Option<&Arc<dyn WalPositions>> {
+        match shard {
+            Some(shard) => self.0.get(shard),
+            None if self.0.len() == 1 => self.0.values().next(),
+            None => None,
+        }
+    }
+}
 
 /// The primary's WAL positions and the request's placement, as a request extension where the
 /// layer is mounted (a node with a replica). Handlers that stream use it to send tokens after
 /// the headers have gone out.
 #[derive(Debug, Clone)]
 pub struct Positions {
-    positions: Arc<dyn WalPositions>,
+    shards: ShardPositions,
     placement: Placement,
 }
 
 impl Positions {
-    /// The token for the primary's current position, on the request's placement.
+    /// The token for the current position of the primary of the request's shard, on the
+    /// request's placement. An error when that shard has no position source here.
     pub async fn token(&self) -> Result<ConsistencyToken, AppError> {
-        let position = self.positions.current().await?;
+        let shard = self.placement.shard();
+        let positions = self
+            .shards
+            .of(shard.as_ref())
+            .ok_or_else(|| AppError::internal(format!("no WAL positions for shard {shard:?}")))?;
+        let position = positions.current().await?;
         Ok(self.placement.token(position))
     }
 }
 
 /// Runs every request at its read consistency and stamps the token on responses that wrote or
 /// showed primary state. Without `positions` (no replica) the router is returned unchanged.
-pub fn layer(router: Router, positions: Option<Arc<dyn WalPositions>>) -> Router {
+pub fn layer(router: Router, positions: Option<ShardPositions>) -> Router {
     match positions {
         Some(positions) => router.layer(middleware::from_fn_with_state(positions, stamp_and_scope)),
         None => router,
@@ -70,13 +115,13 @@ pub fn layer(router: Router, positions: Option<Arc<dyn WalPositions>>) -> Router
 }
 
 async fn stamp_and_scope(
-    State(positions): State<Arc<dyn WalPositions>>,
+    State(shards): State<ShardPositions>,
     mut request: Request,
     next: Next,
 ) -> Response {
     let (read, sent) = read_consistency(request.method(), request.headers());
     let positions = Positions {
-        positions,
+        shards,
         placement: Placement::default(),
     };
     request.extensions_mut().insert(positions.clone());

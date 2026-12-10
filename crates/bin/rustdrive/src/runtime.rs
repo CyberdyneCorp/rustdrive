@@ -277,6 +277,10 @@ async fn run_api(
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
     let blob = Arc::new(wiring::blob::blob_store(config)?);
     let app = wiring::app_state(config, &db, blob)?;
+    // `db`'s positions serve its shard's tokens only (phase 8 T10); W2-RUNTIME gives each
+    // served shard its own.
+    let positions = wiring::replica::wal_positions(&db)
+        .and_then(|p| rustdrive_http::consistency::ShardPositions::sole(&app.router, p));
     let bus = wiring::event_bus::event_bus(&db);
     let hub = WatchHub::new(bus, config.changes.watch_settings());
     end_streams_at_stop(hub.clone(), lifecycle.clone());
@@ -302,7 +306,7 @@ async fn run_api(
     let app = rustdrive_http::watch::layer(app, hub);
     let app = rustdrive_http::egress::layer(app, wiring::egress::egress_client(config));
     let app = rustdrive_http::publishing::layer(app, wiring::publishing::publishing(config)?);
-    let app = rustdrive_http::consistency::layer(app, wiring::replica::wal_positions(&db));
+    let app = rustdrive_http::consistency::layer(app, positions);
     let app = match cors {
         Some(cors) => app.layer(cors),
         None => app,

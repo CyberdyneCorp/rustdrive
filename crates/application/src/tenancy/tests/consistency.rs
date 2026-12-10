@@ -17,12 +17,21 @@ use crate::tenancy::{ShardServices, TenantRouter};
 use crate::uow::{ReadConsistency, WalPosition};
 
 /// Routes `tenant` for a `GET` that sent `token`, as the API layer and the extractor do, and
-/// returns the request's read consistency afterwards and the epoch its response token names.
+/// returns the request's read consistency afterwards and the placement its response token names.
 async fn routed(
     router: &TenantRouter,
     tenant: TenantId,
     token: &str,
 ) -> (ReadConsistency, PlacementEpoch) {
+    let (read, placement) = routed_to(router, tenant, token).await;
+    (read, placement.epoch())
+}
+
+async fn routed_to(
+    router: &TenantRouter,
+    tenant: TenantId,
+    token: &str,
+) -> (ReadConsistency, TokenPlacement) {
     let token: ConsistencyToken = token.parse().unwrap();
     let placement = TokenPlacement::default();
     let request = async {
@@ -31,7 +40,7 @@ async fn routed(
     };
     let scoped = consistency::scope(Some(token.epoch), placement.clone(), request);
     let (read, _) = read_scope::scope(ReadConsistency::AtLeast(token.position), scoped).await;
-    (read, placement.epoch())
+    (read, placement)
 }
 
 fn at(position: u64) -> ReadConsistency {
@@ -66,7 +75,7 @@ async fn a_token_from_before_a_move_reads_the_primary() {
         epoch: PlacementEpoch(2),
         state: PlacementState::Active,
     });
-    let shard = ShardServices::unbound(s1, world.services.clone());
+    let shard = ShardServices::unbound(s1.clone(), world.services.clone());
     let router = TenantRouter::new([shard], directory);
 
     for old in ["16/B374D848", "e1:16/B374D848"] {
@@ -79,4 +88,21 @@ async fn a_token_from_before_a_move_reads_the_primary() {
     }
     let (read, epoch) = routed(&router, tenant, "e2:16/B374D848").await;
     assert_eq!((read, epoch), (at(0x16_B374_D848), PlacementEpoch(2)));
+    // The response token's position is read on the tenant's shard.
+    let (_, placement) = routed_to(&router, tenant, "e2:0/1").await;
+    assert_eq!(placement.shard(), Some(s1));
+}
+
+#[tokio::test]
+async fn a_tenant_less_key_on_a_single_shard_names_its_shard() {
+    let world = FakeWorld::new();
+    let router = TenantRouter::single(world.services.clone());
+    let placement = TokenPlacement::default();
+    let request = async {
+        let kind = rustdrive_domain::shard::RoutingKeyKind::ShareLink;
+        router.route(kind, "key").await.unwrap();
+    };
+    consistency::scope(None, placement.clone(), request).await;
+    assert_eq!(placement.shard(), Some(ShardId::single()));
+    assert_eq!(placement.epoch(), PlacementEpoch::FIRST);
 }

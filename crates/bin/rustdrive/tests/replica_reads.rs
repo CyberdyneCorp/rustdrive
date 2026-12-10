@@ -192,8 +192,10 @@ async fn a_client_reads_its_own_writes_through_a_lagging_replica() {
     assert!(after.replica > before.replica && after.primary == before.primary);
 
     // Phase 8 (T10): the token names the tenant's placement, epoch 1 for a tenant that never
-    // moved. Its phase-7 form keeps the replica read; the same position from another placement
-    // is for another shard's database, so the read goes to the primary.
+    // moved. Its phase-7 form keeps the replica read; the same position under another placement's
+    // epoch (here a later one the tenant never had: the moved-tenant case is W2-MOVE-CORE's
+    // tenant_move.rs) is for another shard's database, so the replica is not asked and the read
+    // counts as the primary's.
     let sent = writer.consistency_token().unwrap();
     let position = sent.strip_prefix("e1:").expect("an epoch-1 token");
     let raw = |consistency: String| list_raw(&node, token(), root, consistency);

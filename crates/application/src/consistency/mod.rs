@@ -12,7 +12,10 @@
 //! a token on every response that wrote, whatever its method: a `GET` that provisions a tenant
 //! included. Once the replica could not serve a read ([`note_replica_skipped`]: behind the token
 //! after the wait, or unreachable), the request's later reads go straight to the primary instead
-//! of waiting again.
+//! of waiting again. A token for another database (phase 8, T10: a moved tenant's earlier
+//! placement) sends every read to the primary from the start ([`note_replica_refused`]); the
+//! database adapter still counts the first of them as a read the replica could not serve
+//! ([`take_refused_read`]), as it counts a read that waited in vain.
 //!
 //! A request that wrote nothing but answered with primary state the client acts on (the change
 //! feed: a client reloads a listing when a change arrives) calls [`note_primary_read`], so its
@@ -29,6 +32,8 @@ struct RequestScope {
     read: ReadConsistency,
     committed: AtomicBool,
     replica_skipped: AtomicBool,
+    /// The replica was refused before any read, and no read has been counted for it yet.
+    refused_uncounted: AtomicBool,
     primary_read: AtomicBool,
 }
 
@@ -60,6 +65,7 @@ pub async fn scope<F: Future>(read: ReadConsistency, request: F) -> (F::Output, 
         read,
         committed: AtomicBool::new(false),
         replica_skipped: AtomicBool::new(false),
+        refused_uncounted: AtomicBool::new(false),
         primary_read: AtomicBool::new(false),
     };
     REQUEST
@@ -106,6 +112,26 @@ pub fn note_primary_read() {
 /// the token within the wait, or it was unreachable (a no-op outside a [`scope`]).
 pub fn note_replica_skipped() {
     let _ = REQUEST.try_with(|s| s.replica_skipped.store(true, Ordering::Relaxed));
+}
+
+/// Records that the replica cannot serve the current request at all: its token is a position
+/// on another database. Every read of the request goes to the primary ([`current`] is
+/// [`ReadConsistency::Primary`]), and the first one is a read the replica could not serve
+/// ([`take_refused_read`]). A no-op outside a [`scope`].
+pub fn note_replica_refused() {
+    let _ = REQUEST.try_with(|s| {
+        s.replica_skipped.store(true, Ordering::Relaxed);
+        s.refused_uncounted.store(true, Ordering::Relaxed);
+    });
+}
+
+/// Whether the read about to run on the primary is the first since [`note_replica_refused`]:
+/// the database adapter counts it with the reads the replica could not serve. True once per
+/// refusal; false outside a [`scope`].
+pub fn take_refused_read() -> bool {
+    REQUEST
+        .try_with(|s| s.refused_uncounted.swap(false, Ordering::Relaxed))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -161,6 +187,20 @@ mod tests {
         .await;
         assert_eq!(seen, ReadConsistency::Primary);
         assert!(!outcome.committed);
+    }
+
+    #[tokio::test]
+    async fn a_refused_replica_sends_reads_to_the_primary_and_counts_the_first_once() {
+        let at = ReadConsistency::AtLeast(WalPosition::new(9));
+        let (seen, _) = scope(at, async {
+            let before = take_refused_read();
+            note_replica_refused();
+            (before, current(), take_refused_read(), take_refused_read())
+        })
+        .await;
+        assert_eq!(seen, (false, ReadConsistency::Primary, true, false));
+        note_replica_refused();
+        assert!(!take_refused_read(), "outside a scope");
     }
 
     #[tokio::test]

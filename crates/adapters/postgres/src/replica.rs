@@ -21,7 +21,10 @@
 //! are read-only (`default_transaction_read_only`), so a write sent to one fails even on a server
 //! that would accept it. Each read that may use the replica counts in
 //! `rustdrive_replica_reads_total{target}` by where it ran; reads that must use the primary
-//! ([`ReadConsistency::Primary`]) are not counted.
+//! ([`ReadConsistency::Primary`]) are not counted, except the first read of a request whose
+//! token is for another database (a moved tenant's earlier placement, phase 8 T10): the replica
+//! could not serve it, so it counts as `target="primary"`
+//! ([`consistency::take_refused_read`]).
 //!
 //! [`UnitOfWork::begin_read`]: rustdrive_application::UnitOfWork::begin_read
 
@@ -178,7 +181,11 @@ pub(crate) async fn begin_read(
     consistency: ReadConsistency,
 ) -> Result<Box<dyn ReadTx>, AppError> {
     if consistency == ReadConsistency::Primary {
-        return Ok(Box::new(PrimaryRead::new(uow.begin().await?)));
+        let read = PrimaryRead::new(uow.begin().await?);
+        if consistency::take_refused_read() {
+            count(&read);
+        }
+        return Ok(Box::new(read));
     }
     let read: Box<dyn ReadTx> = match replica.begin(consistency).await {
         Some(tx) => Box::new(ReplicaRead {
@@ -186,8 +193,13 @@ pub(crate) async fn begin_read(
         }),
         None => Box::new(PrimaryRead::new(uow.begin().await?)),
     };
-    metrics::counter!(READS_METRIC, "target" => read.target().as_str()).increment(1);
+    count(read.as_ref());
     Ok(read)
+}
+
+/// Counts `read` in `rustdrive_replica_reads_total` by where it runs.
+fn count(read: &dyn ReadTx) {
+    metrics::counter!(READS_METRIC, "target" => read.target().as_str()).increment(1);
 }
 
 /// A read transaction on the replica.

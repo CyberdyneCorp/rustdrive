@@ -9,18 +9,19 @@
 //!
 //! The API's consistency layer parses the token before the request is authenticated, when the
 //! tenant is not known yet, and runs the request inside [`scope`] with the token's epoch. The
-//! router notes the tenant's placement epoch when it hands out the tenant's services
-//! ([`note_placement`]): a token from another placement is for another database, so the rest of
-//! the request reads the primary. The response token carries the epoch noted ([`Placement`]),
-//! read when the token is stamped (for the change stream, after the headers went out).
+//! router notes the tenant's placement, shard and epoch, when it hands out the tenant's services
+//! ([`note_placement`]): a token from another placement is for another database, so the
+//! request's reads go to the primary, the first counted as one the replica could not serve. The
+//! response token carries the epoch noted, and its position is read on the shard noted
+//! ([`Placement`]), when the token is stamped (for the change stream, after the headers went
+//! out).
 
 use std::fmt;
 use std::future::Future;
 use std::str::FromStr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use rustdrive_domain::shard::PlacementEpoch;
+use rustdrive_domain::shard::{PlacementEpoch, ShardId};
 
 use crate::uow::{InvalidWalPosition, WalPosition};
 
@@ -82,19 +83,23 @@ fn parse_epoch(text: &str) -> Result<PlacementEpoch, InvalidConsistencyToken> {
     }
 }
 
-/// The placement epoch of the tenant a request was routed to, shared by the request's
-/// [`scope`] and whatever stamps its tokens later (the change stream). Before any routing, and
-/// for a request that names no tenant, it is epoch 1.
+/// The placement (shard and epoch) of the tenant a request was routed to, shared by the
+/// request's [`scope`] and whatever stamps its tokens later (the change stream). Before any
+/// routing, and for a request that names no tenant, no shard is noted and the epoch is 1.
 #[derive(Debug, Clone, Default)]
-pub struct Placement(Arc<AtomicI64>);
+pub struct Placement(Arc<Mutex<Option<(ShardId, PlacementEpoch)>>>);
 
 impl Placement {
     /// The epoch noted, or [`PlacementEpoch::FIRST`] when none was.
     pub fn epoch(&self) -> PlacementEpoch {
-        match self.0.load(Ordering::Relaxed) {
-            0 => PlacementEpoch::FIRST,
-            epoch => PlacementEpoch(epoch),
-        }
+        self.noted()
+            .map_or(PlacementEpoch::FIRST, |(_, epoch)| epoch)
+    }
+
+    /// The shard noted: the database the response token's position must come from. `None`
+    /// before any routing.
+    pub fn shard(&self) -> Option<ShardId> {
+        self.noted().map(|(shard, _)| shard)
     }
 
     /// The token for `position` on this placement.
@@ -105,8 +110,15 @@ impl Placement {
         }
     }
 
-    fn note(&self, epoch: PlacementEpoch) {
-        self.0.store(epoch.0, Ordering::Relaxed);
+    fn noted(&self) -> Option<(ShardId, PlacementEpoch)> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn note(&self, shard: &ShardId, epoch: PlacementEpoch) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((shard.clone(), epoch));
     }
 }
 
@@ -130,14 +142,15 @@ pub async fn scope<F: Future>(
     TOKEN.scope(TokenScope { sent, placement }, request).await
 }
 
-/// Records that the current request runs for a tenant placed at `epoch` (the router calls it).
-/// When the request's token is from another placement, its position is for another database:
-/// the request's reads go to the primary. A no-op outside a [`scope`].
-pub fn note_placement(epoch: PlacementEpoch) {
+/// Records that the current request runs for a tenant placed on `shard` at `epoch` (the router
+/// calls it). When the request's token is from another placement, its position is for another
+/// database: the replica is refused, so the request's reads go to the primary
+/// ([`crate::consistency::note_replica_refused`]). A no-op outside a [`scope`].
+pub fn note_placement(shard: &ShardId, epoch: PlacementEpoch) {
     let _ = TOKEN.try_with(|s| {
-        s.placement.note(epoch);
+        s.placement.note(shard, epoch);
         if s.sent.is_some_and(|sent| sent != epoch) {
-            crate::consistency::note_replica_skipped();
+            crate::consistency::note_replica_refused();
         }
     });
 }
@@ -200,64 +213,88 @@ mod tests {
         }
     }
 
-    /// Runs `body` as a request that sent a token of epoch `sent`, as the API layer does.
+    fn s1() -> ShardId {
+        ShardId::parse("s1").unwrap()
+    }
+
+    /// Runs `body` as a request that sent a token of epoch `sent`, as the API layer does; returns
+    /// the epoch noted, the consistency of the request's reads afterwards, and whether its next
+    /// read counts as one the replica could not serve.
     async fn request<T>(
         sent: Option<i64>,
         body: impl Future<Output = T>,
-    ) -> (T, PlacementEpoch, ReadConsistency) {
+    ) -> (T, PlacementEpoch, ReadConsistency, bool) {
         let placement = Placement::default();
         let read = ReadConsistency::AtLeast(WalPosition::new(7));
         let sent = sent.map(PlacementEpoch);
-        let ((output, seen), _) = consistency::scope(
+        let ((output, seen, refused), _) = consistency::scope(
             read,
             scope(sent, placement.clone(), async {
                 let output = body.await;
-                (output, consistency::current())
+                (
+                    output,
+                    consistency::current(),
+                    consistency::take_refused_read(),
+                )
             }),
         )
         .await;
-        (output, placement.epoch(), seen)
+        (output, placement.epoch(), seen, refused)
     }
 
     #[tokio::test]
     async fn a_token_of_the_tenants_placement_keeps_its_read() {
-        let ((), epoch, read) = request(Some(1), async {
-            note_placement(PlacementEpoch::FIRST);
+        let ((), epoch, read, refused) = request(Some(1), async {
+            note_placement(&s1(), PlacementEpoch::FIRST);
         })
         .await;
         assert_eq!(epoch, PlacementEpoch::FIRST);
         assert_eq!(read, ReadConsistency::AtLeast(WalPosition::new(7)));
+        assert!(!refused);
     }
 
     #[tokio::test]
     async fn a_token_of_another_placement_reads_the_primary() {
         for (sent, placed) in [(1, 2), (3, 2)] {
-            let ((), epoch, read) = request(Some(sent), async {
-                note_placement(PlacementEpoch(placed));
+            let ((), epoch, read, refused) = request(Some(sent), async {
+                note_placement(&s1(), PlacementEpoch(placed));
             })
             .await;
             assert_eq!(epoch, PlacementEpoch(placed));
             assert_eq!(read, ReadConsistency::Primary, "{sent} at {placed}");
+            // The replica could not serve it: the first read is counted as the primary's.
+            assert!(refused, "{sent} at {placed}");
         }
     }
 
     #[tokio::test]
     async fn without_routing_or_a_scope_the_placement_is_epoch_1() {
-        let ((), epoch, read) = request(Some(2), async {}).await;
+        let ((), epoch, read, refused) = request(Some(2), async {}).await;
         assert_eq!(epoch, PlacementEpoch::FIRST);
         assert_eq!(read, ReadConsistency::AtLeast(WalPosition::new(7)));
-        note_placement(PlacementEpoch(5));
+        assert!(!refused);
+        note_placement(&s1(), PlacementEpoch(5));
         let placement = Placement::default();
         assert_eq!(placement.token(WalPosition::new(1)).to_string(), "e1:0/1");
+        assert_eq!(placement.shard(), None);
     }
 
     #[tokio::test]
     async fn a_request_without_a_token_records_the_placement_only() {
-        let ((), epoch, read) = request(None, async {
-            note_placement(PlacementEpoch(4));
+        let ((), epoch, read, refused) = request(None, async {
+            note_placement(&s1(), PlacementEpoch(4));
         })
         .await;
         assert_eq!(epoch, PlacementEpoch(4));
         assert_eq!(read, ReadConsistency::AtLeast(WalPosition::new(7)));
+        assert!(!refused);
+    }
+
+    #[test]
+    fn the_placement_names_the_shard_the_token_position_comes_from() {
+        let placement = Placement::default();
+        placement.note(&s1(), PlacementEpoch(3));
+        assert_eq!(placement.shard(), Some(s1()));
+        assert_eq!(placement.token(WalPosition::new(1)).to_string(), "e3:0/1");
     }
 }
