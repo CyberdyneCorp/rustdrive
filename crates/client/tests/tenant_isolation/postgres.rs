@@ -35,25 +35,11 @@ pub(crate) struct PgStack {
 impl PgStack {
     /// `None` when `RUSTDRIVE_TEST_DATABASE_URL` is unset.
     pub(crate) async fn new() -> Option<Self> {
-        let (db, guard) = fresh_db().await?;
+        let (url, guard) = fresh_database().await?;
+        let db = connect(&url);
         db.migrate().await.unwrap();
-        let kms = Arc::new(FakeKms);
-        let services = Services {
-            uow: Arc::new(PgUnitOfWork::new(&db)),
-            authz: Arc::new(PgAuthz::new(&db)),
-            blobs: Arc::new(FakeBlobStore::default()),
-            keys: ContentKeys::new(kms.clone()),
-            kms,
-            audit: Arc::new(PgAuditLog::new(&db)),
-            hooks: Arc::new(FakeHooks::default()),
-            clock: Arc::new(SystemClock),
-            ids: Arc::new(UuidV7Ids),
-            relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(&db))),
-            rate_limiter: Arc::new(PgRateLimiter::new(&db)),
-            search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db)),
-            schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
-            settings: Settings::default(),
-        };
+        let uow = PgUnitOfWork::new(&db);
+        let services = pg_services(&db, uow, Arc::new(FakeBlobStore::default()));
         let provisioner = Provisioner::new(&services, KmsKeyId("test-master".into()));
 
         let auth = FakeAuthenticator::default();
@@ -98,9 +84,31 @@ impl Stack for PgStack {
     }
 }
 
+/// The real repositories, authorization, audit log and search over `db`, with `uow` as the
+/// unit of work and the fake KMS and hooks.
+pub(crate) fn pg_services(db: &Database, uow: PgUnitOfWork, blobs: Arc<FakeBlobStore>) -> Services {
+    let kms = Arc::new(FakeKms);
+    Services {
+        uow: Arc::new(uow),
+        authz: Arc::new(PgAuthz::new(db)),
+        blobs,
+        keys: ContentKeys::new(kms.clone()),
+        kms,
+        audit: Arc::new(PgAuditLog::new(db)),
+        hooks: Arc::new(FakeHooks::default()),
+        clock: Arc::new(SystemClock),
+        ids: Arc::new(UuidV7Ids),
+        relationships: Relationships::without_graph(Arc::new(PgUnitOfWork::new(db))),
+        rate_limiter: Arc::new(PgRateLimiter::new(db)),
+        search: Arc::new(rustdrive_postgres::PgSearchIndex::new(db)),
+        schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
+        settings: Settings::default(),
+    }
+}
+
 /// Resolves `subject` of `org` as the authenticator does (provisioning the tenant and the
 /// personal drive on first use) and returns its context; admins get every scope.
-async fn sign_in(
+pub(crate) async fn sign_in(
     provisioner: &Provisioner,
     org: &str,
     subject: &str,
@@ -128,7 +136,7 @@ async fn sign_in(
 }
 
 /// Drops the test database when the stack goes away, connections and all.
-struct DropDatabase {
+pub(crate) struct DropDatabase {
     admin_url: String,
     name: String,
 }
@@ -155,8 +163,21 @@ impl Drop for DropDatabase {
     }
 }
 
-/// A fresh, empty database, dropped with the returned guard.
-async fn fresh_db() -> Option<(Database, DropDatabase)> {
+/// Pool settings of a test database at `url`.
+pub(crate) fn settings(url: &str) -> DbSettings {
+    DbSettings {
+        url: url.to_owned(),
+        max_connections: 16,
+    }
+}
+
+fn connect(url: &str) -> Database {
+    Database::connect_lazy(&settings(url)).unwrap()
+}
+
+/// The URL of a fresh, empty database, dropped with the returned guard; `None` when
+/// `RUSTDRIVE_TEST_DATABASE_URL` is unset.
+pub(crate) async fn fresh_database() -> Option<(String, DropDatabase)> {
     // The clock alone collides when tests start in the same microsecond (macOS clock
     // resolution); the process id and a counter make the name unique.
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -177,10 +198,6 @@ async fn fresh_db() -> Option<(Database, DropDatabase)> {
         .await
         .unwrap();
     let (base, _) = admin_url.rsplit_once('/').unwrap();
-    let db = Database::connect_lazy(&DbSettings {
-        url: format!("{base}/{name}"),
-        max_connections: 16,
-    })
-    .unwrap();
-    Some((db, DropDatabase { admin_url, name }))
+    let url = format!("{base}/{name}");
+    Some((url, DropDatabase { admin_url, name }))
 }
