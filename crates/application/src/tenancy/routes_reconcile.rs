@@ -15,6 +15,11 @@
 //!   catalog is left alone and reported (`conflicts`): the catalog is the uniqueness
 //!   authority, and only an operator can tell which tenant is right.
 //!
+//! The catalog's routes of a tenant are read before its shard rows. A key released between
+//! the two reads (a revoke, a close) is then routed in the first and gone from the second, so
+//! it is left for the stale-route rule; read the other way round, its route would look lost
+//! and be restored for a revoked row.
+//!
 //! Routable shard rows: share links not revoked, file requests not closed, every access key
 //! (revoking deletes the row), sites not unpublished. A tenant that is moving or still
 //! provisioning is skipped until its placement is active, and only the shard its placement
@@ -132,8 +137,9 @@ impl RoutesReconcile {
         report: &mut ReconcileReport,
     ) -> Result<(), AppError> {
         for tenant in self.catalog.active_tenants(id).await? {
-            let routable = shard.routable(tenant).await?;
+            // Catalog first (see the module docs).
             let routed = self.catalog.routes_of(tenant).await?;
+            let routable = shard.routable(tenant).await?;
             self.tenant(tenant, &routable, &routed, report).await?;
         }
         Ok(())
@@ -343,6 +349,52 @@ mod tests {
         // Nothing left to do on the next pass but the same conflict.
         let again = reconcile.run().await.unwrap();
         assert_eq!((again.removed, again.restored, again.conflicts), (0, 0, 1));
+    }
+
+    /// A's shard rows, read while A revokes `docs`: the read still sees the link, and the
+    /// revoke releases its route right after.
+    #[derive(Debug)]
+    struct RevokedWhileRead {
+        catalog: Arc<Catalog>,
+        tenant: TenantId,
+    }
+
+    #[async_trait]
+    impl ShardRoutes for RevokedWhileRead {
+        async fn routable(&self, tenant: TenantId) -> Result<HashSet<RouteKey>, AppError> {
+            let seen = HashSet::from([slug("docs")]);
+            let key = slug("docs");
+            self.catalog
+                .directory
+                .release_route(key.0, &key.1, self.tenant)
+                .await?;
+            self.catalog.routes.lock().unwrap().remove(&(key, tenant));
+            Ok(seen)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_route_released_during_the_pass_is_not_restored() {
+        let (directory, a, _) = tenants().await;
+        let key = slug("docs");
+        directory.reserve_route(key.0, &key.1, a).await.unwrap();
+        let catalog = Arc::new(Catalog {
+            directory: directory.clone(),
+            tenants: vec![(ShardId::single(), a)],
+            routes: Mutex::new(HashSet::from([(key.clone(), a)])),
+            fresh: HashSet::new(),
+        });
+        let rows = RevokedWhileRead {
+            catalog: catalog.clone(),
+            tenant: a,
+        };
+        let reconcile = RoutesReconcile::new(
+            catalog,
+            [(ShardId::single(), Arc::new(rows) as Arc<dyn ShardRoutes>)],
+        );
+        let report = reconcile.run().await.unwrap();
+        assert_eq!((report.removed, report.restored), (0, 0));
+        assert_eq!(directory.route(key.0, &key.1).await.unwrap(), None);
     }
 
     #[test]
