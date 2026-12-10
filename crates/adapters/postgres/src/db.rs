@@ -208,6 +208,9 @@ async fn read_identity(conn: &mut PgConnection) -> Result<FoundIdentity, sqlx::E
 
 /// The connection pool of one shard, shared by every role in the process, and the optional
 /// replica pool of read transactions (phase 7, decision S7).
+/// Called once for every new connection, after the pool's own connect checks.
+pub(crate) type ConnectHook = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 #[derive(Debug, Clone)]
 pub struct Database {
     pool: PgPool,
@@ -222,7 +225,7 @@ impl Database {
     /// report `database` as failing on `/readyz` instead of crashing. The database's identity
     /// is not checked; its pool gauges are labelled shard `s0`.
     pub fn connect_lazy(settings: &DbSettings) -> Result<Self, DbError> {
-        let pool = pool_options(settings)
+        let pool = pool_options(settings, None, None)
             .connect_lazy(&settings.url)
             .map_err(|e| DbError::Connect(redact(&e)))?;
         Ok(Self {
@@ -253,12 +256,7 @@ impl Database {
             .map_err(|e| DbError::Connect(redact(&e)))?;
         let check = Arc::new(IdentityCheck::new(expected.clone()));
         let on_connect = check.clone();
-        let pool = pool_options(settings)
-            .after_connect(move |conn, _| {
-                let check = on_connect.clone();
-                Box::pin(async move { check.on_connect(conn).await })
-            })
-            .connect_lazy_with(options);
+        let pool = pool_options(settings, Some(on_connect), None).connect_lazy_with(options);
         Ok(Self {
             pool,
             replica: None,
@@ -274,6 +272,18 @@ impl Database {
     /// The shard this database is: the configured one, `s0` without an identity check.
     pub fn shard(&self) -> &ShardId {
         &self.shard
+    }
+
+    /// A database over a pool built elsewhere: the acquisition probe's counted pool
+    /// (`testing::acquire_probe`).
+    #[cfg(feature = "testing")]
+    pub(crate) fn from_pool(pool: PgPool) -> Self {
+        Self {
+            pool,
+            replica: None,
+            shard: ShardId::single(),
+            identity: None,
+        }
     }
 
     /// Serves read transactions from `replica` (`database.replica_url`).
@@ -337,10 +347,33 @@ impl Database {
     }
 }
 
-fn pool_options(settings: &DbSettings) -> PgPoolOptions {
-    PgPoolOptions::new()
+/// The pool every shard database uses: size, acquire timeout and connect checks. It is the
+/// only place that sets `after_connect` (sqlx keeps one per pool): the identity check
+/// (`identity`) runs first and refuses a connection to the wrong database, then `on_connect`
+/// (the test-only counted pool's hook), so the counted pool keeps the checks.
+pub(crate) fn pool_options(
+    settings: &DbSettings,
+    identity: Option<Arc<IdentityCheck>>,
+    on_connect: Option<ConnectHook>,
+) -> PgPoolOptions {
+    let options = PgPoolOptions::new()
         .max_connections(settings.max_connections)
-        .acquire_timeout(ACQUIRE_TIMEOUT)
+        .acquire_timeout(ACQUIRE_TIMEOUT);
+    if identity.is_none() && on_connect.is_none() {
+        return options;
+    }
+    options.after_connect(move |conn, _| {
+        let (identity, on_connect) = (identity.clone(), on_connect.clone());
+        Box::pin(async move {
+            if let Some(check) = identity {
+                check.on_connect(conn).await?;
+            }
+            if let Some(hook) = on_connect {
+                hook();
+            }
+            Ok(())
+        })
+    })
 }
 
 /// The 503 a transaction fails with while the database is known to be another shard's:

@@ -10,6 +10,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Test-only instruments for other crates' tests: the connection-acquisition probe of the
+# two-shard isolation sweep (`testing::acquire_probe`).
+testing = []
+
 [dependencies]
 async-trait.workspace = true
 bytes.workspace = true
