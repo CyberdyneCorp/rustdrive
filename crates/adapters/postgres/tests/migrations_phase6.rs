@@ -12,7 +12,8 @@ use rustdrive_postgres::{Database, DbSettings, PgUnitOfWork};
 use sqlx::Connection;
 use uuid::Uuid;
 
-/// Every phase-6 table keyed by tenant: all but `ipfs_worker_heartbeats` (installation-wide).
+/// Every phase-6 table keyed by tenant: all but `ipfs_worker_heartbeats` (installation-wide, in
+/// the catalog since phase 8; shard migration 1210 drops the shard's copy).
 const TENANT_TABLES: [&str; 11] = [
     "ipfs_pins",
     "ipfs_remote_pinning",
@@ -105,9 +106,9 @@ async fn count_rows(db: &Database, table: &str) -> i64 {
 const CID: &str = "bafkreibm6jg3ux5qumhcn2b3flc3tyu6dmlb4xa7u5bf44yegnrjhc4yeq";
 const ITEM: &str = "bNbA3TEQVL60xlgCcqdz4ZPHFZ711cZ3hmkpGttDt_U";
 
-/// One row in every phase-6 table, binding `$1` tenant, `$2` a site, `$3` a snapshot, `$4` a
+/// One row in every phase-6 shard table, binding `$1` tenant, `$2` a site, `$3` a snapshot, `$4` a
 /// CID and `$5` an Arweave ID.
-const SEED: [&str; 12] = [
+const SEED: [&str; 11] = [
     "INSERT INTO ipfs_pins (tenant_id, id, node_id, version_id, blob_id, cid, state,
                             requested_by)
      VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(),
@@ -115,8 +116,6 @@ const SEED: [&str; 12] = [
     "INSERT INTO ipfs_remote_pinning (tenant_id, endpoint, token_sealed, kek_version,
                                       updated_by)
      VALUES ($1, 'https://pins.example.com', '\\x00', 1, 'root')",
-    "INSERT INTO ipfs_worker_heartbeats (node_id, mode, endpoint)
-     VALUES ('worker-' || $1::text, 'sidecar', 'http://kubo:5001')",
     "INSERT INTO arweave_archives (tenant_id, id, node_id, version_id, blob_id, mode, state, cost,
                                    item_id, requested_by)
      VALUES ($1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(),
@@ -241,15 +240,15 @@ async fn every_phase_6_table_is_tenant_scoped() {
             "sites_published_ipfs",
         ]
     );
-    let heartbeat_tenant: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.columns
-                        WHERE table_name = 'ipfs_worker_heartbeats'
-                          AND column_name = 'tenant_id')",
-    )
-    .fetch_one(db.pool())
-    .await
-    .unwrap();
-    assert!(!heartbeat_tenant, "heartbeats are installation-wide");
+    let heartbeats_on_shard: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.ipfs_worker_heartbeats') IS NOT NULL")
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(
+        !heartbeats_on_shard,
+        "heartbeats are installation-wide: the catalog holds them (1210 drops the shard's)"
+    );
     test.drop().await;
 }
 

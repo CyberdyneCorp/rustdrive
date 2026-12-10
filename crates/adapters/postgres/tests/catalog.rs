@@ -254,12 +254,14 @@ async fn the_catalog_migrator_leaves_a_shards_migrations_alone_in_one_database()
     assert!(catalog.status().await.unwrap().is_current());
     assert_eq!(shard.migrate().await.unwrap(), Vec::<i64>::new());
     assert_eq!(catalog.migrate().await.unwrap(), Vec::<i64>::new());
-    // The catalog's copy of `rate_limits` is its own table, not the shard's.
-    let regclass: String = sqlx::query_scalar("SELECT 'rate_limits'::regclass::text")
-        .fetch_one(catalog.pool())
-        .await
-        .unwrap();
-    assert_eq!(regclass, "rate_limits");
+    // The shard has no `rate_limits` since 1210 (phase 9, L21); the catalog pool resolves the
+    // unqualified name, as the limiter writes it, to the catalog's own table.
+    let on_shard: Option<String> =
+        sqlx::query_scalar("SELECT to_regclass('public.rate_limits')::text")
+            .fetch_one(shard.pool())
+            .await
+            .unwrap();
+    assert_eq!(on_shard, None);
     let schema: String = sqlx::query_scalar(
         "SELECT relnamespace::regnamespace::text FROM pg_class WHERE oid = 'rate_limits'::regclass",
     )
