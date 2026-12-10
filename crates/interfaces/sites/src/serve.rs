@@ -24,7 +24,9 @@ use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use rustdrive_application::content::PlainStream;
 use rustdrive_application::metrics::{Interface, count_download};
-use rustdrive_application::usecases::sites::serve::{Listing, Resolved, Served, SiteFile};
+use rustdrive_application::usecases::sites::serve::{
+    Listing, Resolved, Served, SiteFile, SiteServer,
+};
 use rustdrive_application::{AppError, ErrorCode};
 use rustdrive_domain::SitePath;
 
@@ -67,13 +69,18 @@ async fn site(
     uri: &Uri,
     headers: &HeaderMap,
 ) -> Response {
-    let served = match state.server.resolve(slug, uri.path()).await {
+    let server = match state.sites.server(slug).await {
+        Ok(Some(server)) => server,
+        Ok(None) => return error(&AppError::not_found()),
+        Err(err) => return error(&err),
+    };
+    let served = match server.resolve(slug, uri.path()).await {
         Ok(served) => served,
         Err(err) => return error(&err),
     };
     let Served { site, resolved } = served;
     let mut response = match resolved {
-        Resolved::File(file) => file_response(state, &file, method, headers).await,
+        Resolved::File(file) => file_response(&server, &file, method, headers).await,
         Resolved::Listing(listing) => listing_response(&listing, method),
         Resolved::Directory(path) => redirect(&path),
     };
@@ -85,7 +92,7 @@ async fn site(
 
 /// A file: 304, 200, 206 or 416.
 async fn file_response(
-    state: &SitesState,
+    server: &SiteServer,
     file: &SiteFile,
     method: &Method,
     headers: &HeaderMap,
@@ -98,7 +105,7 @@ async fn file_response(
     let opened = if method == Method::HEAD {
         file.select(wanted).map(|r| (r, Body::empty()))
     } else {
-        state.server.open(file, wanted).await.map(|(r, body)| {
+        server.open(file, wanted).await.map(|(r, body)| {
             (
                 r,
                 Body::from_stream(aborting(count_download(Interface::Sites, body))),
@@ -243,7 +250,9 @@ fn error(err: &AppError) -> Response {
     match err.code() {
         ErrorCode::NotFound => plain(StatusCode::NOT_FOUND, "not found"),
         ErrorCode::ContentDestroyed => plain(StatusCode::GONE, "this content was destroyed"),
-        ErrorCode::Unavailable => plain(StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable"),
+        ErrorCode::Unavailable | ErrorCode::ShardUnavailable | ErrorCode::TenantMoving => {
+            plain(StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable")
+        }
         _ => {
             tracing::error!(code = %err.code(), error = ?err, "site request failed");
             plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error")

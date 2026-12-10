@@ -15,7 +15,12 @@
 //! a read checks the generation before and after it inserts, removing its insert when the
 //! generation moved since the read began.
 //!
-//! Routing keys and the shard registry are not cached.
+//! Site slugs are cached too, because the sites role resolves one on every page view (T7):
+//! a slug's tenant for [`TTL`], a slug no tenant holds for [`UNKNOWN_SLUG_TTL`], and a stale
+//! entry is served while the catalog fails. The shard re-checks every routed slug, so a stale
+//! entry answers the 404 of an unknown site. A reservation or release through this cache drops
+//! its slug at once. Other routing keys (tokens and key IDs, whose revocation must take effect
+//! at once) and the shard registry are not cached.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -34,8 +39,18 @@ use crate::ports::tenant_directory::{PlacementChange, PlacementChanges, TenantDi
 
 /// How long a placement is served without asking the catalog again.
 pub const TTL: Duration = Duration::from_secs(30);
+/// How long a slug no tenant holds is answered without asking the catalog again: short, so a
+/// site published on another node is served soon.
+pub const UNKNOWN_SLUG_TTL: Duration = Duration::from_secs(5);
 /// Entries kept per process before the least recently used are evicted.
 const MAX_ENTRIES: u64 = 100_000;
+
+/// A site slug's tenant, or `None` for a slug no tenant holds.
+#[derive(Debug, Clone, Copy)]
+struct CachedRoute {
+    tenant: Option<TenantId>,
+    fetched: Instant,
+}
 
 #[derive(Debug, Clone)]
 struct Cached {
@@ -49,6 +64,7 @@ pub struct DirectoryCache {
     inner: Arc<dyn TenantDirectory>,
     placements: Cache<TenantId, Cached>,
     orgs: Cache<OrgId, TenantId>,
+    slugs: Cache<String, CachedRoute>,
     /// Bumped by every drop; shared by clones.
     generation: Arc<AtomicU64>,
     ttl: Duration,
@@ -64,6 +80,7 @@ impl DirectoryCache {
             inner,
             placements: Cache::new(MAX_ENTRIES),
             orgs: Cache::new(MAX_ENTRIES),
+            slugs: Cache::new(MAX_ENTRIES),
             generation: Arc::default(),
             ttl,
         }
@@ -98,6 +115,38 @@ impl DirectoryCache {
                 cache.apply(change);
             }
         }))
+    }
+
+    /// The tenant holding site slug `slug`, from the cache while it is fresh.
+    async fn site_route(&self, slug: &str) -> Result<Option<TenantId>, AppError> {
+        let cached = self.slugs.get(slug);
+        if let Some(hit) = cached {
+            let ttl = if hit.tenant.is_some() {
+                self.ttl
+            } else {
+                self.ttl.min(UNKNOWN_SLUG_TTL)
+            };
+            if hit.fetched.elapsed() < ttl {
+                return Ok(hit.tenant);
+            }
+        }
+        match self.inner.route(RoutingKeyKind::SiteSlug, slug).await {
+            Ok(tenant) => {
+                let fetched = Instant::now();
+                self.slugs
+                    .insert(slug.to_owned(), CachedRoute { tenant, fetched });
+                Ok(tenant)
+            }
+            // Stale beats nothing: the shard re-checks the slug.
+            Err(err) => cached.map(|stale| stale.tenant).ok_or(err),
+        }
+    }
+
+    /// Drops a routing key this cache keeps (site slugs) after it changed through this node.
+    fn forget_route(&self, kind: RoutingKeyKind, key: &str) {
+        if kind == RoutingKeyKind::SiteSlug {
+            self.slugs.invalidate(key);
+        }
     }
 
     fn generation(&self) -> u64 {
@@ -166,7 +215,10 @@ impl TenantDirectory for DirectoryCache {
     }
 
     async fn route(&self, kind: RoutingKeyKind, key: &str) -> Result<Option<TenantId>, AppError> {
-        self.inner.route(kind, key).await
+        match kind {
+            RoutingKeyKind::SiteSlug => self.site_route(key).await,
+            _ => self.inner.route(kind, key).await,
+        }
     }
 
     async fn reserve_route(
@@ -175,7 +227,9 @@ impl TenantDirectory for DirectoryCache {
         key: &str,
         tenant: TenantId,
     ) -> Result<(), AppError> {
-        self.inner.reserve_route(kind, key, tenant).await
+        let reserved = self.inner.reserve_route(kind, key, tenant).await;
+        self.forget_route(kind, key);
+        reserved
     }
 
     async fn release_route(
@@ -184,7 +238,9 @@ impl TenantDirectory for DirectoryCache {
         key: &str,
         tenant: TenantId,
     ) -> Result<(), AppError> {
-        self.inner.release_route(kind, key, tenant).await
+        let released = self.inner.release_route(kind, key, tenant).await;
+        self.forget_route(kind, key);
+        released
     }
 
     async fn provision(
@@ -242,6 +298,46 @@ mod tests {
             epoch: placement.epoch.next(),
             ..placement.clone()
         }
+    }
+
+    const SLUG: RoutingKeyKind = RoutingKeyKind::SiteSlug;
+
+    #[tokio::test]
+    async fn a_site_slug_is_cached_for_the_ttl_and_an_unknown_one_briefly() {
+        tokio::time::pause();
+        let (fake, cache, placement) = setup(TTL).await;
+        let tenant = placement.tenant;
+        assert_eq!(cache.route(SLUG, "docs").await.unwrap(), None);
+        // Reserved behind the cache's back: the unknown answer stands for UNKNOWN_SLUG_TTL.
+        fake.reserve_route(SLUG, "docs", tenant).await.unwrap();
+        assert_eq!(cache.route(SLUG, "docs").await.unwrap(), None);
+        tokio::time::advance(UNKNOWN_SLUG_TTL).await;
+        assert_eq!(cache.route(SLUG, "docs").await.unwrap(), Some(tenant));
+        // A known slug is kept for the TTL, and served stale while the catalog fails.
+        fake.release_route(SLUG, "docs", tenant).await.unwrap();
+        assert_eq!(cache.route(SLUG, "docs").await.unwrap(), Some(tenant));
+        tokio::time::advance(TTL).await;
+        fake.set_unavailable(true);
+        assert_eq!(cache.route(SLUG, "docs").await.unwrap(), Some(tenant));
+        fake.set_unavailable(false);
+        assert_eq!(cache.route(SLUG, "docs").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_change_through_the_cache_drops_its_slug_and_tokens_are_never_cached() {
+        let (fake, cache, placement) = setup(TTL).await;
+        let tenant = placement.tenant;
+        assert_eq!(cache.route(SLUG, "docs").await.unwrap(), None);
+        cache.reserve_route(SLUG, "docs", tenant).await.unwrap();
+        assert_eq!(cache.route(SLUG, "docs").await.unwrap(), Some(tenant));
+        cache.release_route(SLUG, "docs", tenant).await.unwrap();
+        assert_eq!(cache.route(SLUG, "docs").await.unwrap(), None);
+        let token = "ab".repeat(32);
+        let kind = RoutingKeyKind::ShareLink;
+        fake.reserve_route(kind, &token, tenant).await.unwrap();
+        assert_eq!(cache.route(kind, &token).await.unwrap(), Some(tenant));
+        fake.release_route(kind, &token, tenant).await.unwrap();
+        assert_eq!(cache.route(kind, &token).await.unwrap(), None);
     }
 
     #[tokio::test]

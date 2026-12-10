@@ -7,6 +7,10 @@
 //! a password-protected link answers 401 `password_required` until the
 //! `Rustdrive-Link-Password` header holds its password; failed attempts are rate limited
 //! (429 `rate_limited` with `Retry-After`). A node outside the linked subtree answers 404.
+//!
+//! The token is routed to its tenant's shard through the catalog (phase 8, T7). A token the
+//! catalog does not know (never issued, or revoked) answers the 404 of an unknown token after
+//! the same failed-open limit and padding.
 
 use axum::extract::State;
 use axum::http::HeaderValue;
@@ -14,6 +18,8 @@ use axum::http::header::{ACCEPT_RANGES, CACHE_CONTROL};
 use axum::response::{IntoResponse, Response};
 use rustdrive_api_types::files::FileKind;
 use rustdrive_api_types::links::{PublicContentQuery, PublicNode, PublicShare, PublicShareQuery};
+use rustdrive_application::AppError;
+use rustdrive_application::tenancy::TenantServices;
 use rustdrive_application::usecases::links::{
     self as uc, LinkDownload, LinkRequest, OpenedLink, Token,
 };
@@ -51,9 +57,7 @@ pub(crate) async fn open_link(
     token: PublicToken,
     ApiQuery(query): ApiQuery<PublicShareQuery>,
 ) -> ApiResult<Response> {
-    let s = &app
-        .services_for_token(RoutingKeyKind::ShareLink, token.secret())
-        .await?;
+    let s = &link_services(&app, &token).await?;
     let opened = uc::open_link(s, &link_request(token, query.node_id)).await?;
     let tenant = opened.link.tenant;
     let binding = QueryBinding::new("links.open")
@@ -99,9 +103,7 @@ pub(crate) async fn download_link_content(
     token: PublicToken,
     ApiQuery(query): ApiQuery<PublicContentQuery>,
 ) -> ApiResult<Response> {
-    let s = &app
-        .services_for_token(RoutingKeyKind::ShareLink, token.secret())
-        .await?;
+    let s = &link_services(&app, &token).await?;
     let LinkDownload { content, opened } =
         uc::download_through_link(s, &link_request(token, query.node_id)).await?;
     let body = axum::body::Body::from_stream(counted(Interface::Share, opened.body));
@@ -112,6 +114,17 @@ pub(crate) async fn download_link_content(
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("none"));
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
+}
+
+/// The services of the shard holding the link, or the answer to an unknown token.
+async fn link_services(app: &AppState, token: &PublicToken) -> Result<TenantServices, AppError> {
+    match app
+        .route_token(RoutingKeyKind::ShareLink, token.secret())
+        .await?
+    {
+        Some(services) => Ok(services),
+        None => Err(uc::unknown_link(&app.router.keyless(), token.client_ip).await),
+    }
 }
 
 fn link_request(token: PublicToken, node: Option<Uuid>) -> LinkRequest {

@@ -1,7 +1,65 @@
-//! Host to slug (task 5.3): a site is served only at `<slug>.<sites.domain>`.
+//! Host to slug (task 5.3): a site is served only at `<slug>.<sites.domain>`; slug to shard
+//! (phase 8, T7): [`SiteShards`] picks the server of the shard whose tenant holds the slug.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::http::header::HOST;
 use axum::http::{HeaderMap, Uri};
+use rustdrive_application::AppError;
+use rustdrive_application::tenancy::TenantRouter;
+use rustdrive_application::usecases::sites::serve::SiteServer;
+use rustdrive_domain::shard::{RoutingKeyKind, ShardId};
+
+/// The site servers of the shards this node serves, and how a slug finds its shard.
+///
+/// With a router the slug is looked up in the catalog's routing keys through the router's
+/// directory, which must be the placement cache (`DirectoryCache`, T6): every page view
+/// resolves its host. The chosen shard's server re-checks the slug, so a stale route answers
+/// the 404 of an unknown site.
+#[derive(Debug, Clone)]
+pub struct SiteShards {
+    servers: Arc<BTreeMap<ShardId, Arc<SiteServer>>>,
+    /// `None`: one server answers every slug.
+    router: Option<Arc<TenantRouter>>,
+}
+
+impl From<SiteServer> for SiteShards {
+    /// One server for every slug (a single-database installation).
+    fn from(server: SiteServer) -> Self {
+        Self {
+            servers: Arc::new(BTreeMap::from([(ShardId::single(), Arc::new(server))])),
+            router: None,
+        }
+    }
+}
+
+impl SiteShards {
+    /// A server per shard, chosen by routing the slug through `router`.
+    pub fn routed(
+        router: Arc<TenantRouter>,
+        servers: impl IntoIterator<Item = (ShardId, SiteServer)>,
+    ) -> Self {
+        let servers = servers.into_iter().map(|(id, s)| (id, Arc::new(s)));
+        Self {
+            servers: Arc::new(servers.collect()),
+            router: Some(router),
+        }
+    }
+
+    /// The server of `slug`'s shard; `None` for a slug no tenant holds. 503
+    /// `shard_unavailable` when the shard is not served here.
+    pub async fn server(&self, slug: &str) -> Result<Option<Arc<SiteServer>>, AppError> {
+        let Some(router) = &self.router else {
+            return Ok(self.servers.values().next().cloned());
+        };
+        let Some(routed) = router.route(RoutingKeyKind::SiteSlug, slug).await? else {
+            return Ok(None);
+        };
+        let server = self.servers.get(routed.shard()).cloned();
+        server.map(Some).ok_or_else(AppError::shard_unavailable)
+    }
+}
 
 /// What a request's host names.
 #[derive(Debug, Clone, PartialEq, Eq)]
