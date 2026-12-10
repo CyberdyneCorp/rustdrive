@@ -34,7 +34,24 @@ name: Scale
 #      webhooks, audit verify for every tenant on its shard, fenced 503s retried (not failures),
 #      and the fenced time reported.
 #
-# Every report goes up as the `scale-reports` artifact (`scale-reports-shards` for phase 8); the step summary names each step's
+# The `online` job (phase 9, task 8.3) starts the same two-shard cluster, whose shard servers are
+# logical-replication peers (task 8.2), and runs the phase-9 W2-SCALE scenarios
+# (docs/ops/chaos.md#phase-9-online-moves); each also checks that neither shard keeps a
+# replication object (publication, subscription, slot, origin, record) afterwards:
+#
+#   6. online_move_under_load: the s0 organization moves online to s1 under the mixed load: no
+#      lost upload, exactly-once webhooks, a change cursor taken before the move sees every
+#      upload once after it, audit verify, the error budget, fence p99 within the kind
+#      threshold (5 s);
+#   7. subscriber_kill: s1's PostgreSQL (the subscriber) is killed while an organization syncs
+#      to it: the move resumes and cuts over, or aborts;
+#   8. mover_kill_online: the node running an online move is killed in each online step and
+#      another node resumes it, until it cuts over;
+#   9. slot_over_limit: s1 restarts with max_slot_wal_keep_size = 256MB, the subscriber is
+#      stalled while s1 writes WAL: the move aborts before its slot is lost, pg_wal bounded.
+#
+# Every report goes up as the `scale-reports` artifact (`scale-reports-shards` for phase 8,
+# `scale-reports-online` for phase 9); the step summary names each step's
 # outcome, so a red run says which step failed. The cluster always runs the `postgres`
 # authorization backend (ci/reference.yaml; there is no Pyloros in kind), and the summary prints the
 # backend it read from the release (open question 5).
@@ -52,9 +69,9 @@ on:
         description: Size of the resumable upload in bytes (at least 10485760)
         default: "1073741824"
       suite:
-        description: Which clusters to run (phase 7's `kind` job, phase 8's `shards` job, or both)
+        description: Which clusters to run (phase 7's `kind` job, phase 8's `shards` job, phase 9's `online` job, or all)
         type: choice
-        options: [all, phase7, phase8]
+        options: [all, phase7, phase8, phase9]
         default: all
   # Pull requests touching the harness run its unit tests and lints only (job `harness`), the
   # reference-cluster harness's (loadtest/reference) included.
@@ -119,7 +136,7 @@ jobs:
         run: shellcheck -x loadtest/chaos/*.sh loadtest/reference/*.sh
 
   kind:
-    if: github.event_name != 'pull_request' && inputs.suite != 'phase8'
+    if: github.event_name != 'pull_request' && inputs.suite != 'phase8' && inputs.suite != 'phase9'
     # 16 GB of memory: 5 rustdrive pods, 4 RustFS pods, 2 Postgres pods and k6 on one machine.
     runs-on: ubuntu-24.04
     # The target is under 90 minutes.
@@ -306,7 +323,7 @@ jobs:
           scripts/kind_down.sh
 
   shards:
-    if: github.event_name != 'pull_request' && inputs.suite != 'phase7'
+    if: github.event_name != 'pull_request' && inputs.suite != 'phase7' && inputs.suite != 'phase9'
     # 16 GB of memory: 5 rustdrive pods, 4 RustFS pods, 3 Postgres pods and k6 on one machine.
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -420,6 +437,142 @@ jobs:
         if: always()
         with:
           name: scale-reports-shards
+          path: ${{ env.CHAOS_OUT }}
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Delete the cluster
+        if: always()
+        run: |
+          loadtest/chaos/run.sh down || true
+          scripts/kind_down.sh
+
+  online:
+    if: github.event_name != 'pull_request' && inputs.suite != 'phase7' && inputs.suite != 'phase8'
+    # 16 GB of memory: 5 rustdrive pods, 4 RustFS pods, 3 Postgres pods and k6 on one machine.
+    runs-on: ubuntu-24.04
+    # About 75 minutes: the move under load (8 min), the mover killed in ten steps (one lease of
+    # 60 s each), the subscriber kill and the slot limit (two restarts of s1).
+    timeout-minutes: 150
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch the pinned tools (deploy/ops-tools.env)
+        run: |
+          scripts/fetch_ops_tools.sh k6 kind kubectl helm
+          echo "$PWD/.compat/tools/bin" >> "$GITHUB_PATH"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the runtime image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/image/Dockerfile
+          target: runtime
+          tags: rustdrive:dev
+          load: true
+          cache-from: type=gha,scope=rustdrive-image
+      - name: Build the test-tools image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/image/Dockerfile
+          target: test-tools
+          tags: rustdrive-test-tools:dev
+          load: true
+          cache-from: type=gha,scope=rustdrive-image
+      - name: The image's binary for the chaos client pod (the seed's CLI)
+        run: |
+          mkdir -p .compat/scale
+          id=$(docker create rustdrive:dev)
+          docker cp "$id:/usr/local/bin/rustdrive" .compat/scale/rustdrive
+          docker rm "$id"
+      - name: Start the kind cluster, both shards as replication peers and the catalog
+        id: kind
+        run: |
+          KIND_INSTALL=0 scripts/kind_up.sh
+          for token in token admin-token token-s1; do
+            test -s "$KIND_STATE_DIR/$token" || { echo "kind_up.sh wrote no $token" >&2; exit 1; }
+          done
+          sed -n 's/^export //p' "$KIND_STATE_DIR/env" >> "$GITHUB_ENV"
+      - name: Install the chart (two shards, reference topology and chaos settings)
+        id: install
+        run: |
+          kubectl -n "$CHAOS_NAMESPACE" create secret generic rustdrive-p7-chaos \
+            --from-literal=pyloros_client_secret="$(openssl rand -hex 16)"
+          helm install "$CHAOS_RELEASE" deploy/helm/rustdrive -n "$CHAOS_NAMESPACE" \
+            -f deploy/helm/rustdrive/ci/reference.yaml -f deploy/kind/helm/values.yaml \
+            -f loadtest/chaos/values.yaml \
+            --set-string "config.identity.issuer=$RUSTDRIVE_KIND_ISSUER" \
+            --set-string "config.authz.pyloros.url=$RUSTDRIVE_KIND_ISSUER" \
+            --wait --timeout 10m
+      - name: API smoke test on both shards and check-replication (task 8.2)
+        id: smoke
+        run: deploy/kind/smoke.sh
+      - name: Chaos client pod and seed of both organizations
+        id: seed
+        env:
+          CHAOS_TOKEN_FILE: ${{ env.KIND_STATE_DIR }}/token
+          CHAOS_ADMIN_TOKEN_FILE: ${{ env.KIND_STATE_DIR }}/admin-token
+          CHAOS_TOKEN_FILE_S1: ${{ env.KIND_STATE_DIR }}/token-s1
+          CHAOS_K6: ${{ github.workspace }}/.compat/tools/bin/k6
+          CHAOS_RUSTDRIVE: ${{ github.workspace }}/.compat/scale/rustdrive
+        run: loadtest/chaos/run.sh up
+      - name: Online tenant move under load (online_move_under_load)
+        id: online_move_under_load
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        run: loadtest/chaos/online_move_under_load.sh
+      - name: Subscriber killed mid-sync (subscriber_kill)
+        id: subscriber_kill
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        run: loadtest/chaos/subscriber_kill.sh
+      - name: Mover killed in each online step (mover_kill_online)
+        id: mover_kill_online
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        run: loadtest/chaos/mover_kill_online.sh
+      - name: Slot over its limit (slot_over_limit)
+        id: slot_over_limit
+        if: ${{ !cancelled() && steps.seed.outcome == 'success' }}
+        run: loadtest/chaos/slot_over_limit.sh
+      - name: Summary
+        if: always()
+        env:
+          OUTCOMES: ${{ toJSON(steps) }}
+        run: |
+          {
+            echo "| Step | Outcome |"
+            echo "| --- | --- |"
+            jq -r 'to_entries[] | "| \(.key) | \(.value.outcome) |"' <<< "$OUTCOMES"
+            for report in online_move_under_load/online-move-report.json \
+              subscriber_kill/subscriber-kill-report.json mover_kill_online/mover-kill-report.json \
+              slot_over_limit/slot-over-limit-report.json; do
+              if [ -f "$CHAOS_OUT/$report" ]; then
+                echo
+                echo "\`$report\`"
+                echo
+                echo '```json'
+                jq '.checks | map_values(del(.events, .samples, .fence_attempts, .kills))' "$CHAOS_OUT/$report"
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$CHAOS_OUT"
+          jq 'map_values(.outcome)' <<< "$OUTCOMES" > "$CHAOS_OUT/steps.json"
+      - name: Cluster state
+        if: failure()
+        run: |
+          mkdir -p "$CHAOS_OUT/cluster"
+          kubectl get pods -A -o wide > "$CHAOS_OUT/cluster/pods.txt" 2>&1 || true
+          kubectl get events -A --sort-by=.lastTimestamp > "$CHAOS_OUT/cluster/events.txt" 2>&1 || true
+          for pod in $(kubectl -n "$CHAOS_NAMESPACE" get pods -o name 2> /dev/null); do
+            kubectl -n "$CHAOS_NAMESPACE" logs "$pod" --all-containers --tail=300 \
+              > "$CHAOS_OUT/cluster/${pod#pod/}.log" 2>&1 || true
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: scale-reports-online
           path: ${{ env.CHAOS_OUT }}
           if-no-files-found: warn
           retention-days: 30
