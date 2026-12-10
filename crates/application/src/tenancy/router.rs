@@ -18,6 +18,7 @@ use std::sync::Arc;
 use rustdrive_domain::TenantId;
 use rustdrive_domain::shard::{PlacementEpoch, RoutingKeyKind, ShardId};
 
+use super::consistency;
 use crate::error::AppError;
 use crate::ports::tenant_directory::TenantDirectory;
 use crate::uow::UnitOfWork;
@@ -179,9 +180,11 @@ impl TenantRouter {
 
     /// The services of `tenant`'s shard, bound to it. 503 `shard_unavailable` when the tenant
     /// has no placement or its shard is not served by this process; a directory error (the
-    /// catalog down with nothing cached) is passed on.
+    /// catalog down with nothing cached) is passed on. The request's consistency token is
+    /// checked against the placement epoch ([`consistency::note_placement`]).
     pub async fn services(&self, tenant: TenantId) -> Result<TenantServices, AppError> {
         let Some(directory) = &self.directory else {
+            consistency::note_placement(PlacementEpoch::FIRST);
             return Ok(self.sole()?.for_tenant(tenant, PlacementEpoch::FIRST));
         };
         let placement = directory
@@ -192,6 +195,7 @@ impl TenantRouter {
             .shards
             .get(&placement.shard)
             .ok_or_else(AppError::shard_unavailable)?;
+        consistency::note_placement(placement.epoch);
         Ok(shard.for_tenant(tenant, placement.epoch))
     }
 

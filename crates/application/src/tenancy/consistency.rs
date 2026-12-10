@@ -1,2 +1,263 @@
-//! The placement epoch in the consistency token, `e{epoch}:{lsn}` (phase 8, decision T10).
-//! Filled by W2-TOKENS.
+//! The placement epoch in the consistency token (phase 8, decision T10; docs/api/conventions.md,
+//! "Consistency tokens").
+//!
+//! A WAL position means something on one database only, and a moved tenant's reads run on
+//! another shard. So the `X-Rustdrive-Consistency` token names the tenant's placement too:
+//! `e{epoch}:{lsn}` (`e2:16/B374D848`). A phase-7 token (a bare `16/B374D848`) is epoch 1, the
+//! epoch every tenant starts at, so it keeps working for a tenant that never moved; the phase-7
+//! form is still accepted for one release.
+//!
+//! The API's consistency layer parses the token before the request is authenticated, when the
+//! tenant is not known yet, and runs the request inside [`scope`] with the token's epoch. The
+//! router notes the tenant's placement epoch when it hands out the tenant's services
+//! ([`note_placement`]): a token from another placement is for another database, so the rest of
+//! the request reads the primary. The response token carries the epoch noted ([`Placement`]),
+//! read when the token is stamped (for the change stream, after the headers went out).
+
+use std::fmt;
+use std::future::Future;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use rustdrive_domain::shard::PlacementEpoch;
+
+use crate::uow::{InvalidWalPosition, WalPosition};
+
+/// An `X-Rustdrive-Consistency` token: a WAL position on the shard of the tenant's placement
+/// `epoch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ConsistencyToken {
+    pub epoch: PlacementEpoch,
+    pub position: WalPosition,
+}
+
+impl fmt::Display for ConsistencyToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "e{}:{}", self.epoch.0, self.position)
+    }
+}
+
+/// A consistency token that is neither `e{epoch}:{lsn}` nor a bare WAL position.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("a consistency token is `e{{epoch}}:{{lsn}}` or a WAL position")]
+pub struct InvalidConsistencyToken;
+
+impl From<InvalidWalPosition> for InvalidConsistencyToken {
+    fn from(_: InvalidWalPosition) -> Self {
+        Self
+    }
+}
+
+/// Most digits of an epoch, as many as `i64::MAX` has; a larger number fails to parse.
+const MAX_EPOCH_DIGITS: usize = 19;
+
+impl FromStr for ConsistencyToken {
+    type Err = InvalidConsistencyToken;
+
+    /// `e{epoch}:{lsn}`, the epoch a positive decimal number; or a bare `{lsn}`, epoch 1.
+    fn from_str(token: &str) -> Result<Self, Self::Err> {
+        let Some((epoch, position)) = token.split_once(':') else {
+            return Ok(Self {
+                epoch: PlacementEpoch::FIRST,
+                position: token.parse()?,
+            });
+        };
+        Ok(Self {
+            epoch: parse_epoch(epoch)?,
+            position: position.parse()?,
+        })
+    }
+}
+
+/// `e` and 1 to [`MAX_EPOCH_DIGITS`] decimal digits without a leading zero, at least 1.
+fn parse_epoch(text: &str) -> Result<PlacementEpoch, InvalidConsistencyToken> {
+    let digits = text.strip_prefix('e').ok_or(InvalidConsistencyToken)?;
+    let decimal = (1..=MAX_EPOCH_DIGITS).contains(&digits.len())
+        && !digits.starts_with('0')
+        && digits.bytes().all(|b| b.is_ascii_digit());
+    match digits.parse::<i64>() {
+        Ok(epoch) if decimal && epoch >= PlacementEpoch::FIRST.0 => Ok(PlacementEpoch(epoch)),
+        _ => Err(InvalidConsistencyToken),
+    }
+}
+
+/// The placement epoch of the tenant a request was routed to, shared by the request's
+/// [`scope`] and whatever stamps its tokens later (the change stream). Before any routing, and
+/// for a request that names no tenant, it is epoch 1.
+#[derive(Debug, Clone, Default)]
+pub struct Placement(Arc<AtomicI64>);
+
+impl Placement {
+    /// The epoch noted, or [`PlacementEpoch::FIRST`] when none was.
+    pub fn epoch(&self) -> PlacementEpoch {
+        match self.0.load(Ordering::Relaxed) {
+            0 => PlacementEpoch::FIRST,
+            epoch => PlacementEpoch(epoch),
+        }
+    }
+
+    /// The token for `position` on this placement.
+    pub fn token(&self, position: WalPosition) -> ConsistencyToken {
+        ConsistencyToken {
+            epoch: self.epoch(),
+            position,
+        }
+    }
+
+    fn note(&self, epoch: PlacementEpoch) {
+        self.0.store(epoch.0, Ordering::Relaxed);
+    }
+}
+
+struct TokenScope {
+    /// The epoch of the token the request sent, if it sent a well-formed one.
+    sent: Option<PlacementEpoch>,
+    placement: Placement,
+}
+
+tokio::task_local! {
+    static TOKEN: TokenScope;
+}
+
+/// Runs `request` knowing the epoch of the token it `sent`; [`note_placement`] records the
+/// tenant's epoch in `placement`. Work `request` spawns onto other tasks is outside the scope.
+pub async fn scope<F: Future>(
+    sent: Option<PlacementEpoch>,
+    placement: Placement,
+    request: F,
+) -> F::Output {
+    TOKEN.scope(TokenScope { sent, placement }, request).await
+}
+
+/// Records that the current request runs for a tenant placed at `epoch` (the router calls it).
+/// When the request's token is from another placement, its position is for another database:
+/// the request's reads go to the primary. A no-op outside a [`scope`].
+pub fn note_placement(epoch: PlacementEpoch) {
+    let _ = TOKEN.try_with(|s| {
+        s.placement.note(epoch);
+        if s.sent.is_some_and(|sent| sent != epoch) {
+            crate::consistency::note_replica_skipped();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::consistency;
+    use crate::uow::ReadConsistency;
+
+    fn token(epoch: i64, position: u64) -> ConsistencyToken {
+        ConsistencyToken {
+            epoch: PlacementEpoch(epoch),
+            position: WalPosition::new(position),
+        }
+    }
+
+    #[test]
+    fn the_epoch_form_round_trips() {
+        let parsed: ConsistencyToken = "e2:16/B374D848".parse().unwrap();
+        assert_eq!(parsed, token(2, 0x16_B374_D848));
+        assert_eq!(parsed.to_string(), "e2:16/B374D848");
+        let max = token(i64::MAX, u64::MAX);
+        assert_eq!(max.to_string().parse::<ConsistencyToken>().unwrap(), max);
+    }
+
+    #[test]
+    fn a_phase_7_token_is_epoch_1() {
+        let parsed: ConsistencyToken = "16/B374D848".parse().unwrap();
+        assert_eq!(parsed, token(1, 0x16_B374_D848));
+        assert_eq!(parsed.to_string(), "e1:16/B374D848");
+    }
+
+    #[test]
+    fn malformed_tokens_are_refused() {
+        let bad = [
+            "",
+            "e2",
+            "e2:",
+            ":16/1",
+            "2:16/1",
+            "E2:16/1",
+            "e0:16/1",
+            "e-1:16/1",
+            "e+1:16/1",
+            "e01:16/1",
+            "e1.5:16/1",
+            "e9999999999999999999:16/1",
+            "e1:e1:16/1",
+            "e1:16",
+            "e1:x/1",
+            "16",
+        ];
+        for text in bad {
+            assert_eq!(
+                text.parse::<ConsistencyToken>(),
+                Err(InvalidConsistencyToken),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// Runs `body` as a request that sent a token of epoch `sent`, as the API layer does.
+    async fn request<T>(
+        sent: Option<i64>,
+        body: impl Future<Output = T>,
+    ) -> (T, PlacementEpoch, ReadConsistency) {
+        let placement = Placement::default();
+        let read = ReadConsistency::AtLeast(WalPosition::new(7));
+        let sent = sent.map(PlacementEpoch);
+        let ((output, seen), _) = consistency::scope(
+            read,
+            scope(sent, placement.clone(), async {
+                let output = body.await;
+                (output, consistency::current())
+            }),
+        )
+        .await;
+        (output, placement.epoch(), seen)
+    }
+
+    #[tokio::test]
+    async fn a_token_of_the_tenants_placement_keeps_its_read() {
+        let ((), epoch, read) = request(Some(1), async {
+            note_placement(PlacementEpoch::FIRST);
+        })
+        .await;
+        assert_eq!(epoch, PlacementEpoch::FIRST);
+        assert_eq!(read, ReadConsistency::AtLeast(WalPosition::new(7)));
+    }
+
+    #[tokio::test]
+    async fn a_token_of_another_placement_reads_the_primary() {
+        for (sent, placed) in [(1, 2), (3, 2)] {
+            let ((), epoch, read) = request(Some(sent), async {
+                note_placement(PlacementEpoch(placed));
+            })
+            .await;
+            assert_eq!(epoch, PlacementEpoch(placed));
+            assert_eq!(read, ReadConsistency::Primary, "{sent} at {placed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_routing_or_a_scope_the_placement_is_epoch_1() {
+        let ((), epoch, read) = request(Some(2), async {}).await;
+        assert_eq!(epoch, PlacementEpoch::FIRST);
+        assert_eq!(read, ReadConsistency::AtLeast(WalPosition::new(7)));
+        note_placement(PlacementEpoch(5));
+        let placement = Placement::default();
+        assert_eq!(placement.token(WalPosition::new(1)).to_string(), "e1:0/1");
+    }
+
+    #[tokio::test]
+    async fn a_request_without_a_token_records_the_placement_only() {
+        let ((), epoch, read) = request(None, async {
+            note_placement(PlacementEpoch(4));
+        })
+        .await;
+        assert_eq!(epoch, PlacementEpoch(4));
+        assert_eq!(read, ReadConsistency::AtLeast(WalPosition::new(7)));
+    }
+}
