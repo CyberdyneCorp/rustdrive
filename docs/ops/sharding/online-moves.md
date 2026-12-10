@@ -12,8 +12,7 @@ Design and decisions L1–L22: [phase-9 design](../../../openspec/changes/phase-
 and [streams](../../../openspec/changes/phase-9-online-tenant-move/streams.md).
 
 > Status: phase 9 is being built. This guide's sections are filled by the streams that build
-> what they describe; verification passes 2 and 3, the dashboard and the alerts are not in
-> place yet.
+> what they describe.
 
 ## How it works
 
@@ -29,7 +28,10 @@ planned → preparing → syncing → catching_up → quiescing → fencing → 
   pass 1 compares chunk checksums before the fence.
 - `quiescing`: the tenant's job claims pause until none runs; writes continue.
 - `fencing` to `cutting_over`: the short fence. A fence that would outlast
-  `move.online.max_fence_seconds` is lifted and retried later.
+  `move.online.max_fence_seconds` is lifted and retried later. A mover that dies under the
+  fence leaves it in place until its lease (60 s) expires; the next node counts the fence
+  from the attempt's start, recorded before the fence is taken, and lifts it once the budget
+  is spent (see [moves](moves.md#modes)).
 - `post_verifying`: a full checksum of the destination as of cut-over against the departed
   source (pass 3, see [Verification](#verification)).
 
@@ -182,7 +184,7 @@ the tenant):
 | Each published table's sync state (`init`, `data`, `finished`, `sync`, `ready`) | `pg_subscription_rel` (destination) | `rustdrive_tenant_move_sync_tables{state}` |
 | Subscription enabled | `pg_subscription.subenabled` (destination) | — |
 | Lag in bytes: source WAL the subscription has not confirmed | `pg_current_wal_lsn() - confirmed_flush_lsn` of the main slot (source) | `rustdrive_tenant_move_replication_lag_bytes{shard}` |
-| Lag in seconds | the walsender's `flush_lag` (`pg_stat_replication`, source; needs `pg_read_all_stats` for the mover's role, otherwise unreported) | `rustdrive_tenant_move_replication_lag_seconds{shard}` |
+| Lag in seconds | the walsender's `flush_lag` (`pg_stat_replication`, source; needs `pg_read_all_stats` for the mover's role; unreported when idle and caught up or without that role, which the mover's limits and the gauge count as 0 s) | `rustdrive_tenant_move_replication_lag_seconds{shard}` |
 | Retained WAL of the main and table-sync slots, and the limit | oldest `restart_lsn`; `max_slot_wal_keep_size` (source) | `rustdrive_tenant_move_retained_wal_bytes{shard}` |
 | A slot invalidated (`wal_status = lost`), or the main slot gone | `pg_replication_slots` (source) | — (the move aborts) |
 | Apply errors, sync errors, conflicts (PostgreSQL 18) | `pg_stat_subscription_stats` (destination) | `rustdrive_tenant_move_apply_errors_total{shard,kind}` |
@@ -284,6 +286,27 @@ where it stopped.
   repair the destination (the tenant has been writing there since cut-over), then run
   `rustdrive admin tenant move-release-source --org <org>`; the move finishes and the purge
   deletes the source rows after the retention.
+
+## Dashboard and alerts
+
+The Grafana dashboard `Rustdrive / Online moves` (`deploy/dashboards/online-moves.json`) shows
+the moves by step, the tables by sync state, the lag, retained WAL and apply errors per source
+shard, the orphaned replication objects, the online fence durations against the 2 s target and
+the fence attempts, the online step durations and how pass 3 ended. The alerts of
+`deploy/alerts/rules.yaml` (L18) lead to the runbooks below:
+
+| Alert | Runbook |
+| --- | --- |
+| `RustdriveTenantMoveReplicationLagHigh` (30 min above the fence's lag limits) | [Lag above the fence threshold](#lag-above-the-fence-threshold) |
+| `RustdriveTenantMoveRetainedWalHigh` (80 % of the mover's WAL limit) | [Retained WAL near the limit](#retained-wal-near-the-limit) |
+| `RustdriveTenantMoveOrphanedReplication` (an orphan for an hour) | [Orphaned replication objects](#orphaned-replication-objects) |
+| `RustdriveTenantOnlineFenceSlow` (an online fence over 2 s) | [Lag above the fence threshold](#lag-above-the-fence-threshold): a fence waits for the lag it starts with |
+| `RustdriveTenantMovePostVerifyMismatch` | [Mismatch after cut-over](#mismatch-after-cut-over-pass-3) |
+
+The lag thresholds of the rules follow `move.online.fence_max_lag_bytes` and
+`fence_max_lag_ms`, and the retained-WAL one 0.8 x `max_retained_wal_fraction` x a 32 GiB
+`max_slot_wal_keep_size`: change them with those settings ([dashboards and
+alerts](../../../deploy/dashboards/README.md#alerts)).
 
 ## Runbooks
 

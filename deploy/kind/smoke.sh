@@ -11,11 +11,18 @@
 # shard s0 (`token`) and once for the one on s1 (`token-s1`); afterwards `rustdrive admin tenant
 # show`, run in an api pod, must report each organization active on its shard.
 #
+# Phase 9 (task 8.2, decision L19): each shard server reaches the other with its replication URL
+# over verified TLS as rustdrive_replication and is refused without TLS; the NetworkPolicy keeps
+# the shard servers from reaching anything but each other (a pod it does not select reaches
+# RustFS, a shard server does not); and `rustdrive admin shard check-replication` passes both
+# ways (s0 to s1, s1 to s0) in a worker pod, the pods that hold the replication URLs.
+#
 #   deploy/kind/smoke.sh
 #
 # KIND_STATE_DIR as for kind_up.sh (default .compat/kind); KIND_SMOKE_PORT (default 18580) is the
-# first local port of the per-pod port-forwards. Needs kubectl, curl, jq, openssl and cmp, and
-# RUSTDRIVE_KIND_ORG and RUSTDRIVE_KIND_ORG_S1 in $KIND_STATE_DIR/env (kind_up.sh writes them).
+# first local port of the per-pod port-forwards. Needs kubectl, curl, jq, openssl, base64 and
+# cmp, and RUSTDRIVE_KIND_ORG and RUSTDRIVE_KIND_ORG_S1 in $KIND_STATE_DIR/env (kind_up.sh
+# writes them).
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -110,7 +117,70 @@ placed() {
   echo "smoke: $1 is active on shard $2"
 }
 
+# in_server POD CMD...: CMD in POD's postgres container, with stdin (phase 9).
+in_server() {
+  local pod=$1
+  shift
+  kubectl -n "$ns" exec -i "$pod" -c postgres -- "$@"
+}
+
+# peer_path POD SECRET: POD's server reaches the source of SECRET's replication URL over
+# verified TLS as rustdrive_replication (an online move's subscription path), and not without
+# TLS. The URL goes through stdin, never a command line.
+peer_path() {
+  local url answer query='SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()'
+  url=$(kubectl -n "$ns" get secret "$2" -o 'jsonpath={.data.url}' | base64 -d)
+  # shellcheck disable=SC2016 # expanded by the pod's shell
+  answer=$(printf '%s\n' "$url" | in_server "$1" sh -c \
+    'IFS= read -r url; PGCONNECT_TIMEOUT=5 psql "$url" -XtAc "$0"' "$query" 2>&1) || true
+  [ "$answer" = t ] || { echo "smoke: $1 cannot reach $2's server over TLS: $answer" >&2; exit 1; }
+  # Refused by the hostnossl reject line, not by anything else (a wrong password, no server).
+  # shellcheck disable=SC2016 # expanded by the pod's shell
+  answer=$(printf '%s\n' "${url%%\?*}?sslmode=disable" | in_server "$1" sh -c \
+    'IFS= read -r url; PGCONNECT_TIMEOUT=5 psql "$url" -XtAc "SELECT 1"' 2>&1) || true
+  grep -q 'pg_hba.conf rejects connection' <<<"$answer" || {
+    echo "smoke: $2's server did not refuse plaintext by pg_hba.conf: $answer" >&2
+    exit 1
+  }
+  echo "smoke: $1 reaches $2's server over verified TLS only"
+}
+
+# isolated: the shard servers' egress is each other and DNS (deploy/kind/postgres-peers.yaml).
+# The replica, which the policy does not select, reaches RustFS; neither primary does.
+isolated() {
+  local health=http://rustfs:9000/health/ready pod
+  in_server postgres-replica-0 wget -q -T 5 -O /dev/null "$health" </dev/null \
+    || { echo "smoke: the replica cannot reach $health (the control case)" >&2; exit 1; }
+  for pod in postgres-0 postgres-s1-0; do
+    if in_server "$pod" wget -q -T 5 -O /dev/null "$health" </dev/null 2>/dev/null; then
+      echo "smoke: $pod reaches $health: the NetworkPolicy is not enforced" >&2
+      exit 1
+    fi
+  done
+  echo "smoke: the shard servers reach each other only"
+}
+
+# check_replication FROM TO: the online move's prerequisites probe, in a worker pod.
+check_replication() {
+  local worker shown
+  worker=$(kubectl -n "$ns" get pods -l app.kubernetes.io/component=worker \
+    --field-selector=status.phase=Running -o 'jsonpath={.items[0].metadata.name}')
+  [ -n "$worker" ] || { echo "smoke: no running worker pod" >&2; exit 1; }
+  if ! shown=$(kubectl -n "$ns" exec "$worker" -c rustdrive -- \
+    rustdrive admin shard check-replication "$1" "$2" 2>&1); then
+    echo "smoke: check-replication $1 $2 failed:" >&2
+    echo "$shown" >&2
+    exit 1
+  fi
+  echo "smoke: an online move from $1 to $2 is possible (check-replication)"
+}
+
 flow "$state/token" "tenant on s0"
 flow "$state/token-s1" "tenant on s1"
 placed "$RUSTDRIVE_KIND_ORG" s0
 placed "$RUSTDRIVE_KIND_ORG_S1" s1
+peer_path postgres-s1-0 rustdrive-replication-s0
+peer_path postgres-0 rustdrive-replication-s1
+isolated
+check_replication s0 s1
+check_replication s1 s0

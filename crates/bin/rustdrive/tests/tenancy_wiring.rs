@@ -142,7 +142,12 @@ async fn rate_limit_windows_are_shared_through_the_catalog() {
     let db = cluster.database_url();
     let in_catalog = "SELECT count(*) FROM rustdrive_catalog.rate_limits";
     assert_eq!(scalar(db, in_catalog), 1);
-    assert_eq!(scalar(db, "SELECT count(*) FROM public.rate_limits"), 0);
+    let on_shard = "SELECT count(*) FROM pg_class WHERE oid = to_regclass('public.rate_limits')";
+    assert_eq!(
+        scalar(db, on_shard),
+        0,
+        "the shard's table is dropped (1210)"
+    );
 }
 
 /// With `database.catalog.url` set, `/readyz` names `catalog` while it is unreachable (the

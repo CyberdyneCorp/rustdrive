@@ -6,6 +6,11 @@
 # as shard s1 (`rustdrive admin shard add`). It runs on the control-plane node, which the chaos
 # run never pauses; the `shard_down` chaos scenario stops it on purpose
 # (loadtest/chaos/shard_down.sh). Test data only: the volume goes with the cluster.
+#
+# Phase 9 (task 8.2, decision L19): like s0's primary, a logical-replication source and
+# destination for online tenant moves (`wal_level = logical`, 16 slots and senders,
+# `max_slot_wal_keep_size = 1GB`, TLS from kind_up.sh's test CA, the `rustdrive_replication`
+# role); deploy/kind/postgres-peers.yaml limits its egress to s0's primary.
 apiVersion: v1
 kind: Service
 metadata:
@@ -41,14 +46,22 @@ spec:
         - name: postgres
           image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
           # 5 rustdrive pods x database.shards.s1.max_connections (16), the workers' singleton
-          # locks, the setup Job and headroom (deploy/kind/helm/values.yaml).
-          args: ["-c", "max_connections=200"]
+          # locks, the setup Job and headroom (deploy/kind/helm/values.yaml). Then the phase-9
+          # logical-replication and TLS settings.
+          args: ["-c", "max_connections=200",
+                 "-c", "wal_level=logical", "-c", "max_replication_slots=16",
+                 "-c", "max_wal_senders=16", "-c", "max_slot_wal_keep_size=1GB",
+                 "-c", "ssl=on", "-c", "ssl_cert_file=/etc/postgresql/tls/tls.crt",
+                 "-c", "ssl_key_file=/etc/postgresql/tls/tls.key"]
           env:
             - {name: POSTGRES_USER, value: rustdrive}
             - {name: POSTGRES_DB, value: rustdrive}
             - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
             - name: POSTGRES_PASSWORD
               valueFrom: {secretKeyRef: {name: postgres-credentials, key: password}}
+            # rustdrive_replication's password, read by kind_up.sh's `kubectl exec`.
+            - name: LOGICAL_REPLICATION_PASSWORD
+              valueFrom: {secretKeyRef: {name: postgres-logical-replication, key: password}}
           ports:
             - {name: postgres, containerPort: 5432}
           readinessProbe:
@@ -60,6 +73,12 @@ spec:
             limits: {memory: 768Mi}
           volumeMounts:
             - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: tls, mountPath: /etc/postgresql/tls, readOnly: true}
+      volumes:
+        # Phase 9 (L19): the server certificate kind_up.sh issues from its test CA. Owned by root,
+        # group 70, mode 0640: the modes PostgreSQL accepts for a key file it does not own.
+        - name: tls
+          secret: {secretName: postgres-tls, defaultMode: 0640}
   volumeClaimTemplates:
     - metadata: {name: data}
       spec:

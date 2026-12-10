@@ -1,0 +1,227 @@
+suite: the online-move connection secrets (phase 9, task 8.1, decision L12)
+# Each shard's replicationUrlSecret and moveAdminUrlSecret are Secret references mounted as files
+# and named by RUSTDRIVE_DATABASE__SHARDS__<ID>__{REPLICATION,MOVE_ADMIN}_URL_FILE on the worker
+# pods alone (they run the mover); no other role, no migrate Job and no ConfigMap holds them, and
+# a value instead of a Secret reference fails rendering.
+release:
+  name: rd
+templates:
+  - templates/configmap.yaml
+  - templates/deployment.yaml
+  - templates/migrate-job.yaml
+tests:
+  - it: mounts each shard's replication and move-admin URLs as files on the worker pods
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-worker
+    values:
+      - ../ci/two-shards.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S0__REPLICATION_URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s0.replication_url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S0__MOVE_ADMIN_URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s0.move_admin_url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S1__REPLICATION_URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s1.replication_url
+      # s1 sets no move-admin URL: the mover uses its url.
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S1__MOVE_ADMIN_URL_FILE
+          any: true
+      - contains:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.sources
+          content:
+            secret:
+              name: rustdrive-db-s0-replication
+              items:
+                - {key: url, path: database.shards.s0.replication_url}
+      - contains:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.sources
+          content:
+            secret:
+              name: rustdrive-db-s0-move-admin
+              items:
+                - {key: url, path: database.shards.s0.move_admin_url}
+      - contains:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.sources
+          content:
+            secret:
+              name: rustdrive-db-s1-replication
+              items:
+                - {key: url, path: database.shards.s1.replication_url}
+      - equal:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.defaultMode
+          value: 0440
+
+  - it: gives the api pods neither URL
+    template: templates/deployment.yaml
+    documentSelector: &notWorker
+      path: metadata.name
+      value: rd-rustdrive-api
+    values: &allRoles
+      - ../ci/two-shards.yaml
+    set: &rolesOn
+      roles.s3.enabled: true
+      roles.dav.enabled: true
+      roles.mcp.enabled: true
+      roles.sites.enabled: true
+      roles.hooks.enabled: true
+      hosts.s3: s3.example.com
+      hosts.sites: sites.example.net
+      secrets:
+        hooks.token: {secretName: hooks, key: token}
+    asserts: &noMoveSecrets
+      - notFailedTemplate: {}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUSTDRIVE_DATABASE__SHARDS__S0__REPLICATION_URL_FILE}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUSTDRIVE_DATABASE__SHARDS__S0__MOVE_ADMIN_URL_FILE}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUSTDRIVE_DATABASE__SHARDS__S1__REPLICATION_URL_FILE}
+          any: true
+      - notContains:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.sources
+          content:
+            secret:
+              name: rustdrive-db-s0-replication
+              items:
+                - {key: url, path: database.shards.s0.replication_url}
+      - notContains:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.sources
+          content:
+            secret:
+              name: rustdrive-db-s0-move-admin
+              items:
+                - {key: url, path: database.shards.s0.move_admin_url}
+      - notContains:
+          path: spec.template.spec.volumes[?(@.name == "secrets")].projected.sources
+          content:
+            secret:
+              name: rustdrive-db-s1-replication
+              items:
+                - {key: url, path: database.shards.s1.replication_url}
+
+  - it: gives the s3 pods neither URL
+    template: templates/deployment.yaml
+    documentSelector: {path: metadata.name, value: rd-rustdrive-s3}
+    values: *allRoles
+    set: *rolesOn
+    asserts: *noMoveSecrets
+
+  - it: gives the dav pods neither URL
+    template: templates/deployment.yaml
+    documentSelector: {path: metadata.name, value: rd-rustdrive-dav}
+    values: *allRoles
+    set: *rolesOn
+    asserts: *noMoveSecrets
+
+  - it: gives the mcp pods neither URL
+    template: templates/deployment.yaml
+    documentSelector: {path: metadata.name, value: rd-rustdrive-mcp}
+    values: *allRoles
+    set: *rolesOn
+    asserts: *noMoveSecrets
+
+  - it: gives the sites pods neither URL
+    template: templates/deployment.yaml
+    documentSelector: {path: metadata.name, value: rd-rustdrive-sites}
+    values: *allRoles
+    set: *rolesOn
+    asserts: *noMoveSecrets
+
+  - it: gives the hooks pods neither URL
+    template: templates/deployment.yaml
+    documentSelector: {path: metadata.name, value: rd-rustdrive-hooks}
+    values: *allRoles
+    set: *rolesOn
+    asserts: *noMoveSecrets
+
+  - it: keeps both URLs out of the migrate Job
+    template: templates/migrate-job.yaml
+    values: *allRoles
+    asserts: *noMoveSecrets
+
+  - it: keeps both URLs out of the ConfigMap, in every form
+    template: templates/configmap.yaml
+    values: *allRoles
+    asserts:
+      - notFailedTemplate: {}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__REPLICATION_URL}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__REPLICATION_URL_FILE}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__MOVE_ADMIN_URL}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__MOVE_ADMIN_URL_FILE}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S1__REPLICATION_URL}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S1__REPLICATION_URL_FILE}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S1__REPLICATIONURLSECRET}
+      - notExists: {path: data.RUSTDRIVE_DATABASE__SHARDS__S0__MOVEADMINURLSECRET}
+
+  - it: renders no worker secret for a shard without online-move URLs
+    template: templates/deployment.yaml
+    documentSelector: {path: metadata.name, value: rd-rustdrive-worker}
+    set:
+      database.shards.s0.url: {secretName: db-s0, key: url}
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUSTDRIVE_DATABASE__SHARDS__S0__REPLICATION_URL_FILE}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUSTDRIVE_DATABASE__SHARDS__S0__MOVE_ADMIN_URL_FILE}
+          any: true
+
+  - it: refuses a replication URL given as a value instead of a Secret reference
+    template: templates/configmap.yaml
+    set:
+      database.shards.s0.url: {secretName: db-s0, key: url}
+      database.shards.s0.replicationUrlSecret: postgres://rustdrive_replication:secret@db0/rustdrive
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses a move-admin URL given as a value instead of a Secret reference
+    template: templates/configmap.yaml
+    set:
+      database.shards.s0.url: {secretName: db-s0, key: url}
+      database.shards.s0.moveAdminUrlSecret: postgres://owner:secret@db0/rustdrive
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses a Secret reference without its key
+    template: templates/configmap.yaml
+    set:
+      database.shards.s0.url: {secretName: db-s0, key: url}
+      database.shards.s0.replicationUrlSecret: {secretName: db-s0-replication}
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses the setting's own name under a shard (replication_url is a Secret reference)
+    template: templates/configmap.yaml
+    set:
+      database.shards.s0.url: {secretName: db-s0, key: url}
+      database.shards.s0.replication_url: {secretName: db-s0-replication, key: url}
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses the online-move URLs in config
+    template: templates/configmap.yaml
+    set:
+      config.database.shards.s0.replication_url: postgres://rustdrive_replication:secret@db0/rd
+    asserts:
+      - failedTemplate:
+          errorPattern: "config.database.shards is set by the chart"

@@ -18,7 +18,8 @@ and the two key files. Each is passed as `<setting>_file`. */}}
 database, the blob store and the KMS; the request roles also sign page tokens, verify bearer
 tokens and query the authorization graph; the sites role (phase-6 C16) serves public content
 and needs no identity, authorization or signing secret; the worker alone writes the audit chain
-(database.audit_url), pins to IPFS Cluster and signs with the Arweave wallet (phase-6 C11). The
+(database.audit_url), pins to IPFS Cluster, signs with the Arweave wallet (phase-6 C11) and runs
+the online tenant mover with each shard's replication_url and move_admin_url (phase-9 L12). The
 hooks pods get hooks.token only, which the roles that call hooks get too (rustdrive.roleSecrets).
 A shard's connection secrets count as their single-database names (rustdrive.secretKind). */}}
 {{- define "rustdrive.roleSecretSettings" -}}
@@ -27,7 +28,8 @@ A shard's connection secrets count as their single-database names (rustdrive.sec
 {{- $request := concat $base (list
   "api.signing_key" "identity.introspection_client_secret" "authz.pyloros.client_secret") -}}
 {{- $worker := concat $base (list
-  "authz.pyloros.client_secret" "database.audit_url" "ipfs.cluster_token" "arweave.wallet") -}}
+  "authz.pyloros.client_secret" "database.audit_url" "ipfs.cluster_token" "arweave.wallet"
+  "database.replication_url" "database.move_admin_url") -}}
 {{- toJson (dict
   "api" $request "s3" $request "dav" $request "mcp" $request
   "sites" $base "worker" $worker "hooks" (list "hooks.token")) -}}
@@ -123,13 +125,15 @@ the schema. */}}
 {{- end -}}
 
 {{/* The connection Secrets of the `database` block as {setting: ref}: database.catalog.url and
-database.shards.<id>.{url,audit_url,replica_url}. */}}
+database.shards.<id>.{url,audit_url,replica_url,replication_url,move_admin_url}. The last two
+(phase 9, L12: replicationUrlSecret, moveAdminUrlSecret) reach the worker pods alone
+(rustdrive.roleSecretSettings) and never the migrate Job. */}}
 {{- define "rustdrive.databaseSecrets" -}}
 {{- $out := dict -}}
 {{- $db := .Values.database | default dict -}}
 {{- with ($db.catalog | default dict).url }}{{ $_ := set $out "database.catalog.url" . }}{{ end -}}
 {{- range $id, $shard := $db.shards -}}
-{{- range $field, $setting := dict "url" "url" "auditUrl" "audit_url" "replicaUrl" "replica_url" -}}
+{{- range $field, $setting := dict "url" "url" "auditUrl" "audit_url" "replicaUrl" "replica_url" "replicationUrlSecret" "replication_url" "moveAdminUrlSecret" "move_admin_url" -}}
 {{- with get $shard $field }}{{ $_ := set $out (printf "database.shards.%s.%s" $id $setting) . }}{{ end -}}
 {{- end -}}
 {{- end -}}

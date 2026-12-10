@@ -66,15 +66,39 @@ A move is refused before anything changes when:
 | `online` | Online, or refused (409) naming each missing prerequisite with its shard and what the probe found |
 | `fenced` | The fenced move described here, whatever the probe says |
 
+What each mode costs the tenant:
+
+| | Fenced | Online |
+|---|---|---|
+| Writes refused (`tenant_moving`) | From the fence to the cut-over: the whole copy and its verification, at most `move.max_fenced_seconds` unless `--force` | Only for the final catch-up, verification and cut-over: at most `move.online.max_fence_seconds` per attempt (a few seconds) while the mover runs; up to the lease (60 s) plus `max_fence_seconds` when the mover dies under the fence (below) |
+| Fence held back by | Nothing: the fence comes first | A subscriber more than `move.online.fence_max_lag_bytes` behind, or a job of the tenant still running (its claims paused); the tenant writes meanwhile |
+| Fence not granted (each of its tries waits `move.online.fence_lock_timeout_ms` for the tenant's running transactions) or over budget | (does not apply) | The tenant is unfenced, the move goes back to `catching_up` and fences again; after `move.online.max_fence_attempts` it aborts with the tenant active on its source |
+| Verification | Full checksum under the fence | `--verify full` or `incremental` (below) |
+| Prerequisites | None beyond both shards being up | Those of `check-replication` ([online moves](online-moves.md#prerequisites)) |
+
+In both modes a mover that dies mid-step leaves its lease to expire; another node claims the
+move and repeats the step it was in, so a move finishes (or aborts) whichever node ran it. A
+mover that dies under an online move's fence (from `fencing` to `verifying`) leaves the
+tenant's writes refused until then: the bound on the fence is therefore the lease (60 s) plus
+`move.online.max_fence_seconds`, plus the time another node's mover takes to claim the move,
+not `max_fence_seconds` alone. The next node counts the fence from the attempt's start, which
+`fencing` records before it takes the fence, so it finds the budget spent and unfences first;
+the move then fences again as a new attempt. A change cursor, an SSE `Last-Event-ID` and a webhook subscription span either kind of move: every
+change of the tenant, including those written during an online move's sync, appears once and
+in commit order, and each webhook event is delivered once.
+
 A probe that cannot reach a shard fails the command (503); it never falls back. An online move
 checks the prerequisites again when it starts running, and aborts naming them if one went
 missing meanwhile.
 
 `--verify` chooses what an online move checks under its fence: `full` runs this page's
-checksum of every table; `incremental` compares row counts (and, once verification passes 2
-and 3 land, the rows changed since the pre-fence check, with a full checksum after
-cut-over). Without `--verify`, a tenant whose full checksum takes under a second (fewer than
-about 6,600 rows) is verified in full, a larger one incrementally. `--verify full` is refused
+checksum of every table; `incremental` checks in three passes ([online
+moves](online-moves.md#verification)): chunk checksums before the fence (pass 1), the row
+counts and every row applied since pass 1 under the fence (pass 2), and, after cut-over, a
+full checksum of the destination's snapshot exported at cut-over against the departed source
+(pass 3, which holds the source rows on a mismatch). Without `--verify`, a tenant whose full
+checksum takes under a second (fewer than about 6,600 rows) is verified in full, a larger one
+incrementally. `--verify full` is refused
 (409) when the fenced estimate of the tenant exceeds `move.online.max_fence_seconds`: the fence
 never outlasts it, so such a check could never finish. A fenced move always verifies in full;
 `--verify incremental` is refused with `--mode fenced`, and with `--mode auto` when the move
@@ -205,9 +229,9 @@ Online moves replicate through `PgTenantReplicator`, over each shard's `move_adm
 fenced, `online` is refused, and `check-replication` exits 1 naming what is missing.
 Subscriptions are created without slot failover.
 
-`quiescing` sets `tenant_residency.claims_paused_at` on the source, but the PostgreSQL job
-claim query does not read it yet (phase 9 W2-SAFETY): until then the pause holds back no job,
-and the drain under the fence waits for jobs claimed after `quiescing`.
+`quiescing` sets `tenant_residency.claims_paused_at` on the source; the PostgreSQL job claim
+skips the jobs of a tenant whose claims are paused, so the drain under the fence waits only for
+the jobs already running when the move reached `quiescing`.
 
 The rows are copied by `PgTenantMover`, over each shard's `url` and its audit writer
 credential (`database.shards.<id>.audit_url`, else `url`). On a node with more than one shard,

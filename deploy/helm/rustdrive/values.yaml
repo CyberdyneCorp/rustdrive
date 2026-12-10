@@ -67,6 +67,13 @@ database:
   #     url: {secretName: rustdrive-db-s0, key: url}
   #     replicaUrl: {secretName: rustdrive-db-s0-replica, key: url}  # optional
   #     auditUrl: {secretName: rustdrive-db-s0-audit, key: url}      # optional; worker only
+  #     # Online tenant moves (phase 9, L12; docs/ops/helm.md, "Online moves"), both optional
+  #     # and mounted on the worker pods only: how other shards reach this one as a publisher
+  #     # (database.shards.<id>.replication_url, role rustdrive_replication, sslmode=verify-full),
+  #     # and the schema owner that creates publications and subscriptions
+  #     # (database.shards.<id>.move_admin_url; unset: the shard's url).
+  #     replicationUrlSecret: {secretName: rustdrive-db-s0-replication, key: url}
+  #     moveAdminUrlSecret: {secretName: rustdrive-db-s0-move-admin, key: url}
   #     maxConnections: 24       # optional, database.shards.<id>.max_connections
   #     lockConnections: 32      # optional, database.shards.<id>.lock_connections
   #     replicaMaxWaitMs: 200    # optional, database.shards.<id>.replica_max_wait_ms

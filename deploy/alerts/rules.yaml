@@ -13,6 +13,11 @@
 # has its own job queue, so the recording rules aggregate by `shard` too; a series without the
 # label (a node of one database) aggregates as one shard. No metric carries a tenant label.
 #
+# Online tenant moves (phase 9, decision L18): the replication gauges carry the move's source
+# shard. The node running a move reports them and keeps a lost move's last values until it
+# restarts, so the lag and retained-WAL alerts read only the node holding `tenants.mover`, and
+# the orphan alert only the node holding the shard's `moves.replication_janitor`.
+#
 # Counter increases: `increase(x[15m]) > 0` misses a counter whose series first appears with a
 # value above zero (the exporter registers it at its first increment), so the counter alerts also
 # fire on a new non-zero series: `x > 0 unless last_over_time(x[1h] offset 15m)`. The series is
@@ -167,13 +172,17 @@ groups:
           description: "The catalog has been unreachable or behind the binary's catalog schema for 2 minutes; routing serves cached placements only."
 
       # A move step that has not finished in 30 minutes is stuck (T16). Excluded: `planned`, where
-      # queued moves wait while the mover (one catalog singleton) drives another move, and
-      # `cleanup_pending`, which lasts move.source_retention_hours by design. The gauge counts
+      # queued moves wait while the mover (one catalog singleton) drives another move,
+      # `cleanup_pending`, which lasts move.source_retention_hours by design, and the online steps
+      # bounded by their own limits (phase 9, L18): `syncing` and `catching_up` copy and stream
+      # for up to move.online.max_sync_hours (RustdriveTenantMoveReplicationLagHigh covers a
+      # destination that does not keep up), `post_verifying` checksums the whole tenant for up to
+      # move.online.post_verify_timeout_seconds. The gauge counts
       # moves per step, so two moves of different tenants passing through one step back to back
       # read as one; a per-move step-age gauge would tell them apart (not in the contract yet).
       # Every worker may report the gauge: take the max per step.
       - alert: RustdriveTenantMoveStuck
-        expr: max by (state) (rustdrive_tenant_moves{state!~"planned|cleanup_pending"}) > 0
+        expr: max by (state) (rustdrive_tenant_moves{state!~"planned|cleanup_pending|syncing|catching_up|post_verifying"}) > 0
         for: 30m
         labels:
           severity: warning
@@ -181,14 +190,15 @@ groups:
           summary: "A tenant move has been in step {{ $labels.state }} for 30 minutes"
           description: "Inspect it with rustdrive admin tenant move-status; until cutting_over, rustdrive admin tenant move-abort returns the tenant to its source."
 
-      # From `fencing` until `cutting_over` ends, the moved tenant's writes get 503 tenant_moving.
+      # From `fencing` until `cutting_over` ends, the moved tenant's writes get 503 tenant_moving
+      # (an online move fences through `final_sync` instead of `copying`).
       # `for` is the fence budget: keep it equal to move.max_fenced_seconds (default 300 s). The
       # sum is cluster-wide, so fences of different tenants back to back (the next move's
       # `preparing` can be shorter than a scrape interval) read as one fence and can fire although
       # each stayed within budget; a fence-age gauge would remove that (not in the contract yet).
       - alert: RustdriveTenantFenceOverBudget
         expr: >-
-          sum(max by (state) (rustdrive_tenant_moves{state=~"fencing|draining|copying|verifying|cutting_over"}))
+          sum(max by (state) (rustdrive_tenant_moves{state=~"fencing|draining|copying|final_sync|verifying|cutting_over"}))
           > 0
         for: 5m
         labels:
@@ -196,3 +206,84 @@ groups:
         annotations:
           summary: "A tenant's writes have been fenced by a move for more than 5 minutes"
           description: "A tenant move is past move.max_fenced_seconds with the tenant's writes refused; check rustdrive admin tenant move-status and abort it before cutting_over if it cannot finish."
+
+      # Phase 9 (online tenant moves, L18). The destination of an online move has trailed its
+      # source for 30 minutes by more than the fence's lag limits, so the move cannot fence.
+      # Keep the thresholds equal to move.online.fence_max_lag_bytes (16 MiB) and
+      # move.online.fence_max_lag_ms (500 ms). Only the `tenants.mover` holder's values count.
+      # The seconds clause counts only while the same node reports bytes behind: a caught-up
+      # walsender reports no flush_lag, which the mover counts as no lag (an older binary kept
+      # the last lag_seconds then).
+      - alert: RustdriveTenantMoveReplicationLagHigh
+        expr: >-
+          max by (shard) (rustdrive_tenant_move_replication_lag_bytes * on (instance) group_left () (rustdrive_singleton_held{task="tenants.mover"} == 1))
+          > 16 * 1024 ^ 2
+          or max by (shard) ((rustdrive_tenant_move_replication_lag_seconds and on (shard, instance) rustdrive_tenant_move_replication_lag_bytes > 0) * on (instance) group_left () (rustdrive_singleton_held{task="tenants.mover"} == 1))
+          > 0.5
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "An online tenant move from shard {{ $labels.shard }} has lagged behind its source for 30 minutes"
+          description: "The destination applies slower than shard {{ $labels.shard }} writes, so the move cannot fence; see the lag runbook in docs/ops/sharding/online-moves.md."
+
+      # The online move's slots keep more than 80 % of the WAL the mover allows before it aborts
+      # the move (move.online.max_retained_wal_fraction of the source's max_slot_wal_keep_size).
+      # The limit is not exported: keep the literal at 0.8 x fraction x max_slot_wal_keep_size of
+      # the smallest source shard (here 0.8 x 0.5 x the 32 GiB of the reference cluster). Deferred
+      # in phase-9 streams.md (W2-OBS): export the limit per shard and join on it.
+      - alert: RustdriveTenantMoveRetainedWalHigh
+        expr: >-
+          max by (shard) (rustdrive_tenant_move_retained_wal_bytes * on (instance) group_left () (rustdrive_singleton_held{task="tenants.mover"} == 1))
+          > 0.8 * 0.5 * 32 * 1024 ^ 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "An online tenant move retains {{ $value | humanize1024 }}B of WAL on shard {{ $labels.shard }}"
+          description: "The move aborts at move.online.max_retained_wal_fraction of max_slot_wal_keep_size; check that its destination keeps up (docs/ops/sharding/online-moves.md, retained WAL runbook)."
+
+      # The janitor found replication objects of a move that no longer runs and could not drop
+      # them for an hour (it retries every 10 minutes). Only the shard's janitor holder counts.
+      - alert: RustdriveTenantMoveOrphanedReplication
+        expr: >-
+          max by (shard, kind) (rustdrive_tenant_move_orphaned_objects * on (instance, shard) group_left () (rustdrive_singleton_held{task="moves.replication_janitor"} == 1))
+          > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Shard {{ $labels.shard }} has held {{ $value }} orphaned replication object(s) of kind {{ $labels.kind }} for an hour"
+          description: "moves.replication_janitor cannot drop them; its tick errors in the worker log name the step (docs/ops/sharding/online-moves.md, orphaned replication objects)."
+
+      # An online fence lasted more than 2 s (the p99 target; the hard limit is
+      # move.online.max_fence_seconds): `rustdrive_tenant_fenced_seconds{mode="online"}` observed
+      # above its 2 s bucket. Prometheus 3 stores that bucket as `le="2.0"`, promtool input as
+      # written. The second clause catches a node's first fence, whose series starts at 1.
+      - alert: RustdriveTenantOnlineFenceSlow
+        expr: >-
+          sum by (instance) (increase(rustdrive_tenant_fenced_seconds_count{mode="online"}[15m]))
+          - sum by (instance) (increase(rustdrive_tenant_fenced_seconds_bucket{mode="online", le=~"2|2\\.0"}[15m]))
+          > 0
+          or (sum by (instance) (rustdrive_tenant_fenced_seconds_count{mode="online"})
+          - sum by (instance) (rustdrive_tenant_fenced_seconds_bucket{mode="online", le=~"2|2\\.0"})
+          > 0 unless on (instance) last_over_time(rustdrive_tenant_fenced_seconds_count{mode="online"}[1h] offset 15m))
+        labels:
+          severity: warning
+        annotations:
+          summary: "An online tenant move on {{ $labels.instance }} fenced its tenant's writes for more than 2 s"
+          description: "Fences over the 2 s target lengthen the write outage; see the fence and lag runbooks in docs/ops/sharding/online-moves.md."
+
+      # Verification pass 3 found tables that differ between the destination as of cut-over and
+      # the departed source (L15). The cut-over stands; the source rows are held until an operator
+      # repairs the destination and runs rustdrive admin tenant move-release-source. Both clauses
+      # hold for an hour: the second catches a node's first mismatch (its series starts at 1).
+      - alert: RustdriveTenantMovePostVerifyMismatch
+        expr: >-
+          increase(rustdrive_tenant_move_post_verify_total{result="mismatch"}[1h]) > 0
+          or (rustdrive_tenant_move_post_verify_total{result="mismatch"} > 0 unless last_over_time(rustdrive_tenant_move_post_verify_total{result="mismatch"}[1h] offset 1h))
+        labels:
+          severity: critical
+        annotations:
+          summary: "A tenant moved online differs from its source after cut-over"
+          description: "rustdrive admin tenant move-status names the differing tables; repair the destination, then rustdrive admin tenant move-release-source (docs/ops/sharding/online-moves.md, mismatch after cut-over)."

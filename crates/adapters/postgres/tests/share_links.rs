@@ -442,11 +442,11 @@ async fn a_new_window_starts_when_the_last_one_ends() {
         .await
         .unwrap();
     assert_eq!(rows, 1, "one row per key");
-    let on_shard: i64 = sqlx::query_scalar("SELECT count(*) FROM public.rate_limits")
+    let on_shard: bool = sqlx::query_scalar("SELECT to_regclass('public.rate_limits') IS NOT NULL")
         .fetch_one(db.db.pool())
         .await
         .unwrap();
-    assert_eq!(on_shard, 0, "the shard's table is no longer written");
+    assert!(!on_shard, "the shard's table is dropped (1210)");
 }
 
 #[tokio::test]
