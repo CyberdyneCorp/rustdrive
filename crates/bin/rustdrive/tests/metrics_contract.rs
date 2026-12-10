@@ -47,7 +47,7 @@ use rustdrive_application::ports::tenant_moves::{
 use rustdrive_application::usecases::drives::list_drives;
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::usecases::tree::{CreateFolder, create_folder};
-use rustdrive_application::{ErrorCode, RequestContext, Services, Settings};
+use rustdrive_application::{AppError, ErrorCode, RequestContext, Services, Settings};
 use rustdrive_client::types::PageQuery;
 use rustdrive_client::types::drives::DriveKind;
 use rustdrive_client::{Client, DownloadOptions, NewUpload, UploadTarget};
@@ -1069,22 +1069,46 @@ async fn provision(db: &Database, org: &str) -> RequestContext {
     }
 }
 
-/// Creates a folder every 50 ms until `stop`, or until the departed source refuses the
-/// tenant; a fence's `tenant_moving` is waited out.
-async fn write_until(services: Services, ctx: RequestContext, stop: Arc<AtomicBool>) {
+/// What the gated writer did while the move ran.
+#[derive(Debug, Default)]
+struct Writes {
+    /// Folders created before the first `tenant_moving` refusal.
+    before_fence: usize,
+    /// Folders created in all.
+    total: usize,
+    /// Writes refused as `tenant_moving`.
+    fenced: usize,
+    /// The error the writer stopped on; `None` when `stop` ended it.
+    stopped_on: Option<AppError>,
+}
+
+/// Creates a folder every 50 ms until `stop`, or until a write fails otherwise than with a
+/// fence's `tenant_moving` (which is waited out): after cut-over, the departed source's
+/// `tenant_not_here`.
+async fn write_until(services: Services, ctx: RequestContext, stop: Arc<AtomicBool>) -> Writes {
     let parent = list_drives(&services, &ctx).await.unwrap()[0].drive.root;
-    let mut n = 0;
+    let mut writes = Writes::default();
     while !stop.load(Ordering::Acquire) {
-        n += 1;
         let cmd = CreateFolder {
             parent,
-            name: format!("during {n}"),
+            name: format!("during {}", writes.total + writes.fenced + 1),
         };
         match create_folder(&services, &ctx, cmd).await {
-            Err(err) if !err.is(ErrorCode::TenantMoving) => return,
-            _ => tokio::time::sleep(Duration::from_millis(50)).await,
+            Ok(_) => {
+                writes.total += 1;
+                if writes.fenced == 0 {
+                    writes.before_fence += 1;
+                }
+            }
+            Err(err) if err.is(ErrorCode::TenantMoving) => writes.fenced += 1,
+            Err(err) => {
+                writes.stopped_on = Some(err);
+                break;
+            }
         }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    writes
 }
 
 /// Scrapes `worker` every 200 ms until move `id` rests with every L18 series seen (or ends
@@ -1098,14 +1122,18 @@ async fn scrape_move(
     let (mut running, mut all) = (Scrape::default(), Scrape::default());
     let start = Instant::now();
     loop {
+        let before = shards.step(id).await;
+        let scraped = worker.scrape().await;
         let step = shards.step(id).await;
-        let rested = matches!(step.as_str(), "cleanup_pending" | "done");
-        if let Some(text) = worker.scrape().await {
-            if !rested {
+        let rested = |step: &str| matches!(step, "cleanup_pending" | "done");
+        if let Some(text) = scraped {
+            // A scrape counts as running only if the move had not rested on either side of it.
+            if !rested(&before) && !rested(&step) {
                 running = running.with(&text);
             }
             all = all.with(&text);
         }
+        let rested = rested(&step);
         let complete = L18.iter().all(|(name, _)| all.names.contains(*name));
         let ended = (rested && complete) || step == "aborted";
         if ended || start.elapsed() > Duration::from_mins(3) {
@@ -1113,6 +1141,20 @@ async fn scrape_move(
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+}
+
+/// The tenant wrote through the gate while its move ran, and the writer stopped only on the
+/// departed source's refusal (or the stop flag), not on some other error.
+fn assert_tenant_wrote(writes: &Writes) {
+    assert!(
+        writes.before_fence > 0,
+        "no write before the fence: {writes:?}"
+    );
+    let refused = writes
+        .stopped_on
+        .as_ref()
+        .is_none_or(|err| err.is(ErrorCode::TenantNotHere));
+    assert!(refused, "the writer stopped on {:?}", writes.stopped_on);
 }
 
 /// Phase 9 (L18, task 6.2): a worker running an online move of a writing tenant (through the
@@ -1140,11 +1182,12 @@ async fn a_worker_running_an_online_move_exposes_every_l18_series_per_shard() {
 
     let (running, all, ended) = scrape_move(&shards, &worker, id).await;
     stop.store(true, Ordering::Release);
-    writer.await.unwrap();
+    let writes = writer.await.unwrap();
     let text = worker.scrape().await.unwrap_or_default();
     drop(worker);
 
     assert_eq!(ended, "cleanup_pending", "the move ended in {ended}");
+    assert_tenant_wrote(&writes);
     let missing: Vec<_> = PROGRESS
         .iter()
         .filter(|name| !running.names.contains(**name))
