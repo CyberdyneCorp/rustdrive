@@ -296,7 +296,10 @@ fn the_contract_lists_the_phase_8_series_without_a_tenant_label() {
     };
     assert_eq!(labels("rustdrive_shard_ready"), ["shard"]);
     assert_eq!(labels("rustdrive_tenant_moves"), ["state"]);
-    assert_eq!(labels("rustdrive_tenant_move_step_seconds"), ["step", "mode"]);
+    assert_eq!(
+        labels("rustdrive_tenant_move_step_seconds"),
+        ["step", "mode"]
+    );
     assert_eq!(labels("rustdrive_tenant_fenced_seconds"), ["mode"]);
     assert_eq!(labels("rustdrive_routing_cache_requests_total"), ["result"]);
     for name in ["rustdrive_catalog_ready", "rustdrive_routing_retries_total"] {
