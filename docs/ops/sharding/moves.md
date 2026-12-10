@@ -2,8 +2,9 @@
 
 A tenant (one organization) moves from its shard to another with
 `rustdrive admin tenant move`. The move is **fenced**: from the fence to the cut-over the
-tenant's reads keep working and its writes answer 503 `tenant_moving` with `Retry-After: 5`.
-Other tenants of both shards are not affected. Event numbers, the audit chain and its anchors,
+tenant's reads keep working and the source shard refuses its writes (`tenant_moving`; see
+[In this build](#in-this-build) for the HTTP answer). Other tenants of both shards are not
+affected. Event numbers, the audit chain and its anchors,
 change cursors, SSE `Last-Event-ID`s and webhook positions come through unchanged.
 Design: decision T16 of the [phase-8 design](../../../openspec/changes/phase-8-tenant-sharding/design.md).
 
@@ -47,7 +48,10 @@ A move is refused before anything changes when:
 
 Each step is idempotent and runs under a lease on the move's catalog row. A process that dies
 in any step leaves the move to another, which repeats the step. A process that loses its lease
-(a stall longer than the lease) stops before its next write.
+(a stall longer than the lease) writes nothing more: each catalog placement write checks the
+lease in the same transaction, and each shard residency write renews it while holding the
+tenant's residency row, so a stalled process can never undo what a later process (or a later
+move) wrote.
 
 | Step | What happens | Tenant |
 |---|---|---|
@@ -55,14 +59,14 @@ in any step leaves the move to another, which repeats the step. A process that l
 | `preparing` | The destination records the tenant as `importing` at the next placement epoch | served by the source |
 | `fencing` | The source takes the tenant's gate lock exclusively (waiting up to 10 s for in-flight transactions, three tries), marks the tenant `fenced`, and the catalog placement becomes `moving` | reads only |
 | `draining` | Waits until the tenant has no running job, no audited event still to chain, no pending relationship write and, with an active webhook, no event still to dispatch; after `move.drain_timeout_seconds` from the fence, the move aborts | reads only |
-| `copying` | Copies every tenant table to the destination in foreign-key order, and advances the destination's sequences (event numbers among them) past the source's | reads only |
-| `verifying` | Compares row counts and checksums of every table, and the audit chain heads, on both sides; any difference aborts | reads only |
+| `copying` | Copies every tenant table to the destination in foreign-key order, and advances the destination's sequences (event numbers among them) past the source's; checks the fence budget before each table | reads only |
+| `verifying` | Compares row counts and checksums of every table, and the audit chain heads, on both sides; any difference aborts; checks the fence budget before each table | reads only |
 | `cutting_over` | The destination becomes `active` and appends `tenant.moved` (from, to, epoch) to the tenant's events, the catalog placement switches to the destination at the new epoch, and the source marks the tenant `departed` | served by the destination |
 | `cleanup_pending` | The source rows stay, inert, for `move.source_retention_hours` | served by the destination |
 | `done` | `tenants.departed_purge` deletes the source rows | served by the destination |
 
-While fenced, a move that runs past `move.max_fenced_seconds` aborts at its next step, unless it
-was started with `--force`.
+While fenced, a move that runs past `move.max_fenced_seconds` aborts before its next table
+(copy or checksum) or step, unless it was started with `--force`.
 
 `tenant.moved` is an audited event: the destination's audit writer chains it right after the
 copied head, so `rustdrive admin audit verify` passes across the move and shows where it
@@ -71,14 +75,22 @@ happened.
 ## Aborts
 
 Any failure before `cutting_over` aborts the move: a destination that becomes unreachable, a
-drain or fence timeout, a verification difference, an operator's `move-abort`. The abort deletes
-what the destination received (the tenant becomes `departed` there and its copied rows are
-purged), unfences the source and puts the catalog placement back to `active` on the source at
-its old epoch. Nothing the tenant wrote is lost, because nothing could be written during the
-fence. Retry the move once the cause is fixed.
+drain or fence timeout, a verification difference, an operator's `move-abort`. The abort first
+unfences the source and puts the catalog placement back to `active` on the source at its old
+epoch, so the tenant can write again, then deletes what the destination received (the tenant
+becomes `departed` there and its copied rows are purged). Nothing the tenant wrote is lost,
+because nothing could be written during the fence. Retry the move once the cause is fixed.
+
+If the destination is still unreachable, the abort stops after giving the source back: the move
+stays unfinished (`move-status` shows `abort requested`) and is retried every 30 s until the
+destination answers. Until then the tenant cannot start another move.
 
 From `cutting_over` on, a move only goes forward: a failure in the cut-over is retried, as each
 of its three writes is idempotent. `move-abort` then answers 409.
+
+A move whose step fails (a cut-over or an abort that cannot finish yet) is logged at `WARN`
+(`tenant move step failed; retrying later`) and waits 30 s before any process claims it again.
+The `tenants.mover` singleton goes on with the other moves meanwhile.
 
 ## Monitoring
 
@@ -94,6 +106,11 @@ and an abort is logged at `WARN` with its reason.
 ## In this build
 
 The rows are copied by the `TenantMover` adapter of the copy stream (W2-MOVE-COPY). Until it
-lands, a move fences, drains and then aborts at `copying` with 503 `unavailable`, which leaves
-the tenant on its source. The worker registers the `tenants.mover` singleton with the per-shard
-runtime (W2-RUNTIME); until then a move runs only in the `move` command's process.
+lands, `move` is refused before anything changes (503 `unavailable`, "the tenant copy is not
+available in this build"; exit 1): no move is recorded and the tenant is never fenced. The
+worker registers the `tenants.mover` singleton with the per-shard runtime (W2-RUNTIME); until
+then a move runs only in the `move` command's process.
+
+The HTTP answer to a fenced tenant's write (503 `tenant_moving` with `Retry-After`) comes with
+the request gate (W2-GATE). Until it lands, the shard refuses the write (SQLSTATE 25006) and
+the API answers it as an internal error.
