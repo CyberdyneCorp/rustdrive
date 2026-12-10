@@ -139,9 +139,10 @@ logged, and reads skip the replica for the next 5 seconds before trying it again
 Replicas lag. So that a client sees its own writes, the API hands it a token
 (docs: [../api/conventions.md](../api/conventions.md#consistency-tokens)):
 
-1. A response to a request that committed carries `X-Rustdrive-Consistency: <lsn>`, the
+1. A response to a request that committed carries `X-Rustdrive-Consistency: e<epoch>:<lsn>`:
+   the tenant's placement epoch (phase 8; it grows when the tenant moves shard) and the
    primary's WAL position (`pg_current_wal_insert_lsn()`) after the commit. So do change-feed
-   pages and start cursors, and the live change stream sends it as a `: consistency <lsn>`
+   pages and start cursors, and the live change stream sends it as a `: consistency <token>`
    comment before each batch: clients reload listings when the feed shows a change, and the
    reload must see it.
 2. The client sends the last (greatest) token it received on its next requests. The web app keeps
@@ -151,8 +152,9 @@ Replicas lag. So that a client sees its own writes, the API hands it a token
    the primary. Within one request it waits at most once: once the replica could not serve a read,
    the request's other reads go to the primary. A connection is held for each check only, never
    across the wait, so tokens far ahead (any client may send one) cost polling, not connections.
-4. A read without a token reads the replica as it is (eventual consistency). Other methods, and a
-   malformed token, read the primary.
+4. A read without a token reads the replica as it is (eventual consistency). Other methods, a
+   malformed token and a token whose epoch is not the tenant's current one (issued before a
+   move) read the primary. A token without an epoch (the phase-7 form) is epoch 1.
 
 Without `database.replica_url` no token is sent and every read runs on the primary, exactly as
 before.
