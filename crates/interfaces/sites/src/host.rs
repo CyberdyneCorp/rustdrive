@@ -53,10 +53,10 @@ impl SiteShards {
         let Some(router) = &self.router else {
             return Ok(self.servers.values().next().cloned());
         };
-        let Some(routed) = router.route(RoutingKeyKind::SiteSlug, slug).await? else {
+        let Some(holder) = router.route(RoutingKeyKind::SiteSlug, slug).await? else {
             return Ok(None);
         };
-        let server = self.servers.get(routed.shard()).cloned();
+        let server = self.servers.get(holder.shard()).cloned();
         server.map(Some).ok_or_else(AppError::shard_unavailable)
     }
 }

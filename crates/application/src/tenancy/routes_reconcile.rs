@@ -115,12 +115,12 @@ impl RoutesReconcile {
         let mut report = ReconcileReport::default();
         for (id, shard) in &self.shards {
             if let Err(err) = self.shard(id, shard.as_ref(), &mut report).await {
-                tracing::warn!(shard = %id, error = %err, "routes reconciliation of a shard failed");
+                shard_failed(id, &err);
                 report.shards_failed.push(id.clone());
             }
         }
         if report != ReconcileReport::default() {
-            tracing::info!(?report, "routing keys reconciled");
+            reconciled(&report);
         }
         Ok(report)
     }
@@ -160,6 +160,14 @@ impl RoutesReconcile {
         }
         Ok(())
     }
+}
+
+fn shard_failed(shard: &ShardId, err: &AppError) {
+    tracing::warn!(%shard, error = %err, "routes reconciliation of a shard failed");
+}
+
+fn reconciled(report: &ReconcileReport) {
+    tracing::info!(?report, "routing keys reconciled");
 }
 
 #[async_trait]

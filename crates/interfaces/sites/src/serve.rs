@@ -69,18 +69,18 @@ async fn site(
     uri: &Uri,
     headers: &HeaderMap,
 ) -> Response {
-    let server = match state.sites.server(slug).await {
+    let shard_server = match state.sites.server(slug).await {
         Ok(Some(server)) => server,
         Ok(None) => return error(&AppError::not_found()),
         Err(err) => return error(&err),
     };
-    let served = match server.resolve(slug, uri.path()).await {
+    let served = match shard_server.resolve(slug, uri.path()).await {
         Ok(served) => served,
         Err(err) => return error(&err),
     };
     let Served { site, resolved } = served;
     let mut response = match resolved {
-        Resolved::File(file) => file_response(&server, &file, method, headers).await,
+        Resolved::File(file) => file_response(&shard_server, &file, method, headers).await,
         Resolved::Listing(listing) => listing_response(&listing, method),
         Resolved::Directory(path) => redirect(&path),
     };

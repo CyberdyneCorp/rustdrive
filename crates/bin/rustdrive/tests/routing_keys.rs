@@ -628,8 +628,8 @@ fn publishing() -> Publishing {
         ipfs: None,
         remote_pinning: None,
         arweave: None,
-        confirmations: Default::default(),
-        arweave_settings: Default::default(),
+        confirmations: rustdrive_application::confirmations::Confirmations::default(),
+        arweave_settings: rustdrive_application::publishing::ArweaveSettings::default(),
     }
 }
 
@@ -710,16 +710,16 @@ async fn site_slugs_are_unique_across_shards_and_served_through_a_cold_node() {
     .await;
 
     // alice previews `docs` while it is free; carol (on s0) then publishes it first.
-    let token = preview(&alice_s, &w.alice, alice_site.id, "docs")
+    let early = preview(&alice_s, &w.alice, alice_site.id, "docs")
         .await
         .unwrap();
     publish(&carol_s, &w.carol, carol_site.id, "docs")
         .await
         .unwrap();
-    let taken = confirm(&alice_s, &w.alice, alice_site.id, "docs", token).await;
-    assert!(taken.unwrap_err().is(ErrorCode::SlugTaken));
-    let taken = preview(&alice_s, &w.alice, alice_site.id, "docs").await;
-    assert!(taken.unwrap_err().is(ErrorCode::SlugTaken));
+    let refused = confirm(&alice_s, &w.alice, alice_site.id, "docs", early).await;
+    assert!(refused.unwrap_err().is(ErrorCode::SlugTaken));
+    let refused = preview(&alice_s, &w.alice, alice_site.id, "docs").await;
+    assert!(refused.unwrap_err().is(ErrorCode::SlugTaken));
     publish(&alice_s, &w.alice, alice_site.id, "handbook")
         .await
         .unwrap();
@@ -787,7 +787,7 @@ async fn routes_reconcile_drops_an_orphaned_reservation_and_restores_a_lost_rout
         (report.removed, report.restored, report.conflicts),
         (0, 1, 0)
     );
-    assert!(report.shards_failed.is_empty());
+    assert_eq!(report.shards_failed, Vec::<ShardId>::new());
     assert_eq!(
         w.route_count(w.alice.tenant, RoutingKeyKind::FileRequest)
             .await,

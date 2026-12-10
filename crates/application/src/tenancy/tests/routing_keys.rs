@@ -71,7 +71,10 @@ async fn links_are_routed_until_revoked() {
         password: None,
         max_downloads: None,
     };
-    let link = create_link(&world.services, &alice, cmd).await.unwrap().link;
+    let link = create_link(&world.services, &alice, cmd)
+        .await
+        .unwrap()
+        .link;
     let key = token_key(&link.token_hash);
     let kind = RoutingKeyKind::ShareLink;
     assert_eq!(
