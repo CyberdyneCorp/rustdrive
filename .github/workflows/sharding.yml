@@ -10,6 +10,10 @@ name: Tenant sharding
 #   shards, cache invalidation by `rustdrive_placements` from another pool within 2 s, stale
 #   service while the catalog is down, and listener reconnection.
 # ci.yml runs the same tests in its workspace test on one server.
+# The `move-cli` job (task 6.8) runs tests/sharding/move-cli.sh against deploy/compose.shards.yaml
+# (a catalog server, two shard servers, RustFS): `admin catalog init`, `admin shard add`, then
+# `admin tenant move|move-status|move-abort` on served nodes, with the `test_issuer` example in
+# place of Pyloros, so no secret is needed.
 
 on:
   pull_request:
@@ -22,6 +26,13 @@ on:
       - crates/adapters/postgres/tests/catalog.rs
       - migrations/**
       - migrations-catalog/**
+      - crates/adapters/postgres/src/moves/**
+      - crates/bin/rustdrive/src/admin/**
+      - crates/bin/rustdrive/examples/test_issuer.rs
+      - deploy/compose.shards.yaml
+      - tests/sharding/**
+      - tests/events/lib.sh
+      - tests/events/receiver.py
       - scripts/run_named_tests.sh
       - .github/workflows/sharding.yml
   push:
@@ -121,3 +132,27 @@ jobs:
             contract::shards_are_listed_by_id \
             contract::a_placement_change_is_announced \
             contract::an_org_id_of_any_length_is_placed
+
+  move-cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check the shard stack's image pins
+        run: |
+          pip install pyyaml==6.0.2
+          python3 scripts/check_image_pins.py deploy/compose.shards.yaml
+      - uses: ./.github/actions/setup-rust
+      - name: Start the catalog, two shards and RustFS
+        run: docker compose -p rustdrive-shards -f deploy/compose.shards.yaml up -d --wait
+      - name: Check psql
+        run: psql --version
+      - run: cargo build --locked -p rustdrive --bin rustdrive --example test_issuer
+      - name: Tenant move, move-status and move-abort end to end (task 6.8)
+        run: tests/sharding/move-cli.sh
+      - name: Shard stack logs
+        if: failure()
+        run: docker compose -p rustdrive-shards -f deploy/compose.shards.yaml logs

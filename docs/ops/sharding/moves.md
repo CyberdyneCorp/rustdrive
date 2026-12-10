@@ -103,6 +103,23 @@ The `tenants.mover` singleton goes on with the other moves meanwhile.
 Each step is logged (`tenant move step recorded`, with the move ID, tenant, shards and error),
 and an abort is logged at `WARN` with its reason.
 
+## End-to-end test
+
+`tests/sharding/move-cli.sh` runs the commands against a served installation of two shards
+(`deploy/compose.shards.yaml`: a catalog server, two shard servers and RustFS; the sharding
+workflow runs it): `migrate`, `catalog init` and `shard add s1` set it up; a tenant created
+through the API on `s0` with files and a webhook moves to `s1` while `move-status` is followed,
+then downloads its files with their SHA-256 from `s1` and gets a webhook delivery from there; a
+second tenant's move, held in `draining`, refuses its writes with `tenant_moving`, is aborted
+with `move-abort`, and the tenant is served by `s0` again.
+
+```sh
+docker compose -p rustdrive-shards -f deploy/compose.shards.yaml up -d --wait
+cargo build -p rustdrive --bin rustdrive --example test_issuer
+tests/sharding/move-cli.sh
+docker compose -p rustdrive-shards -f deploy/compose.shards.yaml down -v
+```
+
 ## In this build
 
 The rows are copied by `PgTenantMover`, over each shard's `url` and its audit writer
