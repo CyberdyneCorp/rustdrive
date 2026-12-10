@@ -1,0 +1,83 @@
+# Two shard databases, the catalog and a RustFS node: the stack of the tenant-move end-to-end
+# test (phase 8, task 6.8; tests/sharding/move-cli.sh, docs/ops/sharding/moves.md). Each
+# database is a PostgreSQL server of its own, as in production; Rustdrive itself runs on the
+# host. A file of its own, run as its own project, so the dev stack (deploy/compose.yaml) is not
+# changed:
+#
+#   docker compose -p rustdrive-shards -f deploy/compose.shards.yaml up -d --wait
+#   cargo build -p rustdrive --bin rustdrive --example test_issuer
+#   tests/sharding/move-cli.sh
+#   docker compose -p rustdrive-shards -f deploy/compose.shards.yaml down -v
+#
+# Same images as deploy/compose.yaml. Every port is bound to 127.0.0.1. Credentials here are for
+# local tests only.
+name: rustdrive-shards
+
+x-postgres: &postgres
+  image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+  environment:
+    POSTGRES_USER: rustdrive
+    POSTGRES_PASSWORD: rustdrive
+    POSTGRES_DB: rustdrive
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U rustdrive -d rustdrive"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+services:
+  catalog:
+    <<: *postgres
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_SHARDS_CATALOG_PORT:-25462}:5432"
+    volumes:
+      - catalog:/var/lib/postgresql/data
+
+  shard-s0:
+    <<: *postgres
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_SHARDS_S0_PORT:-25463}:5432"
+    volumes:
+      - s0:/var/lib/postgresql/data
+
+  shard-s1:
+    <<: *postgres
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_SHARDS_S1_PORT:-25464}:5432"
+    volumes:
+      - s1:/var/lib/postgresql/data
+
+  # Shared by both shards: a tenant's objects stay under `t/{short_id}/` when it moves.
+  rustfs:
+    image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    environment:
+      RUSTFS_ACCESS_KEY: rustdrive
+      RUSTFS_SECRET_KEY: rustdrive-dev-secret
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_VOLUMES: /data
+      RUSTFS_OBS_LOGGER_LEVEL: warn
+      RUSTFS_OBS_LOG_DIRECTORY: ""
+      # Creates the `rustdrive` bucket on start (idempotent).
+      RUSTFS_BOOTSTRAP_ENDPOINT: http://127.0.0.1:9000
+    ports:
+      - "127.0.0.1:${RUSTDRIVE_SHARDS_S3_PORT:-29300}:9000"
+    volumes:
+      - rustfs:/data
+      - ./rustfs/buckets.json:/etc/rustfs/bootstrap/buckets.json:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS -o /dev/null http://127.0.0.1:9000/health/ready &&
+          curl -fsS -o /dev/null -I --aws-sigv4 aws:amz:us-east-1:s3
+          -u "$$RUSTFS_ACCESS_KEY:$$RUSTFS_SECRET_KEY" http://127.0.0.1:9000/rustdrive
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+volumes:
+  catalog:
+  s0:
+  s1:
+  rustfs:

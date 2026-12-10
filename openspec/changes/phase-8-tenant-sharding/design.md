@@ -112,7 +112,7 @@ Share links, file requests, S3 and WebDAV credentials and sites resolve a key wi
 
 | Step | Action | Failure handling |
 | --- | --- | --- |
-| `planned` | Validate: both shards `active`, same schema version set, tenant `active` on the source, estimated copy time within `move.max_fenced_seconds` (else `--force`) | Refuse; nothing changed |
+| `planned` | Validate: both shards `active`, same schema version set, tenant `active` on the source, the destination holds no rows of the tenant it must keep (no residency, or one the departed purge may delete: a shard the tenant left keeps its rows for the retention), estimated copy time within `move.max_fenced_seconds` (else `--force`) | Refuse; nothing changed |
 | `preparing` | Destination residency `importing` (epoch + 1); no rows yet | Abort: delete the residency row |
 | `fencing` | Exclusive gate lock on the source (`lock_timeout` 10 s, 3 attempts), residency `fenced`; catalog placement `moving` | Lock timeout: retry, then abort (source back to `active`) |
 | `draining` | Wait until the tenant has no `running` job, no `audit_pending` row, no pending outbox entry (only where the outbox relay runs, i.e. with a ReBAC graph; without one nothing delivers the outbox, so its entries are copied, renumbered in `id` order, and stay pending on the destination), and the source dispatcher is past its last `seq`; bounded by `move.drain_timeout` (default 120 s) | Timeout: abort, unfence |
