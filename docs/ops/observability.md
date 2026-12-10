@@ -191,7 +191,7 @@ dashboards and alerts may name only metrics listed there (`scripts/check_metrics
 | `rustdrive_gc_orphans_deleted_total` | counter | | worker |
 | `rustdrive_gc_missing_objects` | gauge | | worker |
 | `rustdrive_gc_dry_run_bytes` | gauge | | worker |
-| `rustdrive_db_pool_connections` | gauge | `pool`, `state` | api, s3, dav, mcp, worker |
+| `rustdrive_db_pool_connections` | gauge | `pool`, `state`, `shard` | api, s3, dav, mcp, worker |
 | `rustdrive_ready` | gauge | `dependency` | every role |
 | `rustdrive_audit_verify_failures_total` | counter | `reason` | worker |
 | `rustdrive_replica_reads_total` | counter | `target` | api with `database.replica_url` |
