@@ -440,8 +440,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (instance, pool, state) (rustdrive_db_pool_connections)",
-          "legendFormat": "{{instance}} {{pool}} {{state}}",
+          "expr": "sum by (instance, shard, pool, state) (rustdrive_db_pool_connections{shard=~\"$shard\"})",
+          "legendFormat": "{{instance}} {{shard}} {{pool}} {{state}}",
           "refId": "A"
         }
       ],
@@ -500,7 +500,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "count(min by (instance) (rustdrive_ready) == 0) or vector(0)",
+          "expr": "count(min by (instance) (rustdrive_ready{shard=~\"$shard\"}) == 0) or vector(0)",
           "legendFormat": "not ready",
           "refId": "A"
         }
@@ -545,8 +545,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "rustdrive_ready == 0",
-          "legendFormat": "{{instance}} {{dependency}}",
+          "expr": "rustdrive_ready{shard=~\"$shard\"} == 0",
+          "legendFormat": "{{instance}} {{shard}} {{dependency}}",
           "refId": "A"
         }
       ],
@@ -602,6 +602,31 @@
         "query": {
           "qryType": 1,
           "query": "label_values(rustdrive_http_requests_total, role)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".*",
+        "current": {},
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(rustdrive_shard_ready, shard)",
+        "description": "Database shards (phase 8). All also matches series without a shard label (a node of one database).",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Shard",
+        "multi": true,
+        "name": "shard",
+        "options": [],
+        "query": {
+          "qryType": 1,
+          "query": "label_values(rustdrive_shard_ready, shard)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery"
         },
         "refresh": 2,

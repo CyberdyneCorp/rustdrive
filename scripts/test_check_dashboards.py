@@ -73,7 +73,7 @@ class CheckDashboardsTest(unittest.TestCase):
 
     def test_shipped_dashboards_pass(self):
         paths = sorted(DASHBOARDS.glob("*.json"))
-        self.assertEqual([p.stem for p in paths], ["api", "authz", "gc", "jobs", "storage", "workers"])
+        self.assertEqual([p.stem for p in paths], ["api", "authz", "gc", "jobs", "shards", "storage", "workers"])
         self.assertEqual(check(paths, promtool=PROMTOOL), [])
 
     def test_invalid_json_fails(self):
@@ -109,6 +109,33 @@ class CheckDashboardsTest(unittest.TestCase):
         self.assert_error(lambda d: d["panels"][1].update(targets=[]), "has no targets")
         self.assert_error(lambda d: d["panels"][1]["targets"][0].update(expr=" "), "has no expr")
         self.assert_error(lambda d: d["panels"][1]["targets"].append({"refId": "A", "expr": "up"}), "refIds")
+
+    def test_shipped_dashboards_filter_sharded_series_by_shard(self):
+        for name in ("api", "authz", "jobs", "shards", "workers"):
+            doc = json.loads((DASHBOARDS / f"{name}.json").read_text())
+            names = [v["name"] for v in doc["templating"]["list"]]
+            self.assertIn("shard", names, name)
+            self.assertTrue(any('shard=~"$shard"' in e for e in [t["expr"] for p in doc["panels"] for t in p.get("targets", [])]), name)
+
+    def test_shard_variable_rules(self):
+        shard = {"name": "shard", "type": "query", "multi": True, "includeAll": True, "allValue": ".*"}
+
+        def uses_shard(expr, variable):
+            def mutate(doc):
+                doc["panels"][2]["targets"][0]["expr"] = expr
+                if variable is not None:
+                    doc["templating"]["list"].append(variable)
+
+            return mutate
+
+        good = 'max by (shard) (rustdrive_db_pool_connections{shard=~"$shard"})'
+        self.assertEqual(self.errors_for(uses_shard(good, shard)), [])
+        self.assert_error(uses_shard(good, None), "no 'shard' variable")
+        self.assert_error(uses_shard(good, {**shard, "allValue": None}), "All value of '.*'")
+        self.assert_error(uses_shard(good, {**shard, "multi": False}), "multi-valued")
+        self.assert_error(
+            uses_shard('max(rustdrive_db_pool_connections{shard="$shard"})', shard), 'only as shard=~"$shard"'
+        )
 
     def test_sample_expr_replaces_variables(self):
         self.assertEqual(
