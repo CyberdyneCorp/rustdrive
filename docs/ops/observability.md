@@ -237,8 +237,10 @@ Grafana dashboards (JSON, Prometheus data source) are in
 | `jobs.json` | Rustdrive / Job queue | Ready, oldest ready and running jobs by kind, finished jobs by outcome, dead letters |
 | `gc.json` | Rustdrive / Blob GC | Candidates, reclaimed and dry-run bytes, deletions and revivals, holds by source, orphans and missing objects |
 | `shards.json` | Rustdrive / Shards | Shard and catalog readiness, pools, ready jobs, replica reads and unheld singletons per shard, routing-cache results and retries, tenant moves by step, step durations and fenced time |
+| `online-moves.json` | Rustdrive / Online moves | Online tenant moves: moves by step, tables by sync state, replication lag, retained WAL and apply errors per source shard, orphaned replication objects, online fence duration and attempts, step durations, post-cut-over verification |
 
-The API, workers, authorization and job-queue dashboards and the shards dashboard have a `shard`
+The API, workers, authorization and job-queue dashboards, the shards dashboard and the
+online-moves dashboard have a `shard`
 variable (multi-valued; All also matches series without the label).
 
 ## Alerts
@@ -261,11 +263,19 @@ Prometheus rules are in [`deploy/alerts/rules.yaml`](../../deploy/alerts/rules.y
 | `RustdriveCatalogNotReady` | any node reports the catalog not ready for 2 min | critical | the catalog database; routing serves cached placements only |
 | `RustdriveTenantMoveStuck` | a tenant move stays in one step (other than `planned`, where queued moves wait for the mover, and `cleanup_pending`) for 30 min | warning | `rustdrive admin tenant move-status`; `move-abort` until `cutting_over` |
 | `RustdriveTenantFenceOverBudget` | a tenant's writes stay fenced by a move for 5 min (`move.max_fenced_seconds`; keep the rule's `for` equal to it) | critical | `rustdrive admin tenant move-status`; abort before `cutting_over` if it cannot finish |
+| `RustdriveTenantMoveReplicationLagHigh` | an online move's destination trails its source by more than `move.online.fence_max_lag_bytes` or `fence_max_lag_ms` for 30 min (per source shard) | warning | [lag runbook](sharding/online-moves.md#lag-above-the-fence-threshold) |
+| `RustdriveTenantMoveRetainedWalHigh` | an online move's slots retain over 80 % of the mover's WAL limit for 5 min | warning | [retained WAL runbook](sharding/online-moves.md#retained-wal-near-the-limit) |
+| `RustdriveTenantMoveOrphanedReplication` | a shard's janitor reports replication objects without a running move for 1 h | warning | [orphaned objects runbook](sharding/online-moves.md#orphaned-replication-objects) |
+| `RustdriveTenantOnlineFenceSlow` | an online fence lasted more than 2 s | warning | the online-moves dashboard; lag before the fence, `move.online.fence_lock_timeout_ms` |
+| `RustdriveTenantMovePostVerifyMismatch` | verification pass 3 found tables that differ after an online cut-over | critical | [mismatch runbook](sharding/online-moves.md#mismatch-after-cut-over-pass-3) |
 
 `RustdriveSingletonUnheld`, `RustdriveSingletonSplit` and `RustdriveJobsDeadLettered` fire per
 task (or kind) and shard. The two move alerts count moves per step across the cluster, so fences
 of two tenants back to back can fire the fence alert although each stayed within budget; a per-move
-step-age or fence-age gauge (not in the contract yet) would remove that.
+step-age or fence-age gauge (not in the contract yet) would remove that. The stuck alert skips the
+online steps bounded by their own limits (`syncing`, `catching_up`, `post_verifying`); the fence
+alert counts an online move's `final_sync`. The online-move alerts are described in
+[`deploy/dashboards/README.md`](../../deploy/dashboards/README.md#alerts).
 
 ## Health and readiness
 
