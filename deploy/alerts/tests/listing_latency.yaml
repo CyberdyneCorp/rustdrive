@@ -4,6 +4,11 @@ rule_files:
   - ../rules.yaml
 
 evaluation_interval: 1m
+# promtool evaluates rule groups in map order unless told: the alerts read the recording rules,
+# so the recording group runs first at every evaluation.
+group_eval_order:
+  - rustdrive.recording
+  - rustdrive.alerts
 
 tests:
   - name: slow listing fires after 10 minutes

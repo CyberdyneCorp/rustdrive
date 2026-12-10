@@ -248,14 +248,16 @@ Prometheus rules are in [`deploy/alerts/rules.yaml`](../../deploy/alerts/rules.y
 | `RustdriveSingletonSplit` | more than one node holds a singleton for 30 s | critical | lock-pool sessions; network partitions between workers and Postgres |
 | `RustdriveSingletonMetricsAbsent` | no worker exports `rustdrive_singleton_held` for 2 min | critical | is any worker running and scraped? |
 | `RustdriveGcMissingObjects` | reconciliation found blob rows without a store object | critical | the GC dashboard; the store's health and lifecycle rules (`gc.md`) |
-| `RustdriveNotReady` | a node reports a dependency other than the catalog or a shard not ready for 2 min | critical | the node's `/readyz` names the failing dependency |
+| `RustdriveNotReady` | a node reports a dependency not ready for 2 min; its `catalog` and `shard:<id>` checks alert as the two rules below instead when the node exports `rustdrive_catalog_ready` and `rustdrive_shard_ready` | critical | the node's `/readyz` names the failing dependency |
 | `RustdriveShardNotReady` | any node reports a shard not ready for 2 min (one alert per shard) | critical | the shards dashboard; the shard's database, `rustdrive migrate`, its identity (`rustdrive admin shard list`) |
 | `RustdriveCatalogNotReady` | any node reports the catalog not ready for 2 min | critical | the catalog database; routing serves cached placements only |
-| `RustdriveTenantMoveStuck` | a tenant move stays in one step (other than `cleanup_pending`) for 30 min | warning | `rustdrive admin tenant move-status`; `move-abort` until `cutting_over` |
+| `RustdriveTenantMoveStuck` | a tenant move stays in one step (other than `planned`, where queued moves wait for the mover, and `cleanup_pending`) for 30 min | warning | `rustdrive admin tenant move-status`; `move-abort` until `cutting_over` |
 | `RustdriveTenantFenceOverBudget` | a tenant's writes stay fenced by a move for 5 min (`move.max_fenced_seconds`; keep the rule's `for` equal to it) | critical | `rustdrive admin tenant move-status`; abort before `cutting_over` if it cannot finish |
 
 `RustdriveSingletonUnheld`, `RustdriveSingletonSplit` and `RustdriveJobsDeadLettered` fire per
-task (or kind) and shard.
+task (or kind) and shard. The two move alerts count moves per step across the cluster, so fences
+of two tenants back to back can fire the fence alert although each stayed within budget; a per-move
+step-age or fence-age gauge (not in the contract yet) would remove that.
 
 ## Health and readiness
 

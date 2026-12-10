@@ -126,11 +126,16 @@ groups:
           summary: "{{ $value }} blob objects are missing from the store"
           description: "blob.reconcile found blob rows without a store object; their rows are kept for investigation."
 
-      # A node's dependency check fails (S10); /readyz answers 503 naming it. The catalog and the
-      # per-shard checks (`shard:<id>`, or a series with a `shard` label) alert below, once per
-      # shard across nodes instead of once per node.
+      # A node's dependency check fails (S10); /readyz answers 503 naming it. On a node that
+      # exports rustdrive_shard_ready (or rustdrive_catalog_ready), its `shard:<id>` (or `catalog`)
+      # check alerts below instead, once per shard across nodes; a node without them (one
+      # database, or before W2-RUNTIME lands) alerts here for every dependency, whatever its
+      # `shard` label.
       - alert: RustdriveNotReady
-        expr: rustdrive_ready{dependency!~"catalog|shard:.+", shard=""} == 0
+        expr: >-
+          rustdrive_ready{dependency!~"catalog|shard:.+"} == 0
+          or (rustdrive_ready{dependency=~"shard:.+"} == 0 unless on (instance) rustdrive_shard_ready)
+          or (rustdrive_ready{dependency="catalog"} == 0 unless on (instance) rustdrive_catalog_ready)
         for: 2m
         labels:
           severity: critical
@@ -161,11 +166,14 @@ groups:
           summary: "The catalog database is not ready on {{ $value }} node(s)"
           description: "The catalog has been unreachable or behind the binary's catalog schema for 2 minutes; routing serves cached placements only."
 
-      # The mover drives one move at a time through idempotent steps (T16); a step that has not
-      # finished in 30 minutes is stuck. cleanup_pending lasts move.source_retention_hours by
-      # design. Every worker may report the gauge: take the max per step.
+      # A move step that has not finished in 30 minutes is stuck (T16). Excluded: `planned`, where
+      # queued moves wait while the mover (one catalog singleton) drives another move, and
+      # `cleanup_pending`, which lasts move.source_retention_hours by design. The gauge counts
+      # moves per step, so two moves of different tenants passing through one step back to back
+      # read as one; a per-move step-age gauge would tell them apart (not in the contract yet).
+      # Every worker may report the gauge: take the max per step.
       - alert: RustdriveTenantMoveStuck
-        expr: max by (state) (rustdrive_tenant_moves{state!="cleanup_pending"}) > 0
+        expr: max by (state) (rustdrive_tenant_moves{state!~"planned|cleanup_pending"}) > 0
         for: 30m
         labels:
           severity: warning
@@ -174,7 +182,10 @@ groups:
           description: "Inspect it with rustdrive admin tenant move-status; until cutting_over, rustdrive admin tenant move-abort returns the tenant to its source."
 
       # From `fencing` until `cutting_over` ends, the moved tenant's writes get 503 tenant_moving.
-      # `for` is the fence budget: keep it equal to move.max_fenced_seconds (default 300 s).
+      # `for` is the fence budget: keep it equal to move.max_fenced_seconds (default 300 s). The
+      # sum is cluster-wide, so fences of different tenants back to back (the next move's
+      # `preparing` can be shorter than a scrape interval) read as one fence and can fire although
+      # each stayed within budget; a fence-age gauge would remove that (not in the contract yet).
       - alert: RustdriveTenantFenceOverBudget
         expr: >-
           sum(max by (state) (rustdrive_tenant_moves{state=~"fencing|draining|copying|verifying|cutting_over"}))
