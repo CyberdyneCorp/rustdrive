@@ -13,13 +13,15 @@
 //!
 //! `rustdrive_singleton_held{task}` follows the lock itself, not the steps: it reads 1 from the
 //! moment this node takes the lock (before its first tick runs) and 0 from the moment the node
-//! releases it or a `still_held` check finds it lost, even in the middle of a long tick.
+//! releases it or a `still_held` check finds it lost, even in the middle of a long tick. A
+//! runner of one shard's singleton adds that `shard` label (phase 8, T22).
 
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rustdrive_domain::shard::ShardId;
 use tokio::time::Instant;
 
 use crate::error::AppError;
@@ -68,6 +70,8 @@ pub struct SingletonRunner {
     poll: Duration,
     /// When the holder's next tick is due; `None` until the first tick after taking the lock.
     next_tick: Option<Instant>,
+    /// The shard whose lock this is, as the held gauge's `shard` label.
+    shard: Option<ShardId>,
 }
 
 impl SingletonRunner {
@@ -78,7 +82,16 @@ impl SingletonRunner {
             guard: None,
             poll: SINGLETON_STANDBY_POLL,
             next_tick: None,
+            shard: None,
         }
+    }
+
+    /// Reports the held gauge with `shard`, the shard whose lock this is; `None` keeps it
+    /// unlabelled (an installation-wide singleton on the catalog's lock).
+    #[must_use]
+    pub fn with_shard(mut self, shard: Option<ShardId>) -> Self {
+        self.shard = shard;
+        self
     }
 
     /// Replaces [`SINGLETON_STANDBY_POLL`] (tests).
@@ -134,8 +147,9 @@ impl SingletonRunner {
             self.next_tick = None;
             let name = self.task.name();
             let acquired = self.lock.try_acquire(name).await;
-            record_singleton_held(name, matches!(acquired, Ok(Some(_))));
-            self.guard = acquired?.map(|inner| Gauged::wrap(name, inner));
+            let shard = self.shard.as_ref();
+            record_singleton_held(name, shard, matches!(acquired, Ok(Some(_))));
+            self.guard = acquired?.map(|inner| Gauged::wrap(name, shard, inner));
             if self.guard.is_some() {
                 self.task.lock_changed(true);
             }
@@ -146,7 +160,7 @@ impl SingletonRunner {
     /// Gives the lock up, so another node can take over at once (on shutdown).
     pub async fn release(&mut self) -> Result<(), AppError> {
         self.next_tick = None;
-        record_singleton_held(self.task.name(), false);
+        record_singleton_held(self.task.name(), self.shard.as_ref(), false);
         match self.guard.take() {
             Some(guard) => {
                 self.task.lock_changed(false);
@@ -162,13 +176,19 @@ impl SingletonRunner {
 #[derive(Debug)]
 struct Gauged {
     task: String,
+    shard: Option<ShardId>,
     inner: Box<dyn SingletonGuard>,
 }
 
 impl Gauged {
-    fn wrap(task: &str, inner: Box<dyn SingletonGuard>) -> Box<dyn SingletonGuard> {
+    fn wrap(
+        task: &str,
+        shard: Option<&ShardId>,
+        inner: Box<dyn SingletonGuard>,
+    ) -> Box<dyn SingletonGuard> {
         Box::new(Self {
             task: task.to_owned(),
+            shard: shard.cloned(),
             inner,
         })
     }
@@ -179,13 +199,13 @@ impl SingletonGuard for Gauged {
     async fn still_held(&mut self) -> bool {
         let held = self.inner.still_held().await;
         if !held {
-            record_singleton_held(&self.task, false);
+            record_singleton_held(&self.task, self.shard.as_ref(), false);
         }
         held
     }
 
     async fn release(self: Box<Self>) -> Result<(), AppError> {
-        record_singleton_held(&self.task, false);
+        record_singleton_held(&self.task, self.shard.as_ref(), false);
         self.inner.release().await
     }
 }

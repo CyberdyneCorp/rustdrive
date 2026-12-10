@@ -24,6 +24,7 @@ use rustdrive_application::usecases::s3_multipart::MultipartExpiry;
 use rustdrive_postgres::{Database, DbSettings, PgSingletonLock};
 use secrecy::ExposeSecret;
 
+use super::postgres::NodeShards;
 use crate::admin;
 use crate::config::{Config, JobsConfig, ShardConnection};
 use crate::worker::LoopSettings;
@@ -114,9 +115,10 @@ pub fn runner(config: &Config, db: &Database) -> anyhow::Result<JobRunner> {
     ))
 }
 
-/// The worker's metrics (phase 7, S12): the outcome counters of its kinds and the webhook
-/// counters at 0, and the queue gauges, refreshed by the metrics scrape (one grouped query at
-/// most every 15 s).
+/// The worker's metrics of the shard `runner` works (phase 7, S12): the outcome counters of
+/// its kinds and the webhook counters at 0, and the queue gauges of the shard's queue (`db`),
+/// refreshed by the metrics scrape (one grouped query at most every 15 s). Each series carries
+/// the runner's `shard` label (phase 8, T22).
 pub fn export_metrics(runner: &JobRunner, db: &Database) {
     let kinds: Vec<String> = runner
         .registry()
@@ -124,13 +126,16 @@ pub fn export_metrics(runner: &JobRunner, db: &Database) {
         .into_iter()
         .map(|l| l.kind)
         .collect();
-    metrics::register_kinds(kinds.iter().map(String::as_str));
+    metrics::register_kinds(kinds.iter().map(String::as_str), runner.shard());
     rustdrive_application::metrics::register_webhooks();
-    let gauges = QueueGauges::new(
+    let mut gauges = QueueGauges::new(
         super::postgres::unit_of_work(db),
         Arc::new(SystemClock),
         kinds,
     );
+    if let Some(shard) = runner.shard() {
+        gauges = gauges.with_shard(shard.clone());
+    }
     rustdrive_http::metrics::on_scrape(move || {
         let gauges = gauges.clone();
         Box::pin(async move {
@@ -144,6 +149,35 @@ pub fn export_metrics(runner: &JobRunner, db: &Database) {
 /// Locks a node takes besides its registered singletons: the audit writer's `audit.writer`
 /// (held by the node that leads it) and one spare.
 pub const LOCK_HEADROOM: usize = 2;
+
+/// A worker node's database connections at most: the connection budget of
+/// `docs/ops/sharding/runtime.md` (phase 8, T11). For every shard the node opens, its work
+/// pool, its replica pool when it has one and the mover's audit-credential pool; for every
+/// shard it serves, its lock pool and its audit writer's pool; and once per node the catalog
+/// pool and, with more than one shard, the catalog lock pool of `tenants.mover`. Pools are
+/// lazy, so this is what the node can reach under load, not what it opens at start.
+pub fn worker_connections(config: &Config, shards: &NodeShards) -> u32 {
+    let opened: u32 = shards.shards().iter().map(|s| opened(&s.conn)).sum();
+    let served: u32 = shards
+        .for_worker(config)
+        .iter()
+        .map(|s| s.conn.lock_connections + super::audit::WRITER_CONNECTIONS)
+        .sum();
+    let catalog_locks = match shards.catalog() {
+        Some(_) => super::moves::CATALOG_LOCK_CONNECTIONS,
+        None => 0,
+    };
+    opened + served + config.database.catalog_connection().max_connections + catalog_locks
+}
+
+/// The pools a node opens on `shard` whatever it serves of it.
+fn opened(shard: &ShardConnection) -> u32 {
+    let replica = shard
+        .replica_url
+        .as_ref()
+        .map_or(0, |_| shard.max_connections);
+    shard.max_connections + replica + super::moves::SHARD_CONNECTIONS
+}
 
 /// `shard`'s singleton locks, on a pool of its own of `lock_connections` (phase 7, S3c): each
 /// lock a node leads keeps one of its connections, so leading never takes a job slot's or a
@@ -344,6 +378,41 @@ mod tests {
             .unwrap()
             .into_values()
             .collect()
+    }
+
+    /// The connection budget counts the catalog pool once per node, whatever the number of
+    /// shards, and the catalog lock pool only where `tenants.mover` runs (several shards).
+    #[tokio::test]
+    async fn the_connection_budget_counts_the_catalog_pool_once() {
+        use crate::config::ShardConfig;
+        let mut config = worker_config();
+        config.database.url = Some("postgres://127.0.0.1:1/unused".to_owned().into());
+        let one = NodeShards::open(&config).unwrap();
+        let db = &config.database;
+        let shard = db.max_connections + db.lock_connections + 2 + 4;
+        let catalog = db.catalog_connection().max_connections;
+        assert_eq!(worker_connections(&config, &one), shard + catalog);
+
+        config.database.url = None;
+        for id in ["s0", "s1"] {
+            let shard = ShardConfig {
+                url: Some(format!("postgres://127.0.0.1:1/{id}").into()),
+                ..ShardConfig::default()
+            };
+            config.database.shards.insert(id.into(), shard);
+        }
+        config.database.catalog.max_connections = 5;
+        let two = NodeShards::open(&config).unwrap();
+        assert_eq!(worker_connections(&config, &two), 2 * shard + 5 + 2);
+
+        // A worker serving s1 only still opens s0's work pool (routing, the mover), but neither
+        // its lock pool nor its audit writer.
+        config.worker.shards = vec!["s1".into()];
+        let lock_and_writer = config.database.shards["s0"].lock_connections + 2;
+        assert_eq!(
+            worker_connections(&config, &two),
+            2 * shard + 5 + 2 - lock_and_writer
+        );
     }
 
     /// A lock pool smaller than the registered singletons would leave some of them starved

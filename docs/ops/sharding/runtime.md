@@ -15,8 +15,10 @@ Each shard a node opens gets its own copy of everything that depends on a single
 | Piece | Per shard | Notes |
 | --- | --- | --- |
 | Primary pool | `database.shards.<id>.max_connections` | lazy: nothing connects until used |
-| Lock pool (worker) | `database.shards.<id>.lock_connections` | must fit the registered singletons plus 2 |
+| Lock pool (worker) | `database.shards.<id>.lock_connections` | must fit the registered singletons plus 3 (the departed purge and 2 spare) |
 | Audit chain writer | its `audit_url` (else `url`) | singleton `audit.writer` on the shard's lock pool |
+| Departed purge (worker) | one | singleton `tenants.departed_purge` on the shard's lock pool ([moves.md](moves.md)) |
+| Mover audit pool (worker) | 4 connections on its `audit_url` (else `url`) | a move writes the destination's audit rows through it; its other statements use the primary pool |
 | Replica | optional `replica_url` | see [Replicas](#replicas) |
 | Event bus | one `LISTEN` connection | wakes that shard's subscribers only |
 | Decision cache and its invalidator | one | follows the shard's event bus |
@@ -24,21 +26,24 @@ Each shard a node opens gets its own copy of everything that depends on a single
 | Job runner and singletons | one (worker) | claims jobs from the shard's queue |
 
 The catalog has its own pool (`database.catalog.max_connections`) on nodes with more than one
-shard.
+shard. A worker on such a node also opens a 2-connection lock pool on the catalog for the
+installation-wide singleton `tenants.mover`.
 
 ### Connection budget
 
-Per node, add up for every shard it opens: `max_connections`, plus `lock_connections` on a
-worker, plus 2 for the audit writer on a worker, plus one `LISTEN` connection for each role
-that follows events (api, s3, dav, mcp, worker), plus the replica pool when set, plus one
-short-lived connection while a readiness check runs. Add the catalog pool once. A PgBouncer in
-front of a shard counts each node's pools as clients.
+Per node, add up for every shard it opens: `max_connections`, plus the replica pool when set,
+plus 4 for the mover on a worker, plus one `LISTEN` connection for each role that follows
+events (api, s3, dav, mcp, worker), plus one short-lived connection while a readiness check
+runs; and for every shard a worker serves, `lock_connections` plus 2 for the audit writer. Add
+the catalog pool (`database.catalog.max_connections`) once, and on a worker with more than one
+shard the catalog lock pool (2). A worker logs its pools' total at start (`connections`). A
+PgBouncer in front of a shard counts each node's pools as clients.
 
 ## Workers
 
 A worker runs one runtime per shard in `worker.shards` (every configured shard when empty):
 the shard's job runner, every registered singleton (the trash purge, the webhook dispatcher,
-upload expiry, …) and the audit chain writer. Advisory locks live in each shard's database, so
+upload expiry, …), the audit chain writer and the departed purge (`tenants.departed_purge`). Advisory locks live in each shard's database, so
 singletons keep their names and **each shard elects its own holder**: with two shards there is
 one `trash.purge` holder for `s0` and one for `s1`, possibly on different nodes. Killing a
 holder releases only the locks of the shards it held; another worker serving that shard takes
@@ -49,9 +54,14 @@ The runtimes are independent. A shard whose database is down fails its own claim
 which are retried at `jobs.poll_interval_ms`, while the other shards keep running. Splitting
 `worker.shards` across deployments isolates a busy shard's jobs.
 
-The IPFS heartbeat and the job-queue gauges (`rustdrive_jobs_*`) come from the first shard the
-worker serves; `rustdrive_singleton_held` has no `shard` label yet, so on a node serving
-several shards it reports the last shard to change a task's state.
+With more than one shard, every worker also runs the installation's one `tenants.mover` on the
+catalog's lock (its advisory lock lives in the catalog's database): one holder for the whole
+installation drives the recorded moves ([moves.md](moves.md)).
+
+The job-queue gauges and counters (`rustdrive_jobs_*`) and `rustdrive_singleton_held` carry a
+`shard` label for each shard the worker serves (`s0` in the single-database form);
+`tenants.mover` reports without one. The IPFS heartbeat comes from the first shard the worker
+serves.
 
 ## Routing and events
 

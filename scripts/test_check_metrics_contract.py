@@ -104,18 +104,9 @@ T22_SHARD_LABELLED = {
     "rustdrive_ready",
     "rustdrive_shard_ready",
 }
-# Those whose owner stream (W2-GATE, W2-RUNTIME) has not yet added the label to the contract.
-# The stream that adds it removes the name here: the test fails until it does.
-T22_SHARD_LABEL_PENDING = {
-    "rustdrive_jobs_ready",
-    "rustdrive_jobs_running",
-    "rustdrive_jobs_dead",
-    "rustdrive_jobs_oldest_ready_seconds",
-    "rustdrive_jobs_finished_total",
-    "rustdrive_singleton_held",
-    "rustdrive_replica_reads_total",
-    "rustdrive_ready",
-}
+# Those whose owner stream has not yet added the label to the contract: none left. A stream
+# that adds a T22 series lists it here until the contract labels it.
+T22_SHARD_LABEL_PENDING: set[str] = set()
 
 GAUGE = {
     "name": "rustdrive_things",

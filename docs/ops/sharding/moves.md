@@ -106,10 +106,14 @@ and an abort is logged at `WARN` with its reason.
 ## In this build
 
 The rows are copied by `PgTenantMover`, over each shard's `url` and its audit writer
-credential (`database.shards.<id>.audit_url`, else `url`). The worker does not register the
-`tenants.mover` singleton yet: a move runs in the `move` command's process. A move whose
-command was interrupted stays at its step until `move-abort` carries out the abort once the
-lease has expired; nothing resumes it forward.
+credential (`database.shards.<id>.audit_url`, else `url`). On a node with more than one shard,
+every worker runs the `tenants.mover` singleton on a lock in the catalog's database (one holder
+for the installation, on a 2-connection lock pool of its own): every poll interval (5 s) its
+holder claims a move whose lease has expired and runs it on, repeating the step it was in. A
+move whose command or worker died therefore cuts over (or aborts) about one lease (60 s) later
+on whichever worker holds the singleton. Each worker also runs `tenants.departed_purge` on the
+lock of each shard it serves: hourly, it deletes the rows of tenants that left the shard more
+than `move.source_retention_hours` ago (at least an hour), with no blob-store call.
 
 A fenced tenant's write gets 503 `tenant_moving` with `Retry-After` (the shard refuses it with
 SQLSTATE 25006 and the request gate answers it).

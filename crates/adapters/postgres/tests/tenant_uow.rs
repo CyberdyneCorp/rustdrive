@@ -636,7 +636,7 @@ fn with_replica(db: &Database, replica: &TestDb) -> Database {
 
 fn reads(handle: &metrics_exporter_prometheus::PrometheusHandle, target: ReadTarget) -> u64 {
     let line = format!(
-        "rustdrive_replica_reads_total{{target=\"{}\"}} ",
+        "rustdrive_replica_reads_total{{target=\"{}\",shard=\"s0\"}} ",
         target.as_str()
     );
     handle

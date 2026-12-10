@@ -36,6 +36,15 @@ pub fn attach(db: Database, shard: &ShardConnection) -> anyhow::Result<Database>
     Ok(db.with_replica(ReplicaPool::connect_lazy(&settings, max_wait)?))
 }
 
+/// Exposes `rustdrive_replica_reads_total` at zero for every shard with a replica, one series
+/// per shard and target from the first scrape (phase 8, T22).
+pub fn register_metrics(shards: &NodeShards) {
+    let replicated = shards.shards().iter().filter(|s| s.db.replica().is_some());
+    for shard in replicated {
+        rustdrive_postgres::register_reads(shard.id());
+    }
+}
+
 /// The sources of `X-Rustdrive-Consistency` tokens for the api role's layer: every served
 /// shard's primary, by shard, once any of them has a replica (module docs). `None` without a
 /// replica: every read runs on the primary and no token is sent.

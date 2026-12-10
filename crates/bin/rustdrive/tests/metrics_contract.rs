@@ -6,13 +6,13 @@
 //! - A download through the API raises `rustdrive_download_bytes_total{interface="api"}` by at
 //!   least its size: 4 MiB here, 1 GiB in the ignored variant (`RUSTDRIVE_METRICS_DOWNLOAD_BYTES`
 //!   overrides it).
-//! - Of two worker nodes, exactly one reports `rustdrive_singleton_held{task} 1` per task.
+//! - Of two worker nodes, exactly one reports `rustdrive_singleton_held{task,shard} 1` per task.
 //! - Phase 8 (decision T22): an `api,worker` node configured with shards `s0` and `s1` exposes
 //!   every contract metric of its roles whose condition shards satisfy, once its owner stream
 //!   emits it (the contract marks the others pending); a contract metric with a `shard` label
 //!   has series for both shards; every exposed label is in the contract, and none names a
-//!   tenant. The ignored `a_two_shard_node_labels_every_t22_series_per_shard` checks the pinned
-//!   T22 set (`SHARD_LABELLED`) for both shards until the streams that label it land.
+//!   tenant. `a_two_shard_node_labels_every_t22_series_per_shard` checks the pinned T22 set
+//!   (`SHARD_LABELLED`) for both shards.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (Postgres whose role may create databases, and `psql`)
 //! and `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3 store with the dev credentials); skips without.
@@ -258,12 +258,20 @@ fn value(text: &str, series: &str) -> Option<f64> {
         .and_then(|v| v.trim().parse().ok())
 }
 
-/// `rustdrive_singleton_held` of a scrape, by task.
+/// `rustdrive_singleton_held` of a scrape, by task and shard (`task@shard`, or the task alone
+/// for a catalog singleton).
 fn held(text: &str) -> BTreeMap<String, u32> {
     text.lines()
-        .filter_map(|l| l.strip_prefix("rustdrive_singleton_held{task=\""))
-        .filter_map(|l| l.split_once("\"} "))
-        .map(|(task, v)| (task.to_owned(), v.trim().parse().unwrap()))
+        .filter(|l| l.starts_with("rustdrive_singleton_held{"))
+        .filter_map(|l| {
+            let labels: BTreeMap<String, String> = series_labels(l).into_iter().collect();
+            let task = labels.get("task")?;
+            let key = labels
+                .get("shard")
+                .map_or_else(|| task.clone(), |shard| format!("{task}@{shard}"));
+            let (_, v) = l.rsplit_once(' ')?;
+            Some((key, v.trim().parse().unwrap()))
+        })
         .collect()
 }
 
@@ -349,7 +357,7 @@ fn series_labels_are_parsed_whatever_their_values() {
 #[test]
 fn shard_series_are_grouped_by_metric() {
     let text = "rustdrive_shard_ready{shard=\"s0\"} 1\nrustdrive_shard_ready{shard=\"s1\"} 0\n\
-                rustdrive_jobs_ready{kind=\"a\"} 0\n";
+                rustdrive_gc_candidates 0\n";
     let shards = shards_by_metric(text);
     assert_eq!(shards.len(), 1, "{shards:?}");
     assert_eq!(
@@ -607,10 +615,9 @@ async fn a_two_shard_api_worker_node_exposes_the_phase_8_series_per_shard() {
 }
 
 /// Phase 8 (T22, spec scenario "Shard label on pool metrics"): the pinned series carry one
-/// series per shard, whatever the contract says. Ignored until their streams label them; the
-/// contract side of the same list is tracked by `scripts/test_check_metrics_contract.py`.
+/// series per shard, whatever the contract says; the contract side of the same list is checked
+/// by `scripts/test_check_metrics_contract.py`.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "until W2-GATE and W2-RUNTIME emit per-shard pool, job, singleton and replica series"]
 async fn a_two_shard_node_labels_every_t22_series_per_shard() {
     let Some(text) = two_shard_scrape(true).await else {
         return;
@@ -661,7 +668,7 @@ async fn exactly_one_of_two_workers_holds_each_singleton() {
             .map(|t| (*t, on_a.get(*t).unwrap_or(&0) + on_b.get(*t).unwrap_or(&0)))
             .collect();
         let settled = on_a.len() == on_b.len() && sums.values().all(|s| *s == 1);
-        if settled && sums.contains_key(&"audit.writer".to_owned()) {
+        if settled && sums.contains_key(&"audit.writer@s0".to_owned()) {
             return;
         }
         assert!(

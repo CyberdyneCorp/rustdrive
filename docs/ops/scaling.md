@@ -70,9 +70,9 @@ advisory lock; the others stand by. There is no other leader election and no lea
 - **Connections.** Locks are held on their own pool (`database.lock_connections`, default 32):
   each lock a worker holds keeps one connection checked out for as long as it leads, apart from
   the work pool (`database.max_connections`). A worker refuses to start when the lock pool is
-  smaller than its singletons plus 2.
-- **Which node leads.** `rustdrive_singleton_held{task}` is 1 on the holder and 0 elsewhere. The
-  sum over nodes should be 1 for every task; the alerts in `deploy/alerts/rules.yaml` fire when it
+  smaller than its singletons plus 3 (the departed purge and 2 spare).
+- **Which node leads.** `rustdrive_singleton_held{task,shard}` is 1 on the holder and 0 elsewhere.
+  The sum over nodes should be 1 for every task and shard; the alerts in `deploy/alerts/rules.yaml` fire when it
   is 0 for a minute or above 1.
 - **The audit chain cannot fork.** Its primary key and link trigger reject an append that does
   not follow the stored head, so two writers that both believe they lead conflict instead of
@@ -178,7 +178,7 @@ Things to know:
   listed there either (decision B9).
 - **Lag costs latency, not correctness.** When the lag is longer than `replica_max_wait_ms`,
   token-carrying reads wait that long and then use the primary. Watch the replay lag
-  (`pg_stat_replication.replay_lag` on the primary) and `rustdrive_replica_reads_total{target}`,
+  (`pg_stat_replication.replay_lag` on the primary) and `rustdrive_replica_reads_total{target,shard}`,
   which counts only the reads that may use the replica (listings and metadata reads on the `api`
   role, before the request's own write), by where they ran: a rising `primary` share means the
   replica cannot keep up, or its pool is too small.

@@ -23,7 +23,7 @@ use rustdrive_postgres::{Database, DbSettings, PgAuditLog};
 use crate::config::{Config, ShardConnection};
 
 /// Connections of the writer's pool: it works sequentially.
-const WRITER_CONNECTIONS: u32 = 2;
+pub const WRITER_CONNECTIONS: u32 = 2;
 
 /// The audit reads of the shard `db` (its tenants' chains).
 pub fn audit_log(db: &Database) -> Arc<dyn AuditLog> {
