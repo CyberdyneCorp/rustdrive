@@ -11,6 +11,14 @@
 # migrates the three databases, initializes the catalog, adds s1 with `admin shard add`, and
 # pre-places the test issuer's two organizations, one on each shard.
 #
+# Phase 9 (task 8.2, decision L19) makes both primaries logical-replication peers for online
+# tenant moves: they run with `wal_level = logical` and TLS (a server certificate from a test CA
+# this script generates once, Secret `postgres-tls`), and before the catalog-init Job migrates
+# them it creates the `rustdrive_replication` role on each, with a pg_hba.conf that admits it
+# only over TLS from the pod network. deploy/kind/postgres-peers.yaml limits the primaries'
+# egress to each other; each shard's `replication_url` (Secrets `rustdrive-replication-s0` and
+# `-s1`, sslmode=verify-full) goes to the worker pods (deploy/kind/helm/values.yaml).
+#
 #   scripts/fetch_ops_tools.sh kind kubectl helm    # pinned tools into .compat/tools
 #   KIND_BUILD=1 scripts/kind_up.sh                 # build the images too
 #   deploy/kind/smoke.sh                            # the API smoke test
@@ -44,6 +52,11 @@ tools_image=rustdrive-test-tools:dev
 chart=${KIND_CHART:-$root/deploy/helm/rustdrive}
 state=${KIND_STATE_DIR:-$root/.compat/kind}
 timeout=${KIND_TIMEOUT:-600s}
+# Phase 9: the replication role, where the shard servers mount their certificate, and kind's
+# pod network (pg_hba.conf admits the role from there only).
+replication_role=rustdrive_replication
+tls_dir=/etc/postgresql/tls
+pod_cidr=10.244.0.0/16
 export PATH="$root/.compat/tools/bin:$PATH"
 export KUBECONFIG=$state/kubeconfig
 
@@ -178,11 +191,57 @@ create_secrets() {
   ensure_secret rustdrive-api signing_key "$(openssl rand -hex 32)"
   ensure_secret rustdrive-kms vault_token "$(secret_value vault-credentials root_token)"
   ensure_test_issuer_config
+  create_replication_secrets
+}
+
+# Phase 9 (L12, L19): the replication role's password, the shard servers' TLS certificate and
+# each shard's replication_url. The URL verifies the source's certificate and host name against
+# the CA file the destination server mounts (the subscription connects from there).
+create_replication_secrets() {
+  local password query
+  ensure_secret postgres-logical-replication password "$(random)"
+  ensure_postgres_tls
+  password=$(secret_value postgres-logical-replication password)
+  query="sslmode=verify-full&sslrootcert=$tls_dir/ca.crt"
+  ensure_secret rustdrive-replication-s0 url \
+    "postgres://$replication_role:$password@postgres:5432/rustdrive?$query"
+  ensure_secret rustdrive-replication-s1 url \
+    "postgres://$replication_role:$password@postgres-s1:5432/rustdrive?$query"
+}
+
+# The test CA and one server certificate for every PostgreSQL Service (both primaries and the
+# replica), created once: Secret `postgres-tls` with ca.crt, tls.crt and tls.key. The CA's key
+# is discarded after signing.
+ensure_postgres_tls() {
+  local dir names="" host
+  kubectl -n "$namespace" get secret postgres-tls >/dev/null 2>&1 && return
+  for host in postgres postgres-s1 postgres-replica; do
+    names+="DNS:$host,DNS:$host.$namespace.svc,DNS:$host.$namespace.svc.cluster.local,"
+  done
+  dir=$(mktemp -d)
+  printf '%s\n' "basicConstraints = critical, CA:TRUE" "keyUsage = critical, keyCertSign, cRLSign" \
+    "subjectKeyIdentifier = hash" >"$dir/ca.ext"
+  printf '%s\n' "basicConstraints = critical, CA:FALSE" \
+    "keyUsage = critical, digitalSignature, keyEncipherment" "extendedKeyUsage = serverAuth" \
+    "authorityKeyIdentifier = keyid" "subjectAltName = ${names%,}" >"$dir/server.ext"
+  openssl req -new -newkey rsa:2048 -nodes -subj "/CN=rustdrive kind test CA" \
+    -keyout "$dir/ca.key" -out "$dir/ca.csr" 2>/dev/null
+  openssl x509 -req -in "$dir/ca.csr" -signkey "$dir/ca.key" -days 365 -extfile "$dir/ca.ext" \
+    -out "$dir/ca.crt" 2>/dev/null
+  openssl req -new -newkey rsa:2048 -nodes -subj "/CN=postgres" -keyout "$dir/tls.key" \
+    -out "$dir/tls.csr" 2>/dev/null
+  openssl x509 -req -in "$dir/tls.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" \
+    -set_serial "0x$(openssl rand -hex 16)" -days 365 -extfile "$dir/server.ext" \
+    -out "$dir/tls.crt" 2>/dev/null
+  kubectl -n "$namespace" create secret generic postgres-tls --from-file="ca.crt=$dir/ca.crt" \
+    --from-file="tls.crt=$dir/tls.crt" --from-file="tls.key=$dir/tls.key" >/dev/null
+  rm -rf "$dir"
+  log "issued the shard servers' TLS certificate from a new test CA"
 }
 
 apply_dependencies() {
   local file
-  for file in postgres postgres-s1 rustfs vault test-issuer; do
+  for file in postgres postgres-s1 postgres-peers rustfs vault test-issuer; do
     kubectl -n "$namespace" apply -f "$kind_dir/$file.yaml"
   done
   for file in statefulset/postgres statefulset/postgres-replica statefulset/postgres-s1 \
@@ -200,6 +259,46 @@ check_replica() {
     -d rustdrive -tAc "select pg_is_in_recovery(), current_setting('recovery_min_apply_delay')")
   [ "$answer" = "t|2s" ] || die "replica answered '$answer', expected 't|2s'"
   log "replica in recovery with recovery_min_apply_delay = 2s"
+}
+
+# ensure_logical_replication POD: the shard server in POD as an online move's peer (phase 9, L12,
+# L19). Creates `rustdrive_replication` (LOGIN REPLICATION, nothing else) with the password of
+# the `postgres-logical-replication` Secret, grants it the published tables once the migrations
+# defined rustdrive_grant_replication (migration 1204 grants them itself when the role exists
+# before it runs, as here on a new cluster), puts its pg_hba.conf lines first (TLS from the pod
+# network, everything else refused), and checks the server's settings.
+ensure_logical_replication() {
+  local answer
+  # shellcheck disable=SC2016 # expanded by the pod's shell
+  kubectl -n "$namespace" exec -i "$1" -c postgres -- sh -c 'psql -X -q -v ON_ERROR_STOP=1 \
+    -U rustdrive -d rustdrive --set=pw="$LOGICAL_REPLICATION_PASSWORD"' <<'SQL'
+SELECT 'CREATE ROLE rustdrive_replication'
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rustdrive_replication') \gexec
+SELECT format('ALTER ROLE rustdrive_replication WITH LOGIN REPLICATION NOSUPERUSER NOCREATEDB '
+              'NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD %L', :'pw') \gexec
+SELECT 'SELECT rustdrive_grant_replication()'
+WHERE to_regprocedure('public.rustdrive_grant_replication(name)') IS NOT NULL \gexec
+SQL
+  # shellcheck disable=SC2016 # expanded by the pod's shell
+  kubectl -n "$namespace" exec "$1" -c postgres -- sh -ec '
+    hba=$PGDATA/pg_hba.conf
+    grep -q "^hostssl rustdrive rustdrive_replication " "$hba" && exit 0
+    {
+      echo "# rustdrive_replication (scripts/kind_up.sh, phase 9): TLS from the pod network only"
+      echo "hostnossl all rustdrive_replication all reject"
+      echo "hostssl rustdrive rustdrive_replication $1 scram-sha-256"
+      echo "host all rustdrive_replication all reject"
+      cat "$hba"
+    } >"$hba.new"
+    mv "$hba.new" "$hba"' sh "$pod_cidr"
+  answer=$(kubectl -n "$namespace" exec "$1" -c postgres -- psql -X -U rustdrive -d rustdrive -tA \
+    -c "SELECT pg_reload_conf()" -c "SELECT concat_ws('|', current_setting('wal_level'),
+      current_setting('ssl'), current_setting('max_slot_wal_keep_size'),
+      (SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL),
+      (SELECT rolreplication AND NOT rolsuper FROM pg_roles WHERE rolname = 'rustdrive_replication'))")
+  [ "$(tail -n 1 <<<"$answer")" = "logical|on|1GB|0|t" ] \
+    || die "$1 answered '${answer//$'\n'/ }', expected wal_level logical, ssl on, max_slot_wal_keep_size 1GB, a valid pg_hba.conf and the replication role"
+  log "$1: wal_level = logical, TLS on, rustdrive_replication admitted over TLS only"
 }
 
 # The catalog's database on shard s0's server (phase 8, T25): created here rather than by the
@@ -279,6 +378,8 @@ load_images
 create_secrets
 apply_dependencies
 check_replica
+ensure_logical_replication postgres-0
+ensure_logical_replication postgres-s1-0
 ensure_catalog_database
 read_issuer
 init_catalog
