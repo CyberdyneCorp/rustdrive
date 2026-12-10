@@ -10,6 +10,11 @@ unique across files; panel ids are unique within a dashboard; panels fit the 24-
 not overlap; every query panel uses the `${datasource}` variable and has targets with an `expr`
 and a unique `refId`.
 
+Shards (phase 8, decision T22): a dashboard whose queries use `$shard` has a `shard` variable
+that is multi-valued with an All option matching `.*` (so series without a `shard` label, from a
+node of one database, still show), and uses it only as `shard=~"$shard"` (an `=` match breaks
+with several shards selected).
+
 PromQL: with --promtool, every `expr` (Grafana variables replaced by sample values) is written as a
 recording rule to a temporary file and parsed by `promtool check rules`, so a syntax error fails
 here instead of in a browser. Metric names are checked by scripts/check_metrics_contract.py.
@@ -31,7 +36,11 @@ DATASOURCE = "${datasource}"
 GRID_COLUMNS = 24
 # Grafana variables in queries: interval macros become a duration, anything else a regex.
 INTERVAL_MACRO = re.compile(r"\$__(rate_)?interval|\$__range")
-VARIABLE = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?")
+# `$name`, `${name}` or `${name:format}` (Grafana's format options).
+VARIABLE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::[a-z]+)?\})")
+# The `shard` variable in any form; not `$shards` or `$shard_id`.
+SHARD_USE = re.compile(r"\$(?:shard\b|\{shard(?::[a-z]+)?\})")
+SHARD_FILTER = 'shard=~"$shard"'
 
 
 def load(path: Path) -> tuple[dict | None, list[str]]:
@@ -114,6 +123,24 @@ def expressions(doc: dict) -> list[str]:
     return [t["expr"] for p in all_panels(doc) for t in p.get("targets") or [] if t.get("expr")]
 
 
+def shard_errors(path: Path, doc: dict) -> list[str]:
+    """The `shard` variable: multi-valued, All as `.*`, used only as a regex label match."""
+    exprs = [e for e in expressions(doc) if SHARD_USE.search(e)]
+    if not exprs:
+        return []
+    variables = (doc.get("templating") or {}).get("list") or []
+    shard = next((v for v in variables if v.get("name") == "shard"), None)
+    if shard is None:
+        return [f"{path}: queries use $shard but there is no 'shard' variable"]
+    errors = []
+    if not (shard.get("multi") and shard.get("includeAll") and shard.get("allValue") == ".*"):
+        errors.append(f"{path}: the 'shard' variable must be multi-valued with an All value of '.*'")
+    for expr in exprs:
+        if len(SHARD_USE.findall(expr)) != expr.count(SHARD_FILTER):
+            errors.append(f"{path}: use $shard only as {SHARD_FILTER}: {expr}")
+    return errors
+
+
 def sample_expr(expr: str) -> str:
     """The query with Grafana variables replaced, as Prometheus would receive it."""
     return VARIABLE.sub(".*", INTERVAL_MACRO.sub("5m", expr))
@@ -139,7 +166,7 @@ def check(paths: list[Path], promtool: str | None = None) -> list[str]:
         errors += load_errors
         if doc is None:
             continue
-        errors += header_errors(path, doc) + panel_errors(path, doc)
+        errors += header_errors(path, doc) + panel_errors(path, doc) + shard_errors(path, doc)
         uid = doc.get("uid")
         if uid in uids:
             errors.append(f"{path}: uid '{uid}' is also used by {uids[uid]}")
