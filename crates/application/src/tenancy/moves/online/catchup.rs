@@ -2,16 +2,26 @@
 //! on (verification pass 1 starts here; its chunked checksum is W2-VERIFY's), then the lag
 //! under `move.online.fence_max_lag_bytes` and `fence_max_lag_ms` for
 //! `fence_stable_samples` consecutive samples. A lag over either limit never fences: the move
-//! is deferred and samples again later. The tenant writes normally meanwhile.
+//! is deferred and samples again later. The tenant writes normally meanwhile; a shard that
+//! cannot be reached defers the move too, until `move.online.max_sync_hours`
+//! ([`super::unreachable`]).
 
 use std::time::Duration;
 
-use super::unhealthy;
+use super::{unhealthy, unreachable};
 use crate::ports::tenant_moves::{MoveStep, StepChange, TenantMove};
 use crate::ports::tenant_replicator::{ReplicatedMove, ReplicationProgress};
 use crate::tenancy::moves::machine::{Ctx, Outcome, StepError};
 
 pub(super) async fn catch_up(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
+    match sample(ctx, m).await {
+        Err(StepError::Failed(err)) => unreachable(ctx, m, err),
+        other => other,
+    }
+}
+
+/// Tracking on, then up to `fence_stable_samples` lag samples.
+async fn sample(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     let replicator = &ctx.deps.replicator;
     let rm = ReplicatedMove::of(m);
     ctx.hold(m).await?;

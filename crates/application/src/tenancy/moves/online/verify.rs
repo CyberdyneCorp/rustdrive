@@ -10,7 +10,7 @@
 
 use serde_json::{Value, json};
 
-use super::final_sync::{over_budget, unfence};
+use super::final_sync::{over_budget, unfence, within_budget};
 use super::unhealthy;
 use crate::ports::tenant_moves::{MoveStep, StepChange, TenantMove, VerifyMode};
 use crate::ports::tenant_replicator::ReplicatedMove;
@@ -25,17 +25,21 @@ struct Findings {
 
 pub(super) async fn verify(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     ctx.hold(m).await?;
-    if over_budget(ctx, m) {
-        return unfence(ctx, m).await;
+    match within_budget(ctx, m, check(ctx, m)).await? {
+        // Verified, but cut-over would start past the budget.
+        Some(Outcome::To(_)) if over_budget(ctx, m) => unfence(ctx, m).await,
+        Some(outcome) => Ok(outcome),
+        None => unfence(ctx, m).await,
     }
+}
+
+/// The checks, bounded as a whole by what is left of the fence budget: the step's outcome.
+async fn check(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     if let Some(reason) = replication_failure(ctx, m).await? {
         return Ok(Outcome::abort(reason));
     }
     let mut findings = Findings::default();
     for table in ctx.deps.mover.tables() {
-        if over_budget(ctx, m) {
-            return unfence(ctx, m).await;
-        }
         compare_table(ctx, m, &table, &mut findings).await?;
     }
     let audit = compare_audit_heads(ctx, m, &mut findings).await?;
@@ -49,9 +53,6 @@ pub(super) async fn verify(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, Ste
             reason: format!("verification failed: {}", findings.differ.join(", ")),
             verification: Some(report),
         });
-    }
-    if over_budget(ctx, m) {
-        return unfence(ctx, m).await;
     }
     Ok(Outcome::To(StepChange {
         verification: Some(report),

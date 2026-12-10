@@ -2,7 +2,7 @@
 //! start checks again, the move recorded on both shards with the publication checked against
 //! the manifest and the subscription created, and every table copied to `ready`.
 
-use super::{Replication, unhealthy};
+use super::{Replication, unhealthy, unreachable};
 use crate::ports::tenant_moves::{MoveMode, MoveStep, StepChange, TenantMove};
 use crate::ports::tenant_replicator::ReplicatedMove;
 use crate::tenancy::moves::estimate::{self, Plan};
@@ -10,6 +10,11 @@ use crate::tenancy::moves::machine::{Ctx, Outcome, StepError};
 
 /// `planned`: the fenced move's checks (without its budget), the prerequisites probe, and the
 /// concurrency limits (L14): a move over a limit waits, deferred, for the older moves.
+///
+/// Not checked yet: design's WAL estimate (the source's WAL rate times the estimated sync time
+/// against `max_retained_wal_fraction` of `max_slot_wal_keep_size`). The port reports no WAL
+/// rate; the probe's adapter (W2-LOGICAL) has to measure it first. Until then the sampled
+/// retained WAL ([`super::unhealthy`]) aborts such a move during the sync.
 pub(super) async fn planned(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     let plan = Plan {
         tenant: m.tenant,
@@ -83,9 +88,13 @@ pub(super) async fn prepare(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, St
     }))
 }
 
-/// `syncing`: deferred until every table is `ready`; aborts on any replication failure.
+/// `syncing`: deferred until every table is `ready`; aborts on any replication failure, or
+/// when a shard stays unreachable past `move.online.max_sync_hours` ([`unreachable`]).
 pub(super) async fn syncing(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
-    let progress = ctx.deps.replicator.progress(&ReplicatedMove::of(m)).await?;
+    let progress = match ctx.deps.replicator.progress(&ReplicatedMove::of(m)).await {
+        Ok(progress) => progress,
+        Err(err) => return unreachable(ctx, m, err),
+    };
     if let Some(reason) = unhealthy(ctx, m, &progress) {
         return Ok(Outcome::abort(reason));
     }

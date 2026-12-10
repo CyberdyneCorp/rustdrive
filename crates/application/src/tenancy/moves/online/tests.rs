@@ -17,18 +17,20 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use rustdrive_domain::TenantId;
 use rustdrive_domain::shard::{
-    MoveModeRequest, PlacementEpoch, PlacementState, Residency, VerifyMode,
+    MoveModeRequest, PlacementEpoch, PlacementState, Residency, ShardId, VerifyMode,
 };
 
-use super::super::machine::Progress;
+use super::super::machine::{FENCE_ATTEMPTS, Progress};
 use super::super::tests::{TABLES, World, s0, s1, settings};
 use super::super::{MoveRequest, MoveSettings, Mover, TenantMoves};
 use crate::ErrorCode;
+use crate::error::AppError;
 use crate::fakes::tenant_mover::FakeTenantMover;
 use crate::fakes::tenant_replicator::ReplicatorOp;
 use crate::ports::shard_move_control::DrainStatus;
-use crate::ports::tenant_mover::TenantMover;
+use crate::ports::tenant_mover::{CopiedRows, PurgeProgress, TableChecksum, TenantMover};
 use crate::ports::tenant_moves::{MoveMode, MoveStep, TenantMove};
 use crate::ports::tenant_replicator::{
     Prerequisite, ReplicatedMove, ReplicationProgress, SyncState, TenantReplicator,
@@ -314,7 +316,7 @@ async fn cut_over_drops_the_destination_side_first_and_post_verifying_the_source
 }
 
 #[tokio::test]
-async fn a_large_tenant_verifies_incrementally_unless_full_is_asked() {
+async fn a_large_tenant_verifies_incrementally_and_full_is_refused_over_the_fence_budget() {
     let online = Online::new();
     online.world.shards.lock().rows = 1_000_000;
     let started = online.start().await;
@@ -326,18 +328,111 @@ async fn a_large_tenant_verifies_incrementally_unless_full_is_asked() {
     assert_eq!(report["tables"].as_array().unwrap().len(), TABLES.len());
     assert_eq!(report["audit_head"]["matches"], true);
 
+    // The full checksum runs under the fence: refused when it cannot fit max_fence_seconds.
     let full = Online::new();
     full.world.shards.lock().rows = 1_000_000;
     let asked = MoveRequest {
         verify: Some(VerifyMode::Full),
         ..request(MoveModeRequest::Online)
     };
+    let org = &full.world.org;
+    let err = full
+        .moves
+        .start_with(org, &s1(), &asked, "op")
+        .await
+        .unwrap_err();
+    assert!(err.is(ErrorCode::Conflict), "{err}");
+    assert!(err.detail().contains("max_fence_seconds"), "{err}");
+    assert!(full.moves.status(org).await.unwrap().is_none());
+
+    // A tenant whose full check fits (here 20 000 rows, 3 s) may ask for it.
+    full.world.shards.lock().rows = 20_000;
     let started = full
         .moves
-        .start_with(&full.world.org, &s1(), &asked, "op")
+        .start_with(org, &s1(), &asked, "op")
         .await
         .unwrap();
     assert_eq!(started.verify_mode, VerifyMode::Full);
+}
+
+/// A checksum that takes longer than any fence budget (a full check of a table that grew).
+#[derive(Debug)]
+struct SlowChecksums(Arc<FakeTenantMover>);
+
+#[async_trait::async_trait]
+impl TenantMover for SlowChecksums {
+    fn tables(&self) -> Vec<String> {
+        self.0.tables()
+    }
+
+    async fn copy_table(
+        &self,
+        from: &ShardId,
+        to: &ShardId,
+        tenant: TenantId,
+        table: &str,
+    ) -> Result<CopiedRows, AppError> {
+        self.0.copy_table(from, to, tenant, table).await
+    }
+
+    async fn checksum(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        table: &str,
+    ) -> Result<TableChecksum, AppError> {
+        tokio::time::sleep(Duration::from_hours(1)).await;
+        self.0.checksum(shard, tenant, table).await
+    }
+
+    async fn advance_sequences(&self, from: &ShardId, to: &ShardId) -> Result<(), AppError> {
+        self.0.advance_sequences(from, to).await
+    }
+
+    async fn departed(&self, shard: &ShardId) -> Result<Vec<TenantId>, AppError> {
+        self.0.departed(shard).await
+    }
+
+    async fn purge_departed(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        batch_rows: u32,
+    ) -> Result<PurgeProgress, AppError> {
+        self.0.purge_departed(shard, tenant, batch_rows).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_under_the_fence_never_outlasts_the_budget() {
+    let online = Online::new();
+    let slow: Arc<dyn TenantMover> = Arc::new(SlowChecksums(online.mover.clone()));
+    let moves = online.world.moves_with(slow, online_settings());
+    let started = online.start().await;
+    let verifying = online
+        .claimed_at(&online.node("a"), &started, MoveStep::Verifying)
+        .await;
+    assert_eq!(verifying.verify_mode, VerifyMode::Full, "a small tenant");
+
+    // The same lease owner, checksumming slowly.
+    let a = moves.mover("a");
+    let before = tokio::time::Instant::now();
+    let Progress::Continue(back) = a.step(&verifying).await.unwrap() else {
+        panic!("recorded");
+    };
+    let fenced_for = before.elapsed();
+    assert!(
+        fenced_for <= settings().online.max_fence,
+        "the checksum was cut at the budget, not after {fenced_for:?}"
+    );
+    assert_eq!(back.step, MoveStep::CatchingUp, "unfenced");
+    assert_eq!(back.fence_attempts, 1);
+    assert_eq!(
+        online.residency(),
+        Some((Residency::Active, PlacementEpoch::FIRST)),
+        "writes accepted again"
+    );
+    assert!(online.subscription_enabled(&back).await);
 }
 
 #[tokio::test]
@@ -468,6 +563,16 @@ async fn an_abort_with_the_destination_down_gives_the_writes_back_and_retries_th
         "unfenced before the teardown"
     );
     assert!(!online.claims_paused());
+    assert_eq!(
+        online.world.replicator.objects(&s0()),
+        Vec::<String>::new(),
+        "the reachable source retains no WAL while the destination is down"
+    );
+    assert!(!online.world.replicator.recorded(&s0(), started.id));
+    assert!(
+        online.world.replicator.recorded(&s1(), started.id),
+        "the destination's side waits for it"
+    );
     online.world.replicator.set_down(&s1(), false);
     online.world.clock.advance(settings().retry_after);
     let aborted = online.node("b").drive(None).await.unwrap().unwrap();
@@ -570,6 +675,64 @@ async fn a_sync_longer_than_max_sync_hours_aborts() {
     let aborted = a.drive(Some(started.id)).await.unwrap().unwrap();
     assert_eq!(aborted.step, MoveStep::Aborted);
     assert!(aborted.error.unwrap().contains("max_sync_hours"));
+}
+
+#[tokio::test]
+async fn a_destination_down_during_the_sync_waits_then_aborts_and_is_torn_down_once_back() {
+    let online = Online::new();
+    let started = online.start().await;
+    let a = online.node("a");
+    let syncing = a.drive(Some(started.id)).await.unwrap().unwrap();
+    assert_eq!(syncing.step, MoveStep::Syncing);
+
+    // Unreachable for a while: the move waits, the tenant writes on its source.
+    online.world.replicator.set_down(&s1(), true);
+    online.pass_recheck();
+    let waiting = a.drive(Some(started.id)).await.unwrap().unwrap();
+    assert_eq!(waiting.step, MoveStep::Syncing, "deferred, not aborted");
+    assert!(!waiting.abort_requested);
+    assert!(waiting.lease_owner.is_none());
+    assert_eq!(
+        online.residency(),
+        Some((Residency::Active, PlacementEpoch::FIRST))
+    );
+
+    // Longer than the move allows: abort. The source's side goes at once, the destination's
+    // waits for it to come back.
+    online.world.clock.advance(Duration::from_hours(25));
+    assert!(a.drive(Some(started.id)).await.is_err(), "s1 still down");
+    let aborting = online.world.current(started.id).await;
+    assert!(aborting.abort_requested);
+    assert!(aborting.error.unwrap().contains("max_sync_hours"));
+    assert_eq!(
+        online.residency(),
+        Some((Residency::Active, PlacementEpoch::FIRST))
+    );
+    assert_eq!(online.world.replicator.objects(&s0()), Vec::<String>::new());
+
+    online.world.replicator.set_down(&s1(), false);
+    online.world.clock.advance(settings().retry_after);
+    let aborted = online.node("b").drive(None).await.unwrap().unwrap();
+    assert_eq!(aborted.step, MoveStep::Aborted);
+    online.world.assert_back_on_source().await;
+    online.assert_no_replication(&aborted);
+}
+
+#[tokio::test]
+async fn a_catching_up_move_waits_for_an_unreachable_shard() {
+    let online = Online::new();
+    let started = online.start().await;
+    let a = online.node("a");
+    let catching_up = online.claimed_at(&a, &started, MoveStep::CatchingUp).await;
+    online.world.replicator.set_down(&s1(), true);
+    let Progress::Rest(rested) = a.step(&catching_up).await.unwrap() else {
+        panic!("deferred while s1 cannot be reached");
+    };
+    assert_eq!(rested.step, MoveStep::CatchingUp);
+    assert!(!rested.abort_requested);
+    online.world.replicator.set_down(&s1(), false);
+    let rested = online.finish(&a, &started).await;
+    assert_eq!(rested.step, MoveStep::CleanupPending);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -676,6 +839,11 @@ async fn a_job_that_finishes_lets_the_fence_start() {
 
 #[tokio::test]
 async fn a_fence_lock_never_granted_retries_without_fencing_then_aborts() {
+    let recorder = Box::leak(Box::new(
+        metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder(),
+    ));
+    let metrics = recorder.handle();
+    let _guard = metrics::set_default_local_recorder(recorder);
     let online = Online::new();
     let started = online.start().await;
     let a = online.node("a");
@@ -726,6 +894,18 @@ async fn a_fence_lock_never_granted_retries_without_fencing_then_aborts() {
     let aborted = a.drive(Some(started.id)).await.unwrap().unwrap();
     assert_eq!(aborted.step, MoveStep::Aborted);
     online.world.assert_back_on_source().await;
+
+    // Only the attempt that aborted the move ended a fence attempt in the metric.
+    let attempts: Vec<String> = metrics
+        .render()
+        .lines()
+        .filter(|l| l.starts_with(FENCE_ATTEMPTS))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        attempts,
+        [format!("{FENCE_ATTEMPTS}{{result=\"aborted\"}} 1")]
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -906,6 +1086,21 @@ async fn online_refuses_naming_the_prerequisites_and_auto_refuses_an_over_budget
         .await
         .unwrap_err();
     assert!(err.is(ErrorCode::InvalidRequest), "{err}");
+
+    // `auto` falling back to fenced does not drop `--verify incremental` silently.
+    online.world.shards.lock().rows = 8;
+    let incremental = MoveRequest {
+        verify: Some(VerifyMode::Incremental),
+        ..request(MoveModeRequest::Auto)
+    };
+    let err = online
+        .moves
+        .start_with(org, &s1(), &incremental, "op")
+        .await
+        .unwrap_err();
+    assert!(err.is(ErrorCode::Conflict), "{err}");
+    assert!(err.detail().contains("--verify incremental"), "{err}");
+    assert!(err.detail().contains("wal_level"), "{err}");
 
     // An unreachable shard is no fallback: nothing fails open.
     online.world.replicator.set_down(&s1(), true);

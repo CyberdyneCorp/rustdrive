@@ -12,11 +12,14 @@
 //!   tables the publication leaves out ([`super::COPIED_UNDER_FENCE`]) are copied as the fenced
 //!   move copies them.
 //!
-//! The fence lasts at most `move.online.max_fence_seconds`: a step that finds it longer
-//! unfences ([`unfence`]): the subscription enabled again, claims resumed, the source and its
+//! The fence lasts at most `move.online.max_fence_seconds`: the calls under the fence run
+//! within what is left of it ([`within_budget`]), and a step that finds it spent unfences
+//! ([`unfence`]): the subscription enabled again, claims resumed, the source and its
 //! placement `active` (always safe: the source still owns the tenant), and the move back in
 //! `catching_up`. Every fence attempt counts (`tenant_moves.fence_attempts`, a lock never
 //! granted too); one that fails after `move.online.max_fence_attempts` aborts the move.
+
+use std::time::Duration;
 
 use rustdrive_domain::shard::PlacementState;
 
@@ -24,7 +27,7 @@ use super::{COPIED_UNDER_FENCE, Replication};
 use crate::ports::tenant_moves::{MoveStep, StepChange, TenantMove};
 use crate::ports::tenant_replicator::ReplicatedMove;
 use crate::tenancy::moves::abort;
-use crate::tenancy::moves::machine::{Ctx, Outcome, StepError};
+use crate::tenancy::moves::machine::{Ctx, FENCE_ATTEMPTS, Outcome, StepError};
 
 /// `fencing`: up to `fence_lock_attempts` waits of `fence_lock_timeout` for the gate lock.
 pub(super) async fn fence(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
@@ -69,10 +72,10 @@ pub(super) async fn fence(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, Step
 /// `draining`: nothing of the tenant still running or queued on the source.
 pub(super) async fn drain(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     ctx.hold(m).await?;
-    if over_budget(ctx, m) {
+    let status = ctx.deps.control.drain_status(&m.from, m.tenant);
+    let Some(status) = within_budget(ctx, m, status).await? else {
         return unfence(ctx, m).await;
-    }
-    let status = ctx.deps.control.drain_status(&m.from, m.tenant).await?;
+    };
     if status.is_drained() {
         return Ok(Outcome::To(StepChange::to(MoveStep::FinalSync)));
     }
@@ -84,9 +87,13 @@ pub(super) async fn drain(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, Step
 /// the destination holds of the tenant, so a repeated step copies them again).
 pub(super) async fn final_sync(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     ctx.hold(m).await?;
-    if over_budget(ctx, m) {
-        return unfence(ctx, m).await;
+    match within_budget(ctx, m, sync_under_fence(ctx, m)).await? {
+        Some(outcome) => Ok(outcome),
+        None => unfence(ctx, m).await,
     }
+}
+
+async fn sync_under_fence(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     let replicator = &ctx.deps.replicator;
     let rm = ReplicatedMove::of(m);
     let mut state = Replication::of(m);
@@ -106,19 +113,43 @@ pub(super) async fn final_sync(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome,
         if !COPIED_UNDER_FENCE.contains(&table.as_str()) {
             continue;
         }
-        if over_budget(ctx, m) {
-            return unfence(ctx, m).await;
-        }
         ctx.hold(m).await?;
         mover.copy_table(&m.from, &m.to, m.tenant, &table).await?;
     }
     Ok(Outcome::To(StepChange::to(MoveStep::Verifying)))
 }
 
+/// What is left of the fence budget (`move.online.max_fence_seconds` from `fenced_at`); `None`
+/// once the tenant has been fenced longer, or when it is not fenced (nothing to bound).
+fn budget_left(ctx: &Ctx<'_>, m: &TenantMove) -> Option<Duration> {
+    let deadline = m.fenced_at? + ctx.settings.online.max_fence;
+    Duration::try_from(deadline - ctx.now()).ok()
+}
+
 /// The tenant has been fenced longer than `move.online.max_fence_seconds`.
 pub(super) fn over_budget(ctx: &Ctx<'_>, m: &TenantMove) -> bool {
-    m.fenced_at
-        .is_some_and(|fenced_at| ctx.now() - fenced_at > ctx.settings.online.max_fence)
+    m.fenced_at.is_some() && budget_left(ctx, m).is_none()
+}
+
+/// Runs `work` under the fence within what is left of the budget, so no single call (a drain
+/// check, the marker wait, a copy, a checksum) holds the fence past `max_fence_seconds`.
+/// `None` when the budget is spent first: the caller unfences. Cancelling `work` drops its
+/// connection, which rolls back what it had started.
+pub(super) async fn within_budget<T, E: Into<StepError>>(
+    ctx: &Ctx<'_>,
+    m: &TenantMove,
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<Option<T>, StepError> {
+    if m.fenced_at.is_none() {
+        return work.await.map(Some).map_err(Into::into);
+    }
+    let Some(left) = budget_left(ctx, m) else {
+        return Ok(None);
+    };
+    match tokio::time::timeout(left, work).await {
+        Ok(done) => done.map(Some).map_err(Into::into),
+        Err(_spent) => Ok(None),
+    }
 }
 
 /// Gives the tenant its writes back and returns to `catching_up` (L16); aborts instead when
@@ -149,6 +180,8 @@ async fn retry_or_abort(
     reason: &str,
 ) -> Result<Outcome, StepError> {
     if attempt >= ctx.settings.online.max_fence_attempts {
+        // Never fenced, so the abort records no fenced time: count the attempt that ends here.
+        metrics::counter!(FENCE_ATTEMPTS, "result" => "aborted").increment(1);
         return Ok(Outcome::abort(format!("{reason}, in {attempt} attempts")));
     }
     tracing::warn!(move_id = %m.id, tenant = %m.tenant, attempt, "{reason}; retrying");

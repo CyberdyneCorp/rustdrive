@@ -27,8 +27,8 @@
 //! Before the fence every step leaves the tenant writable on its source; replication runs
 //! inside PostgreSQL, so a mover that dies loses nothing: another node resumes the step, and
 //! every step is idempotent. Waits that can last (the initial sync, the lag, the concurrency
-//! limits) defer the move (`move.online` recheck) instead of holding the `tenants.mover`
-//! singleton. Any replication error, a lost slot, retained WAL over its share of
+//! limits, a shard unreachable before the fence) defer the move (`move.online` recheck)
+//! instead of holding the `tenants.mover` singleton. Any replication error, a lost slot, retained WAL over its share of
 //! `max_slot_wal_keep_size` or a sync longer than `move.online.max_sync_hours` aborts; the
 //! abort resumes the claims, unfences, tears the replication down (destination first) and
 //! purges the destination (L11). The rows travel through
@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 use super::estimate::{self, Estimate, Plan};
 use super::machine::{Ctx, Outcome, StepError};
 use super::{MoveDeps, MoveRequest, MoveSettings};
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 use crate::ports::tenant_moves::{MoveMode, MoveStep, TenantMove};
 use crate::ports::tenant_replicator::{Lsn, ReplicatedMove, ReplicationProgress, ReplicationSide};
 
@@ -132,7 +132,9 @@ pub(super) struct Chosen {
 /// Resolves `request` for `plan` (L13): `fenced` runs the fenced move's checks; `online`
 /// needs every prerequisite of the probe (409 naming each missing one); `auto` runs online
 /// when the probe passes, else fenced when its estimate fits `move.max_fenced_seconds`, else
-/// refuses naming both. A probe that cannot reach a shard is 503, never a fallback.
+/// refuses naming both. `--verify incremental` is refused for a fenced move, and `--verify
+/// full` for an online move whose full check would not fit `move.online.max_fence_seconds`.
+/// A probe that cannot reach a shard is 503, never a fallback.
 pub(super) async fn choose(
     deps: &MoveDeps,
     settings: &MoveSettings,
@@ -156,6 +158,12 @@ pub(super) async fn choose(
         return Err(AppError::conflict(format!(
             "an online move from {} to {} is not possible: {missing}",
             plan.from, plan.to
+        )));
+    }
+    if request.verify == Some(VerifyMode::Incremental) {
+        return Err(AppError::conflict(format!(
+            "an online move is not possible ({missing}), and --verify incremental applies to \
+             online moves only"
         )));
     }
     fenced(deps, settings, plan).await.map_err(|err| {
@@ -194,6 +202,16 @@ async fn online(
         ..*plan
     };
     let estimate = estimate::check(deps, settings, &unbounded).await?;
+    let max_fence = settings.online.max_fence.as_secs();
+    if verify == Some(VerifyMode::Full) && estimate.seconds > max_fence {
+        // The full checksum runs under the fence, which never outlasts max_fence_seconds.
+        return Err(AppError::conflict(format!(
+            "--verify full checks the tenant under the fence, estimated at {} s for {} rows, \
+             over move.online.max_fence_seconds ({max_fence} s); verify incrementally or move \
+             with --mode fenced in a maintenance window",
+            estimate.seconds, estimate.rows
+        )));
+    }
     let automatic = if estimate.under_a_second() {
         VerifyMode::Full
     } else {
@@ -239,15 +257,44 @@ pub(super) async fn resume_claims(ctx: &Ctx<'_>, m: &TenantMove) -> Result<(), S
 }
 
 /// The replication part of an abort (L11): the destination's subscription first, so nothing
-/// is applied after it, then the source's slots and publication. Each side is retried until it
-/// succeeds (the abort fails and backs off while a shard is down).
+/// is applied after it, then the source's slots and publication. Every attempt tries both
+/// sides, so a reachable source stops retaining WAL while the destination is down; the abort
+/// fails (and backs off, to retry) while either side fails, so the destination is purged only
+/// once its teardown succeeded.
 pub(super) async fn abort(ctx: &Ctx<'_>, m: &TenantMove) -> Result<(), StepError> {
+    let rm = ReplicatedMove::of(m);
+    let mut failed = None;
     for side in [ReplicationSide::Destination, ReplicationSide::Source] {
-        let shard = ReplicatedMove::of(m).shard(side).clone();
         ctx.hold(m).await?;
-        ctx.deps.replicator.teardown(&shard, side, m.id).await?;
+        let torn = ctx
+            .deps
+            .replicator
+            .teardown(rm.shard(side), side, m.id)
+            .await;
+        if let Err(err) = torn {
+            tracing::warn!(move_id = %m.id, side = side.as_str(), error = %err, "replication teardown failed; retrying later");
+            failed.get_or_insert(err);
+        }
     }
-    Ok(())
+    failed.map_or(Ok(()), |err| Err(err.into()))
+}
+
+/// A step before the fence (`syncing`, `catching_up`) that could not reach a shard: the move
+/// waits, deferred, while its replication is younger than `move.online.max_sync_hours`, then
+/// aborts. The tenant keeps writing on its source meanwhile. Any other error fails the step.
+pub(super) fn unreachable(
+    ctx: &Ctx<'_>,
+    m: &TenantMove,
+    err: AppError,
+) -> Result<Outcome, StepError> {
+    if !err.is(ErrorCode::ShardUnavailable) {
+        return Err(err.into());
+    }
+    if let Some(overdue) = sync_overdue(ctx.now(), m, ctx.settings.online.max_sync) {
+        return Ok(Outcome::abort(format!("{}; {overdue}", err.detail())));
+    }
+    tracing::warn!(move_id = %m.id, tenant = %m.tenant, step = %m.step, error = %err, "a shard of the online move is unreachable; waiting");
+    Ok(Outcome::Defer(ctx.settings.online.recheck))
 }
 
 /// What an online move's steps remember across nodes (`tenant_moves.replication`).
