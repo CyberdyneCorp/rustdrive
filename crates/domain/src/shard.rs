@@ -174,6 +174,166 @@ pub struct RouteKey {
     pub tenant: TenantId,
 }
 
+text_enum!(
+    /// How a tenant move gets the rows across, as the catalog records it (`tenant_moves.mode`):
+    /// `fenced` copies under the fence (phase 8, T16), `online` streams them with logical
+    /// replication before a short fence (phase 9, L1, L7).
+    MoveMode {
+        Fenced => "fenced",
+        Online => "online",
+    }
+);
+
+text_enum!(
+    /// The mode an operator asks for (`rustdrive admin tenant move --mode`, L13): `auto` runs
+    /// online when the prerequisites probe passes, else fenced when the fenced estimate fits
+    /// `move.max_fenced_seconds`, else refuses. Resolved to a [`MoveMode`] at `planned`.
+    MoveModeRequest {
+        Auto => "auto",
+        Online => "online",
+        Fenced => "fenced",
+    }
+);
+
+text_enum!(
+    /// How an online move verifies under the fence (L15, `tenant_moves.verify_mode`):
+    /// `incremental` compares counts and the rows applied since pass 1 (pass 3 checks
+    /// everything after cut-over), `full` runs the phase-8 checksum of every table. A fenced
+    /// move always verifies in full.
+    VerifyMode {
+        Incremental => "incremental",
+        Full => "full",
+    }
+);
+
+/// The steps of a tenant move, in order (T16, L7). `Done` and `Aborted` are final. Steps of
+/// one mode only are refused for the other by the catalog (migration 1240): see
+/// [`MoveMode::steps`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MoveStep {
+    Planned,
+    Preparing,
+    /// Online: the subscription copies the tenant's tables until each is ready.
+    Syncing,
+    /// Online: verification pass 1 and the lag threshold.
+    CatchingUp,
+    /// Online: job claims paused until no job of the tenant runs.
+    Quiescing,
+    Fencing,
+    Draining,
+    /// Fenced: the copy of every manifest table.
+    Copying,
+    /// Online: the marker applied, the subscription disabled.
+    FinalSync,
+    Verifying,
+    CuttingOver,
+    /// Online: verification pass 3 and the source side's teardown.
+    PostVerifying,
+    CleanupPending,
+    Done,
+    Aborted,
+}
+
+impl MoveStep {
+    pub const ALL: [MoveStep; 15] = [
+        Self::Planned,
+        Self::Preparing,
+        Self::Syncing,
+        Self::CatchingUp,
+        Self::Quiescing,
+        Self::Fencing,
+        Self::Draining,
+        Self::Copying,
+        Self::FinalSync,
+        Self::Verifying,
+        Self::CuttingOver,
+        Self::PostVerifying,
+        Self::CleanupPending,
+        Self::Done,
+        Self::Aborted,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::Preparing => "preparing",
+            Self::Syncing => "syncing",
+            Self::CatchingUp => "catching_up",
+            Self::Quiescing => "quiescing",
+            Self::Fencing => "fencing",
+            Self::Draining => "draining",
+            Self::Copying => "copying",
+            Self::FinalSync => "final_sync",
+            Self::Verifying => "verifying",
+            Self::CuttingOver => "cutting_over",
+            Self::PostVerifying => "post_verifying",
+            Self::CleanupPending => "cleanup_pending",
+            Self::Done => "done",
+            Self::Aborted => "aborted",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.as_str() == value)
+    }
+
+    /// `Done` or `Aborted`.
+    pub fn is_finished(self) -> bool {
+        matches!(self, Self::Done | Self::Aborted)
+    }
+
+    /// Before `CuttingOver`: the move can still abort and leave the tenant on its source.
+    pub fn can_abort(self) -> bool {
+        self < Self::CuttingOver
+    }
+
+    /// Whether a move of `mode` passes through this step (`Aborted` belongs to both).
+    pub fn belongs_to(self, mode: MoveMode) -> bool {
+        self == Self::Aborted || mode.steps().contains(&self)
+    }
+}
+
+impl fmt::Display for MoveStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl MoveMode {
+    /// The steps a move of this mode passes through when it does not abort, in order.
+    pub fn steps(self) -> &'static [MoveStep] {
+        use MoveStep as S;
+        match self {
+            Self::Fenced => &[
+                S::Planned,
+                S::Preparing,
+                S::Fencing,
+                S::Draining,
+                S::Copying,
+                S::Verifying,
+                S::CuttingOver,
+                S::CleanupPending,
+                S::Done,
+            ],
+            Self::Online => &[
+                S::Planned,
+                S::Preparing,
+                S::Syncing,
+                S::CatchingUp,
+                S::Quiescing,
+                S::Fencing,
+                S::Draining,
+                S::FinalSync,
+                S::Verifying,
+                S::CuttingOver,
+                S::PostVerifying,
+                S::CleanupPending,
+                S::Done,
+            ],
+        }
+    }
+}
+
 /// Bumped by every move of a tenant, so tokens and caches of an earlier placement are told
 /// apart (T10). Every tenant starts at [`PlacementEpoch::FIRST`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -325,6 +485,53 @@ mod tests {
             assert_eq!(RoutingKeyKind::parse(kind.as_str()), Some(*kind));
         }
         assert_eq!(Residency::parse("gone"), None);
+    }
+
+    #[test]
+    fn move_modes_and_steps_round_trip() {
+        for mode in MoveMode::ALL {
+            assert_eq!(MoveMode::parse(mode.as_str()), Some(*mode));
+        }
+        for request in MoveModeRequest::ALL {
+            assert_eq!(MoveModeRequest::parse(request.as_str()), Some(*request));
+        }
+        for verify in VerifyMode::ALL {
+            assert_eq!(VerifyMode::parse(verify.as_str()), Some(*verify));
+        }
+        for step in MoveStep::ALL {
+            assert_eq!(MoveStep::parse(step.as_str()), Some(step));
+        }
+        assert_eq!(MoveStep::parse("gone"), None);
+        assert_eq!(MoveModeRequest::parse("auto"), Some(MoveModeRequest::Auto));
+        assert_eq!(MoveMode::parse("auto"), None, "auto is resolved first");
+    }
+
+    /// Each mode walks its steps in the order the step enum (and so `can_abort` and the
+    /// abort's `>= Fencing` checks) assumes, ending at `Done`.
+    #[test]
+    fn each_mode_walks_its_steps_in_order() {
+        for mode in MoveMode::ALL {
+            let steps = mode.steps();
+            assert!(steps.windows(2).all(|w| w[0] < w[1]), "{mode}");
+            assert_eq!(steps.last(), Some(&MoveStep::Done));
+            assert!(!steps.contains(&MoveStep::Aborted));
+        }
+        for step in MoveStep::ALL {
+            let modes = MoveMode::ALL
+                .iter()
+                .filter(|m| step.belongs_to(**m))
+                .count();
+            assert!(modes >= 1, "{step} belongs to no mode");
+        }
+        assert!(MoveStep::Copying.belongs_to(MoveMode::Fenced));
+        assert!(!MoveStep::Copying.belongs_to(MoveMode::Online));
+        for online in ["syncing", "catching_up", "quiescing", "final_sync"] {
+            let step = MoveStep::parse(online).unwrap();
+            assert!(step.belongs_to(MoveMode::Online) && !step.belongs_to(MoveMode::Fenced));
+            assert!(step.can_abort() && !step.is_finished(), "{online}");
+        }
+        assert!(!MoveStep::PostVerifying.can_abort());
+        assert!(MoveStep::Aborted.belongs_to(MoveMode::Online));
     }
 
     #[test]

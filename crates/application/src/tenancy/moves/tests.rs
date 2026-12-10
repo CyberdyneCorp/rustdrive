@@ -35,7 +35,9 @@ use crate::ports::shard_move_control::{
 };
 use crate::ports::tenant_directory::TenantDirectory;
 use crate::ports::tenant_mover::{CopiedRows, PurgeProgress, TableChecksum, TenantMover};
-use crate::ports::tenant_moves::{MoveId, MoveStep, MoveStore, NewMove, StepChange, TenantMove};
+use crate::ports::tenant_moves::{
+    MoveId, MoveMode, MoveStep, MoveStore, NewMove, StepChange, TenantMove,
+};
 
 // ---------------------------------------------------------------------------------------------
 // Fakes
@@ -76,6 +78,14 @@ impl Store {
 
     fn fail_next_advance(&self) {
         *locked(&self.fail_next_advance) = true;
+    }
+
+    /// Records `id` as a move of `mode`, as a newer node or an operator would.
+    fn set_mode(&self, id: MoveId, mode: MoveMode) -> TenantMove {
+        let mut moves = locked(&self.moves);
+        let m = moves.iter_mut().find(|m| m.id == id).unwrap();
+        m.mode = mode;
+        m.clone()
     }
 
     fn holds(&self, id: MoveId, owner: &str) -> bool {
@@ -119,6 +129,7 @@ impl MoveStore for Store {
             from: new.from.clone(),
             to: new.to.clone(),
             from_epoch: new.from_epoch,
+            mode: MoveMode::Fenced,
             step: MoveStep::Planned,
             force: new.force,
             estimate_seconds: Some(new.estimate_seconds),
@@ -945,6 +956,35 @@ async fn an_abort_in_each_step_before_cut_over_restores_the_source() {
         world.assert_back_on_source().await;
         // A new move of the tenant may start.
         world.start().await;
+    }
+}
+
+#[tokio::test]
+async fn an_online_move_aborts_in_this_build_before_cut_over() {
+    for step in [MoveStep::Planned, MoveStep::Draining] {
+        let world = World::new();
+        let started = world.start().await;
+        let a = world.node("a");
+        let claimed = a.claim(Some(started.id)).await.unwrap().unwrap();
+        world.step_until(&a, claimed, step).await;
+        let online = world.store.set_mode(started.id, MoveMode::Online);
+        let Progress::Continue(requested) = a.step(&online).await.unwrap() else {
+            panic!("{step}: the failed step requests an abort");
+        };
+        assert!(requested.abort_requested, "{step}");
+        assert_eq!(requested.step, step, "{step}: no step recorded");
+        let aborted = a.drive(Some(started.id)).await.unwrap().unwrap();
+        assert_eq!(aborted.step, MoveStep::Aborted, "{step}");
+        assert!(
+            aborted
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("online"),
+            "{:?}",
+            aborted.error
+        );
+        world.assert_back_on_source().await;
     }
 }
 

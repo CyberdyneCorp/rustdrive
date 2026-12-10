@@ -64,6 +64,8 @@ pub mod tenant_mover;
 // Phase 8 (tenant moves, decision T16).
 pub mod shard_move_control;
 pub mod tenant_moves;
+// Phase 9 (online tenant moves, decisions L1–L13).
+pub mod tenant_replicator;
 pub mod tenant_repo;
 pub mod tree_repo;
 pub mod upload_repo;

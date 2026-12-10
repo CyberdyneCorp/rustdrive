@@ -46,6 +46,7 @@ mod singleton_lock;
 mod star_repo;
 pub mod tenant_directory;
 pub mod tenant_mover;
+pub mod tenant_replicator;
 mod tenant_repo;
 mod tree_repo;
 mod upload_repo;

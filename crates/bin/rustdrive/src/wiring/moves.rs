@@ -213,6 +213,7 @@ mod tests {
             drain_timeout_seconds: 7,
             source_retention_hours: 2,
             copy_batch_rows: 500,
+            ..MoveConfig::default()
         };
         let settings = settings(&config);
         assert_eq!(settings.max_fenced, Duration::from_secs(30));

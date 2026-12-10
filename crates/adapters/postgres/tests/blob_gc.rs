@@ -388,15 +388,21 @@ async fn a_lower_numbered_migration_added_later_still_applies_and_migrations_app
         return;
     };
     let late = 802;
-    migrator_without(|v| v == late)
+    // Phase 9's 1202 adds a trigger to every table a move copies, 0802's included: it comes
+    // after `late` here, as it would in any installation (it merged long after 0802).
+    let phase_9 = |v: i64| v >= 1200;
+    migrator_without(|v| v == late || phase_9(v))
         .run(db.db.pool())
         .await
         .unwrap();
     let status = db.db.status().await.unwrap();
     assert!(status.applied.contains(&1001));
-    assert_eq!(status.pending, vec![late]);
+    let pending: Vec<i64> = std::iter::once(late)
+        .chain(MIGRATOR.iter().map(|m| m.version).filter(|v| phase_9(*v)))
+        .collect();
+    assert_eq!(status.pending, pending);
 
-    assert_eq!(db.db.migrate().await.unwrap(), vec![late]);
+    assert_eq!(db.db.migrate().await.unwrap(), pending);
     assert!(db.db.status().await.unwrap().is_current());
     assert_eq!(db.db.migrate().await.unwrap(), Vec::<i64>::new());
     db.drop().await;
