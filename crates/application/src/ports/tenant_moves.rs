@@ -34,70 +34,8 @@ impl fmt::Display for MoveId {
     }
 }
 
-/// The steps of a fenced move, in order (T16). `Done` and `Aborted` are final.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum MoveStep {
-    Planned,
-    Preparing,
-    Fencing,
-    Draining,
-    Copying,
-    Verifying,
-    CuttingOver,
-    CleanupPending,
-    Done,
-    Aborted,
-}
-
-impl MoveStep {
-    pub const ALL: [MoveStep; 10] = [
-        Self::Planned,
-        Self::Preparing,
-        Self::Fencing,
-        Self::Draining,
-        Self::Copying,
-        Self::Verifying,
-        Self::CuttingOver,
-        Self::CleanupPending,
-        Self::Done,
-        Self::Aborted,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Planned => "planned",
-            Self::Preparing => "preparing",
-            Self::Fencing => "fencing",
-            Self::Draining => "draining",
-            Self::Copying => "copying",
-            Self::Verifying => "verifying",
-            Self::CuttingOver => "cutting_over",
-            Self::CleanupPending => "cleanup_pending",
-            Self::Done => "done",
-            Self::Aborted => "aborted",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|s| s.as_str() == value)
-    }
-
-    /// `Done` or `Aborted`.
-    pub fn is_finished(self) -> bool {
-        matches!(self, Self::Done | Self::Aborted)
-    }
-
-    /// Before `CuttingOver`: the move can still abort and leave the tenant on its source.
-    pub fn can_abort(self) -> bool {
-        self < Self::CuttingOver
-    }
-}
-
-impl fmt::Display for MoveStep {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+/// The steps of a move (T16, L7): defined in the domain with the move modes.
+pub use rustdrive_domain::shard::{MoveMode, MoveStep};
 
 /// One move as the catalog records it.
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +46,8 @@ pub struct TenantMove {
     pub to: ShardId,
     /// The placement epoch on the source; the destination holds the tenant at the next one.
     pub from_epoch: PlacementEpoch,
+    /// Fenced or online (L7); this build runs fenced moves only.
+    pub mode: MoveMode,
     pub step: MoveStep,
     /// Started with `--force`: the fenced-time budget does not apply.
     pub force: bool,

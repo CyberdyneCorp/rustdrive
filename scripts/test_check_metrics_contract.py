@@ -171,7 +171,7 @@ class RepositoryContract(unittest.TestCase):
         self.assertEqual(T22_NAMES - set(metrics), set())
         self.assertEqual(metrics["rustdrive_shard_ready"]["labels"], ["shard"])
         self.assertEqual(metrics["rustdrive_tenant_moves"]["labels"], ["state"])
-        self.assertEqual(metrics["rustdrive_tenant_move_step_seconds"]["labels"], ["step"])
+        self.assertEqual(metrics["rustdrive_tenant_move_step_seconds"]["labels"], ["step", "mode"])
         # The fence alert's budget (300 s, move.max_fenced_seconds) is a bucket boundary.
         self.assertIn(300, metrics["rustdrive_tenant_fenced_seconds"]["buckets"])
 

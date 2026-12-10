@@ -30,6 +30,8 @@ mod drain;
 mod estimate;
 mod fence;
 mod machine;
+// Phase 9: the online move's steps (L7).
+mod online;
 #[cfg(test)]
 mod tests;
 
