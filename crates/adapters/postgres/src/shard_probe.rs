@@ -4,9 +4,13 @@
 //!   check passed.
 //! - [`ShardProbe`]: the readiness probe of one shard (`shard:<id>`, or `database` on a node
 //!   that serves a single shard). It checks the shard on a connection of its own, outside the
-//!   request pool, so a saturated pool never reads as a shard that is down. Only a conclusive
+//!   request pool, so a saturated pool never reads as a shard that is down. A pool opened with
+//!   [`Database::connect_shard_lazy`] has its identity checked there too: a database that is
+//!   another shard's (or claimed none) fails the probe naming both identities, and one that
+//!   is the configured shard again clears the mismatch the pool recorded. Only a conclusive
 //!   answer changes [`ShardHealth`] and `rustdrive_shard_ready{shard}`: the schema is current,
-//!   the schema is behind, or the database refused or failed the check. A check that the
+//!   the schema is behind, the identity does not match, or the database refused or failed the
+//!   check. A check that the
 //!   readiness timeout cuts off, or that the server turns away for lack of connection slots
 //!   (53300), fails the probe but leaves the shard's state as it was, so load never makes a
 //!   shard refuse its tenants.
@@ -116,17 +120,32 @@ impl Finding {
     }
 }
 
-/// Checks `db`'s schema on a connection of its own, which is closed again.
+/// Checks `db`'s identity (when its pool checks one) and schema on a connection of its own,
+/// which is closed again.
 async fn check(db: &Database) -> Finding {
     let options = db.pool().connect_options();
     let mut conn = match PgConnection::connect_with(&options).await {
         Ok(conn) => conn,
         Err(err) => return connect_failed(&err),
     };
-    let applied = applied_migrations(&mut conn).await;
+    let finding = inspect(db, &mut conn).await;
     // Best effort: the server ends the session when the socket closes anyway.
     let _ = conn.close().await;
-    match applied {
+    finding
+}
+
+/// The identity first (T13): a database that is not the configured shard is refused whatever
+/// its schema, with a finding that names the expected and the found identity. A matching
+/// identity clears a mismatch the pool recorded, so the shard serves again.
+async fn inspect(db: &Database, conn: &mut PgConnection) -> Finding {
+    if let Some(identity) = db.identity_check() {
+        match identity.verify(conn).await {
+            Ok(Ok(())) => {}
+            Ok(Err(mismatch)) => return Finding::Failed(mismatch),
+            Err(err) => return Finding::Failed(redact(&err)),
+        }
+    }
+    match applied_migrations(conn).await {
         Ok(applied) => {
             let pending: Vec<i64> = MIGRATOR
                 .iter()

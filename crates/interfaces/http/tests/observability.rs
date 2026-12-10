@@ -126,7 +126,7 @@ async fn readiness_is_served_and_recorded_next_to_the_metrics() {
         name: "hooks",
         up: hooks.clone(),
     })));
-    let app = observability_router(recorder, partial);
+    let app = observability_router(recorder.clone(), partial);
     let (status, body) = get(&app, "/readyz").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("\"hooks\":\"degraded\""), "{body}");
@@ -145,6 +145,25 @@ async fn readiness_is_served_and_recorded_next_to_the_metrics() {
     hooks.store(true, Ordering::SeqCst);
     let (_, body) = get(&app, "/readyz").await;
     assert!(body.contains("\"hooks\":\"ok\""), "{body}");
+
+    // A shard's own probe carries its `shard` label (phase 8, T22); others carry none.
+    let mut sharded = state.clone();
+    sharded.probes.push(Arc::new(Reported(Switch {
+        name: "shard:s1",
+        up: Arc::new(AtomicBool::new(false)),
+    })));
+    let app = observability_router(recorder.clone(), sharded);
+    let (status, _) = get(&app, "/readyz").await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, metrics) = get(&app, "/metrics").await;
+    assert!(
+        metrics.contains("rustdrive_ready{dependency=\"shard:s1\",shard=\"s1\"} 0"),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("rustdrive_ready{dependency=\"kms\"} 1"),
+        "{metrics}"
+    );
 
     state.draining.store(true, Ordering::SeqCst);
     let (status, body) = get(&app, "/readyz").await;

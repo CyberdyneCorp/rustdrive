@@ -15,8 +15,10 @@ Each shard a node opens gets its own copy of everything that depends on a single
 | Piece | Per shard | Notes |
 | --- | --- | --- |
 | Primary pool | `database.shards.<id>.max_connections` | lazy: nothing connects until used |
-| Lock pool (worker) | `database.shards.<id>.lock_connections` | must fit the registered singletons plus 2 |
+| Lock pool (worker) | `database.shards.<id>.lock_connections` | must fit the registered singletons + 3 (departed purge, audit writer, one spare) |
 | Audit chain writer | its `audit_url` (else `url`) | singleton `audit.writer` on the shard's lock pool |
+| Departed purge (worker) | one | singleton `tenants.departed_purge` on the shard's lock pool ([moves.md](moves.md)) |
+| Mover audit pool (worker) | 4 connections on its `audit_url` (else `url`) | a move writes the destination's audit rows through it; its other statements use the primary pool |
 | Replica | optional `replica_url` | see [Replicas](#replicas) |
 | Event bus | one `LISTEN` connection | wakes that shard's subscribers only |
 | Decision cache and its invalidator | one | follows the shard's event bus |
@@ -24,21 +26,25 @@ Each shard a node opens gets its own copy of everything that depends on a single
 | Job runner and singletons | one (worker) | claims jobs from the shard's queue |
 
 The catalog has its own pool (`database.catalog.max_connections`) on nodes with more than one
-shard.
+shard. A worker on such a node also opens a 2-connection lock pool on the catalog for the
+installation-wide singleton `tenants.mover`.
 
 ### Connection budget
 
-Per node, add up for every shard it opens: `max_connections`, plus `lock_connections` on a
-worker, plus 2 for the audit writer on a worker, plus one `LISTEN` connection for each role
-that follows events (api, s3, dav, mcp, worker), plus the replica pool when set, plus one
-short-lived connection while a readiness check runs. Add the catalog pool once. A PgBouncer in
-front of a shard counts each node's pools as clients.
+Per process, add up for every shard it opens: `max_connections`, plus the replica pool when
+set, plus 4 for the mover on a worker, plus one `LISTEN` connection (the event bus, shared by
+every role of the process), plus one short-lived connection while a readiness check runs; and
+for every shard a worker serves, `lock_connections` plus 2 for the audit writer. Add the catalog
+pool (`database.catalog.max_connections`) once, whatever the number of shards (every shard's
+ports share it), and on a worker with more than one shard the catalog lock pool (2). A worker
+logs this total at start (`connections`). A PgBouncer in front of a shard counts each node's
+pools as clients.
 
 ## Workers
 
 A worker runs one runtime per shard in `worker.shards` (every configured shard when empty):
 the shard's job runner, every registered singleton (the trash purge, the webhook dispatcher,
-upload expiry, …) and the audit chain writer. Advisory locks live in each shard's database, so
+upload expiry, …), the audit chain writer and the departed purge (`tenants.departed_purge`). Advisory locks live in each shard's database, so
 singletons keep their names and **each shard elects its own holder**: with two shards there is
 one `trash.purge` holder for `s0` and one for `s1`, possibly on different nodes. Killing a
 holder releases only the locks of the shards it held; another worker serving that shard takes
@@ -49,9 +55,14 @@ The runtimes are independent. A shard whose database is down fails its own claim
 which are retried at `jobs.poll_interval_ms`, while the other shards keep running. Splitting
 `worker.shards` across deployments isolates a busy shard's jobs.
 
-The IPFS heartbeat and the job-queue gauges (`rustdrive_jobs_*`) come from the first shard the
-worker serves; `rustdrive_singleton_held` has no `shard` label yet, so on a node serving
-several shards it reports the last shard to change a task's state.
+With more than one shard, every worker also runs the installation's one `tenants.mover` on the
+catalog's lock (its advisory lock lives in the catalog's database): one holder for the whole
+installation drives the recorded moves ([moves.md](moves.md)).
+
+The job-queue gauges and counters (`rustdrive_jobs_*`) and `rustdrive_singleton_held` carry a
+`shard` label for each shard the worker serves (`s0` in the single-database form);
+`tenants.mover` reports without one. The IPFS heartbeat comes from the first shard the worker
+serves.
 
 ## Routing and events
 
@@ -106,6 +117,34 @@ or the database refused or failed the check (refused). A check cut off by
 `api.probe_timeout_ms`, or turned away because the server is out of connection slots, fails the
 probe but leaves the shard's tenants as they were: load never makes a shard refuse its tenants.
 At startup the schema check sets each reachable shard's state before the first request.
+
+### Shard identity
+
+Every pool a node opens on a shard's database (requests, singleton locks, the audit chain
+writer) checks the database's identity (`schema_meta.shard_id` and `installation_id`, written by
+`rustdrive admin catalog init` or `shard add`) on each new connection, and the shard's check
+above checks it first on its own connection. A database that is another shard's, or that
+claimed no identity, is refused (the probe fails, it is logged as `shard identity mismatch:
+expected shard s1 of installation …, found shard s0 of installation …`, and the shard's tenants
+get 503 `shard_unavailable`); nothing of theirs is read or written there, and no singleton runs
+there. The check after the database is right (or the URL fixed and the node restarted) serves
+the shard again.
+
+At startup a node reads the installation ID from the catalog, after the catalog's schema check
+(or migration, with `serve --migrate`), and checks:
+
+| Catalog at startup | Single-database form (`database.url`) | Shard form (`database.shards.<id>`, one shard or several) |
+| --- | --- | --- |
+| Holds the installation ID (`catalog init` ran) | shard ID `s0` and installation | shard ID and installation |
+| Has none yet, or cannot be read | shard ID `s0`, or no identity at all | shard ID only |
+
+A single database upgraded from phase 7 therefore keeps serving before `catalog init` (step 1
+of the [migration plan](README.md)) while it claims no identity; one that claims another shard
+(a URL pointing at a shard's database by mistake) is refused in every case, so no node ever
+serves another shard's database. Nodes started before `catalog init` begin checking the
+installation once restarted. The shard form always checks shard IDs, so run `catalog init`
+(and `shard add` for each new shard) before moving to it; a catalog unreachable at startup only
+drops the installation from the check until the next restart.
 
 `rustdrive_shard_ready{shard}` is 1 while a shard's last conclusive check passed;
 `rustdrive_catalog_ready` is 1 while the catalog's check passes (nodes with several shards only).

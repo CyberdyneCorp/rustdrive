@@ -22,9 +22,10 @@
 //! are explicit and must match on both shards, name for name and type for type: binary `COPY`
 //! carries no column names, and equal migration sets (checked by the move's `planned` step)
 //! guarantee equal types. Audit tables go through the destination's audit role, entries in
-//! chain order, so the link trigger re-checks each one as it arrives. A table tied to the
-//! previous one by a deferred foreign key cycle (the manifest's `with` list) is copied in the
-//! same transaction; copying it on its own reports what that copy wrote.
+//! chain order, so the link trigger re-checks each one as it arrives. The relationship outbox
+//! streams in `id` order without its `id`, which the destination draws anew in that order. A
+//! table tied to the previous one by a deferred foreign key cycle (the manifest's `with` list)
+//! is copied in the same transaction; copying it on its own reports what that copy wrote.
 //!
 //! The destination's old audit rows go through the departed purge function, which refuses a
 //! shard that served the tenant less than the retention ago: moving a tenant back onto a shard
@@ -109,13 +110,14 @@ async fn hold(
     )))
 }
 
-/// The columns of `entry` on the source, refused (409) unless the destination has the same.
+/// The columns of `entry` on the source, refused (409) unless the destination has the same;
+/// a renumbered identity is left for the destination to draw.
 async fn plan(
     src: &mut PgConnection,
     dst: &mut PgConnection,
     entry: &'static Entry,
 ) -> Result<Plan, AppError> {
-    let columns = super::columns(src, entry.table).await?;
+    let mut columns = super::columns(src, entry.table).await?;
     let mut theirs = super::columns(dst, entry.table).await?;
     let mut ours = columns.clone();
     ours.sort();
@@ -126,6 +128,7 @@ async fn plan(
             entry.table
         )));
     }
+    columns.retain(|(name, _)| entry.renumbered() != Some(name.as_str()));
     Ok(Plan { entry, columns })
 }
 
@@ -331,6 +334,25 @@ mod tests {
         assert_eq!(
             into,
             "COPY \"audit_log\" (\"tenant_id\", \"seq\") FROM STDIN (FORMAT binary)"
+        );
+    }
+
+    /// The outbox streams in commit order and leaves `id` to the destination's identity.
+    #[test]
+    fn the_outbox_is_copied_in_id_order_without_its_id() {
+        let tenant = TenantId::from_uuid(Uuid::from_u128(1));
+        let plan = Plan {
+            entry: manifest::entry_of("relationship_outbox").unwrap(),
+            columns: vec![("tenant_id".into(), "uuid".into())],
+        };
+        let (out, into) = statements(&plan, tenant);
+        assert!(
+            out.ends_with("ORDER BY \"id\") TO STDOUT (FORMAT binary)"),
+            "{out}"
+        );
+        assert_eq!(
+            into,
+            "COPY \"relationship_outbox\" (\"tenant_id\") FROM STDIN (FORMAT binary)"
         );
     }
 

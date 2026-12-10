@@ -8,7 +8,7 @@
 - [x] 1.4 Keep `GET /v1/admin/jobs?state=dead` and `POST /v1/admin/jobs/{jobId}/requeue` (shipped behind `drive.admin.jobs`) covered in the multi-node suite; verify a tenant admin can requeue on any API node and a member gets 403
 - [x] 1.5 Add the optional replica pool, `UnitOfWork::begin_read` and `X-Rustdrive-Consistency` LSN tokens for listing and metadata reads, echoed by the web app and the client crate (S7); verify read-after-create with a replica delayed by `recovery_min_apply_delay = 2s`, and identical behaviour with no replica configured
 - [x] 1.6 Verify the shipped decision-cache invalidator across API pods under load; no metadata cache is added (S6); verify that a permission removed on pod B is denied on pod A within 2 s while the listing scenario runs
-- [ ] 1.7 Extend the shipped graceful shutdown to every role through the observability listener's readiness (S10); verify a rolling restart of API pods under load produces no 5xx
+- [x] 1.7 Extend the shipped graceful shutdown to every role through the observability listener's readiness (S10); verify a rolling restart of API pods under load produces no 5xx
 - [x] 1.8 Document the multi-node topology and failover behavior in `docs/ops/scaling.md`
 - [x] 1.9 Switch the `audit.verify` chain reads (`wiring/audit_verify.rs`, S14) to the read pool (`begin_read`); its progress writes and `audit.verify_failed` events stay on the primary; verify a run against the 2 s delayed replica still verifies every chain
 
@@ -38,18 +38,18 @@
 - [x] 4.1 Create `deploy/helm/rustdrive` with one Deployment per role, per-role replicas, resources, HPA and role toggles; verify with `helm lint` and `helm template` snapshot tests
 - [x] 4.2 Add values for external Postgres (primary + replicas), S3 store, Pyloros, KMS, IPFS Cluster and ClamAV, with secrets from Secrets or an external store; verify a rendered-manifest test finds no secrets in ConfigMaps
 - [x] 4.3 Add separate app and sites ingresses and the registrable-domain check; verify rendering fails for `app.example.com` + `sites.example.com`
-- [ ] 4.4 Add the pre-upgrade migration Job with a lock, PDBs and preStop drain; verify a rolling upgrade on kind under 50% load with no 5xx
+- [x] 4.4 Add the pre-upgrade migration Job with a lock, PDBs and preStop drain; verify a rolling upgrade on kind under 50% load with no 5xx
 - [x] 4.5 Add the hooks-role security context and a NetworkPolicy with no egress and ingress only from api and worker pods (S16); verify on kind that a hooks pod cannot reach Postgres or any external address
 - [x] 4.6 Document installation, sizing of the reference deployment and upgrades in `docs/ops/helm.md`
 - [x] 4.7 Add the container image (`deploy/image/Dockerfile`: pinned builder and distroless runtime, non-root, a `test-tools` stage with `test_issuer`) and check its `FROM` pins (S15); verify the image builds in CI and runs `rustdrive --version` as UID 65532
-- [ ] 4.8 Add the kind test environment (`deploy/kind/`: pinned node image, Postgres primary and delayed replica, 4-node RustFS, Vault, `test_issuer`) with up and down scripts (S17); verify the chart installs the reference topology and the API smoke test passes
+- [x] 4.8 Add the kind test environment (`deploy/kind/`: pinned node image, Postgres primary and delayed replica, 4-node RustFS, Vault, `test_issuer`) with up and down scripts (S17); verify the chart installs the reference topology and the API smoke test passes
 
 ## 5. Load and chaos tests
 
 - [x] 5.1 Write k6 scenarios for p99 folder listing and aggregate encrypted download throughput; verify they run against compose and emit a JSON report
 - [x] 5.2 Generalize `resumable_5gb.rs` to a load-balanced endpoint and a configurable restart command (S17); verify the 5 GB tus upload survives a forced restart of the serving API pod and the committed SHA-256 matches the source
-- [ ] 5.3 Build the chaos harness (kill API, worker, leader and one RustFS pod during load); verify it asserts no lost uploads, exactly-once job effects, `audit verify` success and no 5xx beyond the retry budget
-- [ ] 5.4 Add a nightly CI job that deploys the reference topology (3 API + 2 workers) and runs load and chaos tests, storing reports as artifacts; verify one green run
+- [x] 5.3 Build the chaos harness (kill API, worker, leader and one RustFS pod during load); verify it asserts no lost uploads, exactly-once job effects, `audit verify` success and no 5xx beyond the retry budget
+- [x] 5.4 Add a nightly CI job that deploys the reference topology (3 API + 2 workers) and runs load and chaos tests, storing reports as artifacts; verify one green run
 - [x] 5.5 Document how to run load and chaos tests locally in `loadtest/README.md`
 - [x] 5.6 Pin k6, kind and its node image, kubectl, Helm, helm-unittest and promtool by version and SHA-256 in `deploy/ops-tools.env`, fetched into `.compat/tools` by `scripts/fetch_ops_tools.sh` (S20); verify a wrong checksum fails before extraction
 

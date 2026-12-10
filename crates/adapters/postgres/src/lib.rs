@@ -92,7 +92,7 @@ pub use ipfs_heartbeats::{
     topology_problem,
 };
 pub use rate_limits::PgRateLimiter;
-pub use replica::{POLL_INTERVAL, PgWalPositions, RETRY_AFTER, ReplicaPool};
+pub use replica::{POLL_INTERVAL, PgWalPositions, RETRY_AFTER, ReplicaPool, register_reads};
 pub use search::PgSearchIndex;
 pub use singleton::{PgSingletonGuard, PgSingletonLock};
 pub use tx::{PgTenantUnitOfWork, PgTx, PgUnitOfWork};
