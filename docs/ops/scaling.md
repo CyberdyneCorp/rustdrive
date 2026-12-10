@@ -296,7 +296,7 @@ L12, L13, L19; the full table is in
 | Role `rustdrive_replication` (`LOGIN REPLICATION`, no other attribute) | every source | Create it before `rustdrive migrate` (migration 1204 grants it `SELECT` on the published tables), or run `SELECT rustdrive_grant_replication();` afterwards |
 | `hostssl <db> rustdrive_replication <peer shard CIDR> scram-sha-256` first in `pg_hba.conf` | every source | And nothing else admitting the role: a `hostnossl … reject` line before any broader `host` rule |
 | TLS on the server, and the CA of each source's certificate on every destination server | all | The `replication_url` uses `sslmode=verify-full` with `sslrootcert` naming the CA file on the destination server, where the subscription runs |
-| Port 5432 open between the shard servers | network | A firewall rule or NetworkPolicy from each shard server to the others; nothing else needs to reach out of a database server |
+| Port 5432 open between the shard servers | network | A firewall rule or NetworkPolicy from each shard server to the others; nothing else needs to reach out of a database server. In production also restrict ingress: only the peer shard servers' addresses may reach 5432 as `rustdrive_replication` (the `pg_hba.conf` CIDR above, and an ingress rule where the network allows it) |
 | `replicationUrlSecret` per source shard, `moveAdminUrlSecret` where the shard's `url` cannot create publications and subscriptions | chart | Worker pods only ([helm.md](helm.md#online-moves)) |
 
 `rustdrive admin shard check-replication <from> <to>`, run in a worker pod, checks every item it
@@ -313,7 +313,9 @@ catalog-init Job migrates the shards, `kind_up.sh` creates `rustdrive_replicatio
 primaries and puts its `pg_hba.conf` lines first (TLS from kind's pod network `10.244.0.0/16`,
 everything else refused), then checks the settings. `deploy/kind/postgres-peers.yaml` is the
 NetworkPolicy: the primaries' egress is each other on 5432 and cluster DNS, nothing else (inbound
-traffic to the servers is unchanged). Both shards' `replication_url` (Secrets
+traffic to the servers is unchanged). kind is looser than production here: pod IPs change on every
+restart, so `pg_hba.conf` admits the role from the whole pod network and no ingress rule limits
+5432 to the peer; any pod may try the role, and its password and TLS still guard it. Both shards' `replication_url` (Secrets
 `rustdrive-replication-s0` and `-s1`, `sslmode=verify-full`) go to the worker pods; the
 move-admin connection is each shard's `url`. The smoke test checks each primary reaches the
 other with its replication URL over verified TLS and is refused without TLS, that the policy

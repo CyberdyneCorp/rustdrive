@@ -2,15 +2,20 @@
 # Phase 8 chaos scenario (task 8.3, W2-SCALE; docs/ops/chaos.md#phase-8-shards): a fenced tenant
 # move under load.
 #
+# The move runs with `--mode fenced`: both kind shards meet the online prerequisites (phase 9,
+# task 8.2), so `auto` would move online; the online move under load is its own scenario
+# (phase 9, task 8.3).
+#
 #   loadtest/chaos/move_under_load.sh
 #
 # After `run.sh up` with CHAOS_TOKEN_FILE_S1 (both organizations seeded): the upload ledger and
 # a webhook subscription run in the admin token's organization (CHAOS_MOVE_ORG, by default
 # RUSTDRIVE_KIND_ORG: the one kind_up.sh placed on s0), and the mixed scenario runs over both
 # organizations for CHAOS_MOVE_LOAD (6m). After CHAOS_WARMUP_SECONDS (60), `rustdrive admin
-# tenant move --org CHAOS_MOVE_ORG --to CHAOS_MOVE_TO` (s1) runs in a worker pod. While the move
-# fences the organization, its writes get 503 `tenant_moving`: k6 and the ledger send them again
-# after the pause, so they count as retried, not as failures or lost uploads. Then:
+# tenant move --org CHAOS_MOVE_ORG --to CHAOS_MOVE_TO --mode fenced` (s1) runs in a worker pod.
+# While the move fences the organization, its writes get 503 `tenant_moving`: k6 and the ledger
+# send them again after the pause, so they count as retried, not as failures or lost uploads.
+# Then:
 #
 # - every upload the ledger saw acknowledged downloads with the same SHA-256;
 # - every ledger upload reached the webhook receiver exactly once per `webhook-id`;
@@ -51,7 +56,7 @@ move_tenant() {
   [ -n "$worker" ] || chaos_fail "no ready worker pod"
   chaos_log "moving $org to $to in $worker"
   start=$(date +%s)
-  admin "$worker" tenant move --org "$org" --to "$to" > "$out/move.txt" 2>&1 || status=$?
+  admin "$worker" tenant move --org "$org" --to "$to" --mode fenced > "$out/move.txt" 2>&1 || status=$?
   chaos_log "the move exited $status after $(($(date +%s) - start)) s"
   echo "$status" > "$out/move-exit-code"
   admin "$worker" tenant move-status --org "$org" > "$out/move-status.txt" 2>&1 || true

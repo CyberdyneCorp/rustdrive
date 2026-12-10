@@ -308,6 +308,25 @@ class LogicalReplication(unittest.TestCase):
         self.assertIn("rustdrive admin shard check-replication", text)
         self.assertIn("app.kubernetes.io/component=worker", text)
 
+    def test_smoke_refusal_without_tls_comes_from_pg_hba(self) -> None:
+        """Regression: any psql failure (a wrong password, no server) passed the check."""
+        text = SMOKE.read_text()
+        self.assertIn("grep -q 'pg_hba.conf rejects connection'", text)
+        self.assertIn("hostnossl all rustdrive_replication all reject", KIND_UP.read_text())
+
+    def test_smoke_checks_the_egress_policy_on_both_primaries(self) -> None:
+        """Regression: only shard s1's primary was probed."""
+        self.assertIn("for pod in postgres-0 postgres-s1-0; do", SMOKE.read_text())
+
+    def test_the_phase8_move_under_load_stays_fenced(self) -> None:
+        """Regression: with both shards' replicationUrlSecret, `--mode auto` moved online and the
+        phase-8 fenced scenario stopped testing a fenced move."""
+        script = ROOT / "loadtest" / "chaos" / "move_under_load.sh"
+        calls = [line for line in script.read_text().splitlines()
+                 if "tenant move " in line and not line.lstrip().startswith("#")]
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--mode fenced", calls[0])
+
 
 class TestIssuerSubjects(unittest.TestCase):
     """Regression: the issuer minted tokens for `smoke-user` and `smoke-admin`; the role read

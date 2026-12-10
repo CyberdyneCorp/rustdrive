@@ -134,25 +134,29 @@ peer_path() {
   answer=$(printf '%s\n' "$url" | in_server "$1" sh -c \
     'IFS= read -r url; PGCONNECT_TIMEOUT=5 psql "$url" -XtAc "$0"' "$query" 2>&1) || true
   [ "$answer" = t ] || { echo "smoke: $1 cannot reach $2's server over TLS: $answer" >&2; exit 1; }
+  # Refused by the hostnossl reject line, not by anything else (a wrong password, no server).
   # shellcheck disable=SC2016 # expanded by the pod's shell
-  if printf '%s\n' "${url%%\?*}?sslmode=disable" | in_server "$1" sh -c \
-    'IFS= read -r url; PGCONNECT_TIMEOUT=5 psql "$url" -XtAc "SELECT 1"' >/dev/null 2>&1; then
-    echo "smoke: $2's server admits rustdrive_replication without TLS" >&2
+  answer=$(printf '%s\n' "${url%%\?*}?sslmode=disable" | in_server "$1" sh -c \
+    'IFS= read -r url; PGCONNECT_TIMEOUT=5 psql "$url" -XtAc "SELECT 1"' 2>&1) || true
+  grep -q 'pg_hba.conf rejects connection' <<<"$answer" || {
+    echo "smoke: $2's server did not refuse plaintext by pg_hba.conf: $answer" >&2
     exit 1
-  fi
+  }
   echo "smoke: $1 reaches $2's server over verified TLS only"
 }
 
 # isolated: the shard servers' egress is each other and DNS (deploy/kind/postgres-peers.yaml).
-# The replica, which the policy does not select, reaches RustFS; shard s1's server does not.
+# The replica, which the policy does not select, reaches RustFS; neither primary does.
 isolated() {
-  local health=http://rustfs:9000/health/ready
+  local health=http://rustfs:9000/health/ready pod
   in_server postgres-replica-0 wget -q -T 5 -O /dev/null "$health" </dev/null \
     || { echo "smoke: the replica cannot reach $health (the control case)" >&2; exit 1; }
-  if in_server postgres-s1-0 wget -q -T 5 -O /dev/null "$health" </dev/null 2>/dev/null; then
-    echo "smoke: shard s1's server reaches $health: the NetworkPolicy is not enforced" >&2
-    exit 1
-  fi
+  for pod in postgres-0 postgres-s1-0; do
+    if in_server "$pod" wget -q -T 5 -O /dev/null "$health" </dev/null 2>/dev/null; then
+      echo "smoke: $pod reaches $health: the NetworkPolicy is not enforced" >&2
+      exit 1
+    fi
+  done
   echo "smoke: the shard servers reach each other only"
 }
 
