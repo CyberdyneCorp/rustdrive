@@ -30,8 +30,9 @@ shard.
 
 Per node, add up for every shard it opens: `max_connections`, plus `lock_connections` on a
 worker, plus 2 for the audit writer on a worker, plus one `LISTEN` connection for each role
-that follows events (api, s3, dav, mcp, worker), plus the replica pool when set. Add the catalog
-pool once. A PgBouncer in front of a shard counts each node's pools as clients.
+that follows events (api, s3, dav, mcp, worker), plus the replica pool when set, plus one
+short-lived connection while a readiness check runs. Add the catalog pool once. A PgBouncer in
+front of a shard counts each node's pools as clients.
 
 ## Workers
 
@@ -56,18 +57,26 @@ several shards it reports the last shard to change a task's state.
 
 With more than one shard, nodes route through the catalog: an organization resolves on the shard
 its placement names (cached 30 s, refreshed at once by the catalog's `rustdrive_placements`
-notifications). An organization without a placement gets 503 `shard_unavailable` until
-placement at first request lands (`rustdrive admin catalog` back-fills placements from the shards meanwhile).
+notifications), to the placement's tenant, through that tenant's own transactions (the shard's
+readiness and residency gates). Nothing is provisioned on this path: an organization without a
+placement, or whose placed tenant the shard does not hold under that organization, gets 503
+`shard_unavailable` and nothing is created. Provisioning through the catalog (placement at first
+request) and back-filling placements from the shards (`rustdrive admin catalog`) arrive with
+their own streams (W2-PLACEMENT, W2-OPS); until then placements are written by hand.
 
 Events stay inside a shard. A grant removed on `s1` wakes `s1`'s bus on every node, and each
 node's decision cache for `s1` drops the tenant's entries, so another node refuses the revoked
 access within 2 s. The change stream of a tenant runs on its shard's hub; when the catalog moves
 the tenant to another shard, every node ends that tenant's open streams, and clients reconnect
-(with `Last-Event-ID`) to the new shard. A node that loses the catalog's notifications keeps the
-open streams until its cache entry expires (30 s) and re-reads placements.
+(with `Last-Event-ID`) to the new shard. A stream starts listening for the cut-over before it
+opens, so a move while it opens is not missed. A node that loses the catalog's notifications
+(its listener reconnecting) does not end streams on its own: such a stream ends at its next
+poll read, which the old shard's tenant gate refuses once the tenant has left.
 
 Credential revocations (access keys, app passwords) are followed on the first shard, where
-tenant-less keys are looked up until routing keys resolve them through the catalog.
+tenant-less keys are looked up until routing keys resolve them through the catalog; a key on
+another shard is never looked up, so never cached. A follower per shard comes with per-shard
+lookups (W2-ROUTES).
 
 ## Replicas
 
@@ -89,17 +98,24 @@ per-shard tokens land.
   shard's tenants get 503 `shard_unavailable` (with `Retry-After`).
 - `shards` fails when no shard is usable; it passes as soon as one shard answers.
 - `catalog` fails while the catalog is unreachable or behind: `/readyz` answers 503 naming it.
-- A shard check cut off by `api.probe_timeout_ms` counts as failed.
 
-`rustdrive_shard_ready{shard}` is 1 while a shard's last check passed; `rustdrive_catalog_ready`
-is 1 while the catalog's did (nodes with several shards only).
+A shard check runs on a connection of its own, outside the request pool (one short-lived
+connection per shard per check; `shards` and `shard:<id>` of one round share it), so a request
+pool with no free connection never reads as a shard that is down. Only a conclusive answer
+changes whether a shard's tenants are served: the schema is current (served), behind (refused),
+or the database refused or failed the check (refused). A check cut off by
+`api.probe_timeout_ms`, or turned away because the server is out of connection slots, fails the
+probe but leaves the shard's tenants as they were: load never makes a shard refuse its tenants.
+At startup the schema check sets each reachable shard's state before the first request.
+
+`rustdrive_shard_ready{shard}` is 1 while a shard's last conclusive check passed;
+`rustdrive_catalog_ready` is 1 while the catalog's check passes (nodes with several shards only).
 
 ### Fail-fast
 
-Between checks, three connection failures on one shard open a 5 s window in which that shard's
-transactions fail at once with `shard_unavailable` instead of waiting for the pool's acquire
-timeout; after the window the next transaction tries the shard again. A shard that is down
-therefore costs its tenants fast 503s and leaves the other shards' requests untouched.
+Connection failures of a shard's transactions answer 503 `shard_unavailable`. The fail-fast
+window (three consecutive connection failures make the shard's transactions fail at once for
+5 s, T23) is the tenant router's.
 
 ## Migrations
 
