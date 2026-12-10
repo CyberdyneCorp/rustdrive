@@ -838,25 +838,31 @@ async fn a_placement_left_provisioning_is_completed_by_the_next_request() {
 /// What Postgres does to the loser when two inserts of one tenant ID both pass the arbiter's
 /// pre-check on the organization: it waits for the winner on the primary key, then raises a
 /// unique violation of `tenants_pkey`. The window is microseconds wide, so this trigger plays
-/// it on every pair: each insert waits (up to 10 s) until two are in flight; the first takes a lock and
-/// goes on, the second waits for the first to commit and raises that violation, counted in
-/// `test_lost_races` (a sequence, so the count survives the rollback).
+/// it on every pair. The first insert to take an advisory lock wins: it holds the lock until it
+/// commits, and does not go on until a second insert has arrived (counted in `test_arrivals`;
+/// it gives up after 10 s). Any other insert counts its arrival, waits on that lock for the
+/// winner to commit, and raises that violation, counted in `test_lost_races`. Both counters are
+/// sequences, so they are seen across sessions and survive the loser's rollback.
+///
+/// Arrivals are counted, not sampled from `pg_stat_activity`: two inserts in flight is a
+/// moment, which a sleeping first insert can miss once the second has gone on and committed.
 const LOSE_THE_RACE: &str = r#"
+    CREATE SEQUENCE test_arrivals;
     CREATE SEQUENCE test_lost_races;
     CREATE FUNCTION test_lose_the_race() RETURNS trigger LANGUAGE plpgsql AS $$
     DECLARE
         waited int := 0;
     BEGIN
-        WHILE waited < 1000 AND (SELECT count(*) FROM pg_stat_activity
-                                 WHERE datname = current_database()
-                                   AND query LIKE 'INSERT INTO tenants %') < 2 LOOP
-            PERFORM pg_sleep(0.01);
-            PERFORM pg_stat_clear_snapshot();
-            waited := waited + 1;
-        END LOOP;
         IF pg_try_advisory_xact_lock(8022) THEN
+            PERFORM nextval('test_arrivals');
+            WHILE waited < 1000 AND (SELECT CASE WHEN is_called THEN last_value ELSE 0 END
+                                     FROM test_arrivals) < 2 LOOP
+                PERFORM pg_sleep(0.01);
+                waited := waited + 1;
+            END LOOP;
             RETURN NEW;
         END IF;
+        PERFORM nextval('test_arrivals');
         PERFORM pg_advisory_xact_lock(8022);
         PERFORM nextval('test_lost_races');
         RAISE unique_violation USING CONSTRAINT = 'tenants_pkey',
