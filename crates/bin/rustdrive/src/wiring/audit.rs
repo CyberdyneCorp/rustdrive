@@ -1,9 +1,10 @@
-//! The audit chain store and its singleton writer (decision A3).
+//! The audit chain store and its singleton writer (decision A3), per shard (phase 8, T11).
 //!
-//! - [`audit_log`]: reads for the admin endpoints, over `database.url` (the API role may read
-//!   the audit tables but never write them).
-//! - [`audit_writer`] and [`WriterTask`]: the chain writer, over `database.audit_url` (the
-//!   only role the database lets append), a singleton ticking on `jobs.poll_interval_ms`.
+//! - [`audit_log`]: reads for the admin endpoints, over the shard's primary pool (the API role
+//!   may read the audit tables but never write them).
+//! - [`audit_writer`] and [`WriterTask`]: the shard's chain writer, over its `audit_url` (the
+//!   only role the database lets append), a singleton ticking on `jobs.poll_interval_ms`. Each
+//!   shard elects its own writer: the lock lives in the shard's database.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,33 +14,20 @@ use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::audit::{AuditWriter, DEFAULT_BATCH, WRITER_LOCK, WriterSettings};
 use rustdrive_application::jobs::SingletonTask;
-use rustdrive_application::ports::audit_log::{
-    AuditEntry, ChainHead, Checkpoint, PendingEvent, UnsignedHead,
-};
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::kms::KmsKeyId;
-use rustdrive_application::ports::page::{Page, PageRequest};
 use rustdrive_application::ports::singleton_lock::SingletonGuard;
 use rustdrive_application::ports::{AuditLog, Kms, SingletonLock};
-use rustdrive_domain::TenantId;
 use rustdrive_postgres::{Database, DbSettings, PgAuditLog};
 
-use super::unavailable_in_build;
-use crate::config::Config;
+use crate::config::{Config, ShardConnection};
 
-/// Connections of the read pool behind the admin endpoints.
-const READ_CONNECTIONS: u32 = 2;
 /// Connections of the writer's pool: it works sequentially.
 const WRITER_CONNECTIONS: u32 = 2;
 
-pub fn audit_log(config: &Config) -> Arc<dyn AuditLog> {
-    match connect(config.database_url(), READ_CONNECTIONS) {
-        Ok(log) => Arc::new(log),
-        Err(err) => {
-            tracing::warn!(error = %err, "audit log unavailable");
-            Arc::new(PendingAuditLog)
-        }
-    }
+/// The audit reads of the shard `db` (its tenants' chains).
+pub fn audit_log(db: &Database) -> Arc<dyn AuditLog> {
+    Arc::new(PgAuditLog::new(db))
 }
 
 /// The audit log over `url`, connecting lazily.
@@ -52,13 +40,14 @@ pub fn connect(url: Option<&str>, max_connections: u32) -> anyhow::Result<PgAudi
     Ok(PgAuditLog::new(&db))
 }
 
-/// The singleton chain writer over `database.audit_url` (else `database.url`).
+/// The singleton chain writer of `shard`, over its `audit_url` (else its `url`).
 pub fn audit_writer(
     config: &Config,
+    shard: &ShardConnection,
     lock: Arc<dyn SingletonLock>,
     kms: Arc<dyn Kms>,
 ) -> anyhow::Result<AuditWriter> {
-    let log = connect(config.audit_database_url(), WRITER_CONNECTIONS)?;
+    let log = connect(Some(shard.audit_url()), WRITER_CONNECTIONS)?;
     let settings = WriterSettings {
         // `Config::audit_verify_policy` assumes this batch size.
         batch: DEFAULT_BATCH,
@@ -96,49 +85,5 @@ impl SingletonTask for WriterTask {
 
     async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
         self.writer.tick_held(guard).await.map(|_| ())
-    }
-}
-
-/// Answers 503 when the audit database settings are unusable.
-#[derive(Debug)]
-struct PendingAuditLog;
-
-#[async_trait]
-impl AuditLog for PendingAuditLog {
-    async fn pending_events(&self, _limit: u16) -> Result<Vec<PendingEvent>, AppError> {
-        Err(unavailable_in_build("the audit log"))
-    }
-
-    async fn head(&self, _tenant: TenantId) -> Result<Option<ChainHead>, AppError> {
-        Err(unavailable_in_build("the audit log"))
-    }
-
-    async fn append(&self, _entries: &[AuditEntry]) -> Result<(), AppError> {
-        Err(unavailable_in_build("the audit log"))
-    }
-
-    async fn entries(
-        &self,
-        _tenant: TenantId,
-        _from: i64,
-        _page: &PageRequest,
-    ) -> Result<Page<AuditEntry>, AppError> {
-        Err(unavailable_in_build("the audit log"))
-    }
-
-    async fn add_checkpoint(&self, _checkpoint: &Checkpoint) -> Result<(), AppError> {
-        Err(unavailable_in_build("the audit log"))
-    }
-
-    async fn unsigned_heads(&self) -> Result<Vec<UnsignedHead>, AppError> {
-        Err(unavailable_in_build("the audit log"))
-    }
-
-    async fn checkpoints(
-        &self,
-        _tenant: TenantId,
-        _from: i64,
-    ) -> Result<Vec<Checkpoint>, AppError> {
-        Err(unavailable_in_build("the audit log"))
     }
 }

@@ -15,6 +15,7 @@ use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeEgress, FakeWorld};
 use rustdrive_application::jobs::JobHandler;
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::download::testing::provision_keys;
 use rustdrive_application::usecases::webhooks::replay::ReplayJob;
 use rustdrive_application::{RequestContext, UnitOfWork};
@@ -74,7 +75,7 @@ fn state(world: &FakeWorld, auth: FakeAuthenticator) -> (ApiState, AppState) {
     };
     let app = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     (health, app)
 }

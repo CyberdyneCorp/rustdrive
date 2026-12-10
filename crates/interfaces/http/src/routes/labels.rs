@@ -4,7 +4,6 @@
 //! from every node), so they need the `rustdrive:admin` scope like every other tenant-admin
 //! operation: a token delegated without it cannot change the catalog.
 
-use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::labels::{CreateLabelRequest, Label, LabelList, UpdateLabelRequest};
 use rustdrive_application::usecases::labels::{self as uc, LabelChanges, NewLabel};
@@ -13,7 +12,6 @@ use rustdrive_domain::{self as domain, LabelId};
 use super::permissions::page_request;
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// List the tenant's labels by name.
 #[utoipa::path(
@@ -29,15 +27,14 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_labels(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<LabelList>> {
     let binding = QueryBinding::new("labels.list");
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
-    let labels = uc::list_labels(&app.services, &ctx, &page).await?;
+    let labels = uc::list_labels(&services, &ctx, &page).await?;
     Ok(Json(LabelList {
         next_page_token: labels
             .next
@@ -61,15 +58,14 @@ pub(crate) async fn list_labels(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn create_label(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiJson(body): ApiJson<CreateLabelRequest>,
 ) -> ApiResult<(StatusCode, Json<Label>)> {
     let cmd = NewLabel {
         name: body.name,
         color: body.color,
     };
-    let label = uc::create_label(&app.services, &ctx, cmd).await?;
+    let label = uc::create_label(&services, &ctx, cmd).await?;
     Ok((StatusCode::CREATED, Json(label_dto(label))))
 }
 
@@ -88,8 +84,7 @@ pub(crate) async fn create_label(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn update_label(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin>,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(body): ApiJson<UpdateLabelRequest>,
 ) -> ApiResult<Json<Label>> {
@@ -97,7 +92,7 @@ pub(crate) async fn update_label(
         name: body.name,
         color: body.color,
     };
-    let label = uc::update_label(&app.services, &ctx, LabelId::from_uuid(id), changes).await?;
+    let label = uc::update_label(&services, &ctx, LabelId::from_uuid(id), changes).await?;
     Ok(Json(label_dto(label)))
 }
 
@@ -115,11 +110,10 @@ pub(crate) async fn update_label(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn delete_label(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<StatusCode> {
-    uc::delete_label(&app.services, &ctx, LabelId::from_uuid(id)).await?;
+    uc::delete_label(&services, &ctx, LabelId::from_uuid(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

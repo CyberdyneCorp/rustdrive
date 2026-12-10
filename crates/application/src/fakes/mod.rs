@@ -45,6 +45,7 @@ mod share_link_repo;
 mod singleton_lock;
 mod star_repo;
 pub mod tenant_directory;
+pub mod tenant_mover;
 mod tenant_repo;
 mod tree_repo;
 mod upload_repo;
@@ -86,7 +87,7 @@ mod remote_pinning_settings_repo;
 mod site_repo;
 mod site_snapshot_repo;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -230,6 +231,18 @@ pub struct FakeState {
     pub audit_anchors: AuditAnchorTable,
     pub sites: SiteTable,
     pub site_snapshots: SiteSnapshotTable,
+    // Phase 8.
+    /// Tenants the fake shard does not hold as `active` (every other tenant is `active`).
+    pub residency: BTreeMap<TenantId, FakeResidency>,
+}
+
+/// A residency other than `active`, for [`Tx::gate_tenant`] (phase 8, T5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FakeResidency {
+    /// Being moved away: only drain tasks may write.
+    Fenced,
+    /// `importing` or `departed`: nothing may write.
+    NotHere,
 }
 
 /// The fake database.
@@ -257,6 +270,15 @@ impl FakeUnitOfWork {
     /// A copy of the committed state, for assertions.
     pub async fn state(&self) -> FakeState {
         self.state.lock().await.clone()
+    }
+
+    /// Sets `tenant`'s residency on the fake shard (`None`: `active`).
+    pub async fn set_residency(&self, tenant: TenantId, residency: Option<FakeResidency>) {
+        let mut state = self.state.lock().await;
+        match residency {
+            Some(r) => state.residency.insert(tenant, r),
+            None => state.residency.remove(&tenant),
+        };
     }
 
     /// The shared state, for fakes that answer from it (e.g. [`FakeAuthz`]).
@@ -468,6 +490,18 @@ impl Tx for FakeTx {
         self
     }
 
+    async fn gate_tenant(
+        &mut self,
+        tenant: TenantId,
+        allow_fenced: bool,
+    ) -> Result<bool, AppError> {
+        Ok(match self.guard.residency.get(&tenant) {
+            None => true,
+            Some(FakeResidency::Fenced) => allow_fenced,
+            Some(FakeResidency::NotHere) => false,
+        })
+    }
+
     async fn commit(mut self: Box<Self>) -> Result<(), AppError> {
         if self.fail_commit.swap(false, Ordering::SeqCst) {
             return Err(AppError::unavailable("injected commit failure"));
@@ -599,6 +633,7 @@ impl FakeWorld {
             rate_limiter: Arc::new(FakeRateLimiter::new(clock.clone())),
             search: Arc::new(FakeSearchIndex::new(uow.shared_state())),
             schemas: Arc::new(FakeSchemaValidator),
+            routes: crate::tenancy::RoutingKeys::local(),
             settings: Settings::default(),
         };
         Self {

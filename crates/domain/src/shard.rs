@@ -166,6 +166,14 @@ impl RoutingKeyKind {
     }
 }
 
+/// A routing key and the tenant it resolves to (T7), as the catalog and the shards record it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteKey {
+    pub kind: RoutingKeyKind,
+    pub key: String,
+    pub tenant: TenantId,
+}
+
 /// Bumped by every move of a tenant, so tokens and caches of an earlier placement are told
 /// apart (T10). Every tenant starts at [`PlacementEpoch::FIRST`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -1,7 +1,8 @@
-//! The `X-Rustdrive-Consistency` layer (phase 7, decision S7): a response whose request
-//! committed carries the primary's WAL position, and a read runs at the consistency its token
-//! asks for. The database is stood in for: a handler notes a commit as the Postgres adapter
-//! does, and the WAL position comes from a stub.
+//! The `X-Rustdrive-Consistency` layer (phase 7, decision S7; phase 8, T10): a response whose
+//! request committed carries the primary's WAL position on the tenant's placement
+//! (`e{epoch}:{lsn}`), and a read runs at the consistency its token asks for. The database is
+//! stood in for: a handler notes a commit as the Postgres adapter does, and the WAL position
+//! comes from a stub.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 use std::sync::Arc;
@@ -14,8 +15,10 @@ use axum::routing::get;
 use http_body_util::BodyExt;
 use rustdrive_application::consistency;
 use rustdrive_application::ports::WalPositions;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{AppError, ReadConsistency, WalPosition};
-use rustdrive_http::consistency::{HEADER, layer};
+use rustdrive_domain::shard::ShardId;
+use rustdrive_http::consistency::{HEADER, ShardPositions, layer};
 use tower::ServiceExt;
 
 /// The primary's position, or a database that cannot answer.
@@ -29,6 +32,12 @@ impl WalPositions for Positions {
             .map(WalPosition::new)
             .ok_or_else(|| AppError::unavailable("the database is unavailable"))
     }
+}
+
+/// `positions` as the source of shard `s0`'s tokens, the shard of a router without a catalog.
+fn on_s0(positions: Option<u64>) -> ShardPositions {
+    let source: Arc<dyn WalPositions> = Arc::new(Positions(positions));
+    ShardPositions::new([(ShardId::single(), source)])
 }
 
 /// The consistency the handler's reads would use, as text.
@@ -46,7 +55,7 @@ fn app(positions: Option<u64>) -> Router {
     let router = Router::new()
         .route("/read", get(seen).post(seen))
         .route("/write", get(wrote).post(wrote).delete(wrote));
-    layer(router, Some(Arc::new(Positions(positions))))
+    layer(router, Some(on_s0(positions)))
 }
 
 async fn send(
@@ -77,7 +86,7 @@ async fn a_request_that_committed_gets_the_primary_position_whatever_its_method(
     for method in [Method::POST, Method::DELETE, Method::GET] {
         let (status, token, _) = send(app(Some(0x16_B374_D848)), method, "/write", None).await;
         assert_eq!(status, StatusCode::CREATED);
-        assert_eq!(token.as_deref(), Some("16/B374D848"));
+        assert_eq!(token.as_deref(), Some("e1:16/B374D848"));
     }
 }
 
@@ -141,9 +150,9 @@ async fn showed_primary_state() -> String {
 #[tokio::test]
 async fn a_read_of_primary_state_gets_a_token_and_keeps_its_consistency() {
     let router = Router::new().route("/feed", get(showed_primary_state));
-    let app = layer(router, Some(Arc::new(Positions(Some(0x2A)))));
+    let app = layer(router, Some(on_s0(Some(0x2A))));
     let (_, token, body) = send(app, Method::GET, "/feed", None).await;
-    assert_eq!(token.as_deref(), Some("0/2A"));
+    assert_eq!(token.as_deref(), Some("e1:0/2A"));
     assert_eq!(body, format!("{:?}", ReadConsistency::Eventual));
 }
 
@@ -181,13 +190,13 @@ mod change_feed {
         };
         let state = AppState {
             auth: Arc::new(auth),
-            services: Arc::new(world.services.clone()),
+            router: Arc::new(TenantRouter::single(world.services.clone())),
         };
         let router = router_with_page_tokens(health, state, PageTokens::new(b"consistency-key"));
         let bus = Arc::new(FakeEventBus::default());
         let hub = WatchHub::new(bus.clone(), WatchSettings::default());
         let app = rustdrive_http::watch::layer(router, hub);
-        let app = layer(app, Some(Arc::new(Positions(Some(0x7)))));
+        let app = layer(app, Some(on_s0(Some(0x7))));
         Feed { world, bus, app }
     }
 
@@ -227,7 +236,7 @@ mod change_feed {
         feed.world.personal_drive("alice").await;
         let start = feed.get("/v1/changes/start-cursor").await;
         assert_eq!(start.status(), StatusCode::OK);
-        assert_eq!(token(&start), Some("0/7"));
+        assert_eq!(token(&start), Some("e1:0/7"));
         let body = start.into_body().collect().await.unwrap().to_bytes();
         let cursor: serde_json::Value = serde_json::from_slice(&body).unwrap();
         feed.change().await;
@@ -235,7 +244,7 @@ mod change_feed {
         let path = format!("/v1/changes?cursor={}", cursor["cursor"].as_str().unwrap());
         let page = feed.get(&path).await;
         assert_eq!(page.status(), StatusCode::OK);
-        assert_eq!(token(&page), Some("0/7"));
+        assert_eq!(token(&page), Some("e1:0/7"));
     }
 
     /// The stream's headers are long gone when a change arrives: the token comes as a comment
@@ -262,7 +271,162 @@ mod change_feed {
                 .unwrap();
             text.push_str(std::str::from_utf8(&chunk).unwrap());
         }
-        let comment = text.find(": consistency 0/7\n").expect("a token comment");
+        let comment = text
+            .find(": consistency e1:0/7\n")
+            .expect("a token comment");
         assert!(comment < text.find("data:").unwrap(), "{text}");
+    }
+}
+
+/// Phase 8 (T10): the token names the tenant's placement epoch, and a token from another
+/// placement reads the primary. Handlers route the tenant through a router as the extractor
+/// does; the catalog places it at the epoch a test asks for (2 after one move).
+mod placement {
+    use axum::extract::State;
+    use rustdrive_application::fakes::FakeWorld;
+    use rustdrive_application::fakes::tenant_directory::FakeTenantDirectory;
+    use rustdrive_application::tenancy::ShardServices;
+    use rustdrive_domain::OrgId;
+    use rustdrive_domain::shard::{
+        Placement, PlacementEpoch, PlacementState, Shard, ShardId, short_id_for,
+    };
+
+    use super::*;
+
+    #[derive(Clone)]
+    struct Routed {
+        router: Arc<TenantRouter>,
+        world: Arc<FakeWorld>,
+    }
+
+    impl Routed {
+        async fn route(&self) {
+            self.router.services(self.world.tenant()).await.unwrap();
+        }
+    }
+
+    async fn routed_read(State(r): State<Routed>) -> String {
+        r.route().await;
+        seen().await
+    }
+
+    async fn routed_write(State(r): State<Routed>) -> (StatusCode, String) {
+        r.route().await;
+        wrote().await
+    }
+
+    /// A router whose catalog places the world's tenant on `s1` at `epoch`, behind the layer;
+    /// `s1`'s primary is at `16/B374D848`, `s0`'s at `0/5`.
+    fn app(epoch: i64) -> Router {
+        let s1: Arc<dyn WalPositions> = Arc::new(Positions(Some(0x16_B374_D848)));
+        let s0: Arc<dyn WalPositions> = Arc::new(Positions(Some(0x5)));
+        let s1 = (ShardId::parse("s1").unwrap(), s1);
+        app_with(epoch, ShardPositions::new([(ShardId::single(), s0), s1]))
+    }
+
+    /// [`app`] with `positions` as the layer's sources.
+    fn app_with(epoch: i64, positions: ShardPositions) -> Router {
+        let world = FakeWorld::new();
+        let s1 = ShardId::parse("s1").unwrap();
+        let directory = Arc::new(FakeTenantDirectory::new(world.ids.clone()));
+        directory.add_shard(Shard::open(s1.clone()));
+        let tenant = world.tenant();
+        directory.put_placement(Placement {
+            tenant,
+            org: OrgId::new("org-placed"),
+            short_id: short_id_for(tenant),
+            shard: s1.clone(),
+            epoch: PlacementEpoch(epoch),
+            state: PlacementState::Active,
+        });
+        let shard = ShardServices::unbound(s1, world.services.clone());
+        let state = Routed {
+            router: Arc::new(TenantRouter::new([shard], directory)),
+            world: Arc::new(world),
+        };
+        let router = Router::new()
+            .route("/read", get(routed_read))
+            .route("/write", get(routed_write).post(routed_write))
+            .with_state(state);
+        layer(router, Some(positions))
+    }
+
+    #[tokio::test]
+    async fn a_response_token_names_the_tenants_placement() {
+        for method in [Method::POST, Method::GET] {
+            let (_, token, _) = send(app(2), method, "/write", None).await;
+            assert_eq!(token.as_deref(), Some("e2:16/B374D848"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_of_an_earlier_placement_reads_the_primary() {
+        for old in ["e1:16/B374D848", "16/B374D848"] {
+            let (_, _, body) = send(app(2), Method::GET, "/read", Some(old)).await;
+            assert_eq!(body, format!("{:?}", ReadConsistency::Primary), "{old}");
+        }
+        let (_, _, body) = send(app(2), Method::GET, "/read", Some("e2:0/A")).await;
+        let current = ReadConsistency::AtLeast(WalPosition::new(0xA));
+        assert_eq!(body, format!("{current:?}"));
+    }
+
+    /// Reviewer finding: a token's position comes from the tenant's shard. A position from
+    /// another shard's database under the right epoch would be trusted on this shard's
+    /// replica; with no source for the tenant's shard the response carries no token at all.
+    #[tokio::test]
+    async fn the_token_position_comes_from_the_tenants_shard() {
+        let (_, token, _) = send(app(1), Method::POST, "/write", None).await;
+        assert_eq!(token.as_deref(), Some("e1:16/B374D848"));
+
+        let s0: Arc<dyn WalPositions> = Arc::new(Positions(Some(0x5)));
+        let only_s0 = ShardPositions::new([(ShardId::single(), s0)]);
+        let (status, token, _) = send(app_with(1, only_s0), Method::POST, "/write", None).await;
+        assert_eq!((status, token), (StatusCode::CREATED, None));
+    }
+
+    /// A request routed to no tenant takes the only shard's position, and none when the node has
+    /// several shards.
+    #[tokio::test]
+    async fn an_unrouted_request_gets_a_token_only_from_a_single_shard_node() {
+        let write = || Router::new().route("/write", get(wrote).post(wrote));
+        let (_, token, _) = send(
+            layer(write(), Some(on_s0(Some(0x5)))),
+            Method::POST,
+            "/write",
+            None,
+        )
+        .await;
+        assert_eq!(token.as_deref(), Some("e1:0/5"));
+
+        let source: Arc<dyn WalPositions> = Arc::new(Positions(Some(0x5)));
+        let two = ShardPositions::new([
+            (ShardId::single(), source.clone()),
+            (ShardId::parse("s1").unwrap(), source),
+        ]);
+        let (_, token, _) = send(layer(write(), Some(two)), Method::POST, "/write", None).await;
+        assert_eq!(token, None);
+    }
+
+    /// The api role's wiring: one position source serves a router of one shard only.
+    #[test]
+    fn one_source_is_refused_for_a_router_of_several_shards() {
+        let world = FakeWorld::new();
+        let source: Arc<dyn WalPositions> = Arc::new(Positions(Some(0x5)));
+        let single = TenantRouter::single(world.services.clone());
+        assert!(ShardPositions::sole(&single, source.clone()).is_some());
+
+        let directory = Arc::new(FakeTenantDirectory::new(world.ids.clone()));
+        let shards = ["s0", "s1"]
+            .map(|id| ShardServices::unbound(ShardId::parse(id).unwrap(), world.services.clone()));
+        let two = TenantRouter::new(shards, directory);
+        assert!(ShardPositions::sole(&two, source).is_none());
+    }
+
+    /// A phase-7 client's token keeps working for a tenant that never moved.
+    #[tokio::test]
+    async fn a_phase_7_token_keeps_its_read_for_a_never_moved_tenant() {
+        let (_, _, body) = send(app(1), Method::GET, "/read", Some("0/A")).await;
+        let at = ReadConsistency::AtLeast(WalPosition::new(0xA));
+        assert_eq!(body, format!("{at:?}"));
     }
 }

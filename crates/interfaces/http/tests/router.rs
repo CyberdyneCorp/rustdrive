@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{HealthProbe, ProbeError};
 use rustdrive_http::{ApiState, AppState, REQUEST_ID_HEADER, router};
 use tower::ServiceExt;
@@ -55,7 +56,7 @@ fn state(db_ok: bool) -> ApiState {
 fn app(health: ApiState) -> axum::Router {
     let app = AppState {
         auth: Arc::new(FakeAuthenticator::default()),
-        services: Arc::new(FakeWorld::new().services),
+        router: Arc::new(TenantRouter::single(FakeWorld::new().services)),
     };
     router(health, app)
 }

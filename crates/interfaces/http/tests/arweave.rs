@@ -18,6 +18,7 @@ use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::jobs::JobHandler;
 use rustdrive_application::ports::arweave::Tag;
 use rustdrive_application::ports::job_queue::{Job, JobState};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::arweave::upload::{self, ArchiveJobPorts, UploadJob};
 use rustdrive_application::usecases::credits;
 use rustdrive_application::usecases::download::testing::{SeededFile, seed_file};
@@ -72,7 +73,7 @@ async fn api_with(arweave_on: bool) -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let app = router(health, state);
     let app = if arweave_on {

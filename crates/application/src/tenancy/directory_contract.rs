@@ -26,7 +26,7 @@ use uuid::Uuid;
 use crate::ErrorCode;
 use crate::fakes::tenant_directory::FakeTenantDirectory;
 use crate::ports::IdGen;
-use crate::ports::tenant_directory::{PlacementChange, TenantDirectory};
+use crate::ports::tenant_directory::{PlacementChange, Reservation, TenantDirectory};
 
 /// Concurrent first requests of one organization in [`cases::ten_concurrent_provisions_create_one_placement`].
 pub const PROVISIONERS: usize = 10;
@@ -124,6 +124,8 @@ macro_rules! tenant_directory_contract_tests {
             ten_concurrent_provisions_create_one_placement,
             a_duplicate_short_id_is_retried_never_stored_twice,
             provision_returns_an_existing_placement,
+            activate_marks_a_provisioning_placement_active,
+            activate_leaves_other_placements_alone,
             least_tenants_weighs_shards_and_skips_closed_ones,
             pre_placement_uses_the_named_shard,
             no_shard_for_a_new_tenant_is_unavailable,
@@ -265,6 +267,43 @@ pub mod cases {
         assert_eq!(again, first);
     }
 
+    async fn placement_of(h: &Harness, tenant: TenantId) -> Placement {
+        h.directory
+            .placement(tenant)
+            .await
+            .expect("the directory answers")
+            .expect("a placement")
+    }
+
+    pub async fn activate_marks_a_provisioning_placement_active(h: &Harness) {
+        h.seed.add_shard(&shard("s0")).await;
+        let placed = provision(h, "acme").await;
+        h.directory.activate(placed.tenant).await.expect("activate");
+        let active = Placement {
+            state: PlacementState::Active,
+            ..placed.clone()
+        };
+        assert_eq!(placement_of(h, placed.tenant).await, active);
+        h.directory.activate(placed.tenant).await.expect("again");
+        assert_eq!(placement_of(h, placed.tenant).await, active);
+    }
+
+    /// A moving placement stays moving; an unknown tenant changes nothing.
+    pub async fn activate_leaves_other_placements_alone(h: &Harness) {
+        h.seed.add_shard(&shard("s0")).await;
+        let moving = Placement {
+            state: PlacementState::Moving,
+            ..provision(h, "acme").await
+        };
+        h.seed.put_placement(&moving).await;
+        h.directory.activate(moving.tenant).await.expect("activate");
+        assert_eq!(placement_of(h, moving.tenant).await, moving);
+        let unknown = TenantId::from_uuid(Uuid::now_v7());
+        h.directory.activate(unknown).await.expect("activate");
+        let found = h.directory.placement(unknown).await;
+        assert_eq!(found.expect("the directory answers"), None);
+    }
+
     pub async fn least_tenants_weighs_shards_and_skips_closed_ones(h: &Harness) {
         h.seed.add_shard(&shard("s0")).await;
         h.seed
@@ -339,7 +378,7 @@ pub mod cases {
         key: &str,
         tenant: TenantId,
     ) -> Result<(), crate::AppError> {
-        h.directory.reserve_route(kind, key, tenant).await
+        h.directory.reserve_route(kind, key, tenant).await.map(drop)
     }
 
     async fn route_of(h: &Harness, kind: RoutingKeyKind, key: &str) -> Option<TenantId> {
@@ -407,11 +446,13 @@ pub mod cases {
         h.seed.add_shard(&shard("s0")).await;
         let a = provision(h, "a").await;
         let hash = "0f".repeat(32);
-        for _ in 0..2 {
-            h.directory
+        for expected in [Reservation::Fresh, Reservation::AlreadyHeld] {
+            let reserved = h
+                .directory
                 .reserve_route(RoutingKeyKind::ShareLink, &hash, a.tenant)
                 .await
                 .expect("the directory answers");
+            assert_eq!(reserved, expected);
         }
         let route = h.directory.route(RoutingKeyKind::ShareLink, &hash).await;
         assert_eq!(route.expect("the directory answers"), Some(a.tenant));

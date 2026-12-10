@@ -1,7 +1,6 @@
 //! Key rotation and crypto-shredding. Needs scope `rustdrive:admin` and the `drive.admin.keys`
 //! permission (403 otherwise, recorded as an `authz.denied` event).
 
-use axum::extract::State;
 use rustdrive_api_types::admin::{
     KeyRotation, KeyStatus, RotationState, ShredRequest, ShredTarget,
 };
@@ -10,7 +9,6 @@ use rustdrive_domain::{self as domain, TenantId, VersionId};
 
 use super::prelude::*;
 use crate::auth::AdminKeys;
-use crate::state::AppState;
 
 /// The tenant's KEK versions and the latest rotation.
 #[utoipa::path(
@@ -25,10 +23,9 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn key_status(
-    State(state): State<AppState>,
     caller: RequireScope<Admin, AdminKeys>,
 ) -> ApiResult<Json<KeyStatus>> {
-    let status = keys::status(&state.services, &caller.ctx).await?;
+    let status = keys::status(&caller.services, &caller.ctx).await?;
     Ok(Json(KeyStatus {
         active_kek_version: status.active_version.0,
         cipher: status.cipher.as_str().to_owned(),
@@ -50,10 +47,9 @@ pub(crate) async fn key_status(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn rotate_keys(
-    State(state): State<AppState>,
     caller: RequireScope<Admin, AdminKeys>,
 ) -> ApiResult<(StatusCode, Json<KeyRotation>)> {
-    let rotation = keys::rotate(&state.services, &caller.ctx).await?;
+    let rotation = keys::rotate(&caller.services, &caller.ctx).await?;
     Ok((StatusCode::ACCEPTED, Json(rotation_dto(rotation))))
 }
 
@@ -71,12 +67,11 @@ pub(crate) async fn rotate_keys(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn shred(
-    State(state): State<AppState>,
     caller: RequireScope<Admin, AdminKeys>,
     ApiJson(request): ApiJson<ShredRequest>,
 ) -> ApiResult<StatusCode> {
     let target = shred_target(&request)?;
-    keys::shred(&state.services, &caller.ctx, target).await?;
+    keys::shred(&caller.services, &caller.ctx, target).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -30,6 +30,7 @@ use axum::routing::{get, post};
 use clap::Parser;
 use rustdrive_application::auth::{AuthRequest, RequestAuthenticator};
 use rustdrive_application::fakes::FakeWorld;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{AppError, ErrorCode, RequestContext};
 use rustdrive_cli::{ClientCommand, ClientGlobals, Environment, Exit, Io};
 use rustdrive_client::Client;
@@ -497,7 +498,7 @@ async fn serve(world: &FakeWorld, auth: Arc<Tokens>) -> String {
     };
     let state = AppState {
         auth,
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let app = router(health, state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

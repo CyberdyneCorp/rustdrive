@@ -17,6 +17,7 @@ use rustdrive_application::fakes::{FakeAuthenticator, FakeEgress, FakeWorld, Rem
 use rustdrive_application::jobs::JobHandler;
 use rustdrive_application::ports::job_queue::Job;
 use rustdrive_application::publishing::Publishing;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::download::testing::provision_keys;
 use rustdrive_application::usecases::ipfs::pin::{self, IpfsJobPorts, PinJob};
 use rustdrive_application::usecases::ipfs::unpin::{self, UnpinJob};
@@ -69,7 +70,7 @@ async fn api() -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let base = rustdrive_http::egress::layer(router(health, state), egress.clone());
     let app = rustdrive_http::publishing::layer(base.clone(), world.publishing());
@@ -390,7 +391,7 @@ async fn without_an_installed_egress_guard_settings_are_never_accepted() {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let app = rustdrive_http::publishing::layer(router(health, state), Publishing::off());
     let put = json!({"endpoint": ENDPOINT, "token": TOKEN, "enabled": true});

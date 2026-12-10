@@ -19,12 +19,17 @@
 //! - `last_used_at` is written at most once a minute per key and node, and the store's
 //!   conditional `UPDATE` keeps it to once a minute across nodes. A failed write does not fail
 //!   the request.
+//! - A key ID names no tenant: the tenant router finds its shard through the catalog's routing
+//!   keys (phase 8, T7), and that shard re-checks the key. A key the catalog does not know (an
+//!   unknown or revoked one) is refused like a key the shard does not know, and counted the
+//!   same way.
 
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use rustdrive_domain::shard::{RoutingKeyKind, ShardId};
 use rustdrive_domain::{Credential, CredentialSecret, KeyId, Rate};
 
 use super::cache::{CredentialCache, Slot, Verified};
@@ -35,7 +40,7 @@ use crate::error::{AppError, ErrorCode};
 use crate::ports::{
     Clock, CredentialAuthenticator, Presented, RateKey, RateLimiter, RoleDirectory, StoredSecret,
 };
-use crate::uow::UnitOfWork;
+use crate::tenancy::{TenantRouter, TenantServices};
 use crate::usecases::Services;
 use crate::usecases::links::{PasswordChecks, rate_client};
 
@@ -68,9 +73,11 @@ impl Default for CredentialSettings {
 }
 
 /// Verifies access keys and app passwords. One per s3 or dav role, each with its own caches and
-/// revocation follower (a node running both roles has two, both evicted on revocation).
+/// revocation followers, one per shard (a node running both roles has two sets, all evicting on
+/// revocation).
 pub struct CredentialVerifier {
-    uow: Arc<dyn UnitOfWork>,
+    /// Finds the shard of a key ID, and of a credential's tenant.
+    router: Arc<TenantRouter>,
     keys: ContentKeys,
     roles: Arc<dyn RoleDirectory>,
     limiter: Arc<dyn RateLimiter>,
@@ -91,14 +98,15 @@ impl fmt::Debug for CredentialVerifier {
 
 impl CredentialVerifier {
     /// Over the database, keys, rate limiter, clock and Argon2id gate of `services`; `roles` is
-    /// asked for every principal (wrap it in a `CachedRoleDirectory`).
+    /// asked for every principal (wrap it in a `CachedRoleDirectory`). Credentials are looked
+    /// up in `services`' database until [`Self::routed`] hands over a router.
     pub fn new(
         services: &Services,
         roles: Arc<dyn RoleDirectory>,
         settings: CredentialSettings,
     ) -> Self {
         Self {
-            uow: services.uow.clone(),
+            router: Arc::new(TenantRouter::single(services.clone())),
             keys: services.keys.clone(),
             roles,
             limiter: services.rate_limiter.clone(),
@@ -109,10 +117,25 @@ impl CredentialVerifier {
         }
     }
 
-    /// What evicts this node's cache when a credential is revoked anywhere: run it on the
-    /// event bus.
-    pub fn revocation_follower(&self) -> RevocationFollower {
-        RevocationFollower::new(self.cache.clone(), self.uow.clone())
+    /// Looks credentials up on the shard `router` routes each key ID to (T7).
+    #[must_use]
+    pub fn routed(mut self, router: Arc<TenantRouter>) -> Self {
+        self.router = router;
+        self
+    }
+
+    /// What evicts this node's cache when a credential of a tenant on `shard` is revoked: run
+    /// it on that shard's event bus. A revocation is an event of the key's shard, so the cache
+    /// needs one follower per shard the router serves (`None` for a shard it does not).
+    pub fn revocation_follower(&self, shard: &ShardId) -> Option<RevocationFollower> {
+        let events = self.router.shard(shard)?.shard_wide().uow.clone();
+        Some(RevocationFollower::new(self.cache.clone(), events))
+    }
+
+    /// The services of the shard holding `key`; a key the catalog does not know is refused.
+    async fn shard_of(&self, key: &KeyId) -> Result<TenantServices, AppError> {
+        let routed = self.router.route(RoutingKeyKind::AccessKey, key.as_str());
+        routed.await?.ok_or_else(refused)
     }
 
     /// The rate-limit keys of a presented credential: its key ID, and its client address when
@@ -185,11 +208,13 @@ impl CredentialVerifier {
             return self.active(found);
         }
         let generation = self.cache.generation();
-        let mut tx = self.uow.begin().await?;
+        let shard = self.shard_of(&key).await?;
+        let mut tx = shard.uow.begin().await?;
         let stored = tx
             .credentials()
             .find_active(&key, self.clock.now())
             .await?
+            .filter(|s| routed_to(&shard, &s.credential))
             .ok_or_else(refused)?;
         let StoredSecret::Sealed {
             ciphertext,
@@ -247,10 +272,11 @@ impl CredentialVerifier {
         key: &KeyId,
         password: &CredentialSecret,
     ) -> Result<Verified, AppError> {
-        let mut tx = self.uow.begin().await?;
+        let shard = self.shard_of(key).await?;
+        let mut tx = shard.uow.begin().await?;
         let stored = tx.credentials().find_active(key, self.clock.now()).await?;
         tx.rollback().await?;
-        let Some(stored) = stored else {
+        let Some(stored) = stored.filter(|s| routed_to(&shard, &s.credential)) else {
             return Err(refused());
         };
         let StoredSecret::PasswordHash(phc) = stored.secret else {
@@ -286,22 +312,31 @@ impl CredentialVerifier {
         if grant.roles.is_empty() {
             return Err(refused());
         }
-        self.touch(&credential.key_id).await;
+        self.touch(credential).await;
         Ok(Principal::new(credential, grant))
     }
 
     /// Records the use, at most once a minute; a failure only loses this update.
-    async fn touch(&self, key: &KeyId) {
+    async fn touch(&self, credential: &Credential) {
+        let key = &credential.key_id;
         if !self.cache.due_for_touch(key, TOUCH_EVERY) {
             return;
         }
-        let Ok(mut tx) = self.uow.begin().await else {
+        let Ok(shard) = self.router.services(credential.tenant).await else {
+            return;
+        };
+        let Ok(mut tx) = shard.uow.begin().await else {
             return;
         };
         if tx.credentials().touch(key, self.clock.now()).await.is_ok() {
             let _committed = tx.commit().await;
         }
     }
+}
+
+/// The shard re-checks a routed key: it must belong to the tenant the catalog named.
+fn routed_to(shard: &TenantServices, credential: &Credential) -> bool {
+    shard.tenant().is_none_or(|t| t == credential.tenant)
 }
 
 fn parse(presented: &Presented) -> Result<KeyId, AppError> {

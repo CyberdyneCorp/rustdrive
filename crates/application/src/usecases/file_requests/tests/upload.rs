@@ -217,6 +217,7 @@ async fn an_executable_named_like_a_pdf_is_415_and_stores_nothing() {
         uploader_name: Some("Ann".into()),
         declared_type: Some("application/pdf".into()),
         body: body(&exe),
+        routed_to: None,
     };
     let err = upload_to_request(&env.world.services, None, cmd)
         .await
@@ -236,6 +237,7 @@ async fn an_anonymous_uploader_must_give_a_name() {
         uploader_name: None,
         declared_type: None,
         body: body(b"hello"),
+        routed_to: None,
     };
     let err = upload_to_request(&env.world.services, None, cmd)
         .await

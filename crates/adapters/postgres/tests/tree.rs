@@ -70,6 +70,7 @@ async fn world_with(max_depth: DepthLimit) -> Option<World> {
         rate_limiter: Arc::new(PgRateLimiter::new(&db)),
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: Settings {
             max_depth,
             ..Settings::default()

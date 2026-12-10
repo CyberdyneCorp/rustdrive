@@ -8,11 +8,9 @@
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Extension;
-use axum::extract::State;
 use axum::http::header::CACHE_CONTROL;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::sse::{Event as Message, Sse};
@@ -20,19 +18,18 @@ use axum::response::{IntoResponse, Response};
 use futures::stream::BoxStream;
 use futures::{Stream, StreamExt};
 use rustdrive_api_types::changes::WatchChangesQuery;
-use rustdrive_application::ports::WalPositions;
+use rustdrive_application::tenancy::TenantServices;
+use rustdrive_application::tenancy::consistency::ConsistencyToken;
 use rustdrive_application::usecases::changes::FeedPosition;
-use rustdrive_application::usecases::changes::watch::{
-    WatchHub, WatchItem, WatchRequest, WatchStream,
-};
-use rustdrive_application::{AppError, RequestContext, WalPosition};
+use rustdrive_application::usecases::changes::watch::{WatchItem, WatchRequest, WatchStream};
+use rustdrive_application::{AppError, RequestContext};
 use rustdrive_domain::{DriveId, Event, EventKind, FeedVisibility};
 
 use super::changes::{Cursors, change_dto};
 use super::prelude::*;
 use crate::consistency::{self, Positions};
 use crate::conventions::PageTokens;
-use crate::state::AppState;
+use crate::watch::ShardHubs;
 
 /// The SSE `retry` field: how long a client waits before reconnecting.
 const RETRY: Duration = Duration::from_millis(2000);
@@ -61,21 +58,24 @@ const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn watch_changes(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
-    hub: Option<Extension<WatchHub>>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
+    hubs: Option<Extension<ShardHubs>>,
     positions: Option<Extension<Positions>>,
     tokens: PageTokens,
     headers: HeaderMap,
     ApiQuery(query): ApiQuery<WatchChangesQuery>,
 ) -> ApiResult<Response> {
-    let Some(Extension(hub)) = hub else {
+    // The hub of the tenant's shard (phase 8, T12).
+    let Some(Extension(hubs)) = hubs else {
         return Err(AppError::unavailable("this node does not serve the change stream").into());
+    };
+    let Some(hub) = hubs.hub(services.shard()) else {
+        return Err(AppError::shard_unavailable().into());
     };
     let kinds = query.kinds.as_deref().map(parse_kinds).transpose()?;
     let cursor = last_event_id(&headers)?.or(query.cursor);
     let after = match cursor {
-        Some(cursor) => Some(Cursors::new(&app, tokens.clone()).verify(&ctx, &cursor)?),
+        Some(cursor) => Some(Cursors::new(&services, tokens.clone()).verify(&ctx, &cursor)?),
         None => None,
     };
     let request = WatchRequest {
@@ -83,17 +83,26 @@ pub(crate) async fn watch_changes(
         drive: query.drive_id.map(DriveId::from_uuid),
         kinds,
     };
-    let stream = hub.open(app.services.clone(), ctx.clone(), request).await?;
+    // Ends at the tenant's cut-over to another shard; the client resumes there. Listening
+    // starts before the stream opens, so a cut-over meanwhile is not missed (one before this
+    // point is caught by the old shard's tenant gate at the stream's next read).
+    let relocation = hubs.relocation(ctx.tenant, services.shard().clone());
+    let stream = hub.open(services.shared(), ctx.clone(), request).await?;
+    let stream = relocation.ends(stream);
     let headers = [
         (CACHE_CONTROL, HeaderValue::from_static("no-store")),
         (X_ACCEL_BUFFERING, HeaderValue::from_static("no")),
     ];
-    let positions = positions.map(|Extension(Positions(p))| p);
+    let positions = positions.map(|Extension(p)| p);
     Ok((
         headers,
         Sse::new(crate::watch::counted(messages(
             stream,
-            Signer { app, tokens, ctx },
+            Signer {
+                services,
+                tokens,
+                ctx,
+            },
             positions,
         ))),
     )
@@ -126,14 +135,14 @@ fn parse_kinds(list: &str) -> ApiResult<BTreeSet<EventKind>> {
 
 /// Signs each message's position into a feed cursor, at the time it is sent.
 struct Signer {
-    app: AppState,
+    services: TenantServices,
     tokens: PageTokens,
     ctx: RequestContext,
 }
 
 impl Signer {
     fn cursor(&self, position: FeedPosition) -> Option<String> {
-        Cursors::new(&self.app, self.tokens.clone())
+        Cursors::new(&self.services, self.tokens.clone())
             .sign(&self.ctx, position)
             .map_err(|err| tracing::warn!(error = ?err, "change stream: cannot sign a cursor"))
             .ok()
@@ -163,14 +172,12 @@ impl Signer {
 fn messages(
     stream: WatchStream,
     signer: Signer,
-    positions: Option<Arc<dyn WalPositions>>,
+    positions: Option<Positions>,
 ) -> impl Stream<Item = Result<Message, Infallible>> {
     let retry = futures::stream::iter([Message::default().retry(RETRY)]);
     let rest = with_tokens(stream, positions).scan(signer, |signer, item| {
         let message = match item {
-            Outgoing::Token(position) => {
-                Some(Message::default().comment(consistency::comment(position)))
-            }
+            Outgoing::Token(token) => Some(Message::default().comment(consistency::comment(token))),
             Outgoing::Item(Ok(WatchItem::Change(event))) => signer.message(event),
             Outgoing::Item(Ok(WatchItem::KeepAlive)) => Some(Message::default().comment("")),
             Outgoing::Item(Ok(WatchItem::Checkpoint(position))) => signer.checkpoint(position),
@@ -189,7 +196,7 @@ const TOKEN_BATCH: usize = 64;
 
 /// An item of the watch stream, or the consistency token sent before a batch of them.
 enum Outgoing {
-    Token(WalPosition),
+    Token(ConsistencyToken),
     Item(Result<WatchItem, AppError>),
 }
 
@@ -197,22 +204,19 @@ enum Outgoing {
 /// that holds a change: a client reloading a listing on a change then reads at least that far.
 /// The position is read after the batch's changes were, so it is past their commits. A batch is
 /// what the stream has ready, so nothing waits for a token. Without a replica, no tokens.
-fn with_tokens(
-    stream: WatchStream,
-    positions: Option<Arc<dyn WalPositions>>,
-) -> BoxStream<'static, Outgoing> {
+fn with_tokens(stream: WatchStream, positions: Option<Positions>) -> BoxStream<'static, Outgoing> {
     let Some(positions) = positions else {
         return stream.map(Outgoing::Item).boxed();
     };
     stream
         .ready_chunks(TOKEN_BATCH)
         .then(move |items| {
-            let positions = Arc::clone(&positions);
+            let positions = positions.clone();
             async move {
                 let changes = items.iter().any(|i| matches!(i, Ok(WatchItem::Change(_))));
                 let token = if changes {
                     positions
-                        .current()
+                        .token()
                         .await
                         .map_err(|err| tracing::warn!(error = %err, "change stream: no token"))
                         .ok()

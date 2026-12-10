@@ -12,6 +12,7 @@ use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::ports::{Clock, IdGen};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{RequestContext, UnitOfWork};
 use rustdrive_domain::{EventKind, NewNode, Node, NodeId, NodeKind, NodeName, Scope, SubjectId};
 use rustdrive_http::{ApiState, AppState, router};
@@ -64,7 +65,7 @@ async fn api() -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     Api {
         app: router(health, state),

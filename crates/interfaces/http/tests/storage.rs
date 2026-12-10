@@ -12,6 +12,7 @@ use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
 use rustdrive_application::jobs::JobHandler;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::download::testing::provision_keys;
 use rustdrive_application::usecases::ipfs::pin::{self, IpfsJobPorts, PinJob};
 use rustdrive_application::usecases::keys::{self, ShredTarget};
@@ -63,7 +64,7 @@ async fn api() -> Api {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services.clone()),
+        router: Arc::new(TenantRouter::single(world.services.clone())),
     };
     let app = rustdrive_http::publishing::layer(router(health, state), world.publishing());
     Api { world, app, file }

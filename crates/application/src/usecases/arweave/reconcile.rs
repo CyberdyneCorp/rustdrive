@@ -58,9 +58,13 @@ impl ArchiveReconcile {
         u32::try_from(orphans.len()).map_err(AppError::internal)
     }
 
-    /// Fails `orphan` or polls it again, if it is still in the state it was found in.
+    /// Fails `orphan` or polls it again, if it is still in the state it was found in and the
+    /// shard still holds its tenant `active` (phase 8, T5).
     async fn recover(&self, orphan: &ArweaveArchive, now: Timestamp) -> Result<(), AppError> {
         let mut tx = self.ports.uow.begin().await?;
+        if !tx.gate_tenant(orphan.tenant, false).await? {
+            return Ok(());
+        }
         let archive = tx
             .arweave_archives()
             .get_for_update(orphan.tenant, orphan.id)

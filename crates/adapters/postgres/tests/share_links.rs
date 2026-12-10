@@ -33,6 +33,7 @@ use rustdrive_application::usecases::{drives, tree};
 use rustdrive_application::{ErrorCode, RequestContext, Services, Settings};
 use rustdrive_crypto::Token;
 use rustdrive_domain::{LinkRole, Node, NodeId, NodeName, OrgId, Rate, Role, Scope, SubjectId};
+use rustdrive_postgres::catalog::CatalogDb;
 use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgRateLimiter, PgUnitOfWork};
 use sqlx::Connection;
 
@@ -90,6 +91,8 @@ async fn fresh_db() -> Option<TestDb> {
     })
     .unwrap();
     db.migrate().await.unwrap();
+    // The rate-limit windows live in the catalog (phase 8, T3), here inside the same database.
+    CatalogDb::within(&db).migrate().await.unwrap();
     Some(TestDb {
         db,
         admin_url,
@@ -126,6 +129,7 @@ async fn world() -> Option<World> {
         rate_limiter: Arc::new(PgRateLimiter::new(&db.db)),
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db.db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: Settings::default(),
     };
     let alice = sign_in(&services, "alice").await;
@@ -203,6 +207,7 @@ fn request(token: &str, node: Option<NodeId>) -> LinkRequest {
         password: None,
         client_ip: Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7))),
         node,
+        routed_to: None,
     }
 }
 
@@ -432,11 +437,16 @@ async fn a_new_window_starts_when_the_last_one_ends() {
     assert!(err.retry_after().unwrap() <= Duration::from_millis(300));
     tokio::time::sleep(Duration::from_millis(350)).await;
     limiter.require(&key, rate).await.unwrap();
-    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM rate_limits")
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM rustdrive_catalog.rate_limits")
         .fetch_one(db.db.pool())
         .await
         .unwrap();
     assert_eq!(rows, 1, "one row per key");
+    let on_shard: i64 = sqlx::query_scalar("SELECT count(*) FROM public.rate_limits")
+        .fetch_one(db.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(on_shard, 0, "the shard's table is no longer written");
 }
 
 #[tokio::test]
@@ -465,7 +475,7 @@ async fn a_released_permit_is_one_hit_less() {
     let key = RateKey::new("link.password", "link 198.51.100.7");
     limiter.require(&key, rate).await.unwrap();
     limiter.release(&key, rate).await.unwrap();
-    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM rate_limits")
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM rustdrive_catalog.rate_limits")
         .fetch_one(db.db.pool())
         .await
         .unwrap();

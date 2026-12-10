@@ -2,19 +2,34 @@
 
 use rustdrive_application::AppError;
 
-/// A failed query as an [`AppError`]: connection trouble is `unavailable` (retryable), anything
-/// else `internal`. Repositories map expected constraint violations (such as a
-/// unique index meaning `name_conflict`) themselves before falling back to this.
+/// SQLSTATE raised by `rustdrive_enter_tenant` (migration 1106) when this shard does not hold
+/// the tenant: importing, departed, unknown, or held at an older placement epoch.
+const TENANT_NOT_HERE: &str = "RD001";
+
+/// SQLSTATE `read_only_sql_transaction`: a write in a transaction the gate made read-only
+/// because the tenant is fenced for a move.
+const READ_ONLY_TRANSACTION: &str = "25006";
+
+/// A failed query as an [`AppError`]: connection trouble is `unavailable` (retryable), the
+/// tenant gate's refusals are `tenant_not_here` (the router retries once) and `tenant_moving`
+/// (a write while the tenant is fenced), anything else `internal`. Repositories map expected
+/// constraint violations (such as a unique index meaning `name_conflict`) themselves before
+/// falling back to this.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "shaped for `map_err(db_err)`"
 )]
 pub(crate) fn db_err(err: sqlx::Error) -> AppError {
     let message = redact(&err);
-    match err {
+    match &err {
         sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_) => {
             AppError::unavailable("the database is unavailable").with_source(message)
         }
+        sqlx::Error::Database(db) => match db.code().as_deref() {
+            Some(TENANT_NOT_HERE) => AppError::tenant_not_here().with_source(message),
+            Some(READ_ONLY_TRANSACTION) => AppError::tenant_moving().with_source(message),
+            _ => AppError::internal(message),
+        },
         _ => AppError::internal(message),
     }
 }

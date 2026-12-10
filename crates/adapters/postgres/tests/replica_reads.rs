@@ -29,6 +29,8 @@ use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::page::PageRequest;
+use rustdrive_application::tenancy;
+use rustdrive_application::tenancy::consistency::Placement as TokenPlacement;
 use rustdrive_application::usecases::drives;
 use rustdrive_application::usecases::metadata::{self, Change, WriteMetadata};
 use rustdrive_application::usecases::sharing::grants::{self, NewGrant};
@@ -38,6 +40,7 @@ use rustdrive_application::usecases::tree::{self, CreateFolder, ListChildren};
 use rustdrive_application::{
     ReadConsistency, ReadTarget, RequestContext, Services, Settings, UnitOfWork, WalPosition,
 };
+use rustdrive_domain::shard::{PlacementEpoch, ShardId};
 use rustdrive_domain::{
     Cipher, MetadataWriter, NodeId, OrgId, Role, Scope, ShareRole, Subject, SubjectId, Tenant,
     TenantId,
@@ -274,8 +277,18 @@ async fn a_request_waits_for_the_replica_once() {
     let Some(scratch) = scratch().await else {
         return;
     };
-    let wait = Duration::from_millis(150);
+    // Long enough that three waits (1.2 s) can never pass for one plus a loaded runner's overhead.
+    let wait = Duration::from_millis(400);
     let uow = PgUnitOfWork::new(&scratch.db.clone().with_replica(scratch.replica(wait)));
+    // Open the pools' connections first, so the timing below counts waits, not connects.
+    for consistency in [ReadConsistency::Eventual, ReadConsistency::Primary] {
+        uow.begin_read(consistency)
+            .await
+            .unwrap()
+            .finish()
+            .await
+            .unwrap();
+    }
     let token = ReadConsistency::AtLeast(WalPosition::new(1));
     let started = Instant::now();
     let (targets, _) = consistency::scope(token, async {
@@ -291,6 +304,42 @@ async fn a_request_waits_for_the_replica_once() {
     assert_eq!(targets, [ReadTarget::Primary; 3]);
     let waited = started.elapsed();
     assert!(waited >= wait && waited < wait * 2, "{waited:?}");
+}
+
+/// Phase 8 (T10), reviewer finding: a token from another placement of the tenant is a position
+/// on another database. The request's reads go to the primary without trying the replica, and
+/// the first is counted as a read the replica could not serve (`target="primary"`), once.
+#[tokio::test]
+async fn a_token_of_another_placement_reads_the_primary_counted_once() {
+    let Some(scratch) = scratch().await else {
+        return;
+    };
+    let recorder = recorder();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    // A replica that would serve any token at once, were it asked.
+    let uow = PgUnitOfWork::new(
+        &scratch
+            .db
+            .clone()
+            .with_replica(scratch.replica(Duration::ZERO)),
+    );
+    let read = ReadConsistency::AtLeast(WalPosition::new(1));
+    let sent = Some(PlacementEpoch::FIRST);
+    let request = async {
+        tenancy::consistency::note_placement(&ShardId::single(), PlacementEpoch(2));
+        let mut targets = Vec::new();
+        for _ in 0..3 {
+            let read = uow.begin_read(consistency::current()).await.unwrap();
+            targets.push(read.target());
+            read.finish().await.unwrap();
+        }
+        targets
+    };
+    let placed = tenancy::consistency::scope(sent, TokenPlacement::default(), request);
+    let (targets, _) = consistency::scope(read, placed).await;
+    assert_eq!(targets, [ReadTarget::Primary; 3]);
+    assert_eq!(reads(&recorder, ReadTarget::Primary), 1);
+    assert_eq!(reads(&recorder, ReadTarget::Replica), 0);
 }
 
 /// Any client may send a token far ahead. Its wait borrows the replica connection for one check
@@ -395,6 +444,7 @@ fn services(db: &Database) -> (Services, Arc<FakeRebac>) {
         rate_limiter: Arc::new(PgRateLimiter::new(db)),
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: Settings::default(),
     };
     (services, rebac)

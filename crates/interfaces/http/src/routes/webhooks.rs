@@ -5,7 +5,6 @@
 //! `rustdrive_application::usecases::webhooks`; targets are checked by the egress guard the api
 //! role installs ([`crate::egress`]).
 
-use axum::extract::State;
 use axum::http::HeaderName;
 use axum::http::header::CACHE_CONTROL;
 use rustdrive_api_types::PageQuery;
@@ -17,7 +16,7 @@ use rustdrive_application::ports::webhook_delivery_repo::DeliveryLogEntry;
 use rustdrive_application::usecases::changes::FeedPosition;
 use rustdrive_application::usecases::webhooks::manage::{self as uc, NewWebhook, WebhookPatch};
 use rustdrive_application::usecases::webhooks::{deliveries, replay};
-use rustdrive_application::{AppError, RequestContext};
+use rustdrive_application::{AppError, RequestContext, Services};
 use rustdrive_domain::{
     self as domain, AttemptStatus, DisabledReason, DriveId, EventKind, EventSeq, NodeId,
     WebhookDelivery as WebhookDeliveryRecord, WebhookId, WebhookStatus,
@@ -29,7 +28,6 @@ use super::prelude::*;
 use crate::auth::ManageWebhooks;
 use crate::conventions::{PageTokens, QueryBinding};
 use crate::egress::Egress;
-use crate::state::AppState;
 
 /// The caller's subscriptions (a tenant admin's: every one), newest first.
 #[utoipa::path(
@@ -45,15 +43,14 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_webhooks(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<WebhookList>> {
     let binding = QueryBinding::new("webhooks.list");
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
-    let webhooks = uc::list_webhooks(&app.services, &ctx, &page).await?;
+    let webhooks = uc::list_webhooks(&services, &ctx, &page).await?;
     Ok(Json(WebhookList {
         next_page_token: webhooks
             .next
@@ -77,8 +74,7 @@ pub(crate) async fn list_webhooks(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn create_webhook(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write, ManageWebhooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Write, ManageWebhooks>,
     Egress(egress): Egress,
     ApiJson(body): ApiJson<CreateWebhookRequest>,
 ) -> ApiResult<(
@@ -90,7 +86,7 @@ pub(crate) async fn create_webhook(
         target_url: body.target_url,
         filter: filter(body.filter)?,
     };
-    let created = uc::create_webhook(&app.services, &*egress, &ctx, cmd).await?;
+    let created = uc::create_webhook(&services, &*egress, &ctx, cmd).await?;
     let response = CreatedWebhook {
         webhook: webhook_dto(created.webhook),
         secret: created.secret.expose().to_owned(),
@@ -114,11 +110,10 @@ pub(crate) async fn create_webhook(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_webhook(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Json<Webhook>> {
-    let webhook = uc::get_webhook(&app.services, &ctx, WebhookId::from_uuid(id)).await?;
+    let webhook = uc::get_webhook(&services, &ctx, WebhookId::from_uuid(id)).await?;
     Ok(Json(webhook_dto(webhook)))
 }
 
@@ -137,8 +132,7 @@ pub(crate) async fn get_webhook(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn update_webhook(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write, ManageWebhooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Write, ManageWebhooks>,
     Egress(egress): Egress,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(body): ApiJson<UpdateWebhookRequest>,
@@ -149,7 +143,7 @@ pub(crate) async fn update_webhook(
         active: body.active,
     };
     let id = WebhookId::from_uuid(id);
-    let webhook = uc::update_webhook(&app.services, &*egress, &ctx, id, patch).await?;
+    let webhook = uc::update_webhook(&services, &*egress, &ctx, id, patch).await?;
     Ok(Json(webhook_dto(webhook)))
 }
 
@@ -167,11 +161,10 @@ pub(crate) async fn update_webhook(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn delete_webhook(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write, ManageWebhooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Write, ManageWebhooks>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<StatusCode> {
-    uc::delete_webhook(&app.services, &ctx, WebhookId::from_uuid(id)).await?;
+    uc::delete_webhook(&services, &ctx, WebhookId::from_uuid(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -189,27 +182,26 @@ pub(crate) async fn delete_webhook(
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_webhook_deliveries(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<WebhookDeliveryList>> {
     let binding = QueryBinding::new("webhooks.deliveries").param("id", &id.to_string());
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
     let id = WebhookId::from_uuid(id);
-    let log = deliveries::list_deliveries(&app.services, &ctx, id, &page).await?;
+    let log = deliveries::list_deliveries(&services, &ctx, id, &page).await?;
     Ok(Json(WebhookDeliveryList {
         next_page_token: log
             .next
             .map(|c| tokens.sign(ctx.tenant, &binding, &c, now))
             .transpose()?,
         deliveries: {
-            let cursors = Cursors::new(&app, tokens.clone());
+            let cursors = Cursors::new(&services, tokens.clone());
             log.items
                 .into_iter()
-                .filter_map(|entry| delivery_dto(entry, replay_cursor(&cursors, &ctx, &app)))
+                .filter_map(|entry| delivery_dto(entry, replay_cursor(&cursors, &ctx, &services)))
                 .collect()
         },
     }))
@@ -230,17 +222,16 @@ pub(crate) async fn list_webhook_deliveries(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn replay_webhook(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write, ManageWebhooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Write, ManageWebhooks>,
     tokens: PageTokens,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<ReplayWebhookQuery>,
 ) -> ApiResult<StatusCode> {
     let id = WebhookId::from_uuid(id);
     // Someone else's or an unknown subscription is 404 whatever the cursor says.
-    uc::get_webhook(&app.services, &ctx, id).await?;
-    let from = Cursors::new(&app, tokens).verify(&ctx, &query.from)?;
-    replay::replay_webhook(&app.services, &ctx, id, from).await?;
+    uc::get_webhook(&services, &ctx, id).await?;
+    let from = Cursors::new(&services, tokens).verify(&ctx, &query.from)?;
+    replay::replay_webhook(&services, &ctx, id, from).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -332,15 +323,15 @@ fn delivery_dto(
 fn replay_cursor<'a>(
     cursors: &'a Cursors,
     ctx: &'a RequestContext,
-    app: &'a AppState,
+    services: &'a Services,
 ) -> impl FnOnce(&WebhookDeliveryRecord) -> Option<String> + 'a {
     move |delivery| {
-        let retention = i64::try_from(app.services.settings.event_retention.as_secs()).ok()?;
+        let retention = i64::try_from(services.settings.event_retention.as_secs()).ok()?;
         let expires = delivery
             .created_at
             .unix_timestamp()
             .saturating_add(retention);
-        if expires <= app.services.clock.now().unix_timestamp() {
+        if expires <= services.clock.now().unix_timestamp() {
             return None;
         }
         let position = FeedPosition {

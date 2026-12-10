@@ -179,6 +179,9 @@ impl EventReader for PgTx {
         rows.into_iter().map(EventRow::into_event).collect()
     }
 
+    /// A plain read, with no residency filter and no gate: the decision-cache invalidator and
+    /// the revocation follower must see a tenant that moved away after its change was written
+    /// (phase 8, T5). The webhook dispatcher gates each tenant it writes for itself.
     async fn tenants_with_kinds(
         &mut self,
         after: EventSeq,
@@ -214,13 +217,18 @@ impl EventReader for PgTx {
     async fn purge_before(&mut self, before: Timestamp, limit: u32) -> Result<u64, AppError> {
         let done = sqlx::query!(
             r#"DELETE FROM events WHERE (tenant_id, seq) IN (
-                   SELECT e.tenant_id, e.seq FROM events e
-                   WHERE e.at < $1
-                     AND (NOT e.audited
-                          OR EXISTS (SELECT 1 FROM audit_log a
-                                     WHERE a.tenant_id = e.tenant_id AND a.event_seq = e.seq))
-                   ORDER BY e.at
-                   LIMIT $2)"#,
+                   SELECT p.tenant_id, p.seq FROM (
+                       SELECT e.tenant_id, e.seq FROM events e
+                       WHERE e.at < $1
+                         AND e.tenant_id IN (SELECT tenant_id FROM tenant_residency
+                                             WHERE state = 'active')
+                         AND (NOT e.audited
+                              OR EXISTS (SELECT 1 FROM audit_log a
+                                         WHERE a.tenant_id = e.tenant_id
+                                           AND a.event_seq = e.seq))
+                       ORDER BY e.at
+                       LIMIT $2) p
+                   WHERE rustdrive_gate_tenant(p.tenant_id, false))"#,
             before,
             i64::from(limit),
         )

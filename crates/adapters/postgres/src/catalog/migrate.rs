@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
-use crate::db::{DbError, DbSettings, SchemaStatus};
+use crate::db::{Database, DbError, DbSettings, SchemaStatus};
 use crate::error::redact;
 
 /// The schema every catalog object lives in.
@@ -44,6 +44,18 @@ impl CatalogDb {
             .acquire_timeout(Duration::from_secs(3))
             .connect_lazy_with(options);
         Ok(Self { pool })
+    }
+
+    /// The catalog of a single-database installation: schema [`CATALOG_SCHEMA`] inside `db`'s
+    /// database, on a lazy pool of its own with `db`'s connection settings and size.
+    pub fn within(db: &Database) -> Self {
+        let options = PgConnectOptions::clone(&db.pool().connect_options())
+            .options([("search_path", CATALOG_SCHEMA)]);
+        let pool = PgPoolOptions::new()
+            .max_connections(db.pool().options().get_max_connections())
+            .acquire_timeout(Duration::from_secs(3))
+            .connect_lazy_with(options);
+        Self { pool }
     }
 
     pub fn pool(&self) -> &PgPool {

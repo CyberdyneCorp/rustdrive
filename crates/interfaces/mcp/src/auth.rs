@@ -91,7 +91,7 @@ fn status_of(code: ErrorCode) -> StatusCode {
         ErrorCode::Forbidden | ErrorCode::MissingOrg | ErrorCode::InsufficientScope => {
             StatusCode::FORBIDDEN
         }
-        ErrorCode::RoleClaimsMissing | ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        code if code.is_unavailable() => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }

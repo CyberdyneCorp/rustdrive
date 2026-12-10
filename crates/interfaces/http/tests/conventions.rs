@@ -10,6 +10,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_http::{ApiState, AppState, PageTokens, router_with_page_tokens};
 use serde_json::Value;
 use tower::ServiceExt;
@@ -28,7 +29,7 @@ fn app() -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services),
+        router: Arc::new(TenantRouter::single(world.services)),
     };
     router_with_page_tokens(health, state, PageTokens::new(b"shared-key"))
 }

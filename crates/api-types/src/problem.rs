@@ -96,6 +96,12 @@ pub enum ErrorCode {
     ConfirmationInvalid,
     /// 409: another live site uses the slug.
     SlugTaken,
+    /// 503: the organization's data is being moved to another database and its writes are
+    /// paused; reads keep working. Retry after `Retry-After` seconds. Nothing was written.
+    TenantMoving,
+    /// 503: the database that holds the organization's data is unavailable; other
+    /// organizations are unaffected. Retry after `Retry-After` seconds.
+    ShardUnavailable,
 }
 
 /// One place a document breaks its schema.

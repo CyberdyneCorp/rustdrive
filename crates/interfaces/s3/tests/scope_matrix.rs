@@ -26,6 +26,7 @@ use rustdrive_application::UnitOfWork;
 use rustdrive_application::credentials::CredentialScope;
 use rustdrive_application::fakes::{FakeCredentialAuthenticator, FakeWorld, TestAuthz};
 use rustdrive_application::ports::Clock;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::sharing::grants::{self, NewGrant};
 use rustdrive_application::usecases::upload::testing::provision_keys;
 use rustdrive_domain::{
@@ -640,7 +641,7 @@ impl Harness {
             ..S3Settings::default()
         };
         let gateway = S3Gateway::new(
-            Arc::new(world.services.clone()),
+            Arc::new(TenantRouter::single(world.services.clone())),
             authenticator.clone(),
             settings,
         );

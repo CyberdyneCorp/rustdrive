@@ -1,6 +1,6 @@
 # MCP server
 
-Rustdrive serves the [Model Context Protocol](https://modelcontextprotocol.io) at `/mcp` (phase 4b, `openspec/changes/phase-4b-mcp-cli`), so AI agents such as Claude can search, read and, when you allow it, change files with your permissions. An agent signs in as you through Pyloros with OAuth 2.1; every tool call then runs the same use cases, permission checks, events and audit entries as the REST API.
+Rustdrive serves the [Model Context Protocol](https://modelcontextprotocol.io) at `/mcp` (phase 4b, `openspec/changes/archive/2026-12-09-phase-4b-mcp-cli`), so AI agents such as Claude can search, read and, when you allow it, change files with your permissions. An agent signs in as you through Pyloros with OAuth 2.1; every tool call then runs the same use cases, permission checks, events and audit entries as the REST API.
 
 This page is for people connecting a client and for operators running the role. The server side (listener, tokens, logs, proxy rules) is in [operations.md](operations.md#mcp); Pyloros' part (the `/mcp` resource, dynamic client registration, consent) in [pyloros.md](pyloros.md#the-mcp-resource).
 

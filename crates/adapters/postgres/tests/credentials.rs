@@ -30,6 +30,7 @@ use rustdrive_application::usecases::access_keys::{
 };
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::{ErrorCode, RequestContext, Services, Settings};
+use rustdrive_domain::shard::ShardId;
 use rustdrive_domain::{CredentialKind, OrgId, Role, Scope, SubjectId, Timestamp};
 use rustdrive_postgres::{Database, DbSettings, PgAuthz, PgEventBus, PgRateLimiter, PgUnitOfWork};
 use sqlx::Connection;
@@ -88,6 +89,11 @@ async fn fresh_db() -> Option<TestDb> {
     })
     .unwrap();
     db.migrate().await.unwrap();
+    // The authenticator's rate limits live in the catalog (phase 8, T3), here in this database.
+    rustdrive_postgres::catalog::CatalogDb::within(&db)
+        .migrate()
+        .await
+        .unwrap();
     Some(TestDb {
         db,
         admin_url,
@@ -122,6 +128,7 @@ async fn world() -> Option<World> {
         rate_limiter: Arc::new(PgRateLimiter::new(&db.db)),
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db.db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: Settings::default(),
     };
     let roles = BTreeSet::from([Role::Member]);
@@ -176,7 +183,9 @@ impl World {
         let verifier = Arc::new(CredentialVerifier::new(&self.services, roles, settings));
         let bus = PgEventBus::new(&self.db.db);
         let mut wakeups = bus.subscribe().await.unwrap();
-        let mut follower = verifier.revocation_follower();
+        let mut follower = verifier
+            .revocation_follower(&ShardId::single())
+            .expect("the verifier's shard");
         follower.on_wake(Wake::Resync).await.unwrap();
         let task = tokio::spawn(async move {
             // The bus owns the listener: it lives as long as the subscription is followed.

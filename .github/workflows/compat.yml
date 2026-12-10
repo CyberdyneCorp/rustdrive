@@ -1,6 +1,6 @@
 name: S3 and WebDAV compatibility
 
-# Phase 4a's client compatibility and exit gate (openspec/changes/phase-4a-s3-webdav, tasks 2.9,
+# Phase 4a's client compatibility and exit gate (openspec/changes/archive/2026-12-09-phase-4a-s3-webdav, tasks 2.9,
 # 3.5 and 5.1). Each job serves one `api,worker,s3,dav` node with tests/s3/serve.sh: the
 # `test_issuer` example signs the tokens and answers the role read in place of Pyloros, so no
 # secret is needed and nothing in the product is bypassed.

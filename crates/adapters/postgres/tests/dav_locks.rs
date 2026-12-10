@@ -115,6 +115,7 @@ fn node_services(db: &Database) -> Services {
         rate_limiter: Arc::new(PgRateLimiter::new(db)),
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: Settings::default(),
     }
 }

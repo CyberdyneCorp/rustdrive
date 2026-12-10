@@ -3,7 +3,6 @@
 //! rule (`hook.*` and `system.*` are not the caller's) answers 403. `system.labels` is virtual:
 //! reading it is 404, writing it 403. Writes honor `If-Match` with the document's `ETag`.
 
-use axum::extract::State;
 use rustdrive_api_types::metadata::MetadataDocument;
 use rustdrive_application::usecases::metadata::{
     self as uc, Change, DeleteMetadata, WriteMetadata,
@@ -15,7 +14,6 @@ use sha2::{Digest, Sha256};
 
 use super::prelude::*;
 use crate::conventions::{EntityTag, IfMatch, Tagged};
-use crate::state::AppState;
 
 /// Read one namespace's document.
 #[utoipa::path(
@@ -31,11 +29,10 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn get_metadata(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     ApiPath((id, namespace)): ApiPath<(Uuid, String)>,
 ) -> ApiResult<Tagged<Json<MetadataDocument>>> {
-    let entry = uc::get_metadata(&app.services, &ctx, NodeId::from_uuid(id), &namespace).await?;
+    let entry = uc::get_metadata(&services, &ctx, NodeId::from_uuid(id), &namespace).await?;
     Ok(tagged(&entry))
 }
 
@@ -55,14 +52,13 @@ pub(crate) async fn get_metadata(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn put_metadata(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     if_match: IfMatch,
     ApiPath((id, namespace)): ApiPath<(Uuid, String)>,
     ApiJson(doc): ApiJson<Value>,
 ) -> ApiResult<Tagged<Json<MetadataDocument>>> {
     let cmd = write(id, namespace, Change::Replace(doc));
-    let entry = uc::write_metadata(&app.services, &ctx, cmd, precondition(&if_match)).await?;
+    let entry = uc::write_metadata(&services, &ctx, cmd, precondition(&if_match)).await?;
     Ok(tagged(&entry))
 }
 
@@ -82,14 +78,13 @@ pub(crate) async fn put_metadata(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn patch_metadata(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     if_match: IfMatch,
     ApiPath((id, namespace)): ApiPath<(Uuid, String)>,
     ApiJson(patch): ApiJson<Value>,
 ) -> ApiResult<Tagged<Json<MetadataDocument>>> {
     let cmd = write(id, namespace, Change::Merge(patch));
-    let entry = uc::write_metadata(&app.services, &ctx, cmd, precondition(&if_match)).await?;
+    let entry = uc::write_metadata(&services, &ctx, cmd, precondition(&if_match)).await?;
     Ok(tagged(&entry))
 }
 
@@ -107,8 +102,7 @@ pub(crate) async fn patch_metadata(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn delete_metadata(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     if_match: IfMatch,
     ApiPath((id, namespace)): ApiPath<(Uuid, String)>,
 ) -> ApiResult<StatusCode> {
@@ -117,7 +111,7 @@ pub(crate) async fn delete_metadata(
         namespace,
         writer: MetadataWriter::User,
     };
-    uc::delete_metadata(&app.services, &ctx, cmd, precondition(&if_match)).await?;
+    uc::delete_metadata(&services, &ctx, cmd, precondition(&if_match)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

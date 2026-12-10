@@ -191,15 +191,29 @@ dashboards and alerts may name only metrics listed there (`scripts/check_metrics
 | `rustdrive_gc_orphans_deleted_total` | counter | | worker |
 | `rustdrive_gc_missing_objects` | gauge | | worker |
 | `rustdrive_gc_dry_run_bytes` | gauge | | worker |
-| `rustdrive_db_pool_connections` | gauge | `pool`, `state` | api, s3, dav, mcp, worker |
+| `rustdrive_db_pool_connections` | gauge | `pool`, `state`, `shard` | api, s3, dav, mcp, worker |
 | `rustdrive_ready` | gauge | `dependency` | every role |
 | `rustdrive_audit_verify_failures_total` | counter | `reason` | worker |
 | `rustdrive_replica_reads_total` | counter | `target` | api with `database.replica_url` |
+| `rustdrive_shard_ready` | gauge | `shard` | every role with a database (phase 8) |
+| `rustdrive_catalog_ready` | gauge | | every role with a database (phase 8) |
+| `rustdrive_routing_cache_requests_total` | counter | `result` | every role with a database (phase 8) |
+| `rustdrive_routing_retries_total` | counter | | every role with a database (phase 8) |
+| `rustdrive_tenant_moves` | gauge | `state` | worker (phase 8) |
+| `rustdrive_tenant_move_step_seconds` | histogram | `step` | worker (phase 8) |
+| `rustdrive_tenant_fenced_seconds` | histogram | | worker (phase 8) |
 
 Throughput counters count plaintext bytes through the encrypting and decrypting streams of the
 node that served the transfer, by `interface` (`api`, `share`, `s3`, `dav`, `mcp`, `sites`). Queue
 gauges describe the whole cluster (every worker reports them; dashboards take the max), while
 `_total` counters are per node. `route` is always a route template, never a raw path.
+
+With shards (phase 8, decision T22) the database-backed series gain a `shard` label as their
+owner streams land: pools, replica reads, the job gauges and counters, `rustdrive_singleton_held`
+and `rustdrive_ready`. Queue gauges then describe one shard's queue, and each shard elects its own
+singleton holders, so dashboards and rules aggregate by `shard` as well (a series without the
+label, from a single-database node, counts as one shard). No metric carries a tenant label;
+`scripts/check_metrics_contract.py` refuses one.
 
 ## Dashboards
 
@@ -214,6 +228,10 @@ Grafana dashboards (JSON, Prometheus data source) are in
 | `authz.json` | Rustdrive / Authorization | Backend check duration and rate, decision-cache hit ratio, replica reads |
 | `jobs.json` | Rustdrive / Job queue | Ready, oldest ready and running jobs by kind, finished jobs by outcome, dead letters |
 | `gc.json` | Rustdrive / Blob GC | Candidates, reclaimed and dry-run bytes, deletions and revivals, holds by source, orphans and missing objects |
+| `shards.json` | Rustdrive / Shards | Shard and catalog readiness, pools, ready jobs, replica reads and unheld singletons per shard, routing-cache results and retries, tenant moves by step, step durations and fenced time |
+
+The API, workers, authorization and job-queue dashboards and the shards dashboard have a `shard`
+variable (multi-valued; All also matches series without the label).
 
 ## Alerts
 
@@ -230,7 +248,16 @@ Prometheus rules are in [`deploy/alerts/rules.yaml`](../../deploy/alerts/rules.y
 | `RustdriveSingletonSplit` | more than one node holds a singleton for 30 s | critical | lock-pool sessions; network partitions between workers and Postgres |
 | `RustdriveSingletonMetricsAbsent` | no worker exports `rustdrive_singleton_held` for 2 min | critical | is any worker running and scraped? |
 | `RustdriveGcMissingObjects` | reconciliation found blob rows without a store object | critical | the GC dashboard; the store's health and lifecycle rules (`gc.md`) |
-| `RustdriveNotReady` | a node reports a dependency not ready for 2 min | critical | the node's `/readyz` names the failing dependency |
+| `RustdriveNotReady` | a node reports a dependency not ready for 2 min; its `catalog` and `shard:<id>` checks alert as the two rules below instead when the node exports `rustdrive_catalog_ready` and `rustdrive_shard_ready` | critical | the node's `/readyz` names the failing dependency |
+| `RustdriveShardNotReady` | any node reports a shard not ready for 2 min (one alert per shard) | critical | the shards dashboard; the shard's database, `rustdrive migrate`, its identity (`rustdrive admin shard list`) |
+| `RustdriveCatalogNotReady` | any node reports the catalog not ready for 2 min | critical | the catalog database; routing serves cached placements only |
+| `RustdriveTenantMoveStuck` | a tenant move stays in one step (other than `planned`, where queued moves wait for the mover, and `cleanup_pending`) for 30 min | warning | `rustdrive admin tenant move-status`; `move-abort` until `cutting_over` |
+| `RustdriveTenantFenceOverBudget` | a tenant's writes stay fenced by a move for 5 min (`move.max_fenced_seconds`; keep the rule's `for` equal to it) | critical | `rustdrive admin tenant move-status`; abort before `cutting_over` if it cannot finish |
+
+`RustdriveSingletonUnheld`, `RustdriveSingletonSplit` and `RustdriveJobsDeadLettered` fire per
+task (or kind) and shard. The two move alerts count moves per step across the cluster, so fences
+of two tenants back to back can fire the fence alert although each stayed within budget; a per-move
+step-age or fence-age gauge (not in the contract yet) would remove that.
 
 ## Health and readiness
 

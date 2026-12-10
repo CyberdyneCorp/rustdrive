@@ -3,7 +3,6 @@
 //! needs `rustdrive:admin` and `drive.admin.hooks`. A filter folder the admin cannot read is
 //! 404; rebinding to another component name is 422 `invalid_component`.
 
-use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::hooks::{
     CreateHookBindingRequest, HookBinding, HookBindingFilter, HookBindingList, HookBindingTrigger,
@@ -16,7 +15,6 @@ use super::permissions::page_request;
 use super::prelude::*;
 use crate::auth::AdminHooks;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// The tenant's bindings, by trigger, priority, then ID.
 #[utoipa::path(
@@ -32,15 +30,14 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn list_hook_bindings(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin, AdminHooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin, AdminHooks>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<HookBindingList>> {
     let binding = QueryBinding::new("hook_bindings.list");
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
-    let bindings = uc::list_bindings(&app.services, &ctx, &page).await?;
+    let bindings = uc::list_bindings(&services, &ctx, &page).await?;
     Ok(Json(HookBindingList {
         next_page_token: bindings
             .next
@@ -64,8 +61,7 @@ pub(crate) async fn list_hook_bindings(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn create_hook_binding(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin, AdminHooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin, AdminHooks>,
     ApiJson(body): ApiJson<CreateHookBindingRequest>,
 ) -> ApiResult<(StatusCode, Json<HookBinding>)> {
     let new = NewBinding {
@@ -76,7 +72,7 @@ pub(crate) async fn create_hook_binding(
         enabled: body.enabled,
         fail_open: body.fail_open,
     };
-    let binding = uc::create_binding(&app.services, &ctx, new).await?;
+    let binding = uc::create_binding(&services, &ctx, new).await?;
     Ok((StatusCode::CREATED, Json(binding_dto(binding))))
 }
 
@@ -95,8 +91,7 @@ pub(crate) async fn create_hook_binding(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn update_hook_binding(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin, AdminHooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin, AdminHooks>,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(body): ApiJson<UpdateHookBindingRequest>,
 ) -> ApiResult<Json<HookBinding>> {
@@ -108,7 +103,7 @@ pub(crate) async fn update_hook_binding(
         fail_open: body.fail_open,
     };
     let id = HookBindingId::from_uuid(id);
-    let binding = uc::update_binding(&app.services, &ctx, id, changes).await?;
+    let binding = uc::update_binding(&services, &ctx, id, changes).await?;
     Ok(Json(binding_dto(binding)))
 }
 
@@ -126,11 +121,10 @@ pub(crate) async fn update_hook_binding(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn delete_hook_binding(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin, AdminHooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin, AdminHooks>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<StatusCode> {
-    uc::delete_binding(&app.services, &ctx, HookBindingId::from_uuid(id)).await?;
+    uc::delete_binding(&services, &ctx, HookBindingId::from_uuid(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

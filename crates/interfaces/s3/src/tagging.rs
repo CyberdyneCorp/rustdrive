@@ -17,7 +17,7 @@ use s3s::dto::{
 use s3s::{S3Request, S3Response, S3Result, s3_error};
 
 use crate::auth;
-use crate::service::{S3Gateway, s3_error};
+use crate::service::{Routed, S3Gateway, s3_error};
 use crate::write::{bucket, check_tags};
 
 /// `GetObjectTagging`: the object's `s3.tags`, by key.
@@ -26,6 +26,7 @@ pub async fn get_object_tagging(
     req: S3Request<GetObjectTaggingInput>,
 ) -> S3Result<S3Response<GetObjectTaggingOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let operation = "s3.get_object_tagging";
     let node = object(
@@ -59,6 +60,7 @@ pub async fn put_object_tagging(
     req: S3Request<PutObjectTaggingInput>,
 ) -> S3Result<S3Response<PutObjectTaggingOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let mut tags = BTreeMap::new();
     for Tag { key, value } in input.tagging.tag_set {
@@ -89,6 +91,7 @@ pub async fn delete_object_tagging(
     req: S3Request<DeleteObjectTaggingInput>,
 ) -> S3Result<S3Response<DeleteObjectTaggingOutput>> {
     let principal = auth::principal(gateway, &req).await?;
+    let gateway = &gateway.route(&principal).await?;
     let input = req.input;
     let operation = "s3.delete_object_tagging";
     let node = object(
@@ -108,7 +111,7 @@ pub async fn delete_object_tagging(
 /// The file at `key` in `bucket`, once the principal may do what needs `needed` on it
 /// (`NoSuchKey` when it is missing or unreadable, `AccessDenied` when read-only).
 async fn object(
-    gateway: &S3Gateway,
+    gateway: &Routed<'_>,
     principal: &Principal,
     (bucket_name, key): (&str, &str),
     needed: Access,

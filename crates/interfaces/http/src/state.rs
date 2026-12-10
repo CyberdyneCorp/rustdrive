@@ -4,9 +4,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use rustdrive_application::HealthProbe;
-use rustdrive_application::Services;
 use rustdrive_application::auth::RequestAuthenticator;
+use rustdrive_application::tenancy::{TenantRouter, TenantServices};
+use rustdrive_application::{AppError, HealthProbe, RequestContext};
+use rustdrive_domain::shard::RoutingKeyKind;
+use sha2::{Digest, Sha256};
 
 /// Health and readiness.
 #[derive(Debug, Clone)]
@@ -20,9 +22,35 @@ pub struct ApiState {
 }
 
 /// State of the `/v1` routes.
+///
+/// It holds no `Services` (phase 8, decision T4): a route reaches the use cases only through
+/// the router, with the services of its caller's shard ([`crate::auth::RequireScope`] hands them
+/// over after authentication), so a path that skips routing does not compile.
 #[derive(Debug, Clone)]
 pub struct AppState {
     /// Turns a request's bearer token and tenant header into a `RequestContext`.
     pub auth: Arc<dyn RequestAuthenticator>,
-    pub services: Arc<Services>,
+    /// Hands each tenant the services of its shard.
+    pub router: Arc<TenantRouter>,
+}
+
+impl AppState {
+    /// The services of the shard holding `ctx`'s tenant, bound to it.
+    pub async fn services_for(&self, ctx: &RequestContext) -> Result<TenantServices, AppError> {
+        self.router.services(ctx.tenant).await
+    }
+
+    /// The services that answer a public token (a share link or a file request), found by the
+    /// token's SHA-256, the hash its shard stores (T7); the shard re-checks the token. `None`
+    /// when the catalog routes the token to no tenant: the caller answers as for an unknown
+    /// token, with the rate limits an unknown token costs, on [`TenantRouter::keyless`]
+    /// services. A single-shard router always routes.
+    pub async fn route_token(
+        &self,
+        kind: RoutingKeyKind,
+        secret: &[u8],
+    ) -> Result<Option<TenantServices>, AppError> {
+        let key = hex::encode(Sha256::digest(secret));
+        self.router.route(kind, &key).await
+    }
 }

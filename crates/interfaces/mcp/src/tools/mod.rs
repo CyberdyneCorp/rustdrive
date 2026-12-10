@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::McpState;
+use crate::Routed;
 use crate::catalog::ToolSpec;
 
 pub(crate) use list_folder::folder_page;
@@ -40,7 +40,7 @@ pub(crate) type ToolResult = Result<Value, CallToolResult>;
 
 /// Runs the tool `spec` with `arguments` for the caller `ctx`.
 pub async fn call(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     spec: &ToolSpec,
     arguments: JsonObject,
@@ -51,7 +51,7 @@ pub async fn call(
 }
 
 async fn dispatch(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     spec: &ToolSpec,
     arguments: JsonObject,
@@ -99,7 +99,7 @@ pub(crate) fn error_result(code: ErrorCode, detail: &str) -> CallToolResult {
 /// The tool error of a failed use case. Internal details stay in the log; a retryable failure
 /// (an undetermined authorization answer, a dependency down) says when to retry.
 pub(crate) fn app_error(err: &AppError) -> CallToolResult {
-    let code = err.code();
+    let code = err.code().client_facing();
     if code == ErrorCode::Internal {
         tracing::error!(error = %err, "mcp tool failed");
         return error_result(code, "internal error");
@@ -230,6 +230,29 @@ mod tests {
         let body = result.structured_content.unwrap_or_default();
         assert_eq!(body["code"], "unavailable");
         assert_eq!(body["retryAfterSeconds"], 2);
+    }
+
+    #[test]
+    fn shard_errors_are_retryable_and_never_name_the_internal_code() {
+        for (err, wire) in [
+            (AppError::tenant_moving(), "tenant_moving"),
+            (AppError::shard_unavailable(), "shard_unavailable"),
+            (AppError::tenant_not_here(), "shard_unavailable"),
+        ] {
+            let result = app_error(&err);
+            assert_eq!(result.is_error, Some(true));
+            assert!(!text_of(&result).contains("tenant_not_here"));
+            let body = result.structured_content.unwrap_or_default();
+            assert_eq!(body["code"], wire);
+            assert!(body["retryAfterSeconds"].as_u64() >= Some(1), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_quarantined_file_is_not_found() {
+        let err = AppError::new(ErrorCode::Quarantined, "held for scanning");
+        let body = app_error(&err).structured_content.unwrap_or_default();
+        assert_eq!(body["code"], "not_found");
     }
 
     #[test]

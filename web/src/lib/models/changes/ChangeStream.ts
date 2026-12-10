@@ -21,7 +21,8 @@ export class SseParser {
 	/** The last `retry` field, in milliseconds, or null before any. */
 	retryMs: number | null = null;
 	/**
-	 * The last consistency token, from a `: consistency <position>` comment, or null before any.
+	 * The last consistency token, from a `: consistency <token>` comment (`e{epoch}:{lsn}`), or
+	 * null before any.
 	 * A server with a read replica sends one before each batch of changes (docs/api/conventions.md).
 	 */
 	consistency: string | null = null;

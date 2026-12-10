@@ -155,7 +155,8 @@ pub trait AuditVerifyProgress: Send + Sync + fmt::Debug {
     /// Every tenant in tenant order, with [`VerifyProgress::start`] for one never verified.
     async fn all(&self) -> Result<Vec<VerifyProgress>, AppError>;
 
-    /// Records `progress` for its tenant, replacing what was there.
+    /// Records `progress` for its tenant, replacing what was there. Nothing is recorded for a
+    /// tenant the shard no longer holds `active` (phase 8, T5): it is verified where it is.
     async fn save(&self, progress: &VerifyProgress) -> Result<(), AppError>;
 }
 
@@ -344,6 +345,10 @@ impl PeriodicVerify {
             .field("reason", broken.reason.as_str())
             .field("detail", broken.detail.as_str());
         let mut tx = self.ports.uow.begin().await?;
+        // A tenant the shard no longer holds `active` is verified where it is (phase 8, T5).
+        if !tx.gate_tenant(tenant, false).await? {
+            return Ok(());
+        }
         tx.events().append(&event).await?;
         tx.commit().await
     }

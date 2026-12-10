@@ -16,28 +16,43 @@ use rustdrive_application::credentials::{
     CachedRoleDirectory, CredentialSettings, CredentialVerifier,
 };
 use rustdrive_application::ports::{CredentialAuthenticator, RoleDirectory, RoleGrant};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::{AppError, Services, UnitOfWork};
 use rustdrive_auth_pyloros::{PylorosRoleDirectory, PylorosRolesConfig};
 use rustdrive_domain::{Rate, SubjectId, TenantId};
-use rustdrive_postgres::Database;
 
+use super::postgres::NodeShards;
 use crate::config::{AccessKeysConfig, Config, PylorosAuthzConfig};
 
 /// The authenticator of one s3 or dav listener. Needs a Tokio runtime (the revocation
 /// follower).
+///
+/// A key ID is routed to its shard through `router` (the catalog's routing keys, phase 8 T7).
+/// A revocation is an event of the key's shard, so one revocation follower runs on each served
+/// shard's event bus.
 pub fn authenticator(
     config: &Config,
-    db: &Database,
-    services: &Services,
+    shards: &NodeShards,
+    router: &TenantRouter,
 ) -> anyhow::Result<Arc<dyn CredentialAuthenticator>> {
+    let shard = router
+        .shards()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("the router serves no shard"))?;
+    let services: &Services = shard.shard_wide();
     let roles = role_directory(&config.authz.pyloros, services.uow.clone())?;
     let roles = Arc::new(CachedRoleDirectory::new(roles));
-    let verifier = CredentialVerifier::new(services, roles, settings(&config.access_keys));
-    let follower = verifier.revocation_follower();
-    let bus = super::event_bus::event_bus(db);
-    tokio::spawn(follower.run(bus, |err| {
-        tracing::warn!(error = %err, "credential revocation follower failed; cache cleared");
-    }));
+    let verifier = CredentialVerifier::new(services, roles, settings(&config.access_keys))
+        .routed(Arc::new(router.clone()));
+    for served in shards.shards() {
+        let Some(follower) = verifier.revocation_follower(served.id()) else {
+            continue;
+        };
+        let bus = super::event_bus::event_bus(&served.db);
+        tokio::spawn(follower.run(bus, |err| {
+            tracing::warn!(error = %err, "credential revocation follower failed; cache cleared");
+        }));
+    }
     Ok(Arc::new(verifier))
 }
 

@@ -7,7 +7,8 @@ Usage: check_metrics_contract.py [--contract FILE] [PATH ...]
 
 1. The contract must be well formed: every metric has a `rustdrive_` name, a type, a unit that
    matches its name, labels, roles from the contract's role list, an owner from its owner list and
-   help text; counters end in `_total`, histograms list increasing buckets.
+   help text; counters end in `_total`, histograms list increasing buckets. No metric has a
+   per-tenant label (phase 8, decision T22: series are per shard, never per tenant).
 2. Every `rustdrive_*` token in a dashboard or rule file under PATH must be a contract name, or a
    histogram's `_bucket`/`_sum`/`_count` series (a summary's `_sum`/`_count`). Two forms are
    read specially: the metric part of a recording-rule name (`level:rustdrive_x:op`) may drop
@@ -33,6 +34,8 @@ REQUIRED = ("name", "type", "unit", "labels", "roles", "owner", "help")
 OPTIONAL = ("label_values", "buckets", "condition")
 SERIES_SUFFIXES = {"histogram": ("_bucket", "_sum", "_count"), "summary": ("_sum", "_count")}
 RESERVED_LABELS = {"le", "quantile"}
+# Per-tenant labels (decision T22): unbounded cardinality, and a scrape would list every tenant.
+TENANT_LABELS = {"tenant", "tenant_id", "org", "org_id", "organization", "organization_id"}
 REFERENCE_SUFFIXES = {".json", ".yaml", ".yml", ".rules", ".jsonnet", ".libsonnet", ".md"}
 
 NAME = re.compile(r"^rustdrive_[a-z][a-z0-9_]*[a-z0-9]$")
@@ -71,6 +74,7 @@ def label_errors(name: str, metric: dict) -> list[str]:
         return [f"{name}: labels must be a list"]
     errors = [f"{name}: bad label name '{label}'" for label in labels if not LABEL.match(str(label))]
     errors += [f"{name}: label '{label}' is reserved" for label in labels if label in RESERVED_LABELS]
+    errors += [f"{name}: label '{label}' names a tenant (T22)" for label in labels if label in TENANT_LABELS]
     if len(set(labels)) != len(labels):
         errors.append(f"{name}: duplicate labels")
     label_values = metric.get("label_values") or {}

@@ -7,6 +7,12 @@
 //!   least its size: 4 MiB here, 1 GiB in the ignored variant (`RUSTDRIVE_METRICS_DOWNLOAD_BYTES`
 //!   overrides it).
 //! - Of two worker nodes, exactly one reports `rustdrive_singleton_held{task} 1` per task.
+//! - Phase 8 (decision T22): an `api,worker` node configured with shards `s0` and `s1` exposes
+//!   every contract metric of its roles whose condition shards satisfy, once its owner stream
+//!   emits it (the contract marks the others pending); a contract metric with a `shard` label
+//!   has series for both shards; every exposed label is in the contract, and none names a
+//!   tenant. The ignored `a_two_shard_node_labels_every_t22_series_per_shard` checks the pinned
+//!   T22 set (`SHARD_LABELLED`) for both shards until the streams that label it land.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (Postgres whose role may create databases, and `psql`)
 //! and `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3 store with the dev credentials); skips without.
@@ -29,16 +35,66 @@ use support::node::{Cluster, Node, TestDatabase};
 
 const CONTRACT: &str = include_str!("../../../../deploy/observability/metrics.yaml");
 
+/// The condition of the phase-8 series no stream emits yet; the owner stream drops the
+/// condition line when it lands.
+const PENDING: &str = "emitted once the owning phase-8 stream lands";
+/// The condition a node configured with shards satisfies.
+const SHARDS_CONFIGURED: &str = "shards are configured";
+/// The series decision T22 gives one series per shard (pools, jobs, singletons, replica reads,
+/// shard readiness), pinned here so a stream that never labels them cannot pass by leaving the
+/// contract unchanged.
+const SHARD_LABELLED: [&str; 8] = [
+    "rustdrive_db_pool_connections",
+    "rustdrive_jobs_ready",
+    "rustdrive_jobs_running",
+    "rustdrive_jobs_dead",
+    "rustdrive_jobs_oldest_ready_seconds",
+    "rustdrive_singleton_held",
+    "rustdrive_replica_reads_total",
+    "rustdrive_shard_ready",
+];
+/// Labels that would name a tenant (decision T22: never a tenant label).
+const TENANT_LABELS: [&str; 6] = [
+    "tenant",
+    "tenant_id",
+    "org",
+    "org_id",
+    "organization",
+    "organization_id",
+];
+
 /// One metric of the contract, as far as this test needs it.
 #[derive(Debug, Default)]
 struct Metric {
     name: String,
     roles: Vec<String>,
-    conditional: bool,
+    labels: Vec<String>,
+    condition: Option<String>,
+}
+
+impl Metric {
+    /// Whether a node, configured with shards or not, must expose it.
+    fn required(&self, sharded: bool) -> bool {
+        match &self.condition {
+            None => true,
+            Some(c) => sharded && c.starts_with(SHARDS_CONFIGURED) && !c.contains(PENDING),
+        }
+    }
+}
+
+/// `[a, b]` as a list of strings.
+fn inline_list(value: &str) -> Vec<String> {
+    let value = value.trim().trim_start_matches('[').trim_end_matches(']');
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The `metrics:` list of the contract. A small line reader: every entry starts with
-/// `  - name:` and its `roles` and `condition` keys are one-line values.
+/// `  - name:` and its `roles`, `labels` and `condition` keys are one-line values.
 fn contract() -> Vec<Metric> {
     let mut metrics: Vec<Metric> = Vec::new();
     for line in CONTRACT.lines() {
@@ -53,22 +109,136 @@ fn contract() -> Vec<Metric> {
             continue;
         };
         if let Some(roles) = line.strip_prefix("roles:") {
-            let roles = roles.trim().trim_start_matches('[').trim_end_matches(']');
-            metric.roles = roles.split(',').map(|r| r.trim().to_owned()).collect();
-        } else if line.starts_with("condition:") {
-            metric.conditional = true;
+            metric.roles = inline_list(roles);
+        } else if let Some(labels) = line.strip_prefix("labels:") {
+            metric.labels = inline_list(labels);
+        } else if let Some(condition) = line.strip_prefix("condition:") {
+            metric.condition = Some(condition.trim().to_owned());
         }
     }
     metrics
 }
 
-/// The names a node running `roles` must expose.
-fn expected(roles: &[&str]) -> BTreeSet<String> {
+/// The names a node running `roles` must expose, configured with shards or not.
+fn expected_for(roles: &[&str], sharded: bool) -> BTreeSet<String> {
     contract()
         .into_iter()
         .filter(|m| m.roles.iter().any(|r| roles.contains(&r.as_str())))
-        .filter(|m| !m.conditional)
+        .filter(|m| m.required(sharded))
         .map(|m| m.name)
+        .collect()
+}
+
+/// The names a node of one database running `roles` must expose.
+fn expected(roles: &[&str]) -> BTreeSet<String> {
+    expected_for(roles, false)
+}
+
+/// The labels of a series line (`name{a="x",b="y"} 1`), values unescaped; empty without
+/// braces. Values may hold any character (`route="/v1/files/{fileId}"`).
+fn series_labels(line: &str) -> Vec<(String, String)> {
+    let Some((_, rest)) = line.split_once('{') else {
+        return Vec::new();
+    };
+    let mut labels = Vec::new();
+    let mut chars = rest.chars();
+    loop {
+        let key: String = chars.by_ref().take_while(|c| *c != '=').collect();
+        if key.is_empty() || key.starts_with('}') || chars.next() != Some('"') {
+            return labels;
+        }
+        labels.push((key, quoted(&mut chars)));
+        if chars.next() != Some(',') {
+            return labels;
+        }
+    }
+}
+
+/// The rest of a quoted label value, after its opening quote.
+fn quoted(chars: &mut std::str::Chars<'_>) -> String {
+    let mut value = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => value.extend(chars.next()),
+            '"' => break,
+            c => value.push(c),
+        }
+    }
+    value
+}
+
+/// The contract metric a series belongs to: its name, or a histogram's or summary's
+/// `_bucket`, `_sum` or `_count` series.
+fn contract_metric<'a>(series: &str, metrics: &'a [Metric]) -> Option<&'a Metric> {
+    metrics.iter().find(|m| m.name == series).or_else(|| {
+        let base = ["_bucket", "_sum", "_count"]
+            .iter()
+            .find_map(|suffix| series.strip_suffix(suffix))?;
+        metrics.iter().find(|m| m.name == base)
+    })
+}
+
+/// Every contract series of a scrape: its metric and its labels.
+fn contract_series<'a>(
+    text: &str,
+    metrics: &'a [Metric],
+) -> Vec<(&'a Metric, Vec<(String, String)>)> {
+    text.lines()
+        .filter(|l| l.starts_with("rustdrive_"))
+        .filter_map(|l| {
+            let name = l.split(['{', ' ']).next()?;
+            Some((contract_metric(name, metrics)?, series_labels(l)))
+        })
+        .collect()
+}
+
+/// Every label a scrape shows on a contract metric is in the contract (or `le`/`quantile`),
+/// and none names a tenant.
+fn assert_labels_in_contract(text: &str) {
+    let metrics = contract();
+    for (metric, labels) in contract_series(text, &metrics) {
+        for (label, _) in labels {
+            assert!(
+                !TENANT_LABELS.contains(&label.as_str()),
+                "{} has a tenant label '{label}'",
+                metric.name
+            );
+            assert!(
+                metric.labels.contains(&label) || label == "le" || label == "quantile",
+                "{} exposes label '{label}', not in the contract's {:?}",
+                metric.name,
+                metric.labels
+            );
+        }
+    }
+}
+
+/// The shards each exposed contract metric with a `shard` label has series for, by name.
+fn shards_by_metric(text: &str) -> BTreeMap<String, BTreeSet<String>> {
+    let metrics = contract();
+    let mut shards: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (metric, labels) in contract_series(text, &metrics) {
+        if !metric.labels.iter().any(|l| l == "shard") {
+            continue;
+        }
+        let entry = shards.entry(metric.name.clone()).or_default();
+        entry.extend(
+            labels
+                .into_iter()
+                .filter(|(k, _)| k == "shard")
+                .map(|(_, v)| v),
+        );
+    }
+    shards
+}
+
+/// The `shard` values of the series of `name` in a scrape, whatever the contract lists.
+fn shards_of(text: &str, name: &str) -> BTreeSet<String> {
+    text.lines()
+        .filter(|l| l.split(['{', ' ']).next() == Some(name))
+        .flat_map(series_labels)
+        .filter(|(k, _)| k == "shard")
+        .map(|(_, v)| v)
         .collect()
 }
 
@@ -110,6 +280,118 @@ fn the_contract_names_this_streams_metrics() {
         assert!(names.contains(name), "{name} in {names:?}");
     }
     assert!(!names.contains("rustdrive_hook_runs_total"), "conditional");
+}
+
+/// Decision T22's series, with the labels the dashboards and alerts read.
+#[test]
+fn the_contract_lists_the_phase_8_series_without_a_tenant_label() {
+    let metrics = contract();
+    let labels = |name: &str| {
+        metrics
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap_or_else(|| panic!("{name} is not in the contract"))
+            .labels
+            .clone()
+    };
+    assert_eq!(labels("rustdrive_shard_ready"), ["shard"]);
+    assert_eq!(labels("rustdrive_tenant_moves"), ["state"]);
+    assert_eq!(labels("rustdrive_tenant_move_step_seconds"), ["step"]);
+    assert_eq!(labels("rustdrive_routing_cache_requests_total"), ["result"]);
+    for name in [
+        "rustdrive_catalog_ready",
+        "rustdrive_routing_retries_total",
+        "rustdrive_tenant_fenced_seconds",
+    ] {
+        assert!(labels(name).is_empty(), "{name}");
+    }
+    for metric in &metrics {
+        for label in &metric.labels {
+            assert!(!TENANT_LABELS.contains(&label.as_str()), "{}", metric.name);
+        }
+    }
+}
+
+#[test]
+fn shard_conditions_count_only_on_a_sharded_node_once_emitted() {
+    let metric = |condition: Option<&str>| Metric {
+        condition: condition.map(str::to_owned),
+        ..Metric::default()
+    };
+    assert!(metric(None).required(false));
+    let emitted = metric(Some("shards are configured"));
+    assert!(emitted.required(true) && !emitted.required(false));
+    let pending = metric(Some(
+        "shards are configured (emitted once the owning phase-8 stream lands)",
+    ));
+    assert!(!pending.required(true));
+    assert!(!metric(Some("hooks.endpoint is set")).required(true));
+}
+
+#[test]
+fn series_labels_are_parsed_whatever_their_values() {
+    let line = r#"rustdrive_http_requests_total{role="api",route="/v1/files/{fileId}",method="GET",status_class="2xx"} 3"#;
+    let labels = series_labels(line);
+    assert_eq!(labels.len(), 4, "{labels:?}");
+    assert_eq!(labels[1], ("route".into(), "/v1/files/{fileId}".into()));
+    let escaped = series_labels(r#"rustdrive_ready{dependency="a\"b,c",shard="s1"} 1"#);
+    assert_eq!(
+        escaped,
+        [
+            ("dependency".into(), "a\"b,c".into()),
+            ("shard".into(), "s1".into())
+        ]
+    );
+    assert_eq!(series_labels("rustdrive_sse_streams 0").len(), 0);
+    assert_eq!(series_labels("rustdrive_sse_streams{} 0").len(), 0);
+}
+
+#[test]
+fn shard_series_are_grouped_by_metric() {
+    let text = "rustdrive_shard_ready{shard=\"s0\"} 1\nrustdrive_shard_ready{shard=\"s1\"} 0\n\
+                rustdrive_jobs_ready{kind=\"a\"} 0\n";
+    let shards = shards_by_metric(text);
+    assert_eq!(shards.len(), 1, "{shards:?}");
+    assert_eq!(
+        shards["rustdrive_shard_ready"],
+        ["s0", "s1"].map(str::to_owned).into()
+    );
+}
+
+#[test]
+fn the_pinned_t22_series_are_in_the_contract() {
+    let names: BTreeSet<String> = contract().into_iter().map(|m| m.name).collect();
+    for name in SHARD_LABELLED {
+        assert!(names.contains(name), "{name} is not in the contract");
+    }
+}
+
+#[test]
+fn shards_of_reads_one_metric_whatever_its_contract_labels() {
+    let text = "rustdrive_db_pool_connections{pool=\"primary\",state=\"idle\",shard=\"s0\"} 2\n\
+                rustdrive_db_pool_connections{pool=\"primary\",state=\"idle\",shard=\"s1\"} 2\n\
+                rustdrive_db_pool_connections_other{shard=\"s2\"} 1\n\
+                rustdrive_jobs_ready{kind=\"a\"} 0\n";
+    assert_eq!(
+        shards_of(text, "rustdrive_db_pool_connections"),
+        ["s0", "s1"].map(str::to_owned).into()
+    );
+    assert!(shards_of(text, "rustdrive_jobs_ready").is_empty());
+}
+
+#[test]
+fn an_unlisted_or_tenant_label_fails_the_scrape_check() {
+    assert_labels_in_contract(
+        "rustdrive_jobs_ready{kind=\"trash.purge\"} 0\n\
+         rustdrive_tenant_move_step_seconds_bucket{step=\"copying\",le=\"60\"} 1\n",
+    );
+    for bad in [
+        "rustdrive_jobs_ready{kind=\"a\",colour=\"b\"} 0\n",
+        "rustdrive_routing_retries_total{tenant=\"t\"} 1\n",
+    ] {
+        let caught = std::panic::catch_unwind(|| assert_labels_in_contract(bad));
+        assert!(caught.is_err(), "{bad}");
+    }
 }
 
 /// A cluster on the test services, with an issuer and a member token; `None` without them.
@@ -264,6 +546,85 @@ async fn an_api_worker_node_exposes_every_contract_metric_of_its_roles() {
         "requests are labelled by route template"
     );
     assert!(!held(&text).is_empty(), "the worker reports its singletons");
+    assert_labels_in_contract(&text);
+}
+
+/// The scrape of an `api,worker` node configured with shards `s0` and `s1` (two databases, the
+/// catalog in `s0`'s; with `replicas`, each shard its own database as its replica) after one
+/// read; `None` without the test services.
+async fn two_shard_scrape(replicas: bool) -> Option<String> {
+    let mut env = Env::new().await?;
+    let admin = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").unwrap();
+    let s1 = TestDatabase::new(&admin);
+    let s0 = env.cluster.database_url().to_owned();
+    env.cluster.set("RUSTDRIVE_DATABASE__URL", &s1.url);
+    let migrate = env.cluster.run(&["migrate"]);
+    assert!(migrate.status.success(), "migrate s1: {migrate:?}");
+    env.cluster.unset("RUSTDRIVE_DATABASE__URL");
+    for (shard, url) in [("S0", s0.as_str()), ("S1", s1.url.as_str())] {
+        env.cluster
+            .set(&format!("RUSTDRIVE_DATABASE__SHARDS__{shard}__URL"), url);
+        if replicas {
+            env.cluster.set(
+                &format!("RUSTDRIVE_DATABASE__SHARDS__{shard}__REPLICA_URL"),
+                url,
+            );
+        }
+    }
+    // Registers both shards in the catalog, where placement picks a new tenant's shard.
+    let init = env.cluster.run(&["admin", "catalog", "init"]);
+    assert!(init.status.success(), "catalog init: {init:?}");
+
+    let node = env.cluster.start("api,worker").await;
+    env.client(&node)
+        .list_drives(&PageQuery::default())
+        .await
+        .unwrap();
+    let text = node.scrape().await;
+    drop(node);
+    drop(s1);
+    Some(text)
+}
+
+/// Phase 8 (T22): a node configured with shards `s0` and `s1` exposes every phase-8 series its
+/// owner stream emits, one series per shard of every contract metric with a `shard` label, and
+/// no label outside the contract. The pinned T22 set is checked by the ignored test below.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_two_shard_api_worker_node_exposes_the_phase_8_series_per_shard() {
+    let Some(text) = two_shard_scrape(false).await else {
+        return;
+    };
+    let missing: Vec<_> = expected_for(&["api", "worker"], true)
+        .difference(&exposed(&text))
+        .cloned()
+        .collect();
+    assert!(missing.is_empty(), "missing {missing:?} in\n{text}");
+    assert_labels_in_contract(&text);
+    let both: BTreeSet<String> = ["s0", "s1"].map(str::to_owned).into();
+    for (name, shards) in shards_by_metric(&text) {
+        assert_eq!(shards, both, "{name} needs one series per shard in\n{text}");
+    }
+}
+
+/// Phase 8 (T22, spec scenario "Shard label on pool metrics"): the pinned series carry one
+/// series per shard, whatever the contract says. Ignored until their streams label them; the
+/// contract side of the same list is tracked by `scripts/test_check_metrics_contract.py`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "until W2-GATE and W2-RUNTIME emit per-shard pool, job, singleton and replica series"]
+async fn a_two_shard_node_labels_every_t22_series_per_shard() {
+    let Some(text) = two_shard_scrape(true).await else {
+        return;
+    };
+    let both: BTreeSet<String> = ["s0", "s1"].map(str::to_owned).into();
+    let wrong: Vec<_> = SHARD_LABELLED
+        .iter()
+        .map(|name| (name, shards_of(&text, name)))
+        .filter(|(_, shards)| *shards != both)
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "need series for s0 and s1: {wrong:?} in\n{text}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

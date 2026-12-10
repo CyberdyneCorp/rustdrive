@@ -2,7 +2,6 @@
 //! listing, changing, closing and deleting need to be the creator or hold `manage` on it.
 //! The rules live in `rustdrive_application::usecases::file_requests`.
 
-use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::file_requests::{
     CreateFileRequestRequest, CreatedFileRequest, FileRequest, FileRequestList,
@@ -16,7 +15,6 @@ use rustdrive_domain::{self as domain, FileRequestId, NodeId, UploadLimits};
 
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// Items per page when the client does not say.
 const DEFAULT_PAGE_SIZE: u16 = 100;
@@ -35,20 +33,19 @@ const DEFAULT_PAGE_SIZE: u16 = 100;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn list_file_requests(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     tokens: PageTokens,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<FileRequestList>> {
     let binding = QueryBinding::new("folders.requests.list").param("folderId", &id.to_string());
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let limit = query.page_size.unwrap_or(DEFAULT_PAGE_SIZE);
     let page = match tokens.verify_opt(ctx.tenant, &binding, query.page_token.as_deref(), now)? {
         Some(cursor) => PageRequest::after(cursor, limit),
         None => PageRequest::first(limit),
     };
-    let found = uc::list_requests(&app.services, &ctx, NodeId::from_uuid(id), &page).await?;
+    let found = uc::list_requests(&services, &ctx, NodeId::from_uuid(id), &page).await?;
     Ok(Json(FileRequestList {
         next_page_token: found
             .next
@@ -74,8 +71,7 @@ pub(crate) async fn list_file_requests(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn create_file_request(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(body): ApiJson<CreateFileRequestRequest>,
 ) -> ApiResult<(StatusCode, Json<CreatedFileRequest>)> {
@@ -96,7 +92,7 @@ pub(crate) async fn create_file_request(
         request,
         url,
         token,
-    } = uc::create_request(&app.services, &ctx, cmd).await?;
+    } = uc::create_request(&services, &ctx, cmd).await?;
     let created = CreatedFileRequest {
         request: request_dto(request),
         url,
@@ -120,8 +116,7 @@ pub(crate) async fn create_file_request(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn update_file_request(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
     ApiJson(body): ApiJson<UpdateFileRequestRequest>,
 ) -> ApiResult<Json<FileRequest>> {
@@ -137,7 +132,7 @@ pub(crate) async fn update_file_request(
         closed: body.closed,
     };
     let id = FileRequestId::from_uuid(id);
-    let request = uc::update_request(&app.services, &ctx, id, changes).await?;
+    let request = uc::update_request(&services, &ctx, id, changes).await?;
     Ok(Json(request_dto(request)))
 }
 
@@ -155,11 +150,10 @@ pub(crate) async fn update_file_request(
     security(("bearer" = ["rustdrive:write"])),
 )]
 pub(crate) async fn delete_file_request(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Write>,
+    RequireScope { ctx, services, .. }: RequireScope<Write>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<StatusCode> {
-    uc::delete_request(&app.services, &ctx, FileRequestId::from_uuid(id)).await?;
+    uc::delete_request(&services, &ctx, FileRequestId::from_uuid(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

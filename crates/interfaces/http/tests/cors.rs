@@ -11,6 +11,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode};
 use rustdrive_application::fakes::{FakeAuthenticator, FakeWorld};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_http::{ApiState, AppState, cors, router};
 use tower::ServiceExt;
 
@@ -28,7 +29,7 @@ fn app(origins: &[&str]) -> axum::Router {
     };
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(world.services),
+        router: Arc::new(TenantRouter::single(world.services)),
     };
     let origins: Vec<_> = origins
         .iter()

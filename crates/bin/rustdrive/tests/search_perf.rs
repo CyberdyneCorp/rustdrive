@@ -67,6 +67,7 @@ use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::{
     Decision, IdGen, LookupPage, RebacError, RebacPort, ResourcePage,
 };
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::{RequestContext, Services, Settings, UnitOfWork};
 use rustdrive_auth_pyloros::{PylorosRebac, PylorosRebacConfig};
@@ -352,6 +353,7 @@ fn services(db: &Database, graph: Arc<dyn RebacPort>) -> Services {
         rate_limiter: Arc::new(PgRateLimiter::new(db)),
         search: Arc::new(PgSearchIndex::new(db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: Settings::default(),
     }
 }
@@ -475,7 +477,7 @@ fn app(services: &Services, broad: RequestContext, narrow: RequestContext) -> ax
         },
         AppState {
             auth: Arc::new(auth),
-            services: Arc::new(services.clone()),
+            router: Arc::new(TenantRouter::single(services.clone())),
         },
     )
 }

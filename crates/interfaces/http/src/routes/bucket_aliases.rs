@@ -3,7 +3,6 @@
 //! and a valid bucket name that is no drive slug and no other alias (409 `name_conflict`).
 //! Every operation writes `authz.denied` when the role is missing (403 `forbidden`).
 
-use axum::extract::State;
 use rustdrive_api_types::PageQuery;
 use rustdrive_api_types::bucket_aliases::{BucketAlias, BucketAliasList, CreateBucketAliasRequest};
 use rustdrive_application::usecases::bucket_aliases as uc;
@@ -12,7 +11,6 @@ use rustdrive_domain::{self as domain, NodeId};
 use super::permissions::page_request;
 use super::prelude::*;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// The tenant's bucket aliases, by name.
 #[utoipa::path(
@@ -28,15 +26,14 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn list_bucket_aliases(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<BucketAliasList>> {
     let binding = QueryBinding::new("bucket_aliases.list");
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
-    let aliases = uc::list_bucket_aliases(&app.services, &ctx, &page).await?;
+    let aliases = uc::list_bucket_aliases(&services, &ctx, &page).await?;
     Ok(Json(BucketAliasList {
         next_page_token: aliases
             .next
@@ -60,12 +57,11 @@ pub(crate) async fn list_bucket_aliases(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn create_bucket_alias(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin>,
     ApiJson(body): ApiJson<CreateBucketAliasRequest>,
 ) -> ApiResult<(StatusCode, Json<BucketAlias>)> {
     let folder = NodeId::from_uuid(body.folder_id);
-    let alias = uc::create_bucket_alias(&app.services, &ctx, &body.name, folder).await?;
+    let alias = uc::create_bucket_alias(&services, &ctx, &body.name, folder).await?;
     Ok((StatusCode::CREATED, Json(alias_dto(alias))))
 }
 
@@ -83,11 +79,10 @@ pub(crate) async fn create_bucket_alias(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn delete_bucket_alias(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin>,
     ApiPath(name): ApiPath<String>,
 ) -> ApiResult<StatusCode> {
-    uc::delete_bucket_alias(&app.services, &ctx, &name).await?;
+    uc::delete_bucket_alias(&services, &ctx, &name).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

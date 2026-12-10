@@ -54,8 +54,8 @@ impl QuarantineSweep {
         self
     }
 
-    /// Deletes one stale node, unless its scan settled it meanwhile. Returns whether it
-    /// deleted anything.
+    /// Deletes one stale node, unless its scan settled it meanwhile or the shard no longer
+    /// holds its tenant `active` (phase 8, T5). Returns whether it deleted anything.
     async fn sweep_one(
         &self,
         tenant: TenantId,
@@ -63,6 +63,9 @@ impl QuarantineSweep {
         cutoff: Timestamp,
     ) -> Result<bool, AppError> {
         let mut tx = self.uow.begin().await?;
+        if !tx.gate_tenant(tenant, false).await? {
+            return Ok(false);
+        }
         let node = tx.tree().get_quarantined_for_update(tenant, id).await?;
         let Some(node) = node.filter(|n| n.created_at < cutoff) else {
             return Ok(false);

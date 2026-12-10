@@ -1,4 +1,5 @@
-//! The worker role's job runner, handler registry and singleton lock.
+//! The worker role's job runner, handler registry and singleton lock, built once per served
+//! shard (phase 8, T11; `crate::worker::ShardRuntime`).
 //!
 //! Streams that add a job kind or a singleton task register it in [`register`], one line each:
 //! `registry.register(Arc::new(PurgeHandler::new(..)), 1)?;` or
@@ -21,9 +22,10 @@ use rustdrive_application::usecases::upload::UploadExpiry;
 use rustdrive_application::usecases::dav_locks::LockSweep;
 use rustdrive_application::usecases::s3_multipart::MultipartExpiry;
 use rustdrive_postgres::{Database, DbSettings, PgSingletonLock};
+use secrecy::ExposeSecret;
 
 use crate::admin;
-use crate::config::{Config, JobsConfig};
+use crate::config::{Config, JobsConfig, ShardConnection};
 use crate::worker::LoopSettings;
 
 /// Every job kind and singleton task this build runs, with the configured limits.
@@ -143,31 +145,43 @@ pub fn export_metrics(runner: &JobRunner, db: &Database) {
 /// (held by the node that leads it) and one spare.
 pub const LOCK_HEADROOM: usize = 2;
 
-/// Singleton locks on their own pool of `database.lock_connections` (phase 7, S3c): each lock a
-/// node leads keeps one of its connections, so leading never takes a job slot's or a request's
-/// connection, and job slots never delay a takeover. Refuses a pool too small to lead all
-/// `singletons` at once plus [`LOCK_HEADROOM`]: a starved lock shows only as tick warnings.
+/// `shard`'s singleton locks, on a pool of its own of `lock_connections` (phase 7, S3c): each
+/// lock a node leads keeps one of its connections, so leading never takes a job slot's or a
+/// request's connection, and job slots never delay a takeover. The locks live in the shard's
+/// database, so each shard elects its own holders under the same names (phase 8, T11).
+/// Refuses a pool too small to lead all `singletons` at once plus [`LOCK_HEADROOM`]: a starved
+/// lock shows only as tick warnings. Returns the pool too, for its metrics.
 pub fn singleton_lock(
     config: &Config,
+    shard: &ShardConnection,
     singletons: usize,
-) -> anyhow::Result<Arc<dyn SingletonLock>> {
-    let size = config.database.lock_connections;
+) -> anyhow::Result<(Arc<dyn SingletonLock>, Database)> {
+    let size = shard.lock_connections;
     let needed = singletons + LOCK_HEADROOM;
     if usize::try_from(size).is_ok_and(|size| size < needed) {
+        let key = shard_key(config, shard, "lock_connections");
         anyhow::bail!(
-            "database.lock_connections = {size} is below the {singletons} registered singletons \
-             plus {LOCK_HEADROOM}; set it to at least {needed}"
+            "{key} = {size} is below the {singletons} registered singletons plus \
+             {LOCK_HEADROOM}; set it to at least {needed}"
         );
     }
-    let url = config
-        .database_url()
-        .ok_or_else(|| anyhow::anyhow!("database.url is not set"))?;
     let pool = Database::connect_lazy(&DbSettings {
-        url: url.to_owned(),
+        url: shard.url.expose_secret().to_owned(),
         max_connections: size,
-    })?;
-    super::postgres::export_pool_metrics(&pool, "lock");
-    Ok(Arc::new(PgSingletonLock::with_pool(pool.pool().clone())))
+    })?
+    .labelled(shard.id.clone());
+    let lock = Arc::new(PgSingletonLock::with_pool(pool.pool().clone()));
+    Ok((lock, pool))
+}
+
+/// The key of `field` of `shard`'s settings, for messages: `database.<field>` in the
+/// single-database form, else `database.shards.<id>.<field>`.
+fn shard_key(config: &Config, shard: &ShardConnection, field: &str) -> String {
+    if config.database.uses_shards() {
+        format!("database.shards.{}.{field}", shard.id)
+    } else {
+        format!("database.{field}")
+    }
 }
 
 pub fn loop_settings(config: &Config) -> LoopSettings {
@@ -322,14 +336,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn the_lock_pool_needs_the_database_url() {
-        let err = singleton_lock(&Config::default(), 1).err().unwrap();
-        assert!(err.to_string().contains("database.url"), "{err}");
-        let mut config = worker_config();
-        config.database.url = Some("postgres://127.0.0.1:1/unused".to_owned().into());
-        config.database.lock_connections = 3;
-        singleton_lock(&config, 1).unwrap();
+    /// Each shard of `config`, by ID.
+    fn shards(config: &Config) -> Vec<ShardConnection> {
+        config
+            .database
+            .shard_connections()
+            .unwrap()
+            .into_values()
+            .collect()
     }
 
     /// A lock pool smaller than the registered singletons would leave some of them starved
@@ -339,10 +353,81 @@ mod tests {
         let mut config = worker_config();
         config.database.url = Some("postgres://127.0.0.1:1/unused".to_owned().into());
         config.database.lock_connections = 18;
-        let err = singleton_lock(&config, 17).err().unwrap().to_string();
+        let shard = &shards(&config)[0];
+        let err = singleton_lock(&config, shard, 17)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(err.contains("database.lock_connections = 18"), "{err}");
         assert!(err.contains("at least 19"), "{err}");
-        singleton_lock(&config, 16).unwrap();
+        singleton_lock(&config, shard, 16).unwrap();
+    }
+
+    /// In the shard form each shard's lock pool is its own `lock_connections`, checked per
+    /// shard (the connection budget is shards x (`max_connections` + `lock_connections`)).
+    #[tokio::test]
+    async fn each_shards_lock_pool_is_sized_by_its_own_setting() {
+        use crate::config::ShardConfig;
+        let mut config = worker_config();
+        config.database.url = None;
+        for (id, size) in [("s0", 5), ("s1", 40)] {
+            let shard = ShardConfig {
+                url: Some(format!("postgres://127.0.0.1:1/{id}").into()),
+                lock_connections: size,
+                ..ShardConfig::default()
+            };
+            config.database.shards.insert(id.into(), shard);
+        }
+        let [s0, s1] = <[ShardConnection; 2]>::try_from(shards(&config)).unwrap();
+        let err = singleton_lock(&config, &s0, 4).err().unwrap().to_string();
+        assert!(
+            err.contains("database.shards.s0.lock_connections = 5"),
+            "{err}"
+        );
+        singleton_lock(&config, &s0, 3).unwrap();
+        singleton_lock(&config, &s1, 4).unwrap();
+    }
+
+    /// Phase 8 (W2-RESIDENCY): the residency sweep (`postgres/tests/residency_sweep.rs`) runs
+    /// every singleton and claims every kind against a tenant this shard does not hold (or
+    /// holds fenced). A singleton or kind registered without being listed there fails here, so
+    /// none escapes the sweep. Registration depends on two settings only (a `ReBAC` graph adds
+    /// the outbox relay, Arweave its reconcile and real handlers); every combination is built,
+    /// and their union must be the list.
+    #[tokio::test]
+    async fn every_singleton_and_kind_is_in_the_residency_sweep() {
+        use std::collections::BTreeSet;
+
+        let swept = include_str!("../../../../adapters/postgres/tests/residency_sweep.txt");
+        let listed = |what: &str| -> BTreeSet<String> {
+            swept
+                .lines()
+                .filter_map(|line| line.strip_prefix(what))
+                .map(|name| name.trim().to_owned())
+                .collect()
+        };
+        let db = Database::connect_lazy(&rustdrive_postgres::DbSettings {
+            url: "postgres://127.0.0.1:1/unused".into(),
+            max_connections: 1,
+        })
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut singletons, mut kinds) = (BTreeSet::new(), BTreeSet::new());
+        for (rebac, arweave) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut config = if arweave {
+                crate::wiring::publishing::direct_worker_config(Some(dir.path()))
+            } else {
+                worker_config()
+            };
+            if rebac {
+                config.authz = rebac_worker_config().authz;
+            }
+            let registry = registry(&config, &db).unwrap();
+            singletons.extend(registry.singletons().iter().map(|t| t.name().to_owned()));
+            kinds.extend(registry.limits().into_iter().map(|l| l.kind));
+        }
+        assert_eq!(singletons, listed("singleton "), "singletons");
+        assert_eq!(kinds, listed("kind "), "job kinds");
     }
 
     /// A worker with the Pyloros backend; nothing connects to it while registering.

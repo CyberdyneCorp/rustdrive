@@ -4,7 +4,6 @@
 //! `invalid_component`, or 503 without a hooks role); a test writes only its run rows.
 
 use axum::body::{Body, Bytes};
-use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::http::header::CONTENT_LENGTH;
 use futures::TryStreamExt;
@@ -26,7 +25,6 @@ use super::permissions::page_request;
 use super::prelude::*;
 use crate::auth::AdminHooks;
 use crate::conventions::{PageTokens, QueryBinding};
-use crate::state::AppState;
 
 /// Upload the next version of a component; the hooks role validates it first.
 #[utoipa::path(
@@ -45,15 +43,14 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn upload_hook_component(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin, AdminHooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin, AdminHooks>,
     ApiQuery(query): ApiQuery<UploadHookQuery>,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<(StatusCode, Json<HookComponent>)> {
-    let max = app.services.settings.hooks.max_component_bytes;
+    let max = services.settings.hooks.max_component_bytes;
     let wasm = read_capped(&headers, body, max, "a hook component").await?;
-    let stored = uc::upload_component(&app.services, &ctx, &query.name, wasm).await?;
+    let stored = uc::upload_component(&services, &ctx, &query.name, wasm).await?;
     Ok((StatusCode::CREATED, Json(component_dto(stored))))
 }
 
@@ -71,15 +68,14 @@ pub(crate) async fn upload_hook_component(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn list_hook_components(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin, AdminHooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin, AdminHooks>,
     tokens: PageTokens,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<HookComponentList>> {
     let binding = QueryBinding::new("hooks.list");
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
-    let components = uc::list_components(&app.services, &ctx, &page).await?;
+    let components = uc::list_components(&services, &ctx, &page).await?;
     Ok(Json(HookComponentList {
         next_page_token: components
             .next
@@ -103,12 +99,11 @@ pub(crate) async fn list_hook_components(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn get_hook_component(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin, AdminHooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin, AdminHooks>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Json<HookComponent>> {
     let id = HookComponentId::from_uuid(id);
-    let component = uc::get_component(&app.services, &ctx, id).await?;
+    let component = uc::get_component(&services, &ctx, id).await?;
     Ok(Json(component_dto(component)))
 }
 
@@ -127,14 +122,13 @@ pub(crate) async fn get_hook_component(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn test_hook_component(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin, AdminHooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin, AdminHooks>,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<TestHookQuery>,
     headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Json<HookTestResult>> {
-    let max = app.services.settings.simple_upload_max_bytes;
+    let max = services.settings.simple_upload_max_bytes;
     let data = read_capped(&headers, body, max, "a test sample").await?;
     let sample = TestSample {
         name: query.name,
@@ -142,7 +136,7 @@ pub(crate) async fn test_hook_component(
         data,
     };
     let id = HookComponentId::from_uuid(id);
-    let result = test_component(&app.services, &ctx, id, sample).await?;
+    let result = test_component(&services, &ctx, id, sample).await?;
     Ok(Json(test_dto(result)))
 }
 
@@ -160,17 +154,16 @@ pub(crate) async fn test_hook_component(
     security(("bearer" = ["rustdrive:admin"])),
 )]
 pub(crate) async fn list_hook_runs(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Admin, AdminHooks>,
+    RequireScope { ctx, services, .. }: RequireScope<Admin, AdminHooks>,
     tokens: PageTokens,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<PageQuery>,
 ) -> ApiResult<Json<HookRunList>> {
     let binding = QueryBinding::new("hooks.runs").param("id", &id.to_string());
-    let now = app.services.clock.now();
+    let now = services.clock.now();
     let page = page_request(&tokens, &ctx, &binding, query, now)?;
     let id = HookComponentId::from_uuid(id);
-    let runs = list_runs(&app.services, &ctx, id, &page).await?;
+    let runs = list_runs(&services, &ctx, id, &page).await?;
     Ok(Json(HookRunList {
         next_page_token: runs
             .next

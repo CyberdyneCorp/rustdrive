@@ -180,6 +180,35 @@ describe('ConsistencyToken', () => {
 		respond('2/0');
 		expect(token.current).toBe('2/0');
 	});
+
+	it('echoes the epoch form and lets a later placement win whatever its position', () => {
+		const token = new ConsistencyToken();
+		const respond = (value: string) =>
+			token.observe(new Response(null, { headers: { [CONSISTENCY_HEADER]: value } }));
+		// A phase-7 token (no epoch) is epoch 1.
+		respond('16/B374D848');
+		expect(token.current).toBe('16/B374D848');
+		respond('e1:16/B374D849');
+		expect(token.current).toBe('e1:16/B374D849');
+		// After a move the new shard's positions may be lower; the later epoch still wins.
+		respond('e2:0/5');
+		expect(token.current).toBe('e2:0/5');
+		respond('e1:FFFFFFFF/FFFFFFFF');
+		respond('FFFFFFFF/FFFFFFFF');
+		expect(token.current).toBe('e2:0/5');
+		respond('e2:0/6');
+		expect(token.current).toBe('e2:0/6');
+	});
+
+	it('ignores malformed tokens', () => {
+		const token = new ConsistencyToken();
+		for (const bad of ['e0:0/1', 'e01:0/1', 'e:0/1', '2:0/1', 'e1:', 'e1:e1:0/1', 'e9223372036854775808:0/1', 'E2:0/1']) {
+			token.offer(bad);
+		}
+		expect(token.current).toBeNull();
+		token.offer('e9223372036854775807:0/1');
+		expect(token.current).toBe('e9223372036854775807:0/1');
+	});
 });
 
 describe('apiUrl', () => {

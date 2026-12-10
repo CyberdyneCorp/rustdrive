@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.id FROM tenants t\n               LEFT JOIN rebac_backfill_progress p ON p.tenant_id = t.id AND p.step = $1\n               WHERE p.done IS NOT TRUE\n                 AND t.id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')\n               ORDER BY t.id LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "tenants",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ce7bc952e18cd66924b87192320892cd82e2fbae46ed41b51e48df5ef19b131b"
+}

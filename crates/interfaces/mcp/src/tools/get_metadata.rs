@@ -7,11 +7,11 @@ use rustdrive_domain::{MetadataEntry, NodeId};
 use serde_json::{Map, Value, json};
 
 use super::{ToolResult, app_error};
-use crate::McpState;
+use crate::Routed;
 use crate::inputs::GetMetadataInput;
 
 pub(super) async fn run(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     input: GetMetadataInput,
 ) -> ToolResult {

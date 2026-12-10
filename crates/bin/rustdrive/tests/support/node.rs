@@ -122,6 +122,12 @@ impl Cluster {
         self.env.push((key.to_owned(), value.to_owned()));
     }
 
+    /// Removes `key` for every node started afterwards (to configure shards instead of
+    /// `database.url`, say).
+    pub fn unset(&mut self, key: &str) {
+        self.env.retain(|(k, _)| k != key);
+    }
+
     /// Starts a node with `roles` and waits until it is ready.
     pub async fn start(&self, roles: &str) -> Node {
         let port = free_port();
@@ -340,14 +346,17 @@ impl Node {
         let start = Instant::now();
         let url = format!("{}/readyz", self.url());
         loop {
-            if let Ok(response) = reqwest::get(&url).await
-                && response.status().is_success()
-            {
-                return;
-            }
+            let last = match reqwest::get(&url).await {
+                Ok(response) if response.status().is_success() => return,
+                Ok(response) => {
+                    let status = response.status();
+                    format!("{status}: {}", response.text().await.unwrap_or_default())
+                }
+                Err(error) => error.to_string(),
+            };
             assert!(
                 start.elapsed() < Duration::from_secs(30),
-                "node on port {} never became ready",
+                "node on port {} never became ready; last /readyz: {last}",
                 self.port
             );
             tokio::time::sleep(Duration::from_millis(200)).await;

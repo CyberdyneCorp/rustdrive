@@ -1,4 +1,4 @@
-//! The phase-6 exit gate (openspec/changes/phase-6-decentralized-publishing, tasks 2.6, 3.4,
+//! The phase-6 exit gate (openspec/changes/archive/2026-12-09-phase-6-decentralized-publishing, tasks 2.6, 3.4,
 //! 4.3, 5.4, 5.5, 5.9, 7.1, 7.2 and 7.5): the publishing use cases against the real Kubo,
 //! IPFS Cluster and arlocal, and `serve --role api,worker` plus `serve --role sites` end to end.
 //!

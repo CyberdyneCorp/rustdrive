@@ -14,6 +14,7 @@ use rustdrive_application::UnitOfWork;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeSingletonLock, FakeWorld};
 use rustdrive_application::jobs::SingletonTask;
 use rustdrive_application::ports::SingletonLock;
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_application::usecases::changes::purge::{EventPurge, GRACE};
 use rustdrive_domain::{EventKind, NewEvent, Node, Scope, SubjectId};
 use rustdrive_http::{ApiState, AppState, PageTokens, router_with_page_tokens};
@@ -55,7 +56,7 @@ fn app(world: &FakeWorld, retention: Duration) -> axum::Router {
     services.settings.event_retention = retention;
     let state = AppState {
         auth: Arc::new(auth),
-        services: Arc::new(services),
+        router: Arc::new(TenantRouter::single(services)),
     };
     router_with_page_tokens(health, state, PageTokens::new(b"changes-test-key"))
 }

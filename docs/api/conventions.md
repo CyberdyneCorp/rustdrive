@@ -18,6 +18,19 @@ Some codes add one member to the problem:
 
 `locked` (423) has no extra member: another user holds a WebDAV lock on the node, and REST writes honor it until it is released or expires.
 
+### Retryable 503s
+
+These are temporary: retry the same request after `Retry-After` seconds. None of them is a denial, and none says anything about other organizations or where data is stored.
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `unavailable` | 503 | A dependency (the database, blob storage, the authorization service) is temporarily unavailable |
+| `role_claims_missing` | 503 | The token carries no role claims; refresh it and retry |
+| `tenant_moving` | 503, `Retry-After: 5` | The organization's data is being moved to another database and its writes are paused (phase 8). Reads keep working; the refused write did nothing. Moves are rare, operator-started and bounded (`move.max_fenced_seconds`) |
+| `shard_unavailable` | 503, `Retry-After: 5` | The database that holds the organization's data is down or not ready (phase 8). Other organizations are unaffected; the request did nothing |
+
+The S3 gateway answers all of them as `503 ServiceUnavailable` and WebDAV as `503` with `Retry-After`; MCP tools return a tool error with the code and `retryAfterSeconds`.
+
 ## Pagination
 
 List endpoints take `pageSize` (1 to 1000, default 100) and `pageToken`, and return `nextPageToken` until the last page. A listing filtered by access can return fewer than `pageSize` items, or none, with a `nextPageToken` ([authz.md](../authz.md#listings)): only a missing `nextPageToken` ends it.
@@ -68,10 +81,11 @@ The handler runs to completion and its response is stored even if the client dis
 
 When the server reads some data from a read replica (`database.replica_url`, see [scaling](../ops/scaling.md#read-replicas)), it hands out `X-Rustdrive-Consistency` tokens so that clients see their own writes. Without a replica no token is sent, and none is needed.
 
-- A response to a request that wrote anything carries `X-Rustdrive-Consistency: <lsn>`, the primary's WAL position after the write, written as PostgreSQL writes it: two hexadecimal numbers of 1 to 8 digits separated by `/` (`16/B374D848`). Any method and status may carry it, including a `GET` that provisioned the caller's tenant, an error answer after a partial write, and a replayed `Idempotency-Key` request.
-- The change feed carries one too, though it writes nothing: `GET /v1/changes` and `GET /v1/changes/start-cursor` in the header, and the live stream (`GET /v1/changes/watch`), whose headers are sent before any change, as a comment line `: consistency <lsn>` before each batch of changes. A client that reloads a listing because the feed showed a change then sees that change. The web app and the Rust client's follower do this; a client that parses the stream itself should keep the comment's token like a header's.
-- Send the greatest token you have received in the same header on later requests. Compare tokens as `(high, low)` number pairs, not as strings; keep one per client or browser tab. The web app (`apiFetch`) and the Rust client crate do this for you.
-- A `GET` or `HEAD` with a token reads a replica that has caught up with it, or the primary once the server's wait (`database.replica_max_wait_ms`, 200 ms by default) has passed. Without a token it may read a replica that is a little behind (eventual consistency). A malformed token is ignored and the read goes to the primary.
+- A response to a request that wrote anything carries `X-Rustdrive-Consistency: e<epoch>:<lsn>` (`e1:16/B374D848`): the placement epoch of the caller's tenant, a decimal number from 1 that grows each time the tenant moves to another database shard, and the primary's WAL position after the write on that shard, written as PostgreSQL writes it: two hexadecimal numbers of 1 to 8 digits separated by `/`. Any method and status may carry it, including a `GET` that provisioned the caller's tenant, an error answer after a partial write, and a replayed `Idempotency-Key` request.
+- The change feed carries one too, though it writes nothing: `GET /v1/changes` and `GET /v1/changes/start-cursor` in the header, and the live stream (`GET /v1/changes/watch`), whose headers are sent before any change, as a comment line `: consistency <token>` (`: consistency e1:16/B374D848`) before each batch of changes. A client that reloads a listing because the feed showed a change then sees that change. The web app and the Rust client's follower do this; a client that parses the stream itself should keep the comment's token like a header's.
+- Send the latest token you have received, exactly as received, in the same header on later requests. Treat tokens as opaque; if you must order them, compare `(epoch, high, low)` as numbers, not as strings: a later epoch wins whatever its position, because positions of different shards do not compare. Keep one per client or browser tab. The web app (`apiFetch`) and the Rust client crate do this for you.
+- Tokens without an epoch (`16/B374D848`, the form servers sent before tenant sharding) are still accepted for one release and read as epoch 1, the epoch every tenant starts at: they keep working for a tenant that never moved.
+- A `GET` or `HEAD` with a token reads a replica that has caught up with it, or the primary once the server's wait (`database.replica_max_wait_ms`, 200 ms by default) has passed. Without a token it may read a replica that is a little behind (eventual consistency). A malformed token is ignored and the read goes to the primary, and so does a token whose epoch is not the tenant's current one (issued before the tenant moved, so its position is on another shard).
 - Only folder listings, single-file reads, the trash, shared-with-me and metadata reads use the replica; every other read, every write and every authorization decision use the primary. Without a token, these reads can be up to the replication lag old: a file just moved, renamed, trashed or unshared can still show as it was, while access to the folder or file asked for is always decided on the primary. An upload still waiting for its virus scan is never listed, on the replica either.
-- The token is not a credential and says nothing about who may read what. It is the database cluster's WAL position, shared by every tenant, so watching it grow tells a client roughly how much the whole installation writes, and nothing about what.
+- The token is not a credential and says nothing about who may read what. It is the WAL position of the tenant's database shard, shared by every tenant on that shard, so watching it grow tells a client roughly how much the tenants of that shard write, and nothing about what. The epoch tells a client that its tenant moved, and nothing about where.
 - The header is in the CORS allow and expose lists, so a web app on another origin can read and send it. It is documented here rather than on each operation, so the OpenAPI document does not list it.

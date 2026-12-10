@@ -14,7 +14,6 @@
 use std::io;
 
 use axum::body::Body;
-use axum::extract::State;
 use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
     ETAG, IF_MATCH, IF_NONE_MATCH, X_CONTENT_TYPE_OPTIONS,
@@ -34,7 +33,6 @@ use super::prelude::*;
 use crate::conventions::EntityTag;
 use crate::conventions::etag::Condition;
 use crate::range;
-use crate::state::AppState;
 
 /// Download a file's content (or an older version's with `versionId`).
 ///
@@ -55,14 +53,13 @@ use crate::state::AppState;
     security(("bearer" = ["rustdrive:read"])),
 )]
 pub(crate) async fn download(
-    State(app): State<AppState>,
-    RequireScope { ctx, .. }: RequireScope<Read>,
+    RequireScope { ctx, services, .. }: RequireScope<Read>,
     ApiPath(id): ApiPath<Uuid>,
     ApiQuery(query): ApiQuery<ContentQuery>,
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let s = &app.services;
+    let s = &services;
     let version = query.version_id.map(VersionId::from_uuid);
     let content = uc::locate(s, &ctx, NodeId::from_uuid(id), version).await?;
     let tag = version_tag(&content.version);

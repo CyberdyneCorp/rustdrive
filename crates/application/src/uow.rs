@@ -20,6 +20,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
+use rustdrive_domain::TenantId;
 
 use crate::error::AppError;
 use crate::ports::{
@@ -144,6 +145,15 @@ pub trait Tx: Send {
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         None
     }
+
+    /// The tenant gate of shard-bound work (phase 8, T5): whether this transaction may change
+    /// `tenant`'s rows and objects. Shard-bound work (a singleton, the webhook dispatcher) that
+    /// listed a tenant in one transaction calls it first in the transaction that writes, and
+    /// skips the tenant on `false`: the shard does not hold it, or it is `fenced` and the
+    /// caller is not a drain task (`allow_fenced`). On `true` a move's fence waits for this
+    /// transaction to end. Request transactions are gated when they begin and need not call it.
+    async fn gate_tenant(&mut self, tenant: TenantId, allow_fenced: bool)
+    -> Result<bool, AppError>;
 
     /// Commits. On error nothing was written.
     async fn commit(self: Box<Self>) -> Result<(), AppError>;

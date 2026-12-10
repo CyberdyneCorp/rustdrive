@@ -7,28 +7,40 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use rustdrive_application::Services;
+use rustdrive_application::auth::RequestAuthenticator;
 use rustdrive_application::fakes::{FakeAuthenticator, FakeEgress, FakeEventBus};
+use rustdrive_application::tenancy::TenantRouter;
 use rustdrive_http::watch::{WatchHub, WatchSettings};
 use rustdrive_http::{ApiState, AppState, router};
 
 /// Serves the api router over `services`, with `auth`'s tokens and a watch hub, on a loopback
 /// port; returns its base URL.
 pub async fn serve(services: Services, auth: FakeAuthenticator) -> String {
+    let tenants = Arc::new(TenantRouter::single(services));
+    serve_app(app(tenants, Arc::new(auth))).await
+}
+
+/// The api router over `tenants` (one shard or several), with `auth`'s tokens and a watch hub.
+pub fn app(tenants: Arc<TenantRouter>, auth: Arc<dyn RequestAuthenticator>) -> axum::Router {
     let health = ApiState {
         probes: Vec::new(),
         draining: Arc::new(AtomicBool::new(false)),
         probe_timeout: Duration::from_secs(1),
     };
     let state = AppState {
-        auth: Arc::new(auth),
-        services: Arc::new(services),
+        auth,
+        router: tenants,
     };
     // The change stream needs the api role's watch hub (phase 5, decision C4).
     let hub = WatchHub::new(Arc::new(FakeEventBus::default()), WatchSettings::default());
     let app = rustdrive_http::watch::layer(router(health, state), hub);
     // Targets (webhooks, remote pinning) are checked by a scripted egress guard that blocks
     // nothing, so a request that passes authorization is answered rather than 503.
-    let app = rustdrive_http::egress::layer(app, Arc::new(FakeEgress::default()));
+    rustdrive_http::egress::layer(app, Arc::new(FakeEgress::default()))
+}
+
+/// Serves `app` on a loopback port; returns its base URL.
+pub async fn serve_app(app: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

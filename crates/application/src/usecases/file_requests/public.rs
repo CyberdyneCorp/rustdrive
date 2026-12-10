@@ -3,12 +3,14 @@
 
 use std::collections::BTreeSet;
 
-use rustdrive_domain::{Access, FileRequest, LinkGone, Scope};
+use rustdrive_domain::shard::RoutingKeyKind;
+use rustdrive_domain::{Access, FileRequest, LinkGone, Scope, TenantId};
 
 use super::TOKEN_BYTES;
 use super::token;
 use crate::context::RequestContext;
 use crate::error::{AppError, ErrorCode};
+use crate::tenancy::routed_row;
 use crate::usecases::Services;
 
 /// The request behind `secret` while it accepts uploads: its title, instructions and limits
@@ -18,12 +20,16 @@ use crate::usecases::Services;
 /// expired, its folder is trashed or gone, or its creator can no longer write the folder,
 /// `unauthenticated` (401) when it requires sign-in and `caller` is `None`, and `unavailable`
 /// (503) when the creator's access cannot be checked.
+///
+/// `routed_to` is the tenant the catalog routed the token to (`TenantServices::tenant`),
+/// `None` without a catalog: a request of another tenant answers as an unknown token (T7).
 pub async fn open_request(
     s: &Services,
     caller: Option<&RequestContext>,
     secret: &[u8; TOKEN_BYTES],
+    routed_to: Option<TenantId>,
 ) -> Result<FileRequest, AppError> {
-    resolve(s, caller, secret).await
+    resolve(s, caller, secret, routed_to).await
 }
 
 /// See [`open_request`].
@@ -31,13 +37,20 @@ pub(super) async fn resolve(
     s: &Services,
     caller: Option<&RequestContext>,
     secret: &[u8; TOKEN_BYTES],
+    routed_to: Option<TenantId>,
 ) -> Result<FileRequest, AppError> {
     let mut tx = s.uow.begin().await?;
     let request = tx
         .file_requests()
         .find_by_token(&token::hash(secret))
         .await?;
-    let request = request.ok_or_else(AppError::not_found)?;
+    let request = routed_row(
+        request,
+        |r| r.tenant,
+        routed_to,
+        RoutingKeyKind::FileRequest,
+    )
+    .ok_or_else(AppError::not_found)?;
     request
         .open_at(s.clock.now())
         .map_err(AppError::request_gone)?;

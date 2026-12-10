@@ -133,6 +133,7 @@ async fn world() -> Option<World> {
         rate_limiter: Arc::new(FakeRateLimiter::new(Arc::new(SystemClock))),
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db.db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: Settings::default(),
     };
     let ctx = sign_in(&services, "alice").await;
@@ -195,6 +196,7 @@ impl World {
             uploader_name: Some("Ann".into()),
             declared_type: None,
             body: Box::pin(futures::stream::iter([Ok(Bytes::copy_from_slice(content))])),
+            routed_to: None,
         };
         requests::upload_to_request(&self.services, None, cmd)
             .await
@@ -329,7 +331,7 @@ async fn requests_are_paged_newest_first_changed_closed_and_deleted() {
     let changed = requests::update_request(&w.services, &w.ctx, one.request.id, edit)
         .await
         .unwrap();
-    let opened = requests::open_request(&w.services, None, &secret(&one.token))
+    let opened = requests::open_request(&w.services, None, &secret(&one.token), None)
         .await
         .unwrap();
     assert_eq!(opened.title, "renamed");
@@ -343,7 +345,7 @@ async fn requests_are_paged_newest_first_changed_closed_and_deleted() {
     requests::update_request(&w.services, &w.ctx, one.request.id, close)
         .await
         .unwrap();
-    let err = requests::open_request(&w.services, None, &secret(&one.token))
+    let err = requests::open_request(&w.services, None, &secret(&one.token), None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::LinkGone);
@@ -351,7 +353,7 @@ async fn requests_are_paged_newest_first_changed_closed_and_deleted() {
     requests::delete_request(&w.services, &w.ctx, one.request.id)
         .await
         .unwrap();
-    let err = requests::open_request(&w.services, None, &secret(&one.token))
+    let err = requests::open_request(&w.services, None, &secret(&one.token), None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);

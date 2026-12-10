@@ -3,18 +3,25 @@
 //! roles. It needs the database, blob storage and the KMS (files are decrypted and streamed)
 //! but no identity or authorization settings, refuses to start without `sites.domain`, and
 //! refuses to start when `sites.domain` shares a registrable domain with an app host.
+//!
+//! A node serving several shards runs one site server per shard and routes each slug to its
+//! shard through the catalog's routing keys (phase 8, T7; `rustdrive_sites::SiteShards`).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
 use rustdrive_application::content::ContentKeys;
+use rustdrive_application::ports::BlobStore;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::usecases::sites::serve::SiteServer;
 use rustdrive_http::ApiState;
 use rustdrive_http::metrics_layer::ServedRole;
 use rustdrive_postgres::Database;
 use rustdrive_sites::SitesState;
+use rustdrive_sites::host::SiteShards;
+
+use crate::wiring::postgres::NodeShards;
 
 use crate::config::Config;
 use crate::wiring;
@@ -23,7 +30,7 @@ use crate::wiring;
 /// holds the role's probes (`crate::health`).
 pub async fn run_sites(
     config: &Config,
-    db: Database,
+    shards: &NodeShards,
     health: ApiState,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + Send + 'static> {
@@ -33,15 +40,12 @@ pub async fn run_sites(
         .as_deref()
         .context("sites.domain is required by the sites role")?;
     rustdrive_sites::startup::check(domain, app_urls(config))?;
-    let blob = Arc::new(wiring::blob::blob_store(config)?);
-    let server = SiteServer::new(
-        wiring::postgres::unit_of_work(&db),
-        blob,
-        ContentKeys::new(wiring::kms::kms(config)),
-        Arc::new(SystemClock),
-        Duration::from_secs(config.sites.cache_seconds),
-    );
-    let state = SitesState::new(server, domain, &config.sites.default_csp)?;
+    let blob: Arc<dyn BlobStore> = Arc::new(wiring::blob::blob_store(config)?);
+    let state = SitesState::new(
+        site_shards(config, shards, &blob)?,
+        domain,
+        &config.sites.default_csp,
+    )?;
     let app = rustdrive_sites::router(state, rustdrive_http::health_router(health));
     let app = rustdrive_http::metrics_layer::layer(app, ServedRole::Sites);
     let addr = config.sites.listen;
@@ -54,6 +58,36 @@ pub async fn run_sites(
             .await
             .context("sites server")
     })
+}
+
+/// The site servers of `shards`: one for every slug on a single-shard node; otherwise one per
+/// shard, chosen by routing the slug through the catalog.
+fn site_shards(
+    config: &Config,
+    shards: &NodeShards,
+    blob: &Arc<dyn BlobStore>,
+) -> anyhow::Result<SiteShards> {
+    if shards.catalog().is_none() {
+        return Ok(server(config, &shards.first().db, blob).into());
+    }
+    let router = wiring::router(config, shards, blob)?;
+    let servers = shards
+        .shards()
+        .iter()
+        .map(|s| (s.id().clone(), server(config, &s.db, blob)));
+    Ok(SiteShards::routed(router, servers))
+}
+
+/// The site server over `db`'s shard. A slug is a tenant-less key: its lookup runs on the
+/// shard's own unit of work, and the server re-checks the slug there.
+fn server(config: &Config, db: &Database, blob: &Arc<dyn BlobStore>) -> SiteServer {
+    SiteServer::new(
+        wiring::postgres::unit_of_work(db),
+        blob.clone(),
+        ContentKeys::new(wiring::kms::kms(config)),
+        Arc::new(SystemClock),
+        Duration::from_secs(config.sites.cache_seconds),
+    )
 }
 
 /// Every configured app URL or origin, by setting: the hosts `sites.domain` must not share a

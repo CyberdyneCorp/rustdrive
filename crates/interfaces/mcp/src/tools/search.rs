@@ -9,7 +9,7 @@ use rustdrive_application::usecases::search::{SearchFiles, search_files};
 use serde::Serialize;
 
 use super::{NodeSummary, ToolResult, app_error, to_value};
-use crate::McpState;
+use crate::Routed;
 use crate::inputs::SearchFilesInput;
 
 /// Largest page, and the default (decision C8).
@@ -27,7 +27,7 @@ struct SearchPage {
 }
 
 pub(super) async fn run(
-    state: &McpState,
+    state: &Routed,
     ctx: &RequestContext,
     input: SearchFilesInput,
 ) -> ToolResult {

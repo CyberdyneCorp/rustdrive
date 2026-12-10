@@ -42,12 +42,15 @@ pub fn install_recorder() -> Result<PrometheusHandle, String> {
 
 /// The exporter with the contract's histogram buckets; other histograms render as summaries.
 fn builder() -> Result<PrometheusBuilder, String> {
+    use rustdrive_application::tenancy::moves;
     let buckets = [
         (HTTP_REQUEST_DURATION, HTTP_BUCKETS),
         (
             rustdrive_application::metrics::AUTHZ_CHECK_DURATION,
             rustdrive_application::metrics::AUTHZ_BUCKETS,
         ),
+        (moves::STEP_SECONDS, moves::STEP_BUCKETS),
+        (moves::FENCED_SECONDS, moves::FENCED_BUCKETS),
     ];
     buckets
         .into_iter()
