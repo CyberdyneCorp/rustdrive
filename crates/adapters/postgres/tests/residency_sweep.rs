@@ -1091,9 +1091,9 @@ struct TestDb {
 
 impl TestDb {
     async fn migrated() -> Option<Self> {
-        let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
         // The tests of this file run in parallel: the counter tells their databases apart.
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let admin_url = std::env::var("RUSTDRIVE_TEST_DATABASE_URL").ok()?;
         let name = format!(
             "rd_test_residency_{}_{}_{}",
             OffsetDateTime::now_utc().unix_timestamp_nanos(),
