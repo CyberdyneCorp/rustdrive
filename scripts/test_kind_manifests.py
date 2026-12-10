@@ -156,6 +156,37 @@ class Secrets(unittest.TestCase):
         self.assertIn("@postgres-replica:5432/rustdrive", line.group(1))
 
 
+class TestIssuerSubjects(unittest.TestCase):
+    """Regression: the issuer minted tokens for `smoke-user` and `smoke-admin`; the role read
+    gives a subject that is not a UUID no role, so the chaos run's webhook (owned by the admin)
+    was never delivered."""
+
+    def test_the_issuer_takes_its_subjects_from_the_configmap(self) -> None:
+        issuer = next(c for c in containers(KIND / "test-issuer.yaml") if c["name"] == "issuer")
+        refs = {e["name"]: e["valueFrom"]["configMapKeyRef"] for e in issuer["env"] if "valueFrom" in e
+                and "configMapKeyRef" in e["valueFrom"]}
+        self.assertEqual(refs["TEST_ISSUER_MEMBER"], {"name": "test-issuer", "key": "member"})
+        self.assertEqual(refs["TEST_ISSUER_ADMIN"], {"name": "test-issuer", "key": "admin"})
+        text = KIND_UP.read_text()
+        for key in ("org", "member", "admin"):
+            self.assertIn(f"--from-literal={key}=", text)
+
+    def test_kind_up_generates_uuids(self) -> None:
+        import subprocess
+        import uuid
+
+        text = KIND_UP.read_text()
+        function = re.search(r"^random_uuid\(\) \{\n.*?^\}\n", text, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(function)
+        script = function.group(0) + "for _ in 1 2 3 4 5; do random_uuid; done"
+        out = subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True).stdout
+        values = out.split()
+        self.assertEqual(len(set(values)), 5)
+        for value in values:
+            self.assertEqual(str(uuid.UUID(value)), value)
+            self.assertEqual(uuid.UUID(value).version, 4)
+
+
 class Scripts(unittest.TestCase):
     def test_scripts_are_executable(self) -> None:
         for path in ("scripts/kind_up.sh", "scripts/kind_down.sh", "deploy/kind/smoke.sh"):

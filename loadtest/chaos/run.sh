@@ -117,8 +117,9 @@ scenario() {
   return "$status"
 }
 
+# in_client_done JOB: whether the detached job ended (polled: a missing file is no error).
 in_client_done() {
-  in_client test -f "/work/out/$1.done"
+  in_client test -f "/work/out/$1.done" 2> /dev/null
 }
 
 start_load() {
