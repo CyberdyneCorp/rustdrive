@@ -154,9 +154,11 @@ async fn drive(moves: &TenantMoves, m: &TenantMove) -> anyhow::Result<TenantMove
 }
 
 /// An online move that rests before cut-over, held by no node: it waits on replication or a
-/// concurrency limit, and this command follows it.
+/// concurrency limit, and this command follows it. An abort that keeps failing is not waiting
+/// on replication: the command prints where the move stands and exits 1.
 fn deferred(m: &TenantMove) -> bool {
     m.mode == MoveMode::Online
+        && !m.abort_requested
         && m.lease_owner.is_none()
         && !m.step.is_finished()
         && m.step < MoveStep::CleanupPending
@@ -206,4 +208,72 @@ fn render(org: &OrgId, m: &TenantMove) -> String {
 #[allow(clippy::print_stdout, reason = "the command prints its report")]
 fn print_stdout(text: &str) {
     print!("{text}");
+}
+
+#[cfg(test)]
+mod tests {
+    use rustdrive_application::ports::tenant_moves::MoveId;
+    use rustdrive_domain::TenantId;
+    use rustdrive_domain::shard::PlacementEpoch;
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn waiting() -> TenantMove {
+        let now = time::OffsetDateTime::UNIX_EPOCH;
+        TenantMove {
+            id: MoveId(Uuid::from_u128(1)),
+            tenant: TenantId::from_uuid(Uuid::from_u128(2)),
+            from: ShardId::parse("s0").unwrap(),
+            to: ShardId::parse("s1").unwrap(),
+            from_epoch: PlacementEpoch::FIRST,
+            mode: MoveMode::Online,
+            verify_mode: VerifyMode::Incremental,
+            step: MoveStep::Syncing,
+            force: false,
+            estimate_seconds: Some(1),
+            fenced_at: None,
+            verification: None,
+            replication: None,
+            fence_attempts: 0,
+            error: None,
+            abort_requested: false,
+            lease_owner: None,
+            started_by: "op".into(),
+            started_at: now,
+            step_started_at: now,
+            run_after: None,
+            finished_at: None,
+        }
+    }
+
+    #[test]
+    fn the_command_follows_an_online_move_only_while_it_waits_on_replication() {
+        assert!(deferred(&waiting()));
+        let held = TenantMove {
+            lease_owner: Some("worker".into()),
+            ..waiting()
+        };
+        assert!(!deferred(&held), "another node holds it");
+        let fenced = TenantMove {
+            mode: MoveMode::Fenced,
+            ..waiting()
+        };
+        assert!(!deferred(&fenced));
+        let cut_over = TenantMove {
+            step: MoveStep::CleanupPending,
+            ..waiting()
+        };
+        assert!(!deferred(&cut_over));
+        let aborting = TenantMove {
+            abort_requested: true,
+            error: Some("aborted by operator".into()),
+            ..waiting()
+        };
+        assert!(
+            !deferred(&aborting),
+            "an abort that keeps failing is reported, not followed forever"
+        );
+        assert!(outcome(&aborting).is_err(), "exit 1");
+    }
 }
