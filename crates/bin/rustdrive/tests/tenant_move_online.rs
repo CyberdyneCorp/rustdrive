@@ -1503,54 +1503,60 @@ async fn a_mover_killed_in_each_online_step_is_resumed_by_another_node() {
 }
 
 async fn killed_in_each_step(pair: &Pair, shards: &Shards) {
-    let store = shards.store();
     let points = ONLINE_STEPS
         .into_iter()
         .flat_map(|step| [(step, KillPoint::First), (step, KillPoint::Leaving)]);
     for (n, (killed_in, point)) in points.enumerate() {
-        let org = format!("org-{n}");
-        let writing = Writing::start(shards, &org).await;
-        let killing = Arc::new(Killing::new(shards, killed_in, point));
-        let a = shards.node(pair, killing.clone(), quick()).await;
-        let started = start(&a, &org, VerifyMode::Incremental).await;
-        drive_until(&a, "node-a", started.id, |_| killing.killed()).await;
-        // Node A is gone, with its connections; its lease expired. Node B takes the move
-        // over, at once or once a fence A left has outlasted its budget, and repeats the step.
-        drop(a);
-        let fenced = point == KillPoint::Leaving
-            && (MoveStep::Fencing..=MoveStep::Verifying).contains(&killed_in);
-        if fenced {
-            assert_eq!(shards.residency(&s0(), started.tenant).await, "fenced");
-            tokio::time::sleep(quick().online.max_fence + Duration::from_millis(500)).await;
-        }
-        let b = shards.node(pair, store.clone(), quick()).await;
-        let rested = finish(&b, &store, "node-b", started.id).await;
-        let ledger = writing.stop().await;
-        let context = format!("killed in {killed_in} at {point:?}");
-        assert_eq!(
-            rested.step,
-            MoveStep::CleanupPending,
-            "{context}: {rested:?}"
-        );
-        assert_eq!(rested.error, None, "{context}");
-        if fenced {
-            assert_eq!(
-                rested.fence_attempts, 2,
-                "{context}: unfenced, then fenced again"
-            );
-        }
-        assert_moved(shards, started.tenant, &ledger, &context).await;
-        // Pass 3 reads the snapshot exported at cut-over; one node A exported and recorded
-        // went with it (A killed at cut-over's first record had not recorded it: B exports
-        // its own).
-        let pass3 = &rested.verification.as_ref().unwrap()["post_verify"]["result"];
-        let snapshot_lost = killed_in == MoveStep::PostVerifying
-            || (killed_in, point) == (MoveStep::CuttingOver, KillPoint::Leaving);
-        let expected = if snapshot_lost {
-            "incomplete"
-        } else {
-            "matched"
-        };
-        assert_eq!(pass3, expected, "{context}");
+        killed_at(pair, shards, &format!("org-{n}"), killed_in, point).await;
+    }
+}
+
+/// Moves `org`'s writing tenant with node A killed at `point` of step `killed_in`, then node B.
+async fn killed_at(pair: &Pair, shards: &Shards, org: &str, killed_in: MoveStep, point: KillPoint) {
+    let store = shards.store();
+    let writing = Writing::start(shards, org).await;
+    let killing = Arc::new(Killing::new(shards, killed_in, point));
+    let a = shards.node(pair, killing.clone(), quick()).await;
+    let started = start(&a, org, VerifyMode::Incremental).await;
+    drive_until(&a, "node-a", started.id, |_| killing.killed()).await;
+    // Node A is gone, with its connections; its lease expired. Node B takes the move over, at
+    // once or once a fence A left has outlasted its budget, and repeats the step.
+    drop(a);
+    let fenced = point == KillPoint::Leaving
+        && (MoveStep::Fencing..=MoveStep::Verifying).contains(&killed_in);
+    if fenced {
+        assert_eq!(shards.residency(&s0(), started.tenant).await, "fenced");
+        tokio::time::sleep(quick().online.max_fence + Duration::from_millis(500)).await;
+    }
+    let b = shards.node(pair, store.clone(), quick()).await;
+    let rested = finish(&b, &store, "node-b", started.id).await;
+    let ledger = writing.stop().await;
+    let context = format!("killed in {killed_in} at {point:?}");
+    assert_resumed(&rested, fenced, &context);
+    assert_moved(shards, started.tenant, &ledger, &context).await;
+    // Pass 3 reads the snapshot exported at cut-over; one node A exported and recorded went
+    // with it (A killed at cut-over's first record had not recorded it: B exports its own).
+    let snapshot_lost = killed_in == MoveStep::PostVerifying
+        || (killed_in, point) == (MoveStep::CuttingOver, KillPoint::Leaving);
+    let expected = if snapshot_lost {
+        "incomplete"
+    } else {
+        "matched"
+    };
+    let pass3 = &rested.verification.as_ref().unwrap()["post_verify"]["result"];
+    assert_eq!(pass3, expected, "{context}");
+}
+
+/// The resumed move cut over without an error; killed `fenced`, B unfenced (the budget spent)
+/// and fenced again.
+fn assert_resumed(rested: &TenantMove, fenced: bool, context: &str) {
+    assert_eq!(
+        rested.step,
+        MoveStep::CleanupPending,
+        "{context}: {rested:?}"
+    );
+    assert_eq!(rested.error, None, "{context}");
+    if fenced {
+        assert_eq!(rested.fence_attempts, 2, "{context}");
     }
 }
