@@ -202,7 +202,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Publications, subscriptions and slots of moves that no longer run, as each shard's replication janitor last found them (RustdriveTenantMoveOrphanedReplication after an hour).",
+      "description": "Publications, subscriptions and slots of moves that no longer run, as each shard's replication janitor holder last found them (RustdriveTenantMoveOrphanedReplication after an hour).",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -237,7 +237,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum(max by (shard, kind) (rustdrive_tenant_move_orphaned_objects{shard=~\"$shard\"})) or vector(0)",
+          "expr": "sum(max by (shard, kind) (rustdrive_tenant_move_orphaned_objects{shard=~\"$shard\"} * on (instance, shard) group_left () (rustdrive_singleton_held{task=\"moves.replication_janitor\"} == 1))) or vector(0)",
           "legendFormat": "objects",
           "refId": "A"
         }
@@ -449,7 +449,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (shard) (rustdrive_tenant_move_replication_lag_bytes{shard=~\"$shard\"})",
+          "expr": "max by (shard) (rustdrive_tenant_move_replication_lag_bytes{shard=~\"$shard\"} * on (instance) group_left () (rustdrive_singleton_held{task=\"tenants.mover\"} == 1))",
           "legendFormat": "{{shard}}",
           "refId": "A"
         }
@@ -471,7 +471,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "The walsender's flush lag for the move's subscription (unreported without pg_read_all_stats). The line is move.online.fence_max_lag_ms (500 ms).",
+      "description": "The walsender's flush lag for the move's subscription; 0 when it reports none (caught up, or a role without pg_read_all_stats), as the mover counts it. The line is move.online.fence_max_lag_ms (500 ms).",
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -515,7 +515,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (shard) (rustdrive_tenant_move_replication_lag_seconds{shard=~\"$shard\"})",
+          "expr": "max by (shard) (rustdrive_tenant_move_replication_lag_seconds{shard=~\"$shard\"} * on (instance) group_left () (rustdrive_singleton_held{task=\"tenants.mover\"} == 1))",
           "legendFormat": "{{shard}}",
           "refId": "A"
         }
@@ -581,7 +581,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (shard) (rustdrive_tenant_move_retained_wal_bytes{shard=~\"$shard\"})",
+          "expr": "max by (shard) (rustdrive_tenant_move_retained_wal_bytes{shard=~\"$shard\"} * on (instance) group_left () (rustdrive_singleton_held{task=\"tenants.mover\"} == 1))",
           "legendFormat": "{{shard}}",
           "refId": "A"
         }
@@ -709,7 +709,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (shard, kind) (rustdrive_tenant_move_orphaned_objects{shard=~\"$shard\"})",
+          "expr": "max by (shard, kind) (rustdrive_tenant_move_orphaned_objects{shard=~\"$shard\"} * on (instance, shard) group_left () (rustdrive_singleton_held{task=\"moves.replication_janitor\"} == 1))",
           "legendFormat": "{{shard}} {{kind}}",
           "refId": "A"
         }

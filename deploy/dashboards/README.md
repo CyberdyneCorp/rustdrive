@@ -53,7 +53,7 @@ metrics record only the route template, so the listing p99 (dashboard panel and
 | `RustdriveNotReady` | critical | A node's dependency check has failed for 2 min (its catalog and shard checks alert below instead when the node exports the per-shard gauges) |
 | `RustdriveShardNotReady` | critical | Any node has reported a shard not ready for 2 min; one alert per shard |
 | `RustdriveCatalogNotReady` | critical | Any node has reported the catalog not ready for 2 min |
-| `RustdriveTenantMoveStuck` | warning | A tenant move has stayed in one step (not `planned` or `cleanup_pending`) for 30 min |
+| `RustdriveTenantMoveStuck` | warning | A tenant move has stayed in one step (not `planned`, `cleanup_pending`, or the online `syncing`, `catching_up` and `post_verifying`) for 30 min |
 | `RustdriveTenantFenceOverBudget` | critical | A tenant's writes have been fenced by a move for 5 min |
 | `RustdriveTenantMoveReplicationLagHigh` | warning | An online move's destination has trailed its source by more than the fence's lag limits (16 MiB or 500 ms) for 30 min; one alert per source shard |
 | `RustdriveTenantMoveRetainedWalHigh` | warning | An online move's slots have retained over 80 % of the WAL the mover allows (0.5 x a 32 GiB `max_slot_wal_keep_size`) for 5 min |
