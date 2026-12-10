@@ -194,7 +194,7 @@ struct TwoShards {
 }
 
 impl TwoShards {
-    async fn new() -> Option<Self> {
+    fn new() -> Option<Self> {
         let Ok(admin) = std::env::var("RUSTDRIVE_TEST_DATABASE_URL") else {
             eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL unset");
             return None;
@@ -309,7 +309,7 @@ impl TwoShards {
 /// drive per user and one `tenant.created`.
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_first_requests_on_two_sharded_processes_create_one_tenant_on_one_shard() {
-    let Some(shards) = TwoShards::new().await else {
+    let Some(shards) = TwoShards::new() else {
         return;
     };
     let nodes = [shards.node().await, shards.node().await];
@@ -347,7 +347,7 @@ async fn concurrent_first_requests_on_two_sharded_processes_create_one_tenant_on
 /// and a pre-placement lands on its shard even when that shard is closed.
 #[tokio::test(flavor = "multi_thread")]
 async fn placement_weighs_shards_skips_a_closed_one_and_honours_a_pre_placement() {
-    let Some(shards) = TwoShards::new().await else {
+    let Some(shards) = TwoShards::new() else {
         return;
     };
     shards.seed_placements("s0", 2);
@@ -388,7 +388,7 @@ async fn placement_weighs_shards_skips_a_closed_one_and_honours_a_pre_placement(
 /// names on its shard and marks it `active`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_placement_left_provisioning_is_completed_by_the_next_request() {
-    let Some(shards) = TwoShards::new().await else {
+    let Some(shards) = TwoShards::new() else {
         return;
     };
     let tenant = uuid::Uuid::new_v4();
