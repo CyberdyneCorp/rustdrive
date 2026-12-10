@@ -21,14 +21,14 @@ use rustdrive_application::fakes::{FakeAuthenticator, FakeBlobStore};
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::tenant_directory::TenantDirectory;
-use rustdrive_application::ports::{EventBus, Wakeups};
+use rustdrive_application::ports::{EventBus, RateLimiter, Wakeups};
 use rustdrive_application::tenancy::{DirectoryCache, ShardServices, TenantRouter};
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::{RequestContext, Services};
 use rustdrive_domain::shard::{Shard, ShardId, short_id_for};
 use rustdrive_domain::{Role, TenantId};
 use rustdrive_postgres::catalog::{CatalogDb, PgTenantDirectory};
-use rustdrive_postgres::{Database, PgEventBus, PgUnitOfWork};
+use rustdrive_postgres::{Database, PgEventBus, PgRateLimiter, PgUnitOfWork};
 use uuid::Uuid;
 
 use crate::postgres::{DropDatabase, fresh_database, pg_services, settings, sign_in};
@@ -66,9 +66,12 @@ impl ShardedStack {
     async fn build(misroute: Option<&'static str>) -> Option<Self> {
         let (catalog_url, catalog_guard) = fresh_database().await?;
         let blobs = Arc::new(FakeBlobStore::default());
-        let s0 = ShardDb::open("s0", &blobs).await;
-        let s1 = ShardDb::open("s1", &blobs).await;
-        let catalog = Catalog::open(&catalog_url, [&s0.id, &s1.id]).await;
+        let ids = ["s0", "s1"].map(|id| ShardId::parse(id).unwrap());
+        let catalog = Catalog::open(&catalog_url, [&ids[0], &ids[1]]).await;
+        // The rate limits live in the catalog (T3), shared by both shards.
+        let limits: Arc<dyn RateLimiter> = Arc::new(PgRateLimiter::on_catalog(&catalog.db));
+        let s0 = ShardDb::open("s0", &blobs, &limits).await;
+        let s1 = ShardDb::open("s1", &blobs, &limits).await;
 
         let auth = FakeAuthenticator::default();
         let alice_a = s0.sign_in("org-a", "alice", Role::Member).await;
@@ -148,7 +151,7 @@ struct ShardDb {
 }
 
 impl ShardDb {
-    async fn open(id: &str, blobs: &Arc<FakeBlobStore>) -> Self {
+    async fn open(id: &str, blobs: &Arc<FakeBlobStore>, limits: &Arc<dyn RateLimiter>) -> Self {
         let (url, guard) = fresh_database()
             .await
             .expect("RUSTDRIVE_TEST_DATABASE_URL is set");
@@ -159,8 +162,10 @@ impl ShardDb {
         let bus = Arc::new(PgEventBus::new(&db));
         let wakeups = bus.subscribe().await.unwrap();
         let uow = PgUnitOfWork::new(&db).with_bus(bus.clone());
+        let mut services = pg_services(&db, uow.clone(), blobs.clone());
+        services.rate_limiter = limits.clone();
         Self {
-            services: pg_services(&db, uow.clone(), blobs.clone()),
+            services,
             id,
             uow,
             acquisitions,

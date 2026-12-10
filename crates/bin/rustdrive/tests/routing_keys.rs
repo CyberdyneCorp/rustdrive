@@ -265,13 +265,13 @@ impl World {
         let catalog = CatalogDb::connect_lazy(&catalog_db.settings()).unwrap();
         catalog.migrate().await.unwrap();
         let mut shards = Vec::new();
-        let mut limits = None;
+        // The rate limits live in the catalog (T3), shared by every shard.
+        let limits = Arc::new(PgRateLimiter::on_catalog(&catalog));
         for id in ["s0", "s1"] {
             let db = TestDb::create(&admin).await;
             let database = Database::connect_lazy(&db.settings()).unwrap();
             database.migrate().await.unwrap();
-            let limiter = limits.get_or_insert_with(|| Arc::new(PgRateLimiter::new(&database)));
-            let services = shard_services(&database, limiter);
+            let services = shard_services(&database, &limits);
             shards.push(ShardDb {
                 id: shard_id(id),
                 _db: db,
