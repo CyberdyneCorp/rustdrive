@@ -1,9 +1,12 @@
-//! The online move's schema (phase 9, W1-CORE, tasks 1.3 and 1.4; decisions L4, L7, L8, L9,
-//! L12 and L16): shard migrations 1200–1205 apply on a phase-8 shard holding a tenant and a
-//! second run applies nothing; the replica-only triggers never fire in a normal session and do
-//! in a replication session; the applied-key log stays empty unless the move is tracking; the
-//! replication grants cover exactly the published tables and nothing when the role is missing;
-//! catalog migration 1240 accepts every online step and refuses unknown or foreign ones.
+//! The online move's schema (phase 9, W1-CORE, tasks 1.3 and 1.4; decisions L4, L5, L7, L8,
+//! L9, L12 and L16): shard migrations 1200–1206 apply on a phase-8 shard holding a tenant and a
+//! second run applies nothing; the tracking trigger is on exactly the manifest's copied tables,
+//! each with a replica identity holding its tenant column, so a row-filtered publication of
+//! them refuses no update or delete; the replica-only triggers never fire in a normal session
+//! and do in a replication session; the applied-key log stays empty unless the move is
+//! tracking; the replication grants cover exactly the published tables and nothing when the
+//! role is missing; catalog migration 1240 accepts every online step and refuses unknown or
+//! foreign ones, and the catalog's abort is accepted in every online step before cut-over.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a superuser: replication sessions set
 //! `session_replication_role`, and the grant test creates a role); skipped otherwise. Each test
@@ -12,9 +15,13 @@
 
 mod moves_support;
 
+use std::collections::BTreeSet;
+
+use rustdrive_application::ports::tenant_moves::{MoveId, MoveStore};
 use rustdrive_domain::TenantId;
 use rustdrive_domain::shard::{MoveMode, MoveStep};
-use rustdrive_postgres::catalog::CatalogDb;
+use rustdrive_postgres::catalog::{CatalogDb, PgMoveStore};
+use rustdrive_postgres::moves::manifest::{MANIFEST, Rule};
 use rustdrive_postgres::{DbSettings, MIGRATOR};
 use sqlx::migrate::Migrator;
 use sqlx::{Connection, Executor, PgConnection};
@@ -25,8 +32,35 @@ use moves_support::{TestDb, empty_db, execute, seed, shard_db, tenant};
 /// The first shard migration of phase 9.
 const PHASE_9: i64 = 1200;
 
+/// W1-CORE's shard migrations (L21 reserves 1200–1209 for it).
+const W1_CORE: [i64; 7] = [1200, 1201, 1202, 1203, 1204, 1205, 1206];
+
 /// Every table a move publishes: the copied tables of the manifest and the marker table.
 const PUBLISHED: usize = 56 + 1;
+
+/// The manifest's copied tables: the ones a move publishes, besides `move_markers`.
+fn copied_tables() -> BTreeSet<String> {
+    MANIFEST
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.rule,
+                Rule::Copy | Rule::CopyEvents | Rule::CopyAudit | Rule::CopyIdentity
+            )
+        })
+        .map(|e| e.table.to_owned())
+        .collect()
+}
+
+/// The names `sql` returns.
+async fn names(conn: &mut PgConnection, sql: &str) -> BTreeSet<String> {
+    sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.to_owned()))
+        .fetch_all(conn)
+        .await
+        .unwrap()
+        .into_iter()
+        .collect()
+}
 
 async fn scalar<T>(conn: &mut PgConnection, sql: &str) -> T
 where
@@ -107,10 +141,12 @@ async fn phase_9_migrations_apply_on_a_phase_8_shard_once() {
         .filter(|v| *v >= PHASE_9)
         .collect();
     assert_eq!(applied, phase_9);
-    assert!(
-        applied.iter().all(|v| (1200..=1209).contains(v)),
-        "{applied:?}"
-    );
+    let w1: Vec<i64> = applied
+        .iter()
+        .copied()
+        .filter(|v| (1200..=1209).contains(v))
+        .collect();
+    assert_eq!(w1, W1_CORE, "W1-CORE's range");
     assert_eq!(db.migrate().await.unwrap(), Vec::<i64>::new(), "second run");
 
     let mut conn = session(&db, false).await;
@@ -131,6 +167,76 @@ async fn phase_9_migrations_apply_on_a_phase_8_shard_once() {
     )
     .await;
     assert_eq!(tracked, 56, "one replica-only trigger per copied table");
+}
+
+#[tokio::test]
+async fn the_tracking_trigger_is_on_exactly_the_copied_tables() {
+    let Some(db) = shard_db().await else { return };
+    let mut conn = session(&db, false).await;
+    let triggered = names(
+        &mut conn,
+        "SELECT c.relname::text FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+         WHERE t.tgname = 'rustdrive_move_track_applied' AND t.tgenabled = 'R'",
+    )
+    .await;
+    assert_eq!(triggered, copied_tables());
+}
+
+#[tokio::test]
+async fn every_published_table_has_a_replica_identity_holding_its_tenant() {
+    let Some(db) = shard_db().await else { return };
+    let mut conn = session(&db, false).await;
+    // The replica identity's columns: the primary key's by default, else the chosen index's.
+    let lacking = names(
+        &mut conn,
+        "SELECT c.relname::text FROM pg_class c
+         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
+           AND (c.relname = 'move_markers' OR EXISTS (
+                SELECT 1 FROM pg_trigger t
+                WHERE t.tgrelid = c.oid AND t.tgname = 'rustdrive_move_track_applied'))
+           AND NOT EXISTS (
+                SELECT 1 FROM pg_index i
+                JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+                WHERE i.indrelid = c.oid
+                  AND CASE c.relreplident WHEN 'd' THEN i.indisprimary
+                                          WHEN 'i' THEN i.indisreplident
+                                          ELSE false END
+                  AND a.attname = CASE c.relname WHEN 'tenants' THEN 'id' ELSE 'tenant_id' END)",
+    )
+    .await;
+    assert_eq!(lacking, BTreeSet::new());
+
+    // So a publication filtered by tenant refuses no update or delete on any of them (without
+    // the identity, PostgreSQL refuses every one on the table, whatever the tenant).
+    let mut published: Vec<String> = copied_tables().into_iter().collect();
+    published.push("move_markers".to_owned());
+    let filtered = |t: &String| {
+        let key = if t == "tenants" { "id" } else { "tenant_id" };
+        format!("{t} WHERE ({key} = '00000000-0000-0000-0000-000000000001')")
+    };
+    let tables: Vec<String> = published.iter().map(filtered).collect();
+    let mut tx = conn.begin().await.unwrap();
+    let create = format!(
+        "CREATE PUBLICATION rd_move_identity_test FOR TABLE {} \
+         WITH (publish = 'insert, update, delete')",
+        tables.join(", ")
+    );
+    tx.execute(sqlx::AssertSqlSafe(create)).await.unwrap();
+    for table in &published {
+        let key = if table == "tenants" {
+            "id"
+        } else {
+            "tenant_id"
+        };
+        for sql in [
+            format!("UPDATE {table} SET {key} = {key} WHERE false"),
+            format!("DELETE FROM {table} WHERE false"),
+        ] {
+            let done = tx.execute(sqlx::AssertSqlSafe(sql.clone())).await;
+            assert!(done.is_ok(), "{sql}: {done:?}");
+        }
+    }
+    tx.rollback().await.unwrap();
 }
 
 #[tokio::test]
@@ -271,9 +377,21 @@ async fn replication_grants_cover_the_published_tables_only() {
     ] {
         checks.push(scalar::<bool>(&mut conn, &privilege(table, what)).await);
     }
+    let readable = names(
+        &mut conn,
+        &format!(
+            "SELECT c.relname::text FROM pg_class c
+             WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
+               AND has_table_privilege('{role}', c.oid, 'SELECT')"
+        ),
+    )
+    .await;
     let cleanup = format!("DROP OWNED BY {role}; DROP ROLE {role}");
     conn.execute(sqlx::AssertSqlSafe(cleanup)).await.unwrap();
 
+    let mut published = copied_tables();
+    published.insert("move_markers".to_owned());
+    assert_eq!(readable, published, "the copied tables and the markers");
     assert_eq!(granted, i32::try_from(PUBLISHED).unwrap());
     assert_eq!(
         checks,
@@ -416,5 +534,40 @@ async fn the_catalog_accepts_every_online_step_and_refuses_unknown_ones() {
         .execute(sqlx::AssertSqlSafe(online_columns))
         .await
         .unwrap();
+    catalog.pool().close().await;
+}
+
+#[tokio::test]
+async fn the_catalog_store_accepts_an_abort_in_every_online_step_before_cut_over() {
+    let Some(db) = empty_db().await else { return };
+    let (catalog, tenant) = catalog(&db).await;
+    let store = PgMoveStore::new(&catalog);
+    let online = MoveMode::Online;
+    for step in online.steps().iter().copied().filter(|s| !s.is_finished()) {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO tenant_moves (id, tenant_id, from_shard, to_shard, mode, step,
+                                       verify_mode, started_by)
+             VALUES ($1, $2, 's0', 's1', 'online', $3, 'incremental', 'test')",
+        )
+        .bind(id)
+        .bind(tenant)
+        .bind(step.as_str())
+        .execute(catalog.pool())
+        .await
+        .unwrap();
+        let requested = store.request_abort(MoveId(id), "operator", None).await;
+        if step.can_abort() {
+            let m = requested.unwrap();
+            assert!(m.abort_requested, "{step}");
+            assert_eq!((m.mode, m.step), (online, step));
+        } else {
+            assert!(requested.is_err(), "{step}: past cut-over");
+        }
+        sqlx::query("DELETE FROM tenant_moves")
+            .execute(catalog.pool())
+            .await
+            .unwrap();
+    }
     catalog.pool().close().await;
 }

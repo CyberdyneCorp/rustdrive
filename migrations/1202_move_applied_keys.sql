@@ -14,14 +14,16 @@
 --
 -- Trigger arguments: the tenant column (`id` in `tenants`, `tenant_id` elsewhere), then the
 -- primary-key columns, read here from the catalog. A migration that changes a published
--- table's primary key, or adds a published table, recreates or adds the trigger (the manifest
--- test checks it).
+-- table's primary key, or adds a published table, recreates or adds the trigger
+-- (`online_schema.rs` checks that the triggered tables are the manifest's copied tables).
 --
 -- Duration: a new table, a function and one trigger per published table (56). Each
 -- `CREATE TRIGGER` and `ENABLE REPLICA TRIGGER` takes a SHARE ROW EXCLUSIVE lock on its table,
--- which blocks the table's writes until the migration commits; a lock not granted within 10 s
--- fails the migration (run it again).
-SET LOCAL lock_timeout = '10s';
+-- which blocks the table's writes until the migration commits. A lock not granted within 2 s
+-- fails the migration (run it again); the locks are taken one table after the other, so in the
+-- worst case, each lock waiting almost 2 s, the tables locked first see their writes wait
+-- about 2 minutes before the migration fails and releases them.
+SET LOCAL lock_timeout = '2s';
 
 CREATE UNLOGGED TABLE move_applied_keys (
     move_id    uuid NOT NULL,
