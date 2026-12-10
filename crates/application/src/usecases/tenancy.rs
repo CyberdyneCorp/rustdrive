@@ -75,6 +75,16 @@ impl Provisioner {
         }
     }
 
+    /// The same provisioner, writing through `uow`: a tenant's own unit of work, so its writes
+    /// pass the shard's residency gate. The record of known users is shared.
+    #[must_use]
+    pub fn bound_to(&self, uow: Arc<dyn UnitOfWork>) -> Self {
+        Self {
+            uow,
+            ..self.clone()
+        }
+    }
+
     /// Records `user` as a user of `tenant` (the member directory), once per process.
     pub async fn ensure_user(&self, tenant: TenantId, user: &SubjectId) -> Result<(), AppError> {
         let key = (tenant, user.clone());
@@ -150,6 +160,17 @@ impl Provisioner {
         Ok(drive)
     }
 
+    /// Records `caller` as a user of `tenant`, which exists, and gives them their personal
+    /// drive if their roles get one.
+    pub async fn admit(&self, caller: &Caller, tenant: TenantId) -> Result<(), AppError> {
+        self.ensure_user(tenant, &caller.subject).await?;
+        let gets_personal_drive = caller.roles.iter().any(|r| r.has_personal_drive());
+        if gets_personal_drive {
+            self.ensure_personal_drive(tenant, &caller.subject).await?;
+        }
+        Ok(())
+    }
+
     async fn find_tenant(&self, org: &OrgId) -> Result<Option<TenantId>, AppError> {
         let mut tx = self.uow.begin().await?;
         Ok(tx.tenants().find_by_org(org).await?.map(|t| t.id))
@@ -207,11 +228,7 @@ impl Provisioner {
 impl TenantResolver for Provisioner {
     async fn resolve(&self, caller: &Caller) -> Result<TenantId, AppError> {
         let tenant = self.ensure_tenant(&caller.org, &caller.subject).await?;
-        self.ensure_user(tenant, &caller.subject).await?;
-        let gets_personal_drive = caller.roles.iter().any(|r| r.has_personal_drive());
-        if gets_personal_drive {
-            self.ensure_personal_drive(tenant, &caller.subject).await?;
-        }
+        self.admit(caller, tenant).await?;
         Ok(tenant)
     }
 }
