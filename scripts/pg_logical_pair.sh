@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Starts a publisher and a subscriber PostgreSQL server with logical replication settings for
+# crates/adapters/postgres/tests/logical_facts.rs (phase 9, task 1.1, decision L19).
+#
+#   scripts/pg_logical_pair.sh up                 start both servers and wait until they accept connections
+#   scripts/pg_logical_pair.sh down               stop both servers and remove their data
+#   scripts/pg_logical_pair.sh publisher stop     stop the publisher, keeping its data (the tests' control hook)
+#   scripts/pg_logical_pair.sh publisher start    start it again and wait until it accepts connections
+#   scripts/pg_logical_pair.sh env [--export]     print the tests' variables, as KEY=VALUE lines for
+#                                                 $GITHUB_ENV or, with --export, as shell export lines
+#
+# PG_LOGICAL_MODE selects how the servers run:
+# - docker (default, CI): two containers of PG_LOGICAL_IMAGE on the network rustdrive-logical,
+#   published on 127.0.0.1:PG_LOGICAL_PUBLISHER_PORT (25461) and :PG_LOGICAL_SUBSCRIBER_PORT (25462).
+#   The subscriber reaches the publisher by its container name. (Service containers cannot pass
+#   server arguments, hence a script.)
+# - native: two clusters under PG_LOGICAL_DIR (required) built with initdb and run with pg_ctl
+#   from PG_BIN (default: from PATH), on PG_LOGICAL_PUBLISHER_PORT (15551) and
+#   PG_LOGICAL_SUBSCRIBER_PORT (15552), trust authentication on 127.0.0.1 only, no Unix socket.
+# Both servers log in as the superuser rustdrive (password rustdrive).
+set -euo pipefail
+
+MODE=${PG_LOGICAL_MODE:-docker}
+IMAGE=${PG_LOGICAL_IMAGE:-postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73}
+NETWORK=rustdrive-logical
+PUBLISHER=rustdrive-logical-publisher
+SUBSCRIBER=rustdrive-logical-subscriber
+case $MODE in
+  docker) default_pub_port=25461 default_sub_port=25462 ;;
+  native) default_pub_port=15551 default_sub_port=15552 ;;
+  *) echo "PG_LOGICAL_MODE must be docker or native, not $MODE" >&2; exit 2 ;;
+esac
+PUB_PORT=${PG_LOGICAL_PUBLISHER_PORT:-$default_pub_port}
+SUB_PORT=${PG_LOGICAL_SUBSCRIBER_PORT:-$default_sub_port}
+SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+
+# Server settings of decision L19. max_slot_wal_keep_size (1GB) is set with ALTER SYSTEM instead,
+# because a command-line setting would override the facts test's ALTER SYSTEM, which lowers it
+# briefly.
+SETTINGS=(
+  -c wal_level=logical
+  -c max_replication_slots=16
+  -c max_wal_senders=16
+  -c max_logical_replication_workers=8
+)
+
+bin() { if [ -n "${PG_BIN:-}" ]; then echo "$PG_BIN/$1"; else echo "$1"; fi; }
+
+native_dir() { echo "${PG_LOGICAL_DIR:?PG_LOGICAL_DIR must name a scratch directory in native mode}/$1"; }
+
+wait_ready() { # <name> <port>
+  for _ in $(seq 90); do
+    if [ "$MODE" = docker ]; then
+      docker exec "$1" pg_isready -q -h 127.0.0.1 -U rustdrive && return 0
+    else
+      "$(bin pg_isready)" -q -h 127.0.0.1 -p "$2" -U rustdrive && return 0
+    fi
+    sleep 1
+  done
+  echo "$1 did not accept connections" >&2
+  return 1
+}
+
+docker_up() { # <name> <port>
+  docker run -d --name "$1" --network "$NETWORK" -p "127.0.0.1:$2:5432" \
+    -e POSTGRES_USER=rustdrive -e POSTGRES_PASSWORD=rustdrive -e POSTGRES_DB=rustdrive \
+    "$IMAGE" postgres "${SETTINGS[@]}" >/dev/null
+}
+
+native_up() { # <name> <port>
+  local dir setting
+  dir=$(native_dir "$1")
+  if [ ! -d "$dir" ]; then
+    "$(bin initdb)" -D "$dir" -U rustdrive --auth=trust --no-instructions >/dev/null
+    # In the configuration file, so that `publisher start` needs no options.
+    {
+      echo "port = $2"
+      echo "listen_addresses = '127.0.0.1'"
+      echo "unix_socket_directories = ''"
+      for setting in "${SETTINGS[@]}"; do
+        [ "$setting" = -c ] || echo "${setting%%=*} = '${setting#*=}'"
+      done
+    } >>"$dir/postgresql.conf"
+  fi
+  "$(bin pg_ctl)" -D "$dir" -l "$dir.log" -w start >/dev/null
+  "$(bin psql)" -q -h 127.0.0.1 -p "$2" -U rustdrive -d postgres -tAc \
+    "SELECT 1 FROM pg_database WHERE datname = 'rustdrive'" | grep -q 1 ||
+    "$(bin createdb)" -h 127.0.0.1 -p "$2" -U rustdrive rustdrive
+}
+
+keep_wal() { # <name> <port>
+  local sql
+  for sql in "ALTER SYSTEM SET max_slot_wal_keep_size = '1GB'" "SELECT pg_reload_conf()"; do
+    if [ "$MODE" = docker ]; then
+      docker exec -e PGPASSWORD=rustdrive "$1" psql -q -h 127.0.0.1 -U rustdrive -d rustdrive -tAc "$sql" >/dev/null
+    else
+      "$(bin psql)" -q -h 127.0.0.1 -p "$2" -U rustdrive -d rustdrive -tAc "$sql" >/dev/null
+    fi
+  done
+}
+
+up() {
+  if [ "$MODE" = docker ]; then
+    docker network inspect "$NETWORK" >/dev/null 2>&1 || docker network create "$NETWORK" >/dev/null
+    docker_up "$PUBLISHER" "$PUB_PORT"
+    docker_up "$SUBSCRIBER" "$SUB_PORT"
+  else
+    native_up publisher "$PUB_PORT"
+    native_up subscriber "$SUB_PORT"
+  fi
+  wait_ready "$PUBLISHER" "$PUB_PORT"
+  wait_ready "$SUBSCRIBER" "$SUB_PORT"
+  keep_wal "$PUBLISHER" "$PUB_PORT"
+  keep_wal "$SUBSCRIBER" "$SUB_PORT"
+}
+
+down() {
+  if [ "$MODE" = docker ]; then
+    docker rm -f "$PUBLISHER" "$SUBSCRIBER" >/dev/null 2>&1 || true
+    docker network rm "$NETWORK" >/dev/null 2>&1 || true
+    return
+  fi
+  local name dir
+  for name in publisher subscriber; do
+    dir=$(native_dir "$name")
+    if [ -d "$dir" ]; then
+      "$(bin pg_ctl)" -D "$dir" -m fast -w stop >/dev/null 2>&1 || true
+      rm -rf "${dir:?}" "${dir:?}.log"
+    fi
+  done
+}
+
+publisher() { # stop|start
+  case "${1:-}" in
+    stop)
+      if [ "$MODE" = docker ]; then docker stop "$PUBLISHER" >/dev/null
+      else "$(bin pg_ctl)" -D "$(native_dir publisher)" -m fast -w stop >/dev/null; fi ;;
+    start)
+      if [ "$MODE" = docker ]; then docker start "$PUBLISHER" >/dev/null
+      else "$(bin pg_ctl)" -D "$(native_dir publisher)" -l "$(native_dir publisher).log" -w start >/dev/null; fi
+      wait_ready "$PUBLISHER" "$PUB_PORT" ;;
+    *) echo "usage: $0 publisher stop|start" >&2; exit 2 ;;
+  esac
+}
+
+print_env() { # [--export]
+  local conninfo ctl
+  if [ "$MODE" = docker ]; then
+    conninfo="host=$PUBLISHER port=5432 user=rustdrive password=rustdrive"
+  else
+    conninfo="host=127.0.0.1 port=$PUB_PORT user=rustdrive"
+  fi
+  ctl="env PG_LOGICAL_MODE=$MODE PG_LOGICAL_PUBLISHER_PORT=$PUB_PORT"
+  [ "$MODE" = native ] && ctl+=" PG_LOGICAL_DIR=$PG_LOGICAL_DIR"
+  [ -n "${PG_BIN:-}" ] && ctl+=" PG_BIN=$PG_BIN"
+  ctl+=" $SELF publisher"
+  local vars=(
+    "RUSTDRIVE_LOGICAL_PUBLISHER_URL=postgres://rustdrive:rustdrive@127.0.0.1:$PUB_PORT/rustdrive"
+    "RUSTDRIVE_LOGICAL_SUBSCRIBER_URL=postgres://rustdrive:rustdrive@127.0.0.1:$SUB_PORT/rustdrive"
+    "RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO=$conninfo"
+    "RUSTDRIVE_LOGICAL_PUBLISHER_CTL=$ctl"
+  )
+  local var
+  for var in "${vars[@]}"; do
+    if [ "${1:-}" = --export ]; then printf 'export %s=%q\n' "${var%%=*}" "${var#*=}"
+    else echo "$var"; fi
+  done
+}
+
+case "${1:-}" in
+  up) up ;;
+  down) down ;;
+  publisher) publisher "${2:-}" ;;
+  env) print_env "${2:-}" ;;
+  *) echo "usage: $0 up|down|publisher stop|start|env [--export]" >&2; exit 2 ;;
+esac

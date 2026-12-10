@@ -1,0 +1,79 @@
+name: Online tenant move
+
+# Phase 9 (openspec/changes/phase-9-online-tenant-move, task 1.1, decisions L1-L11, L19).
+# scripts/pg_logical_pair.sh starts a publisher and a subscriber PostgreSQL 17 container with
+# wal_level = logical (service containers cannot pass server arguments), and
+# crates/adapters/postgres/tests/logical_facts.rs proves on them, in plain SQL, the replication
+# behaviours the online move relies on:
+# - a row-filtered publication copies and streams only the filtered tenant's rows;
+# - TRUNCATE is not replicated without `truncate` in `publish`, and with it empties the whole
+#   subscriber table regardless of the row filter (why L3 excludes it);
+# - an ENABLE REPLICA trigger fires in table sync and apply, an ordinary trigger and a foreign
+#   key check do not;
+# - teardown with the publisher down: DROP SUBSCRIPTION fails until SET (slot_name = NONE), the
+#   slot stays on the publisher and pg_drop_replication_slot removes it;
+# - an interrupted table sync leaves a pg_<suboid>_sync_ slot on the publisher;
+# - what origin progress says about a pg_logical_emit_message marker;
+# - a stalled subscriber's slot past max_slot_wal_keep_size is lost.
+# Every test runs by name through scripts/run_named_tests.sh with --require, so a missing
+# variable fails the step instead of letting the tests skip.
+
+on:
+  pull_request:
+    paths: &paths
+      - crates/adapters/postgres/src/moves/**
+      - crates/adapters/postgres/tests/logical_facts.rs
+      - scripts/pg_logical_pair.sh
+      - scripts/run_named_tests.sh
+      - .github/workflows/online-move.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: online-move-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  logical-facts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - name: Start the publisher and the subscriber
+        run: |
+          scripts/pg_logical_pair.sh up
+          scripts/pg_logical_pair.sh env >> "$GITHUB_ENV"
+      - name: Logical-replication facts (task 1.1)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_URL \
+            --require RUSTDRIVE_LOGICAL_SUBSCRIBER_URL \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_CTL \
+            rustdrive-postgres logical_facts \
+            a_row_filtered_publication_copies_and_streams_only_the_filtered_tenant \
+            a_truncate_reaches_the_subscriber_only_when_published_and_ignores_the_row_filter \
+            a_replica_trigger_fires_in_sync_and_apply_while_ordinary_triggers_and_foreign_keys_do_not \
+            drop_subscription_with_the_publisher_down_needs_slot_name_none_and_leaves_the_slot \
+            an_interrupted_table_sync_leaves_its_sync_slot_on_the_publisher \
+            origin_progress_reaches_a_marker_only_with_a_published_change_in_its_transaction \
+            a_stalled_subscribers_slot_past_max_slot_wal_keep_size_is_lost
+      - name: Server logs
+        if: failure()
+        run: |
+          docker logs rustdrive-logical-publisher
+          docker logs rustdrive-logical-subscriber
+      - name: Stop the servers
+        if: always()
+        run: scripts/pg_logical_pair.sh down
