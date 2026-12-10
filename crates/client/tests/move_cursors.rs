@@ -42,7 +42,9 @@ use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
 use rustdrive_application::ports::tenant_moves::MoveStep;
-use rustdrive_application::tenancy::moves::{MoveDeps, MoveSettings, TenantMoves};
+use rustdrive_application::tenancy::moves::{
+    MoveDeps, MoveSettings, TenantMoves, UnwiredReplicator,
+};
 use rustdrive_application::tenancy::{ShardServices, TenantRouter};
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::usecases::webhooks::WebhookSettings;
@@ -385,6 +387,7 @@ impl World {
                 (s1(), self.s1.clone()),
             ])),
             mover: Arc::new(JsonMover::new(pools, self.s0.pool()).await),
+            replicator: Arc::new(UnwiredReplicator),
             clock: Arc::new(SystemClock),
             ids,
         };

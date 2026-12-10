@@ -15,7 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::tenant_moves::{
-    MoveId, MoveMode, MoveStep, MoveStore, NewMove, StepChange, TenantMove,
+    MoveId, MoveMode, MoveStep, MoveStore, NewMove, StepChange, TenantMove, VerifyMode,
 };
 use rustdrive_domain::shard::{PlacementEpoch, PlacementState, ShardId};
 use rustdrive_domain::{TenantId, Timestamp};
@@ -33,7 +33,7 @@ use crate::error::db_err;
 const COLUMNS: &str = "id, tenant_id, from_shard, to_shard, from_epoch, mode, step, force, \
     estimate_seconds, fenced_at, verification, error, abort_requested_at IS NOT NULL AS \
     abort_requested, lease_owner, started_by, started_at, step_started_at, run_after, \
-    finished_at";
+    finished_at, verify_mode, replication, fence_attempts";
 
 /// The [`MoveStore`] over the catalog database.
 #[derive(Debug, Clone)]
@@ -70,6 +70,9 @@ struct MoveRow {
     step_started_at: Timestamp,
     run_after: Option<Timestamp>,
     finished_at: Option<Timestamp>,
+    verify_mode: String,
+    replication: Option<Value>,
+    fence_attempts: i32,
 }
 
 impl TryFrom<MoveRow> for TenantMove {
@@ -86,11 +89,14 @@ impl TryFrom<MoveRow> for TenantMove {
             to: shard(&row.to_shard)?,
             from_epoch: PlacementEpoch(row.from_epoch),
             mode: MoveMode::parse(&row.mode).ok_or_else(corrupt)?,
+            verify_mode: VerifyMode::parse(&row.verify_mode).ok_or_else(corrupt)?,
             step: MoveStep::parse(&row.step).ok_or_else(corrupt)?,
             force: row.force,
             estimate_seconds: row.estimate_seconds.and_then(|s| u64::try_from(s).ok()),
             fenced_at: row.fenced_at,
             verification: row.verification,
+            replication: row.replication,
+            fence_attempts: u32::try_from(row.fence_attempts).map_err(|_| corrupt())?,
             error: row.error,
             abort_requested: row.abort_requested,
             lease_owner: row.lease_owner,
@@ -140,8 +146,8 @@ impl MoveStore for PgMoveStore {
         .map_err(db_err)?;
         let sql = format!(
             "INSERT INTO tenant_moves (id, tenant_id, from_shard, to_shard, from_epoch, force,
-                 estimate_seconds, started_by)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 estimate_seconds, started_by, mode, verify_mode)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
              RETURNING {COLUMNS}"
         );
         let estimate = i64::try_from(new.estimate_seconds).unwrap_or(i64::MAX);
@@ -154,6 +160,8 @@ impl MoveStore for PgMoveStore {
             .bind(new.force)
             .bind(estimate)
             .bind(&new.started_by)
+            .bind(new.mode.as_str())
+            .bind(new.verify_mode.as_str())
             .fetch_one(&mut *tx)
             .await;
         let row = inserted.map_err(|err| match unique_violation(&err) {
@@ -246,9 +254,11 @@ impl MoveStore for PgMoveStore {
             "UPDATE tenant_moves
              SET step = $4,
                  step_started_at = CASE WHEN step = $4 THEN step_started_at ELSE now() END,
-                 fenced_at = coalesce(fenced_at, $5),
+                 fenced_at = CASE WHEN $8 THEN NULL ELSE coalesce(fenced_at, $5) END,
                  verification = coalesce($6, verification),
                  run_after = $7,
+                 replication = coalesce($9, replication),
+                 fence_attempts = coalesce($10, fence_attempts),
                  finished_at = CASE WHEN $4 IN ('done', 'aborted') THEN now() END,
                  lease_owner = CASE WHEN $4 IN ('done', 'aborted') THEN NULL ELSE lease_owner END,
                  lease_until = CASE WHEN $4 IN ('done', 'aborted') THEN NULL ELSE lease_until END
@@ -264,6 +274,13 @@ impl MoveStore for PgMoveStore {
             .bind(change.fenced_at)
             .bind(change.verification.as_ref())
             .bind(change.run_after)
+            .bind(change.unfenced)
+            .bind(change.replication.as_ref())
+            .bind(
+                change
+                    .fence_attempts
+                    .map(|n| i32::try_from(n).unwrap_or(i32::MAX)),
+            )
             .fetch_optional(&self.pool)
             .await
             .map_err(db_err)?;
@@ -345,6 +362,18 @@ impl MoveStore for PgMoveStore {
             .into_iter()
             .filter_map(|(step, n)| Some((MoveStep::parse(&step)?, u64::try_from(n).ok()?)))
             .collect())
+    }
+
+    async fn running(&self) -> Result<Vec<TenantMove>, AppError> {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM tenant_moves WHERE finished_at IS NULL
+             ORDER BY started_at, id"
+        );
+        let rows: Vec<MoveRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(db_err)?;
+        rows.into_iter().map(TenantMove::try_from).collect()
     }
 
     async fn set_placement(

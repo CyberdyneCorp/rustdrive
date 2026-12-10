@@ -1,5 +1,6 @@
-//! The fenced tenant move (phase 8, decisions T16–T18): the operator's commands and the state
-//! machine that drives a move from `planned` to `done`.
+//! Tenant moves: the fenced move (phase 8, decisions T16–T18) and the online move (phase 9,
+//! L1–L17, [`online`]): the operator's commands and the state machine that drives a move from
+//! `planned` to `done`.
 //!
 //! ```text
 //! planned → preparing → fencing → draining → copying → verifying → cutting_over
@@ -21,8 +22,9 @@
 //! - `cutover`: `cutting_over` and `cleanup_pending`.
 //! - `abort`: what an abort undoes.
 //!
-//! The rows move through [`TenantMover`] (W2-MOVE-COPY); the catalog through [`MoveStore`];
-//! residency, the fence and the drain checks through [`ShardMoveControl`].
+//! The rows move through [`TenantMover`] (W2-MOVE-COPY) or, online, through
+//! [`TenantReplicator`]; the catalog through [`MoveStore`]; residency, the fence and the drain
+//! checks through [`ShardMoveControl`].
 
 mod abort;
 mod cutover;
@@ -31,7 +33,7 @@ mod estimate;
 mod fence;
 mod machine;
 // Phase 9: the online move's steps (L7).
-mod online;
+pub mod online;
 #[cfg(test)]
 mod tests;
 
@@ -40,7 +42,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_domain::OrgId;
-use rustdrive_domain::shard::{PlacementState, ShardId};
+use rustdrive_domain::shard::{MoveModeRequest, PlacementState, ShardId, VerifyMode};
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -48,15 +50,18 @@ use crate::ports::shard_move_control::ShardMoveControl;
 use crate::ports::tenant_directory::TenantDirectory;
 use crate::ports::tenant_mover::TenantMover;
 use crate::ports::tenant_moves::{MoveId, MoveStore, NewMove, TenantMove};
+use crate::ports::tenant_replicator::TenantReplicator;
 use crate::ports::{Clock, IdGen};
 
 pub use estimate::ROWS_PER_SECOND;
 pub use machine::{
-    FENCED_BUCKETS, FENCED_SECONDS, MOVES, Mover, MoverTask, Progress, STEP_BUCKETS, STEP_SECONDS,
+    FENCE_ATTEMPTS, FENCED_BUCKETS, FENCED_SECONDS, MOVES, Mover, MoverTask, Progress,
+    STEP_BUCKETS, STEP_SECONDS,
 };
+pub use online::{OnlineSettings, UnwiredReplicator};
 
 /// How a move runs (`move.*`, T15).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MoveSettings {
     /// The longest a move may keep the tenant's writes fenced unless forced
     /// (`move.max_fenced_seconds`): a larger estimate is refused, and a move still fenced
@@ -79,6 +84,8 @@ pub struct MoveSettings {
     /// How long a move whose step failed (a cut-over or an abort that keeps failing, say on
     /// an unreachable shard) waits before it is claimable again.
     pub retry_after: Duration,
+    /// The online move (`move.online.*`).
+    pub online: OnlineSettings,
 }
 
 impl Default for MoveSettings {
@@ -93,6 +100,7 @@ impl Default for MoveSettings {
             fence_attempts: 3,
             poll: Duration::from_secs(1),
             retry_after: Duration::from_secs(30),
+            online: OnlineSettings::default(),
         }
     }
 }
@@ -104,6 +112,8 @@ pub struct MoveDeps {
     pub store: Arc<dyn MoveStore>,
     pub control: Arc<dyn ShardMoveControl>,
     pub mover: Arc<dyn TenantMover>,
+    /// The online move's replication (phase 9).
+    pub replicator: Arc<dyn TenantReplicator>,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGen>,
 }
@@ -111,6 +121,28 @@ pub struct MoveDeps {
 impl fmt::Debug for MoveDeps {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MoveDeps").finish_non_exhaustive()
+    }
+}
+
+/// What an operator asks of a move (`rustdrive admin tenant move`, L13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveRequest {
+    pub mode: MoveModeRequest,
+    /// `None`: an online move verifies in full when the full checksum fits under a second,
+    /// incrementally otherwise (L15).
+    pub verify: Option<VerifyMode>,
+    /// The fenced-time budget does not apply.
+    pub force: bool,
+}
+
+impl MoveRequest {
+    /// A fenced move (phase 8).
+    pub fn fenced(force: bool) -> Self {
+        Self {
+            mode: MoveModeRequest::Fenced,
+            verify: None,
+            force,
+        }
     }
 }
 
@@ -131,16 +163,30 @@ impl TenantMoves {
         &self.settings
     }
 
-    /// Starts moving `org`'s tenant to `to`: runs the checks of `planned` (both shards active,
-    /// equal migrations, the tenant active on its shard, the estimate within
-    /// `move.max_fenced_seconds` unless `force`) and records the move. Nothing is fenced yet;
-    /// a [`Mover`] runs it. 404 for an unknown organization, 409 when a check fails or the
-    /// tenant has an unfinished move.
+    /// Starts a fenced move of `org`'s tenant to `to` ([`Self::start_with`]).
     pub async fn start(
         &self,
         org: &OrgId,
         to: &ShardId,
         force: bool,
+        started_by: &str,
+    ) -> Result<TenantMove, AppError> {
+        self.start_with(org, to, &MoveRequest::fenced(force), started_by)
+            .await
+    }
+
+    /// Starts moving `org`'s tenant to `to`: runs the checks of `planned` (both shards active,
+    /// equal migrations, the tenant active on its shard, and for a fenced move the estimate
+    /// within `move.max_fenced_seconds` unless `force`), resolves the mode (an `online` move
+    /// needs every prerequisite of the probe; `auto` runs online when they hold, else fenced,
+    /// L13) and records the move. Nothing is fenced yet; a [`Mover`] runs it. 404 for an
+    /// unknown organization, 409 when a check fails (naming each missing prerequisite) or the
+    /// tenant has an unfinished move; 503 when the probe cannot reach a shard.
+    pub async fn start_with(
+        &self,
+        org: &OrgId,
+        to: &ShardId,
+        request: &MoveRequest,
         started_by: &str,
     ) -> Result<TenantMove, AppError> {
         let placement = self
@@ -160,17 +206,19 @@ impl TenantMoves {
             from: &placement.shard,
             to,
             epoch: placement.epoch,
-            force,
+            force: request.force,
         };
-        let estimate_seconds = estimate::check(&self.deps, &self.settings, &plan).await?;
+        let chosen = online::choose(&self.deps, &self.settings, &plan, request).await?;
         let new = NewMove {
             id: MoveId(self.deps.ids.next()),
             tenant: placement.tenant,
             from: placement.shard.clone(),
             to: to.clone(),
             from_epoch: placement.epoch,
-            force,
-            estimate_seconds,
+            mode: chosen.mode,
+            verify_mode: chosen.verify_mode,
+            force: request.force,
+            estimate_seconds: chosen.estimate.seconds,
             started_by: started_by.to_owned(),
         };
         self.deps.store.create(&new).await

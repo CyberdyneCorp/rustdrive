@@ -390,6 +390,26 @@ impl ShardMoveControl for PgShardMoveControl {
         }
     }
 
+    async fn pause_claims(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        paused: bool,
+    ) -> Result<(), AppError> {
+        // The first pause keeps its time; a resume clears it.
+        sqlx::query(
+            "UPDATE tenant_residency
+             SET claims_paused_at = CASE WHEN $2 THEN coalesce(claims_paused_at, now()) END
+             WHERE tenant_id = $1 AND (claims_paused_at IS NULL) = $2",
+        )
+        .bind(tenant.as_uuid())
+        .bind(paused)
+        .execute(self.pool(shard)?)
+        .await
+        .map_err(shard_err)?;
+        Ok(())
+    }
+
     async fn discard_import(
         &self,
         shard: &ShardId,

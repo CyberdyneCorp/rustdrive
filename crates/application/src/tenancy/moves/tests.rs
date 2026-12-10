@@ -27,6 +27,7 @@ use crate::ErrorCode;
 use crate::error::AppError;
 use crate::fakes::tenant_directory::FakeTenantDirectory;
 use crate::fakes::tenant_mover::{FakeTenantMover, MoverOp};
+use crate::fakes::tenant_replicator::FakeTenantReplicator;
 use crate::fakes::{FakeClock, FakeIds};
 use crate::ports::Clock;
 use crate::ports::audit_log::ChainHead;
@@ -35,9 +36,7 @@ use crate::ports::shard_move_control::{
 };
 use crate::ports::tenant_directory::TenantDirectory;
 use crate::ports::tenant_mover::{CopiedRows, PurgeProgress, TableChecksum, TenantMover};
-use crate::ports::tenant_moves::{
-    MoveId, MoveMode, MoveStep, MoveStore, NewMove, StepChange, TenantMove,
-};
+use crate::ports::tenant_moves::{MoveId, MoveStep, MoveStore, NewMove, StepChange, TenantMove};
 
 // ---------------------------------------------------------------------------------------------
 // Fakes
@@ -48,7 +47,7 @@ type Leases = BTreeMap<MoveId, (String, Timestamp)>;
 /// The catalog's `tenant_moves`, with leases on the fake clock. Placements are written to the
 /// fake directory.
 #[derive(Debug)]
-struct Store {
+pub(super) struct Store {
     clock: Arc<FakeClock>,
     directory: Arc<FakeTenantDirectory>,
     moves: Mutex<Vec<TenantMove>>,
@@ -57,7 +56,7 @@ struct Store {
     fail_next_advance: Mutex<bool>,
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -76,16 +75,8 @@ impl Store {
         self.clock.now()
     }
 
-    fn fail_next_advance(&self) {
+    pub(super) fn fail_next_advance(&self) {
         *locked(&self.fail_next_advance) = true;
-    }
-
-    /// Records `id` as a move of `mode`, as a newer node or an operator would.
-    fn set_mode(&self, id: MoveId, mode: MoveMode) -> TenantMove {
-        let mut moves = locked(&self.moves);
-        let m = moves.iter_mut().find(|m| m.id == id).unwrap();
-        m.mode = mode;
-        m.clone()
     }
 
     fn holds(&self, id: MoveId, owner: &str) -> bool {
@@ -129,12 +120,15 @@ impl MoveStore for Store {
             from: new.from.clone(),
             to: new.to.clone(),
             from_epoch: new.from_epoch,
-            mode: MoveMode::Fenced,
+            mode: new.mode,
+            verify_mode: new.verify_mode,
             step: MoveStep::Planned,
             force: new.force,
             estimate_seconds: Some(new.estimate_seconds),
             fenced_at: None,
             verification: None,
+            replication: None,
+            fence_attempts: 0,
             error: None,
             abort_requested: false,
             lease_owner: None,
@@ -215,7 +209,15 @@ impl MoveStore for Store {
             m.step_started_at = now;
         }
         m.step = step;
-        m.fenced_at = m.fenced_at.or(change.fenced_at);
+        m.fenced_at = if change.unfenced {
+            None
+        } else {
+            m.fenced_at.or(change.fenced_at)
+        };
+        if let Some(replication) = &change.replication {
+            m.replication = Some(replication.clone());
+        }
+        m.fence_attempts = change.fence_attempts.unwrap_or(m.fence_attempts);
         m.verification = change.verification.clone().or(m.verification.take());
         m.run_after = change.run_after;
         if step.is_finished() {
@@ -272,6 +274,15 @@ impl MoveStore for Store {
         Ok(counts.into_iter().collect())
     }
 
+    async fn running(&self) -> Result<Vec<TenantMove>, AppError> {
+        let moves = locked(&self.moves);
+        Ok(moves
+            .iter()
+            .filter(|m| m.finished_at.is_none())
+            .cloned()
+            .collect())
+    }
+
     async fn defer(&self, id: MoveId, owner: &str, until: Timestamp) -> Result<(), AppError> {
         if !self.holds(id, owner) {
             return Ok(());
@@ -319,30 +330,32 @@ impl MoveStore for Store {
 }
 
 #[derive(Debug, Default)]
-struct ShardsState {
-    residency: BTreeMap<(ShardId, TenantId), (Residency, PlacementEpoch)>,
-    migrations: BTreeMap<ShardId, BTreeSet<i64>>,
-    drain: BTreeMap<(ShardId, TenantId), DrainStatus>,
+pub(super) struct ShardsState {
+    pub(super) residency: BTreeMap<(ShardId, TenantId), (Residency, PlacementEpoch)>,
+    pub(super) migrations: BTreeMap<ShardId, BTreeSet<i64>>,
+    pub(super) drain: BTreeMap<(ShardId, TenantId), DrainStatus>,
+    /// Tenants whose job claims are paused, per shard.
+    pub(super) claims_paused: BTreeSet<(ShardId, TenantId)>,
     /// Fence attempts that time out, per shard.
-    busy_locks: BTreeMap<ShardId, u32>,
-    down: BTreeSet<ShardId>,
+    pub(super) busy_locks: BTreeMap<ShardId, u32>,
+    pub(super) down: BTreeSet<ShardId>,
     /// One failure of `depart` on this shard.
     fail_depart: BTreeSet<ShardId>,
-    moved_events: Vec<(ShardId, TenantId, MovedFacts)>,
-    heads: BTreeMap<(ShardId, TenantId), ChainHead>,
-    rows: u64,
+    pub(super) moved_events: Vec<(ShardId, TenantId, MovedFacts)>,
+    pub(super) heads: BTreeMap<(ShardId, TenantId), ChainHead>,
+    pub(super) rows: u64,
 }
 
 /// Every shard's residency, drain state and `tenant.moved` events. Departures and discarded
 /// imports are mirrored into the fake mover, which purges only departed tenants.
 #[derive(Debug)]
-struct FakeShards {
+pub(super) struct FakeShards {
     state: Mutex<ShardsState>,
     mover: Arc<FakeTenantMover>,
 }
 
 impl FakeShards {
-    fn lock(&self) -> MutexGuard<'_, ShardsState> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, ShardsState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -354,7 +367,7 @@ impl FakeShards {
         Ok(state)
     }
 
-    fn residency_of(
+    pub(super) fn residency_of(
         &self,
         shard: &ShardId,
         tenant: TenantId,
@@ -545,6 +558,22 @@ impl ShardMoveControl for FakeShards {
         }
     }
 
+    async fn pause_claims(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        paused: bool,
+    ) -> Result<(), AppError> {
+        let mut state = self.up(shard)?;
+        let key = (shard.clone(), tenant);
+        if paused {
+            state.claims_paused.insert(key);
+        } else {
+            state.claims_paused.remove(&key);
+        }
+        Ok(())
+    }
+
     async fn discard_import(
         &self,
         shard: &ShardId,
@@ -572,37 +601,38 @@ impl ShardMoveControl for FakeShards {
 // The world
 // ---------------------------------------------------------------------------------------------
 
-const TABLES: [&str; 4] = ["tenants", "nodes", "events", "audit_log"];
+pub(super) const TABLES: [&str; 4] = ["tenants", "nodes", "events", "audit_log"];
 
-struct World {
-    clock: Arc<FakeClock>,
-    directory: Arc<FakeTenantDirectory>,
-    store: Arc<Store>,
-    shards: Arc<FakeShards>,
-    mover: Arc<FakeTenantMover>,
-    deps: MoveDeps,
-    moves: TenantMoves,
-    tenant: TenantId,
-    org: OrgId,
+pub(super) struct World {
+    pub(super) clock: Arc<FakeClock>,
+    pub(super) directory: Arc<FakeTenantDirectory>,
+    pub(super) store: Arc<Store>,
+    pub(super) shards: Arc<FakeShards>,
+    pub(super) mover: Arc<FakeTenantMover>,
+    pub(super) replicator: Arc<FakeTenantReplicator>,
+    pub(super) deps: MoveDeps,
+    pub(super) moves: TenantMoves,
+    pub(super) tenant: TenantId,
+    pub(super) org: OrgId,
 }
 
 fn shard(id: &str) -> ShardId {
     ShardId::parse(id).unwrap()
 }
 
-fn s0() -> ShardId {
+pub(super) fn s0() -> ShardId {
     shard("s0")
 }
 
-fn s1() -> ShardId {
+pub(super) fn s1() -> ShardId {
     shard("s1")
 }
 
-fn s2() -> ShardId {
+pub(super) fn s2() -> ShardId {
     shard("s2")
 }
 
-fn settings() -> MoveSettings {
+pub(super) fn settings() -> MoveSettings {
     MoveSettings {
         poll: Duration::from_millis(1),
         ..MoveSettings::default()
@@ -612,10 +642,11 @@ fn settings() -> MoveSettings {
 impl World {
     /// Tenant `org-a` active on `s0` at epoch 1 with rows in every table; `s0` and `s1`
     /// active with equal migrations.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let clock = Arc::new(FakeClock::default());
         let directory = Arc::new(FakeTenantDirectory::new(Arc::new(FakeIds::default())));
         let mover = Arc::new(FakeTenantMover::new(&TABLES));
+        let replicator = Arc::new(FakeTenantReplicator::new(&TABLES));
         let store = Arc::new(Store::new(clock.clone(), directory.clone()));
         let shards = Arc::new(FakeShards {
             state: Mutex::default(),
@@ -660,6 +691,7 @@ impl World {
             store: store.clone(),
             control: shards.clone(),
             mover: mover.clone(),
+            replicator: replicator.clone(),
             clock: clock.clone(),
             ids: Arc::new(FakeIds::default()),
         };
@@ -670,6 +702,7 @@ impl World {
             store,
             shards,
             mover,
+            replicator,
             deps,
             moves: commands,
             tenant,
@@ -678,7 +711,11 @@ impl World {
     }
 
     /// The move commands with `mover` copying the rows, and `settings`.
-    fn moves_with(&self, mover: Arc<dyn TenantMover>, settings: MoveSettings) -> TenantMoves {
+    pub(super) fn moves_with(
+        &self,
+        mover: Arc<dyn TenantMover>,
+        settings: MoveSettings,
+    ) -> TenantMoves {
         let deps = MoveDeps {
             mover,
             ..self.deps.clone()
@@ -687,7 +724,7 @@ impl World {
     }
 
     /// Another tenant, `org`, active on `s0` at epoch 1 with rows in every table.
-    fn add_tenant(&self, n: u128, org: &str) -> (TenantId, OrgId) {
+    pub(super) fn add_tenant(&self, n: u128, org: &str) -> (TenantId, OrgId) {
         let tenant = TenantId::from_uuid(Uuid::from_u128(n));
         let org = OrgId::new(org);
         self.directory.put_placement(Placement {
@@ -712,7 +749,7 @@ impl World {
     }
 
     /// Registers shard `s2`, active with the same migrations.
-    fn add_s2(&self) {
+    pub(super) fn add_s2(&self) {
         self.directory.add_shard(Shard::open(s2()));
         let migrations = self.shards.lock().migrations[&s0()].clone();
         self.shards.lock().migrations.insert(s2(), migrations);
@@ -725,11 +762,11 @@ impl World {
             .unwrap()
     }
 
-    fn node(&self, name: &str) -> Mover {
+    pub(super) fn node(&self, name: &str) -> Mover {
         self.moves.mover(name)
     }
 
-    async fn placement(&self) -> Placement {
+    pub(super) async fn placement(&self) -> Placement {
         self.directory
             .placement(self.tenant)
             .await
@@ -737,12 +774,17 @@ impl World {
             .unwrap()
     }
 
-    async fn current(&self, id: MoveId) -> TenantMove {
+    pub(super) async fn current(&self, id: MoveId) -> TenantMove {
         self.store.get(id).await.unwrap().unwrap()
     }
 
     /// Runs `node`'s steps of the claimed `m` until the move is at `target`.
-    async fn step_until(&self, node: &Mover, mut m: TenantMove, target: MoveStep) -> TenantMove {
+    pub(super) async fn step_until(
+        &self,
+        node: &Mover,
+        mut m: TenantMove,
+        target: MoveStep,
+    ) -> TenantMove {
         while m.step < target {
             match node.step(&m).await.unwrap() {
                 Progress::Continue(next) => m = next,
@@ -754,14 +796,14 @@ impl World {
     }
 
     /// Lets every lease expire.
-    fn expire_leases(&self) {
+    pub(super) fn expire_leases(&self) {
         self.clock
             .advance(settings().lease + Duration::from_secs(1));
     }
 
     /// The source owns the tenant again, the placement points there, and the destination holds
     /// nothing of it.
-    async fn assert_back_on_source(&self) {
+    pub(super) async fn assert_back_on_source(&self) {
         assert_eq!(
             self.shards.residency_of(&s0(), self.tenant),
             Some((Residency::Active, PlacementEpoch::FIRST))
@@ -799,7 +841,7 @@ impl World {
 
     /// The tenant lives on `s1` at epoch 2 with every row, the source departed, and one
     /// `tenant.moved` event on `s1`.
-    async fn assert_moved(&self) {
+    pub(super) async fn assert_moved(&self) {
         let epoch = PlacementEpoch(2);
         assert_eq!(
             self.shards.residency_of(&s1(), self.tenant),
@@ -836,7 +878,7 @@ impl World {
 
 /// A singleton lock that stays held.
 #[derive(Debug)]
-struct Held;
+pub(super) struct Held;
 
 #[async_trait]
 impl crate::ports::singleton_lock::SingletonGuard for Held {
@@ -958,35 +1000,6 @@ async fn an_abort_in_each_step_before_cut_over_restores_the_source() {
         world.assert_back_on_source().await;
         // A new move of the tenant may start.
         world.start().await;
-    }
-}
-
-#[tokio::test]
-async fn an_online_move_aborts_in_this_build_before_cut_over() {
-    for step in [MoveStep::Planned, MoveStep::Draining] {
-        let world = World::new();
-        let started = world.start().await;
-        let a = world.node("a");
-        let claimed = a.claim(Some(started.id)).await.unwrap().unwrap();
-        world.step_until(&a, claimed, step).await;
-        let online = world.store.set_mode(started.id, MoveMode::Online);
-        let Progress::Continue(requested) = a.step(&online).await.unwrap() else {
-            panic!("{step}: the failed step requests an abort");
-        };
-        assert!(requested.abort_requested, "{step}");
-        assert_eq!(requested.step, step, "{step}: no step recorded");
-        let aborted = a.drive(Some(started.id)).await.unwrap().unwrap();
-        assert_eq!(aborted.step, MoveStep::Aborted, "{step}");
-        assert!(
-            aborted
-                .error
-                .as_deref()
-                .unwrap_or_default()
-                .contains("online"),
-            "{:?}",
-            aborted.error
-        );
-        world.assert_back_on_source().await;
     }
 }
 

@@ -14,15 +14,27 @@
 //!    and is retried (the move backs off), with the tenant already served by its source.
 //!
 //! An abort in `planned` changed nothing, so it undoes nothing.
+//!
+//! An online move (phase 9, L11) also resumes the tenant's job claims with the source, then
+//! tears its replication down, destination first, before the destination is purged, so no
+//! apply can write the purged rows again ([`super::online::abort`]).
 
 use rustdrive_domain::shard::PlacementState;
 
 use super::machine::{Ctx, Outcome, StepError};
-use crate::ports::tenant_moves::{MoveStep, StepChange, TenantMove};
+use super::online;
+use crate::ports::tenant_moves::{MoveMode, MoveStep, StepChange, TenantMove};
 
 pub(super) async fn run(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
+    let online = m.mode == MoveMode::Online && m.step >= MoveStep::Preparing;
+    if online {
+        online::resume_claims(ctx, m).await?;
+    }
     if m.step >= MoveStep::Fencing {
         restore_source(ctx, m).await?;
+    }
+    if online {
+        online::abort(ctx, m).await?;
     }
     if m.step >= MoveStep::Preparing {
         empty_destination(ctx, m).await?;
@@ -31,7 +43,7 @@ pub(super) async fn run(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepEr
 }
 
 /// Unfences the source and points the placement back at it, `active` at its old epoch.
-async fn restore_source(ctx: &Ctx<'_>, m: &TenantMove) -> Result<(), StepError> {
+pub(super) async fn restore_source(ctx: &Ctx<'_>, m: &TenantMove) -> Result<(), StepError> {
     let lease = ctx.lease(m);
     let unfenced = ctx
         .deps
