@@ -1,0 +1,210 @@
+# promtool test rules: phase-8 shard and tenant-move alerts (decision T22), and the per-shard
+# aggregation of the singleton and dead-letter rules.
+rule_files:
+  - ../rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: a shard not ready for 2 minutes fires once, naming the shard
+    interval: 1m
+    input_series:
+      # s1 goes down at 5m on both nodes; s0 stays up.
+      - series: 'rustdrive_shard_ready{shard="s1", instance="api-0"}'
+        values: '1x4 0x10'
+      - series: 'rustdrive_shard_ready{shard="s1", instance="worker-0"}'
+        values: '1x4 0x10'
+      - series: 'rustdrive_shard_ready{shard="s0", instance="api-0"}'
+        values: '1x14'
+      - series: 'rustdrive_shard_ready{shard="s0", instance="worker-0"}'
+        values: '1x14'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RustdriveShardNotReady
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RustdriveShardNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              shard: s1
+            exp_annotations:
+              summary: "Shard s1 is not ready on 2 node(s)"
+              description: "Tenants placed on shard s1 have been refused (503 shard_unavailable) for 2 minutes. Check its database, rustdrive migrate and its identity (rustdrive admin shard list)."
+
+  - name: a shard back within 2 minutes does not fire
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_shard_ready{shard="s1", instance="api-0"}'
+        values: '1x4 0 0 1x8'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: RustdriveShardNotReady
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RustdriveShardNotReady
+        exp_alerts: []
+
+  - name: a shard check failing is not also a per-node readiness alert
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_ready{dependency="shard:s1", instance="api-0"}'
+        values: '0x10'
+      - series: 'rustdrive_ready{dependency="database", shard="s1", instance="api-0"}'
+        values: '0x10'
+      - series: 'rustdrive_ready{dependency="catalog", instance="api-0"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: RustdriveNotReady
+        exp_alerts: []
+
+  - name: the catalog not ready for 2 minutes fires
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_catalog_ready{instance="api-0"}'
+        values: '1x4 0x10'
+      - series: 'rustdrive_catalog_ready{instance="api-1"}'
+        values: '1x14'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RustdriveCatalogNotReady
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RustdriveCatalogNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "The catalog database is not ready on 1 node(s)"
+              description: "The catalog has been unreachable or behind the binary's catalog schema for 2 minutes; routing serves cached placements only."
+
+  - name: a move in one step for 30 minutes fires
+    interval: 1m
+    input_series:
+      # Two workers report the gauge; the move enters `copying` at 10m and stays there.
+      - series: 'rustdrive_tenant_moves{state="copying", instance="worker-0"}'
+        values: '0x9 1x40'
+      - series: 'rustdrive_tenant_moves{state="copying", instance="worker-1"}'
+        values: '0x9 1x40'
+    alert_rule_test:
+      - eval_time: 39m
+        alertname: RustdriveTenantMoveStuck
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: RustdriveTenantMoveStuck
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              state: copying
+            exp_annotations:
+              summary: "A tenant move has been in step copying for 30 minutes"
+              description: "Inspect it with rustdrive admin tenant move-status; until cutting_over, rustdrive admin tenant move-abort returns the tenant to its source."
+
+  - name: a move that keeps advancing and its retention do not fire as stuck
+    interval: 1m
+    input_series:
+      # Each step takes 20 minutes, then the source rows wait for retention (hours).
+      - series: 'rustdrive_tenant_moves{state="copying", instance="worker-0"}'
+        values: '1x19 0x100'
+      - series: 'rustdrive_tenant_moves{state="verifying", instance="worker-0"}'
+        values: '0x19 1x19 0x80'
+      - series: 'rustdrive_tenant_moves{state="cleanup_pending", instance="worker-0"}'
+        values: '0x39 1x80'
+    alert_rule_test:
+      - eval_time: 38m
+        alertname: RustdriveTenantMoveStuck
+        exp_alerts: []
+      - eval_time: 115m
+        alertname: RustdriveTenantMoveStuck
+        exp_alerts: []
+
+  - name: a fence above budget fires across its steps
+    interval: 1m
+    input_series:
+      # Fenced at 2m: draining 1 minute, then copying; still fenced past 5 minutes.
+      - series: 'rustdrive_tenant_moves{state="fencing", instance="worker-0"}'
+        values: '0 0 1 0x20'
+      - series: 'rustdrive_tenant_moves{state="draining", instance="worker-0"}'
+        values: '0 0 0 1 0x20'
+      - series: 'rustdrive_tenant_moves{state="copying", instance="worker-0"}'
+        values: '0x3 1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RustdriveTenantFenceOverBudget
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RustdriveTenantFenceOverBudget
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "A tenant's writes have been fenced by a move for more than 5 minutes"
+              description: "A tenant move is past move.max_fenced_seconds with the tenant's writes refused; check rustdrive admin tenant move-status and abort it before cutting_over if it cannot finish."
+
+  - name: a fence within budget does not fire
+    interval: 1m
+    input_series:
+      # Fenced from 2m to 5m, then cleanup_pending (unfenced) for hours.
+      - series: 'rustdrive_tenant_moves{state="copying", instance="worker-0"}'
+        values: '0 0 1x3 0x60'
+      - series: 'rustdrive_tenant_moves{state="cleanup_pending", instance="worker-0"}'
+        values: '0x5 1x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RustdriveTenantFenceOverBudget
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: RustdriveTenantFenceOverBudget
+        exp_alerts: []
+
+  - name: each shard elects its own singleton holder
+    interval: 1m
+    input_series:
+      # worker-0 holds trash.purge on s0 and worker-1 on s1: one holder per shard, no split.
+      # At 5m s1's holder stops and nobody takes over. (The alerts read a recording rule of
+      # another group, which may lag one evaluation: the checks leave a minute of slack.)
+      - series: 'rustdrive_singleton_held{task="trash.purge", shard="s0", instance="worker-0"}'
+        values: '1x12'
+      - series: 'rustdrive_singleton_held{task="trash.purge", shard="s0", instance="worker-1"}'
+        values: '0x12'
+      - series: 'rustdrive_singleton_held{task="trash.purge", shard="s1", instance="worker-0"}'
+        values: '0x12'
+      - series: 'rustdrive_singleton_held{task="trash.purge", shard="s1", instance="worker-1"}'
+        values: '1x4 0x8'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RustdriveSingletonSplit
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: RustdriveSingletonUnheld
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RustdriveSingletonUnheld
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              task: trash.purge
+              shard: s1
+            exp_annotations:
+              summary: "No node holds the trash.purge singleton"
+              description: "The sum of rustdrive_singleton_held for trash.purge has been 0 for 60 s; failover takes at most 30 s."
+
+  - name: dead letters fire per shard
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_jobs_dead{kind="virus_scan", shard="s0", instance="worker-0"}'
+        values: '0x50'
+      - series: 'rustdrive_jobs_dead{kind="virus_scan", shard="s1", instance="worker-0"}'
+        values: '0x20 2x30'
+    alert_rule_test:
+      - eval_time: 23m
+        alertname: RustdriveJobsDeadLettered
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              kind: virus_scan
+              shard: s1
+            exp_annotations:
+              summary: "Dead-lettered virus_scan jobs: 2"
+              description: "A job moved to the dead-letter state; list them with GET /v1/admin/jobs?state=dead."

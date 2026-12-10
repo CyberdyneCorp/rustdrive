@@ -8,6 +8,11 @@
 # Labels: `severity` is `critical` (page: data at risk or a whole function down) or `warning`
 # (ticket). Scrape labels (`instance`, `job`, `namespace`, ...) pass through unchanged.
 #
+# Shards (phase 8, decision T22): the database-backed series carry a `shard` label (pools,
+# replica reads, jobs, singletons, readiness). Each shard elects its own singleton holders and
+# has its own job queue, so the recording rules aggregate by `shard` too; a series without the
+# label (a node of one database) aggregates as one shard. No metric carries a tenant label.
+#
 # Counter increases: `increase(x[15m]) > 0` misses a counter whose series first appears with a
 # value above zero (the exporter registers it at its first increment), so the counter alerts also
 # fire on a new non-zero series: `x > 0 unless last_over_time(x[1h] offset 15m)`. The series is
@@ -24,12 +29,13 @@ groups:
         expr: >-
           histogram_quantile(0.99,
             sum by (role, route, method, le) (rate(rustdrive_http_request_duration_seconds_bucket[5m])))
-      # Holders of each singleton across the cluster: 1 normally, 0 while no node leads.
-      - record: task:rustdrive_singleton_held:sum
-        expr: sum by (task) (rustdrive_singleton_held)
-      # Every worker reports the cluster-wide queue (one grouped query per scrape): take the max.
-      - record: kind:rustdrive_jobs_dead:max
-        expr: max by (kind) (rustdrive_jobs_dead)
+      # Holders of each singleton across the cluster, per shard: 1 normally, 0 while no node
+      # leads.
+      - record: task_shard:rustdrive_singleton_held:sum
+        expr: sum by (task, shard) (rustdrive_singleton_held)
+      # Every worker reports its shard's whole queue (one grouped query per scrape): take the max.
+      - record: kind_shard:rustdrive_jobs_dead:max
+        expr: max by (kind, shard) (rustdrive_jobs_dead)
 
   - name: rustdrive.alerts
     rules:
@@ -50,8 +56,8 @@ groups:
       # cause is fixed; a requeue lowers the gauge and does not fire.
       - alert: RustdriveJobsDeadLettered
         expr: >-
-          kind:rustdrive_jobs_dead:max > last_over_time(kind:rustdrive_jobs_dead:max[1h] offset 15m)
-          or (kind:rustdrive_jobs_dead:max > 0 unless last_over_time(kind:rustdrive_jobs_dead:max[1h] offset 15m))
+          kind_shard:rustdrive_jobs_dead:max > last_over_time(kind_shard:rustdrive_jobs_dead:max[1h] offset 15m)
+          or (kind_shard:rustdrive_jobs_dead:max > 0 unless last_over_time(kind_shard:rustdrive_jobs_dead:max[1h] offset 15m))
         labels:
           severity: warning
         annotations:
@@ -81,7 +87,7 @@ groups:
 
       # No node holds the singleton (S2): its work (and for audit.writer, every audit append) stops.
       - alert: RustdriveSingletonUnheld
-        expr: task:rustdrive_singleton_held:sum == 0
+        expr: task_shard:rustdrive_singleton_held:sum == 0
         for: 60s
         labels:
           severity: critical
@@ -93,7 +99,7 @@ groups:
       # outlive its release by one scrape interval, so this assumes a scrape interval of 15 s or
       # less (deploy/dashboards/README.md); with a longer one, raise `for` to two intervals.
       - alert: RustdriveSingletonSplit
-        expr: task:rustdrive_singleton_held:sum > 1
+        expr: task_shard:rustdrive_singleton_held:sum > 1
         for: 30s
         labels:
           severity: critical
@@ -120,12 +126,62 @@ groups:
           summary: "{{ $value }} blob objects are missing from the store"
           description: "blob.reconcile found blob rows without a store object; their rows are kept for investigation."
 
-      # A node's dependency check fails (S10); /readyz answers 503 naming it.
+      # A node's dependency check fails (S10); /readyz answers 503 naming it. The catalog and the
+      # per-shard checks (`shard:<id>`, or a series with a `shard` label) alert below, once per
+      # shard across nodes instead of once per node.
       - alert: RustdriveNotReady
-        expr: rustdrive_ready == 0
+        expr: rustdrive_ready{dependency!~"catalog|shard:.+", shard=""} == 0
         for: 2m
         labels:
           severity: critical
         annotations:
           summary: "{{ $labels.instance }} is not ready: {{ $labels.dependency }}"
           description: "The {{ $labels.dependency }} check of {{ $labels.instance }} has failed for 2 minutes."
+
+      # A shard is down, behind the binary's schema or holds another shard's identity (T13): its
+      # tenants get 503 shard_unavailable from the nodes that report it; the other shards serve.
+      # One alert per shard, whatever the number of nodes that see it.
+      - alert: RustdriveShardNotReady
+        expr: count by (shard) (rustdrive_shard_ready == 0)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Shard {{ $labels.shard }} is not ready on {{ $value }} node(s)"
+          description: "Tenants placed on shard {{ $labels.shard }} have been refused (503 shard_unavailable) for 2 minutes. Check its database, rustdrive migrate and its identity (rustdrive admin shard list)."
+
+      # Without the catalog no node can place a new tenant or route one it has not cached;
+      # /readyz answers 503 naming `catalog`.
+      - alert: RustdriveCatalogNotReady
+        expr: count(rustdrive_catalog_ready == 0)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The catalog database is not ready on {{ $value }} node(s)"
+          description: "The catalog has been unreachable or behind the binary's catalog schema for 2 minutes; routing serves cached placements only."
+
+      # The mover drives one move at a time through idempotent steps (T16); a step that has not
+      # finished in 30 minutes is stuck. cleanup_pending lasts move.source_retention_hours by
+      # design. Every worker may report the gauge: take the max per step.
+      - alert: RustdriveTenantMoveStuck
+        expr: max by (state) (rustdrive_tenant_moves{state!="cleanup_pending"}) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A tenant move has been in step {{ $labels.state }} for 30 minutes"
+          description: "Inspect it with rustdrive admin tenant move-status; until cutting_over, rustdrive admin tenant move-abort returns the tenant to its source."
+
+      # From `fencing` until `cutting_over` ends, the moved tenant's writes get 503 tenant_moving.
+      # `for` is the fence budget: keep it equal to move.max_fenced_seconds (default 300 s).
+      - alert: RustdriveTenantFenceOverBudget
+        expr: >-
+          sum(max by (state) (rustdrive_tenant_moves{state=~"fencing|draining|copying|verifying|cutting_over"}))
+          > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "A tenant's writes have been fenced by a move for more than 5 minutes"
+          description: "A tenant move is past move.max_fenced_seconds with the tenant's writes refused; check rustdrive admin tenant move-status and abort it before cutting_over if it cannot finish."
