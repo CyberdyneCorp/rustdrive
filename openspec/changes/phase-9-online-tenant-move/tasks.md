@@ -21,39 +21,39 @@ Decision IDs (L1–L22) are in [streams.md](streams.md) section 0.2; phase-8 dec
 
 ## 3. Online move steps
 
-- [ ] 3.1 Add the online branch of the move machine (`preparing`, `syncing`, `catching_up`, `quiescing`, `fencing`, `draining`, `final_sync`, `verifying`, `cutting_over`, `post_verifying`), each step idempotent under its lease (L7); verify a mover killed in each online step is resumed by another node and finishes
-- [ ] 3.2 Implement the fence gate: lag thresholds over stable samples, claims paused until no job of the tenant runs, the short fence lock timeout and its retries (L16); verify lag above the threshold never fences, a long job delays the fence without failing writes, and a lock timeout retries without fencing
+- [x] 3.1 Add the online branch of the move machine (`preparing`, `syncing`, `catching_up`, `quiescing`, `fencing`, `draining`, `final_sync`, `verifying`, `cutting_over`, `post_verifying`), each step idempotent under its lease (L7); verify a mover killed in each online step is resumed by another node and finishes
+- [x] 3.2 Implement the fence gate: lag thresholds over stable samples, claims paused until no job of the tenant runs, the short fence lock timeout and its retries (L16); verify lag above the threshold never fences, a long job delays the fence without failing writes, and a lock timeout retries without fencing
 - [x] 3.3 Implement the fence budget: unfence and re-enable the subscription when `max_fence_seconds` would be crossed, retry, abort after `max_fence_attempts` (L16); verify each outcome and that writes are accepted on the source after an unfence
 - [x] 3.4 Implement abort for every online step before `cutting_over` (teardown first, then the phase-8 destination purge and unfence) (L11); verify the source is `active`, the destination holds no row of the tenant and neither shard holds a replication object
 - [x] 3.5 Add `--mode auto|online|fenced` and `--verify incremental|full` to `rustdrive admin tenant move`, the `auto` fallback and the concurrency limits (L13, L14); verify `auto` runs a fenced move when `wal_level = replica`, `online` refuses naming it, an over-budget fenced fallback is refused, and a second online move from the same source waits
-- [ ] 3.6 Prove continuity in online mode: phase 8's cursor-continuity test (change cursor, SSE `Last-Event-ID`, webhook subscription) passes across an online move of a writing tenant; document the modes in `docs/ops/sharding/moves.md`
+- [x] 3.6 Prove continuity in online mode: phase 8's cursor-continuity test (change cursor, SSE `Last-Event-ID`, webhook subscription) passes across an online move of a writing tenant; document the modes in `docs/ops/sharding/moves.md`
 
 ## 4. Verification
 
-- [ ] 4.1 Implement pass 1 (chunked full checksum before the fence with LSN-ordered reads and retries, `verified_seq`) (L15); verify it converges while the tenant writes and catches a missing table and a wrong filter
-- [ ] 4.2 Implement pass 2 under the fence (row counts, applied keys, audit chain tail and heads, `moved_in` above `verified_seq`, replication health) and the automatic or explicit full mode (L15); verify a row altered on the destination fails naming the table, an event with `moved_in = false` fails, and a small tenant gets the full checksum
-- [ ] 4.3 Implement pass 3 after cut-over on the destination snapshot exported at cut-over, the mismatch alert and the held source retention, and document verification across online moves in `docs/audit.md` (L15); verify a change suppressed on the destination passes pass 2, fails pass 3, records the table and keeps the source rows past retention
+- [x] 4.1 Implement pass 1 (chunked full checksum before the fence with LSN-ordered reads and retries, `verified_seq`) (L15); verify it converges while the tenant writes and catches a missing table and a wrong filter
+- [x] 4.2 Implement pass 2 under the fence (row counts, applied keys, audit chain tail and heads, `moved_in` above `verified_seq`, replication health) and the automatic or explicit full mode (L15); verify a row altered on the destination fails naming the table, an event with `moved_in = false` fails, and a small tenant gets the full checksum
+- [x] 4.3 Implement pass 3 after cut-over on the destination snapshot exported at cut-over, the mismatch alert and the held source retention, and document verification across online moves in `docs/audit.md` (L15); verify a change suppressed on the destination passes pass 2, fails pass 3, records the table and keeps the source rows past retention
 
 ## 5. Safety
 
-- [ ] 5.1 Refuse `rustdrive migrate` on a shard taking part in an online move, under the schema lock, and add `--abort-online-moves` (L9); verify the refusal names the move, a move's `preparing` waits for a running migration, and the abort option aborts, tears down and then migrates
-- [ ] 5.2 Implement `moves.replication_janitor` per shard (L11); verify it drops every kind of object a killed move leaves, keeps a running move's, drops objects of a move unknown to a restored catalog after an hour, and reports `rustdrive_tenant_move_orphaned_objects`
-- [ ] 5.3 Make the departed purge refuse a tenant with a `move_replication` row on the shard, and pause job claims with `claims_paused_at` (L11, L16); verify the purge waits until the source side is torn down, and a queued job of a paused tenant runs on the destination after cut-over exactly once
-- [ ] 5.4 Write the runbooks in `docs/ops/sharding/online-moves.md`: prerequisites checklist, lag, retained WAL, orphaned objects, pass-3 mismatch, aborting before an upgrade
+- [x] 5.1 Refuse `rustdrive migrate` on a shard taking part in an online move, under the schema lock, and add `--abort-online-moves` (L9); verify the refusal names the move, a move's `preparing` waits for a running migration, and the abort option aborts, tears down and then migrates
+- [x] 5.2 Implement `moves.replication_janitor` per shard (L11); verify it drops every kind of object a killed move leaves, keeps a running move's, drops objects of a move unknown to a restored catalog after an hour, and reports `rustdrive_tenant_move_orphaned_objects`
+- [x] 5.3 Make the departed purge refuse a tenant with a `move_replication` row on the shard, and pause job claims with `claims_paused_at` (L11, L16); verify the purge waits until the source side is torn down, and a queued job of a paused tenant runs on the destination after cut-over exactly once
+- [x] 5.4 Write the runbooks in `docs/ops/sharding/online-moves.md`: prerequisites checklist, lag, retained WAL, orphaned objects, pass-3 mismatch, aborting before an upgrade
 
 ## 6. Observability
 
-- [ ] 6.1 Add the online-moves dashboard and the L18 alerts; verify `promtool test rules` for each alert, `check_dashboards.py` and the contract check
-- [ ] 6.2 Extend the scrape test to a running online move; verify every L18 series is present with `shard` and none has a tenant label
+- [x] 6.1 Add the online-moves dashboard and the L18 alerts; verify `promtool test rules` for each alert, `check_dashboards.py` and the contract check
+- [x] 6.2 Extend the scrape test to a running online move; verify every L18 series is present with `shard` and none has a tenant label
 
 ## 7. Contract of phase 8's expand step
 
-- [ ] 7.1 Drop the legacy shard `rate_limits` and `ipfs_worker_heartbeats` (migrations 1210–1214) and their manifest entries, in the release after the one that reads them only from the catalog (phase-8 open question 8); verify the phase-2 rate-limit tests, the phase-6 sidecar readiness test and the manifest test, and that `rustdrive migrate` refuses the drop while an online move runs
+- [x] 7.1 Drop the legacy shard `rate_limits` and `ipfs_worker_heartbeats` (migrations 1210–1214) and their manifest entries, in the release after the one that reads them only from the catalog (phase-8 open question 8); verify the phase-2 rate-limit tests, the phase-6 sidecar readiness test and the manifest test, and that `rustdrive migrate` refuses the drop while an online move runs
 
 ## 8. Deployment and scale tests
 
-- [ ] 8.1 Add `replicationUrlSecret` and `moveAdminUrlSecret` per shard to the Helm chart, mounted as `*_FILE` on worker pods only (L12); verify helm-unittest and that no ConfigMap holds a connection string
-- [ ] 8.2 Run both kind shard servers with `wal_level = logical`, `rustdrive_replication`, TLS from the test issuer and a NetworkPolicy between them, and document the prerequisites in `docs/ops/helm.md` and `docs/ops/scaling.md` (L19); verify `kind_up.sh` and `check-replication s0 s1` in the smoke test
+- [x] 8.1 Add `replicationUrlSecret` and `moveAdminUrlSecret` per shard to the Helm chart, mounted as `*_FILE` on worker pods only (L12); verify helm-unittest and that no ConfigMap holds a connection string
+- [x] 8.2 Run both kind shard servers with `wal_level = logical`, `rustdrive_replication`, TLS from the test issuer and a NetworkPolicy between them, and document the prerequisites in `docs/ops/helm.md` and `docs/ops/scaling.md` (L19); verify `kind_up.sh` and `check-replication s0 s1` in the smoke test
 - [ ] 8.3 Add the online-move-under-load, subscriber-kill, slot-over-limit and mover-kill scenarios to `scale.yml` (L20) and the phase-9 section of `docs/ops/chaos.md`; verify one green nightly run with kind thresholds and zero replication objects left after each scenario
 
 ## 9. Exit gate
