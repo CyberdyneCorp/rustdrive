@@ -73,7 +73,7 @@ class CheckDashboardsTest(unittest.TestCase):
 
     def test_shipped_dashboards_pass(self):
         paths = sorted(DASHBOARDS.glob("*.json"))
-        self.assertEqual([p.stem for p in paths], ["api", "authz", "gc", "jobs", "shards", "storage", "workers"])
+        self.assertEqual([p.stem for p in paths], ["api", "authz", "gc", "jobs", "online-moves", "shards", "storage", "workers"])
         self.assertEqual(check(paths, promtool=PROMTOOL), [])
 
     def test_invalid_json_fails(self):

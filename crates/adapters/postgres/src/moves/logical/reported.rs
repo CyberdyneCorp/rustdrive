@@ -2,7 +2,9 @@
 //! progress, kept until its teardown, so the gauges cover running moves only.
 //!
 //! Per source shard, the lag and retained-WAL gauges show the largest value among its running
-//! moves (one at most with `move.online.max_per_source_shard = 1`) and 0 once none runs; the
+//! moves (one at most with `move.online.max_per_source_shard = 1`) and 0 once none runs. A
+//! move whose walsender reports no `flush_lag` (idle and caught up, or a role without
+//! `pg_read_all_stats`) counts as 0 s behind, as the mover's lag limits count it; the
 //! sync-table gauge counts the tables of every running move; the error counter grows by what
 //! each move's subscription counted since its last report. A move is forgotten by the teardown
 //! of either side on the node that reported it.
@@ -61,12 +63,12 @@ impl Reported {
     pub fn record(&mut self, m: &ReplicatedMove, p: &ReplicationProgress) {
         let sample = Sample::of(m, p);
         let last = self.moves.get(&m.id).map_or([0; 3], |s| s.errors);
+        // Incremented by 0 too: every kind has a series from the first report, so an alert's
+        // `increase()` sees the first error.
         for ((kind, count), last) in ERROR_KINDS.into_iter().zip(sample.errors).zip(last) {
             let new = count.saturating_sub(last);
-            if new > 0 {
-                metrics::counter!(APPLY_ERRORS, "shard" => sample.shard.clone(), "kind" => kind)
-                    .increment(new);
-            }
+            metrics::counter!(APPLY_ERRORS, "shard" => sample.shard.clone(), "kind" => kind)
+                .increment(new);
         }
         let shard = sample.shard.clone();
         self.moves.insert(m.id, sample);
@@ -93,14 +95,11 @@ impl Reported {
             let retained = max(|s| s.retained_wal_bytes).unwrap_or(0);
             metrics::gauge!(LAG_BYTES, "shard" => shard.clone()).set(lag_bytes as f64);
             metrics::gauge!(RETAINED_WAL, "shard" => shard.clone()).set(retained as f64);
-            // Unreported without `pg_read_all_stats`: left as it is while a move runs.
             let lag = running
                 .iter()
                 .filter_map(|s| s.lag_seconds)
-                .reduce(f64::max);
-            if let Some(seconds) = lag.or(running.is_empty().then_some(0.0)) {
-                metrics::gauge!(LAG_SECONDS, "shard" => shard.clone()).set(seconds);
-            }
+                .fold(0.0, f64::max);
+            metrics::gauge!(LAG_SECONDS, "shard" => shard.clone()).set(lag);
         }
         for (i, state) in SyncState::ALL.into_iter().enumerate() {
             let tables: usize = self.moves.values().map(|s| s.tables[i]).sum();
@@ -176,9 +175,29 @@ mod tests {
                 "rustdrive_tenant_move_sync_tables{state=\"ready\"} 1",
                 "rustdrive_tenant_move_sync_tables{state=\"init\"} 0",
                 "rustdrive_tenant_move_apply_errors_total{shard=\"s0\",kind=\"apply\"} 3",
+                "rustdrive_tenant_move_apply_errors_total{shard=\"s0\",kind=\"sync\"} 0",
+                "rustdrive_tenant_move_apply_errors_total{shard=\"s0\",kind=\"conflict\"} 0",
             ],
         );
         assert!(!text.contains("tenant=") && !text.contains("s9"), "{text}");
+    }
+
+    #[test]
+    fn a_move_without_flush_lag_reads_as_caught_up_not_as_its_last_lag() {
+        let m = moving(1, "s0");
+        let mut late = progress(0, 1, 0);
+        late.lag = Some(Duration::from_millis(700));
+        let mut idle = progress(0, 1, 0);
+        idle.lag = None;
+        let mut reported = Reported::default();
+        let text = rendered(|| {
+            reported.record(&m, &late);
+            reported.record(&m, &idle);
+        });
+        assert_lines(
+            &text,
+            &["rustdrive_tenant_move_replication_lag_seconds{shard=\"s0\"} 0\n"],
+        );
     }
 
     #[test]

@@ -40,6 +40,9 @@ name: Online tenant move
 # crates/bin/rustdrive/tests/replication_janitor.rs (task 5.2, decision L11) starts moves there
 # and leaves them as a killed mover does: the janitors drop an aborted move's objects, keep a
 # running move's, and drop a move unknown to the catalog an hour after the shard recorded it.
+# crates/bin/rustdrive/tests/metrics_contract.rs (task 6.2, decision L18) scrapes a worker node
+# running an online move of a writing tenant there: every L18 series appears, with a shard label
+# where the contract has one and never a tenant label.
 # Every test runs by name through scripts/run_named_tests.sh with --require, so a missing
 # variable fails the step instead of letting the tests skip.
 
@@ -60,6 +63,8 @@ on:
       - crates/bin/rustdrive/tests/tenant_move_online.rs
       - crates/bin/rustdrive/tests/replication_janitor.rs
       - crates/client/tests/move_cursors.rs
+      - crates/bin/rustdrive/tests/metrics_contract.rs
+      - deploy/observability/metrics.yaml
       - scripts/pg_logical_pair.sh
       - scripts/run_named_tests.sh
       - .github/workflows/online-move.yml
@@ -172,6 +177,14 @@ jobs:
             rustdrive replication_janitor \
             the_janitor_drops_an_aborted_moves_objects_and_keeps_a_running_ones \
             a_move_unknown_to_the_catalog_is_dropped_an_hour_after_it_was_recorded
+      - name: The L18 metrics of a running online move (task 6.2)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_URL \
+            --require RUSTDRIVE_LOGICAL_SUBSCRIBER_URL \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO \
+            rustdrive metrics_contract \
+            a_worker_running_an_online_move_exposes_every_l18_series_per_shard
       - name: Server logs
         if: failure()
         run: |
