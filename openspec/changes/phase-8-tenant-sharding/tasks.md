@@ -53,7 +53,7 @@ Decision IDs (T1–T26) are in [streams.md](streams.md) section 0.2. Every group
 - [x] 6.5 Implement verification (row counts and checksums per table, audit chain re-verified with equal head, checkpoints and anchors equal) and document the audit chain across moves in `docs/audit.md`; verify a tampered destination row and a missing audit row each abort the move with a report naming the table
 - [x] 6.6 Implement cut-over (with the audited `tenant.moved` event on the destination), abort and the fenced-time budget; verify the moved tenant's chain holds `tenant.moved` after its copied entries, abort in each step before cut-over leaves the source writable and the destination empty, a destination outage during copy aborts, and an over-budget move is refused without `--force`
 - [x] 6.7 Implement `tenants.departed_purge` and `rustdrive_purge_departed_audit` (T18); verify rows are kept for the retention, then deleted with no blob-store call, and the API role cannot delete audit rows of an active tenant
-- [ ] 6.8 Add `rustdrive admin tenant move|move-status|move-abort`; verify the CLI end-to-end against compose with two shards
+- [x] 6.8 Add `rustdrive admin tenant move|move-status|move-abort`; verify the CLI end-to-end against compose with two shards
 - [x] 6.9 Document moves, the fence budget, abort and cleanup in `docs/ops/sharding/moves.md`
 
 ## 7. Operations and observability
@@ -65,10 +65,10 @@ Decision IDs (T1–T26) are in [streams.md](streams.md) section 0.2. Every group
 
 ## 8. Deployment and scale tests
 
-- [ ] 8.1 Add `database.catalog` and `database.shards` to the Helm chart with Secret references mounted as `*_FILE`, and run the migration Job across all databases (T25); verify helm-unittest for one and two shards and that no ConfigMap holds a connection string
-- [ ] 8.2 Add the two-shard kind topology (shard `s0` with its replica and the catalog database, shard `s1`), and the smoke test for one tenant on each shard; verify `kind_up.sh` and the smoke test
-- [ ] 8.3 Seed load-test tenants on both shards and add the shard-down and move-under-load chaos scenarios to `scale.yml`; verify one green nightly run with kind thresholds
-- [ ] 8.4 Document the two-shard topology and sizing in `docs/ops/helm.md` and `docs/ops/scaling.md`
+- [x] 8.1 Add `database.catalog` and `database.shards` to the Helm chart with Secret references mounted as `*_FILE`, and run the migration Job across all databases (T25); verify helm-unittest for one and two shards and that no ConfigMap holds a connection string
+- [x] 8.2 Add the two-shard kind topology (shard `s0` with its replica and the catalog database, shard `s1`), and the smoke test for one tenant on each shard; verify `kind_up.sh` and the smoke test
+- [x] 8.3 Seed load-test tenants on both shards and add the shard-down and move-under-load chaos scenarios to `scale.yml`; verify one green nightly run with kind thresholds
+- [x] 8.4 Document the two-shard topology and sizing in `docs/ops/helm.md` and `docs/ops/scaling.md`
 
 ## 9. Exit gate
 
