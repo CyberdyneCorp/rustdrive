@@ -2,7 +2,9 @@
 # applies WAL two seconds late (recovery_min_apply_delay), so replica reads see real lag. Same
 # image as deploy/compose.yaml. Passwords come from the `postgres-credentials` Secret that
 # scripts/kind_up.sh generates (keys `password` for the rustdrive role, `replication_password`
-# for the `replicator` role). Test data only: the volumes go with the cluster.
+# for the `replicator` role). Test data only: the volumes go with the cluster. Both run on the
+# control-plane node, which the chaos run never pauses (loadtest/chaos/kube.sh partition): the
+# worker nodes then hold only the release's pods and RustFS, so one of them can be paused.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -44,6 +46,9 @@ spec:
       labels: {app.kubernetes.io/name: postgres, app.kubernetes.io/component: primary}
     spec:
       automountServiceAccountToken: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
       securityContext: {runAsUser: 70, runAsGroup: 70, fsGroup: 70}
       containers:
         - name: postgres
@@ -105,6 +110,9 @@ spec:
       labels: {app.kubernetes.io/name: postgres, app.kubernetes.io/component: replica}
     spec:
       automountServiceAccountToken: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
       securityContext: {runAsUser: 70, runAsGroup: 70, fsGroup: 70}
       initContainers:
         # Clones the primary once (an empty volume); a restart keeps streaming from where the

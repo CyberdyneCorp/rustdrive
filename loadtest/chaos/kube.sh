@@ -111,13 +111,15 @@ chaos_kill_leader() {
   chaos_event kill-leader "$ok" pod "$holder" takeover_s "$takeover" recovered_s "$(($(date +%s) - start))"
 }
 
-# chaos_partition_node: a kind node running a worker pod and no pod of the namespace outside the
-# release, RustFS aside (the dependencies and the client pod stay reachable).
+# chaos_partition_node: a kind node running a worker pod and no running pod of the namespace
+# outside the release, RustFS aside (the dependencies and the client pod stay reachable). A
+# finished pod (a completed setup Job's) does not count.
 chaos_partition_node() {
   local rustfs
   rustfs=$(kc get pods -l "$CHAOS_RUSTFS_SELECTOR" -o json | jq -c '[.items[].metadata.name]')
   comm -23 <(chaos_live_pods "$(chaos_role worker)" | cut -f3 | sort -u) \
     <(kc get pods -o json | jq -r --arg release "$CHAOS_RELEASE" --argjson rustfs "$rustfs" '.items[]
+      | select(.status.phase != "Succeeded" and .status.phase != "Failed")
       | select(.metadata.labels["app.kubernetes.io/instance"] != $release)
       | select(.metadata.name as $name | $rustfs | index($name) | not)
       | .spec.nodeName // empty' | sort -u) | head -n 1 | grep .

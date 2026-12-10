@@ -117,13 +117,25 @@ impl ProviderMetadata {
     }
 }
 
+/// Comma-separated hosts (`host` or `host:port`) the client may also reach over plain HTTP,
+/// besides loopback addresses: an explicit opt-in for test clients inside a cluster without TLS
+/// (the kind chaos run's client pod reaching the api Service). Tokens travel to them in the
+/// clear, so it is never set against a real deployment. Unset or empty: loopback only.
+pub const INSECURE_HTTP_HOSTS_ENV: &str = "RUSTDRIVE_INSECURE_HTTP_HOSTS";
+
 /// Tokens and codes travel to these URLs, so they must use HTTPS, or HTTP on a loopback
-/// address (a local stack).
+/// address (a local stack) or on a host listed in [`INSECURE_HTTP_HOSTS_ENV`].
 pub(crate) fn require_secure(url: &str) -> Result<(), AuthError> {
+    let listed = std::env::var(INSECURE_HTTP_HOSTS_ENV).unwrap_or_default();
+    require_secure_with(url, &listed)
+}
+
+/// [`require_secure`] with the value of [`INSECURE_HTTP_HOSTS_ENV`] given.
+fn require_secure_with(url: &str, insecure_hosts: &str) -> Result<(), AuthError> {
     let parsed = Url::parse(url).map_err(|e| AuthError::Discovery(format!("{url}: {e}")))?;
     let secure = match parsed.scheme() {
         "https" => true,
-        "http" => is_loopback(&parsed),
+        "http" => is_loopback(&parsed) || is_listed(&parsed, insecure_hosts),
         _ => false,
     };
     if secure {
@@ -145,6 +157,27 @@ fn is_loopback(url: &Url) -> bool {
             .is_ok_and(|ip| ip.is_loopback()),
         None => false,
     }
+}
+
+/// Whether the URL's host, or its host and port, is one of the comma-separated `hosts`. Host
+/// names compare without regard to case; a listed `host:port` allows that port only.
+fn is_listed(url: &Url, hosts: &str) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host_port = url
+        .port_or_known_default()
+        .map(|port| format!("{host}:{port}"));
+    hosts
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| {
+            entry.eq_ignore_ascii_case(host)
+                || host_port
+                    .as_deref()
+                    .is_some_and(|host_port| entry.eq_ignore_ascii_case(host_port))
+        })
 }
 
 /// `<base>/<path>`, keeping any path prefix of `base`.
@@ -191,6 +224,40 @@ mod tests {
                 matches!(require_secure(bad), Err(AuthError::Discovery(_))),
                 "{bad}"
             );
+        }
+    }
+
+    #[test]
+    fn plain_http_only_on_the_listed_hosts() {
+        let listed = " rustdrive-api:8080 , Drive.Internal ";
+        for ok in [
+            "http://rustdrive-api:8080",
+            "http://rustdrive-api:8080/v1",
+            "http://drive.internal",
+            "http://DRIVE.internal:9000",
+            "http://127.0.0.1:28000",
+            "https://elsewhere.example",
+        ] {
+            assert!(require_secure_with(ok, listed).is_ok(), "{ok}");
+        }
+        for bad in [
+            // Another port, another host, a host that merely ends like a listed one.
+            "http://rustdrive-api:9000",
+            "http://rustdrive-api",
+            "http://other-api:8080",
+            "http://evil-drive.internal",
+            "ftp://rustdrive-api:8080",
+        ] {
+            assert!(
+                matches!(
+                    require_secure_with(bad, listed),
+                    Err(AuthError::Discovery(_))
+                ),
+                "{bad}"
+            );
+        }
+        for empty in ["", " , "] {
+            assert!(require_secure_with("http://rustdrive-api:8080", empty).is_err());
         }
     }
 

@@ -3,7 +3,8 @@
 # equal). scripts/kind_up.sh creates it as `rustdrive-p7`, so its node containers are named
 # rustdrive-p7-control-plane and rustdrive-p7-worker{,2,3}. Nothing is published on the host:
 # traffic reaches the API through its ClusterIP Service (in-cluster k6 Jobs, kubectl
-# port-forward). kindnet enforces NetworkPolicy, which the hooks role relies on (S16).
+# port-forward; scale.yml's resumable upload adds a NodePort Service, reached on the
+# control-plane node's address). kindnet enforces NetworkPolicy, which the hooks role relies on (S16).
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: rustdrive-p7

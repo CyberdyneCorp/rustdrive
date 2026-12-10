@@ -13,7 +13,7 @@ While k6's mixed scenario (listings, downloads and small uploads) and the upload
 | `leader` | The same on the worker pod holding the `audit.writer` lock | Another worker holds the lock within `CHAOS_TAKEOVER_SECONDS` (30, decision S3), and the Deployment recovers |
 | `rustfs` | The same on a random RustFS pod (`CHAOS_RUSTFS_SELECTOR`) | The StatefulSet's pod is back (a new UID under the same name) |
 | `rollout` | `kubectl rollout restart` of the API Deployment | `kubectl rollout status` reports it complete within `CHAOS_RECOVERY_SECONDS` |
-| `partition` | `docker pause` on a kind node container for `CHAOS_PARTITION_SECONDS` (45), then `docker unpause` | Every API and worker replica is ready again. The node runs a worker pod and no dependency (Postgres, Vault, the test issuer, the chaos client); RustFS pods may share it |
+| `partition` | `docker pause` on a kind node container for `CHAOS_PARTITION_SECONDS` (45), then `docker unpause` | Every API and worker replica is ready again. The node runs a worker pod and no running dependency (Postgres, Vault, the test issuer, the chaos client; a completed setup Job's pod does not count); RustFS pods may share it. On kind the dependencies run on the control-plane node (`deploy/kind`), so every worker node qualifies |
 
 The faults are `CHAOS_FAULTS` (default `api worker leader rustfs`; the nightly run adds `partition`). A fault may be named twice: the gate's run kills the `audit.writer` holder twice (`api worker leader rustfs leader partition`).
 
@@ -76,7 +76,7 @@ CHAOS_UPGRADE_TAG=dev-upgrade loadtest/chaos/run.sh upgrade  # optional: helm up
 loadtest/chaos/run.sh down
 ```
 
-`CHAOS_K6` and `CHAOS_RUSTDRIVE` are Linux binaries for the client pod (a `python:slim` image), not for the machine running the harness. The tokens are a member's and an admin's of one organization; on kind, `scripts/kind_up.sh` writes them for the test issuer.
+`CHAOS_K6` and `CHAOS_RUSTDRIVE` are Linux binaries for the client pod (a `python:slim` image), not for the machine running the harness. The tokens are a member's and an admin's of one organization; on kind, `scripts/kind_up.sh` writes them for the test issuer. The seed runs the CLI against the api Service over plain HTTP (there is no TLS inside the cluster), which the CLI refuses for anything but a loopback address unless the host is listed in `RUSTDRIVE_INSECURE_HTTP_HOSTS`; `seed.py --insecure-http` lists the `--server` host alone ([authentication.md](../authentication.md)).
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -130,7 +130,7 @@ chaos run: FAILED
 
 ## The nightly run
 
-`.github/workflows/scale.yml` runs at 01:43 UTC and on demand (`faults` and `upload_bytes` inputs). It builds the runtime and test-tools images, starts kind with `KIND_INSTALL=0 scripts/kind_up.sh` (cluster `rustdrive-p7`), installs the chart as above, runs the API smoke test (`deploy/kind/smoke.sh`, which also checks the replica), the listing and download scenarios with the kind thresholds, a 1 GiB resumable upload that starts on one API pod, which is force-deleted mid-chunk, and finishes on another (`resumable_5gb.rs` through two `kubectl port-forward`s), the rolling restart (`run.sh restart`), a `helm upgrade` to the same image under the tag `dev-upgrade` (`run.sh upgrade`), and the chaos run with all five faults. Every report is in the `scale-reports` artifact, and the step summary lists each step's outcome and the chaos verdicts, so a red run names the step that failed. The cluster is deleted at the end (`scripts/kind_down.sh`). The nightly cluster always runs the `postgres` authorization backend (`ci/reference.yaml`; kind has no Pyloros, and the `PYLOROS_READ_TOKEN` secret is not read), and the summary prints the backend read from the release.
+`.github/workflows/scale.yml` runs at 01:43 UTC and on demand (`faults` and `upload_bytes` inputs). It builds the runtime and test-tools images, starts kind with `KIND_INSTALL=0 scripts/kind_up.sh` (cluster `rustdrive-p7`), installs the chart as above, runs the API smoke test (`deploy/kind/smoke.sh`, which also checks the replica), the listing and download scenarios with the kind thresholds, a 1 GiB resumable upload that starts on one API pod, which is force-deleted mid-chunk, and finishes on another (`resumable_5gb.rs`: it starts through a `kubectl port-forward` to the pod it kills and finishes through a NodePort Service over the api pods on the control-plane node, since a port-forward is bound to one pod and kubectl ends it on its first forwarding error; the forward's log is `resumable-forward.log`), the rolling restart (`run.sh restart`), a `helm upgrade` to the same image under the tag `dev-upgrade` (`run.sh upgrade`), and the chaos run with all five faults. Every report is in the `scale-reports` artifact, and the step summary lists each step's outcome and the chaos verdicts, so a red run names the step that failed. The cluster is deleted at the end (`scripts/kind_down.sh`). The nightly cluster always runs the `postgres` authorization backend (`ci/reference.yaml`; kind has no Pyloros, and the `PYLOROS_READ_TOKEN` secret is not read), and the summary prints the backend read from the release.
 
 On pull requests that touch the harness, the same workflow runs only its `harness` job: the unit tests and `shellcheck`.
 
