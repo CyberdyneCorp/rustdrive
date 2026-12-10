@@ -5,8 +5,9 @@
 //! on the publisher, `s1` on the subscriber, and `PgTenantReplicator` starting moves between
 //! them as `preparing` does, then stopping (a killed mover):
 //!
-//! - the objects of a move the catalog says aborted (publication, subscription, main and
-//!   table-sync slots, records) are all dropped by the janitors of both shards;
+//! - the objects of a move the catalog says aborted (publication, subscription, main slot, a
+//!   table-sync slot left by hand so one always exists, records) are all dropped by the
+//!   janitors of both shards;
 //! - a running move's objects stay;
 //! - the objects of a move the catalog does not know (restored from an older backup) stay
 //!   for an hour from the shard's record, then go.
@@ -348,6 +349,40 @@ impl World {
         kinds
     }
 
+    /// Leaves a table-sync slot of `m` on the source, as a sync worker killed mid-copy does:
+    /// named after the subscription OID the source records (`pg_<suboid>_sync_<relid>_<sysid>`,
+    /// relid 0 so it never collides with a real worker's). Returns its name.
+    async fn leave_sync_slot(&self, m: &ReplicatedMove) -> String {
+        let mut conn = PgConnection::connect(&self.s0.url).await.unwrap();
+        let oid: sqlx::postgres::types::Oid =
+            sqlx::query_scalar("SELECT subscription_oid FROM move_replication WHERE move_id = $1")
+                .bind(m.id.0)
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        let sysid: i64 = sqlx::query_scalar("SELECT system_identifier FROM pg_control_system()")
+            .fetch_one(self.s1.db.pool())
+            .await
+            .unwrap();
+        let name = format!("pg_{}_sync_0_{sysid}", oid.0);
+        sqlx::query("SELECT pg_create_logical_replication_slot($1, 'pgoutput')")
+            .bind(&name)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        name
+    }
+
+    /// The slot names on `s0`'s database.
+    async fn slots(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT slot_name::text FROM pg_replication_slots WHERE database = current_database()",
+        )
+        .fetch_all(self.s0.db.pool())
+        .await
+        .unwrap()
+    }
+
     async fn teardown(&self, m: &ReplicatedMove) {
         self.replicator
             .teardown(&s("s1"), ReplicationSide::Destination, m.id)
@@ -377,8 +412,10 @@ async fn the_janitor_drops_an_aborted_moves_objects_and_keeps_a_running_ones() {
     };
     let aborted = world.started(1, Some(MoveStep::Aborted)).await;
     let running = world.started(2, Some(MoveStep::Syncing)).await;
+    let sync_slot = world.leave_sync_slot(&aborted).await;
     assert_started(&world.objects(&aborted).await);
     assert_started(&world.objects(&running).await);
+    assert!(world.slots().await.contains(&sync_slot), "{sync_slot}");
 
     world.tick().await;
     assert_eq!(
@@ -386,6 +423,7 @@ async fn the_janitor_drops_an_aborted_moves_objects_and_keeps_a_running_ones() {
         BTreeMap::new(),
         "all dropped"
     );
+    assert!(!world.slots().await.contains(&sync_slot), "{sync_slot}");
     assert_started(&world.objects(&running).await);
 
     world.teardown(&running).await;
