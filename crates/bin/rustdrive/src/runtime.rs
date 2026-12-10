@@ -82,6 +82,9 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
         stop: stop_rx,
     };
     let mut probes = NodeProbes::new(&config, &roles, db.as_ref())?;
+    if db.is_some() {
+        add_catalog_probe(&config, &roles, &mut probes)?;
+    }
     // The recorder first, so the roles' metrics are recorded from the start.
     let recorder = rustdrive_http::metrics::install_recorder().map_err(|e| anyhow!(e))?;
     register_role_metrics(&roles);
@@ -109,6 +112,22 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
     drained.and(observed)
 }
 
+/// With a catalog database of its own, every role that reaches a database depends on it: the
+/// rate limits and the IPFS heartbeats live there.
+fn add_catalog_probe(
+    config: &Config,
+    roles: &RoleSet,
+    probes: &mut NodeProbes,
+) -> anyhow::Result<()> {
+    let Some(catalog) = wiring::catalog::probe(config)? else {
+        return Ok(());
+    };
+    for role in roles.iter().filter(|role| *role != Role::Hooks) {
+        probes.add(role, catalog.clone());
+    }
+    Ok(())
+}
+
 /// The database, checked or migrated. The hooks role alone holds none (decision C14 of
 /// phase 5).
 async fn open_database(
@@ -120,8 +139,9 @@ async fn open_database(
         return Ok(None);
     }
     let db = wiring::postgres::database(config)?;
-    check_schema(&db, migrate_on_start).await?;
+    // The catalog first, as `rustdrive migrate` does (T13).
     wiring::catalog::check(config, migrate_on_start).await?;
+    check_schema(&db, migrate_on_start).await?;
     wiring::postgres::export_pool_metrics(&db, "primary");
     Ok(Some(db))
 }

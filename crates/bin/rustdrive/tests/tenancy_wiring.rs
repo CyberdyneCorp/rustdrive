@@ -1,8 +1,13 @@
 //! The served binary resolves tenants: a valid token's first request provisions the tenant and
 //! the caller's personal drive. (Regression: `serve` shipped with a placeholder resolver that
 //! answered 503 to every authenticated request.) Concurrent first requests on two api
-//! processes create one tenant, and the installation-wide rate limits live in the catalog
-//! (phase 8, tasks 2.2 and 2.4).
+//! processes create one tenant, the installation-wide rate limits live in the catalog, and a
+//! catalog with its own database is a readiness dependency (phase 8, task 2.4).
+//!
+//! The binary still provisions with `Provisioner::new`, on the one shard a node serves: the
+//! two-process test covers that path, not placement through the catalog, until W2-RUNTIME
+//! wires `Provisioner::through_catalog` (task 2.2's placement steps are covered on two
+//! Postgres shards in `crates/adapters/postgres/tests/tenancy.rs`).
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (and `psql`) and `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3
 //! store with the dev credentials); skipped when either is unset.
@@ -66,7 +71,8 @@ async fn the_first_request_provisions_the_tenant_and_a_personal_drive() {
     assert_eq!(drives.drives[0].owner.as_deref(), Some("user-1"));
 }
 
-/// Ten first requests at once, alternating between two api processes, for two users.
+/// Ten first requests at once, alternating between two api processes, for two users. The
+/// single-shard path: the shard's unique index on the organization decides.
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_first_requests_on_two_processes_create_one_tenant() {
     let Some((admin_url, s3)) = environment() else {
@@ -131,4 +137,29 @@ async fn rate_limit_windows_are_shared_through_the_catalog() {
     let in_catalog = "SELECT count(*) FROM rustdrive_catalog.rate_limits";
     assert_eq!(scalar(db, in_catalog), 1);
     assert_eq!(scalar(db, "SELECT count(*) FROM public.rate_limits"), 0);
+}
+
+/// With `database.catalog.url` set, `/readyz` names `catalog` while it is unreachable (the
+/// share-link limits would fail), and reports it ready once it answers with a current schema.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catalog_of_its_own_is_a_readiness_dependency() {
+    let Some((admin_url, s3)) = environment() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
+    let cluster = Cluster::new(TestDatabase::new(&admin_url), &s3, &issuer.url, dir.path()).await;
+    let within = Duration::from_secs(30);
+
+    let down = "postgres://rustdrive:rustdrive@127.0.0.1:1/none".to_owned();
+    let node = cluster.spawn("api", &[("RUSTDRIVE_DATABASE__CATALOG__URL", down)]);
+    let body: serde_json::Value = serde_json::from_str(&node.readiness(503, within).await).unwrap();
+    assert_eq!(body["failing"], serde_json::json!(["catalog"]), "{body}");
+    drop(node);
+
+    // `rustdrive migrate` put the catalog schema in the cluster's database.
+    let up = cluster.database_url().to_owned();
+    let node = cluster.spawn("api", &[("RUSTDRIVE_DATABASE__CATALOG__URL", up)]);
+    let body = node.readiness(200, within).await;
+    assert!(body.contains("\"catalog\":\"ok\""), "{body}");
 }
