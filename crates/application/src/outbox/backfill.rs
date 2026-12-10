@@ -65,9 +65,14 @@ impl RebacBackfill {
         tx.rebac_backfill().tenants_pending(step, 100).await
     }
 
-    /// Backfills one page of `step` for `tenant`; returns whether the step is done.
+    /// Backfills one page of `step` for `tenant`; returns whether the step is done here. A
+    /// tenant the shard no longer holds `active` is left alone (phase 8, T5): its listing skips
+    /// it from then on.
     async fn page(&self, tenant: TenantId, step: BackfillStep) -> Result<bool, AppError> {
         let mut tx = self.uow.begin().await?;
+        if !tx.gate_tenant(tenant, false).await? {
+            return Ok(true);
+        }
         let progress = tx.rebac_backfill().progress(tenant, step).await?;
         if progress.done {
             return Ok(true);

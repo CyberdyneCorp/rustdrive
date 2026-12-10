@@ -95,6 +95,10 @@ impl AuditVerifyProgress for PgAuditVerifyProgress {
             VerifyStatus::Ok => ("ok", None, None),
             VerifyStatus::Failed { seq, reason } => ("failed", Some(*seq), Some(reason.as_str())),
         };
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        if !crate::residency::passes(&mut tx, progress.tenant, false).await? {
+            return Ok(());
+        }
         sqlx::query!(
             "INSERT INTO audit_verify_progress (tenant_id, verified_seq, verified_hash,
                                                 verified_at, status, failed_seq,
@@ -116,9 +120,9 @@ impl AuditVerifyProgress for PgAuditVerifyProgress {
             failed_seq,
             reason,
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-        Ok(())
+        tx.commit().await.map_err(db_err)
     }
 }
