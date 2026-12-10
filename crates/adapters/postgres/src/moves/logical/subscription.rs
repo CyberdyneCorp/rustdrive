@@ -42,9 +42,10 @@ pub async fn start(
         Some(oid) => oid,
         None => create(&mut destination, &name, &conninfo, r.settings.failover).await?,
     };
-    for conn in [&mut *destination, &mut *source] {
-        record_oid(conn, m.id, oid).await?;
-    }
+    // The subscription is created disabled and enabled only once both shards record its OID:
+    // no table-sync slot can exist on the source before the source knows its name pattern.
+    record_oid(&mut source, m.id, oid).await?;
+    enable_once(&mut destination, m.id, &name, oid).await?;
     Ok(ReplicationStarted {
         name,
         subscription_oid: oid,
@@ -137,8 +138,8 @@ async fn record(
     tx.commit().await.map_err(err)
 }
 
-/// Records the subscription's OID in this shard's `move_replication` row: it names the
-/// table-sync slots the source's teardown drops and the destination's replication origin.
+/// Records the subscription's OID in the source's `move_replication` row: it names the
+/// table-sync slots the source's teardown drops.
 async fn record_oid(conn: &mut PgConnection, id: MoveId, oid: u32) -> Result<(), AppError> {
     sqlx::query("UPDATE move_replication SET subscription_oid = $2 WHERE move_id = $1")
         .bind(id.0)
@@ -147,6 +148,34 @@ async fn record_oid(conn: &mut PgConnection, id: MoveId, oid: u32) -> Result<(),
         .await
         .map(|_| ())
         .map_err(|e| step_err("record the subscription", e))
+}
+
+/// Records the OID in the destination's row and enables the subscription in one
+/// transaction, so the destination records an OID exactly when its subscription was enabled
+/// once. A resumed `start` finds the OID recorded and leaves the subscription as it is: one
+/// that `disable_on_error` (or the mover) disabled since stays disabled.
+async fn enable_once(
+    conn: &mut PgConnection,
+    id: MoveId,
+    name: &str,
+    oid: u32,
+) -> Result<(), AppError> {
+    let err = |e| step_err("enable the subscription", e);
+    let mut tx = conn.begin().await.map_err(err)?;
+    let recorded = sqlx::query(
+        "UPDATE move_replication SET subscription_oid = $2
+         WHERE move_id = $1 AND subscription_oid IS NULL",
+    )
+    .bind(id.0)
+    .bind(Oid(oid))
+    .execute(&mut *tx)
+    .await
+    .map_err(err)?;
+    if recorded.rows_affected() == 1 {
+        let sql = format!("ALTER SUBSCRIPTION {} ENABLE", ident(name));
+        exec(&mut tx, "enable the subscription", &sql).await?;
+    }
+    tx.commit().await.map_err(err)
 }
 
 /// The OID of subscription `name` in this database; `None` when it does not exist.
@@ -163,19 +192,21 @@ pub async fn oid(conn: &mut PgConnection, name: &str) -> Result<Option<u32>, App
     Ok(oid.map(|o| o.0))
 }
 
-/// `CREATE SUBSCRIPTION` with the options of L2; the slot is named after the subscription.
+/// `CREATE SUBSCRIPTION` with the options of L2, disabled: it creates its slot (named after
+/// the subscription) but starts no worker until [`enable_once`].
 fn create_sql(name: &str, conninfo: &str, failover: bool) -> String {
     let failover = if failover { ", failover = true" } else { "" };
     format!(
         "CREATE SUBSCRIPTION {name} CONNECTION {conninfo} PUBLICATION {name} WITH (\
          copy_data = true, binary = true, streaming = parallel, origin = none, \
-         disable_on_error = true, synchronous_commit = off{failover})",
+         disable_on_error = true, synchronous_commit = off, enabled = false{failover})",
         name = ident(name),
         conninfo = literal(conninfo),
     )
 }
 
-/// Creates the subscription (which creates its slot on the source) and returns its OID.
+/// Creates the subscription, disabled (its slot on the source is created all the same), and
+/// returns its OID.
 async fn create(
     conn: &mut PgConnection,
     name: &str,
@@ -262,7 +293,7 @@ mod tests {
             "CREATE SUBSCRIPTION \"rd_move_0\" CONNECTION E'host=h user=r password=''p''' \
              PUBLICATION \"rd_move_0\" WITH (copy_data = true, binary = true, \
              streaming = parallel, origin = none, disable_on_error = true, \
-             synchronous_commit = off)"
+             synchronous_commit = off, enabled = false)"
         );
         assert!(create_sql("rd_move_0", "x", true).ends_with(", failover = true)"));
     }

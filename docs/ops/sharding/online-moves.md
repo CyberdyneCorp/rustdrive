@@ -106,12 +106,17 @@ destination already holds a row of the tenant in any published table.
 ```sql
 CREATE SUBSCRIPTION rd_move_<id> CONNECTION '<source replication_url>' PUBLICATION rd_move_<id>
 WITH (copy_data = true, binary = true, streaming = parallel, origin = none,
-      disable_on_error = true, synchronous_commit = off);
+      disable_on_error = true, synchronous_commit = off, enabled = false);
 ```
 
 `failover = true` is added where the sources' standbys synchronize slots (PostgreSQL 17 or
-later). `start` is idempotent: a resumed `preparing` finds the records, the publication and the
-subscription the first run made. The records go into `move_replication` on both shards under
+later). The subscription is created disabled (its main slot exists at once) and enabled only
+after the source has recorded its OID, then, in one transaction, the destination; so no
+table-sync slot can exist that the source's teardown could not name. `start` is idempotent: a
+resumed `preparing` finds the records, the publication and the subscription the first run made,
+enables the subscription if the destination has not recorded its OID yet, and otherwise leaves
+it as it is (one disabled since, by `disable_on_error` or the mover, stays disabled). The
+records go into `move_replication` on both shards under
 the shared schema lock, so a running `rustdrive migrate` makes them wait. The connection string
 is passed as a literal on a connection without statement logging; errors name the step and the
 SQLSTATE, never the statement or the server's message.
@@ -129,6 +134,12 @@ the tenant):
 | A slot invalidated (`wal_status = lost`), or the main slot gone | `pg_replication_slots` (source) | — (the move aborts) |
 | Apply errors, sync errors, conflicts (PostgreSQL 18) | `pg_stat_subscription_stats` (destination) | `rustdrive_tenant_move_apply_errors_total{shard,kind}` |
 
+The gauges cover running moves only: per source shard, the lag and retained-WAL gauges show the
+largest value among its running moves; the sync-table gauge counts the tables of every running
+move. The teardown of either side of a move resets them (0 once no move of the shard runs) on
+the worker that reported the move; a worker that loses a move to another one without tearing
+it down keeps its last values until it restarts.
+
 **Final position** (L8). `emit_marker` inserts the move's `move_markers` row and calls
 `pg_logical_emit_message(true, 'rustdrive.move', '<move id>')` in one source transaction and
 returns the message's position; the row is what makes the transaction reach the subscription.
@@ -145,10 +156,13 @@ back by verification pass 2; `disable` and `enable` stop and resume the apply.
   `move_replication` row;
 - source: terminate the walsenders holding the move's slots, drop the main slot and every
   table-sync slot of the recorded subscription (retried while a subscriber takes them back; 503
-  if it keeps doing so), `DROP PUBLICATION`, then the markers (after the publication, so their
+  if it keeps doing so; any other failure, such as a missing privilege, is an error naming the
+  step and its SQLSTATE), `DROP PUBLICATION`, then the markers (after the publication, so their
   deletion does not replicate) and the `move_replication` row.
 
-A shard that cannot be reached answers 503 `shard_unavailable`; teardown is retried until each
+A shard that cannot be reached (no connection, a connection exception, or a server shutting
+down or recovering: SQLSTATE class 08, 57P01–57P03) answers 503 `shard_unavailable`; teardown
+is retried until each
 side is done. `list_objects` lists a shard's `rd_move_%` publications, subscriptions and slots,
 its table-sync slots (tied to a move through the recorded OID) and its records: the replication
 janitor's work list.
@@ -179,7 +193,11 @@ Each finding carries what was found (a setting or a count, never a connection st
 shard that cannot be reached is 503, never a pass. `rustdrive admin shard check-replication
 <from> <to>` prints this report (its command is added with the online steps, W2-ONLINE).
 Reachability between the servers is proven only by creating the subscription; a connection
-error there aborts the move cleanly.
+failure there is reported as an error of the `create the subscription` step (what the move then
+does is the online steps' policy). The source's own `move_admin_url` privileges (`REPLICATION`,
+`pg_signal_backend`) are not probed: check them with the list above, or a teardown fails with
+42501 naming its step.
+
 ## Runbooks
 
 Filled by W2-SAFETY: lag above the fence threshold, retained WAL near the limit, orphaned

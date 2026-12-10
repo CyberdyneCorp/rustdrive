@@ -65,8 +65,8 @@ pub async fn source(conn: &mut PgConnection, id: MoveId) -> Result<(), AppError>
             .fetch_optional(&mut *conn)
             .await
             .map_err(|e| step_err("read the move's record", e))?;
-    // Without a recorded OID no table-sync slot can be the move's: the empty pattern matches
-    // no slot name.
+    // Without a recorded OID no table-sync slot can be the move's (the subscription is enabled
+    // only after the source records it): the empty pattern matches no slot name.
     let pattern = recorded
         .flatten()
         .map_or_else(String::new, |oid| sync_slots(oid.0));
@@ -78,7 +78,8 @@ pub async fn source(conn: &mut PgConnection, id: MoveId) -> Result<(), AppError>
 
 /// Terminates the walsenders holding the slots named `name` or matching `pattern`, and drops
 /// the slots, until none is left; 503 `shard_unavailable` when a subscriber keeps taking them
-/// back (the teardown is retried).
+/// back (the teardown is retried), `internal` naming the SQLSTATE when a statement fails
+/// otherwise (a `move_admin_url` without `REPLICATION` or `pg_signal_backend`: 42501).
 async fn drop_slots(conn: &mut PgConnection, name: &str, pattern: &str) -> Result<(), AppError> {
     const MATCH: &str = "database = current_database() AND (slot_name = $1 OR slot_name LIKE $2)";
     let terminate = format!(
@@ -90,13 +91,17 @@ async fn drop_slots(conn: &mut PgConnection, name: &str, pattern: &str) -> Resul
          WHERE {MATCH} AND NOT active"
     );
     let left = format!("SELECT count(*) FROM pg_replication_slots WHERE {MATCH}");
+    let err = |e| step_err("drop the slots", e);
     for attempt in 1..=SLOT_ATTEMPTS {
         for sql in [&terminate, &drop] {
-            // A walsender may take a slot back between the two statements: the drop then
-            // fails with `object_in_use` and the next attempt terminates it again.
-            let _ = scalar(conn, sql, name, pattern).await;
+            // A race is retried by the next attempt; anything else (such as a missing
+            // privilege) fails now, naming its SQLSTATE.
+            match scalar(conn, sql, name, pattern).await {
+                Err(e) if !is_race(&e) => return Err(err(e)),
+                _ => {}
+            }
         }
-        if scalar(conn, &left, name, pattern).await? == 0 {
+        if scalar(conn, &left, name, pattern).await.map_err(err)? == 0 {
             return Ok(());
         }
         if attempt < SLOT_ATTEMPTS {
@@ -106,18 +111,27 @@ async fn drop_slots(conn: &mut PgConnection, name: &str, pattern: &str) -> Resul
     Err(AppError::shard_unavailable().with_source("the move's replication slots are still in use"))
 }
 
+/// A failure a slot drop races with: a walsender took the slot back between the terminate
+/// and the drop (`object_in_use`), or a table-sync worker dropped its own slot first
+/// (`undefined_object`).
+fn is_race(err: &sqlx::Error) -> bool {
+    const RACES: [&str; 2] = ["55006", "42704"];
+    err.as_database_error()
+        .and_then(sqlx::error::DatabaseError::code)
+        .is_some_and(|code| RACES.contains(&code.as_ref()))
+}
+
 async fn scalar(
     conn: &mut PgConnection,
     sql: &str,
     name: &str,
     pattern: &str,
-) -> Result<i64, AppError> {
+) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
         .bind(name)
         .bind(pattern)
         .fetch_one(conn)
         .await
-        .map_err(|e| step_err("drop the slots", e))
 }
 
 /// Deletes the move's markers, applied keys and this side's record.
@@ -230,7 +244,21 @@ fn sync_slot_oid(name: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::db_error;
     use super::*;
+
+    #[test]
+    fn only_races_with_a_walsender_or_a_sync_worker_are_retried() {
+        assert!(is_race(&db_error("55006")));
+        assert!(is_race(&db_error("42704")));
+        for other in [
+            db_error("42501"),
+            db_error("08006"),
+            sqlx::Error::PoolTimedOut,
+        ] {
+            assert!(!is_race(&other), "{other:?}");
+        }
+    }
 
     #[test]
     fn sync_slot_names_carry_their_subscription() {

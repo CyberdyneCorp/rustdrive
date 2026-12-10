@@ -5,8 +5,10 @@
 //!   manifest and read back before anything subscribes (L2, L3, L5).
 //! - `subscription`: the destination's native subscription (L1, L2), the shards'
 //!   `move_replication` records (L9) and the applied-key log (L8).
-//! - `progress`: table sync states, lag, retained WAL, errors and their metrics (L7, L10, L18),
-//!   the final-position marker and the replication origin's progress (L8).
+//! - `progress`: table sync states, lag, retained WAL and errors (L7, L10), the final-position
+//!   marker and the replication origin's progress (L8).
+//! - `reported`: the metrics of the running moves (L18), from their last progress until their
+//!   teardown.
 //! - `teardown`: each side's replication objects removed, the other side up or down (L11), and
 //!   the objects a shard holds (the janitor's list).
 //! - `prereqs`: the prerequisites probe (L13).
@@ -20,13 +22,14 @@
 mod prereqs;
 mod progress;
 pub mod publication;
+mod reported;
 mod subscription;
 mod teardown;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -108,8 +111,8 @@ pub struct ReplicatorSettings {
 pub struct PgTenantReplicator {
     shards: BTreeMap<ShardId, ReplicationShard>,
     settings: ReplicatorSettings,
-    /// The error counts last reported per move, so the error counters grow by what is new.
-    seen_errors: Mutex<BTreeMap<(MoveId, &'static str), u64>>,
+    /// The running moves' last progress, behind the L18 metrics.
+    reported: Mutex<reported::Reported>,
 }
 
 impl fmt::Debug for PgTenantReplicator {
@@ -126,8 +129,12 @@ impl PgTenantReplicator {
         Self {
             shards,
             settings,
-            seen_errors: Mutex::new(BTreeMap::new()),
+            reported: Mutex::default(),
         }
+    }
+
+    fn reported(&self) -> std::sync::MutexGuard<'_, reported::Reported> {
+        self.reported.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn shard(&self, id: &ShardId) -> Result<&ReplicationShard, AppError> {
@@ -178,7 +185,7 @@ impl TenantReplicator for PgTenantReplicator {
 
     async fn progress(&self, m: &ReplicatedMove) -> Result<ReplicationProgress, AppError> {
         let report = progress::read(self, m).await?;
-        progress::record_metrics(m, &report, &self.seen_errors);
+        self.reported().record(m, &report);
         Ok(report)
     }
 
@@ -213,6 +220,8 @@ impl TenantReplicator for PgTenantReplicator {
         side: ReplicationSide,
         id: MoveId,
     ) -> Result<(), AppError> {
+        // A move torn down no longer runs, whether this side's teardown succeeds or is retried.
+        self.reported().forget(id);
         let mut conn = self.conn(shard).await?;
         match side {
             ReplicationSide::Destination => teardown::destination(&mut conn, id).await,
@@ -234,11 +243,23 @@ impl TenantReplicator for PgTenantReplicator {
 )]
 fn step_err(step: &str, err: sqlx::Error) -> AppError {
     let message = format!("{step}: {}", redact(&err));
+    if unreachable(&err) {
+        AppError::shard_unavailable().with_source(message)
+    } else {
+        AppError::internal(message)
+    }
+}
+
+/// The shard cannot serve the statement right now: no connection, or a server answering
+/// with a connection exception (class 08) or while it shuts down or recovers
+/// (`admin_shutdown` 57P01, `crash_shutdown` 57P02, `cannot_connect_now` 57P03).
+fn unreachable(err: &sqlx::Error) -> bool {
     match err {
-        sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_) => {
-            AppError::shard_unavailable().with_source(message)
-        }
-        _ => AppError::internal(message),
+        sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_) => true,
+        sqlx::Error::Database(db) => db.code().is_some_and(|code| {
+            code.starts_with("08") || matches!(code.as_ref(), "57P01" | "57P02" | "57P03")
+        }),
+        _ => false,
     }
 }
 
@@ -262,6 +283,80 @@ mod tests {
     use rustdrive_application::ErrorCode;
 
     use super::*;
+
+    /// A server error with SQLSTATE `code`.
+    #[derive(Debug)]
+    struct ServerError(&'static str);
+
+    impl fmt::Display for ServerError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "server error {}", self.0)
+        }
+    }
+
+    impl std::error::Error for ServerError {}
+
+    impl sqlx::error::DatabaseError for ServerError {
+        fn message(&self) -> &str {
+            self.0
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(self.0.into())
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    pub(super) fn db_error(code: &'static str) -> sqlx::Error {
+        sqlx::Error::database(ServerError(code))
+    }
+
+    #[test]
+    fn a_shard_that_cannot_serve_is_unavailable_and_other_errors_internal() {
+        for unavailable in [
+            sqlx::Error::PoolTimedOut,
+            sqlx::Error::PoolClosed,
+            sqlx::Error::Io(std::io::ErrorKind::ConnectionRefused.into()),
+            db_error("08006"),
+            db_error("08001"),
+            db_error("57P01"),
+            db_error("57P02"),
+            db_error("57P03"),
+        ] {
+            let err = step_err("read the slots", unavailable);
+            assert_eq!(err.code(), ErrorCode::ShardUnavailable, "{err:?}");
+        }
+        for internal in [
+            db_error("42501"),
+            db_error("57014"),
+            db_error("55006"),
+            sqlx::Error::RowNotFound,
+        ] {
+            let err = step_err("drop the slots", internal);
+            assert_eq!(err.code(), ErrorCode::Internal, "{err:?}");
+        }
+        let err = step_err("drop the slots", db_error("42501"));
+        let debug = format!("{err:?}");
+        assert!(
+            debug.contains("drop the slots: database error 42501"),
+            "{debug}"
+        );
+    }
 
     #[test]
     fn literals_escape_quotes_and_backslashes() {

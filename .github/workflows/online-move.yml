@@ -18,8 +18,9 @@ name: Online tenant move
 # crates/adapters/postgres/tests/logical_move.rs (tasks 2.1-2.4, decisions L2-L5, L8, L10-L13)
 # runs PgTenantReplicator on migrated shard databases there: an online sync of one tenant with
 # writes during the sync, nothing of the other tenants, events moved_in, markers applied only
-# after every earlier change, teardown from either side with the other server stopped, and the
-# prerequisites probe naming each missing item.
+# after every earlier change, teardown from either side with the other server stopped, a start
+# interrupted before the source records the subscription (no table-sync slot), a source
+# teardown without the right to drop slots, and the prerequisites probe naming each missing item.
 # Every test runs by name through scripts/run_named_tests.sh with --require, so a missing
 # variable fails the step instead of letting the tests skip.
 
@@ -88,6 +89,8 @@ jobs:
             rustdrive-postgres logical_move \
             an_online_sync_streams_only_the_tenant_and_markers_follow_its_changes \
             teardown_from_either_side_with_the_other_stopped_leaves_nothing \
+            a_start_interrupted_before_the_source_records_the_subscription_leaves_no_sync_slot \
+            a_source_teardown_without_the_replication_privilege_names_the_failure \
             the_probe_names_each_missing_prerequisite
       - name: Server logs
         if: failure()

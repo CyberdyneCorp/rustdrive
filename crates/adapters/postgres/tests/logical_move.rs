@@ -4,8 +4,9 @@
 //! On one ordinary server (`RUSTDRIVE_TEST_DATABASE_URL`, a superuser; no logical replication
 //! needed, because nothing subscribes):
 //! - `start` refuses a publication whose read-back differs from the manifest (a missing table,
-//!   an extra table, a wrong filter, `truncate` published), a destination already holding the
-//!   tenant, and an unverified transport, before any subscription exists;
+//!   an extra table, a wrong filter, a column list, a published schema, `truncate` published,
+//!   `FOR ALL TABLES`), a destination already holding the tenant, and an unverified transport,
+//!   before any subscription exists;
 //! - the probe reports the server's `wal_level` and `max_slot_wal_keep_size` as they are, names
 //!   a missing replication URL, and answers 503 for an unreachable shard.
 //!
@@ -20,7 +21,13 @@
 //!   the subscription is disabled; the applied-key log holds only changes made while tracking;
 //! - teardown from either side with the other server stopped, then from the other side, leaves
 //!   no publication, subscription, main slot, table-sync slot or record;
-//! - the probe passes on a prepared pair and names each prerequisite taken away.
+//! - a `start` interrupted before the source records the subscription leaves it disabled with
+//!   no table-sync slot, and is aborted or resumed cleanly; a resumed `start` never re-enables
+//!   a subscription disabled since;
+//! - a source teardown without the right to drop slots fails naming the step and SQLSTATE;
+//! - the probe passes on a prepared pair and names each prerequisite taken away (the server
+//!   version excepted: it cannot be changed under a running server, so only its report is
+//!   checked).
 //!
 //! Each test skips when its variables are unset (`online-move.yml` requires them). The logical
 //! tests share two servers and change server-wide settings, so they run one at a time; each
@@ -183,8 +190,13 @@ async fn start_refuses_a_misdefined_publication_and_a_destination_holding_the_te
     seed(&source, x, 1).await;
     let url = Some("postgres://rustdrive_replication@127.0.0.1:1/x?sslmode=disable".to_owned());
     let r = replicator(&source.url, &destination.url, url.clone(), true);
+    exec(&source.url, "CREATE SCHEMA lm_scratch").await;
+    let labels_columns = format!(
+        "ADD TABLE labels (tenant_id, id) WHERE (tenant_id = '{}')",
+        x.as_uuid()
+    );
     // Each change, appended to `ALTER PUBLICATION <name>`, and the difference it makes.
-    let cases: [(&[&str], &str); 4] = [
+    let cases: [(&[&str], &str); 6] = [
         (&["DROP TABLE nodes"], "table nodes is missing"),
         (
             &["ADD TABLE relationship_outbox"],
@@ -196,6 +208,14 @@ async fn start_refuses_a_misdefined_publication_and_a_destination_holding_the_te
                 "ADD TABLE events WHERE (tenant_id IS NOT NULL)",
             ],
             "table events has the filter (tenant_id IS NOT NULL)",
+        ),
+        (
+            &["DROP TABLE labels", &labels_columns],
+            "table labels has the filter column list",
+        ),
+        (
+            &["ADD TABLES IN SCHEMA lm_scratch"],
+            "it publishes schemas lm_scratch",
         ),
         (
             &["SET (publish = 'insert, update, delete, truncate')"],
@@ -213,29 +233,13 @@ async fn start_refuses_a_misdefined_publication_and_a_destination_holding_the_te
             )
             .await;
         }
-        let err = r.start(&m).await.unwrap_err();
-        assert_eq!(err.code(), ErrorCode::Conflict, "{problem}");
-        assert!(
-            err.detail().contains(problem),
-            "{problem}: {}",
-            err.detail()
-        );
-        assert!(
-            !objects(&r, "s1")
-                .await
-                .iter()
-                .any(|(kind, _)| *kind == ObjectKind::Subscription),
-            "nothing subscribed"
-        );
-        r.teardown(&s("s0"), ReplicationSide::Source, m.id)
-            .await
-            .unwrap();
-        r.teardown(&s("s1"), ReplicationSide::Destination, m.id)
-            .await
-            .unwrap();
-        assert_eq!(objects(&r, "s0").await, []);
-        assert_eq!(objects(&r, "s1").await, []);
+        assert_refused(&r, &m, problem).await;
     }
+    // A publication of every table under the move's name.
+    let m = replicated(x);
+    let all = format!("CREATE PUBLICATION {} FOR ALL TABLES", m.name());
+    exec(&source.url, &all).await;
+    assert_refused(&r, &m, "it publishes all tables").await;
 
     // A replication URL that does not verify the server is refused before anything is made.
     let strict = replicator(&source.url, &destination.url, url, false);
@@ -257,6 +261,33 @@ async fn start_refuses_a_misdefined_publication_and_a_destination_holding_the_te
     );
     assert!(err.detail().contains("tenants"), "{}", err.detail());
     assert_eq!(objects(&r, "s0").await, []);
+}
+
+/// `start` refuses `m`'s publication naming `problem`, before anything subscribes; both
+/// teardowns then leave nothing.
+async fn assert_refused(r: &PgTenantReplicator, m: &ReplicatedMove, problem: &str) {
+    let err = r.start(m).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Conflict, "{problem}");
+    assert!(
+        err.detail().contains(problem),
+        "{problem}: {}",
+        err.detail()
+    );
+    assert!(
+        !objects(r, "s1")
+            .await
+            .iter()
+            .any(|(kind, _)| *kind == ObjectKind::Subscription),
+        "nothing subscribed"
+    );
+    r.teardown(&s("s0"), ReplicationSide::Source, m.id)
+        .await
+        .unwrap();
+    r.teardown(&s("s1"), ReplicationSide::Destination, m.id)
+        .await
+        .unwrap();
+    assert_eq!(objects(r, "s0").await, []);
+    assert_eq!(objects(r, "s1").await, []);
 }
 
 /// Task 2.4 (L13): the probe reports what the server runs with; a missing replication URL
@@ -918,6 +949,155 @@ async fn destination_stopped(r: &PgTenantReplicator, subscriber_ctl: &str) {
     assert_eq!(objects(r, "s0").await, []);
 }
 
+/// Task 2.4 (L11): the mover dies after creating the subscription, before the source records
+/// its OID. The subscription stays disabled, so no table-sync slot exists that the source
+/// could not name; an abort then leaves nothing, and a resumed `start` enables it.
+#[tokio::test]
+async fn a_start_interrupted_before_the_source_records_the_subscription_leaves_no_sync_slot() {
+    let test = "a_start_interrupted_before_the_source_records_the_subscription_leaves_no_sync_slot";
+    let Some(pair) = Pair::or_skip(test) else {
+        return;
+    };
+    let _serial = SERIAL.lock().await;
+    let source = Shard::new(&pair.publisher).await;
+    let destination = Shard::new(&pair.subscriber).await;
+    let body = async {
+        seed(&source.db, tenant(X), 3).await;
+        seed(&source.db, tenant(W), 3).await;
+        replication_role(&pair.publisher, &source).await;
+        let r = replicator(
+            &source.url,
+            &destination.url,
+            Some(pair.replication_url(&source.name)),
+            true,
+        );
+        // The source refuses to record an OID: `start` stops right after the subscription.
+        exec(
+            &source.url,
+            "CREATE FUNCTION lm_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN RAISE EXCEPTION 'the mover stops here'; END $$;
+             CREATE TRIGGER lm_refuse BEFORE UPDATE OF subscription_oid ON move_replication
+                 FOR EACH ROW EXECUTE FUNCTION lm_refuse()",
+        )
+        .await;
+        let aborted = replicated(tenant(W));
+        interrupted(&r, &pair.publisher, &source, &destination, &aborted).await;
+        teardown_both(&r, &aborted).await;
+        assert_nothing_left(&r).await;
+        assert_eq!(sync_slots(&pair.publisher, &source).await, 0);
+
+        let resumed = replicated(tenant(X));
+        interrupted(&r, &pair.publisher, &source, &destination, &resumed).await;
+        exec(&source.url, "DROP TRIGGER lm_refuse ON move_replication").await;
+        r.start(&resumed).await.unwrap();
+        wait_ready(&r, &resumed).await;
+        // Resumed again after the subscription was disabled: it stays disabled.
+        r.disable(&resumed).await.unwrap();
+        r.start(&resumed).await.unwrap();
+        assert!(!r.progress(&resumed).await.unwrap().enabled);
+        teardown_both(&r, &resumed).await;
+        assert_nothing_left(&r).await;
+    };
+    finally(body, async {
+        source.remove().await;
+        destination.remove().await;
+    })
+    .await;
+}
+
+/// Table-sync slots of `source`'s database on the publisher.
+async fn sync_slots(publisher: &str, source: &Shard) -> i64 {
+    let sql = format!(
+        "SELECT count(*) FROM pg_replication_slots
+         WHERE database = '{}' AND slot_name LIKE 'pg\\_%\\_sync\\_%'",
+        source.name
+    );
+    scalar(publisher, &sql).await
+}
+
+/// `start` of `m` fails once the subscription exists: it is disabled, neither shard records
+/// its OID, and no table-sync slot appears on the source for a few seconds.
+async fn interrupted(
+    r: &PgTenantReplicator,
+    publisher: &str,
+    source: &Shard,
+    destination: &Shard,
+    m: &ReplicatedMove,
+) {
+    let err = r.start(m).await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Internal, "{err:?}");
+    let sub = format!(
+        "SELECT subenabled FROM pg_subscription WHERE subname = '{}'",
+        m.name()
+    );
+    assert!(!scalar::<bool>(&destination.url, &sub).await, "disabled");
+    let recorded = "SELECT count(subscription_oid) FROM move_replication";
+    for shard in [source, destination] {
+        assert_eq!(scalar::<i64>(&shard.url, recorded).await, 0);
+    }
+    for _ in 0..10 {
+        assert_eq!(sync_slots(publisher, source).await, 0, "no table-sync slot");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// Task 2.4 (L11, L12): a `move_admin_url` that may not drop replication slots makes the
+/// source's teardown fail naming the step and SQLSTATE, not a retryable 503; with the right,
+/// the teardown completes.
+#[tokio::test]
+async fn a_source_teardown_without_the_replication_privilege_names_the_failure() {
+    let test = "a_source_teardown_without_the_replication_privilege_names_the_failure";
+    let Some(pair) = Pair::or_skip(test) else {
+        return;
+    };
+    let _serial = SERIAL.lock().await;
+    let source = Shard::new(&pair.publisher).await;
+    let destination = Shard::new(&pair.subscriber).await;
+    let limited = format!("lm_limited_{}", std::process::id());
+    let body = async {
+        let m = replicated(tenant(X));
+        let slot = format!(
+            "SELECT pg_create_logical_replication_slot('{}', 'pgoutput')::text",
+            m.name()
+        );
+        scalar::<String>(&source.url, &slot).await;
+        exec(
+            &source.url,
+            &format!(
+                "CREATE ROLE {limited} LOGIN PASSWORD '{limited}';
+                 GRANT SELECT ON move_replication TO {limited}"
+            ),
+        )
+        .await;
+        let (scheme, rest) = source.url.split_once("://").unwrap();
+        let (_, host) = rest.rsplit_once('@').unwrap();
+        let as_limited = format!("{scheme}://{limited}:{limited}@{host}");
+        let r = replicator(&as_limited, &destination.url, None, true);
+        let err = r
+            .teardown(&s("s0"), ReplicationSide::Source, m.id)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Internal, "{err:?}");
+        let debug = format!("{err:?}");
+        assert!(
+            debug.contains("drop the slots: database error 42501"),
+            "{debug}"
+        );
+        let admin = replicator(&source.url, &destination.url, None, true);
+        admin
+            .teardown(&s("s0"), ReplicationSide::Source, m.id)
+            .await
+            .unwrap();
+        assert_eq!(objects(&admin, "s0").await, []);
+    };
+    finally(body, async {
+        source.remove().await;
+        destination.remove().await;
+        exec(&pair.publisher, &format!("DROP ROLE IF EXISTS {limited}")).await;
+    })
+    .await;
+}
+
 /// Task 2.4 (L10, L12, L13): the probe passes on a prepared pair and names each prerequisite
 /// taken away.
 #[tokio::test]
@@ -945,12 +1125,16 @@ async fn the_probe_names_each_missing_prerequisite() {
             assert_eq!(check.unwrap().found, version);
         }
         probe_wal_retention(&r, &pair.publisher).await;
+        probe_free_slots(&r, &pair).await;
+        probe_senders_and_workers(&r, &pair).await;
         probe_role_and_grants(&r, &pair.publisher, &source).await;
         probe_replication_url(&source, &destination, url).await;
         probe_destination_privileges(&pair, &source, &destination, &mover).await;
     };
     finally(body, async {
         keep_wal(&pair.publisher, "1GB").await;
+        sync_workers(&pair.subscriber, None).await;
+        drop_held_slots(&pair.publisher).await;
         exec(
             &pair.publisher,
             &format!("ALTER ROLE {ROLE} LOGIN REPLICATION"),
@@ -1007,6 +1191,91 @@ async fn probe_wal_retention(r: &PgTenantReplicator, publisher: &str) {
     }
     keep_wal(publisher, "1GB").await;
     finding(r, "s0", Prerequisite::WalRetention, true).await;
+}
+
+/// The physical slots [`probe_free_slots`] holds on the publisher.
+const HELD_SLOTS: &str = "lm\\_held\\_%";
+
+async fn drop_held_slots(publisher: &str) {
+    let sql = format!(
+        "SELECT count(pg_drop_replication_slot(slot_name)) FROM pg_replication_slots
+         WHERE slot_name LIKE '{HELD_SLOTS}'"
+    );
+    scalar::<i64>(publisher, &sql).await;
+}
+
+/// Sets the subscriber's `max_sync_workers_per_subscription` (`None`: the default) and
+/// reloads.
+async fn sync_workers(subscriber: &str, workers: Option<u32>) {
+    let sql = workers.map_or_else(
+        || "ALTER SYSTEM RESET max_sync_workers_per_subscription".to_owned(),
+        |n| format!("ALTER SYSTEM SET max_sync_workers_per_subscription = {n}"),
+    );
+    exec(subscriber, &sql).await;
+    exec(subscriber, "SELECT pg_reload_conf()").await;
+}
+
+/// The slots and walsenders a move needs (1 + the destination's sync workers) and what the
+/// servers have free, as the probe must count them.
+async fn capacity(pair: &Pair) -> (i64, i64, i64, i64) {
+    let needed: i64 = scalar(
+        &pair.subscriber,
+        "SELECT 1 + current_setting('max_sync_workers_per_subscription')::bigint",
+    )
+    .await;
+    let free_slots: i64 = scalar(
+        &pair.publisher,
+        "SELECT current_setting('max_replication_slots')::bigint
+                - (SELECT count(*) FROM pg_replication_slots)",
+    )
+    .await;
+    let free_senders: i64 = scalar(
+        &pair.publisher,
+        "SELECT current_setting('max_wal_senders')::bigint
+                - (SELECT count(*) FROM pg_stat_replication)",
+    )
+    .await;
+    let free_workers: i64 = scalar(
+        &pair.subscriber,
+        "SELECT current_setting('max_logical_replication_workers')::bigint
+                - (SELECT count(*) FROM pg_stat_subscription WHERE pid IS NOT NULL)",
+    )
+    .await;
+    (needed, free_slots, free_senders, free_workers)
+}
+
+/// Physical slots taken until one fewer than a move needs is free: `max_replication_slots`
+/// fails, naming the counts.
+async fn probe_free_slots(r: &PgTenantReplicator, pair: &Pair) {
+    let (needed, free, _, _) = capacity(pair).await;
+    let hold = free - needed + 1;
+    assert!(hold > 0, "{free} free slots, {needed} needed");
+    for i in 0..hold {
+        let sql = format!("SELECT pg_create_physical_replication_slot('lm_held_{i}')::text");
+        scalar::<String>(&pair.publisher, &sql).await;
+    }
+    let (found, report) = finding(r, "s0", Prerequisite::ReplicationSlots, false).await;
+    assert_eq!(found, format!("{} free, {needed} needed", needed - 1));
+    let missing = report.describe_missing();
+    assert_eq!(missing, format!("s0: max_replication_slots ({found})"));
+    drop_held_slots(&pair.publisher).await;
+    finding(r, "s0", Prerequisite::ReplicationSlots, true).await;
+}
+
+/// More sync workers per subscription than the servers can serve: walsenders on the source
+/// and apply workers on the destination fail, naming the counts.
+async fn probe_senders_and_workers(r: &PgTenantReplicator, pair: &Pair) {
+    let (_, _, free_senders, free_workers) = capacity(pair).await;
+    let workers = u32::try_from(free_senders.max(free_workers)).unwrap();
+    sync_workers(&pair.subscriber, Some(workers)).await;
+    let needed = i64::from(workers) + 1;
+    let (senders, _) = finding(r, "s0", Prerequisite::WalSenders, false).await;
+    assert_eq!(senders, format!("{free_senders} free, {needed} needed"));
+    let (apply, _) = finding(r, "s1", Prerequisite::ApplyWorkers, false).await;
+    assert_eq!(apply, format!("{free_workers} free, {needed} needed"));
+    sync_workers(&pair.subscriber, None).await;
+    finding(r, "s0", Prerequisite::WalSenders, true).await;
+    finding(r, "s1", Prerequisite::ApplyWorkers, true).await;
 }
 
 /// The replication role must replicate, and read every published table (L12).

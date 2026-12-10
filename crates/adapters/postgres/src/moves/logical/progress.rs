@@ -3,12 +3,9 @@
 //! slots' lag and retained WAL on the source, the marker committed on the source and the
 //! destination's replication origin progress.
 
-use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use rustdrive_application::AppError;
-use rustdrive_application::ports::tenant_moves::MoveId;
 use rustdrive_application::ports::tenant_replicator::{
     Lsn, ReplicatedMove, ReplicationProgress, SyncState, TableSync,
 };
@@ -16,12 +13,6 @@ use sqlx::postgres::types::Oid;
 use sqlx::{Connection, PgConnection};
 
 use super::{PgTenantReplicator, step_err};
-
-const LAG_BYTES: &str = "rustdrive_tenant_move_replication_lag_bytes";
-const LAG_SECONDS: &str = "rustdrive_tenant_move_replication_lag_seconds";
-const RETAINED_WAL: &str = "rustdrive_tenant_move_retained_wal_bytes";
-const SYNC_TABLES: &str = "rustdrive_tenant_move_sync_tables";
-const APPLY_ERRORS: &str = "rustdrive_tenant_move_apply_errors_total";
 
 /// The prefix of `pg_logical_emit_message` markers (L8).
 const MARKER_PREFIX: &str = "rustdrive.move";
@@ -148,42 +139,6 @@ async fn slots(conn: &mut PgConnection, name: &str, oid: u32) -> Result<Source, 
     .map_err(|e| step_err("read the slots", e))
 }
 
-/// Sets the L18 gauges for `m`'s source shard and grows the error counters by what is new
-/// since the last report of the same move.
-pub fn record_metrics(
-    m: &ReplicatedMove,
-    p: &ReplicationProgress,
-    seen: &Mutex<BTreeMap<(MoveId, &'static str), u64>>,
-) {
-    let shard = m.from.as_str().to_owned();
-    #[allow(clippy::cast_precision_loss, reason = "gauges of byte counts")]
-    {
-        metrics::gauge!(LAG_BYTES, "shard" => shard.clone()).set(p.lag_bytes as f64);
-        metrics::gauge!(RETAINED_WAL, "shard" => shard.clone()).set(p.retained_wal_bytes as f64);
-        for state in SyncState::ALL {
-            let n = p.tables.iter().filter(|t| t.state == state).count();
-            metrics::gauge!(SYNC_TABLES, "state" => state.as_str()).set(n as f64);
-        }
-    }
-    if let Some(lag) = p.lag {
-        metrics::gauge!(LAG_SECONDS, "shard" => shard.clone()).set(lag.as_secs_f64());
-    }
-    let counts = [
-        ("apply", p.apply_errors),
-        ("sync", p.sync_errors),
-        ("conflict", p.conflicts.unwrap_or(0)),
-    ];
-    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
-    for (kind, count) in counts {
-        let last = seen.insert((m.id, kind), count).unwrap_or(0);
-        let new = count.saturating_sub(last);
-        if new > 0 {
-            metrics::counter!(APPLY_ERRORS, "shard" => shard.clone(), "kind" => kind)
-                .increment(new);
-        }
-    }
-}
-
 /// Commits marker `seq` of `m` on the source: its `move_markers` row (a published change, so
 /// the transaction reaches the subscription) and a logical message (L8); returns the
 /// message's position. A repeated `seq` touches the row again, so a retried call still
@@ -244,54 +199,10 @@ pub async fn origin_progress(conn: &mut PgConnection, name: &str) -> Result<Opti
 
 #[cfg(test)]
 mod tests {
-    use metrics_exporter_prometheus::PrometheusBuilder;
-    use rustdrive_domain::TenantId;
-    use rustdrive_domain::shard::ShardId;
-    use uuid::Uuid;
-
     use super::*;
 
     #[test]
     fn sync_slots_match_only_their_subscription() {
         assert_eq!(sync_slots(16384), "pg\\_16384\\_sync\\_%");
-    }
-
-    #[test]
-    fn metrics_name_the_source_shard_and_count_only_new_errors() {
-        let recorder = PrometheusBuilder::new().build_recorder();
-        let handle = recorder.handle();
-        let m = ReplicatedMove {
-            id: MoveId(Uuid::from_u128(1)),
-            tenant: TenantId::from_uuid(Uuid::from_u128(2)),
-            from: ShardId::parse("s0").unwrap(),
-            to: ShardId::parse("s1").unwrap(),
-        };
-        let seen = Mutex::new(BTreeMap::new());
-        let mut p = ReplicationProgress {
-            tables: vec![TableSync {
-                table: "nodes".into(),
-                state: SyncState::Ready,
-            }],
-            lag_bytes: 42,
-            lag: Some(Duration::from_millis(250)),
-            apply_errors: 2,
-            ..ReplicationProgress::default()
-        };
-        metrics::with_local_recorder(&recorder, || {
-            record_metrics(&m, &p, &seen);
-            p.apply_errors = 3;
-            record_metrics(&m, &p, &seen);
-        });
-        let text = handle.render();
-        for line in [
-            "rustdrive_tenant_move_replication_lag_bytes{shard=\"s0\"} 42",
-            "rustdrive_tenant_move_replication_lag_seconds{shard=\"s0\"} 0.25",
-            "rustdrive_tenant_move_sync_tables{state=\"ready\"} 1",
-            "rustdrive_tenant_move_sync_tables{state=\"init\"} 0",
-            "rustdrive_tenant_move_apply_errors_total{shard=\"s0\",kind=\"apply\"} 3",
-        ] {
-            assert!(text.contains(line), "{line} in\n{text}");
-        }
-        assert!(!text.contains("tenant=") && !text.contains("s1"), "{text}");
     }
 }
