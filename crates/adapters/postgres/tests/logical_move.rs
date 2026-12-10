@@ -798,7 +798,7 @@ async fn teardown_from_either_side_with_the_other_stopped_leaves_nothing() {
             Some(pair.replication_url(&source.name)),
             true,
         );
-        source_stopped(&r, &pair, &source, &publisher_ctl).await;
+        source_stopped(&r, &pair, [&source, &destination], &publisher_ctl).await;
         destination_stopped(&r, &subscriber_ctl).await;
         let slots = format!(
             "SELECT count(*) FROM pg_replication_slots WHERE database = '{}'",
@@ -820,7 +820,7 @@ async fn teardown_from_either_side_with_the_other_stopped_leaves_nothing() {
 }
 
 /// Slows the copy of `groups` into `destination` (an `ENABLE ALWAYS` trigger fires in table
-/// sync) and gives tenant X 50 more groups on `source`, so its sync takes seconds.
+/// sync) and gives tenant X 100 more groups on `source`, so its sync takes seconds.
 async fn slow_groups_copy(source: &Shard, destination: &Shard) {
     exec(
         &destination.url,
@@ -832,34 +832,49 @@ async fn slow_groups_copy(source: &Shard, destination: &Shard) {
     .await;
     let rows = format!(
         "INSERT INTO groups (tenant_id, id, name, created_by)
-         SELECT '{}', gen_random_uuid(), 'slow-' || n, 'alice' FROM generate_series(1, 50) AS n",
+         SELECT '{}', gen_random_uuid(), 'slow-' || n, 'alice' FROM generate_series(1, 100) AS n",
         tenant(X).as_uuid()
     );
     exec(&source.url, &rows).await;
 }
 
-/// Waits until a table-sync slot of `source`'s database has started streaming.
-async fn wait_sync_slot(publisher: &str, source: &Shard) {
-    let sql = format!(
+/// Waits until the table-sync slot of `groups` exists on the source while its rows copy.
+async fn wait_sync_slot(publisher: &str, source: &Shard, destination: &Shard, oid: u32) {
+    // The slot of `groups` itself, while its rows still copy: another table's sync slot may
+    // be gone again by the time the source stops.
+    let relid: i64 = scalar(&destination.url, "SELECT 'groups'::regclass::oid::bigint").await;
+    let copying = format!(
+        "SELECT count(*) FROM pg_subscription_rel
+         WHERE srsubid = {oid} AND srrelid = {relid} AND srsubstate = 'd'"
+    );
+    let slot = format!(
         "SELECT count(*) FROM pg_replication_slots
-         WHERE database = '{}' AND slot_name LIKE 'pg\\_%\\_sync\\_%'
+         WHERE database = '{}' AND slot_name LIKE 'pg\\_{oid}\\_sync\\_{relid}\\_%'
            AND confirmed_flush_lsn IS NOT NULL",
         source.name
     );
     let deadline = Instant::now() + WAIT;
-    while scalar::<i64>(publisher, &sql).await == 0 {
-        assert!(Instant::now() < deadline, "no table-sync slot");
+    while scalar::<i64>(publisher, &slot).await == 0
+        || scalar::<i64>(&destination.url, &copying).await == 0
+    {
+        assert!(Instant::now() < deadline, "no table-sync slot of groups");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
-
 /// The source stops mid-sync: the destination tears down alone (the source's teardown is
 /// 503, never a pass), the source after it restarts, its table-sync slot included.
-async fn source_stopped(r: &PgTenantReplicator, pair: &Pair, source: &Shard, ctl: &str) {
+async fn source_stopped(r: &PgTenantReplicator, pair: &Pair, shards: [&Shard; 2], ctl: &str) {
+    let [source, destination] = shards;
     let (s0, s1) = (s("s0"), s("s1"));
     let m = replicated(tenant(X));
-    r.start(&m).await.unwrap();
-    wait_sync_slot(&pair.publisher, source).await;
+    let started = r.start(&m).await.unwrap();
+    wait_sync_slot(
+        &pair.publisher,
+        source,
+        destination,
+        started.subscription_oid,
+    )
+    .await;
     assert!(control(ctl, "stop").await);
     r.teardown(&s1, ReplicationSide::Destination, m.id)
         .await
