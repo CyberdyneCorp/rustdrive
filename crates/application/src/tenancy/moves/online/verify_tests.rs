@@ -473,6 +473,12 @@ async fn assert_source_held(online: &Online, rested: &TenantMove) {
         .world
         .clock
         .advance(retention + Duration::from_hours(1));
+    // The shard's departure (at cut-over) starts the purge's retention: past it, only the
+    // hold keeps the rows.
+    online
+        .world
+        .mover
+        .pass_time(retention + Duration::from_hours(1));
     let still = online.drive(rested).await;
     assert_eq!(still.step, MoveStep::CleanupPending);
     assert!(
