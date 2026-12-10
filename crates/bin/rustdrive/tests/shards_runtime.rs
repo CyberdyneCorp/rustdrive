@@ -15,7 +15,9 @@
 //!   `catalog`.
 //! - A tenant's change stream ends when the catalog moves the tenant to another shard.
 //! - Over a live Pyloros, a grant removed on one node for a tenant on `s1` is refused by another
-//!   node within 2 s.
+//!   node within 2 s (`tests/pyloros/rebac_contract.py`, the Pyloros workflow).
+//! - With a delayed replica on `s0` and none on `s1`, each shard's tenants read their own writes
+//!   (`deploy/compose.replica.yaml`, the read-replica workflow).
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (Postgres whose role may create databases, and `psql`)
 //! and `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3 store with the dev credentials); skipped when
@@ -33,7 +35,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use rustdrive_client::Client;
 use rustdrive_client::types::PageQuery;
-use rustdrive_client::types::files::{CreateFileRequest, CreateKind};
+use rustdrive_client::types::files::{CreateFileRequest, CreateKind, ListFilesQuery};
 use rustdrive_client::types::sharing::{CreatePermissionRequest, ShareRole, Subject, SubjectType};
 use serde_json::Value;
 use support::issuer::TestIssuer;
@@ -122,21 +124,26 @@ impl Shards {
             );
             return None;
         };
+        Some(Self::on(&admin_url, &s3, dir).await)
+    }
+
+    /// The same, with both shard databases on the server at `admin_url`.
+    async fn on(admin_url: &str, s3: &str, dir: &Path) -> Self {
         let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
-        let s1_db = TestDatabase::new(&admin_url);
-        let mut cluster = Cluster::new(TestDatabase::new(&admin_url), &s3, &issuer.url, dir).await;
+        let s1_db = TestDatabase::new(admin_url);
+        let mut cluster = Cluster::new(TestDatabase::new(admin_url), s3, &issuer.url, dir).await;
         let (s0, s1) = (cluster.database_url().to_owned(), s1_db.url.clone());
         cluster.unset("RUSTDRIVE_DATABASE__URL");
         cluster.set("RUSTDRIVE_DATABASE__SHARDS__S0__URL", &s0);
         cluster.set("RUSTDRIVE_DATABASE__SHARDS__S1__URL", &s1);
         cluster.set("RUSTDRIVE_SHUTDOWN__READINESS_GRACE_SECONDS", "0");
-        Some(Self {
+        Self {
             cluster,
             issuer,
             s0,
             s1,
             _s1_db: s1_db,
-        })
+        }
     }
 
     /// Migrates both shards, provisions `org-zero` on `s0` and `org-one` on `s1` through
@@ -545,5 +552,95 @@ async fn read_until(client: &Client, file: uuid::Uuid, want: Option<u16>) {
             "still {status:?} after 2 s"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The replica database of `database_url`'s database at `replica_url`'s server, once the
+/// replica has replayed its creation.
+async fn replica_of(replica_url: &str, database_url: &str) -> String {
+    let (_, name) = database_url.rsplit_once('/').unwrap();
+    let (base, _) = replica_url.rsplit_once('/').unwrap();
+    let url = format!("{base}/{name}");
+    let started = Instant::now();
+    loop {
+        let ready = Command::new("psql")
+            .args([url.as_str(), "-qtAc", "SELECT 1"])
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if ready {
+            return url;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "no replica");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// The names under `parent`.
+async fn names(client: &Client, parent: uuid::Uuid) -> Vec<String> {
+    let query = ListFilesQuery {
+        parent_id: Some(parent),
+        ..ListFilesQuery::default()
+    };
+    let list = client.list_files(&query).await.unwrap();
+    list.files.into_iter().map(|f| f.name).collect()
+}
+
+/// Task 4.4: read-after-create with a delayed replica on `s0` and none on `s1`. Both shards'
+/// databases live on the primary of `deploy/compose.replica.yaml`, whose replica applies WAL
+/// two seconds late; only `s0` is given its replica. On each shard the client that created a
+/// folder lists it at once; a client without a token reads `s0`'s lagging replica (no folder
+/// yet), and `s1`'s primary (the folder). Needs `RUSTDRIVE_TEST_REPLICA_PRIMARY_URL`,
+/// `RUSTDRIVE_TEST_REPLICA_URL` and `RUSTDRIVE_CONFORMANCE_ENDPOINT`; skipped when unset.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_shard_reads_its_own_writes_with_a_delayed_replica_on_s0_only() {
+    let var = |name: &str| std::env::var(name).ok();
+    let (Some(primary), Some(replica), Some(s3)) = (
+        var("RUSTDRIVE_TEST_REPLICA_PRIMARY_URL"),
+        var("RUSTDRIVE_TEST_REPLICA_URL"),
+        var("RUSTDRIVE_CONFORMANCE_ENDPOINT"),
+    ) else {
+        eprintln!(
+            "skipping: RUSTDRIVE_TEST_REPLICA_PRIMARY_URL, RUSTDRIVE_TEST_REPLICA_URL or \
+             RUSTDRIVE_CONFORMANCE_ENDPOINT unset"
+        );
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut shards = Shards::on(&primary, &s3, dir.path()).await;
+    shards.place([ORG_ZERO, ORG_ONE], USER).await;
+    let replica_url = replica_of(&replica, &shards.s0).await;
+    let cluster = &mut shards.cluster;
+    cluster.set("RUSTDRIVE_DATABASE__SHARDS__S0__REPLICA_URL", &replica_url);
+    cluster.set("RUSTDRIVE_DATABASE__SHARDS__S0__REPLICA_MAX_WAIT_MS", "200");
+    let node = cluster.start("api").await;
+    // Let the replica replay the provisioning, so only the next write is missing there.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    for (org, lagging) in [(ORG_ZERO, true), (ORG_ONE, false)] {
+        let client = || {
+            Client::new(&node.url())
+                .unwrap()
+                .with_token(shards.token(org))
+        };
+        let writer = client();
+        let drives = writer.list_drives(&PageQuery::default()).await.unwrap();
+        let root = drives.drives[0].root_id;
+        let folder = CreateFileRequest {
+            name: "fresh".into(),
+            parent_id: root,
+            kind: CreateKind::Folder,
+            shortcut_target_id: None,
+            description: None,
+        };
+        let started = Instant::now();
+        writer.create_file(&folder, None).await.unwrap();
+        assert_eq!(
+            names(&writer, root).await,
+            ["fresh"],
+            "{org}: read after create"
+        );
+        let unseen = names(&client(), root).await.is_empty();
+        assert!(started.elapsed() < Duration::from_millis(1500), "too slow");
+        assert_eq!(unseen, lagging, "{org}: a tokenless read");
     }
 }
