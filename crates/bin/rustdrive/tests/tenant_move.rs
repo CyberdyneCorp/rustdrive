@@ -45,7 +45,9 @@ use rustdrive_application::ports::tenant_mover::{
     CopiedRows, PurgeProgress, TableChecksum, TenantMover,
 };
 use rustdrive_application::ports::tenant_moves::{MoveStep, MoveStore as _, TenantMove};
-use rustdrive_application::tenancy::moves::{MoveDeps, MoveSettings, TenantMoves};
+use rustdrive_application::tenancy::moves::{
+    MoveDeps, MoveSettings, TenantMoves, UnwiredReplicator,
+};
 use rustdrive_application::usecases::drives::list_drives;
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::usecases::tree::{CreateFolder, create_folder};
@@ -141,6 +143,7 @@ impl TwoShards {
                 (s1(), self.s1.clone()),
             ])),
             mover,
+            replicator: Arc::new(UnwiredReplicator),
             clock: Arc::new(SystemClock),
             ids,
         };

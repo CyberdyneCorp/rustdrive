@@ -171,6 +171,18 @@ pub trait ShardMoveControl: Send + Sync + fmt::Debug {
         lease: &dyn MoveLease,
     ) -> Result<(), AppError>;
 
+    /// Pauses (`true`) or resumes job claims of the tenant on `shard`
+    /// (`tenant_residency.claims_paused_at`, L16): an online move's `quiescing` pauses them so
+    /// the drain under the fence finds no long job running; cut-over, an unfence and an abort
+    /// resume them. Reads, writes and enqueues continue. Idempotent; nothing when the shard
+    /// holds no residency of the tenant.
+    async fn pause_claims(
+        &self,
+        shard: &ShardId,
+        tenant: TenantId,
+        paused: bool,
+    ) -> Result<(), AppError>;
+
     /// Abort on the destination: an import at `epoch` becomes `departed`, so the purge may
     /// delete what was copied. `true` when the tenant is departed there at `epoch` (now or
     /// already); `false` when this import never started (nothing to purge).

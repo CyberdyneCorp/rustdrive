@@ -9,6 +9,11 @@
 //! lease gone cancels the step. A node that dies leaves its step
 //! unrecorded; after the lease expires, another node claims the move and repeats that step.
 //!
+//! An online move (phase 9, L7) runs its own steps ([`super::online`]) on the same lease,
+//! recording and abort rules; its long waits (the initial sync, the lag threshold, the
+//! concurrency limits) defer the move instead of holding the mover, so the `tenants.mover`
+//! singleton goes on with other moves meanwhile.
+//!
 //! Any failure before `cutting_over` aborts the move (its reason is recorded first, so the
 //! abort survives a crash too). From `cutting_over` on, and while an abort itself fails,
 //! failures are returned and the step is retried: cut-over and abort are idempotent end to end.
@@ -25,7 +30,7 @@ use rustdrive_domain::Timestamp;
 use rustdrive_domain::shard::{PlacementEpoch, PlacementState, ShardId};
 use serde_json::{Value, json};
 
-use super::{MoveDeps, MoveSettings, abort, cutover, drain, estimate, fence};
+use super::{MoveDeps, MoveSettings, abort, cutover, drain, estimate, fence, online};
 use crate::error::AppError;
 use crate::jobs::SingletonTask;
 use crate::ports::shard_move_control::MoveLease;
@@ -36,8 +41,10 @@ use crate::ports::tenant_moves::{MoveId, MoveMode, MoveStep, StepChange, TenantM
 pub const MOVES: &str = "rustdrive_tenant_moves";
 /// `rustdrive_tenant_move_step_seconds{step, mode}`: how long each finished step took.
 pub const STEP_SECONDS: &str = "rustdrive_tenant_move_step_seconds";
-/// `rustdrive_tenant_fenced_seconds{mode}`: from the fence to cut-over or abort.
+/// `rustdrive_tenant_fenced_seconds{mode}`: from the fence to cut-over, an unfence or abort.
 pub const FENCED_SECONDS: &str = "rustdrive_tenant_fenced_seconds";
+/// `rustdrive_tenant_move_fence_attempts_total{result}`: how online fences ended (L18).
+pub const FENCE_ATTEMPTS: &str = "rustdrive_tenant_move_fence_attempts_total";
 /// Buckets of [`STEP_SECONDS`] (the contract's).
 pub const STEP_BUCKETS: &[f64] = &[
     1.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0,
@@ -56,6 +63,9 @@ pub(super) enum Outcome {
     Wait(Duration),
     /// Nothing to do before `run_after`.
     Rest,
+    /// Not finished, and nothing to do for a while: release the move and leave it unclaimable
+    /// for this long (an online move waiting on replication, L7).
+    Defer(Duration),
     /// Abort the move with this reason (and the verification report that failed).
     Abort {
         reason: String,
@@ -323,6 +333,7 @@ impl Mover {
             Ok(Outcome::To(change)) => self.record(m, &change).await,
             Ok(Outcome::Wait(pause)) => Ok(Progress::Wait(pause)),
             Ok(Outcome::Rest) => Ok(Progress::Rest(m.clone())),
+            Ok(Outcome::Defer(pause)) => self.defer(m, pause).await,
             Ok(Outcome::Abort {
                 reason,
                 verification,
@@ -349,12 +360,12 @@ impl Mover {
             });
         };
         let now = self.deps.clock.now();
-        let took = (now - m.step_started_at).as_seconds_f64().max(0.0);
-        metrics::histogram!(STEP_SECONDS, "step" => m.step.as_str(), "mode" => m.mode.as_str())
-            .record(took);
-        if matches!(next.step, MoveStep::CleanupPending | MoveStep::Aborted) {
-            record_fenced(now, &next);
+        if next.step != m.step {
+            let took = (now - m.step_started_at).as_seconds_f64().max(0.0);
+            metrics::histogram!(STEP_SECONDS, "step" => m.step.as_str(), "mode" => m.mode.as_str())
+                .record(took);
         }
+        record_fence_end(now, m, change, &next);
         tracing::info!(
             move_id = %m.id, tenant = %m.tenant, from = %m.from, to = %m.to,
             step = %next.step, error = next.error.as_deref().unwrap_or_default(),
@@ -376,6 +387,14 @@ impl Mover {
             .request_abort(m.id, reason, verification)
             .await?;
         Ok(Progress::Continue(next))
+    }
+
+    /// Releases `m` and leaves it unclaimable for `pause` (`Outcome::Defer`).
+    async fn defer(&self, m: &TenantMove, pause: Duration) -> Result<Progress, AppError> {
+        let until = self.deps.clock.now() + pause;
+        self.deps.store.defer(m.id, &self.owner, until).await?;
+        let current = self.deps.store.get(m.id).await?;
+        Ok(Progress::Rest(current.unwrap_or_else(|| m.clone())))
     }
 
     /// The move as stored, while this node still holds its lease.
@@ -404,12 +423,8 @@ async fn run_step(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     if m.abort_requested && m.step.can_abort() {
         return abort::run(ctx, m).await;
     }
-    // The online branch (phase 9 W2-ONLINE) is not in this build, which never starts an online
-    // move. One recorded by a newer node or an operator fails every step: before cut-over the
-    // failure requests an abort (the source still owns the tenant; the replication janitor
-    // drops what the abort leaves), after it the step is retried later.
     if m.mode == MoveMode::Online {
-        return Err(online_not_implemented());
+        return online::run_step(ctx, m).await;
     }
     match m.step {
         MoveStep::Planned => planned(ctx, m).await,
@@ -426,12 +441,11 @@ async fn run_step(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
         | MoveStep::CatchingUp
         | MoveStep::Quiescing
         | MoveStep::FinalSync
-        | MoveStep::PostVerifying => Err(online_not_implemented()),
+        | MoveStep::PostVerifying => Err(StepError::Failed(AppError::internal(format!(
+            "a fenced move is at the online step {}",
+            m.step
+        )))),
     }
-}
-
-fn online_not_implemented() -> StepError {
-    StepError::Failed(AppError::not_implemented("online tenant moves"))
 }
 
 /// `planned`: the start checks again, at run time.
@@ -518,7 +532,7 @@ async fn verify(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     }))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut out, b| {
         let _ = write!(out, "{b:02x}");
@@ -526,11 +540,25 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// `rustdrive_tenant_fenced_seconds` for a move that left its fence (cut over or aborted).
-fn record_fenced(now: Timestamp, m: &TenantMove) {
-    if let Some(fenced_at) = m.fenced_at {
-        let fenced = (now - fenced_at).as_seconds_f64().max(0.0);
-        metrics::histogram!(FENCED_SECONDS, "mode" => m.mode.as_str()).record(fenced);
+/// `rustdrive_tenant_fenced_seconds` (and for an online move
+/// `rustdrive_tenant_move_fence_attempts_total`) when recording `change` of `m` ended its fence:
+/// a fenced move at `cleanup_pending`, an online move at `post_verifying` (cut over) or
+/// unfenced, either aborted while fenced.
+fn record_fence_end(now: Timestamp, m: &TenantMove, change: &StepChange, next: &TenantMove) {
+    let Some(fenced_at) = m.fenced_at else {
+        return;
+    };
+    let result = match (m.mode, next.step) {
+        (_, MoveStep::Aborted) => "aborted",
+        (MoveMode::Online, _) if change.unfenced => "unfenced",
+        (MoveMode::Online, MoveStep::PostVerifying)
+        | (MoveMode::Fenced, MoveStep::CleanupPending) => "cut_over",
+        _ => return,
+    };
+    let fenced = (now - fenced_at).as_seconds_f64().max(0.0);
+    metrics::histogram!(FENCED_SECONDS, "mode" => m.mode.as_str()).record(fenced);
+    if m.mode == MoveMode::Online {
+        metrics::counter!(FENCE_ATTEMPTS, "result" => result).increment(1);
     }
 }
 

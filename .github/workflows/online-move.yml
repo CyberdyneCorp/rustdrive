@@ -21,6 +21,10 @@ name: Online tenant move
 # after every earlier change, teardown from either side with the other server stopped, a start
 # interrupted before the source records the subscription (no table-sync slot), a source
 # teardown without the right to drop slots, and the prerequisites probe naming each missing item.
+# crates/bin/rustdrive/tests/tenant_move_online.rs then moves a writing tenant online from a
+# shard on the publisher to one on the subscriber with `rustdrive admin tenant move --mode
+# online` (tasks 3.1 and 3.6): every write kept, events keep their numbers, a fence under 2 s,
+# no replication object left.
 # Every test runs by name through scripts/run_named_tests.sh with --require, so a missing
 # variable fails the step instead of letting the tests skip.
 
@@ -32,6 +36,10 @@ on:
       - crates/adapters/postgres/tests/logical_move.rs
       - crates/adapters/postgres/tests/moves_support/**
       - migrations/**
+      - crates/application/src/tenancy/moves/**
+      - crates/bin/rustdrive/src/admin/tenant_move.rs
+      - crates/bin/rustdrive/src/wiring/moves.rs
+      - crates/bin/rustdrive/tests/tenant_move_online.rs
       - scripts/pg_logical_pair.sh
       - scripts/run_named_tests.sh
       - .github/workflows/online-move.yml
@@ -55,7 +63,7 @@ env:
 jobs:
   logical-facts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -92,6 +100,14 @@ jobs:
             a_start_interrupted_before_the_source_records_the_subscription_leaves_no_sync_slot \
             a_source_teardown_without_the_replication_privilege_names_the_failure \
             the_probe_names_each_missing_prerequisite
+      - name: An online move of a writing tenant (tasks 3.1, 3.6)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_URL \
+            --require RUSTDRIVE_LOGICAL_SUBSCRIBER_URL \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO \
+            rustdrive tenant_move_online \
+            an_online_move_of_a_writing_tenant_keeps_every_write_with_a_short_fence
       - name: Server logs
         if: failure()
         run: |

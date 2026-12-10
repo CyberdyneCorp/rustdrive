@@ -35,7 +35,7 @@ use rustdrive_application::ports::tenant_mover::TenantMover;
 use rustdrive_application::ports::tenant_moves::{MoveId, MoveStep, TenantMove};
 use rustdrive_application::tenancy::departed_purge::DepartedPurge;
 use rustdrive_application::tenancy::moves::{
-    MoveDeps, MoveSettings, Mover, MoverTask, Progress, TenantMoves,
+    MoveDeps, MoveSettings, Mover, MoverTask, Progress, TenantMoves, UnwiredReplicator,
 };
 use rustdrive_application::usecases::tenancy::Provisioner;
 use rustdrive_application::{Services, Settings};
@@ -166,6 +166,7 @@ impl TwoShards {
                     .without_outbox_relay(),
             ),
             mover,
+            replicator: Arc::new(UnwiredReplicator),
             clock: Arc::new(SystemClock),
             ids,
         };
