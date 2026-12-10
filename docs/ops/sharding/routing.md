@@ -55,17 +55,13 @@ first, then ask the key's tenant's shard, which re-checks the key itself:
   and a known key whose shard row is revoked or gone is refused by the shard.
 - Confirmation tokens are not routed: their callers are authenticated, so the tenant is known.
 
-Reservation, the reconcile task and key resolution in the S3, WebDAV and sites gateways come
-with W2-ROUTES. Until then the public share-link and file-request routes already resolve through
-the router, a single-shard router always answers with its shard, and a multi-shard router
-answers 404 for every key it has not reserved.
+A single-shard router answers every key with its shard, which re-checks it.
 
 ## The gate
 
 Placements are a routing hint; each shard decides for itself whether a transaction for a tenant
 may run there (decision T5; residency states and outcomes are in
-[README.md](README.md#what-each-shard-enforces)). With W2-GATE the tenant-bound unit of work
-calls `rustdrive_enter_tenant(tenant, epoch)` right after `BEGIN`:
+[README.md](README.md#what-each-shard-enforces)). The tenant-bound unit of work calls `rustdrive_enter_tenant(tenant, epoch)` right after `BEGIN`:
 
 - `active` here: the transaction runs, with `rustdrive.tenant` set for it.
 - `fenced` (the tenant is moving away): reads run, the first write fails with 503
@@ -76,10 +72,9 @@ calls `rustdrive_enter_tenant(tenant, epoch)` right after `BEGIN`:
   gets 503 `shard_unavailable`.
 
 So a stale cache, a wrong placement or a mis-wired route can at worst produce a 503, never a
-read or write of a tenant on a shard that does not own it. With W2-GATE each shard pool also
-checks the database's identity (`schema_meta.shard_id`, `installation_id`) against its
-configuration and never routes to a database that is another shard. In this build no
-transaction calls the gate yet, so the routing probe below is what catches a mis-wired route.
+read or write of a tenant on a shard that does not own it. Each shard pool also checks the
+database's identity (`schema_meta.shard_id`, `installation_id`) against its configuration and
+never routes to a database that is another shard.
 
 ## The isolation tests
 

@@ -188,9 +188,8 @@ removes them after `move.source_retention_hours`; it never deletes objects.
 a tenant with a share link is moved from `s0` to `s1` (staged as the mover leaves it), the
 catalog is restored from a copy taken before the move, and `catalog rebuild` points the tenant
 at `s1` at epoch 2, its share link's routing key at the tenant, `s1`'s gate admits it and `s0`'s
-refuses it, and the link opens on a node serving `s1` alone. Opening the link through the
-rebuilt catalog on a node serving both shards waits for the catalog-routed entry points
-(phase 8 W2-ROUTES). The same file covers two shards claiming one tenant (fencing both copies
+refuses it, and the link opens on a node serving `s1` alone and, through the rebuilt
+catalog's routing key and placement, on a node serving both shards. The same file covers two shards claiming one tenant (fencing both copies
 and resolving the conflict), a configured shard whose database is another shard, a registered
 shard missing from the configuration, an unfinished move, and a placement that changes while
 the rebuild runs.

@@ -177,7 +177,7 @@ the list, so a new singleton cannot skip the sweep.
 Each shard database also carries its identity in `schema_meta` (`shard_id`,
 `installation_id`, written once by `rustdrive admin shard add` or `catalog init` through
 `rustdrive_claim_shard_identity`, migration 1107). A shard pool built with its expected
-identity (the per-shard runtimes, W2-RUNTIME) reads it on every new connection and closes a
+identity (every shard pool of a node) reads it on every new connection and closes a
 connection to a database that is another shard, or that claimed no identity: that shard's
 transactions fail with 503 `shard_unavailable`, nothing is read or written through the URL, and
 its readiness probe names both identities, for example `shard identity mismatch: expected
