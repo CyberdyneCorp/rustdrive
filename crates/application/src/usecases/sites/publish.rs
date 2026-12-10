@@ -15,10 +15,16 @@
 //!
 //! Republishing a folder's live site takes a new snapshot; it keeps the site's target (409
 //! otherwise: unpublish first) and its IPNS key and name, and may change the slug and options.
+//!
+//! With a catalog (phase 8, T7) the catalog is the slug's uniqueness authority across shards:
+//! a slug another tenant holds there is `slug_taken` already in the preview, the confirmed
+//! publish reserves it before its transaction, and a republish under a new slug releases the
+//! old one.
 
 use std::fmt;
 use std::sync::Arc;
 
+use rustdrive_domain::shard::RoutingKeyKind;
 use rustdrive_domain::{
     Access, ConfirmationAction, CreditRef, CreditRefKind, EventKind, JobId, NewEvent, Node, NodeId,
     Permission, Scope, Site, SiteId, SiteSlug, SiteSnapshot, SiteState, SiteTarget, SnapshotId,
@@ -217,6 +223,10 @@ async fn preview(
     confirmations: Confirmations,
     folder: NodeId,
 ) -> Result<SitePreview, AppError> {
+    let slug = r.options.slug.as_str();
+    r.s.routes
+        .require_free(RoutingKeyKind::SiteSlug, slug, r.ctx.tenant)
+        .await?;
     let mut tx = r.s.uow.begin().await?;
     let folder = live_folder(tx.as_mut(), r.ctx.tenant, folder).await?;
     let existing = check_site(tx.as_mut(), &folder, r.options).await?;
@@ -245,9 +255,32 @@ async fn preview(
     })
 }
 
+/// The confirmed publish, with the slug reserved in the catalog around its transaction; a
+/// republish under a new slug releases the old one afterwards.
 async fn confirm(r: &Request<'_>, folder: NodeId, token: &str) -> Result<SiteView, AppError> {
     let (s, ctx) = (r.s, r.ctx);
     let cost = r.confirm_cost(folder).await?;
+    let slug = &r.options.slug;
+    let kind = RoutingKeyKind::SiteSlug;
+    let publish = commit_publish(r, folder, token, cost);
+    let (view, previous) = s
+        .routes
+        .reserved(kind, slug.as_str(), ctx.tenant, publish)
+        .await?;
+    if let Some(old) = previous.filter(|old| old != slug) {
+        s.routes.release(kind, old.as_str(), ctx.tenant).await;
+    }
+    Ok(view)
+}
+
+/// The publish transaction; answers the site and the slug it had before, if it was live.
+async fn commit_publish(
+    r: &Request<'_>,
+    folder: NodeId,
+    token: &str,
+    cost: Option<Winston>,
+) -> Result<(SiteView, Option<SiteSlug>), AppError> {
+    let (s, ctx) = (r.s, r.ctx);
     let now = s.clock.now();
     let mut tx = s.uow.begin().await?;
     let folder = live_folder(tx.as_mut(), ctx.tenant, folder).await?;
@@ -262,6 +295,7 @@ async fn confirm(r: &Request<'_>, folder: NodeId, token: &str) -> Result<SiteVie
     )
     .await?;
     let existing = check_site(tx.as_mut(), &folder, r.options).await?;
+    let previous = existing.as_ref().map(|e| e.slug.clone());
     let snapshot = SiteSnapshot {
         id: SnapshotId::from_uuid(s.ids.next()),
         tenant: ctx.tenant,
@@ -289,7 +323,7 @@ async fn confirm(r: &Request<'_>, folder: NodeId, token: &str) -> Result<SiteVie
     let event = published_event(ctx, &folder, &view, existing.is_some());
     tx.events().append(&event).await?;
     tx.commit().await?;
-    Ok(view)
+    Ok((view, previous))
 }
 
 /// The Arweave reservation and the `site.build` job of the IPFS and Arweave targets.

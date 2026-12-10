@@ -74,6 +74,18 @@ pub async fn open_link(s: &Services, req: &LinkRequest) -> Result<OpenedLink, Ap
     Ok(OpenedLink { link, node })
 }
 
+/// The answer to a token no tenant holds in the catalog (phase 8, T7): the 404 of an unknown
+/// token, after the same rate limit and padding as every failed open, so it cannot be told
+/// from a token a shard does not know. `s` may be any shard's services: it reads no tenant's
+/// rows.
+pub async fn unknown_link(s: &Services, client_ip: Option<IpAddr>) -> AppError {
+    let guard = Guard::new(s, client_ip);
+    match guard.require_unblocked().await {
+        Ok(()) => guard.failed_open(AppError::not_found()).await,
+        Err(limited) => limited,
+    }
+}
+
 /// One page of the opened node's live children; empty for a file.
 pub async fn list_link_children(
     s: &Services,

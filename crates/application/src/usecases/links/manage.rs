@@ -1,9 +1,14 @@
 //! Creating, listing and revoking share links: every operation needs `manage` on the linked
 //! node (403 with `read`, 404 without).
+//!
+//! With a catalog (phase 8, T7) a link's token hash is reserved there before the link is
+//! stored, so any node can route its token, and released once the link is revoked: a revoked
+//! token then answers as an unknown one.
 
 use std::fmt;
 
 use rustdrive_crypto::Token;
+use rustdrive_domain::shard::RoutingKeyKind;
 use rustdrive_domain::{
     Access, DomainError, EventKind, LinkId, LinkRole, NewEvent, Node, NodeId, Scope, ShareLink,
     Timestamp, TokenHash,
@@ -14,6 +19,7 @@ use super::LinkSettings;
 use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::ports::page::{Page, PageRequest};
+use crate::tenancy::token_key;
 use crate::usecases::{Services, access};
 
 /// Longest password accepted, in bytes; Argon2id's cost grows with it.
@@ -86,28 +92,37 @@ pub async fn create_link(
         None => None,
     };
     let token = Token::generate().map_err(AppError::internal)?;
-    let mut tx = s.uow.begin().await?;
-    let node = live_node(tx.tree().get(ctx.tenant, cmd.node).await?)?;
-    let link = ShareLink {
-        id: LinkId::from_uuid(s.ids.next()),
-        tenant: ctx.tenant,
-        drive: node.drive,
-        node: node.id,
-        role: cmd.role,
-        token_hash: TokenHash(token.hash()),
-        password_hash,
-        expires_at,
-        max_downloads: cmd.max_downloads,
-        downloads: 0,
-        created_by: ctx.subject.clone(),
-        created_at: now,
-        revoked_at: None,
+    let token_hash = TokenHash(token.hash());
+    let key = token_key(&token_hash);
+    let store = async {
+        let mut tx = s.uow.begin().await?;
+        let node = live_node(tx.tree().get(ctx.tenant, cmd.node).await?)?;
+        let link = ShareLink {
+            id: LinkId::from_uuid(s.ids.next()),
+            tenant: ctx.tenant,
+            drive: node.drive,
+            node: node.id,
+            role: cmd.role,
+            token_hash,
+            password_hash,
+            expires_at,
+            max_downloads: cmd.max_downloads,
+            downloads: 0,
+            created_by: ctx.subject.clone(),
+            created_at: now,
+            revoked_at: None,
+        };
+        tx.share_links().insert(&link).await?;
+        tx.events()
+            .append(&created_event(ctx, &node, &link))
+            .await?;
+        tx.commit().await?;
+        Ok(link)
     };
-    tx.share_links().insert(&link).await?;
-    tx.events()
-        .append(&created_event(ctx, &node, &link))
+    let link = s
+        .routes
+        .reserved(RoutingKeyKind::ShareLink, &key, ctx.tenant, store)
         .await?;
-    tx.commit().await?;
     Ok(CreatedLink {
         url: url(&s.settings.links, &token),
         token: token.encode(),
@@ -133,8 +148,9 @@ pub async fn list_links(
     Ok(links)
 }
 
-/// Revokes a link; its next use answers 410 on every node. Revoking a revoked link changes
-/// nothing. Writes `link.revoked`.
+/// Revokes a link; its next use answers 410 on every node, or the 404 of an unknown token once
+/// a catalog routes tokens (its routing key is released). Revoking a revoked link changes
+/// nothing but releases the key again. Writes `link.revoked`.
 pub async fn revoke_link(s: &Services, ctx: &RequestContext, id: LinkId) -> Result<(), AppError> {
     ctx.require_scope(Scope::Write)?;
     let mut tx = s.uow.begin().await?;
@@ -158,7 +174,12 @@ pub async fn revoke_link(s: &Services, ctx: &RequestContext, id: LinkId) -> Resu
         .field("link_id", id.to_string());
         tx.events().append(&event).await?;
     }
-    tx.commit().await
+    tx.commit().await?;
+    let key = token_key(&link.token_hash);
+    s.routes
+        .release(RoutingKeyKind::ShareLink, &key, ctx.tenant)
+        .await;
+    Ok(())
 }
 
 /// The stored expiry: the requested one if allowed, else the longest allowed.

@@ -48,7 +48,7 @@ pub use manage::{
 };
 pub use public::open_request;
 pub use token::{CreatedRequest, TOKEN_BYTES};
-pub use upload::{RequestUploadCmd, upload_to_request};
+pub use upload::{RequestUploadCmd, unknown_request_upload, upload_to_request};
 
 /// Deployment-wide settings of file requests (`file_requests` config section).
 #[derive(Debug, Clone, PartialEq, Eq)]
