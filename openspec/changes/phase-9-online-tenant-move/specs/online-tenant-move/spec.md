@@ -115,8 +115,12 @@ An operator SHALL be able to abort an online move before cut-over, and any failu
 A migration run SHALL refuse to change the schema of a shard that takes part in an online move, naming the move, unless the operator asks it to abort those moves first. An online move SHALL not start while a migration runs on either shard, and SHALL require both shards to have the same migrations applied.
 
 #### Scenario: Migration during an online move (denied)
-- **WHEN** an operator runs the migration command while tenant A is being moved online from `s0` to `s1`
+- **WHEN** an operator runs the migration command while tenant A is being moved online from `s0` to `s1` and `s1` has a migration pending
 - **THEN** the command SHALL refuse without changing either shard and name A's move
+
+#### Scenario: Migration with nothing to apply during an online move
+- **WHEN** the migration command runs while tenant A is being moved online from `s0` to `s1` and `s0` has no migration pending
+- **THEN** the command SHALL report `s0` as current without changing it
 
 #### Scenario: Migration that aborts the moves first
 - **WHEN** an operator runs the migration command with the option to abort online moves
