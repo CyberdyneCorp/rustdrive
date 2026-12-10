@@ -162,7 +162,9 @@ mod tests {
         let mut config = Config::default();
         for id in ["s0", "s1"] {
             let shard = crate::config::ShardConfig {
-                url: Some(secrecy::SecretString::from("postgres://rd:pw@127.0.0.1:1/rd")),
+                url: Some(secrecy::SecretString::from(
+                    "postgres://rd:pw@127.0.0.1:1/rd",
+                )),
                 ..crate::config::ShardConfig::default()
             };
             config.database.shards.insert(id.into(), shard);
@@ -173,6 +175,9 @@ mod tests {
         let mut unknown = pools.clone();
         let s9 = ShardId::parse("s9").unwrap();
         unknown.insert(s9, pools[&ShardId::single()].clone());
-        assert!(tenant_mover(&config, &unknown).is_err(), "s9 is not configured");
+        assert!(
+            tenant_mover(&config, &unknown).is_err(),
+            "s9 is not configured"
+        );
     }
 }

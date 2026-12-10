@@ -791,7 +791,11 @@ async fn admin_tenant_move_runs_reports_and_aborts_a_move() {
         Some(("departed".into(), 1))
     );
     let out = cli(&shards, &["move-status", "--org", "org-b"]);
-    assert!(text(&out).contains("source rows kept until"), "{}", text(&out));
+    assert!(
+        text(&out).contains("source rows kept until"),
+        "{}",
+        text(&out)
+    );
     assert_eq!(shards.residency(&s0(), a).await, Some(("active".into(), 1)));
 
     // A move to the tenant's own shard, an unknown shard and an unknown organization are

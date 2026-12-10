@@ -353,7 +353,10 @@ async fn a_catalog_restored_from_before_a_move_is_rebuilt_and_the_share_link_ope
         .open_link(&token, None, &PublicShareQuery::default())
         .await
         .unwrap();
-    assert_eq!(opened.node.name, "handbook", "routed to s1 through the catalog");
+    assert_eq!(
+        opened.node.name, "handbook",
+        "routed to s1 through the catalog"
+    );
 }
 
 /// A tenant row (residency follows through migration 1105's trigger).

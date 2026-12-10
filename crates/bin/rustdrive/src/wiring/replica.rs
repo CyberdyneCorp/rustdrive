@@ -128,6 +128,9 @@ mod tests {
         config.database.shards.insert("s1".into(), shard(true));
         let shards = NodeShards::open(&config).unwrap();
         assert!(shards.shards().iter().all(|s| s.db.replica().is_some()));
-        assert!(wal_positions(&shards).is_some(), "each shard's WAL is its own");
+        assert!(
+            wal_positions(&shards).is_some(),
+            "each shard's WAL is its own"
+        );
     }
 }
