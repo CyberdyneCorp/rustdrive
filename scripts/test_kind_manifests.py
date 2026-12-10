@@ -167,7 +167,7 @@ class Secrets(unittest.TestCase):
     def test_kind_up_creates_every_secret_the_kind_values_name(self) -> None:
         values = yaml.safe_load(KIND_VALUES.read_text())
         refs = [m for m in walk(values["database"], []) if "secretName" in m]
-        self.assertEqual(len(refs), 4)
+        self.assertEqual(len(refs), 3)
         self.assertLessEqual({ref["secretName"] for ref in refs}, self.ensured)
         # The single database of the reference topology is removed, not configured twice.
         self.assertIsNone(values["secrets"]["database.url"])

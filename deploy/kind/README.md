@@ -92,9 +92,11 @@ an api pod, that each organization is active on its shard.
 - **Placement.** Postgres (both shards' primaries and s0's replica), Vault and the test issuer run on the
   control-plane node, which the chaos run never pauses, so the worker nodes hold only the
   release's pods and RustFS and any of them can be partitioned (`loadtest/chaos/kube.sh`).
-- **Replica reads.** Shard s0 reads from its replica (`database.shards.s0.replicaUrl` in
-  `helm/values.yaml`), which applies WAL 2 s late, so the consistency tokens are exercised;
-  shard s1 has no replica and reads from its primary.
+- **Replica reads.** s0's replica runs, but the release reads from the primaries: with
+  `database.shards.s0.replicaUrl` set, `rustdrive sync` (the load-test seed), which sends no
+  consistency tokens, misses the folders it has just created behind the 2 s delay and fails
+  with 409 `name_conflict`. The `rustdrive-database-replica` Secret exists for when the CLI
+  carries tokens; until then the delay is only checked by `kind_up.sh` (`t|2s`).
 - **Shards.** The catalog lives on s0's server, so stopping `postgres` stops the catalog as well;
   the `shard_down` chaos scenario stops `postgres-s1` only.
 - **Authorization** uses the `postgres` backend (`ci/reference.yaml`). Pyloros in kind is

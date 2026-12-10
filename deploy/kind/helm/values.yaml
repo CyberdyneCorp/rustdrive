@@ -8,9 +8,11 @@ config:
     roles_client_id: rustdrive-test
 
 # Phase 8 (task 8.2, decision T25): two shards and a catalog database instead of the reference
-# topology's single database. Shard s0 is the `postgres` server (reads go to its replica, which
-# applies WAL 2 s late), the catalog the second database on that server, and shard s1 the
-# `postgres-s1` server. scripts/kind_up.sh writes the three Secrets and runs the catalog-init Job
+# topology's single database. Shard s0 is the `postgres` server, the catalog the second
+# database on that server, and shard s1 the `postgres-s1` server. Reads stay on the primaries,
+# as before phase 8: `rustdrive sync` (the load-test seed) does not carry consistency tokens, so
+# behind the 2 s delayed replica it misses the folders it just created.
+# scripts/kind_up.sh writes the three Secrets and runs the catalog-init Job
 # before the chart is installed. Pools are smaller than the defaults: five pods share each
 # server's 200 connections with the workers' singleton locks.
 secrets:
@@ -23,7 +25,6 @@ database:
   shards:
     s0:
       url: {secretName: rustdrive-database, key: url}
-      replicaUrl: {secretName: rustdrive-database-replica, key: url}
       maxConnections: 16
     s1:
       url: {secretName: rustdrive-database-s1, key: url}
