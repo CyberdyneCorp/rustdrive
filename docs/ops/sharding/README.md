@@ -73,11 +73,11 @@ printed. The keys, defaults and bounds are in [operations.md](../../operations.m
 `database.catalog.*`, `database.shards.<id>.*`, `worker.shards`, `tenancy.placement` and
 `move.*`.
 
-Until the per-shard runtimes land (W2-RUNTIME), a node connects to and serves one shard: `s0`
-in the single-database form, else the first configured shard by ID, with that shard's own
-`max_connections`, `lock_connections`, `replica_url` and `replica_max_wait_ms`. Every tenant is
-routed to it. A node configured with more shards logs a warning at startup naming the shards it
-does not serve.
+A node connects to every configured shard, each with its own `max_connections`,
+`lock_connections`, `replica_url` and `replica_max_wait_ms`, and routes each tenant to the
+shard its placement names ([runtime.md](runtime.md)); its worker runs the shards of
+`worker.shards` (all when empty). A node with one shard routes every tenant to it without the
+catalog.
 
 ## Placing new tenants
 
@@ -87,8 +87,10 @@ tenant ID and `short_id`, on the shard `tenancy.placement` picks or the one
 `rustdrive admin tenant place` named); that shard stores the tenant, its first KEK and
 `tenant.created`; the placement turns `active`. Concurrent first requests on any number of
 nodes get the one placement the catalog kept. A request that finds the placement still
-`provisioning` (a crash between the steps, or a pre-placement) completes it. Until the router
-routes through the catalog (W2-RUNTIME), a node provisions on the one shard it serves.
+`provisioning` (a crash between the steps, or a pre-placement) completes it. A node with one
+shard provisions on it without the catalog. Run `rustdrive admin catalog init` before a node
+with several shards serves an installation that predates the catalog: an organization without a
+placement would otherwise be placed again, as a second tenant.
 
 The catalog also holds the installation-wide state: the rate-limit windows of anonymous
 actions and the IPFS worker heartbeats, so limits and the sidecar rule hold across every node

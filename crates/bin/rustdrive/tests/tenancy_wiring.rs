@@ -4,10 +4,10 @@
 //! processes create one tenant, the installation-wide rate limits live in the catalog, and a
 //! catalog with its own database is a readiness dependency (phase 8, task 2.4).
 //!
-//! The binary still provisions with `Provisioner::new`, on the one shard a node serves: the
-//! two-process test covers that path, not placement through the catalog, until W2-RUNTIME
-//! wires `Provisioner::through_catalog` (task 2.2's placement steps are covered on two
-//! Postgres shards in `crates/adapters/postgres/tests/tenancy.rs`).
+//! These processes serve one shard, which provisions without the catalog (`Provisioner::new`).
+//! A node with several shards places through the catalog (`Provisioner::through_catalog`,
+//! `wiring/routing.rs`); its placement steps are covered on two Postgres shards in
+//! `crates/adapters/postgres/tests/tenancy.rs`, not yet by two processes here.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (and `psql`) and `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3
 //! store with the dev credentials); skipped when either is unset.

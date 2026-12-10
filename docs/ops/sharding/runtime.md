@@ -58,11 +58,11 @@ several shards it reports the last shard to change a task's state.
 With more than one shard, nodes route through the catalog: an organization resolves on the shard
 its placement names (cached 30 s, refreshed at once by the catalog's `rustdrive_placements`
 notifications), to the placement's tenant, through that tenant's own transactions (the shard's
-readiness and residency gates). Nothing is provisioned on this path: an organization without a
-placement, or whose placed tenant the shard does not hold under that organization, gets 503
-`shard_unavailable` and nothing is created. Provisioning through the catalog (placement at first
-request) and back-filling placements from the shards (`rustdrive admin catalog`) arrive with
-their own streams (W2-PLACEMENT, W2-OPS); until then placements are written by hand.
+readiness and residency gates). An organization without a placement is placed and provisioned
+through the catalog ([README.md](README.md#placing-new-tenants)); a shard that does not hold
+the placed tenant refuses it (`tenant_not_here`, then 503 `shard_unavailable`) and nothing is
+created there. `rustdrive admin catalog init` back-fills the placements of an installation that
+predates the catalog.
 
 Events stay inside a shard. A grant removed on `s1` wakes `s1`'s bus on every node, and each
 node's decision cache for `s1` drops the tenant's entries, so another node refuses the revoked
@@ -73,10 +73,9 @@ opens, so a move while it opens is not missed. A node that loses the catalog's n
 (its listener reconnecting) does not end streams on its own: such a stream ends at its next
 poll read, which the old shard's tenant gate refuses once the tenant has left.
 
-Credential revocations (access keys, app passwords) are followed on the first shard, where
-tenant-less keys are looked up until routing keys resolve them through the catalog; a key on
-another shard is never looked up, so never cached. A follower per shard comes with per-shard
-lookups (W2-ROUTES).
+Credential revocations (access keys, app passwords) are followed on every served shard's bus: a
+key ID is routed to its shard through the catalog's routing keys, and its revocation is an
+event of that shard, so each shard has its own follower clearing the node's cache.
 
 ## Replicas
 
