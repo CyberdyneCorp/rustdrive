@@ -63,7 +63,7 @@ pub enum MoveCommand {
 }
 
 pub async fn run(config: &Config, command: MoveCommand) -> anyhow::Result<()> {
-    let moves = wiring::moves::tenant_moves(config)?;
+    let moves = || wiring::moves::tenant_moves(config);
     match command {
         MoveCommand::Move {
             org,
@@ -72,18 +72,23 @@ pub async fn run(config: &Config, command: MoveCommand) -> anyhow::Result<()> {
             verify,
             force,
         } => {
-            let to = ShardId::parse(&to).map_err(|e| anyhow::anyhow!("--to: {e}"))?;
+            // Checked before anything connects.
+            let to = destination(&to)?;
             let request = MoveRequest {
                 mode: MoveModeRequest::parse(&mode)
                     .ok_or_else(|| anyhow::anyhow!("--mode {mode}"))?,
                 verify: verify.as_deref().and_then(VerifyMode::parse),
                 force,
             };
-            start(&moves, &OrgId::new(org), &to, &request).await
+            start(&moves()?, &OrgId::new(org), &to, &request).await
         }
-        MoveCommand::MoveStatus { org } => status(&moves, &OrgId::new(org)).await,
-        MoveCommand::MoveAbort { org } => abort(&moves, &OrgId::new(org)).await,
+        MoveCommand::MoveStatus { org } => status(&moves()?, &OrgId::new(org)).await,
+        MoveCommand::MoveAbort { org } => abort(&moves()?, &OrgId::new(org)).await,
     }
+}
+
+fn destination(to: &str) -> anyhow::Result<ShardId> {
+    ShardId::parse(to).map_err(|e| anyhow::anyhow!("--to: {e}"))
 }
 
 /// Who started a move: the operator's login, as the process sees it.
@@ -212,12 +217,29 @@ fn print_stdout(text: &str) {
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
     use rustdrive_application::ports::tenant_moves::MoveId;
     use rustdrive_domain::TenantId;
     use rustdrive_domain::shard::PlacementEpoch;
+    use time::OffsetDateTime;
     use uuid::Uuid;
 
     use super::*;
+
+    #[derive(Debug, Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: MoveCommand,
+    }
+
+    fn parse(args: &[&str]) -> Result<MoveCommand, clap::Error> {
+        Cli::try_parse_from(std::iter::once("tenant").chain(args.iter().copied()))
+            .map(|cli| cli.command)
+    }
+
+    fn at(seconds: i64) -> OffsetDateTime {
+        OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(seconds)
+    }
 
     fn waiting() -> TenantMove {
         let now = time::OffsetDateTime::UNIX_EPOCH;
@@ -245,6 +267,119 @@ mod tests {
             run_after: None,
             finished_at: None,
         }
+    }
+
+    fn a_move(step: MoveStep) -> TenantMove {
+        TenantMove {
+            id: MoveId(Uuid::nil()),
+            tenant: TenantId::from_uuid(Uuid::nil()),
+            from: ShardId::single(),
+            to: ShardId::parse("s1").unwrap(),
+            from_epoch: PlacementEpoch(1),
+            mode: MoveMode::Fenced,
+            verify_mode: VerifyMode::Full,
+            step,
+            force: false,
+            estimate_seconds: Some(1),
+            fenced_at: None,
+            verification: None,
+            replication: None,
+            fence_attempts: 0,
+            error: None,
+            abort_requested: false,
+            lease_owner: None,
+            started_by: "cli:ops".into(),
+            started_at: at(0),
+            step_started_at: at(5),
+            run_after: None,
+            finished_at: None,
+        }
+    }
+
+    #[test]
+    fn move_takes_an_organization_a_destination_and_force() {
+        let parsed = parse(&["move", "--org", "acme", "--to", "s1", "--force"]).unwrap();
+        assert!(matches!(
+            parsed,
+            MoveCommand::Move { org, to, force: true, .. } if org == "acme" && to == "s1"
+        ));
+        let parsed = parse(&["move", "--org", "acme", "--to", "s1"]).unwrap();
+        assert!(matches!(parsed, MoveCommand::Move { force: false, .. }));
+        assert!(
+            parse(&["move", "--org", "acme"]).is_err(),
+            "--to is required"
+        );
+        assert!(parse(&["move", "--to", "s1"]).is_err(), "--org is required");
+    }
+
+    #[test]
+    fn status_and_abort_take_an_organization() {
+        let status = parse(&["move-status", "--org", "acme"]).unwrap();
+        assert!(matches!(status, MoveCommand::MoveStatus { org } if org == "acme"));
+        let abort = parse(&["move-abort", "--org", "acme"]).unwrap();
+        assert!(matches!(abort, MoveCommand::MoveAbort { org } if org == "acme"));
+        assert!(parse(&["move-status"]).is_err());
+        assert!(parse(&["move-abort", "--org", "acme", "--force"]).is_err());
+    }
+
+    #[test]
+    fn the_destination_follows_the_shard_grammar() {
+        assert_eq!(destination("s1").unwrap().as_str(), "s1");
+        let refused = destination("S_1").unwrap_err().to_string();
+        assert!(refused.starts_with("--to: "), "{refused}");
+    }
+
+    #[test]
+    fn a_cut_over_move_shows_its_fence_verification_and_retention() {
+        let mut m = a_move(MoveStep::CleanupPending);
+        m.fenced_at = Some(at(10));
+        m.finished_at = Some(at(40));
+        m.verification = Some(serde_json::json!({ "tables": {} }));
+        m.run_after = Some(at(86_400));
+        let shown = render(&OrgId::new("acme"), &m);
+        let lines: Vec<&str> = shown.lines().collect();
+        assert_eq!(lines.len(), 7, "{shown}");
+        assert_eq!(lines[0], format!("move {} of acme: s0 -> s1", Uuid::nil()));
+        assert_eq!(lines[1], "mode: fenced (verify full)");
+        assert_eq!(lines[2], "step: cleanup_pending");
+        assert!(lines[3].starts_with("started: ") && lines[3].ends_with(" by cli:ops"));
+        let fenced = format!("fenced at: {} (until {} or later)", at(10), at(40));
+        assert_eq!(lines[4], fenced);
+        assert_eq!(lines[5], r#"verification: {"tables":{}}"#);
+        assert_eq!(lines[6], format!("source rows kept until: {}", at(86_400)));
+        assert!(outcome(&m).is_ok());
+        assert!(outcome(&a_move(MoveStep::Done)).is_ok());
+    }
+
+    #[test]
+    fn a_pending_abort_and_its_reason_are_shown_until_it_finishes() {
+        let mut m = a_move(MoveStep::Draining);
+        m.abort_requested = true;
+        m.error = Some("operator abort".into());
+        let shown = render(&OrgId::new("acme"), &m);
+        assert!(shown.contains("\nabort requested\n"), "{shown}");
+        assert!(shown.contains("\nerror: operator abort\n"), "{shown}");
+        assert!(!shown.contains("source rows kept"), "{shown}");
+        let held = outcome(&m).unwrap_err().to_string();
+        assert!(
+            held.contains("at draining") && held.contains("move-status"),
+            "{held}"
+        );
+
+        m.step = MoveStep::Aborted;
+        let shown = render(&OrgId::new("acme"), &m);
+        assert!(!shown.contains("abort requested"), "{shown}");
+        let aborted = outcome(&m).unwrap_err().to_string();
+        assert_eq!(
+            aborted,
+            "the move aborted: operator abort; the tenant stays on s0"
+        );
+    }
+
+    #[test]
+    fn an_abort_without_a_recorded_reason_says_so() {
+        let aborted = outcome(&a_move(MoveStep::Aborted)).unwrap_err().to_string();
+        assert!(aborted.contains("no reason recorded"), "{aborted}");
     }
 
     #[test]

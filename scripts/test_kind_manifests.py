@@ -22,9 +22,12 @@ KIND = ROOT / "deploy" / "kind"
 MANIFESTS = sorted(p for p in KIND.glob("*.yaml") if p.name != "cluster.yaml")
 OPS_TOOLS = ROOT / "deploy" / "ops-tools.env"
 REFERENCE = ROOT / "deploy" / "helm" / "rustdrive" / "ci" / "reference.yaml"
+KIND_VALUES = KIND / "helm" / "values.yaml"
+CATALOG_INIT = KIND / "catalog-init.yaml"
 KIND_UP = ROOT / "scripts" / "kind_up.sh"
 SMOKE = KIND / "smoke.sh"
-LOCAL_IMAGE = "rustdrive-test-tools:dev"
+# Built locally and loaded into the nodes (kind_up.sh): never pulled, so no digest.
+LOCAL_IMAGES = {"rustdrive-test-tools:dev", "rustdrive:dev"}
 ENSURED = re.compile(r"^\s*ensure_secret\s+([a-z0-9-]+)\s", re.MULTILINE)
 
 
@@ -88,14 +91,14 @@ class Dependencies(unittest.TestCase):
         known = compose_images()
         for path in MANIFESTS:
             for image in images(path):
-                if image != LOCAL_IMAGE:
+                if image not in LOCAL_IMAGES:
                     self.assertIn(image, known, f"{path.name}: {image} is not a compose.yaml image")
 
     def test_only_the_local_image_is_never_pulled(self) -> None:
         for path in MANIFESTS:
             for image, policy in manifest_images(docs(path), []):
                 never = policy == "Never"
-                self.assertEqual(never, image == LOCAL_IMAGE, f"{path.name}: {image} ({policy})")
+                self.assertEqual(never, image in LOCAL_IMAGES, f"{path.name}: {image} ({policy})")
 
     def test_every_container_has_a_memory_limit(self) -> None:
         for path in MANIFESTS:
@@ -111,8 +114,8 @@ class Dependencies(unittest.TestCase):
     def test_postgres_and_vault_run_on_the_control_plane(self) -> None:
         # The chaos partition pauses a worker node without dependencies (loadtest/chaos/kube.sh);
         # with Postgres or Vault spread over the workers, no node qualified.
-        pinned = {"postgres", "postgres-replica", "vault"}
-        for path in (KIND / "postgres.yaml", KIND / "vault.yaml"):
+        pinned = {"postgres", "postgres-replica", "postgres-s1", "vault"}
+        for path in (KIND / "postgres.yaml", KIND / "postgres-s1.yaml", KIND / "vault.yaml"):
             for doc in docs(path):
                 if doc["kind"] not in ("StatefulSet", "Deployment"):
                     continue
@@ -121,6 +124,19 @@ class Dependencies(unittest.TestCase):
                 self.assertEqual(pod.get("nodeSelector"), {"node-role.kubernetes.io/control-plane": ""})
                 self.assertIn("node-role.kubernetes.io/control-plane", [t["key"] for t in pod["tolerations"]])
         self.assertEqual(pinned, set())
+
+    def test_shard_s1_is_a_primary_of_its_own(self) -> None:
+        # Phase 8 (T25): its own Service and labels, so the `postgres` Service never selects it.
+        docs_s1 = docs(KIND / "postgres-s1.yaml")
+        service = next(d for d in docs_s1 if d["kind"] == "Service")
+        self.assertEqual(service["metadata"]["name"], "postgres-s1")
+        self.assertEqual(service["spec"]["selector"]["app.kubernetes.io/name"], "postgres-s1")
+        s0 = next(d for d in docs(KIND / "postgres.yaml") if d["kind"] == "Service")
+        self.assertNotEqual(s0["spec"]["selector"], service["spec"]["selector"])
+        # A primary alone: no replica StatefulSet, no replication settings.
+        sets = [d["metadata"]["name"] for d in docs_s1 if d["kind"] == "StatefulSet"]
+        self.assertEqual(sets, ["postgres-s1"])
+        self.assertNotIn("max_wal_senders", (KIND / "postgres-s1.yaml").read_text())
 
     def test_rustfs_runs_four_erasure_coded_pods(self) -> None:
         text = (KIND / "rustfs.yaml").read_text()
@@ -148,6 +164,22 @@ class Secrets(unittest.TestCase):
         self.assertTrue(needed)
         self.assertLessEqual(needed, self.ensured)
 
+    def test_kind_up_creates_every_secret_the_kind_values_name(self) -> None:
+        values = yaml.safe_load(KIND_VALUES.read_text())
+        refs = [m for m in walk(values["database"], []) if "secretName" in m]
+        self.assertEqual(len(refs), 3)
+        self.assertLessEqual({ref["secretName"] for ref in refs}, self.ensured)
+        # The single database of the reference topology is removed, not configured twice.
+        self.assertIsNone(values["secrets"]["database.url"])
+
+    def test_kind_up_points_the_catalog_and_s1_at_their_databases(self) -> None:
+        text = KIND_UP.read_text()
+        for name, target in (("rustdrive-catalog", "@postgres:5432/rustdrive_catalog"),
+                             ("rustdrive-database-s1", "@postgres-s1:5432/rustdrive")):
+            line = re.search(rf"^\s*ensure_secret {name} url \\\n(.+)$", text, re.MULTILINE)
+            self.assertIsNotNone(line, name)
+            self.assertIn(target, line.group(1))
+
     def test_kind_up_prepares_the_replica_url_for_replica_reads(self) -> None:
         # W2-REPLICA (decision S7) adds `database.replica_url` to the values; the Secret is ready.
         line = re.search(r"^\s*ensure_secret rustdrive-database-replica url \\\n(.+)$",
@@ -168,8 +200,9 @@ class TestIssuerSubjects(unittest.TestCase):
         self.assertEqual(refs["TEST_ISSUER_MEMBER"], {"name": "test-issuer", "key": "member"})
         self.assertEqual(refs["TEST_ISSUER_ADMIN"], {"name": "test-issuer", "key": "admin"})
         text = KIND_UP.read_text()
-        for key in ("org", "member", "admin"):
+        for key in ("org", "org_s1", "member", "admin"):
             self.assertIn(f"--from-literal={key}=", text)
+        self.assertEqual(refs["TEST_ISSUER_EXTRA_ORGS"], {"name": "test-issuer", "key": "org_s1"})
 
     def test_kind_up_generates_uuids(self) -> None:
         import subprocess
@@ -193,10 +226,55 @@ class Scripts(unittest.TestCase):
             self.assertTrue(os.access(ROOT / path, os.X_OK), path)
 
     def test_kind_up_applies_every_manifest(self) -> None:
+        # The dependencies at once; the catalog-init Job once they are ready.
         text = KIND_UP.read_text()
-        applied = re.search(r"for file in ([a-z -]+); do\n\s+kubectl -n \"\$namespace\" apply", text)
+        applied = re.search(r"for file in ([a-z0-9 -]+); do\n\s+kubectl -n \"\$namespace\" apply", text)
         self.assertIsNotNone(applied)
-        self.assertEqual(sorted(applied.group(1).split()), sorted(p.stem for p in MANIFESTS))
+        dependencies = sorted(p.stem for p in MANIFESTS if p != CATALOG_INIT)
+        self.assertEqual(sorted(applied.group(1).split()), dependencies)
+        self.assertIn('apply -f "$kind_dir/catalog-init.yaml"', text)
+
+
+class CatalogInit(unittest.TestCase):
+    """Phase 8 (task 8.2): the Job that registers both shards and pre-places one organization on
+    each, before the chart is installed."""
+
+    job = docs(CATALOG_INIT)[0]
+    pod = job["spec"]["template"]["spec"]
+
+    def steps(self) -> list[list[str]]:
+        return [c["args"] for c in self.pod["initContainers"] + self.pod["containers"]]
+
+    def test_steps_run_in_order(self) -> None:
+        self.assertEqual(self.steps(), [
+            ["migrate"],
+            ["admin", "catalog", "init", "--skip-shard", "s1"],
+            ["admin", "shard", "add", "s1", "--url-file", "/var/run/secrets/rustdrive/s1/url"],
+            ["admin", "tenant", "place", "--org", "$(ORG)", "--shard", "s0"],
+            ["admin", "tenant", "place", "--org", "$(ORG)", "--shard", "s1"],
+            ["admin", "shard", "list"],
+        ])
+
+    def test_connection_strings_are_files(self) -> None:
+        for container in self.pod["initContainers"] + self.pod["containers"]:
+            for env in container["env"]:
+                if "DATABASE" in env["name"]:
+                    self.assertTrue(env["name"].endswith("_URL_FILE"), env["name"])
+                    self.assertTrue(env["value"].startswith("/var/run/secrets/rustdrive/"))
+
+    def test_catalog_init_sees_s0_alone_and_shard_add_writes_s1(self) -> None:
+        by_name = {c["name"]: c for c in self.pod["initContainers"]}
+        for name in ("catalog", "shard-add"):
+            names = {e["name"] for e in by_name[name]["env"]}
+            self.assertNotIn("RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE", names)
+            self.assertIn("RUSTDRIVE_DATABASE__CATALOG__URL_FILE", names)
+
+    def test_the_organizations_come_from_the_issuer_configmap(self) -> None:
+        keys = [
+            e["valueFrom"]["configMapKeyRef"]["key"]
+            for c in self.pod["initContainers"] for e in c["env"] if e["name"] == "ORG"
+        ]
+        self.assertEqual(keys, ["org", "org_s1"])
 
     def test_kind_up_checks_the_pinned_tool_versions(self) -> None:
         text = KIND_UP.read_text()

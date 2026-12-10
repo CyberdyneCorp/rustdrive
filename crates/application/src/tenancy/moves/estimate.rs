@@ -59,6 +59,7 @@ pub(super) async fn check(
     }
     check_shards(deps, plan).await?;
     check_residency(deps, plan).await?;
+    check_destination(deps, plan).await?;
     let rows = deps
         .control
         .row_count(plan.from, plan.tenant, &tables)
@@ -115,6 +116,20 @@ async fn check_residency(deps: &MoveDeps, plan: &Plan<'_>) -> Result<(), AppErro
             plan.from, plan.epoch.0
         ))),
     }
+}
+
+/// The destination may receive the tenant: a shard it left within the source retention keeps
+/// its rows there (and the departed audit chain) until then, and the copy would be refused
+/// after the fence.
+async fn check_destination(deps: &MoveDeps, plan: &Plan<'_>) -> Result<(), AppError> {
+    if deps.mover.may_receive(plan.to, plan.tenant).await? {
+        return Ok(());
+    }
+    Err(AppError::conflict(format!(
+        "the tenant left shard {} less than move.source_retention_hours ago; its rows there \
+         are kept until then, so it cannot move back yet",
+        plan.to
+    )))
 }
 
 #[cfg(test)]

@@ -80,6 +80,25 @@
     "listenerRole": {
       "allOf": [{"$ref": "#/definitions/role"}, {"required": ["port"]}]
     },
+    "shardId": {
+      "description": "A shard ID: a lower-case letter followed by up to 15 lower-case letters or digits (phase 8, T15).",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,15}$"
+    },
+    "poolSize": {"type": ["integer", "null"], "minimum": 2, "maximum": 10000},
+    "shard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "properties": {
+        "url": {"$ref": "#/definitions/secretRef"},
+        "auditUrl": {"$ref": "#/definitions/secretRef"},
+        "replicaUrl": {"$ref": "#/definitions/secretRef"},
+        "maxConnections": {"$ref": "#/definitions/poolSize"},
+        "lockConnections": {"type": ["integer", "null"], "minimum": 2, "maximum": 1000},
+        "replicaMaxWaitMs": {"type": ["integer", "null"], "minimum": 0, "maximum": 5000}
+      }
+    },
     "secretRef": {
       "type": "object",
       "additionalProperties": false,
@@ -118,8 +137,35 @@
     "config": {"type": "object"},
     "configToml": {"type": "string"},
     "secrets": {
+      "description": "Secret settings; null removes one a values file layered below set.",
       "type": "object",
-      "additionalProperties": {"$ref": "#/definitions/secretRef"}
+      "additionalProperties": {
+        "oneOf": [{"type": "null"}, {"$ref": "#/definitions/secretRef"}]
+      }
+    },
+    "database": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "catalog": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "oneOf": [
+                {"type": "object", "maxProperties": 0},
+                {"$ref": "#/definitions/secretRef"}
+              ]
+            },
+            "maxConnections": {"type": ["integer", "null"], "minimum": 1, "maximum": 10000}
+          }
+        },
+        "shards": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/definitions/shardId"},
+          "additionalProperties": {"$ref": "#/definitions/shard"}
+        }
+      }
     },
     "serviceAccount": {
       "type": "object",

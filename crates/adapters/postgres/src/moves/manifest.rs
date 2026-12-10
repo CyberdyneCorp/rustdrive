@@ -111,7 +111,8 @@ impl Entry {
     }
 
     /// The order the source streams rows in: chain order for the audit log, so each entry
-    /// arrives after the one it links to.
+    /// arrives after the one it links to; identity order for a renumbered table, so the
+    /// destination's numbers keep it.
     pub fn order_by(&self) -> Option<&'static str> {
         if self.table == "audit_log" {
             return Some("seq");
@@ -369,7 +370,7 @@ mod tests {
     fn tenants_come_first_and_only_tenant_rows_are_copied() {
         let copied = copied_tables();
         assert_eq!(copied.first().map(String::as_str), Some("tenants"));
-        for skipped in ["audit_pending", "tenant_residency"] {
+        for skipped in ["audit_pending", "tenant_residency", "blob_orphan_sightings"] {
             assert!(!copied.iter().any(|t| t == skipped), "{skipped}");
         }
         assert_eq!(entry_of("tenants").map(Entry::key), Some("id"));
@@ -418,5 +419,6 @@ mod tests {
         assert_eq!(outbox.checksum_skips(), ["id"]);
         let nodes = entry_of("nodes").unwrap();
         assert_eq!((nodes.renumbered(), nodes.order_by()), (None, None));
+        assert_eq!(entry_of("audit_log").unwrap().order_by(), Some("seq"));
     }
 }

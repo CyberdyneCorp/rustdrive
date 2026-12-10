@@ -93,6 +93,148 @@ class TimelineAndAuditTest(unittest.TestCase):
         self.assertFalse(verdict.audit([])["ok"])
 
 
+def probe(sent, status, code=None, took=0.1):
+    return {"sent": sent, "answered": sent + took, "status": status, "code": code}
+
+
+class ShardDownTest(unittest.TestCase):
+    """Phase 8: s1 goes down at t=100 and is ready again at t=200."""
+
+    LOAD = {"requests": 10000, "http_5xx": 0, "checks_failed": 0}
+
+    def rows(self, *changes):
+        rows = [probe(t, 200) for t in (90, 95, 99.5)]
+        rows += [probe(101, 200), probe(102, 503, "shard_unavailable"), probe(150, 503, "shard_unavailable")]
+        rows += [probe(199, 503, "unavailable"), probe(205, 503, "shard_unavailable"), probe(212, 200), probe(220, 200)]
+        for change in changes:
+            change(rows)
+        return rows
+
+    def verdict(self, rows, load=None):
+        return verdict.shard_down(load or self.LOAD, rows, 100.0, 200.0, 0.001)
+
+    def test_a_shard_noticed_in_time_and_recovered_in_time_passes(self):
+        result = self.verdict(self.rows())
+        self.assertTrue(result["ok"], result["checks"])
+        # Counted from the first probe that failed (sent at 102), not from the kubectl call.
+        self.assertEqual((result["stopped_after_s"], result["detected_s"], result["recovered_s"]), (2.0, 0.1, 12.1))
+
+    def test_a_first_request_waiting_out_the_acquire_timeout_passes(self):
+        # Run 48552617959: the first probe hit a pod still waiting on the 3 s acquire timeout.
+        def slow(rows):
+            rows[4] = probe(102, 503, "shard_unavailable", took=3.02)
+
+        result = self.verdict(self.rows(slow))
+        self.assertTrue(result["checks"]["detected"])
+        self.assertEqual(result["detected_s"], 3.02)
+
+    def test_noticing_the_shard_later_than_3_5_s_fails(self):
+        def late(rows):
+            rows[4] = probe(102, 503, "shard_unavailable", took=3.6)
+
+        result = self.verdict(self.rows(late))
+        self.assertFalse(result["checks"]["detected"])
+        self.assertEqual(result["detected_s"], 3.6)
+
+    def test_without_a_failing_probe_the_kubectl_call_is_the_start(self):
+        rows = [probe(99, 200), probe(101, 200), probe(250, 200)]
+        result = self.verdict(rows)
+        self.assertEqual((result["stopped_after_s"], result["detected_s"]), (0.0, None))
+        self.assertFalse(result["checks"]["detected"])
+
+    def test_a_denial_or_an_error_while_down_fails(self):
+        # Authorization never fails open: a down shard is a 503, never a 404, 403 or 500.
+        for status, code in ((404, "not_found"), (403, "forbidden"), (500, "internal"), (0, None)):
+            def answer(rows, status=status, code=code):
+                rows[5] = probe(150, status, code)
+
+            result = self.verdict(self.rows(answer))
+            self.assertFalse(result["checks"]["only_retryable_503s"], status)
+            self.assertEqual(result["unexpected_count"], 1)
+
+    def test_a_probe_sent_before_the_fault_that_hangs_fails(self):
+        # Sent just before the kubectl call, no answer within the probe's 10 s timeout.
+        def hang(rows):
+            rows[2] = probe(99.9, 0, took=10.0)
+
+        result = self.verdict(self.rows(hang))
+        self.assertFalse(result["checks"]["only_retryable_503s"])
+        self.assertEqual(result["unexpected_count"], 1)
+        self.assertEqual(result["stopped_after_s"], 0.0)
+
+    def test_a_denial_after_the_shard_is_back_fails(self):
+        # A stale or undetermined authorization answer turned into a denial before the first 200.
+        def denied(rows):
+            rows[-3] = probe(201, 403, "forbidden")
+
+        result = self.verdict(self.rows(denied))
+        self.assertFalse(result["checks"]["only_retryable_503s"])
+        self.assertTrue(result["checks"]["recovered"])
+
+    def test_a_shard_slow_to_die_fails(self):
+        # The first failing probe is sent more than 2 s after the kubectl call: that time
+        # would otherwise escape the 3.5 s detection limit.
+        def slow(rows):
+            rows[3] = probe(101, 200)
+            rows[4] = probe(102.5, 200)
+            rows.insert(5, probe(103, 503, "shard_unavailable"))
+
+        result = self.verdict(self.rows(slow))
+        self.assertEqual(result["stopped_after_s"], 3.0)
+        self.assertTrue(result["checks"]["detected"])
+        self.assertFalse(result["checks"]["stopped_promptly"])
+
+    def test_recovering_later_than_30_s_fails(self):
+        def slow(rows):
+            rows[-2] = probe(231, 503, "shard_unavailable")
+            rows[-1] = probe(240, 200)
+
+        result = self.verdict(self.rows(slow))
+        self.assertFalse(result["checks"]["recovered"])
+        self.assertEqual(result["recovered_s"], 40.1)
+
+    def test_ending_on_an_error_fails(self):
+        result = self.verdict(self.rows(lambda rows: rows.append(probe(230, 503, "shard_unavailable"))))
+        self.assertFalse(result["checks"]["ends_recovered"])
+
+    def test_s0_tenants_over_the_error_budget_fail(self):
+        result = self.verdict(self.rows(), {"requests": 10000, "http_5xx": 11, "checks_failed": 11})
+        self.assertFalse(result["checks"]["s0_budget"])
+        self.assertTrue(result["checks"]["detected"])
+
+    def test_no_probe_fails(self):
+        self.assertFalse(self.verdict([])["ok"])
+
+
+STATUS = """move 01a25d38-b3d9-72c5-8792-b4bcf9c90bb7 of kind-1: s0 -> s1
+step: cleanup_pending
+started: 2026-12-09 23:52:06.873777 +00:00:00 by cli:ops
+fenced at: 2026-12-09 23:52:06.9551 +00:00:00 (until 2026-12-09 23:52:41.045157 +00:00:00 or later)
+verification: {"audit_head":{"matches":true}}
+source rows kept until: 2026-12-10 23:52:41.04 +00:00:00
+"""
+
+
+class MoveTest(unittest.TestCase):
+    def test_a_move_that_cut_over_passes_and_reports_both_fences(self):
+        ledger = {"fenced": 12, "fenced_first": 1000.5, "fenced_last": 1031.0}
+        result = verdict.move(STATUS, 0, ledger)
+        self.assertTrue(result["ok"])
+        self.assertEqual((result["step"], result["fenced_s"]), ("cleanup_pending", 34.09))
+        self.assertEqual((result["client_fenced_s"], result["fenced_answers"]), (30.5, 12))
+
+    def test_an_aborted_or_failed_move_fails(self):
+        self.assertFalse(verdict.move(STATUS.replace("cleanup_pending", "aborted"), 1, None)["ok"])
+        self.assertFalse(verdict.move(STATUS, 1, None)["ok"])
+        self.assertFalse(verdict.move("", 0, None)["ok"])
+
+    def test_times_in_other_offsets_and_precisions(self):
+        self.assertEqual(
+            (verdict.status_time("2026-12-09 20:52:06 -03:00:00") - verdict.status_time("2026-12-09 23:52:05.5 +00:00:00")).total_seconds(),
+            0.5,
+        )
+
+
 class ReportTest(unittest.TestCase):
     def run_report(self, parts: dict, missing: str | None = None):
         work = Path(tempfile.mkdtemp())

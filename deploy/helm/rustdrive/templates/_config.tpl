@@ -19,7 +19,8 @@ database, the blob store and the KMS; the request roles also sign page tokens, v
 tokens and query the authorization graph; the sites role (phase-6 C16) serves public content
 and needs no identity, authorization or signing secret; the worker alone writes the audit chain
 (database.audit_url), pins to IPFS Cluster and signs with the Arweave wallet (phase-6 C11). The
-hooks pods get hooks.token only, which the roles that call hooks get too (rustdrive.roleSecrets). */}}
+hooks pods get hooks.token only, which the roles that call hooks get too (rustdrive.roleSecrets).
+A shard's connection secrets count as their single-database names (rustdrive.secretKind). */}}
 {{- define "rustdrive.roleSecretSettings" -}}
 {{- $base := list "database.url" "database.replica_url" "database.catalog.url" "blob.secret_access_key"
   "kms.vault_token" "kms.local_key" "observability.sentry_dsn" -}}
@@ -57,8 +58,10 @@ hooks pods get hooks.token only, which the roles that call hooks get too (rustdr
 variable can name, a bad `secrets` entry, or the hooks role without its token. configmap.yaml
 calls it once per render. The secret and chart-owned checks compare exact names: checkKeys
 first refuses any key that is not lower case, because the loader lower-cases variable names
-and `config.database.URL` would otherwise reach database.url. */}}
+and `config.database.URL` would otherwise reach database.url. Secret names are checked with
+their null (removal) entries, so a misspelled removal fails instead of removing nothing. */}}
 {{- define "rustdrive.validateConfig" -}}
+{{- $secrets := include "rustdrive.secrets" . | fromJson -}}
 {{- include "rustdrive.checkKeys" .Values.config -}}
 {{- $known := include "rustdrive.secretSettings" . | fromJsonArray -}}
 {{- range $setting := $known -}}
@@ -77,13 +80,104 @@ and `config.database.URL` would otherwise reach database.url. */}}
 {{- if not (has $setting $known) -}}
 {{- fail (printf "secrets.%s is not a secret setting; known: %s" $setting (join ", " $known)) -}}
 {{- end -}}
-{{- if not (and (kindIs "map" $ref) $ref.secretName $ref.key) -}}
+{{- if and (not (kindIs "invalid" $ref)) (not (and (kindIs "map" $ref) $ref.secretName $ref.key)) -}}
 {{- fail (printf "secrets.%s needs secretName and key" $setting) -}}
 {{- end -}}
 {{- end -}}
-{{- if and .Values.roles.hooks.enabled (not (hasKey .Values.secrets "hooks.token")) -}}
+{{- include "rustdrive.validateDatabase" . -}}
+{{- if and .Values.roles.hooks.enabled (not (hasKey $secrets "hooks.token")) -}}
 {{- fail "roles.hooks.enabled needs secrets.hooks.token: the hooks pods and their callers refuse to start without it" -}}
 {{- end -}}
+{{- end -}}
+
+{{/* The shard form (phase 8, T25): `database` owns the catalog and shard settings, and the
+single-database form's connection secrets may not be set beside shards (the binary refuses
+both forms). values.schema.json checks the shard IDs too; this repeats it for renders that skip
+the schema. */}}
+{{- define "rustdrive.validateDatabase" -}}
+{{- range $section := list "database.catalog" "database.shards" -}}
+{{- if include "rustdrive.hasSetting" (dict "map" $.Values.config "setting" $section) -}}
+{{- fail (printf "config.%s is set by the chart from the database block (database.catalog, database.shards); remove it" $section) -}}
+{{- end -}}
+{{- end -}}
+{{- $secrets := include "rustdrive.secrets" . | fromJson -}}
+{{- if hasKey $secrets "database.catalog.url" -}}
+{{- fail "secrets.database.catalog.url: reference the catalog's Secret as database.catalog.url instead" -}}
+{{- end -}}
+{{- $shards := .Values.database.shards | default dict -}}
+{{- range $id, $shard := $shards -}}
+{{- if not (regexMatch "^[a-z][a-z0-9]{0,15}$" $id) -}}
+{{- fail (printf "database.shards.%s: a shard ID is a lower-case letter followed by up to 15 lower-case letters or digits" $id) -}}
+{{- end -}}
+{{- if not (and (kindIs "map" $shard) $shard.url) -}}
+{{- fail (printf "database.shards.%s.url is required: a {secretName, key} reference" $id) -}}
+{{- end -}}
+{{- end -}}
+{{- if $shards -}}
+{{- range $setting := list "database.url" "database.audit_url" "database.replica_url" -}}
+{{- if hasKey $secrets $setting -}}
+{{- fail (printf "secrets.%s and database.shards are both set: configure either the single database or shards; a shard's URLs go under database.shards.<id>" $setting) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The connection Secrets of the `database` block as {setting: ref}: database.catalog.url and
+database.shards.<id>.{url,audit_url,replica_url}. */}}
+{{- define "rustdrive.databaseSecrets" -}}
+{{- $out := dict -}}
+{{- $db := .Values.database | default dict -}}
+{{- with ($db.catalog | default dict).url }}{{ $_ := set $out "database.catalog.url" . }}{{ end -}}
+{{- range $id, $shard := $db.shards -}}
+{{- range $field, $setting := dict "url" "url" "auditUrl" "audit_url" "replicaUrl" "replica_url" -}}
+{{- with get $shard $field }}{{ $_ := set $out (printf "database.shards.%s.%s" $id $setting) . }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{/* Every secret the release mounts somewhere, as {setting: ref}: `secrets` and the database
+block's. */}}
+{{- define "rustdrive.allSecrets" -}}
+{{- toJson (merge (include "rustdrive.databaseSecrets" . | fromJson) (include "rustdrive.secrets" . | fromJson)) -}}
+{{- end -}}
+
+{{/* `secrets` without the null entries a layered values file uses to remove a secret (the kind
+values remove the reference topology's database.url this way). */}}
+{{- define "rustdrive.secrets" -}}
+{{- $out := dict -}}
+{{- range $setting, $ref := .Values.secrets -}}
+{{- if not (kindIs "invalid" $ref) }}{{ $_ := set $out $setting $ref }}{{ end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{/* The single-database name a secret setting is mounted as: database.shards.<id>.<field> is
+database.<field> for rustdrive.roleSecretSettings. */}}
+{{- define "rustdrive.secretKind" -}}
+{{- regexReplaceAll "^database\\.shards\\.[a-z][a-z0-9]*\\." . "database." -}}
+{{- end -}}
+
+{{/* The pool settings of the database block, as a nested settings map in JSON. */}}
+{{- define "rustdrive.databaseConfig" -}}
+{{- $db := .Values.database | default dict -}}
+{{- $out := dict -}}
+{{- $catalog := $db.catalog | default dict -}}
+{{- if not (kindIs "invalid" $catalog.maxConnections) -}}
+{{- $_ := set $out "catalog" (dict "max_connections" $catalog.maxConnections) -}}
+{{- end -}}
+{{- $shards := dict -}}
+{{- range $id, $shard := $db.shards -}}
+{{- $pools := dict -}}
+{{- range $field, $setting := dict "maxConnections" "max_connections" "lockConnections" "lock_connections" "replicaMaxWaitMs" "replica_max_wait_ms" -}}
+{{- if and (hasKey $shard $field) (not (kindIs "invalid" (get $shard $field))) -}}
+{{- $_ := set $pools $setting (get $shard $field) -}}
+{{- end -}}
+{{- end -}}
+{{- if $pools }}{{ $_ := set $shards $id $pools }}{{ end -}}
+{{- end -}}
+{{- if $shards }}{{ $_ := set $out "shards" $shards }}{{ end -}}
+{{- toJson $out -}}
 {{- end -}}
 
 {{/* Fails on a key that is not lower case (settings are snake_case, and the loader would
@@ -124,6 +218,10 @@ lower-case it past the secret checks) or has a dot, which a variable name cannot
 {{- if $sites -}}
 {{- $_ := set $cfg "sites" $sites -}}
 {{- end -}}
+{{- $database := include "rustdrive.databaseConfig" . | fromJson -}}
+{{- if $database -}}
+{{- $_ := set $cfg "database" $database -}}
+{{- end -}}
 {{- toJson $cfg -}}
 {{- end -}}
 
@@ -163,8 +261,8 @@ the hooks role is enabled. Input: dict "root" $ "role" <name>. */}}
 {{- $allowed = append $allowed "hooks.token" -}}
 {{- end -}}
 {{- $out := dict -}}
-{{- range $setting, $ref := .root.Values.secrets -}}
-{{- if has $setting $allowed }}{{ $_ := set $out $setting $ref }}{{ end -}}
+{{- range $setting, $ref := include "rustdrive.allSecrets" .root | fromJson -}}
+{{- if has (include "rustdrive.secretKind" $setting) $allowed }}{{ $_ := set $out $setting $ref }}{{ end -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end -}}

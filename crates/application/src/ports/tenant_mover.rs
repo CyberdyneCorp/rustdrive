@@ -100,6 +100,12 @@ pub trait TenantMover: Send + Sync + fmt::Debug {
     /// one. Never moves a sequence backwards.
     async fn advance_sequences(&self, from: &ShardId, to: &ShardId) -> Result<(), AppError>;
 
+    /// Whether a move may bring `tenant` to `shard`: the shard holds no residency of it, or
+    /// one it may purge ([`purgeable`]). A shard the tenant left less than the source
+    /// retention ago keeps its rows until then, so a copy there would be refused (409) after
+    /// the fence; the move's `planned` checks ask first.
+    async fn may_receive(&self, shard: &ShardId, tenant: TenantId) -> Result<bool, AppError>;
+
     /// The `departed` tenants of `shard` that may be purged there ([`purgeable`], with the
     /// source retention `move.source_retention_hours`) and still have rows there, oldest
     /// first: the work list of `tenants.departed_purge`.

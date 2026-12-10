@@ -225,3 +225,52 @@ docker compose -p rustdrive-replica -f deploy/compose.replica.yaml down -v
 CI runs both suites against this stack in `.github/workflows/replica.yml`, by name and with the
 variables required, so a test that would skip fails instead. The kind test cluster
 (`deploy/kind/postgres.yaml`) has the same delayed replica.
+
+## Two shards
+
+Phase 8 spreads tenants over several PostgreSQL clusters ([sharding/README.md](sharding/README.md)):
+each tenant lives on one shard, and a catalog database says which. Everything above holds per
+shard: each shard has its own primary, optional replica, singleton leaders, job queue and event
+bus, and each node serves every configured shard. The reference topology of the phase-8 gate is
+two shards and a small catalog:
+
+```text
+            api x3, worker x2 (every node serves s0 and s1; the catalog routes tenants)
+               |                         |                          |
+     catalog (small instance,    shard s0 primary            shard s1 primary
+     or a second database        ---(streaming)---> replica  (replica optional)
+     on s0's server)
+               |
+     object store (RustFS / S3), KMS (Vault), Pyloros, IPFS Cluster: shared by both shards
+```
+
+The chart renders it from `database.catalog` and `database.shards` ([helm.md](helm.md#shards),
+`ci/two-shards.yaml`). Sizing:
+
+| Part | Size | Why |
+| --- | --- | --- |
+| Each shard's primary | As the phase-7 primary, for its share of the tenants | Tenants do not span shards, so a shard carries the load of its own tenants only. Place tenants by weight (`rustdrive admin shard set <id> --weight`) when the servers differ |
+| Each shard's connections | Pods × `database.shards.<id>.max_connections` (24 by default), plus about 20 singleton-lock connections per worker (`lock_connections` is the pool's cap, not what it holds), plus the migrate Job | Every node opens a pool to every shard it serves. Five pods need about 165 connections per shard at the defaults; lower `max_connections` per shard on small servers |
+| The catalog | 1 vCPU, 1 GiB, a few GB of disk; pods × `database.catalog.max_connections` (8) | Placements, routing keys, shards, moves, rate limits and IPFS heartbeats: small rows, read through a 30 s cache. A second database on shard s0's server is enough for small installations (open question 2); its own instance keeps the catalog up while s0 is down |
+| Replicas | Optional per shard (`replicaUrl`) | As [Read replicas](#read-replicas), per shard; a shard without one reads from its primary |
+| Object store, KMS, Pyloros | Unchanged | Shared by every shard; blob keys stay `t/{short_id}/…`, so a tenant move copies rows, not objects |
+
+A shard that is down affects its own tenants only: they get 503 `shard_unavailable` with
+`Retry-After`, while every node stays ready as long as the catalog and one shard answer
+(`/readyz`, [sharding/runtime.md](sharding/runtime.md)). Size each shard so that it alone can
+take a moved tenant: a fenced move pauses the tenant's writes for its copy
+([sharding/moves.md](sharding/moves.md)).
+
+### On kind
+
+The nightly kind cluster (`deploy/kind`, `scripts/kind_up.sh`) runs the same shape in a small
+size, to fit a 16 GB runner: shard s0 on `postgres` (primary and its delayed replica) with the
+catalog as the second database `rustdrive_catalog` on the same server, and shard s1 on
+`postgres-s1` (a primary alone, 768 MiB limit). Every pod's pools are 16 connections per shard
+and 4 to the catalog (`deploy/kind/helm/values.yaml`), so each server's 200 connections take
+five pods, the workers' singleton locks and the setup Job. The catalog-init Job
+(`deploy/kind/catalog-init.yaml`) migrates the three databases, runs `rustdrive admin catalog
+init`, adds s1 with `rustdrive admin shard add`, and pre-places one organization on each shard;
+the smoke test (`deploy/kind/smoke.sh`) uploads and downloads as a member of each and checks
+with `rustdrive admin tenant show` that each is active on its shard. The chaos run adds two
+phase-8 scenarios, `shard_down` and `move_under_load` ([chaos.md](chaos.md#phase-8-shards)).

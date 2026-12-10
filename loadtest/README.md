@@ -77,6 +77,9 @@ Without `RUSTDRIVE_RESUMABLE_ENDPOINTS`, the test starts two nodes itself and ki
 
 ```bash
 k6 run --quiet loadtest/k6/lib/report_test.js
+k6 run --quiet -e LOADTEST_URL=http://unused -e LOADTEST_TOKEN=unused \
+  -e LOADTEST_SEED=loadtest/k6/lib/testdata/seed-a.json \
+  -e LOADTEST_TENANTS=loadtest/k6/lib/testdata/tenants.json loadtest/k6/lib/tenants_test.js
 python3 -m unittest discover -s loadtest/k6/lib -p 'test_*.py'
 python3 -m unittest discover -s loadtest/seed -p 'test_*.py'
 ```
@@ -92,6 +95,7 @@ python3 -m unittest discover -s loadtest/seed -p 'test_*.py'
 | `LOADTEST_PARTS` | k6 | How many k6 processes share the load (default 1). Each runs its share of the VUs; the aggregate download target is then checked by `merge_summaries.py` only |
 | `LOADTEST_SUMMARY` | k6 | Where the report goes (default `summary.json`) |
 | `LOADTEST_RUN_ID` | k6 | Prefix of the names `mixed.js` uploads (random by default) |
+| `LOADTEST_TENANTS` | k6 | A JSON list of `{"token_file", "seed"}`, one per seeded organization (phase 8: one on each shard); virtual users take them in turn (`k6/lib/tenants.js`). Unset: the one member of `LOADTEST_TOKEN(_FILE)` with `LOADTEST_SEED` |
 | `LOADTEST_RUSTDRIVE` | `seed.py` | The `rustdrive` binary (default `rustdrive` on `PATH`) |
 | `RUSTDRIVE_RESUMABLE_ENDPOINTS` | `resumable_5gb.rs` | Comma-separated base URLs, or one load-balanced URL: the upload starts through the first and finishes through the last. Unset: two local nodes |
 | `RUSTDRIVE_RESUMABLE_TOKEN` | `resumable_5gb.rs` | A member's access token for the endpoints |

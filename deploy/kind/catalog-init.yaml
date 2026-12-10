@@ -1,0 +1,125 @@
+# The catalog and the two shards of the kind cluster (phase 8, task 8.2, decision T25), run by
+# scripts/kind_up.sh once the databases are up and before the chart is installed. Each step is
+# an init container, in order, and each is safe to run again:
+#
+#   migrate     `rustdrive migrate`: the catalog database (`rustdrive_catalog` on s0's server),
+#               shard s0 (`rustdrive` on `postgres`) and shard s1 (`rustdrive` on `postgres-s1`)
+#   catalog     `rustdrive admin catalog init` with s0 alone configured: the installation ID,
+#               s0's identity and registration (`--skip-shard s1` lets a re-run leave s1 alone)
+#   shard-add   `rustdrive admin shard add s1`: s1's identity and registration. The binary
+#               serves a shard database only when it claims that shard's ID
+#   place-s0    `rustdrive admin tenant place`: the test issuer's organization (`org` of the
+#               `test-issuer` ConfigMap) on s0, and its second organization (`org_s1`) on s1,
+#   place-s1    before either sends its first request (deploy/kind/smoke.sh checks both)
+#
+# The main container lists the shards. Connection strings come from the Secrets kind_up.sh
+# writes, as files (`*_FILE`), as the chart mounts them. rustdrive:dev is built locally and
+# loaded into the nodes (imagePullPolicy: Never), so it has no digest to pin.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rustdrive-catalog-init
+  labels: {app.kubernetes.io/name: rustdrive-catalog-init, app.kubernetes.io/part-of: rustdrive-kind}
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: rustdrive-catalog-init}
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The Secret files are 0440: readable through the group.
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: migrate
+          image: rustdrive:dev
+          imagePullPolicy: Never
+          args: ["migrate"]
+          env: &both-shards
+            - {name: RUSTDRIVE_DATABASE__CATALOG__URL_FILE, value: /var/run/secrets/rustdrive/catalog/url}
+            - {name: RUSTDRIVE_DATABASE__SHARDS__S0__URL_FILE, value: /var/run/secrets/rustdrive/s0/url}
+            - {name: RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE, value: /var/run/secrets/rustdrive/s1/url}
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: &small
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts: &mounts
+            - {name: tmp, mountPath: /tmp}
+            - {name: catalog, mountPath: /var/run/secrets/rustdrive/catalog, readOnly: true}
+            - {name: s0, mountPath: /var/run/secrets/rustdrive/s0, readOnly: true}
+            - {name: s1, mountPath: /var/run/secrets/rustdrive/s1, readOnly: true}
+        - name: catalog
+          image: rustdrive:dev
+          imagePullPolicy: Never
+          args: ["admin", "catalog", "init", "--skip-shard", "s1"]
+          env: &s0-only
+            - {name: RUSTDRIVE_DATABASE__CATALOG__URL_FILE, value: /var/run/secrets/rustdrive/catalog/url}
+            - {name: RUSTDRIVE_DATABASE__SHARDS__S0__URL_FILE, value: /var/run/secrets/rustdrive/s0/url}
+          securityContext: *locked
+          resources: *small
+          volumeMounts: *mounts
+        - name: shard-add
+          image: rustdrive:dev
+          imagePullPolicy: Never
+          args: ["admin", "shard", "add", "s1", "--url-file", "/var/run/secrets/rustdrive/s1/url"]
+          env: *s0-only
+          securityContext: *locked
+          resources: *small
+          volumeMounts: *mounts
+        - name: place-s0
+          image: rustdrive:dev
+          imagePullPolicy: Never
+          args: ["admin", "tenant", "place", "--org", "$(ORG)", "--shard", "s0"]
+          env:
+            - {name: RUSTDRIVE_DATABASE__CATALOG__URL_FILE, value: /var/run/secrets/rustdrive/catalog/url}
+            - {name: RUSTDRIVE_DATABASE__SHARDS__S0__URL_FILE, value: /var/run/secrets/rustdrive/s0/url}
+            - {name: RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE, value: /var/run/secrets/rustdrive/s1/url}
+            - name: ORG
+              valueFrom: {configMapKeyRef: {name: test-issuer, key: org}}
+          securityContext: *locked
+          resources: *small
+          volumeMounts: *mounts
+        - name: place-s1
+          image: rustdrive:dev
+          imagePullPolicy: Never
+          args: ["admin", "tenant", "place", "--org", "$(ORG)", "--shard", "s1"]
+          env:
+            - {name: RUSTDRIVE_DATABASE__CATALOG__URL_FILE, value: /var/run/secrets/rustdrive/catalog/url}
+            - {name: RUSTDRIVE_DATABASE__SHARDS__S0__URL_FILE, value: /var/run/secrets/rustdrive/s0/url}
+            - {name: RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE, value: /var/run/secrets/rustdrive/s1/url}
+            - name: ORG
+              valueFrom: {configMapKeyRef: {name: test-issuer, key: org_s1}}
+          securityContext: *locked
+          resources: *small
+          volumeMounts: *mounts
+      containers:
+        - name: shards
+          image: rustdrive:dev
+          imagePullPolicy: Never
+          args: ["admin", "shard", "list"]
+          env: *both-shards
+          securityContext: *locked
+          resources: *small
+          volumeMounts: *mounts
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: catalog
+          secret: {secretName: rustdrive-catalog, defaultMode: 0440}
+        - name: s0
+          secret: {secretName: rustdrive-database, defaultMode: 0440}
+        - name: s1
+          secret: {secretName: rustdrive-database-s1, defaultMode: 0440}

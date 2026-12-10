@@ -143,7 +143,7 @@ To close these gaps, publish checkpoints outside the database: turn on [anchorin
 rustdrive admin audit verify --tenant <org> [--from <seq>] [--anchors | --no-anchors]
 ```
 
-`--tenant` takes the organization ID (or the tenant UUID). The command reads through `database.url` and the KMS from the configuration. An intact chain prints the following and exits 0:
+`--tenant` takes the organization ID (or the tenant UUID). The command reads through `database.url` (with several shards, through the `url` of the shard the catalog places the tenant on) and the KMS from the configuration. An intact chain prints the following and exits 0:
 
 ```
 audit chain of tenant org-acme: OK

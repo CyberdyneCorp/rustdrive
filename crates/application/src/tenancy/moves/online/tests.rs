@@ -393,6 +393,10 @@ impl TenantMover for SlowChecksums {
         self.0.departed(shard).await
     }
 
+    async fn may_receive(&self, shard: &ShardId, tenant: TenantId) -> Result<bool, AppError> {
+        self.0.may_receive(shard, tenant).await
+    }
+
     async fn purge_departed(
         &self,
         shard: &ShardId,
