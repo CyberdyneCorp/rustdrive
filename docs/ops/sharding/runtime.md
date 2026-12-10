@@ -107,6 +107,32 @@ or the database refused or failed the check (refused). A check cut off by
 probe but leaves the shard's tenants as they were: load never makes a shard refuse its tenants.
 At startup the schema check sets each reachable shard's state before the first request.
 
+### Shard identity
+
+Every pool a node opens on a shard's database (requests, singleton locks, the audit chain
+writer) checks the database's identity (`schema_meta.shard_id` and `installation_id`, written by
+`rustdrive admin catalog init` or `shard add`) on each new connection, and the shard's check
+above checks it first on its own connection. A database that is another shard's, or that
+claimed no identity, is refused (the probe fails, it is logged as `shard identity mismatch:
+expected shard s1 of installation …, found shard s0 of installation …`, and the shard's tenants
+get 503 `shard_unavailable`); nothing of theirs is read or written there, and no singleton runs
+there. The check after the database is right (or the URL fixed and the node restarted) serves
+the shard again.
+
+At startup a node reads the installation ID from the catalog, after the catalog's schema check
+(or migration, with `serve --migrate`), and checks:
+
+| Catalog at startup | One shard | Several shards |
+| --- | --- | --- |
+| Holds the installation ID (`catalog init` ran) | shard ID and installation | shard ID and installation |
+| Has none yet, or cannot be read | nothing | shard ID only |
+
+A single database upgraded from phase 7 therefore keeps serving before `catalog init` (step 1
+of the [migration plan](README.md)); nodes started before `catalog init` begin checking once
+restarted. A node with several shards always checks shard IDs, so run `catalog init` (and
+`shard add` for each new shard) before configuring a second shard; a catalog unreachable at
+startup only drops the installation from the check until the next restart.
+
 `rustdrive_shard_ready{shard}` is 1 while a shard's last conclusive check passed;
 `rustdrive_catalog_ready` is 1 while the catalog's check passes (nodes with several shards only).
 

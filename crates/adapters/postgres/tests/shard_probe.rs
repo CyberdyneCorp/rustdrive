@@ -11,7 +11,7 @@ use std::time::Duration;
 use rustdrive_application::{HealthProbe, UnitOfWork};
 use rustdrive_domain::shard::ShardId;
 use rustdrive_postgres::shard_probe::{GuardedUnitOfWork, ShardHealth, ShardProbe};
-use rustdrive_postgres::{Database, DbSettings, PgUnitOfWork};
+use rustdrive_postgres::{Database, DbSettings, PgUnitOfWork, ShardIdentity};
 use sqlx::Connection;
 
 /// A fresh database, dropped again when the test ends (pass or fail).
@@ -116,4 +116,51 @@ async fn a_schema_behind_marks_the_shard_down() {
         refused.code(),
         rustdrive_application::ErrorCode::ShardUnavailable
     );
+}
+
+/// T13: the probe of a pool that checks its shard's identity checks it on its own connection.
+/// A database that claimed nothing (or is another shard's) fails it naming both identities,
+/// and the shard's tenants are refused; once the database is the configured shard, the next
+/// probe clears the mismatch the pool recorded and transactions run again.
+#[tokio::test]
+async fn the_probe_checks_the_identity_and_clears_a_mismatch_once_it_is_right() {
+    let Some(test) = fresh_db().await else { return };
+    let admin = pool(&test.url, 1);
+    admin.migrate().await.unwrap();
+    let installation = uuid::Uuid::new_v4();
+    let expected = ShardIdentity {
+        shard: shard(),
+        installation: Some(installation),
+    };
+    let settings = DbSettings {
+        url: test.url.clone(),
+        max_connections: 2,
+    };
+    let db = Database::connect_shard_lazy(&settings, expected).unwrap();
+    let health = ShardHealth::new(shard());
+    let probe = ShardProbe::one_of_many(db.clone(), health.clone());
+    let err = probe.check().await.unwrap_err();
+    assert!(err.0.contains("expected shard s1 of installation"), "{err}");
+    assert!(err.0.contains("found no identity"), "{err}");
+    assert!(!health.is_usable());
+    assert!(db.identity_mismatch().is_some(), "recorded for the pool");
+    let uow = GuardedUnitOfWork::new(Arc::new(PgUnitOfWork::new(&db)), health.clone());
+    let refused = uow.begin().await.err().unwrap();
+    assert_eq!(
+        refused.code(),
+        rustdrive_application::ErrorCode::ShardUnavailable
+    );
+
+    // `rustdrive admin shard add s1` writes the identity.
+    sqlx::query("SELECT rustdrive_claim_shard_identity('s1', $1)")
+        .bind(installation)
+        .execute(admin.pool())
+        .await
+        .unwrap();
+    // Past the window in which one round's probes share an answer.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    probe.check().await.unwrap();
+    assert!(health.is_usable());
+    assert!(db.identity_mismatch().is_none(), "cleared by the probe");
+    uow.begin().await.unwrap().rollback().await.unwrap();
 }

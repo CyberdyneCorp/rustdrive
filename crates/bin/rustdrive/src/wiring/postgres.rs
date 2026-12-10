@@ -5,25 +5,58 @@
 //! replica, and its readiness. A node with more than one shard also opens the catalog, which
 //! routes tenants to shards. `rustdrive migrate` migrates the catalog and every shard
 //! ([`migrate_all`]).
+//!
+//! Every pool on a shard's database (requests, singleton locks, the audit chain writer) checks
+//! the shard's identity at connect ([`ExpectedIdentity`], T13): a URL that points at another
+//! shard's database serves nothing, and the shard's readiness probe names both identities.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail};
 use rustdrive_application::ports::SearchIndex;
-use rustdrive_application::{HealthProbe, UnitOfWork};
+use rustdrive_application::{AppError, HealthProbe, UnitOfWork};
 use rustdrive_domain::shard::ShardId;
 use rustdrive_postgres::catalog::CatalogDb;
+use rustdrive_postgres::catalog::admin::CatalogAdmin;
 use rustdrive_postgres::shard_probe::{AnyShardProbe, CatalogProbe, ShardHealth, ShardProbe};
-use rustdrive_postgres::{Database, DbSettings, PgSearchIndex, PgUnitOfWork};
+use rustdrive_postgres::{Database, DbSettings, PgSearchIndex, PgUnitOfWork, ShardIdentity};
 use secrecy::ExposeSecret;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 use crate::config::{Config, ShardConnection};
 
 /// Shards migrated at once by `rustdrive migrate`.
 const PARALLEL_MIGRATIONS: usize = 4;
+
+/// What every shard database of a node must claim to be (phase 8, decision T13): the shard ID
+/// it is configured as and, once the catalog knows it, the installation ID that
+/// `rustdrive admin catalog init` settled ([`expected_identity`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectedIdentity {
+    /// Nothing is checked: a single database whose catalog has no installation yet (an
+    /// installation upgraded from phase 7 before `catalog init`), or whose catalog could not
+    /// be read at startup. Its one shard cannot be mistaken for another of the node's.
+    Unchecked,
+    /// Each database must claim the shard ID it is configured as, and the installation when
+    /// one is given.
+    Claimed(Option<Uuid>),
+}
+
+impl ExpectedIdentity {
+    /// The identity shard `shard`'s pools check, if any.
+    pub fn of(self, shard: &ShardId) -> Option<ShardIdentity> {
+        match self {
+            Self::Unchecked => None,
+            Self::Claimed(installation) => Some(ShardIdentity {
+                shard: shard.clone(),
+                installation,
+            }),
+        }
+    }
+}
 
 /// A shard this node serves: its settings, its pools and what the node knows of its health.
 #[derive(Debug, Clone)]
@@ -31,12 +64,39 @@ pub struct ServedShard {
     pub conn: ShardConnection,
     pub db: Database,
     pub health: Arc<ShardHealth>,
+    /// What every pool on the shard's database checks at connect (`None`: unchecked).
+    pub identity: Option<ShardIdentity>,
 }
 
 impl ServedShard {
     pub fn id(&self) -> &ShardId {
         &self.conn.id
     }
+
+    /// Another lazy pool on this shard's database (`url` is its `url` or `audit_url`), with
+    /// the shard's identity check and its `shard` label.
+    pub fn connect(&self, url: &str, max_connections: u32) -> anyhow::Result<Database> {
+        shard_pool(self.id(), url, max_connections, self.identity.as_ref())
+    }
+}
+
+/// A lazy pool on shard `id`'s database at `url`, labelled `id`: checked against `identity`
+/// at every connect when one is given.
+fn shard_pool(
+    id: &ShardId,
+    url: &str,
+    max_connections: u32,
+    identity: Option<&ShardIdentity>,
+) -> anyhow::Result<Database> {
+    let settings = DbSettings {
+        url: url.to_owned(),
+        max_connections,
+    };
+    let db = match identity {
+        Some(identity) => Database::connect_shard_lazy(&settings, identity.clone())?,
+        None => Database::connect_lazy(&settings)?,
+    };
+    Ok(db.labelled(id.clone()))
 }
 
 /// Every configured shard, by ID, and the catalog: the process's one catalog pool, which
@@ -49,19 +109,29 @@ pub struct NodeShards {
 }
 
 impl NodeShards {
-    /// Lazy pools for every shard (each with its replica) and the catalog. Nothing connects
-    /// yet: readiness reports what is unreachable.
-    pub fn open(config: &Config) -> anyhow::Result<Self> {
+    /// Lazy pools for every shard (each with its replica, checked against `expected`) and the
+    /// catalog. Nothing connects yet: readiness reports what is unreachable. The runtime reads
+    /// `expected` from its catalog pool first ([`expected_identity`], [`NodeShards::over`]).
+    #[cfg(test)]
+    pub fn open(config: &Config, expected: ExpectedIdentity) -> anyhow::Result<Self> {
+        Self::over(config, catalog(config)?, expected)
+    }
+
+    /// [`NodeShards::open`] over the catalog pool `catalog` (which [`expected_identity`] read).
+    pub fn over(
+        config: &Config,
+        catalog: CatalogDb,
+        expected: ExpectedIdentity,
+    ) -> anyhow::Result<Self> {
         let shards = config
             .database
             .shard_connections()?
             .into_values()
-            .map(open_shard)
+            .map(|conn| open_shard(conn, expected))
             .collect::<anyhow::Result<Vec<_>>>()?;
         if shards.is_empty() {
             bail!("database.url is not set");
         }
-        let catalog = catalog(config)?;
         Ok(Self { shards, catalog })
     }
 
@@ -124,20 +194,12 @@ impl NodeShards {
         probes
     }
 
-    /// Refuses to start when every shard is behind the binary's schema, unless told to migrate.
-    /// A shard that is behind while others are current only warns: it stays unavailable (its
-    /// tenants get `shard_unavailable`) until it is migrated. An unreachable shard does not
-    /// stop startup: readiness reports it and re-checks its schema once it is back.
-    pub async fn check_schema(
-        &self,
-        config: &Config,
-        migrate_on_start: bool,
-    ) -> anyhow::Result<()> {
-        if migrate_on_start {
-            let outcomes = migrate_all(config).await;
-            log_outcomes(&outcomes);
-            return ensure_migrated(&outcomes);
-        }
+    /// Refuses to start when every shard is behind the binary's schema (`serve --migrate`
+    /// migrates first: [`migrate_on_start`]). A shard that is behind while others are current
+    /// only warns: it stays unavailable (its tenants get `shard_unavailable`) until it is
+    /// migrated. Neither an unreachable shard nor one that is not the configured shard stops
+    /// startup: readiness reports it and checks it again until it is usable.
+    pub async fn check_schema(&self) -> anyhow::Result<()> {
         let mut behind = Vec::new();
         for shard in &self.shards {
             match shard.db.status().await {
@@ -147,7 +209,13 @@ impl NodeShards {
                     behind.push((shard.id(), status.pending));
                 }
                 Ok(_) => shard.health.record_check(true),
-                Err(err) => warn_unreachable(shard.id(), &err),
+                Err(err) => match shard.db.identity_mismatch() {
+                    Some(mismatch) => {
+                        shard.health.record_check(false);
+                        warn_mismatch(shard.id(), &mismatch);
+                    }
+                    None => warn_unreachable(shard.id(), &err),
+                },
             }
         }
         if !behind.is_empty() && behind.len() == self.shards.len() {
@@ -193,25 +261,113 @@ fn warn_behind(shard: &ShardId, pending: &[i64]) {
     );
 }
 
-fn open_shard(conn: ShardConnection) -> anyhow::Result<ServedShard> {
-    let db = Database::connect_lazy(&DbSettings {
-        url: conn.url.expose_secret().to_owned(),
-        max_connections: conn.max_connections,
-    })?
-    .labelled(conn.id.clone());
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 0"
+)]
+fn warn_mismatch(shard: &ShardId, mismatch: &str) {
+    tracing::error!(%shard, %mismatch, "shard database is not the configured shard; not routed to");
+}
+
+fn open_shard(conn: ShardConnection, expected: ExpectedIdentity) -> anyhow::Result<ServedShard> {
+    let identity = expected.of(&conn.id);
+    let url = conn.url.expose_secret();
+    let db = shard_pool(&conn.id, url, conn.max_connections, identity.as_ref())?;
     let db = super::replica::attach(db, &conn)?;
     let health = ShardHealth::new(conn.id.clone());
-    Ok(ServedShard { conn, db, health })
+    Ok(ServedShard {
+        conn,
+        db,
+        health,
+        identity,
+    })
 }
 
 /// The first shard's pool (`database.*`, or the first `database.shards.<id>.*` in the shard
-/// form) with its replica: the admin commands that are not per shard yet.
+/// form) with its replica: the admin commands that are not per shard yet. Its identity is not
+/// checked: an operator command runs against the database it is given.
 pub fn database(config: &Config) -> anyhow::Result<Database> {
     let shard = config
         .database
         .served_shard()
         .ok_or_else(|| anyhow!("database.url is not set"))?;
-    Ok(open_shard(shard)?.db)
+    Ok(open_shard(shard, ExpectedIdentity::Unchecked)?.db)
+}
+
+/// What the node's shard databases must claim (T13), read once at startup from the catalog's
+/// installation ID:
+///
+/// - the catalog knows the installation (`rustdrive admin catalog init` ran): each database
+///   must be the shard it is configured as, of that installation;
+/// - several shards, and the catalog has no installation or cannot be read: each database
+///   must still be the shard it is configured as (of any installation), so a URL pointing at
+///   another shard's database, or at one that claimed nothing, is never routed to;
+/// - one shard, and the catalog has no installation or cannot be read: nothing is checked, so
+///   a single database upgraded from phase 7 keeps serving before `catalog init` (step 1 of
+///   the phase-8 migration plan). Nodes started before `catalog init` check once restarted.
+pub async fn expected_identity(config: &Config, catalog: &CatalogDb) -> ExpectedIdentity {
+    let several = config
+        .database
+        .shard_connections()
+        .is_ok_and(|shards| shards.len() > 1);
+    let installation = CatalogAdmin::new(catalog).installation_id().await;
+    let expected = identity_policy(&installation, several);
+    match (&installation, expected) {
+        (Ok(Some(_)), _) => {}
+        (Ok(None), expected) => warn_no_installation(expected),
+        (Err(err), expected) => warn_catalog_unread(expected, err),
+    }
+    expected
+}
+
+/// [`expected_identity`]'s rule over what the catalog answered.
+fn identity_policy(
+    installation: &Result<Option<Uuid>, AppError>,
+    several: bool,
+) -> ExpectedIdentity {
+    match installation {
+        Ok(Some(id)) => ExpectedIdentity::Claimed(Some(*id)),
+        _ if several => ExpectedIdentity::Claimed(None),
+        _ => ExpectedIdentity::Unchecked,
+    }
+}
+
+fn what_is_checked(expected: ExpectedIdentity) -> &'static str {
+    match expected {
+        ExpectedIdentity::Unchecked => "shard identity not checked",
+        ExpectedIdentity::Claimed(_) => "only shard IDs are checked",
+    }
+}
+
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 0"
+)]
+fn warn_no_installation(expected: ExpectedIdentity) {
+    tracing::warn!(
+        "the catalog has no installation ID yet ({}); run `rustdrive admin catalog init`",
+        what_is_checked(expected)
+    );
+}
+
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 0"
+)]
+fn warn_catalog_unread(expected: ExpectedIdentity, err: &AppError) {
+    tracing::warn!(
+        error = ?err,
+        "cannot read the installation ID from the catalog at startup ({})",
+        what_is_checked(expected)
+    );
+}
+
+/// `serve --migrate`: migrates the catalog and every shard as `rustdrive migrate` does, and
+/// refuses to start when one fails.
+pub async fn migrate_on_start(config: &Config) -> anyhow::Result<()> {
+    let outcomes = migrate_all(config).await;
+    log_outcomes(&outcomes);
+    ensure_migrated(&outcomes)
 }
 
 /// The catalog's pool: `database.catalog.url`, else shard `s0`'s database (the first shard's
@@ -414,7 +570,7 @@ mod tests {
     async fn a_single_database_is_one_shard_probed_as_database() {
         let mut config = Config::default();
         config.database.url = Some(SecretString::from("postgres://u:p@127.0.0.1:1/db"));
-        let shards = NodeShards::open(&config).unwrap();
+        let shards = NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap();
         assert_eq!(shards.shards().len(), 1);
         assert_eq!(shards.first().id().as_str(), "s0");
         assert!(
@@ -426,7 +582,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_shards_are_probed_each_and_gated_by_catalog_and_any_shard() {
-        let shards = NodeShards::open(&two_shards()).unwrap();
+        let shards = NodeShards::open(&two_shards(), ExpectedIdentity::Unchecked).unwrap();
         let ids: Vec<&str> = shards.shards().iter().map(|s| s.id().as_str()).collect();
         assert_eq!(ids, ["s0", "s1"]);
         assert!(shards.catalog().is_some());
@@ -444,7 +600,7 @@ mod tests {
     #[tokio::test]
     async fn a_worker_runs_the_shards_it_is_given_or_all() {
         let mut config = two_shards();
-        let shards = NodeShards::open(&config).unwrap();
+        let shards = NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap();
         assert_eq!(shards.for_worker(&config).len(), 2);
         config.worker.shards = vec!["s1".into()];
         let served: Vec<&str> = shards
@@ -460,9 +616,48 @@ mod tests {
         let mut config = two_shards();
         let s0 = config.database.shards.get_mut("s0").unwrap();
         s0.replica_url = Some(SecretString::from("postgres://r:p@127.0.0.1:1/zero"));
-        let shards = NodeShards::open(&config).unwrap();
+        let shards = NodeShards::open(&config, ExpectedIdentity::Unchecked).unwrap();
         assert!(shards.shards()[0].db.replica().is_some());
         assert!(shards.shards()[1].db.replica().is_none());
+    }
+
+    /// T13: every shard pool checks the identity it is configured as, with the installation
+    /// the catalog names; the pool keeps its `shard` label.
+    #[tokio::test]
+    async fn each_shard_pool_checks_its_configured_identity() {
+        let installation = Uuid::from_u128(7);
+        let expected = ExpectedIdentity::Claimed(Some(installation));
+        let shards = NodeShards::open(&two_shards(), expected).unwrap();
+        for shard in shards.shards() {
+            let identity = shard.db.expected_identity().expect("checked");
+            assert_eq!(identity.shard, *shard.id());
+            assert_eq!(identity.installation, Some(installation));
+            assert_eq!(shard.db.shard(), shard.id(), "labelled");
+            assert_eq!(shard.identity.as_ref(), Some(identity));
+        }
+        let unchecked = NodeShards::open(&two_shards(), ExpectedIdentity::Unchecked).unwrap();
+        assert!(unchecked.first().db.expected_identity().is_none());
+        assert_eq!(unchecked.shards()[1].db.shard().as_str(), "s1");
+    }
+
+    /// T13 and the phase-7 upgrade path: the catalog's installation is checked when it has
+    /// one; without it (never initialized, or unreadable) a node with several shards still
+    /// checks shard IDs, and a single database is not checked at all.
+    #[test]
+    fn the_identity_policy_follows_the_catalogs_installation() {
+        let id = Uuid::from_u128(9);
+        let unread = || Err(AppError::unavailable("catalog down"));
+        let cases = [
+            (Ok(Some(id)), false, ExpectedIdentity::Claimed(Some(id))),
+            (Ok(Some(id)), true, ExpectedIdentity::Claimed(Some(id))),
+            (Ok(None), true, ExpectedIdentity::Claimed(None)),
+            (unread(), true, ExpectedIdentity::Claimed(None)),
+            (Ok(None), false, ExpectedIdentity::Unchecked),
+            (unread(), false, ExpectedIdentity::Unchecked),
+        ];
+        for (installation, several, want) in cases {
+            assert_eq!(identity_policy(&installation, several), want, "{several}");
+        }
     }
 
     #[test]

@@ -21,9 +21,10 @@ use rustdrive_application::usecases::upload::UploadExpiry;
 // Phase 4a.
 use rustdrive_application::usecases::dav_locks::LockSweep;
 use rustdrive_application::usecases::s3_multipart::MultipartExpiry;
-use rustdrive_postgres::{Database, DbSettings, PgSingletonLock};
+use rustdrive_postgres::{Database, PgSingletonLock};
 use secrecy::ExposeSecret;
 
+use super::postgres::ServedShard;
 use crate::admin;
 use crate::config::{Config, JobsConfig, ShardConnection};
 use crate::worker::LoopSettings;
@@ -150,26 +151,23 @@ pub const LOCK_HEADROOM: usize = 2;
 /// request's connection, and job slots never delay a takeover. The locks live in the shard's
 /// database, so each shard elects its own holders under the same names (phase 8, T11).
 /// Refuses a pool too small to lead all `singletons` at once plus [`LOCK_HEADROOM`]: a starved
-/// lock shows only as tick warnings. Returns the pool too, for its metrics.
+/// lock shows only as tick warnings. Returns the pool too, for its metrics. The pool checks the
+/// shard's identity like its request pool (T13): no lock is taken in another shard's database.
 pub fn singleton_lock(
     config: &Config,
-    shard: &ShardConnection,
+    shard: &ServedShard,
     singletons: usize,
 ) -> anyhow::Result<(Arc<dyn SingletonLock>, Database)> {
-    let size = shard.lock_connections;
+    let size = shard.conn.lock_connections;
     let needed = singletons + LOCK_HEADROOM;
     if usize::try_from(size).is_ok_and(|size| size < needed) {
-        let key = shard_key(config, shard, "lock_connections");
+        let key = shard_key(config, &shard.conn, "lock_connections");
         anyhow::bail!(
             "{key} = {size} is below the {singletons} registered singletons plus \
              {LOCK_HEADROOM}; set it to at least {needed}"
         );
     }
-    let pool = Database::connect_lazy(&DbSettings {
-        url: shard.url.expose_secret().to_owned(),
-        max_connections: size,
-    })?
-    .labelled(shard.id.clone());
+    let pool = shard.connect(shard.conn.url.expose_secret(), size)?;
     let lock = Arc::new(PgSingletonLock::with_pool(pool.pool().clone()));
     Ok((lock, pool))
 }
@@ -204,6 +202,7 @@ fn worker_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wiring::postgres::{ExpectedIdentity, NodeShards};
     use rustdrive_application::usecases::virus_scan::QuarantineSweep;
 
     /// A worker's config: the worker role needs the `blob.*` settings (upload expiry cleans
@@ -336,14 +335,12 @@ mod tests {
         }
     }
 
-    /// Each shard of `config`, by ID.
-    fn shards(config: &Config) -> Vec<ShardConnection> {
-        config
-            .database
-            .shard_connections()
+    /// Each shard of `config`, by ID, with pools checking `expected`.
+    fn shards(config: &Config, expected: ExpectedIdentity) -> Vec<ServedShard> {
+        NodeShards::open(config, expected)
             .unwrap()
-            .into_values()
-            .collect()
+            .shards()
+            .to_vec()
     }
 
     /// A lock pool smaller than the registered singletons would leave some of them starved
@@ -353,7 +350,7 @@ mod tests {
         let mut config = worker_config();
         config.database.url = Some("postgres://127.0.0.1:1/unused".to_owned().into());
         config.database.lock_connections = 18;
-        let shard = &shards(&config)[0];
+        let shard = &shards(&config, ExpectedIdentity::Unchecked)[0];
         let err = singleton_lock(&config, shard, 17)
             .err()
             .unwrap()
@@ -378,14 +375,19 @@ mod tests {
             };
             config.database.shards.insert(id.into(), shard);
         }
-        let [s0, s1] = <[ShardConnection; 2]>::try_from(shards(&config)).unwrap();
+        let expected = ExpectedIdentity::Claimed(Some(uuid::Uuid::from_u128(7)));
+        let [s0, s1] = <[ServedShard; 2]>::try_from(shards(&config, expected)).unwrap();
         let err = singleton_lock(&config, &s0, 4).err().unwrap().to_string();
         assert!(
             err.contains("database.shards.s0.lock_connections = 5"),
             "{err}"
         );
         singleton_lock(&config, &s0, 3).unwrap();
-        singleton_lock(&config, &s1, 4).unwrap();
+        let (_, pool) = singleton_lock(&config, &s1, 4).unwrap();
+        // The lock pool checks the shard's identity like its request pool (T13).
+        assert_eq!(pool.shard().as_str(), "s1");
+        assert_eq!(pool.expected_identity(), expected.of(s1.id()).as_ref());
+        assert!(pool.expected_identity().is_some());
     }
 
     /// Phase 8 (W2-RESIDENCY): the residency sweep (`postgres/tests/residency_sweep.rs`) runs

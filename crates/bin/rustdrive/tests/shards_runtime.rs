@@ -3,9 +3,12 @@
 //!
 //! Two databases on the test server are shards `s0` and `s1`; the catalog lives in `s0`'s
 //! database (schema `rustdrive_catalog`). Tenants are provisioned by single-shard nodes on each
-//! database and then placed in the catalog by hand, as provisioning through the catalog is
-//! another stream's.
+//! database, then `rustdrive admin catalog init` writes each shard's identity, registers both
+//! and places each tenant on the shard that holds it, as an operator upgrading would.
 //!
+//! - A shard URL that points at another shard's database (task 3.2, T13): the node reports
+//!   `shard:s1` degraded, logs both identities, never routes a tenant of `s1` there, and serves
+//!   it once the URL is right. PostgreSQL only: the nodes have no object store.
 //! - `rustdrive migrate` reports the catalog and each shard, and applies nothing the second time.
 //! - Workers elect one holder per singleton per shard, in each shard's own `pg_locks`; killing
 //!   the holder of `s0`'s `trash.purge` moves only `s0`'s lock, within 30 s.
@@ -20,8 +23,8 @@
 //!   (`deploy/compose.replica.yaml`, the read-replica workflow).
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (Postgres whose role may create databases, and `psql`)
-//! and `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3 store with the dev credentials); skipped when
-//! either is unset. Each test drops its databases.
+//! and, except for the identity test, `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3 store with the
+//! dev credentials); skipped when either is unset. Each test drops its databases.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 mod support;
@@ -155,14 +158,21 @@ impl Shards {
     }
 
     /// Migrates both shards, provisions `orgs[0]` on `s0` and `orgs[1]` on `s1` (as `subject`)
-    /// through single-shard nodes, and places both in the catalog.
+    /// through single-shard nodes, and places both in the catalog (`catalog init`).
     async fn place(&mut self, orgs: [&str; 2], subject: &str) {
         let migrate = self.cluster.run(&["migrate"]);
         assert!(migrate.status.success(), "{migrate:?}");
         for (url, org) in [(self.s0.clone(), orgs[0]), (self.s1.clone(), orgs[1])] {
             self.provision_alone(&url, org, subject).await;
         }
-        self.place_all();
+        self.init_catalog();
+    }
+
+    /// `rustdrive admin catalog init` over both shards: writes each shard's identity (which
+    /// every node's shard pools check), registers both and places each shard's tenants on it.
+    fn init_catalog(&self) {
+        let init = self.cluster.run(&["admin", "catalog", "init"]);
+        assert!(init.status.success(), "{init:?}");
     }
 
     /// Provisions `org` on the database at `url` with a node that serves it alone.
@@ -185,32 +195,6 @@ impl Shards {
         cluster.set("RUSTDRIVE_DATABASE__SHARDS__S1__URL", &self.s1);
     }
 
-    /// Registers both shards in the catalog and places each shard's tenants on it.
-    fn place_all(&self) {
-        psql(
-            &self.s0,
-            "INSERT INTO rustdrive_catalog.shards (id) VALUES ('s0'), ('s1')",
-        );
-        for (shard, url) in [("s0", &self.s0), ("s1", &self.s1)] {
-            let rows = psql(
-                url,
-                "SELECT id || '|' || org_id || '|' || short_id FROM tenants",
-            );
-            for row in rows.lines() {
-                let [id, org, short]: [&str; 3] =
-                    row.split('|').collect::<Vec<_>>().try_into().unwrap();
-                psql(
-                    &self.s0,
-                    &format!(
-                        "INSERT INTO rustdrive_catalog.tenant_placements \
-                         (tenant_id, org_id, short_id, shard_id, state) \
-                         VALUES ('{id}', '{org}', '{short}', '{shard}', 'active')"
-                    ),
-                );
-            }
-        }
-    }
-
     fn token(&self, org: &str) -> String {
         self.token_of(USER, org)
     }
@@ -226,20 +210,25 @@ impl Shards {
     }
 
     async fn drives_as(&self, node: &Node, token: &str) -> Result<usize, (u16, String)> {
-        let response = reqwest::Client::new()
-            .get(format!("{}/v1/drives", node.url()))
-            .bearer_auth(token)
-            .send()
-            .await
-            .unwrap();
-        let status = response.status().as_u16();
-        let body = response.text().await.unwrap();
-        if status != 200 {
-            return Err((status, body));
-        }
-        let body: Value = serde_json::from_str(&body).unwrap();
-        Ok(body["drives"].as_array().map_or(0, Vec::len))
+        list_drives(node, token).await
     }
+}
+
+/// `GET /v1/drives` with `token`: the number of drives, or the status and body.
+async fn list_drives(node: &Node, token: &str) -> Result<usize, (u16, String)> {
+    let response = reqwest::Client::new()
+        .get(format!("{}/v1/drives", node.url()))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap();
+    if status != 200 {
+        return Err((status, body));
+    }
+    let body: Value = serde_json::from_str(&body).unwrap();
+    Ok(body["drives"].as_array().map_or(0, Vec::len))
 }
 
 /// Task 4.5: three results the first time, nothing applied the second.
@@ -282,6 +271,7 @@ async fn each_shard_elects_its_own_holders_and_a_killed_holder_moves_only_its_sh
     };
     let migrate = shards.cluster.run(&["migrate"]);
     assert!(migrate.status.success(), "{migrate:?}");
+    shards.init_catalog();
     shards
         .cluster
         .set("RUSTDRIVE_JOBS__POLL_INTERVAL_MS", "200");
@@ -329,6 +319,9 @@ async fn a_shard_that_is_down_leaves_the_other_shards_runtime_ticking() {
     let Some(mut shards) = Shards::new(dir.path()).await else {
         return;
     };
+    let migrate = shards.cluster.run(&["migrate"]);
+    assert!(migrate.status.success(), "{migrate:?}");
+    shards.init_catalog();
     let dead = format!(
         "postgres://rustdrive:rustdrive@127.0.0.1:{}/none",
         support::node::free_port()
@@ -392,6 +385,76 @@ async fn an_unreachable_catalog_makes_the_node_unready() {
     let node = shards.cluster.spawn("api", &[]);
     let body = node.readiness(503, Duration::from_secs(30)).await;
     assert!(failing(&body).contains(&"catalog".to_owned()), "{body}");
+}
+
+/// Task 3.2 (T13), PostgreSQL only: shard `s1`'s URL points at `s0`'s database. The node
+/// stays ready on `s0` and reports `shard:s1` degraded, its log names both identities, and the
+/// organization placed on `s1` gets 503 `shard_unavailable` with nothing created for it in
+/// `s0`'s database; the one on `s0` is served. Pointed at its own database, `s1` serves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shard_url_pointing_at_another_shards_database_is_never_routed_to() {
+    let Ok(admin) = std::env::var("RUSTDRIVE_TEST_DATABASE_URL") else {
+        eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL unset");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
+    let s1_db = TestDatabase::new(&admin);
+    let mut cluster =
+        Cluster::without_object_store(TestDatabase::new(&admin), &issuer.url, dir.path());
+    let s0 = cluster.database_url().to_owned();
+    // An installation of `s0` (its catalog) to which `s1` is added, as an operator would.
+    let init = cluster.run(&["admin", "catalog", "init"]);
+    assert!(init.status.success(), "{init:?}");
+    let url_file = dir.path().join("s1.url");
+    std::fs::write(&url_file, &s1_db.url).unwrap();
+    let url_file = url_file.to_str().unwrap();
+    let add = cluster.run(&["admin", "shard", "add", "s1", "--url-file", url_file]);
+    assert!(add.status.success(), "{add:?}");
+    for (org, shard) in [(ORG_ZERO, "s0"), (ORG_ONE, "s1")] {
+        let place = cluster.run(&["admin", "tenant", "place", "--org", org, "--shard", shard]);
+        assert!(place.status.success(), "{place:?}");
+    }
+    let installation = psql(
+        &s0,
+        "SELECT value FROM rustdrive_catalog.catalog_meta WHERE key = 'installation_id'",
+    );
+    cluster.unset("RUSTDRIVE_DATABASE__URL");
+    cluster.set("RUSTDRIVE_DATABASE__SHARDS__S0__URL", &s0);
+    cluster.set("RUSTDRIVE_DATABASE__SHARDS__S1__URL", &s0);
+    let token = |org: &str| issuer.member_token(USER, org, Duration::from_secs(600));
+
+    let log = dir.path().join("crossed.log");
+    let node = cluster.spawn_logged("api", &[], &log);
+    // Without an object store `blob_store` fails readiness, which says nothing about shards.
+    let body = node.readiness(503, Duration::from_secs(30)).await;
+    assert_eq!(failing(&body), ["blob_store"], "{body}");
+    assert_eq!(degraded(&body), ["shard:s1"], "{body}");
+    let (status, body) = list_drives(&node, &token(ORG_ONE)).await.unwrap_err();
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("shard_unavailable"), "{body}");
+    assert_eq!(list_drives(&node, &token(ORG_ZERO)).await, Ok(1));
+    let created = format!("SELECT count(*) FROM tenants WHERE org_id = '{ORG_ONE}'");
+    assert_eq!(
+        psql(&s0, &created),
+        "0",
+        "nothing of s1's tenant in s0's database"
+    );
+    drop(node);
+    let logged = std::fs::read_to_string(&log).unwrap();
+    let mismatch = format!(
+        "expected shard s1 of installation {installation}, found shard s0 of installation \
+         {installation}"
+    );
+    assert!(logged.contains(&mismatch), "{logged}");
+
+    cluster.set("RUSTDRIVE_DATABASE__SHARDS__S1__URL", &s1_db.url);
+    let node = cluster.spawn("api", &[]);
+    let body = node.readiness(503, Duration::from_secs(30)).await;
+    assert!(degraded(&body).is_empty(), "{body}");
+    assert_eq!(list_drives(&node, &token(ORG_ONE)).await, Ok(1));
+    assert_eq!(psql(&s1_db.url, &created), "1");
+    assert_eq!(psql(&s0, &created), "0");
 }
 
 /// Task 4.3: both tenants are served by one node, each on its shard, and a tenant's change

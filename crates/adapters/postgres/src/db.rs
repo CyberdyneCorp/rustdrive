@@ -144,7 +144,12 @@ impl IdentityCheck {
     }
 
     /// Checks `conn` and remembers the outcome. A query error is passed on and changes nothing.
-    async fn verify(&self, conn: &mut PgConnection) -> Result<Result<(), String>, sqlx::Error> {
+    /// The readiness probe of a shard (`shard_probe`) checks its own connection with it, so a
+    /// probe that finds the right identity again clears a recorded mismatch.
+    pub(crate) async fn verify(
+        &self,
+        conn: &mut PgConnection,
+    ) -> Result<Result<(), String>, sqlx::Error> {
         let found = read_identity(conn).await?;
         let outcome = if found.matches(&self.expected) {
             Ok(())
@@ -309,6 +314,17 @@ impl Database {
     /// The identity check, for the unit of work's fail-fast ([`refusal`]).
     pub(crate) fn identity_check(&self) -> Option<Arc<IdentityCheck>> {
         self.identity.clone()
+    }
+
+    /// The identity this pool checks, when it checks one ([`Database::connect_shard_lazy`]).
+    pub fn expected_identity(&self) -> Option<&ShardIdentity> {
+        self.identity.as_deref().map(|check| &check.expected)
+    }
+
+    /// The mismatch the pool's identity check last found, naming the expected and the found
+    /// identity; `None` while the database is the configured shard or nothing was checked.
+    pub fn identity_mismatch(&self) -> Option<String> {
+        self.identity.as_deref().and_then(IdentityCheck::refused)
     }
 
     /// Sets `rustdrive_db_pool_connections{pool,state,shard}` for this pool, named `pool`
