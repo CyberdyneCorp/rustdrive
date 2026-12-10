@@ -136,12 +136,19 @@ class CheckDashboardsTest(unittest.TestCase):
         self.assert_error(
             uses_shard('max(rustdrive_db_pool_connections{shard="$shard"})', shard), 'only as shard=~"$shard"'
         )
+        self.assert_error(
+            uses_shard('max(rustdrive_db_pool_connections{shard="${shard:regex}"})', shard), 'only as shard=~"$shard"'
+        )
+        # Variables whose names only start with `shard` are not the shard variable.
+        for other in ('max(x{shard=~"$shards"})', 'max(x{shard_id="$shard_id"})', 'max(x{s=~"${shards}"})'):
+            self.assertEqual(self.errors_for(uses_shard(other, None)), [], other)
 
     def test_sample_expr_replaces_variables(self):
         self.assertEqual(
             sample_expr('rate(x{role=~"$role", node=~"${node}"}[$__rate_interval])'),
             'rate(x{role=~".*", node=~".*"}[5m])',
         )
+        self.assertEqual(sample_expr('x{shard=~"${shard:regex}"}'), 'x{shard=~".*"}')
 
     @unittest.skipUnless(PROMTOOL, "promtool not installed (scripts/fetch_ops_tools.sh promtool)")
     def test_promql_syntax_error_fails(self):

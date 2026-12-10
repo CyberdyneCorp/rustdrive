@@ -500,7 +500,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "count(min by (instance) (rustdrive_ready{shard=~\"$shard\"}) == 0) or vector(0)",
+          "expr": "count(min by (instance) (rustdrive_ready) == 0) or vector(0)",
           "legendFormat": "not ready",
           "refId": "A"
         }
@@ -523,7 +523,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Dependency checks that fail, per node; /readyz answers 503 naming them while any fails.",
+      "description": "Dependency checks that fail, per node; /readyz answers 503 naming them while any fails. Not filtered by shard: node-level dependencies have no shard label.",
       "fieldConfig": {
         "defaults": {
           "unit": "short"
@@ -545,7 +545,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "rustdrive_ready{shard=~\"$shard\"} == 0",
+          "expr": "rustdrive_ready == 0",
           "legendFormat": "{{instance}} {{shard}} {{dependency}}",
           "refId": "A"
         }

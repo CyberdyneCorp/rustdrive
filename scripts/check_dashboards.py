@@ -36,8 +36,10 @@ DATASOURCE = "${datasource}"
 GRID_COLUMNS = 24
 # Grafana variables in queries: interval macros become a duration, anything else a regex.
 INTERVAL_MACRO = re.compile(r"\$__(rate_)?interval|\$__range")
-VARIABLE = re.compile(r"\$\{?[A-Za-z_][A-Za-z0-9_]*\}?")
-SHARD_USE = re.compile(r"\$\{?shard\}?")
+# `$name`, `${name}` or `${name:format}` (Grafana's format options).
+VARIABLE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::[a-z]+)?\})")
+# The `shard` variable in any form; not `$shards` or `$shard_id`.
+SHARD_USE = re.compile(r"\$(?:shard\b|\{shard(?::[a-z]+)?\})")
 SHARD_FILTER = 'shard=~"$shard"'
 
 
