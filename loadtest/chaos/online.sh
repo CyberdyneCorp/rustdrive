@@ -18,6 +18,10 @@
 CHAOS_S0_POD=${CHAOS_S0_POD:-postgres-0}
 CHAOS_S1_POD=${CHAOS_S1_POD:-postgres-s1-0}
 CHAOS_CATALOG_DB=${CHAOS_CATALOG_DB:-rustdrive_catalog}
+# The catalog's tables live in this schema of its database (migrations-catalog/1150_catalog.sql);
+# every psql here runs with it on its search_path (PGOPTIONS), before the default schema.
+CHAOS_CATALOG_SCHEMA=${CHAOS_CATALOG_SCHEMA:-rustdrive_catalog}
+PG_OPTIONS="-c search_path=$CHAOS_CATALOG_SCHEMA,public"
 # The online steps a mover can die in (design.md, "Testing"), in order.
 # shellcheck disable=SC2034 # read by the scripts sourcing this file
 ONLINE_STEPS="preparing syncing catching_up quiescing fencing draining final_sync verifying cutting_over post_verifying"
@@ -47,7 +51,7 @@ other_shard() {
 psql_in() {
   local pod=$1 db=$2
   shift 2
-  kc exec -i "$pod" -c postgres -- psql -XqtA -F $'\t' -v ON_ERROR_STOP=1 -U rustdrive -d "$db" "$@"
+  kc exec -i "$pod" -c postgres -- env PGOPTIONS="$PG_OPTIONS" psql -XqtA -F $'\t' -v ON_ERROR_STOP=1 -U rustdrive -d "$db" "$@"
 }
 
 catalog_sql() {
@@ -180,7 +184,7 @@ exit 1'
 
 # watch_query QUERY SECONDS REGEX: polls the catalog with QUERY every 50 ms (WATCH_SCRIPT).
 watch_query() {
-  kc exec "$CHAOS_S0_POD" -c postgres -- sh -c "$WATCH_SCRIPT" sh "$1" "$CHAOS_CATALOG_DB" "$2" "$3"
+  kc exec "$CHAOS_S0_POD" -c postgres -- env PGOPTIONS="$PG_OPTIONS" sh -c "$WATCH_SCRIPT" sh "$1" "$CHAOS_CATALOG_DB" "$2" "$3"
 }
 
 # watch_move ID SECONDS REGEX: polls move ID's catalog row every 50 ms for up to SECONDS and
@@ -221,7 +225,7 @@ hold_move() {
   # shellcheck disable=SC2086 # one quoted SQL literal per step
   steps=$(printf "'%s'," $2)
   rm -f "$fifo" "$out" && mkfifo "$fifo"
-  kc exec -i "$CHAOS_S0_POD" -c postgres -- psql -XqtA -F $'\t' -U rustdrive \
+  kc exec -i "$CHAOS_S0_POD" -c postgres -- env PGOPTIONS="$PG_OPTIONS" psql -XqtA -F $'\t' -U rustdrive \
     -d "$CHAOS_CATALOG_DB" < "$fifo" > "$out" 2>&1 &
   HOLD_PID=$!
   exec 7> "$fifo"
