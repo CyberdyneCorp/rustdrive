@@ -215,8 +215,6 @@ pub const MANIFEST: &[Entry] = &[
     entry("tenant_residency", Rule::None, Purge::Never),
     entry("webhook_dispatch_state", Rule::None, Purge::Never),
     entry("schema_meta", Rule::None, Purge::Never),
-    entry("rate_limits", Rule::None, Purge::Never),
-    entry("ipfs_worker_heartbeats", Rule::None, Purge::Never),
     // Phase 9: a shard's own record of its online moves (1200, 1202), and the final-position
     // markers (1205), which a move publishes but never copies or verifies; the teardown
     // deletes a move's rows of all three.

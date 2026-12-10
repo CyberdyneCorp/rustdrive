@@ -6,8 +6,8 @@
 //! nodes need IPFS Cluster, whose pin set is replicated. The database clock times both the
 //! beat and the check, so clock skew between nodes does not matter. The table is
 //! installation-wide (no tenant) and holds no secret, so it lives in the catalog (phase 8
-//! decision T3, catalog migration 1152, with the definition of the shard's 0900, which stays
-//! unused until phase 9 drops it): workers of every shard count together.
+//! decision T3, catalog migration 1152, with the definition of the shard's 0900, which shard
+//! migration 1210 drops in phase 9): workers of every shard count together.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};

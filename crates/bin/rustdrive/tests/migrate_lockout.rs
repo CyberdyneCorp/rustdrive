@@ -43,8 +43,8 @@ use uuid::Uuid;
 
 const BIN: &str = env!("CARGO_BIN_EXE_rustdrive");
 
-/// Undoes migration 1206 (two indexes and replica identities), the newest of the shard's,
-/// so the shard has a migration pending that applies again cleanly.
+/// Undoes migration 1206 (two indexes and replica identities), so the shard has a migration
+/// pending that applies again cleanly.
 const UNDO_1206: &str = "
     ALTER TABLE access_keys REPLICA IDENTITY DEFAULT;
     ALTER TABLE confirmation_tokens REPLICA IDENTITY DEFAULT;

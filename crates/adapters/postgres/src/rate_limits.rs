@@ -3,7 +3,7 @@
 //!
 //! The keys are client addresses and link IDs, known before (or without) a tenant, so the
 //! windows live in the catalog, which every node of every shard shares. The catalog's table has
-//! the definition of the shard's (0420), which stays unused until phase 9 drops it; the
+//! the definition of the shard's (0420), which shard migration 1210 drops (phase 9, L21); the
 //! queries name the table unqualified and the catalog pool's `search_path` resolves it.
 //!
 //! Each key has one fixed window of `rate.per` holding at most `rate.burst` hits, counted in
