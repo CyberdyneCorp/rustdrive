@@ -269,6 +269,14 @@ impl Database {
         &self.pool
     }
 
+    /// The same pool, its gauges labelled `shard`: a shard served without the identity check
+    /// ([`Database::connect_lazy`]) is still reported under its own ID (T22).
+    #[must_use]
+    pub fn labelled(mut self, shard: ShardId) -> Self {
+        self.shard = shard;
+        self
+    }
+
     /// The shard this database is: the configured one, `s0` without an identity check.
     pub fn shard(&self) -> &ShardId {
         &self.shard

@@ -163,8 +163,8 @@ impl NodeShards {
         Ok(())
     }
 
-    /// Reports the primary pools in `rustdrive_db_pool_connections{pool="primary"}`, summed
-    /// over the shards (the `shard` label is W2-GATE's).
+    /// Reports the primary pools in `rustdrive_db_pool_connections{pool="primary"}`, one series
+    /// per shard.
     pub fn export_pool_metrics(&self) {
         export_pool_metrics(
             self.shards.iter().map(|s| s.db.clone()).collect(),
@@ -197,7 +197,8 @@ fn open_shard(conn: ShardConnection) -> anyhow::Result<ServedShard> {
     let db = Database::connect_lazy(&DbSettings {
         url: conn.url.expose_secret().to_owned(),
         max_connections: conn.max_connections,
-    })?;
+    })?
+    .labelled(conn.id.clone());
     let db = super::replica::attach(db, &conn)?;
     let health = ShardHealth::new(conn.id.clone());
     Ok(ServedShard { conn, db, health })

@@ -168,7 +168,8 @@ pub fn singleton_lock(
     let pool = Database::connect_lazy(&DbSettings {
         url: shard.url.expose_secret().to_owned(),
         max_connections: size,
-    })?;
+    })?
+    .labelled(shard.id.clone());
     let lock = Arc::new(PgSingletonLock::with_pool(pool.pool().clone()));
     Ok((lock, pool))
 }
