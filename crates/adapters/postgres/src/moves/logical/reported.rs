@@ -61,12 +61,12 @@ impl Reported {
     pub fn record(&mut self, m: &ReplicatedMove, p: &ReplicationProgress) {
         let sample = Sample::of(m, p);
         let last = self.moves.get(&m.id).map_or([0; 3], |s| s.errors);
+        // Incremented by 0 too: every kind has a series from the first report, so an alert's
+        // `increase()` sees the first error.
         for ((kind, count), last) in ERROR_KINDS.into_iter().zip(sample.errors).zip(last) {
             let new = count.saturating_sub(last);
-            if new > 0 {
-                metrics::counter!(APPLY_ERRORS, "shard" => sample.shard.clone(), "kind" => kind)
-                    .increment(new);
-            }
+            metrics::counter!(APPLY_ERRORS, "shard" => sample.shard.clone(), "kind" => kind)
+                .increment(new);
         }
         let shard = sample.shard.clone();
         self.moves.insert(m.id, sample);
@@ -176,6 +176,8 @@ mod tests {
                 "rustdrive_tenant_move_sync_tables{state=\"ready\"} 1",
                 "rustdrive_tenant_move_sync_tables{state=\"init\"} 0",
                 "rustdrive_tenant_move_apply_errors_total{shard=\"s0\",kind=\"apply\"} 3",
+                "rustdrive_tenant_move_apply_errors_total{shard=\"s0\",kind=\"sync\"} 0",
+                "rustdrive_tenant_move_apply_errors_total{shard=\"s0\",kind=\"conflict\"} 0",
             ],
         );
         assert!(!text.contains("tenant=") && !text.contains("s9"), "{text}");
