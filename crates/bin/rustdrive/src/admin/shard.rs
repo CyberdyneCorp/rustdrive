@@ -228,6 +228,13 @@ fn render_probe(report: &ProbeReport) -> String {
             "no"
         ));
     }
+    if let Some(wal) = &report.source_wal {
+        lines.push(format!(
+            "{} writes {} bytes of WAL per second",
+            report.from.as_str(),
+            wal.bytes_per_second
+        ));
+    }
     lines.join("\n")
 }
 
@@ -320,8 +327,16 @@ mod tests {
                     ok: false,
                 },
             ],
+            source_wal: Some(rustdrive_application::ports::tenant_replicator::SourceWal {
+                bytes_per_second: 4096,
+                keep_bytes: None,
+            }),
         };
         let text = render_probe(&report);
+        assert!(
+            text.contains("s0 writes 4096 bytes of WAL per second"),
+            "{text}"
+        );
         assert!(
             text.contains("wal_level") && text.contains("replica"),
             "{text}"

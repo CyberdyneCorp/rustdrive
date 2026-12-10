@@ -77,6 +77,11 @@ Before the fence, an online move SHALL compare row counts and content checksums 
 #### Scenario: Mismatch found after cut-over
 - **WHEN** the comparison after cut-over finds a table of tenant A that differs from the source
 - **THEN** an alert SHALL fire, the move's record SHALL name the table, and A's rows on `s0` SHALL be kept past the retention period
+- **AND** a new move of tenant A SHALL be refused (409) until an operator releases the source rows with `rustdrive admin tenant move-release-source`, after which the move finishes and the source rows are purged after the retention
+
+#### Scenario: Comparison after cut-over that cannot finish
+- **WHEN** the comparison after cut-over runs past `move.online.post_verify_timeout_seconds` or the process holding the destination's snapshot stops
+- **THEN** the move's record SHALL say `incomplete` with the reason, and the move SHALL go on to its cleanup
 
 #### Scenario: Audit chain after an online move
 - **WHEN** tenant A has moved online to `s1`
@@ -115,8 +120,12 @@ An operator SHALL be able to abort an online move before cut-over, and any failu
 A migration run SHALL refuse to change the schema of a shard that takes part in an online move, naming the move, unless the operator asks it to abort those moves first. An online move SHALL not start while a migration runs on either shard, and SHALL require both shards to have the same migrations applied.
 
 #### Scenario: Migration during an online move (denied)
-- **WHEN** an operator runs the migration command while tenant A is being moved online from `s0` to `s1`
+- **WHEN** an operator runs the migration command while tenant A is being moved online from `s0` to `s1` and `s1` has a migration pending
 - **THEN** the command SHALL refuse without changing either shard and name A's move
+
+#### Scenario: Migration with nothing to apply during an online move
+- **WHEN** the migration command runs while tenant A is being moved online from `s0` to `s1` and `s0` has no migration pending
+- **THEN** the command SHALL report `s0` as current without changing it
 
 #### Scenario: Migration that aborts the moves first
 - **WHEN** an operator runs the migration command with the option to abort online moves

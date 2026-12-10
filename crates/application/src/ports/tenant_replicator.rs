@@ -203,6 +203,48 @@ pub struct ProbeReport {
     /// The destination shard: [`Prerequisite::DESTINATION`] is checked there.
     pub to: ShardId,
     pub checks: Vec<PrerequisiteCheck>,
+    /// The source's WAL rate and slot limit, for the WAL estimate of `planned` (L10); `None`
+    /// when the probe could not measure them.
+    pub source_wal: Option<SourceWal>,
+}
+
+/// How fast the source writes WAL and how much of it a slot may keep (L10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceWal {
+    /// WAL the source writes per second (the whole server: every tenant's writes count, since
+    /// the move's slot retains all of it).
+    pub bytes_per_second: u64,
+    /// `max_slot_wal_keep_size` in bytes; `None` when unbounded (`-1`).
+    pub keep_bytes: Option<u64>,
+}
+
+impl SourceWal {
+    /// Why a replication running `sync` would retain more WAL than `fraction` of the slot
+    /// limit (L10); `None` when it fits. A slot limit that is unbounded or 0 never fits (the
+    /// probe refuses both anyway).
+    pub fn over_budget(&self, sync: Duration, fraction: f64) -> Option<String> {
+        let retained = u128::from(self.bytes_per_second) * u128::from(sync.as_secs().max(1));
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a share of a byte count, rounded down"
+        )]
+        let allowed = self
+            .keep_bytes
+            .map_or(0, |keep| (keep as f64 * fraction.clamp(0.0, 1.0)) as u128);
+        (retained > allowed).then(|| {
+            format!(
+                "the source writes {} bytes of WAL per second, so a sync estimated at {} s \
+                 would retain {retained} bytes, over move.online.max_retained_wal_fraction \
+                 ({fraction}) of its max_slot_wal_keep_size ({})",
+                self.bytes_per_second,
+                sync.as_secs().max(1),
+                self.keep_bytes
+                    .map_or_else(|| "unbounded".to_owned(), |b| format!("{b} bytes"))
+            )
+        })
+    }
 }
 
 impl ProbeReport {
@@ -588,6 +630,43 @@ mod tests {
     }
 
     #[test]
+    fn the_wal_a_sync_retains_must_fit_the_share_of_the_slot_limit() {
+        let wal = SourceWal {
+            bytes_per_second: 1024,
+            keep_bytes: Some(1024 * 1000),
+        };
+        let fraction = 0.5;
+        assert_eq!(wal.over_budget(Duration::from_secs(500), fraction), None);
+        let reason = wal.over_budget(Duration::from_secs(501), fraction).unwrap();
+        assert!(reason.contains("1024 bytes of WAL per second"), "{reason}");
+        assert!(reason.contains("513024 bytes"), "{reason}");
+        assert!(
+            reason.contains("max_retained_wal_fraction (0.5)"),
+            "{reason}"
+        );
+        assert_eq!(
+            wal.over_budget(Duration::ZERO, fraction),
+            None,
+            "a sync counts at least a second"
+        );
+        let idle = SourceWal {
+            bytes_per_second: 0,
+            ..wal
+        };
+        assert_eq!(idle.over_budget(Duration::from_hours(24), fraction), None);
+        let unbounded = SourceWal {
+            keep_bytes: None,
+            ..wal
+        };
+        assert!(
+            unbounded
+                .over_budget(Duration::from_secs(1), fraction)
+                .unwrap()
+                .contains("(unbounded)")
+        );
+    }
+
+    #[test]
     fn a_report_names_each_missing_prerequisite_with_its_shard() {
         let s0 = ShardId::parse("s0").unwrap();
         let check = |item, found: &str, ok| PrerequisiteCheck {
@@ -604,6 +683,7 @@ mod tests {
                 .into_iter()
                 .map(|item| check(item, "ok", true))
                 .collect(),
+            source_wal: None,
         };
         report.checks.extend(
             Prerequisite::DESTINATION
@@ -632,6 +712,7 @@ mod tests {
             from: s0.clone(),
             to: s1.clone(),
             checks: Vec::new(),
+            source_wal: None,
         };
         assert!(!empty.ready());
         assert!(

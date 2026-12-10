@@ -22,7 +22,7 @@ use crate::ports::tenant_moves::MoveId;
 use crate::ports::tenant_replicator::{
     AppliedKey, AppliedOp, Lsn, ObjectKind, Prerequisite, PrerequisiteCheck, ProbeReport,
     ReplicatedMove, ReplicationObject, ReplicationProgress, ReplicationSide, ReplicationStarted,
-    SyncState, TableSync, TenantReplicator, move_of, replication_name,
+    SourceWal, SyncState, TableSync, TenantReplicator, move_of, replication_name,
 };
 
 /// The calls [`FakeTenantReplicator`] can be told to fail.
@@ -87,6 +87,8 @@ struct State {
     stalled: bool,
     /// Lag, retained WAL and errors `progress` reports, besides the tables.
     reported: ReplicationProgress,
+    /// The source's WAL rate and slot limit the probe reports.
+    source_wal: Option<SourceWal>,
     next_oid: u32,
 }
 
@@ -179,6 +181,11 @@ impl FakeTenantReplicator {
     /// The probe reports `item` missing on `shard`.
     pub fn miss(&self, shard: &ShardId, item: Prerequisite) {
         self.state().shard(shard).missing.insert(item);
+    }
+
+    /// The source's WAL rate and slot limit the probe reports (`None`: not measured).
+    pub fn set_source_wal(&self, wal: Option<SourceWal>) {
+        self.state().source_wal = wal;
     }
 
     /// The publication read back differs from the manifest by `reason`.
@@ -367,6 +374,7 @@ impl TenantReplicator for FakeTenantReplicator {
             from: from.clone(),
             to: to.clone(),
             checks,
+            source_wal: state.source_wal,
         })
     }
 

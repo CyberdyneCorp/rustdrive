@@ -7,6 +7,8 @@
 //! - `checksum`: row count and order-independent digest of a tenant's rows of one table.
 //! - `sequences`: the destination's sequences advanced past every copied value.
 //! - [`logical`]: the replication plane of an online move (phase 9), [`PgTenantReplicator`].
+//! - `verify_incremental`: the reads of an online move's three verification passes
+//!   (phase 9), [`PgMoveVerifier`].
 //! - `purge`: a departed tenant's rows deleted in batches, children first; never the blob
 //!   store, which this adapter cannot even reach.
 //!
@@ -21,6 +23,7 @@ pub mod logical;
 pub mod manifest;
 mod purge;
 mod sequences;
+mod verify_incremental;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -38,6 +41,7 @@ use sqlx::{PgConnection, PgPool};
 use crate::error::redact;
 
 pub use logical::{PgTenantReplicator, ReplicationShard, ReplicatorSettings};
+pub use verify_incremental::PgMoveVerifier;
 
 /// One shard as the mover reaches it.
 #[derive(Debug, Clone)]

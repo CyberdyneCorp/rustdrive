@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use rustdrive_domain::{Event, TenantId};
 
 use super::paginate;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 use crate::ports::AuditLog;
 use crate::ports::audit_log::{AuditEntry, ChainHead, Checkpoint, PendingEvent, UnsignedHead};
 use crate::ports::page::{Page, PageRequest};
@@ -21,6 +21,8 @@ struct Inner {
     events: Vec<Event>,
     entries: Vec<AuditEntry>,
     checkpoints: Vec<Checkpoint>,
+    /// Tenants whose checkpoints the log refuses, with the error code (a fenced tenant's shard).
+    refused: Vec<(TenantId, ErrorCode)>,
 }
 
 impl FakeAuditLog {
@@ -30,6 +32,12 @@ impl FakeAuditLog {
 
     pub fn entries(&self) -> Vec<AuditEntry> {
         self.lock().entries.clone()
+    }
+
+    /// `add_checkpoint` for `tenant` fails with `code` from now on (as a shard refuses a fenced
+    /// tenant's checkpoint).
+    pub fn refuse_checkpoints(&self, tenant: TenantId, code: ErrorCode) {
+        self.lock().refused.push((tenant, code));
     }
 
     pub fn all_checkpoints(&self) -> Vec<Checkpoint> {
@@ -118,7 +126,16 @@ impl AuditLog for FakeAuditLog {
     }
 
     async fn add_checkpoint(&self, checkpoint: &Checkpoint) -> Result<(), AppError> {
-        self.lock().checkpoints.push(checkpoint.clone());
+        let mut inner = self.lock();
+        let refused = inner
+            .refused
+            .iter()
+            .rev()
+            .find(|(t, _)| *t == checkpoint.tenant);
+        if let Some((_, code)) = refused {
+            return Err(AppError::new(*code, "the checkpoint is refused"));
+        }
+        inner.checkpoints.push(checkpoint.clone());
         Ok(())
     }
 

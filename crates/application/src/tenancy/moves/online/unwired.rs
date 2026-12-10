@@ -49,6 +49,7 @@ impl TenantReplicator for UnwiredReplicator {
             from: from.clone(),
             to: to.clone(),
             checks: all,
+            source_wal: None,
         })
     }
 

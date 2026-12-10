@@ -15,7 +15,7 @@ Each shard a node opens gets its own copy of everything that depends on a single
 | Piece | Per shard | Notes |
 | --- | --- | --- |
 | Primary pool | `database.shards.<id>.max_connections` | lazy: nothing connects until used |
-| Lock pool (worker) | `database.shards.<id>.lock_connections` | must fit the registered singletons + 3 (departed purge, audit writer, one spare) |
+| Lock pool (worker) | `database.shards.<id>.lock_connections` | must fit the registered singletons + 4 (departed purge, replication janitor, audit writer, one spare) |
 | Audit chain writer | its `audit_url` (else `url`) | singleton `audit.writer` on the shard's lock pool |
 | Departed purge (worker) | one | singleton `tenants.departed_purge` on the shard's lock pool ([moves.md](moves.md)) |
 | Mover audit pool (worker) | 4 connections on its `audit_url` (else `url`) | a move writes the destination's audit rows through it; its other statements use the primary pool |

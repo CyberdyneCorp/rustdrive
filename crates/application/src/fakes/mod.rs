@@ -32,6 +32,7 @@ mod label_repo;
 mod member_directory;
 mod metadata_repo;
 mod metadata_schema_repo;
+pub mod move_verifier;
 mod permission_repo;
 mod rate_limiter;
 mod rebac;

@@ -145,6 +145,25 @@ impl FakeTenantMover {
         self.state().rows.get(&key).cloned().unwrap_or_default()
     }
 
+    /// The tenants holding rows on `shard`.
+    pub fn tenants(&self, shard: &ShardId) -> BTreeSet<TenantId> {
+        let state = self.state();
+        let keys = state.rows.keys().filter(|(s, _, _)| s == shard);
+        keys.map(|(_, tenant, _)| *tenant).collect()
+    }
+
+    /// Every table's rows of `tenant` on `shard`.
+    pub fn tenant_rows(&self, shard: &ShardId, tenant: TenantId) -> BTreeMap<String, Vec<String>> {
+        let state = self.state();
+        let on_shard = state
+            .rows
+            .iter()
+            .filter(|((s, t, _), _)| s == shard && *t == tenant);
+        on_shard
+            .map(|((_, _, table), rows)| (table.clone(), rows.clone()))
+            .collect()
+    }
+
     /// Sets `tenant`'s residency on `shard`, recording whether the shard served it and when it
     /// left, as migration 1121 does.
     pub fn set_residency(&self, shard: &ShardId, tenant: TenantId, to: Residency) {
@@ -256,7 +275,7 @@ impl FakeTenantMover {
 }
 
 /// The digest of a set of rows: SHA-256 over the sorted rows, so order does not matter.
-fn digest(rows: &[String]) -> String {
+pub(crate) fn digest(rows: &[String]) -> String {
     let mut sorted: Vec<&String> = rows.iter().collect();
     sorted.sort();
     let mut hasher = Sha256::new();

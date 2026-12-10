@@ -12,8 +12,8 @@ Design and decisions L1–L22: [phase-9 design](../../../openspec/changes/phase-
 and [streams](../../../openspec/changes/phase-9-online-tenant-move/streams.md).
 
 > Status: phase 9 is being built. This guide's sections are filled by the streams that build
-> what they describe; the settings, secrets and schema below are in place, the online steps
-> are not yet (a move runs fenced).
+> what they describe; verification passes 2 and 3, the dashboard and the alerts are not in
+> place yet.
 
 ## How it works
 
@@ -26,16 +26,69 @@ planned → preparing → syncing → catching_up → quiescing → fencing → 
   manifest (filtered to the tenant, inserts, updates and deletes only, never `TRUNCATE`); the
   destination, `importing` behind its residency gate, subscribes.
 - `syncing`, `catching_up`: PostgreSQL copies each table, then streams changes; verification
-  pass 1 compares checksums before the fence.
+  pass 1 compares chunk checksums before the fence.
 - `quiescing`: the tenant's job claims pause until none runs; writes continue.
 - `fencing` to `cutting_over`: the short fence. A fence that would outlast
   `move.online.max_fence_seconds` is lifted and retried later.
 - `post_verifying`: a full checksum of the destination as of cut-over against the departed
-  source.
+  source (pass 3, see [Verification](#verification)).
 
 Each shard records its part in a move in `move_replication`; while a row exists there,
 `rustdrive migrate` refuses to change that shard's schema and the departed purge leaves the
-tenant's rows alone.
+tenant's rows alone (see [Safety](#safety)).
+
+## Safety
+
+**Schema changes (L9).** Logical replication does not replicate DDL, so `rustdrive migrate`
+(and `serve --migrate-on-start`) migrates each shard under its schema lock (session advisory
+lock `0x5244_0006`, exclusive, held for the run) and refuses a shard that has migrations
+pending while it records an online move:
+
+```text
+shard s1: failed: the shard takes part in online moves (move 0193… (tenant 0193…,
+destination)); let them finish, or run `rustdrive migrate --abort-online-moves` to abort them
+first
+```
+
+The other shards are migrated, and the command exits 1. A shard whose schema is current is not
+refused, so nodes keep starting with `--migrate-on-start` during a move. `preparing` records a
+move under the same lock, shared, so a move waits for a running migration, and a migration
+waits for a move recording itself and then refuses. `--abort-online-moves` aborts every move a
+shard records first (see [Aborting online moves before an upgrade](#aborting-online-moves-before-an-upgrade)).
+
+**Departed purge (L11).** `tenants.departed_purge` neither lists nor purges a tenant the shard
+records in a move, on either side: on a source its publication would replicate the deletes, on
+a destination the subscription could write rows again. The move's teardown deletes the record;
+the purge runs at its next tick.
+
+**Job claims (L16).** `quiescing` pauses the tenant's job claims on the source
+(`tenant_residency.claims_paused_at`): a queued job is not claimed there, and runs where the
+tenant is next active with claims allowed: on the destination after cut-over (once: the
+source is `departed` and never claims it), or on the source after an unfence or an abort. A
+running job whose lease expired is still reclaimed, so `quiescing` does not wait forever for a
+dead worker's job.
+
+**Background writers under the fence.** The drain waits until the audit writer has chained
+every audited event, the webhook dispatcher has passed the last event and the relationship
+outbox is empty; under the fence the tenant writes nothing new, so these stay done. The audit
+writer's checkpoints are the exception: they fall due by time, so the drain could not wait for
+them. The writer therefore signs only `active` tenants' heads, and the shard refuses a
+checkpoint of a `fenced` tenant (`tenant_moving`): once drained, a fenced tenant gets no row
+from any background writer, so the final marker covers every row the destination must hold.
+The head is signed where the tenant is `active` next (the destination after cut-over), well
+within the audit verification's age bound.
+
+**Replication janitor (L11).** `moves.replication_janitor` runs every 10 minutes on each
+shard of an installation with more than one shard, on the shard's singleton lock (it counts in
+`lock_connections`). It lists the shard's `rd_move_%` publications, subscriptions and slots,
+the table-sync slots of recorded subscriptions and the `move_replication` records, and tears
+down this shard's side of every move that no longer runs: finished (`cleanup_pending` and
+later), aborted, or unknown to the catalog for over an hour (counted from the shard's record,
+or from when the janitor first saw an unrecorded object; a catalog restored from a backup older
+than the move does not know it). It keeps a running online move's objects, drops nothing while
+the catalog cannot be read, and never drops a table-sync slot no record explains (it logs a
+warning). `rustdrive_tenant_move_orphaned_objects{shard,kind}` (`publication`, `subscription`,
+`slot`) counts what its last tick found without a running move.
 
 ## Prerequisites
 
@@ -198,8 +251,159 @@ does is the online steps' policy). The source's own `move_admin_url` privileges 
 `pg_signal_backend`) are not probed: check them with the list above, or a teardown fails with
 42501 naming its step.
 
+## Verification
+
+`--verify` picks how a move is verified (decision L15). `full`, the default when the phase-8
+estimate of the checksum fits under a second, runs the fenced move's checksum of every table
+under the fence. `incremental` splits the work into three passes so the fence only checks what
+changed:
+
+| Pass | When | Compares | On a difference |
+| --- | --- | --- | --- |
+| 1 | `catching_up`, before the fence | every replicated table in chunks of `move.online.verify_chunk_rows` rows (key order, count and digest as `rustdrive_move_checksum`) | compared again on the next poll; aborts when a chunk still differs after 3 comparisons made with the destination caught up and the source chunk unchanged |
+| 2 | `verifying`, under the fence | row counts; every row the apply wrote since pass 1 (`move_applied_keys`) against the source; the audit heads, and the tail after pass 1's head row by row; events not `moved_in` above `verified_seq` (or above the lowest event applied since pass 1 started, when lower); pass-1 chunks still unresolved | aborts naming the tables |
+| 3 | `post_verifying`, after cut-over | every table: the destination's snapshot exported at cut-over against the departed source | records `mismatch`, holds the source rows (see below) |
+
+The verification report (`move-status`) carries `pass2` (rows and chunks compared again) and
+`post_verify` (`result`: `matched`, `mismatch`, `incomplete` or `skipped`; `tables`; `reason`;
+`source_held`). Pass 1's progress is recorded every 16 chunks, so another node resumes the walk
+where it stopped.
+
+- **Waiting.** While a chunk differs with the replication caught up, the move does not fence; it
+  rechecks every 5 seconds. A tenant that stops writing never advances the
+  subscription's position, so its chunks never count as caught up: the exact comparison under
+  the fence decides them.
+- **Snapshot.** The worker that cuts over exports the destination's snapshot and holds it in an
+  open transaction for at most `move.online.post_verify_timeout_seconds`. Pass 3 must run in
+  that process: if the worker stops, pass 3 records `incomplete` (nothing is held), as it does
+  when the time runs out. Exporting holds back the destination's vacuum for that long.
+- **Mismatch.** The source rows stay: the departed purge skips the tenant, the move stays at
+  `cleanup_pending` past the retention, and a new move of the tenant is refused (409 naming
+  `move-release-source`). `rustdrive_tenant_move_post_verify_total{result="mismatch"}` counts it
+  and the worker logs an error naming the tables. Compare the named tables on both shards,
+  repair the destination (the tenant has been writing there since cut-over), then run
+  `rustdrive admin tenant move-release-source --org <org>`; the move finishes and the purge
+  deletes the source rows after the retention.
+
 ## Runbooks
 
-Filled by W2-SAFETY: lag above the fence threshold, retained WAL near the limit, orphaned
-replication objects, a mismatch found after cut-over, aborting online moves before an upgrade
-(`rustdrive migrate --abort-online-moves`).
+### Prerequisites checklist
+
+Before the first online move between two shards, and after changing either server:
+
+1. `rustdrive admin shard check-replication <from> <to>` exits 0. Fix each item it names as the
+   [prerequisites](#prerequisites) table says; `wal_level` and the slot and worker limits need
+   a restart of that server.
+2. Its line `<from> writes N bytes of WAL per second`, times the longest sync you expect (the
+   tenant's rows / 20,000 per second, the estimate's copy rate), stays well under
+   `move.online.max_retained_wal_fraction` (half by default) of the source's
+   `max_slot_wal_keep_size`; `move` refuses a move over it unless `--force`. Otherwise raise
+   the limit, or move at a quieter time.
+3. The source's disk has room for `max_slot_wal_keep_size` of WAL on top of its usual peak.
+4. On PostgreSQL 18, `idle_replication_slot_timeout = 1d` on the source.
+5. Each worker running the mover has `database.shards.<id>.replication_url_file` (and, where
+   the shard's `url` cannot create publications and subscriptions, `move_admin_url_file`), and
+   `move.online.allow_insecure_transport` is unset in production.
+6. `rustdrive migrate` reports every shard current: a migration pending on a shard taking part
+   in a move is refused until the move ends.
+
+### Lag above the fence threshold
+
+An online move fences only once the destination trails the source by at most
+`move.online.fence_max_lag_bytes` and `move.online.fence_max_lag_ms` for
+`move.online.fence_stable_samples` samples in a row; until then it stays in `catching_up`.
+
+1. `rustdrive admin tenant move-status --org <org>`: the step and the fence attempts.
+2. `rustdrive_tenant_move_replication_lag_bytes{shard}` and `_seconds`: a growing lag means the
+   destination applies slower than the source writes; a flat, high one usually a busy
+   destination or an apply that stopped.
+3. `rustdrive_tenant_move_apply_errors_total{shard,kind}` rising: the subscription hit an error
+   and disabled itself (`disable_on_error`), and the move aborts. The destination server's log
+   names the cause.
+4. If the source simply writes faster than the destination applies, wait for a quieter period
+   (the move keeps syncing until `move.online.max_sync_hours`), or abort it (`move-abort`) and
+   move the tenant fenced (`--mode fenced`) in a maintenance window.
+
+Raising `fence_max_lag_bytes` or `fence_max_lag_ms` lengthens the fence by the time it takes to
+apply that much lag.
+
+### Retained WAL near the limit
+
+`rustdrive_tenant_move_retained_wal_bytes{shard}` is the WAL the move's slots keep on the
+source. The move aborts by itself once it reaches `move.online.max_retained_wal_fraction` of
+`max_slot_wal_keep_size`, before PostgreSQL gives the WAL up (`wal_status = lost`, which also
+aborts the move).
+
+1. Check that the destination keeps up (see the lag runbook): a stalled or unreachable
+   destination is the usual cause.
+2. If the source's disk is at risk now, abort the move: `rustdrive admin tenant move-abort
+   --org <org>`. The abort drops the source's slots as soon as the source is reachable, even
+   with the destination down, so the WAL is released at once.
+3. If the WAL rate is the cause, raise `max_slot_wal_keep_size` (a reload), and the disk with
+   it, before trying again.
+
+### Orphaned replication objects
+
+`rustdrive_tenant_move_orphaned_objects{shard,kind}` above 0 means the shard holds replication
+objects of a move that no longer runs. The janitor drops them at its next tick (within 10
+minutes), or an hour after the shard recorded a move the catalog does not know, so a value
+that stays up for over an hour means it cannot:
+
+1. The worker log: the `moves.replication_janitor` tick errors name the failing step and its
+   SQLSTATE (42501 is a missing privilege of `move_admin_url`); a warning names table-sync
+   slots no record explains.
+2. What is there, on the shard:
+
+   ```sql
+   SELECT pubname FROM pg_publication WHERE pubname LIKE 'rd\_move\_%';
+   SELECT subname FROM pg_subscription WHERE subname LIKE 'rd\_move\_%';
+   SELECT slot_name, active, wal_status FROM pg_replication_slots
+    WHERE slot_name LIKE 'rd\_move\_%' OR slot_name LIKE 'pg\_%\_sync\_%';
+   SELECT * FROM move_replication;
+   ```
+
+3. A table-sync slot no record explains (`pg_<oid>_sync_…` whose `<oid>` is no
+   `move_replication.subscription_oid`) is dropped by hand once no subscription uses it:
+   `SELECT pg_drop_replication_slot('<name>');` (terminate its walsender first if `active`).
+4. Never drop the objects of a running move: `move-abort` it instead.
+
+### Mismatch after cut-over (pass 3)
+
+Verification pass 3 (`post_verifying`, L15) compares every table of the destination as of
+cut-over with the departed source. A mismatch cannot undo the cut-over: the move records the
+differing tables in its verification report, alerts, and keeps the source's rows past
+`move.source_retention_hours` until an operator clears it. (Pass 3 lands with W2-VERIFY; until
+then `post_verifying` only drops the source's replication.)
+
+1. `rustdrive admin tenant move-status --org <org>`: the differing tables, with their counts
+   and checksums on both shards.
+2. Compare the tenant's rows of each table on both shards: the source still holds them, as
+   `departed`, and nothing writes them there.
+3. Repair the destination from the source. The destination serves the tenant now: write the
+   fix through the application where you can, so the audit chain records it; then run
+   `rustdrive admin audit verify` for the tenant.
+4. Clear the hold, so the departed purge deletes the source's rows.
+
+Report the mismatch: with DDL locked out, no `TRUNCATE` published and apply errors aborting the
+move, it points at a bug.
+
+### Aborting online moves before an upgrade
+
+A release with migrations cannot migrate a shard that takes part in an online move. Before an
+upgrade, either let the running moves finish (`move-status` reaches `cleanup_pending`), or
+abort them as part of the migration:
+
+```sh
+rustdrive migrate --abort-online-moves
+```
+
+For every configured shard it aborts each move the shard records through the move state
+machine (job claims resumed, the source `active` again, replication torn down on both shards,
+the destination's import discarded and purged), waiting up to 10 minutes per move while
+another node carries the abort out; the records of a finished move, or of one the catalog does
+not know, are torn down directly. It prints `shard <id>: aborted online move <id>` for each,
+then migrates as `rustdrive migrate` does. A move past `cutting_over` cannot abort: the command
+names it, migrates nothing and exits 1; let that move finish (minutes) and run it again. Run
+it with the schema-owner credentials of `rustdrive migrate` and the move settings of the
+workers (`database.shards.<id>.move_admin_url_file`). Start the aborted moves again after the
+upgrade.

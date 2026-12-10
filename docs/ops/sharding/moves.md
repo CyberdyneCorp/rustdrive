@@ -20,6 +20,7 @@ rustdrive admin tenant move --org acme --to s1 --mode fenced --force   # also wh
 rustdrive admin shard check-replication s0 s1            # an online move's prerequisites
 rustdrive admin tenant move-status --org acme            # the current or last move
 rustdrive admin tenant move-abort --org acme             # accepted until cutting_over
+rustdrive admin tenant move-release-source --org acme    # after an online move held its source (online-moves.md)
 ```
 
 The commands read the same settings as the server (`database.*` and `move.*`). `move` checks
@@ -40,6 +41,10 @@ source rows kept until: 2026-12-10 23:52:41.04 +00:00:00
 
 `move-abort` records the abort. If no other process holds the move, it carries the abort out
 and exits 0. Otherwise it exits 1, and the process holding the move aborts it at its next step.
+
+`move-release-source` releases the source rows an online move keeps after its verification
+after cut-over found tables that differ (see [online moves](online-moves.md#verification)); a
+new move of the tenant is refused until then.
 
 A move is refused before anything changes when:
 
@@ -86,10 +91,15 @@ purged once its subscription is gone.
 `move` stops following an online move once an abort was requested: it prints where the move
 stands and exits 1 (`move-status` follows it from there).
 
-The design's WAL estimate in `planned` (the source's WAL rate times the sync time against
-`move.online.max_retained_wal_fraction` of `max_slot_wal_keep_size`) is not checked yet: it
-needs the WAL rate from the replication adapter's probe. Until then a sync that retains too
-much WAL is aborted when the sampled retained WAL reaches that share.
+An online move also estimates the WAL its sync retains: the source's WAL rate (the probe
+samples the WAL position over a second and takes the larger of that and the server's average
+since its statistics were reset, `pg_stat_wal`) times the estimated sync time (the tenant's
+rows at the estimate's copy rate, at least a second) must stay under
+`move.online.max_retained_wal_fraction` of the source's `max_slot_wal_keep_size`. `move`
+refuses (409) a move over it unless `--force`, naming `--mode fenced` as the alternative, and
+`planned` checks it again when the move starts; `check-replication` prints the measured rate.
+A rate the probe cannot measure (a source in recovery) is not refused. During the sync the
+sampled retained WAL still aborts the move when it reaches that share.
 
 At most `move.online.max_per_source_shard` online moves run out of a shard and
 `move.online.max_per_destination_shard` into one (1 each by default; each subscription
@@ -163,6 +173,7 @@ The `tenants.mover` singleton goes on with the other moves meanwhile.
 | `rustdrive_tenant_move_step_seconds{step, mode}` | Time each finished step took |
 | `rustdrive_tenant_fenced_seconds{mode}` | Time from the fence to the cut-over (or the abort; for an online move also to an unfence) |
 | `rustdrive_tenant_move_fence_attempts_total{result}` | Online fences by how they ended: `cut_over`, `unfenced`, `aborted` (also the last fence-lock attempt, never granted, that aborts the move) |
+| `rustdrive_tenant_move_post_verify_total{result}` | Online moves verified after cut-over: `matched`, `mismatch` (the source rows are held; alert on it), `incomplete` (snapshot gone or `move.online.post_verify_timeout_seconds` reached), `skipped` (verified in full under the fence) |
 
 Each step is logged (`tenant move step recorded`, with the move ID, tenant, shards and error),
 and an abort is logged at `WARN` with its reason.

@@ -9,6 +9,10 @@
 //! between batches and stops at once when it is lost; the next holder resumes where the rows
 //! end, because a purge only ever deletes.
 //!
+//! With the catalog's moves ([`DepartedPurge::holding_sources`], every worker), a tenant whose
+//! last move left this shard and holds its rows here after verification pass 3 found a
+//! mismatch (phase 9, L15) is skipped until an operator releases them.
+//!
 //! Only rows are deleted, never an object of the blob store: the moved tenant's objects are in
 //! use by the shard it lives on now (T19), so this task holds no blob store at all.
 
@@ -24,6 +28,8 @@ use crate::error::{AppError, ErrorCode};
 use crate::jobs::SingletonTask;
 use crate::ports::singleton_lock::SingletonGuard;
 use crate::ports::tenant_mover::TenantMover;
+use crate::ports::tenant_moves::MoveStore;
+use crate::tenancy::moves::source_held;
 
 /// Pause between two ticks (T18: hourly).
 const INTERVAL: Duration = Duration::from_hours(1);
@@ -33,6 +39,8 @@ pub struct DepartedPurge {
     mover: Arc<dyn TenantMover>,
     shard: ShardId,
     batch_rows: u32,
+    /// The catalog's moves, to skip a tenant whose rows a move holds here.
+    moves: Option<Arc<dyn MoveStore>>,
 }
 
 impl fmt::Debug for DepartedPurge {
@@ -54,7 +62,25 @@ impl DepartedPurge {
             mover,
             shard,
             batch_rows: batch_rows.max(1),
+            moves: None,
         }
+    }
+
+    /// Skips the tenants whose last move holds its source rows on this shard (phase 9, L15),
+    /// as `moves` records them.
+    #[must_use]
+    pub fn holding_sources(mut self, moves: Arc<dyn MoveStore>) -> Self {
+        self.moves = Some(moves);
+        self
+    }
+
+    /// The tenant's last move left this shard and holds its rows here.
+    async fn held(&self, tenant: TenantId) -> Result<bool, AppError> {
+        let Some(moves) = &self.moves else {
+            return Ok(false);
+        };
+        let last = moves.latest(tenant).await?;
+        Ok(last.is_some_and(|m| m.from == self.shard && source_held(&m)))
     }
 
     /// Purges `tenant` until nothing of it is left; `false` when the lock was lost first.
@@ -91,6 +117,10 @@ impl SingletonTask for DepartedPurge {
 
     async fn tick(&self, guard: &mut dyn SingletonGuard) -> Result<(), AppError> {
         for tenant in self.mover.departed(&self.shard).await? {
+            if self.held(tenant).await? {
+                tracing::warn!(shard = %self.shard, %tenant, "departed purge skipped: a move holds the tenant's rows after a failed verification");
+                continue;
+            }
             match self.purge(tenant, guard).await {
                 Ok(true) => {}
                 Ok(false) => return Ok(()),

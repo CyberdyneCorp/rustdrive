@@ -18,6 +18,7 @@ mod directory_cache;
 #[cfg(any(test, feature = "fakes"))]
 pub mod directory_contract;
 pub mod moves;
+pub mod replication_janitor;
 pub mod reports;
 mod router;
 pub mod routes_reconcile;

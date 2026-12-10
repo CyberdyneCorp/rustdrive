@@ -33,12 +33,12 @@ use crate::ports::shard_move_control::DrainStatus;
 use crate::ports::tenant_mover::{CopiedRows, PurgeProgress, TableChecksum, TenantMover};
 use crate::ports::tenant_moves::{MoveMode, MoveStep, TenantMove};
 use crate::ports::tenant_replicator::{
-    Prerequisite, ReplicatedMove, ReplicationProgress, SyncState, TenantReplicator,
+    Prerequisite, ReplicatedMove, ReplicationProgress, SourceWal, SyncState, TenantReplicator,
 };
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
-fn online_settings() -> MoveSettings {
+pub(super) fn online_settings() -> MoveSettings {
     let mut s = settings();
     s.online.sample_interval = Duration::from_millis(1);
     s.online.fence_poll = Duration::from_millis(1);
@@ -46,7 +46,7 @@ fn online_settings() -> MoveSettings {
     s
 }
 
-fn request(mode: MoveModeRequest) -> MoveRequest {
+pub(super) fn request(mode: MoveModeRequest) -> MoveRequest {
     MoveRequest {
         mode,
         verify: None,
@@ -67,20 +67,20 @@ const BEFORE_CUT_OVER: [MoveStep; 9] = [
     MoveStep::Verifying,
 ];
 
-struct Online {
-    world: World,
+pub(super) struct Online {
+    pub(super) world: World,
     /// The rows: the world's mover, or one with more tables.
-    mover: Arc<FakeTenantMover>,
-    moves: TenantMoves,
+    pub(super) mover: Arc<FakeTenantMover>,
+    pub(super) moves: TenantMoves,
 }
 
 impl Online {
     /// The phase-8 world with a healthy replication: lag 0, a 1 GiB slot limit.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with(online_settings())
     }
 
-    fn with(settings: MoveSettings) -> Self {
+    pub(super) fn with(settings: MoveSettings) -> Self {
         let world = World::new();
         world.replicator.report(healthy());
         let moves = world.moves_with(world.mover.clone(), settings);
@@ -92,7 +92,7 @@ impl Online {
     }
 
     /// Whose rows travel through `mover` (which the publication covers only for [`TABLES`]).
-    fn with_mover(mover: Arc<FakeTenantMover>) -> Self {
+    pub(super) fn with_mover(mover: Arc<FakeTenantMover>) -> Self {
         let mut online = Self::new();
         let copier: Arc<dyn TenantMover> = mover.clone();
         online.moves = online.world.moves_with(copier, online_settings());
@@ -100,7 +100,7 @@ impl Online {
         online
     }
 
-    async fn start(&self) -> TenantMove {
+    pub(super) async fn start(&self) -> TenantMove {
         let started = self
             .moves
             .start_with(
@@ -115,12 +115,12 @@ impl Online {
         started
     }
 
-    fn node(&self, name: &str) -> Mover {
+    pub(super) fn node(&self, name: &str) -> Mover {
         self.moves.mover(name)
     }
 
     /// The subscription copied every table: every table `ready`, the rows on `s1`.
-    fn replicate(&self, m: &TenantMove) {
+    pub(super) fn replicate(&self, m: &TenantMove) {
         let rm = ReplicatedMove::of(m);
         self.world.replicator.sync_tables(&rm, SyncState::Ready);
         for table in TABLES {
@@ -131,7 +131,7 @@ impl Online {
     }
 
     /// Lets a deferred move be claimed again.
-    fn pass_recheck(&self) {
+    pub(super) fn pass_recheck(&self) {
         self.world
             .clock
             .advance(self.moves.settings().online.recheck + Duration::from_secs(1));
@@ -139,7 +139,12 @@ impl Online {
 
     /// Runs `node`'s steps of the claimed `m` until it is at `target`, replicating whenever
     /// the move defers and claiming it again.
-    async fn step_to(&self, node: &Mover, mut m: TenantMove, target: MoveStep) -> TenantMove {
+    pub(super) async fn step_to(
+        &self,
+        node: &Mover,
+        mut m: TenantMove,
+        target: MoveStep,
+    ) -> TenantMove {
         while m.step != target {
             match node.step(&m).await.unwrap() {
                 Progress::Continue(next) => m = next,
@@ -157,20 +162,25 @@ impl Online {
     }
 
     /// Moves the clock on by `by` (past the lease) and claims `m` again with `node`.
-    async fn later(&self, node: &Mover, m: &TenantMove, by: Duration) -> TenantMove {
+    pub(super) async fn later(&self, node: &Mover, m: &TenantMove, by: Duration) -> TenantMove {
         self.world.clock.advance(by);
         node.claim(Some(m.id)).await.unwrap().unwrap()
     }
 
     /// Claims `m` with `node` and steps it to `target`.
-    async fn claimed_at(&self, node: &Mover, m: &TenantMove, target: MoveStep) -> TenantMove {
+    pub(super) async fn claimed_at(
+        &self,
+        node: &Mover,
+        m: &TenantMove,
+        target: MoveStep,
+    ) -> TenantMove {
         let claimed = node.claim(Some(m.id)).await.unwrap().unwrap();
         self.step_to(node, claimed, target).await
     }
 
     /// Drives `m` with `node` until it rests at a finished step or `cleanup_pending`,
     /// replicating whenever it defers.
-    async fn finish(&self, node: &Mover, m: &TenantMove) -> TenantMove {
+    pub(super) async fn finish(&self, node: &Mover, m: &TenantMove) -> TenantMove {
         for _ in 0..20 {
             if let Some(rested) = node.drive(Some(m.id)).await.unwrap() {
                 if rested.step.is_finished() || rested.step == MoveStep::CleanupPending {
@@ -183,22 +193,22 @@ impl Online {
         panic!("the move never rested");
     }
 
-    fn residency(&self) -> Option<(Residency, PlacementEpoch)> {
+    pub(super) fn residency(&self) -> Option<(Residency, PlacementEpoch)> {
         self.world.shards.residency_of(&s0(), self.world.tenant)
     }
 
-    fn claims_paused(&self) -> bool {
+    pub(super) fn claims_paused(&self) -> bool {
         let key = (s0(), self.world.tenant);
         self.world.shards.lock().claims_paused.contains(&key)
     }
 
-    fn set_drain(&self, status: DrainStatus) {
+    pub(super) fn set_drain(&self, status: DrainStatus) {
         let key = (s0(), self.world.tenant);
         self.world.shards.lock().drain.insert(key, status);
     }
 
     /// Neither shard holds a replication object or record of `m`.
-    fn assert_no_replication(&self, m: &TenantMove) {
+    pub(super) fn assert_no_replication(&self, m: &TenantMove) {
         for shard in [s0(), s1()] {
             assert_eq!(
                 self.world.replicator.objects(&shard),
@@ -210,7 +220,7 @@ impl Online {
         assert!(!self.claims_paused(), "claims resumed");
     }
 
-    async fn subscription_enabled(&self, m: &TenantMove) -> bool {
+    pub(super) async fn subscription_enabled(&self, m: &TenantMove) -> bool {
         self.world
             .replicator
             .progress(&ReplicatedMove::of(m))
@@ -220,7 +230,7 @@ impl Online {
     }
 }
 
-fn healthy() -> ReplicationProgress {
+pub(super) fn healthy() -> ReplicationProgress {
     ReplicationProgress {
         max_retained_wal_bytes: Some(GIB),
         ..ReplicationProgress::default()
@@ -1134,6 +1144,76 @@ async fn a_prerequisite_lost_after_the_start_aborts_in_planned() {
     assert!(aborted.error.unwrap().contains("max_slot_wal_keep_size"));
 }
 
+/// L10: a source whose WAL rate times the estimated sync exceeds
+/// `max_retained_wal_fraction` of its slot limit is refused at the start and aborts in
+/// `planned`, unless `--force`; an unmeasured rate leaves it to the retained-WAL abort.
+#[tokio::test]
+async fn a_sync_that_would_retain_too_much_wal_is_refused_unless_forced() {
+    let online = Online::new();
+    // 2 000 000 rows: a 100 s sync at 20 000 rows/s; 6 MiB/s of WAL retains 600 MiB, over half
+    // of the 1 GiB limit.
+    online.world.shards.lock().rows = 2_000_000;
+    let busy = SourceWal {
+        bytes_per_second: 6 * 1024 * 1024,
+        keep_bytes: Some(GIB),
+    };
+    online.world.replicator.set_source_wal(Some(busy));
+    let org = &online.world.org;
+    let asked = request(MoveModeRequest::Online);
+    let err = online
+        .moves
+        .start_with(org, &s1(), &asked, "op")
+        .await
+        .unwrap_err();
+    assert!(err.is(ErrorCode::Conflict), "{err}");
+    let detail = err.detail();
+    assert!(
+        detail.contains("max_retained_wal_fraction (0.5)"),
+        "{detail}"
+    );
+    assert!(detail.contains("--force"), "{detail}");
+    assert!(online.moves.status(org).await.unwrap().is_none());
+
+    // 4 MiB/s retains 400 MiB: within budget.
+    let calm = SourceWal {
+        bytes_per_second: 4 * 1024 * 1024,
+        ..busy
+    };
+    online.world.replicator.set_source_wal(Some(calm));
+    let started = online.start().await;
+    // The rate rises before the mover runs `planned`: the move aborts there.
+    online.world.replicator.set_source_wal(Some(busy));
+    let aborted = online
+        .node("a")
+        .drive(Some(started.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(aborted.step, MoveStep::Aborted);
+    assert!(aborted.error.unwrap().contains("bytes of WAL per second"));
+
+    // Forced, the same move starts and passes `planned`.
+    let forced = MoveRequest {
+        force: true,
+        ..asked
+    };
+    let started = online
+        .moves
+        .start_with(org, &s1(), &forced, "op")
+        .await
+        .unwrap();
+    let a = online.node("a");
+    let claimed = a.claim(Some(started.id)).await.unwrap().unwrap();
+    let prepared = online.step_to(&a, claimed, MoveStep::Preparing).await;
+    assert_eq!(prepared.step, MoveStep::Preparing);
+
+    // Without a measured rate the start is not refused.
+    let unmeasured = Online::new();
+    unmeasured.world.shards.lock().rows = 2_000_000;
+    unmeasured.world.replicator.set_source_wal(None);
+    unmeasured.start().await;
+}
+
 #[tokio::test]
 async fn a_second_online_move_from_the_same_source_waits_for_the_first() {
     let online = Online::new();
@@ -1164,6 +1244,24 @@ async fn a_second_online_move_from_the_same_source_waits_for_the_first() {
         MoveStep::Syncing,
         "started once the first was done"
     );
+}
+
+#[tokio::test]
+async fn a_move_in_post_verifying_no_longer_holds_the_limit() {
+    let online = Online::new();
+    let (_, org_b) = online.world.add_tenant(0xb, "org-b");
+    let first = online.start().await;
+    let a = online.node("a");
+    let verifying = online.claimed_at(&a, &first, MoveStep::PostVerifying).await;
+    assert_eq!(verifying.step, MoveStep::PostVerifying);
+
+    let second = online
+        .moves
+        .start_with(&org_b, &s1(), &request(MoveModeRequest::Online), "op")
+        .await
+        .unwrap();
+    let next = a.drive(Some(second.id)).await.unwrap().unwrap();
+    assert_eq!(next.step, MoveStep::Syncing, "pass 3 decodes no WAL");
 }
 
 #[tokio::test]

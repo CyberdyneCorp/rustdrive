@@ -309,3 +309,46 @@ async fn the_api_role_advances_only_the_moved_sequences() {
         .unwrap();
     assert_eq!(last, 1000);
 }
+
+/// Phase 9 (L11): while the shard records the tenant in an online move (`move_replication`),
+/// the purge leaves its rows alone, as the source (the deletes would replicate) and as the
+/// destination (the subscription could re-insert rows); once that side is torn down (the
+/// record deleted), the purge runs.
+#[tokio::test]
+async fn a_tenant_recorded_in_an_online_move_is_not_purged_until_torn_down() {
+    let Some(s0) = shard_db().await else { return };
+    seed(&s0, tenant(1), 3).await;
+    let mover: Arc<PgTenantMover> = Arc::new(mover(&[("s0", &s0)], RETENTION).await);
+    let task = DepartedPurge::new(mover.clone(), shard("s0"), 7);
+    set_residency(&s0, tenant(1), "departed", PAST).await;
+    let rows = tables_with_rows(&s0, tenant(1)).await;
+    for role in ["source", "destination"] {
+        let record = format!(
+            "INSERT INTO move_replication (move_id, tenant_id, role)
+             VALUES ('00000000-0000-0000-0000-0000000000aa', '{}', '{role}')",
+            tenant(1).as_uuid()
+        );
+        moves_support::execute(&s0, &record).await;
+        assert_eq!(
+            mover.departed(&shard("s0")).await.unwrap(),
+            Vec::<TenantId>::new(),
+            "{role}: not listed"
+        );
+        let refused = mover.purge_departed(&shard("s0"), tenant(1), 10).await;
+        let err = refused.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::Conflict, "{role}");
+        assert!(
+            err.detail()
+                .contains("online move 00000000-0000-0000-0000-0000000000aa"),
+            "{err}"
+        );
+        tick(&task).await;
+        assert_eq!(tables_with_rows(&s0, tenant(1)).await, rows, "{role}: kept");
+        moves_support::execute(&s0, "DELETE FROM move_replication").await;
+    }
+
+    // The teardown deleted the record: the purge runs.
+    assert_eq!(mover.departed(&shard("s0")).await.unwrap(), [tenant(1)]);
+    tick(&task).await;
+    assert_eq!(tables_with_rows(&s0, tenant(1)).await, Vec::<&str>::new());
+}

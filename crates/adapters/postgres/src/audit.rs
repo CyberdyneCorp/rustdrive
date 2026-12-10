@@ -10,10 +10,17 @@
 //! queued: the source shard chained them before the move. The other reads work with the API
 //! role too.
 //!
-//! The writer is a drain task (phase 8, T5, `residency.rs`): it chains and signs the tenants
-//! `active` or `fenced` on this shard, and its append and checkpoint pass the tenant gate with
-//! `allow_fenced`, so a fenced tenant's chain is completed before its move copies it and a
-//! tenant this shard no longer holds (or does not hold yet) is never written.
+//! The writer is a drain task (phase 8, T5, `residency.rs`): it chains the tenants `active` or
+//! `fenced` on this shard, and its append passes the tenant gate with `allow_fenced`, so a
+//! fenced tenant's chain is completed before its move copies it and a tenant this shard no
+//! longer holds (or does not hold yet) is never written. It signs only `active` tenants'
+//! heads, and its checkpoint passes the gate without `allow_fenced`: a checkpoint is not part
+//! of the drain (nothing waits for it, and the drain could not count it, since it falls due by
+//! time), so once a fenced tenant is drained the writer writes nothing more of it, and a move
+//! copies or replicates exactly what it verifies (phase 9, `final_sync` after `draining`). The
+//! head is signed on the tenant's shard once it is `active` again (after an unfence or an
+//! abort, or on the destination after cut-over), well within the verification bounds'
+//! `UNSIGNED_AGE_GRACE`.
 
 use std::collections::BTreeSet;
 
@@ -279,9 +286,11 @@ impl AuditLog for PgAuditLog {
         Ok(Page { items, next })
     }
 
+    /// 409 `tenant_moving` when the tenant was fenced since its head was listed (see the
+    /// module documentation).
     async fn add_checkpoint(&self, c: &Checkpoint) -> Result<(), AppError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
-        gate_tenant(&mut tx, c.tenant, true).await?;
+        gate_tenant(&mut tx, c.tenant, false).await?;
         sqlx::query!(
             "INSERT INTO audit_checkpoints (tenant_id, seq, entry_hash, signature, kms_key_id, at)
              VALUES ($1, $2, $3, $4, $5, $6)",
@@ -315,8 +324,7 @@ impl AuditLog for PgAuditLog {
                JOIN audit_log oldest
                  ON oldest.tenant_id = t.id AND oldest.seq = COALESCE(signed.seq, 0) + 1
                WHERE head.seq > COALESCE(signed.seq, 0)
-                 AND t.id IN (SELECT tenant_id FROM tenant_residency
-                              WHERE state IN ('active', 'fenced'))"#,
+                 AND t.id IN (SELECT tenant_id FROM tenant_residency WHERE state = 'active')"#,
         )
         .fetch_all(&self.pool)
         .await

@@ -8,13 +8,9 @@ use crate::ports::tenant_replicator::ReplicatedMove;
 use crate::tenancy::moves::estimate::{self, Plan};
 use crate::tenancy::moves::machine::{Ctx, Outcome, StepError};
 
-/// `planned`: the fenced move's checks (without its budget), the prerequisites probe, and the
-/// concurrency limits (L14): a move over a limit waits, deferred, for the older moves.
-///
-/// Not checked yet: design's WAL estimate (the source's WAL rate times the estimated sync time
-/// against `max_retained_wal_fraction` of `max_slot_wal_keep_size`). The port reports no WAL
-/// rate; the probe's adapter (W2-LOGICAL) has to measure it first. Until then the sampled
-/// retained WAL ([`super::unhealthy`]) aborts such a move during the sync.
+/// `planned`: the fenced move's checks (without its budget), the prerequisites probe, the WAL
+/// estimate unless `--force` (L10, [`super::wal_over_budget`]), and the concurrency limits
+/// (L14): a move over a limit waits, deferred, for the older moves.
 pub(super) async fn planned(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
     let plan = Plan {
         tenant: m.tenant,
@@ -23,15 +19,20 @@ pub(super) async fn planned(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, St
         epoch: m.from_epoch,
         force: true,
     };
-    if let Err(err) = estimate::check(ctx.deps, ctx.settings, &plan).await {
-        return Ok(Outcome::abort(err.detail().to_owned()));
-    }
+    let estimate = match estimate::check(ctx.deps, ctx.settings, &plan).await {
+        Ok(estimate) => estimate,
+        Err(err) => return Ok(Outcome::abort(err.detail().to_owned())),
+    };
     let report = ctx.deps.replicator.probe(&m.from, &m.to).await?;
     if !report.ready() {
         return Ok(Outcome::abort(format!(
             "the online move's prerequisites are missing: {}",
             report.describe_missing()
         )));
+    }
+    let online = &ctx.settings.online;
+    if let Some(reason) = super::wal_over_budget(&report, estimate, online, m.force) {
+        return Ok(Outcome::abort(reason));
     }
     if over_limit(ctx, m).await? {
         return Ok(Outcome::Defer(ctx.settings.online.recheck));
@@ -41,7 +42,8 @@ pub(super) async fn planned(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, St
 
 /// Whether older online moves already use the source's or the destination's share
 /// (`move.online.max_per_source_shard`, `max_per_destination_shard`). A move counts from
-/// `preparing` until its source side is torn down at the end of `post_verifying`; one still
+/// `preparing` until it reaches `post_verifying`, whose first action tears its source side
+/// down (pass 3, which may last `post_verify_timeout_seconds`, decodes no WAL); one still
 /// `planned` counts when it is older, so two waiting moves start in order.
 async fn over_limit(ctx: &Ctx<'_>, m: &TenantMove) -> Result<bool, StepError> {
     let running = ctx.deps.store.running().await?;
@@ -49,7 +51,7 @@ async fn over_limit(ctx: &Ctx<'_>, m: &TenantMove) -> Result<bool, StepError> {
         .iter()
         .filter(|o| o.id != m.id && o.mode == MoveMode::Online && !o.step.is_finished())
         .filter(|o| {
-            let replicating = o.step > MoveStep::Planned && o.step <= MoveStep::PostVerifying;
+            let replicating = o.step > MoveStep::Planned && o.step < MoveStep::PostVerifying;
             let older = (o.started_at, o.id) < (m.started_at, m.id);
             replicating || (o.step == MoveStep::Planned && older)
         })
