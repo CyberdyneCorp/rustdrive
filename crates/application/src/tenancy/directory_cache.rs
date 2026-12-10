@@ -35,7 +35,9 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::error::AppError;
-use crate::ports::tenant_directory::{PlacementChange, PlacementChanges, TenantDirectory};
+use crate::ports::tenant_directory::{
+    PlacementChange, PlacementChanges, Reservation, TenantDirectory,
+};
 
 /// How long a placement is served without asking the catalog again.
 pub const TTL: Duration = Duration::from_secs(30);
@@ -226,7 +228,7 @@ impl TenantDirectory for DirectoryCache {
         kind: RoutingKeyKind,
         key: &str,
         tenant: TenantId,
-    ) -> Result<(), AppError> {
+    ) -> Result<Reservation, AppError> {
         let reserved = self.inner.reserve_route(kind, key, tenant).await;
         self.forget_route(kind, key);
         reserved

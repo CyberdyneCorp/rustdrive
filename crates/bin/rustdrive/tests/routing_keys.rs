@@ -9,10 +9,15 @@
 //!   password through the credential authenticator, and a site through the sites role;
 //! - an unknown and a revoked share-link token answer byte-identical 404s and count against
 //!   the same failed-open limit;
+//! - a revoked S3 key of `s1` is refused by the verifier that cached it once its follower of
+//!   `s1`'s events has seen the revocation;
+//! - a route naming another tenant than the row's answers as an unknown token (the shard
+//!   re-checks the tenant);
 //! - publishing slug `docs` on `s1` while `s0` holds it is `slug_taken`;
 //! - a file request whose shard transaction failed while the catalog could not take the
 //!   reservation back leaves a route that `catalog.routes_reconcile` deletes once it is past
-//!   the grace period, and a route deleted from the catalog is restored.
+//!   the grace period (an in-flight create of the same key restarts it), and a route deleted
+//!   from the catalog is restored.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role allowed to create databases); skipped when
 //! unset. Each test runs in fresh databases, dropped at the end.
@@ -39,8 +44,10 @@ use rustdrive_application::outbox::Relationships;
 use rustdrive_application::ports::clock::SystemClock;
 use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::kms::KmsKeyId;
-use rustdrive_application::ports::tenant_directory::{PlacementChanges, TenantDirectory};
-use rustdrive_application::ports::{CredentialAuthenticator, Presented};
+use rustdrive_application::ports::tenant_directory::{
+    PlacementChanges, Reservation, TenantDirectory,
+};
+use rustdrive_application::ports::{CredentialAuthenticator, Presented, Wake};
 use rustdrive_application::publishing::Publishing;
 use rustdrive_application::tenancy::routes_reconcile::{RoutesReconcile, ShardRoutes};
 use rustdrive_application::tenancy::{
@@ -161,7 +168,7 @@ impl TenantDirectory for ReleasesFail {
         kind: RoutingKeyKind,
         key: &str,
         tenant: TenantId,
-    ) -> Result<(), AppError> {
+    ) -> Result<Reservation, AppError> {
         self.0.reserve_route(kind, key, tenant).await
     }
 
@@ -538,6 +545,9 @@ async fn access_keys_of_s1_authenticate_through_a_cold_node() {
     let roles = Arc::new(FakeRoleDirectory::default());
     let verifier =
         CredentialVerifier::new(&s, roles, CredentialSettings::default()).routed(w.cold_node());
+    // The verifier's follower of s1's events, started before anything is cached.
+    let mut follower = verifier.revocation_follower(&shard_id("s1")).unwrap();
+    follower.on_wake(Wake::Resync).await.unwrap();
     let presented = |key: &str| Presented {
         key_id: key.to_owned(),
         client_ip: Some(IpAddr::from([198, 51, 100, 7])),
@@ -570,32 +580,66 @@ async fn access_keys_of_s1_authenticate_through_a_cold_node() {
     let principal = verifier.basic(&dav_id, &dav.secret).await.unwrap();
     assert_eq!(principal.ctx.tenant, w.alice.tenant);
 
-    // A revoked key is no longer routed: refused like an unknown key.
-    rustdrive_application::usecases::access_keys::revoke_access_key(
-        &s,
-        &w.alice,
-        dav.credential.key_id.as_str(),
-    )
-    .await
-    .unwrap();
+    // A revoked key is no longer routed, and the verifier that cached it drops it once its
+    // follower of s1 has seen the revocation: refused like an unknown key.
+    for revoked in [&dav, &s3] {
+        rustdrive_application::usecases::access_keys::revoke_access_key(
+            &s,
+            &w.alice,
+            revoked.credential.key_id.as_str(),
+        )
+        .await
+        .unwrap();
+    }
     assert_eq!(
         w.route_count(w.alice.tenant, RoutingKeyKind::AccessKey)
             .await,
-        1
+        0
     );
-    let fresh = CredentialVerifier::new(
-        &s,
-        Arc::new(FakeRoleDirectory::default()),
-        CredentialSettings::default(),
-    )
-    .routed(w.cold_node());
-    let refused = fresh.basic(&dav_id, &dav.secret).await.unwrap_err();
+    let seq = {
+        let mut tx = w.shards[1].services.uow.begin().await.unwrap();
+        tx.event_reader().safe_watermark().await.unwrap()
+    };
+    follower.on_wake(Wake::Committed(seq)).await.unwrap();
+    let refused = verifier.basic(&dav_id, &dav.secret).await.unwrap_err();
     assert!(refused.is(ErrorCode::Unauthenticated), "{refused:?}");
-    let unknown = fresh
+    let refused = verifier.s3_secret(&s3_id).await.unwrap_err();
+    assert!(refused.is(ErrorCode::Unauthenticated), "{refused:?}");
+    let unknown = verifier
         .s3_secret(&presented("RDKAAAAAAAAAAAAAAAAA"))
         .await
         .unwrap_err();
     assert!(unknown.is(ErrorCode::Unauthenticated), "{unknown:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_route_naming_another_tenant_answers_as_an_unknown_token() {
+    let Some(w) = World::new().await else { return };
+    // Dave's tenant shares s1 with alice's: the routed shard holds the row, of another tenant.
+    let dave = place(&w.catalog, &w.shards[1], "dave").await;
+    let s = w.services(&w.alice).await;
+    let docs = folder(&s, &w.alice, w.alice_root, "docs").await;
+    let link = create_link(&s, &w.alice, new_link(docs.id)).await.unwrap();
+    let request = create_request(&s, &w.alice, new_request(docs.id))
+        .await
+        .unwrap();
+    // A bad repair points both routes at dave.
+    sqlx::query("UPDATE routing_keys SET tenant_id = $1 WHERE tenant_id = $2")
+        .bind(dave.tenant.as_uuid())
+        .bind(w.alice.tenant.as_uuid())
+        .execute(w.catalog.pool())
+        .await
+        .unwrap();
+
+    let node_b = World::http(&w.cold_node());
+    let unknown = get(&node_b, &format!("/v1/s/{}", unknown_token())).await;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    let misrouted = get(&node_b, &format!("/v1/s/{}", link.token)).await;
+    assert_eq!(misrouted, unknown, "byte-identical answers");
+    let unknown = get(&node_b, &format!("/v1/r/{}", unknown_token())).await;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    let misrouted = get(&node_b, &format!("/v1/r/{}", request.token)).await;
+    assert_eq!(misrouted, unknown, "byte-identical answers");
 }
 
 /// Previews and confirms publishing `folder` at `slug` (the Rustdrive target).
@@ -796,11 +840,28 @@ async fn routes_reconcile_drops_an_orphaned_reservation_and_restores_a_lost_rout
     let (status, _) = get(&node_b, &format!("/v1/s/{}", link.token)).await;
     assert_eq!(status, StatusCode::OK);
 
-    // Past it, the orphan goes; the link's route stays.
-    sqlx::query("UPDATE routing_keys SET created_at = now() - interval '2 hours'")
-        .execute(w.catalog.pool())
+    // Past it, a create of the same key in flight restarts the grace period: the route stays.
+    let age = "UPDATE routing_keys SET created_at = now() - interval '2 hours'";
+    sqlx::query(age).execute(w.catalog.pool()).await.unwrap();
+    let orphan: String =
+        sqlx::query_scalar("SELECT key FROM routing_keys WHERE kind = 'file_request'")
+            .fetch_one(w.catalog.pool())
+            .await
+            .unwrap();
+    let catalog = PgTenantDirectory::new(&w.catalog, Arc::new(UuidV7Ids));
+    let again = catalog
+        .reserve_route(RoutingKeyKind::FileRequest, &orphan, w.alice.tenant)
         .await
         .unwrap();
+    assert_eq!(again, Reservation::AlreadyHeld);
+    let report = w.reconcile().run().await.unwrap();
+    assert_eq!(
+        (report.removed, report.restored, report.conflicts),
+        (0, 0, 0)
+    );
+
+    // Past it with nothing in flight, the orphan goes; the link's route stays.
+    sqlx::query(age).execute(w.catalog.pool()).await.unwrap();
     let report = w.reconcile().run().await.unwrap();
     assert_eq!(
         (report.removed, report.restored, report.conflicts),

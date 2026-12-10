@@ -92,6 +92,7 @@ fn request(token: &str, node: Option<NodeId>) -> LinkRequest {
         password: None,
         client_ip: Some(ip(1)),
         node,
+        routed_to: None,
     }
 }
 

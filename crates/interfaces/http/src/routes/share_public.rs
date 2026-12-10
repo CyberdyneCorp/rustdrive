@@ -10,7 +10,8 @@
 //!
 //! The token is routed to its tenant's shard through the catalog (phase 8, T7). A token the
 //! catalog does not know (never issued, or revoked) answers the 404 of an unknown token after
-//! the same failed-open limit and padding.
+//! the same failed-open limit and padding; so does a token whose route names another tenant
+//! than the link's (the shard re-checks the tenant).
 
 use axum::extract::State;
 use axum::http::HeaderValue;
@@ -58,7 +59,7 @@ pub(crate) async fn open_link(
     ApiQuery(query): ApiQuery<PublicShareQuery>,
 ) -> ApiResult<Response> {
     let s = &link_services(&app, &token).await?;
-    let opened = uc::open_link(s, &link_request(token, query.node_id)).await?;
+    let opened = uc::open_link(s, &link_request(s, token, query.node_id)).await?;
     let tenant = opened.link.tenant;
     let binding = QueryBinding::new("links.open")
         .param("linkId", &opened.link.id.to_string())
@@ -105,7 +106,7 @@ pub(crate) async fn download_link_content(
 ) -> ApiResult<Response> {
     let s = &link_services(&app, &token).await?;
     let LinkDownload { content, opened } =
-        uc::download_through_link(s, &link_request(token, query.node_id)).await?;
+        uc::download_through_link(s, &link_request(s, token, query.node_id)).await?;
     let body = axum::body::Body::from_stream(counted(Interface::Share, opened.body));
     let tag = version_tag(&content.version);
     let mut response = respond(&content, &opened.selection, body, &tag);
@@ -127,12 +128,15 @@ async fn link_services(app: &AppState, token: &PublicToken) -> Result<TenantServ
     }
 }
 
-fn link_request(token: PublicToken, node: Option<Uuid>) -> LinkRequest {
+/// The request through the link, bound to the tenant `s` was routed to (the shard re-checks
+/// the link's tenant, T7).
+fn link_request(s: &TenantServices, token: PublicToken, node: Option<Uuid>) -> LinkRequest {
     LinkRequest {
         token: Token::from_bytes(*token.secret()),
         password: token.password,
         client_ip: token.client_ip,
         node: node.map(NodeId::from_uuid),
+        routed_to: s.tenant(),
     }
 }
 

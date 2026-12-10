@@ -3,7 +3,7 @@
 //! shards; the shard still re-checks every key it is handed.
 
 use rustdrive_application::AppError;
-use rustdrive_application::ports::tenant_directory::{check_route_key, route_taken};
+use rustdrive_application::ports::tenant_directory::{Reservation, check_route_key, route_taken};
 use rustdrive_domain::TenantId;
 use rustdrive_domain::shard::RoutingKeyKind;
 use sqlx::PgPool;
@@ -31,14 +31,18 @@ pub(super) async fn reserve(
     kind: RoutingKeyKind,
     key: &str,
     tenant: TenantId,
-) -> Result<(), AppError> {
+) -> Result<Reservation, AppError> {
     check_route_key(kind, key)?;
-    // The no-op update locks and returns the row another reservation already holds, so the
-    // answer names the holder even under concurrent reservations of one key.
-    let holder: Uuid = sqlx::query_scalar(
+    // On a conflict the update locks and returns the row another reservation already holds,
+    // so the answer names the holder even under concurrent reservations of one key. The
+    // holder's own claim restarts the route's age (the reconciliation's grace period then
+    // covers the commit in flight); `xmax = 0` only on the row this statement inserted.
+    let (holder, inserted): (Uuid, bool) = sqlx::query_as(
         "INSERT INTO routing_keys (kind, key, tenant_id) VALUES ($1, $2, $3)
-         ON CONFLICT (kind, key) DO UPDATE SET kind = routing_keys.kind
-         RETURNING tenant_id",
+         ON CONFLICT (kind, key) DO UPDATE SET created_at = CASE
+             WHEN routing_keys.tenant_id = EXCLUDED.tenant_id THEN now()
+             ELSE routing_keys.created_at END
+         RETURNING tenant_id, (xmax = 0) AS inserted",
     )
     .bind(kind.as_str())
     .bind(key)
@@ -46,10 +50,10 @@ pub(super) async fn reserve(
     .fetch_one(pool)
     .await
     .map_err(refused)?;
-    if holder == tenant.as_uuid() {
-        Ok(())
-    } else {
-        Err(route_taken(kind))
+    match (holder == tenant.as_uuid(), inserted) {
+        (false, _) => Err(route_taken(kind)),
+        (true, true) => Ok(Reservation::Fresh),
+        (true, false) => Ok(Reservation::AlreadyHeld),
     }
 }
 

@@ -756,6 +756,7 @@ async fn a_file_request_upload_copies_again_and_drops_its_staging_after_the_comm
         uploader_name: Some("Ann".into()),
         declared_type: None,
         body: Box::pin(futures::stream::iter([Ok(Bytes::from_static(b"receipt"))])),
+        routed_to: None,
     };
 
     let receipt = crate::usecases::file_requests::upload_to_request(s, None, cmd)

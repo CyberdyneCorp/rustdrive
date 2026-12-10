@@ -13,12 +13,14 @@ async fn a_token_opens_its_request_and_an_unknown_one_is_404() {
     let env = env().await;
     let s = &env.world.services;
     let created = env.create("bob", pdfs(Some(10))).await;
-    let opened = open_request(s, None, &secret(&created.token))
+    let opened = open_request(s, None, &secret(&created.token), None)
         .await
         .unwrap();
     assert_eq!(opened.title, "Receipts");
     assert_eq!(opened.limits.max_files, Some(10));
-    let err = open_request(s, None, &[7; TOKEN_BYTES]).await.unwrap_err();
+    let err = open_request(s, None, &[7; TOKEN_BYTES], None)
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), ErrorCode::NotFound);
 }
 
@@ -41,7 +43,7 @@ async fn an_expired_request_is_gone() {
     env.world
         .clock
         .advance(std::time::Duration::from_secs(3600));
-    let err = open_request(s, None, &secret(&created.token))
+    let err = open_request(s, None, &secret(&created.token), None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::LinkGone);
@@ -65,7 +67,7 @@ async fn a_request_that_requires_sign_in_refuses_anonymous_uploaders() {
         expires_at: None,
     };
     let created = create_request(s, &env.ctx("bob"), cmd).await.unwrap();
-    let err = open_request(s, None, &secret(&created.token))
+    let err = open_request(s, None, &secret(&created.token), None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::Unauthenticated);
@@ -78,7 +80,7 @@ async fn a_request_that_requires_sign_in_refuses_anonymous_uploaders() {
 
     // Any signed-in user may upload, also one who cannot read the folder.
     let dave = env.ctx("dave");
-    open_request(s, Some(&dave), &secret(&created.token))
+    open_request(s, Some(&dave), &secret(&created.token), None)
         .await
         .unwrap();
     let receipt = env
@@ -110,7 +112,7 @@ async fn a_request_whose_folder_is_trashed_is_gone() {
     trash_node(s, &env.ctx("alice"), env.inbox.id)
         .await
         .unwrap();
-    let err = open_request(s, None, &secret(&created.token))
+    let err = open_request(s, None, &secret(&created.token), None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::LinkGone);
@@ -122,7 +124,7 @@ async fn an_unreachable_graph_answers_503_never_gone_or_open() {
     let s = &env.world.services;
     let created = env.create("bob", UploadLimits::default()).await;
     env.world.graph.set_unavailable(true);
-    let err = open_request(s, None, &secret(&created.token))
+    let err = open_request(s, None, &secret(&created.token), None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), ErrorCode::Unavailable);

@@ -21,7 +21,7 @@ use rustdrive_domain::shard::RoutingKeyKind;
 use rustdrive_domain::{TenantId, TokenHash};
 
 use crate::error::AppError;
-use crate::ports::tenant_directory::{TenantDirectory, route_taken};
+use crate::ports::tenant_directory::{Reservation, TenantDirectory, route_taken};
 
 /// The catalog's routing keys, or nothing without a catalog. Clones share the directory.
 #[derive(Clone, Default)]
@@ -68,9 +68,11 @@ impl RoutingKeys {
     }
 
     /// Reserves `key` for `tenant`, then runs `commit` (the shard transaction that stores the
-    /// row the key names). When `commit` fails, a reservation this call made is given back; a
-    /// key the tenant already held (a republish under the same slug) is kept. 409 when another
-    /// tenant holds the key; `commit` then does not run.
+    /// row the key names). When `commit` fails, a route this call created is given back; a key
+    /// the tenant already held (a republish under the same slug, a concurrent create of the
+    /// same key) is kept, since another commit may stand behind it. The catalog tells which
+    /// of the two it was, atomically with the claim. 409 when another tenant holds the key;
+    /// `commit` then does not run.
     pub async fn reserved<T>(
         &self,
         kind: RoutingKeyKind,
@@ -81,10 +83,9 @@ impl RoutingKeys {
         let Some(directory) = &self.directory else {
             return commit.await;
         };
-        let held = directory.route(kind, key).await? == Some(tenant);
-        directory.reserve_route(kind, key, tenant).await?;
+        let reservation = directory.reserve_route(kind, key, tenant).await?;
         let committed = commit.await;
-        if committed.is_err() && !held {
+        if committed.is_err() && reservation == Reservation::Fresh {
             self.release(kind, key, tenant).await;
         }
         committed
@@ -107,6 +108,31 @@ impl RoutingKeys {
     }
 }
 
+/// The shard's re-check of a routed key (T7): the row `find` returned, unless the catalog
+/// routed the key to another tenant (`routed_to`, `None` without a catalog). A row of another
+/// tenant is dropped with a warning, so the key answers like an unknown one: the catalog's
+/// route is wrong (a bad repair, a corrupted row) and no other tenant's content is served.
+pub fn routed_row<T>(
+    found: Option<T>,
+    tenant_of: impl Fn(&T) -> TenantId,
+    routed_to: Option<TenantId>,
+    kind: RoutingKeyKind,
+) -> Option<T> {
+    let row = found?;
+    match routed_to {
+        Some(routed) if tenant_of(&row) != routed => {
+            tracing::warn!(
+                kind = kind.as_str(),
+                %routed,
+                holder = %tenant_of(&row),
+                "a routed key names a row of another tenant; answering as an unknown key",
+            );
+            None
+        }
+        _ => Some(row),
+    }
+}
+
 /// The routing key of a share-link or file-request token: the SHA-256 the shard stores, as 64
 /// lower-case hex digits.
 pub fn token_key(hash: &TokenHash) -> String {
@@ -122,12 +148,13 @@ pub fn token_key(hash: &TokenHash) -> String {
 #[cfg(test)]
 mod tests {
     use rustdrive_domain::OrgId;
-    use rustdrive_domain::shard::{PlacementPolicy, Shard, ShardId};
+    use rustdrive_domain::shard::{Placement, PlacementPolicy, Shard, ShardId};
 
     use super::*;
     use crate::error::ErrorCode;
     use crate::fakes::FakeIds;
     use crate::fakes::tenant_directory::FakeTenantDirectory;
+    use crate::ports::tenant_directory::PlacementChanges;
 
     async fn catalog() -> (Arc<FakeTenantDirectory>, TenantId, TenantId) {
         let directory = Arc::new(FakeTenantDirectory::new(Arc::new(FakeIds::default())));
@@ -179,6 +206,104 @@ mod tests {
         assert_eq!(directory.route(KIND, "docs").await.unwrap(), Some(a));
     }
 
+    /// The fake directory, with the first two reservations ordered: the first claims the key
+    /// only once the second has arrived (its caller has done everything before the claim),
+    /// and the second claims it once the first has.
+    #[derive(Debug)]
+    struct Interleaved {
+        inner: Arc<FakeTenantDirectory>,
+        calls: std::sync::atomic::AtomicUsize,
+        second_arrived: tokio::sync::Notify,
+        first_claimed: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl TenantDirectory for Interleaved {
+        async fn placement(&self, tenant: TenantId) -> Result<Option<Placement>, AppError> {
+            self.inner.placement(tenant).await
+        }
+
+        async fn by_org(&self, org: &OrgId) -> Result<Option<Placement>, AppError> {
+            self.inner.by_org(org).await
+        }
+
+        async fn route(
+            &self,
+            kind: RoutingKeyKind,
+            key: &str,
+        ) -> Result<Option<TenantId>, AppError> {
+            self.inner.route(kind, key).await
+        }
+
+        async fn reserve_route(
+            &self,
+            kind: RoutingKeyKind,
+            key: &str,
+            tenant: TenantId,
+        ) -> Result<Reservation, AppError> {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if call == 1 {
+                self.second_arrived.notify_one();
+                self.first_claimed.notified().await;
+            } else if call == 0 {
+                self.second_arrived.notified().await;
+            }
+            let reserved = self.inner.reserve_route(kind, key, tenant).await;
+            if call == 0 {
+                self.first_claimed.notify_one();
+            }
+            reserved
+        }
+
+        async fn release_route(
+            &self,
+            kind: RoutingKeyKind,
+            key: &str,
+            tenant: TenantId,
+        ) -> Result<(), AppError> {
+            self.inner.release_route(kind, key, tenant).await
+        }
+
+        async fn provision(
+            &self,
+            org: &OrgId,
+            policy: &PlacementPolicy,
+        ) -> Result<Placement, AppError> {
+            self.inner.provision(org, policy).await
+        }
+
+        async fn shards(&self) -> Result<Vec<Shard>, AppError> {
+            self.inner.shards().await
+        }
+
+        async fn subscribe(&self) -> Result<PlacementChanges, AppError> {
+            self.inner.subscribe().await
+        }
+    }
+
+    /// Two creates of one key by one tenant (a double-submitted publish confirm), interleaved
+    /// so that neither has claimed the key before both started: the first claims and commits,
+    /// the second claims and fails. The route stays the first's.
+    #[tokio::test]
+    async fn a_failed_concurrent_create_keeps_the_route_of_the_one_that_committed() {
+        let (directory, a, _) = catalog().await;
+        let interleaved = Arc::new(Interleaved {
+            inner: directory.clone(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            second_arrived: tokio::sync::Notify::new(),
+            first_claimed: tokio::sync::Notify::new(),
+        });
+        let keys = RoutingKeys::catalog(interleaved);
+        let first = keys.reserved(KIND, "docs", a, async { Ok::<_, AppError>(()) });
+        let second = keys.reserved(KIND, "docs", a, async {
+            Err::<(), _>(AppError::conflict("the confirmation was used"))
+        });
+        let (first, second) = tokio::join!(first, second);
+        first.unwrap();
+        assert!(second.unwrap_err().is(ErrorCode::Conflict));
+        assert_eq!(directory.route(KIND, "docs").await.unwrap(), Some(a));
+    }
+
     #[tokio::test]
     async fn another_tenants_key_is_taken_and_the_commit_never_runs() {
         let (directory, a, b) = catalog().await;
@@ -206,6 +331,19 @@ mod tests {
         assert_eq!(directory.route(KIND, "docs").await.unwrap(), Some(a));
         keys.release(KIND, "docs", a).await;
         assert_eq!(directory.route(KIND, "docs").await.unwrap(), None);
+    }
+
+    #[test]
+    fn a_row_of_another_tenant_than_the_routed_one_is_dropped() {
+        let (a, b) = (
+            TenantId::from_uuid(uuid::Uuid::from_u128(1)),
+            TenantId::from_uuid(uuid::Uuid::from_u128(2)),
+        );
+        let of = |t: &TenantId| *t;
+        assert_eq!(routed_row(Some(a), of, Some(a), KIND), Some(a));
+        assert_eq!(routed_row(Some(a), of, None, KIND), Some(a));
+        assert_eq!(routed_row(Some(a), of, Some(b), KIND), None);
+        assert_eq!(routed_row(None, of, Some(a), KIND), None);
     }
 
     #[test]

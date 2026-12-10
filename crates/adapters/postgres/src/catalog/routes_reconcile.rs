@@ -78,7 +78,7 @@ impl CatalogRoutes for PgCatalogRoutes {
 
     async fn restore(&self, key: &RouteKey, tenant: TenantId) -> Result<bool, AppError> {
         match routing_keys::reserve(&self.pool, key.0, &key.1, tenant).await {
-            Ok(()) => Ok(true),
+            Ok(_) => Ok(true),
             Err(e) if e.is(ErrorCode::Conflict) || e.is(ErrorCode::SlugTaken) => Ok(false),
             Err(e) => Err(e),
         }

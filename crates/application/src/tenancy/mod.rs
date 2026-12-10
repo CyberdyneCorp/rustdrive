@@ -27,4 +27,4 @@ mod tests;
 
 pub use directory_cache::{DirectoryCache, TTL, UNKNOWN_SLUG_TTL};
 pub use router::{ShardServices, TenantBinding, TenantRouter, TenantServices, Unbound};
-pub use routing_keys::{RoutingKeys, token_key};
+pub use routing_keys::{RoutingKeys, routed_row, token_key};

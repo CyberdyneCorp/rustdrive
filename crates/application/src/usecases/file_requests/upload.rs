@@ -6,7 +6,7 @@ use std::net::IpAddr;
 use async_trait::async_trait;
 use rustdrive_domain::{
     Blob, BlobId, FileRequest, JobId, LinkGone, NewNode, Node, NodeKind, NodeName, Rate, ReceiptId,
-    RequestUpload, Timestamp, UploadRefused, UploadTarget, Version,
+    RequestUpload, TenantId, Timestamp, UploadRefused, UploadTarget, Version,
 };
 
 use super::TOKEN_BYTES;
@@ -44,6 +44,8 @@ pub struct RequestUploadCmd {
     /// The client's `Content-Type`: believed only for text without a signature.
     pub declared_type: Option<String>,
     pub body: ByteStream,
+    /// The tenant the catalog routed the token to; see [`super::open_request`].
+    pub routed_to: Option<TenantId>,
 }
 
 impl std::fmt::Debug for RequestUploadCmd {
@@ -79,7 +81,7 @@ pub async fn upload_to_request(
 ) -> Result<RequestUpload, AppError> {
     let settings = &s.settings.file_requests;
     require_client_rate(s, cmd.client_ip).await?;
-    let request = resolve(s, caller, &cmd.secret).await?;
+    let request = resolve(s, caller, &cmd.secret, cmd.routed_to).await?;
     let per_request = RateKey::new("request.upload.request", request.id.to_string());
     let rate = Rate::per_minute(settings.request_uploads_per_minute);
     s.rate_limiter.require(&per_request, rate).await?;

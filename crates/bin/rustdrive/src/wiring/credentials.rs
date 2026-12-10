@@ -28,7 +28,7 @@ use crate::config::{AccessKeysConfig, Config, PylorosAuthzConfig};
 /// follower).
 ///
 /// A key ID is routed to its shard through `router` (the catalog's routing keys, phase 8 T7);
-/// the revocation follower reads the first shard's events.
+/// the revocation follower reads the first shard's events (`db`).
 pub fn authenticator(
     config: &Config,
     db: &Database,
@@ -43,7 +43,11 @@ pub fn authenticator(
     let roles = Arc::new(CachedRoleDirectory::new(roles));
     let verifier = CredentialVerifier::new(services, roles, settings(&config.access_keys))
         .routed(Arc::new(router.clone()));
-    let follower = verifier.revocation_follower();
+    // One follower per shard bus is W2-RUNTIME's (per-shard buses); until then `db` is the
+    // first shard's database.
+    let follower = verifier
+        .revocation_follower(shard.id())
+        .expect("the router serves its first shard");
     let bus = super::event_bus::event_bus(db);
     tokio::spawn(follower.run(bus, |err| {
         tracing::warn!(error = %err, "credential revocation follower failed; cache cleared");

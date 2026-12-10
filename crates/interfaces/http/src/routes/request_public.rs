@@ -15,6 +15,7 @@
 //! The token is routed to its tenant's shard through the catalog (phase 8, T7). A token the
 //! catalog does not know (never issued, closed or deleted) answers the 404 of an unknown
 //! token; an upload with one first passes the per-client upload limit, as every upload does.
+//! The shard re-checks the request's tenant against the route: a mismatch answers the same 404.
 
 use std::marker::PhantomData;
 
@@ -72,7 +73,8 @@ pub(crate) async fn open_file_request(
     MaybeCaller(caller, _): MaybeCaller<Read>,
 ) -> ApiResult<Json<PublicFileRequest>> {
     let services = route(&app, &token).await?.ok_or_else(AppError::not_found)?;
-    let request = uc::open_request(&services, caller.as_ref(), token.secret()).await?;
+    let routed_to = services.tenant();
+    let request = uc::open_request(&services, caller.as_ref(), token.secret(), routed_to).await?;
     let limits = request.limits;
     Ok(Json(PublicFileRequest {
         title: request.title,
@@ -115,6 +117,12 @@ pub(crate) async fn upload_to_file_request(
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    let Some(services) = route(&app, &token).await? else {
+        let keyless = app.router.keyless();
+        return Err(uc::unknown_request_upload(&keyless, token.client_ip)
+            .await
+            .into());
+    };
     let cmd = RequestUploadCmd {
         secret: *token.secret(),
         client_ip: token.client_ip,
@@ -122,12 +130,7 @@ pub(crate) async fn upload_to_file_request(
         uploader_name: query.uploader_name,
         declared_type,
         body: counted(Interface::Share, body),
-    };
-    let Some(services) = route(&app, &token).await? else {
-        let keyless = app.router.keyless();
-        return Err(uc::unknown_request_upload(&keyless, token.client_ip)
-            .await
-            .into());
+        routed_to: services.tenant(),
     };
     let receipt = uc::upload_to_request(&services, caller.as_ref(), cmd).await?;
     Ok((

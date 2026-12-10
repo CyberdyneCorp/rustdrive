@@ -23,7 +23,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::IdGen;
-use rustdrive_application::ports::tenant_directory::{PlacementChanges, TenantDirectory};
+use rustdrive_application::ports::tenant_directory::{
+    PlacementChanges, Reservation, TenantDirectory,
+};
 use rustdrive_domain::shard::{Placement, PlacementPolicy, RoutingKeyKind, Shard};
 use rustdrive_domain::{OrgId, TenantId};
 use sqlx::PgPool;
@@ -73,7 +75,7 @@ impl TenantDirectory for PgTenantDirectory {
         kind: RoutingKeyKind,
         key: &str,
         tenant: TenantId,
-    ) -> Result<(), AppError> {
+    ) -> Result<Reservation, AppError> {
         routing_keys::reserve(&self.pool, kind, key, tenant).await
     }
 

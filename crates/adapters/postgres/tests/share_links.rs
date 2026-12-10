@@ -204,6 +204,7 @@ fn request(token: &str, node: Option<NodeId>) -> LinkRequest {
         password: None,
         client_ip: Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7))),
         node,
+        routed_to: None,
     }
 }
 

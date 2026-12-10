@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use rustdrive_domain::shard::RoutingKeyKind;
+use rustdrive_domain::shard::{RoutingKeyKind, ShardId};
 use rustdrive_domain::{Credential, CredentialSecret, KeyId, Rate};
 
 use super::cache::{CredentialCache, Slot, Verified};
@@ -41,7 +41,6 @@ use crate::ports::{
     Clock, CredentialAuthenticator, Presented, RateKey, RateLimiter, RoleDirectory, StoredSecret,
 };
 use crate::tenancy::{TenantRouter, TenantServices};
-use crate::uow::UnitOfWork;
 use crate::usecases::Services;
 use crate::usecases::links::{PasswordChecks, rate_client};
 
@@ -74,12 +73,11 @@ impl Default for CredentialSettings {
 }
 
 /// Verifies access keys and app passwords. One per s3 or dav role, each with its own caches and
-/// revocation follower (a node running both roles has two, both evicted on revocation).
+/// revocation followers, one per shard (a node running both roles has two sets, all evicting on
+/// revocation).
 pub struct CredentialVerifier {
     /// Finds the shard of a key ID, and of a credential's tenant.
     router: Arc<TenantRouter>,
-    /// The shard whose events the revocation follower reads.
-    events: Arc<dyn UnitOfWork>,
     keys: ContentKeys,
     roles: Arc<dyn RoleDirectory>,
     limiter: Arc<dyn RateLimiter>,
@@ -109,7 +107,6 @@ impl CredentialVerifier {
     ) -> Self {
         Self {
             router: Arc::new(TenantRouter::single(services.clone())),
-            events: services.uow.clone(),
             keys: services.keys.clone(),
             roles,
             limiter: services.rate_limiter.clone(),
@@ -127,10 +124,12 @@ impl CredentialVerifier {
         self
     }
 
-    /// What evicts this node's cache when a credential is revoked anywhere: run it on the
-    /// event bus.
-    pub fn revocation_follower(&self) -> RevocationFollower {
-        RevocationFollower::new(self.cache.clone(), self.events.clone())
+    /// What evicts this node's cache when a credential of a tenant on `shard` is revoked: run
+    /// it on that shard's event bus. A revocation is an event of the key's shard, so the cache
+    /// needs one follower per shard the router serves (`None` for a shard it does not).
+    pub fn revocation_follower(&self, shard: &ShardId) -> Option<RevocationFollower> {
+        let events = self.router.shard(shard)?.shard_wide().uow.clone();
+        Some(RevocationFollower::new(self.cache.clone(), events))
     }
 
     /// The services of the shard holding `key`; a key the catalog does not know is refused.
