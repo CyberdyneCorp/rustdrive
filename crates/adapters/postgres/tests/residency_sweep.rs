@@ -180,8 +180,6 @@ async fn shard_bound_work_leaves_a_tenant_the_shard_does_not_hold_alone() {
         before.objects, after.objects,
         "active: no object was deleted"
     );
-
-    db.drop().await;
 }
 
 /// Whether the tasks may act on X.
@@ -782,7 +780,7 @@ where
         .unwrap_or_else(|e| panic!("{sql}: {e}"))
 }
 
-/// A fresh migrated database, dropped by [`TestDb::drop`].
+/// A fresh migrated database, dropped when the test ends (pass or fail).
 struct TestDb {
     db: Database,
     admin_url: String,
@@ -816,14 +814,26 @@ impl TestDb {
             name,
         })
     }
+}
 
-    async fn drop(self) {
-        self.db.pool().close().await;
-        let mut admin = sqlx::PgConnection::connect(&self.admin_url).await.unwrap();
-        let sql = format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name);
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .execute(&mut admin)
-            .await
-            .unwrap();
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        let (url, name) = (self.admin_url.clone(), self.name.clone());
+        // Drop runs inside the test's runtime, so the cleanup gets a runtime of its own.
+        let cleanup = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+                let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut admin)
+                    .await
+                    .unwrap();
+            });
+        });
+        let _ = cleanup.join();
     }
 }
