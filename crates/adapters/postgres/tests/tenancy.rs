@@ -833,3 +833,78 @@ async fn a_placement_left_provisioning_is_completed_by_the_next_request() {
     assert_eq!(keks, [1, 0]);
     assert_eq!(c.placement("acme").await.state, PlacementState::Active);
 }
+
+/// What Postgres does to the loser when two inserts of one tenant ID both pass the arbiter's
+/// pre-check on the organization: it waits for the winner on the primary key, then raises a
+/// unique violation of `tenants_pkey`. The window is microseconds wide, so this trigger plays
+/// it on every pair: each insert waits (up to 10 s) until two are in flight; the first takes a lock and
+/// goes on, the second waits for the first to commit and raises that violation, counted in
+/// `test_lost_races` (a sequence, so the count survives the rollback).
+const LOSE_THE_RACE: &str = r#"
+    CREATE SEQUENCE test_lost_races;
+    CREATE FUNCTION test_lose_the_race() RETURNS trigger LANGUAGE plpgsql AS $$
+    DECLARE
+        waited int := 0;
+    BEGIN
+        WHILE waited < 1000 AND (SELECT count(*) FROM pg_stat_activity
+                                 WHERE datname = current_database()
+                                   AND query LIKE 'INSERT INTO tenants %') < 2 LOOP
+            PERFORM pg_sleep(0.01);
+            PERFORM pg_stat_clear_snapshot();
+            waited := waited + 1;
+        END LOOP;
+        IF pg_try_advisory_xact_lock(8022) THEN
+            RETURN NEW;
+        END IF;
+        PERFORM pg_advisory_xact_lock(8022);
+        PERFORM nextval('test_lost_races');
+        RAISE unique_violation USING CONSTRAINT = 'tenants_pkey',
+            MESSAGE = 'duplicate key value violates unique constraint "tenants_pkey"';
+    END $$;
+    CREATE TRIGGER test_lose_the_race BEFORE INSERT ON tenants
+        FOR EACH ROW EXECUTE FUNCTION test_lose_the_race();"#;
+
+/// Two nodes complete one pre-placed placement at once. Both insert the placement's tenant ID
+/// and the shard arbitrates on the organization only, so the loser can fail on the primary key
+/// instead of finding the winner's row: both requests must still resolve the tenant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_nodes_completing_one_placement_at_once_both_resolve_it() {
+    let Some(c) = sharded(Shard::open(shard_id("s0")), closed("s1")).await else {
+        return;
+    };
+    sqlx::raw_sql(LOSE_THE_RACE)
+        .execute(c.shards[0].pool())
+        .await
+        .unwrap();
+    let policy = PlacementPolicy::Shard(shard_id("s0"));
+    let placed = c
+        .directory()
+        .provision(&OrgId::new("acme"), &policy)
+        .await
+        .unwrap();
+
+    let requests = [c.node(), c.node()].map(|node| {
+        tokio::spawn(async move { node.resolve(&caller("acme", "alice", Role::Member)).await })
+    });
+    for joined in futures::future::join_all(requests).await {
+        assert_eq!(joined.unwrap().unwrap(), placed.tenant);
+    }
+
+    let lost: i64 = sqlx::query_scalar(
+        "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM test_lost_races",
+    )
+    .fetch_one(c.shards[0].pool())
+    .await
+    .unwrap();
+    assert_eq!(lost, 1, "one request lost the race on the primary key");
+    assert_eq!(c.tenants("acme").await, [1, 0]);
+    let created = c
+        .rows(
+            "SELECT count(*) FROM events e JOIN tenants t ON t.id = e.tenant_id
+             WHERE e.kind = 'tenant.created' AND t.org_id = $1",
+            "acme",
+        )
+        .await;
+    assert_eq!(created, [1, 0]);
+    assert_eq!(c.placement("acme").await.state, PlacementState::Active);
+}

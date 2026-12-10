@@ -216,10 +216,11 @@ impl Provisioner {
             .ok_or_else(AppError::shard_unavailable)?;
         let services = shard.shard_wide();
         if !holds(services, placement.tenant).await? {
+            let short_id = placement.short_id.clone();
             let candidate = self
-                .new_tenant(services, placement.tenant, &placement.org)
+                .new_tenant(services, placement.tenant, short_id, &placement.org)
                 .await?;
-            let stored = create(services, candidate, actor).await?;
+            let stored = create_placed(services, candidate, actor).await?;
             if stored != placement.tenant {
                 // Never guessed: the catalog rebuild reports such a pair for an operator.
                 return Err(AppError::internal(
@@ -248,16 +249,18 @@ impl Provisioner {
         }
         drop(tx);
         let id = TenantId::from_uuid(services.ids.next());
-        let candidate = self.new_tenant(services, id, org).await?;
+        let candidate = self.new_tenant(services, id, short_id_for(id), org).await?;
         create(services, candidate, actor).await
     }
 
-    /// A new tenant `id` of `org` and its first KEK, with fresh key material wrapped by the
-    /// master key.
+    /// A new tenant `id` of `org` with the object-key prefix `short_id` and its first KEK, with
+    /// fresh key material wrapped by the master key. Through the catalog, `short_id` is the
+    /// placement's, which the catalog keeps unique across shards.
     async fn new_tenant(
         &self,
         services: &Services,
         id: TenantId,
+        short_id: String,
         org: &OrgId,
     ) -> Result<(Tenant, TenantKek), AppError> {
         let at = services.clock.now();
@@ -265,7 +268,7 @@ impl Provisioner {
             id,
             org: org.clone(),
             name: org.as_str().to_owned(),
-            short_id: short_id_for(id),
+            short_id,
             cipher: Cipher::default(),
             kms_key_id: self.master_key.0.clone(),
             convergence_secret_wrapped: self.wrapped_secret(services).await?,
@@ -320,6 +323,27 @@ async fn create(
     tx.events().append(&event).await?;
     tx.commit().await?;
     Ok(tenant.id)
+}
+
+/// Step 2 of a placement: [`create`] with the placement's tenant ID and `short_id`. Requests
+/// completing one placement at once insert the same ID, and the shard arbitrates only on the
+/// organization, so a loser can fail on the tenant's other unique indexes instead (ID,
+/// `short_id`). A failure after which the shard holds the tenant is that race, lost to a
+/// request that stored it; any other failure stands.
+async fn create_placed(
+    services: &Services,
+    candidate: (Tenant, TenantKek),
+    actor: &SubjectId,
+) -> Result<TenantId, AppError> {
+    let id = candidate.0.id;
+    match create(services, candidate, actor).await {
+        Ok(stored) => Ok(stored),
+        Err(err) if holds(services, id).await.unwrap_or(false) => {
+            tracing::debug!(error = %err, tenant = %id, "a concurrent request stored the placed tenant");
+            Ok(id)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 async fn existing_personal_drive(
