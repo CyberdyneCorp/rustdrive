@@ -121,7 +121,7 @@ async fn require_no_replication(conn: &mut PgConnection, tenant: TenantId) -> Re
     if moves.is_empty() {
         return Ok(());
     }
-    let names: Vec<String> = moves.iter().map(|id| id.to_string()).collect();
+    let names: Vec<String> = moves.iter().map(ToString::to_string).collect();
     Err(AppError::conflict(format!(
         "the shard still takes part in online move {} of the tenant",
         names.join(", ")
