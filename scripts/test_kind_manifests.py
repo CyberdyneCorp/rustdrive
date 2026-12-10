@@ -133,10 +133,11 @@ class Dependencies(unittest.TestCase):
         self.assertEqual(service["spec"]["selector"]["app.kubernetes.io/name"], "postgres-s1")
         s0 = next(d for d in docs(KIND / "postgres.yaml") if d["kind"] == "Service")
         self.assertNotEqual(s0["spec"]["selector"], service["spec"]["selector"])
-        # A primary alone: no replica StatefulSet, no replication settings.
+        # A primary alone: no replica StatefulSet and no physical replication role (phase 9
+        # adds logical replication, LogicalReplication below).
         sets = [d["metadata"]["name"] for d in docs_s1 if d["kind"] == "StatefulSet"]
         self.assertEqual(sets, ["postgres-s1"])
-        self.assertNotIn("max_wal_senders", (KIND / "postgres-s1.yaml").read_text())
+        self.assertNotIn("replicator", (KIND / "postgres-s1.yaml").read_text())
 
     def test_rustfs_runs_four_erasure_coded_pods(self) -> None:
         text = (KIND / "rustfs.yaml").read_text()
@@ -167,7 +168,8 @@ class Secrets(unittest.TestCase):
     def test_kind_up_creates_every_secret_the_kind_values_name(self) -> None:
         values = yaml.safe_load(KIND_VALUES.read_text())
         refs = [m for m in walk(values["database"], []) if "secretName" in m]
-        self.assertEqual(len(refs), 3)
+        # The catalog, both shards' URLs, and both shards' replication URLs (phase 9).
+        self.assertEqual(len(refs), 5)
         self.assertLessEqual({ref["secretName"] for ref in refs}, self.ensured)
         # The single database of the reference topology is removed, not configured twice.
         self.assertIsNone(values["secrets"]["database.url"])
@@ -186,6 +188,125 @@ class Secrets(unittest.TestCase):
                          KIND_UP.read_text(), re.MULTILINE)
         self.assertIsNotNone(line)
         self.assertIn("@postgres-replica:5432/rustdrive", line.group(1))
+
+
+PEERS = KIND / "postgres-peers.yaml"
+PRIMARIES = {"postgres", "postgres-s1"}
+LOGICAL_ARGS = {
+    "wal_level=logical", "max_replication_slots=16", "max_wal_senders=16",
+    "max_slot_wal_keep_size=1GB", "ssl=on", "ssl_cert_file=/etc/postgresql/tls/tls.crt",
+    "ssl_key_file=/etc/postgresql/tls/tls.key",
+}
+
+
+def statefulsets() -> dict[str, dict]:
+    return {
+        d["metadata"]["name"]: d
+        for path in (KIND / "postgres.yaml", KIND / "postgres-s1.yaml")
+        for d in docs(path) if d["kind"] == "StatefulSet"
+    }
+
+
+def server_settings(statefulset: dict) -> dict[str, str]:
+    """The `-c name=value` arguments of the postgres container."""
+    container = next(c for c in statefulset["spec"]["template"]["spec"]["containers"]
+                     if c["name"] == "postgres")
+    args = container["args"]
+    assert set(args[0::2]) == {"-c"}, args
+    return dict(arg.split("=", 1) for arg in args[1::2])
+
+
+class LogicalReplication(unittest.TestCase):
+    """Phase 9 (task 8.2, decision L19): both shard servers are logical-replication peers with
+    TLS, the replication role and a NetworkPolicy between them."""
+
+    def test_both_primaries_run_logical_replication_with_tls(self) -> None:
+        sets = statefulsets()
+        for name in PRIMARIES:
+            settings = server_settings(sets[name])
+            pairs = {f"{k}={v}" for k, v in settings.items()}
+            self.assertLessEqual(LOGICAL_ARGS, pairs, name)
+
+    def test_the_replica_keeps_up_with_the_primary_settings(self) -> None:
+        # A hot standby refuses to start with fewer WAL senders than its primary.
+        sets = statefulsets()
+        primary = int(server_settings(sets["postgres"])["max_wal_senders"])
+        replica = server_settings(sets["postgres-replica"])
+        self.assertGreaterEqual(int(replica["max_wal_senders"]), primary)
+        self.assertEqual(replica["ssl"], "on")
+
+    def test_every_server_mounts_the_tls_secret_readable_by_its_group_only(self) -> None:
+        # Owned by root, group 70 (fsGroup), 0640: what PostgreSQL accepts for a key file.
+        for name, statefulset in statefulsets().items():
+            pod = statefulset["spec"]["template"]["spec"]
+            volume = next(v for v in pod["volumes"] if v["name"] == "tls")
+            self.assertEqual(volume["secret"], {"secretName": "postgres-tls", "defaultMode": 0o640}, name)
+            self.assertEqual(pod["securityContext"]["fsGroup"], 70, name)
+            mounts = pod["containers"][0]["volumeMounts"]
+            self.assertIn({"name": "tls", "mountPath": "/etc/postgresql/tls", "readOnly": True}, mounts)
+
+    def test_the_network_policy_limits_the_primaries_egress_to_each_other(self) -> None:
+        policy = docs(PEERS)[0]
+        self.assertEqual(policy["kind"], "NetworkPolicy")
+        spec = policy["spec"]
+        self.assertEqual(spec["policyTypes"], ["Egress"])
+        selector = {e["key"]: set(e["values"]) for e in spec["podSelector"]["matchExpressions"]}
+        self.assertEqual(selector, {"app.kubernetes.io/name": PRIMARIES,
+                                    "app.kubernetes.io/component": {"primary"}})
+        peers, dns = spec["egress"]
+        self.assertEqual(peers["ports"], [{"protocol": "TCP", "port": 5432}])
+        self.assertEqual(peers["to"], [{"podSelector": spec["podSelector"]}])
+        self.assertEqual({p["port"] for p in dns["ports"]}, {53})
+        self.assertEqual(dns["to"][0]["podSelector"], {"matchLabels": {"k8s-app": "kube-dns"}})
+        # Both servers' pods match it; the replica does not.
+        sets = statefulsets()
+        for name in PRIMARIES:
+            labels = sets[name]["spec"]["template"]["metadata"]["labels"]
+            self.assertIn(labels["app.kubernetes.io/name"], PRIMARIES)
+            self.assertEqual(labels["app.kubernetes.io/component"], "primary")
+        replica = sets["postgres-replica"]["spec"]["template"]["metadata"]["labels"]
+        self.assertNotEqual(replica["app.kubernetes.io/component"], "primary")
+
+    def test_kind_up_creates_the_role_before_the_migrations_and_admits_it_over_tls_only(self) -> None:
+        text = KIND_UP.read_text()
+        self.assertIn("ensure_logical_replication postgres-0\nensure_logical_replication postgres-s1-0\n", text)
+        # Before the catalog-init Job migrates the shards, so migration 1204 grants the role.
+        self.assertLess(text.index("\nensure_logical_replication postgres-s1-0\n"), text.index("\ninit_catalog\n"))
+        for line in ("hostnossl all rustdrive_replication all reject",
+                     "hostssl rustdrive rustdrive_replication $1 scram-sha-256",
+                     "host all rustdrive_replication all reject"):
+            self.assertIn(line, text)
+        self.assertIn("LOGIN REPLICATION NOSUPERUSER", text)
+        self.assertIn("NOBYPASSRLS", text)
+
+    def test_replication_urls_verify_the_server(self) -> None:
+        text = KIND_UP.read_text()
+        self.assertIn('query="sslmode=verify-full&sslrootcert=$tls_dir/ca.crt"', text)
+        code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+        self.assertEqual(sum(line.count("sslmode=") for line in code), 1)
+        for name, host in (("rustdrive-replication-s0", "@postgres:5432/rustdrive?$query"),
+                           ("rustdrive-replication-s1", "@postgres-s1:5432/rustdrive?$query")):
+            line = re.search(rf"^\s*ensure_secret {name} url \\\n(.+)$", text, re.MULTILINE)
+            self.assertIsNotNone(line, name)
+            self.assertIn(host, line.group(1))
+            self.assertIn("$replication_role:", line.group(1))
+
+    def test_the_worker_pods_get_both_replication_urls(self) -> None:
+        shards = yaml.safe_load(KIND_VALUES.read_text())["database"]["shards"]
+        for shard in ("s0", "s1"):
+            self.assertEqual(shards[shard]["replicationUrlSecret"],
+                             {"secretName": f"rustdrive-replication-{shard}", "key": "url"})
+            # The move-admin connection defaults to the shard's url (a superuser on kind).
+            self.assertNotIn("moveAdminUrlSecret", shards[shard])
+
+    def test_smoke_checks_the_path_and_replication_both_ways(self) -> None:
+        text = SMOKE.read_text()
+        for line in ("check_replication s0 s1", "check_replication s1 s0",
+                     "peer_path postgres-s1-0 rustdrive-replication-s0",
+                     "peer_path postgres-0 rustdrive-replication-s1", "isolated"):
+            self.assertIn(f"\n{line}\n", text)
+        self.assertIn("rustdrive admin shard check-replication", text)
+        self.assertIn("app.kubernetes.io/component=worker", text)
 
 
 class TestIssuerSubjects(unittest.TestCase):

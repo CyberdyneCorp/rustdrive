@@ -1,0 +1,36 @@
+# The network path between the shard servers (phase 9, task 8.2, decision L19). An online tenant
+# move's subscription runs inside the destination's PostgreSQL and connects to the source's
+# primary as `rustdrive_replication` (docs/ops/sharding/online-moves.md): the one outbound
+# connection a shard server makes. This policy allows exactly that: the primaries of s0
+# (`postgres`) and s1 (`postgres-s1`) reach each other on 5432 and cluster DNS, nothing else.
+# Inbound traffic is not restricted here (the release, the catalog-init Job, the s0 replica and
+# the chaos client reach the servers); pg_hba.conf admits `rustdrive_replication` only over TLS
+# from the pod network (kind_up.sh). kindnet enforces NetworkPolicy; deploy/kind/smoke.sh checks
+# both the allowed path and a refused one.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-shard-peers
+  labels: {app.kubernetes.io/name: postgres-shard-peers, app.kubernetes.io/part-of: rustdrive-kind}
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: app.kubernetes.io/name, operator: In, values: [postgres, postgres-s1]}
+      - {key: app.kubernetes.io/component, operator: In, values: [primary]}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - {key: app.kubernetes.io/name, operator: In, values: [postgres, postgres-s1]}
+              - {key: app.kubernetes.io/component, operator: In, values: [primary]}
+      ports:
+        - {protocol: TCP, port: 5432}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}

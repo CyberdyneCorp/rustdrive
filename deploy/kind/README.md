@@ -12,11 +12,17 @@ delayed replica, and the catalog as the second database `rustdrive_catalog` on t
 and s1 on `postgres-s1`. The test issuer's organization is pre-placed on s0 and a second
 organization on s1.
 
+Since phase 9 (task 8.2, decision L19) both primaries are logical-replication peers for online
+tenant moves: `wal_level = logical`, TLS from a test CA `kind_up.sh` generates, the
+`rustdrive_replication` role admitted over TLS only, and a NetworkPolicy that limits the
+primaries' egress to each other ([scaling.md](../../docs/ops/scaling.md#online-moves-between-shards)).
+
 | File | What it runs |
 | --- | --- |
 | `cluster.yaml` | Cluster `rustdrive-p7`: one control plane and three workers, node image pinned by tag and digest (the `OPS_KIND_NODE_IMAGE` of `deploy/ops-tools.env`) |
 | `postgres.yaml` | Shard s0: PostgreSQL primary (`postgres`) and a streaming replica (`postgres-replica`) that applies WAL with `recovery_min_apply_delay = 2s`; the catalog database `rustdrive_catalog` lives on the primary too |
 | `postgres-s1.yaml` | Shard s1: a PostgreSQL primary alone (`postgres-s1`) |
+| `postgres-peers.yaml` | The NetworkPolicy `postgres-shard-peers`: both primaries' egress is each other on 5432 (an online move's subscription) and cluster DNS, nothing else |
 | `catalog-init.yaml` | The Job that migrates the catalog and both shards, runs `rustdrive admin catalog init` and `admin shard add s1`, and pre-places the two organizations (`admin tenant place`) |
 | `rustfs.yaml` | A 4-pod erasure-coded RustFS StatefulSet (`rustfs`) and a Job that creates the `rustdrive` bucket |
 | `vault.yaml` | Vault in dev mode (`vault`) and a Job that enables transit and creates `rustdrive-master` and `rustdrive-audit` |
@@ -54,10 +60,16 @@ these steps:
    is shard s0's), `rustdrive-database-replica` (key `url`, pointing at `postgres-replica`),
    `rustdrive-catalog` (the `rustdrive_catalog` database on `postgres`) and
    `rustdrive-database-s1` (pointing at `postgres-s1`). The `test-issuer` ConfigMap holds the
-   two organizations (`org`, `org_s1`) and the member's and admin's subjects.
+   two organizations (`org`, `org_s1`) and the member's and admin's subjects. Phase 9 adds
+   `postgres-logical-replication` (the `rustdrive_replication` password), `postgres-tls` (a
+   server certificate for every PostgreSQL Service, issued by a test CA whose key is discarded)
+   and `rustdrive-replication-s0` and `-s1` (each shard's `replication_url`, with
+   `sslmode=verify-full` and the CA file the servers mount).
 4. It applies the dependencies and waits until they are ready.
-5. It checks that the replica is in recovery with a 2 s apply delay, and creates the catalog
-   database unless it exists.
+5. It checks that the replica is in recovery with a 2 s apply delay; on both primaries it
+   creates `rustdrive_replication`, puts its `pg_hba.conf` lines first (`hostssl` from the pod
+   network, everything else refused) and checks `wal_level = logical` and TLS; then it creates
+   the catalog database unless it exists.
 6. It reads the issuer's address and tokens.
 7. It runs the catalog-init Job (replacing a finished one) and prints the registered shards.
 8. It runs `helm upgrade --install rustdrive` with `--wait`.
@@ -78,7 +90,10 @@ list and the download send the upload's `X-Rustdrive-Consistency` token (decisio
 read their own write even once reads go to the delayed replica. It runs this flow as a member
 of the s0 organization, then of the s1 organization (whose first request provisions its tenant
 on s1, where it was pre-placed), and finally checks with `rustdrive admin tenant show`, run in
-an api pod, that each organization is active on its shard.
+an api pod, that each organization is active on its shard. Then (phase 9) each primary must
+reach the other with its replication URL over verified TLS and be refused without TLS, the
+replica must reach RustFS while shard s1's primary must not (the NetworkPolicy holds), and
+`rustdrive admin shard check-replication` must pass s0 → s1 and s1 → s0 in a worker pod.
 
 ## Notes
 

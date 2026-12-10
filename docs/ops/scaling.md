@@ -275,3 +275,47 @@ init`, adds s1 with `rustdrive admin shard add`, and pre-places one organization
 the smoke test (`deploy/kind/smoke.sh`) uploads and downloads as a member of each and checks
 with `rustdrive admin tenant show` that each is active on its shard. The chaos run adds two
 phase-8 scenarios, `shard_down` and `move_under_load` ([chaos.md](chaos.md#phase-8-shards)).
+
+### Online moves between shards
+
+An online tenant move (phase 9; [sharding/online-moves.md](sharding/online-moves.md)) streams the
+tenant's rows from the source shard's server to the destination's with PostgreSQL logical
+replication, so the tenant is fenced for seconds instead of for its whole copy. The servers then
+talk to each other: the destination's subscription connects to the source's primary. Before
+the first online move, every shard server that may be a source or destination needs (decisions
+L12, L13, L19; the full table is in
+[online-moves.md](sharding/online-moves.md#prerequisites)):
+
+| Item | Where | Notes |
+| --- | --- | --- |
+| PostgreSQL 16 or later | every shard | 17 is pinned in compose, CI and kind |
+| `wal_level = logical` | every source | A restart. Managed offerings have their own switch (for example `rds.logical_replication = 1`) |
+| `max_replication_slots`, `max_wal_senders` ≥ 16 | every source | One slot and sender for the move plus one per table-sync worker (`max_sync_workers_per_subscription`), beside the physical replicas' senders. A hot standby needs `max_wal_senders` at least its primary's |
+| `max_slot_wal_keep_size` positive | every source | Bounds the WAL a stalled subscriber can pin (the probe refuses `-1` and `0`); budget the disk for it on top of the usual peak |
+| `max_logical_replication_workers`, `max_worker_processes` | every destination | The subscription's apply worker plus its table-sync workers |
+| Role `rustdrive_replication` (`LOGIN REPLICATION`, no other attribute) | every source | Create it before `rustdrive migrate` (migration 1204 grants it `SELECT` on the published tables), or run `SELECT rustdrive_grant_replication();` afterwards |
+| `hostssl <db> rustdrive_replication <peer shard CIDR> scram-sha-256` first in `pg_hba.conf` | every source | And nothing else admitting the role: a `hostnossl … reject` line before any broader `host` rule |
+| TLS on the server, and the CA of each source's certificate on every destination server | all | The `replication_url` uses `sslmode=verify-full` with `sslrootcert` naming the CA file on the destination server, where the subscription runs |
+| Port 5432 open between the shard servers | network | A firewall rule or NetworkPolicy from each shard server to the others; nothing else needs to reach out of a database server |
+| `replicationUrlSecret` per source shard, `moveAdminUrlSecret` where the shard's `url` cannot create publications and subscriptions | chart | Worker pods only ([helm.md](helm.md#online-moves)) |
+
+`rustdrive admin shard check-replication <from> <to>`, run in a worker pod, checks every item it
+can reach and exits 0 when an online move from `<from>` to `<to>` is possible; run it both ways
+for each pair. Concurrent online moves are limited to one per source and one per destination
+shard (`move.online.max_per_source_shard`, `max_per_destination_shard`): each walsender decodes
+the source's whole WAL. Without these prerequisites `--mode auto` moves tenants fenced.
+
+On kind (task 8.2, L19) both primaries run with `wal_level = logical`, 16 slots and senders,
+`max_slot_wal_keep_size = 1GB` and TLS, with a server certificate `scripts/kind_up.sh` issues
+from a test CA it generates once (Secret `postgres-tls`, mounted at `/etc/postgresql/tls` on
+every PostgreSQL pod; the delayed replica serves TLS and runs as many senders too). Before the
+catalog-init Job migrates the shards, `kind_up.sh` creates `rustdrive_replication` on both
+primaries and puts its `pg_hba.conf` lines first (TLS from kind's pod network `10.244.0.0/16`,
+everything else refused), then checks the settings. `deploy/kind/postgres-peers.yaml` is the
+NetworkPolicy: the primaries' egress is each other on 5432 and cluster DNS, nothing else (inbound
+traffic to the servers is unchanged). Both shards' `replication_url` (Secrets
+`rustdrive-replication-s0` and `-s1`, `sslmode=verify-full`) go to the worker pods; the
+move-admin connection is each shard's `url`. The smoke test checks each primary reaches the
+other with its replication URL over verified TLS and is refused without TLS, that the policy
+holds (the replica reaches RustFS, shard s1's primary does not), and runs `rustdrive admin shard
+check-replication` s0 → s1 and s1 → s0 in a worker pod.

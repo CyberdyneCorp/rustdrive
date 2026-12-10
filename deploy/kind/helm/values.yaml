@@ -25,7 +25,12 @@ database:
   shards:
     s0:
       url: {secretName: rustdrive-database, key: url}
+      # Phase 9 (task 8.2, L12): how the other shard's subscription reaches this one as an
+      # online move's source (role rustdrive_replication, sslmode=verify-full against the test
+      # CA). Worker pods only; the move-admin connection is the shard's url.
+      replicationUrlSecret: {secretName: rustdrive-replication-s0, key: url}
       maxConnections: 16
     s1:
       url: {secretName: rustdrive-database-s1, key: url}
+      replicationUrlSecret: {secretName: rustdrive-replication-s1, key: url}
       maxConnections: 16
