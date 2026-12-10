@@ -30,6 +30,11 @@
 //! The destination's old audit rows go through the departed purge function, which refuses a
 //! shard that served the tenant less than the retention ago: moving a tenant back onto a shard
 //! it left within the retention is 409 `conflict`.
+//!
+//! An online move cancels a copy under its fence when the fence budget runs out (phase 9,
+//! L16). A cancelled (or failed) copy closes its connections instead of returning them to
+//! their pools ([`Guarded`]): one left inside a `COPY` or a transaction would fail the next
+//! caller's statements.
 
 use futures::StreamExt;
 use rustdrive_application::AppError;
@@ -39,6 +44,7 @@ use sqlx::PgConnection;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::Postgres;
 
+use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
 use super::manifest::{self, Entry, MANIFEST, Purge};
@@ -57,29 +63,73 @@ pub(super) struct Sides<'a> {
     pub retention: Duration,
 }
 
+/// A pooled connection that goes back to its pool only once [`Guarded::release`]d: dropped
+/// before (the work using it failed or was cancelled), it is closed, since it may still be
+/// inside a `COPY` or a transaction.
+struct Guarded {
+    conn: PoolConnection<Postgres>,
+    released: bool,
+}
+
+impl Guarded {
+    async fn acquire(pool: &sqlx::PgPool) -> Result<Self, AppError> {
+        let conn = pool.acquire().await.map_err(shard_err)?;
+        Ok(Self {
+            conn,
+            released: false,
+        })
+    }
+
+    /// The work finished: the connection is clean and goes back to its pool.
+    fn release(mut self) {
+        self.released = true;
+    }
+}
+
+impl Deref for Guarded {
+    type Target = PoolConnection<Postgres>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.conn
+    }
+}
+
+impl DerefMut for Guarded {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.conn
+    }
+}
+
+impl Drop for Guarded {
+    fn drop(&mut self) {
+        if !self.released {
+            self.conn.close_on_drop();
+        }
+    }
+}
+
 pub(super) async fn copy_table(
     sides: &Sides<'_>,
     tenant: TenantId,
     entry: &'static Entry,
 ) -> Result<CopiedRows, AppError> {
     let to = sides.to;
-    let mut dst = to.api.acquire().await.map_err(shard_err)?;
+    let mut dst = Guarded::acquire(&to.api).await?;
     if manifest::copied_with(entry.table).is_some() {
-        return count(&mut dst, tenant, entry).await.map(CopiedRows);
+        let rows = count(&mut dst, tenant, entry).await?;
+        dst.release();
+        return Ok(CopiedRows(rows));
     }
-    let mut src = sides.from.api.acquire().await.map_err(shard_err)?;
+    let mut src = Guarded::acquire(&sides.from.api).await?;
     let mut plans = Vec::new();
     for member in group(entry) {
         plans.push(plan(&mut src, &mut dst, member).await?);
     }
     clear(&mut dst, tenant, entry, sides.retention).await?;
-    drop(dst);
-    let copied = stream(&mut src, to, tenant, &plans).await;
-    if copied.is_err() {
-        // A broken pipe can leave the source connection inside its COPY.
-        src.close_on_drop();
-    }
-    copied.map(CopiedRows)
+    dst.release();
+    let rows = stream(&mut src, to, tenant, &plans).await?;
+    src.release();
+    Ok(CopiedRows(rows))
 }
 
 /// `entry` and the tables its copy writes with it.
@@ -242,7 +292,10 @@ async fn stream(
         .await
         .map_err(shard_err)?;
     hold(&mut source, tenant, "fenced", "source").await?;
-    let mut tx = pool.begin().await.map_err(shard_err)?;
+    let mut dst = Guarded::acquire(pool).await?;
+    let mut tx = sqlx::Connection::begin(&mut **dst)
+        .await
+        .map_err(shard_err)?;
     hold(&mut tx, tenant, "importing", "destination").await?;
     sqlx::query("SELECT set_config('rustdrive.tenant_import', 'on', true)")
         .execute(&mut *tx)
@@ -257,6 +310,7 @@ async fn stream(
         first.get_or_insert(rows);
     }
     tx.commit().await.map_err(shard_err)?;
+    dst.release();
     source.commit().await.map_err(shard_err)?;
     Ok(first.unwrap_or_default())
 }

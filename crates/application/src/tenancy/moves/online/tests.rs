@@ -17,10 +17,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustdrive_domain::TenantId;
 use rustdrive_domain::shard::{
     MoveModeRequest, PlacementEpoch, PlacementState, Residency, ShardId, VerifyMode,
 };
+use rustdrive_domain::{TenantId, Timestamp};
 
 use super::super::machine::{FENCE_ATTEMPTS, Progress};
 use super::super::tests::{TABLES, World, s0, s1, settings};
@@ -29,6 +29,7 @@ use crate::ErrorCode;
 use crate::error::AppError;
 use crate::fakes::tenant_mover::FakeTenantMover;
 use crate::fakes::tenant_replicator::ReplicatorOp;
+use crate::ports::clock::Clock as _;
 use crate::ports::shard_move_control::DrainStatus;
 use crate::ports::tenant_mover::{CopiedRows, PurgeProgress, TableChecksum, TenantMover};
 use crate::ports::tenant_moves::{MoveMode, MoveStep, TenantMove};
@@ -228,6 +229,15 @@ impl Online {
             .unwrap()
             .enabled
     }
+}
+
+/// One fence attempt of `m` (at `fencing`) by `node`: its start recorded, then the fence.
+async fn fence_attempt(node: &Mover, m: &TenantMove) -> Progress {
+    let Progress::Continue(started) = node.step(m).await.unwrap() else {
+        panic!("the attempt's start is recorded");
+    };
+    assert_eq!(started.step, MoveStep::Fencing);
+    node.step(&started).await.unwrap()
 }
 
 pub(super) fn healthy() -> ReplicationProgress {
@@ -863,7 +873,7 @@ async fn a_fence_lock_never_granted_retries_without_fencing_then_aborts() {
     let a = online.node("a");
     let fencing = online.claimed_at(&a, &started, MoveStep::Fencing).await;
     online.world.shards.lock().busy_locks.insert(s0(), 3);
-    let Progress::Continue(back) = a.step(&fencing).await.unwrap() else {
+    let Progress::Continue(back) = fence_attempt(&a, &fencing).await else {
         panic!("recorded");
     };
     assert_eq!(back.step, MoveStep::CatchingUp);
@@ -879,7 +889,7 @@ async fn a_fence_lock_never_granted_retries_without_fencing_then_aborts() {
     // Granted on a later attempt: the move goes on.
     let fencing = online.step_to(&a, back, MoveStep::Fencing).await;
     online.world.shards.lock().busy_locks.insert(s0(), 2);
-    let Progress::Continue(draining) = a.step(&fencing).await.unwrap() else {
+    let Progress::Continue(draining) = fence_attempt(&a, &fencing).await else {
         panic!("recorded");
     };
     assert_eq!(draining.step, MoveStep::Draining);
@@ -892,7 +902,7 @@ async fn a_fence_lock_never_granted_retries_without_fencing_then_aborts() {
     let mut m = online.claimed_at(&a, &started, MoveStep::Fencing).await;
     online.world.shards.lock().busy_locks.insert(s0(), 100);
     for attempt in 1..=2 {
-        let Progress::Continue(back) = a.step(&m).await.unwrap() else {
+        let Progress::Continue(back) = fence_attempt(&a, &m).await else {
             panic!("recorded");
         };
         assert_eq!(
@@ -901,7 +911,7 @@ async fn a_fence_lock_never_granted_retries_without_fencing_then_aborts() {
         );
         m = online.step_to(&a, back, MoveStep::Fencing).await;
     }
-    let Progress::Continue(aborting) = a.step(&m).await.unwrap() else {
+    let Progress::Continue(aborting) = fence_attempt(&a, &m).await else {
         panic!("abort requested");
     };
     assert!(aborting.error.unwrap().contains("in 3 attempts"));
@@ -971,6 +981,81 @@ async fn a_fence_over_the_budget_unfences_and_retries_then_the_last_attempt_abor
     assert_eq!(aborted.step, MoveStep::Aborted);
     online.world.assert_back_on_source().await;
     online.assert_no_replication(&aborted);
+}
+
+/// Node `a` fences the tenant in `fencing`, then dies before recording `draining`; its lease
+/// expires after the fence budget. The move as node `b` claims it, and when `a` started fencing.
+async fn killed_fenced_in_fencing(online: &Online) -> (TenantMove, Timestamp) {
+    let started = online.start().await;
+    let a = online.node("a");
+    let fencing = online.claimed_at(&a, &started, MoveStep::Fencing).await;
+    let fence_start = online.world.clock.now();
+    let Progress::Continue(fencing) = a.step(&fencing).await.unwrap() else {
+        panic!("the attempt's start is recorded");
+    };
+    assert!(fencing.replication.as_ref().unwrap()["fence_started_ms"].is_i64());
+    online.world.store.fail_next_step_change();
+    assert!(a.step(&fencing).await.is_err());
+    assert_eq!(
+        online.residency(),
+        Some((Residency::Fenced, PlacementEpoch::FIRST))
+    );
+    online.world.expire_leases();
+    let budget = online.moves.settings().online.max_fence;
+    assert!(online.world.clock.now() > fence_start + budget);
+    let claimed = online.node("b").claim(Some(started.id)).await.unwrap();
+    let claimed = claimed.unwrap();
+    assert_eq!(claimed.step, MoveStep::Fencing);
+    (claimed, fence_start)
+}
+
+#[tokio::test]
+async fn a_node_resuming_a_fence_counts_the_time_its_predecessor_held_it() {
+    let online = Online::new();
+    let (claimed, fence_start) = killed_fenced_in_fencing(&online).await;
+    let b = online.node("b");
+    let Progress::Continue(draining) = b.step(&claimed).await.unwrap() else {
+        panic!("recorded");
+    };
+    assert_eq!(draining.fence_attempts, 1);
+    assert_eq!(draining.step, MoveStep::Draining);
+    let fenced_at = draining.fenced_at.unwrap();
+    assert!(
+        fenced_at <= fence_start,
+        "{fenced_at} counts from {fence_start}"
+    );
+    assert!(draining.replication.as_ref().unwrap()["fence_started_ms"].is_null());
+    // The budget is spent: `b` unfences at once.
+    let Progress::Continue(back) = b.step(&draining).await.unwrap() else {
+        panic!("unfenced");
+    };
+    assert_eq!((back.step, back.fenced_at), (MoveStep::CatchingUp, None));
+    assert_eq!(
+        online.residency(),
+        Some((Residency::Active, PlacementEpoch::FIRST))
+    );
+    let rested = online.finish(&b, &claimed).await;
+    assert_eq!(rested.step, MoveStep::CleanupPending);
+    assert_eq!(rested.fence_attempts, 2);
+}
+
+#[tokio::test]
+async fn a_resumed_fence_whose_lock_is_not_granted_gives_the_writes_back() {
+    let online = Online::new();
+    let (claimed, _) = killed_fenced_in_fencing(&online).await;
+    online.world.shards.lock().busy_locks.insert(s0(), 100);
+    let Progress::Continue(back) = online.node("b").step(&claimed).await.unwrap() else {
+        panic!("recorded");
+    };
+    assert_eq!((back.step, back.fenced_at), (MoveStep::CatchingUp, None));
+    assert!(back.replication.as_ref().unwrap()["fence_started_ms"].is_null());
+    assert_eq!(
+        online.residency(),
+        Some((Residency::Active, PlacementEpoch::FIRST)),
+        "the fence its predecessor took is lifted"
+    );
+    assert_eq!(online.world.placement().await.state, PlacementState::Active);
+    assert!(!online.claims_paused());
 }
 
 #[tokio::test]

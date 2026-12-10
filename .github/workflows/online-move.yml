@@ -24,7 +24,13 @@ name: Online tenant move
 # crates/bin/rustdrive/tests/tenant_move_online.rs then moves a writing tenant online from a
 # shard on the publisher to one on the subscriber with `rustdrive admin tenant move --mode
 # online` (tasks 3.1 and 3.6): every write kept, events keep their numbers, a fence under 2 s,
-# no replication object left.
+# no replication object left. It also kills a mover in each online step and lets another node
+# finish the move (task 3.1), holds the fence back with a lagging subscriber, a running job of
+# the tenant and a fence lock not granted, without failing a write (task 3.2), and overruns
+# the fence budget until the move aborts with the source active.
+# crates/client/tests/move_cursors.rs (task 3.6) runs phase 8's cursor-continuity test over an
+# online move of a writing tenant: a change cursor, an SSE Last-Event-ID and a webhook
+# subscription span it with every event seen once, in order.
 # crates/adapters/postgres/tests/online_verify.rs (tasks 4.1-4.3, decision L15) checks
 # PgMoveVerifier's reads, then runs incremental online moves through every PostgreSQL adapter
 # with the tenant writing through the gate: the three passes pass, an altered destination row
@@ -53,6 +59,7 @@ on:
       - crates/bin/rustdrive/src/wiring/moves.rs
       - crates/bin/rustdrive/tests/tenant_move_online.rs
       - crates/bin/rustdrive/tests/replication_janitor.rs
+      - crates/client/tests/move_cursors.rs
       - scripts/pg_logical_pair.sh
       - scripts/run_named_tests.sh
       - .github/workflows/online-move.yml
@@ -113,14 +120,27 @@ jobs:
             a_start_interrupted_before_the_source_records_the_subscription_leaves_no_sync_slot \
             a_source_teardown_without_the_replication_privilege_names_the_failure \
             the_probe_names_each_missing_prerequisite
-      - name: An online move of a writing tenant (tasks 3.1, 3.6)
+      - name: Online moves of a writing tenant (tasks 3.1, 3.2, 3.6)
         run: |
           scripts/run_named_tests.sh \
             --require RUSTDRIVE_LOGICAL_PUBLISHER_URL \
             --require RUSTDRIVE_LOGICAL_SUBSCRIBER_URL \
             --require RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO \
             rustdrive tenant_move_online \
-            an_online_move_of_a_writing_tenant_keeps_every_write_with_a_short_fence
+            an_online_move_of_a_writing_tenant_keeps_every_write_with_a_short_fence \
+            a_mover_killed_in_each_online_step_is_resumed_by_another_node \
+            a_lag_above_the_threshold_never_fences \
+            a_long_job_delays_the_fence_without_failing_writes \
+            a_fence_lock_timeout_retries_without_fencing \
+            a_fence_over_the_budget_unfences_then_the_last_attempt_aborts
+      - name: Cursor continuity across an online move (task 3.6)
+        run: |
+          scripts/run_named_tests.sh \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_URL \
+            --require RUSTDRIVE_LOGICAL_SUBSCRIBER_URL \
+            --require RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO \
+            rustdrive-client move_cursors \
+            a_cursor_a_stream_and_a_webhook_span_an_online_move_of_a_writing_tenant
       - name: Three-pass verification (tasks 4.1-4.3)
         env:
           # The single-server reads run on the publisher (a superuser) too.
