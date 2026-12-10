@@ -74,8 +74,9 @@ push it to your own registry and set `image.repository`, `image.tag` and `image.
 4. **Install.** `helm install rustdrive deploy/helm/rustdrive -n rustdrive -f values.yaml`. The
    `migrate` hook Job applies the schema first; the pods start once it has finished.
 
-`deploy/helm/rustdrive/ci/reference.yaml` (the kind topology) and `ci/all-roles.yaml` (every
-role, both ingresses, autoscaling) are complete examples.
+`deploy/helm/rustdrive/ci/reference.yaml` (the phase-7 reference topology), `ci/all-roles.yaml`
+(every role, both ingresses, autoscaling) and `ci/two-shards.yaml` (a catalog database and two
+shards, [below](#shards)) are complete examples.
 
 ## Values
 
@@ -87,7 +88,8 @@ role, both ingresses, autoscaling) are complete examples.
 | `hosts.sites` | Domain sites are published under (`<slug>.<hosts.sites>`); rendered as `sites.domain`. Must be a different registrable domain from the app (below) |
 | `config` | Non-secret settings by section, exactly as in the TOML file: rendered into the `<release>-config` ConfigMap as `RUSTDRIVE_<SECTION>__<KEY>` variables. Lists are rendered as JSON, numbers exactly, `null` leaves a setting at its default |
 | `configToml` | Optional TOML file for settings no variable can name, such as `[jobs.kinds."trash.purge"]`; mounted at `/etc/rustdrive/rustdrive.toml` (`RUSTDRIVE_CONFIG`). Variables override it, and the binary refuses secrets in it |
-| `secrets` | `<setting>: {secretName, key}` for each secret setting; mounted read-only under `/var/run/secrets/rustdrive/<setting>` and passed as `RUSTDRIVE_<SETTING>_FILE` |
+| `secrets` | `<setting>: {secretName, key}` for each secret setting; mounted read-only under `/var/run/secrets/rustdrive/<setting>` and passed as `RUSTDRIVE_<SETTING>_FILE`. A `null` entry removes a secret a values file layered below set |
+| `database` | The shard form (phase 8): `catalog` (`url`, `maxConnections`) and `shards.<id>` (`url`, `auditUrl`, `replicaUrl`, `maxConnections`, `lockConnections`, `replicaMaxWaitMs`); see [Shards](#shards) |
 | `roles.<role>` | `enabled`, `replicas`, `port` (not for `worker`), `resources`, `autoscaling`, `pdb`, `readinessProbe`, `livenessProbe`, `strategy`, `podAnnotations`, `nodeSelector`, `tolerations`, `affinity`, `extraEnv` |
 | `roles.hooks.networkPolicy` | `callers` (roles allowed to reach the hooks port; default every role that commits uploads: api, s3, dav, mcp, worker) and `metricsFrom` (peers allowed on the metrics port) |
 | `migrations` | The migrate hook Job: `enabled`, `backoffLimit`, `activeDeadlineSeconds`, `resources` |
@@ -95,7 +97,7 @@ role, both ingresses, autoscaling) are complete examples.
 | `ports.metrics` | Port of every pod's `/metrics` listener (`observability.metrics_addr`), default 9464 |
 | `podSecurityContext`, `containerSecurityContext` | Applied to every pod: non-root UID 65532, `RuntimeDefault` seccomp, read-only root filesystem, no capabilities, no privilege escalation |
 
-Secret settings: `database.url`, `database.audit_url`, `database.replica_url`, `database.catalog.url`,
+Secret settings: `database.url`, `database.audit_url`, `database.replica_url`,
 `blob.secret_access_key`, `api.signing_key`, `identity.introspection_client_secret`,
 `kms.vault_token`, `kms.local_key` (the `kms.local_key_file` key file, tests only),
 `authz.pyloros.client_secret`, `hooks.token`, `ipfs.cluster_token`, `arweave.wallet` (the
@@ -106,20 +108,77 @@ when `secrets` names anything else, when `config` sets a value the chart derives
 `observability.metrics_addr`, `sites.domain`, `hooks.endpoint`), and when a `config` key is not
 lower case: settings are snake_case, and the loader lower-cases variable names, so
 `config.database.URL` would otherwise reach `database.url` past the checks. It also fails when the
-hooks role is enabled without `secrets.hooks.token`.
+hooks role is enabled without `secrets.hooks.token`. The catalog's and the shards' connection
+strings are not `secrets` entries: they go under `database` ([Shards](#shards)).
 
 Each pod mounts only the configured secrets its role needs:
 
 | Role | Secrets it mounts |
 | --- | --- |
-| api, s3, dav, mcp | `database.url`, `database.replica_url`, `database.catalog.url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `api.signing_key`, `identity.introspection_client_secret`, `authz.pyloros.client_secret` |
-| worker | `database.url`, `database.replica_url`, `database.catalog.url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `authz.pyloros.client_secret`, `database.audit_url` (the audit chain writer), `ipfs.cluster_token`, `arweave.wallet` (phase-6 C11: only the worker signs with the wallet) |
-| sites | `database.url`, `database.replica_url`, `database.catalog.url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn` (phase-6 C16: no identity, authorization or signing secret) |
+| api, s3, dav, mcp | `database.url`, `database.replica_url`, `database.catalog.url`, each shard's `url` and `replica_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `api.signing_key`, `identity.introspection_client_secret`, `authz.pyloros.client_secret` |
+| worker | `database.url`, `database.replica_url`, `database.catalog.url`, each shard's `url`, `replica_url` and `audit_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn`, `authz.pyloros.client_secret`, `database.audit_url` (the audit chain writer), `ipfs.cluster_token`, `arweave.wallet` (phase-6 C11: only the worker signs with the wallet) |
+| sites | `database.url`, `database.replica_url`, `database.catalog.url`, each shard's `url` and `replica_url`, `blob.secret_access_key`, `kms.vault_token`, `kms.local_key`, `observability.sentry_dsn` (phase-6 C16: no identity, authorization or signing secret) |
 | hooks | `hooks.token` |
-| migrate Job | the `database.*` secrets |
+| migrate Job | the `database.*` secrets, every shard's and the catalog's included |
 
 A role in `roles.hooks.networkPolicy.callers` also gets `hooks.token` and `hooks.endpoint` (the
 hooks Service) while the hooks role is enabled.
+
+### Shards
+
+Phase 8 (decision T25; [sharding/README.md](sharding/README.md)) spreads tenants over several
+PostgreSQL clusters. Without a `database` block the chart renders the single-database form
+(`secrets.database.url`): one shard, `s0`, with the catalog in its database. The shard form
+names a Secret per connection:
+
+```yaml
+database:
+  catalog:
+    url: {secretName: rustdrive-catalog, key: url}    # optional: else the catalog lives in s0
+    maxConnections: 4                                  # optional, database.catalog.max_connections
+  shards:
+    s0:
+      url: {secretName: rustdrive-db-s0, key: url}
+      replicaUrl: {secretName: rustdrive-db-s0-replica, key: url}   # optional
+      auditUrl: {secretName: rustdrive-db-s0-audit, key: url}       # optional, worker pods only
+      maxConnections: 16          # optional pool sizes, database.shards.<id>.* (operations.md)
+      lockConnections: 32
+      replicaMaxWaitMs: 200
+    s1:
+      url: {secretName: rustdrive-db-s1, key: url}
+```
+
+- Every connection string is a Secret reference, mounted as a file under
+  `/var/run/secrets/rustdrive/database.shards.<id>.<setting>` (or `database.catalog.url`) and
+  passed as `RUSTDRIVE_DATABASE__SHARDS__<ID>__URL_FILE` and so on, which the binary maps back
+  to the shard (`config/shards.rs`). No ConfigMap holds one; the pool sizes are the only
+  database settings in it.
+- Each role mounts a shard's secrets as it would the single-database ones: `url` and
+  `replica_url` on every role that reaches a database, `audit_url` on workers alone, nothing on
+  hooks pods. Each node serves every configured shard; `config.worker.shards` narrows the shards
+  a worker runs jobs and singletons for.
+- Shard IDs follow `^[a-z][a-z0-9]{0,15}$`; `values.schema.json` and the template refuse
+  anything else, and a shard without `url`.
+- Rendering fails when `secrets` holds `database.url`, `database.audit_url` or
+  `database.replica_url` beside `database.shards` (the binary refuses both forms), when
+  `secrets.database.catalog.url` is set (use `database.catalog.url`), and when `config` sets
+  anything under `database.shards` or `database.catalog`.
+- The migrate hook Job stays one Job: `rustdrive migrate` migrates the catalog, then every
+  configured shard (four at a time), and fails the install or upgrade when any of them fails.
+- The chart configures shards; it does not register them. Before the first install with shards,
+  or when adding one, run `rustdrive admin catalog init` (once, for the shards that hold tenants)
+  and `rustdrive admin shard add <id> --url-file <file>` (for an empty database) with the same
+  configuration, as [sharding/README.md](sharding/README.md) describes: a node routes only to
+  registered shards whose database claims the shard's ID. The kind cluster does this in a Job
+  (`deploy/kind/catalog-init.yaml`).
+- A layered values file switches a single-database values file to shards by removing the old
+  secret with `null` (`secrets: {database.url: null}`), as `deploy/kind/helm/values.yaml` does
+  over `ci/reference.yaml`. A removal must name a known secret setting: a misspelled one fails
+  rendering rather than removing nothing.
+- Online moves (phase 9) are not yet configurable through the chart: a shard has no
+  `replicationUrl` or `moveAdminUrl` (`database.shards.<id>.replication_url` and
+  `move_admin_url`, [operations.md](../operations.md)), so workers installed by the chart can
+  run fenced moves only.
 
 ### Domains
 
@@ -172,7 +231,10 @@ The reference topology of the phase-7 load targets is 3 api and 2 worker pods
 | hooks | 500m CPU, 512 MiB | 1 GiB | Each run may take `hooks.memory_bytes` (64 MiB) of linear memory: keep the limit above runs in parallel × that |
 
 PostgreSQL must accept the sum of every pod's pool (`database.max_connections`, 24 by default)
-plus the migrate Job: 5 pods need about 125 connections. Lower `database.max_connections` on pods
+plus the migrate Job: 5 pods need about 125 connections. With shards, each shard's server takes
+the pools of every pod that serves it (`database.shards.<id>.max_connections`, plus the
+workers' singleton locks), and the catalog's server `database.catalog.max_connections` per pod;
+[scaling.md](scaling.md#two-shards) sizes the two-shard topology. Lower `database.max_connections` on pods
 without the worker role if the server is small. The chart adds no PgBouncer; if you put one in
 front of the primary, it must run in session mode (advisory locks and `LISTEN`).
 
@@ -217,7 +279,10 @@ The suites in `deploy/helm/rustdrive/tests/` check one Deployment per enabled ro
 for a disabled one, replicas, resources, autoscalers and budgets (task 4.1); the domain check
 (4.3); the hooks isolation (4.5); that no ConfigMap holds a secret setting in any spelling, that
 secrets mount as `*_FILE` and that each role mounts exactly its own (4.2, `secrets_test.yaml`); and
-a snapshot of the reference topology. After a deliberate change to the
+a snapshot of the reference topology; and the catalog and shard databases (8.1,
+`shards_test.yaml`): one and two shards render, every shard and catalog secret is a `*_FILE`
+mount, no ConfigMap holds a connection string, the migrate Job is one Job for every database,
+and a bad shard ID or both database forms fail. After a deliberate change to the
 rendering, update the snapshot with `helm unittest -u deploy/helm/rustdrive` and commit it.
 `.github/workflows/helm.yml` also dry-runs every `ci/*.yaml` rendering against a kind API server
 and builds the image. Installing the reference topology on kind with its dependencies is

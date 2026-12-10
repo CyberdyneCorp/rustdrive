@@ -5,6 +5,8 @@
     verdict.py timeline --events EVENTS.jsonl --out T.json
     verdict.py restart --k6 SUMMARY.json --events EVENTS.jsonl --out R.json
     verdict.py audit --results AUDIT.tsv --out A.json
+    verdict.py shard-down --k6 SUMMARY.json --probe PROBE.jsonl --down-at T --up-at T --out S.json
+    verdict.py move --status MOVE-STATUS.txt --exit-code N [--ledger-stats STATS.json] --out M.json
     verdict.py report --out REPORT.json NAME=FILE...
 
 - `budget`: failed requests stay within 0.1% of requests. A failure is a 5xx answer or no
@@ -24,6 +26,19 @@
   still ran (the `load-outlasted-rollout` event), and k6 made requests.
 - `audit`: `rustdrive admin audit verify` passed for every tenant (`org_id<TAB>exit code` lines);
   no tenant at all is a failure.
+- `shard-down` (phase 8, shard_down.sh): while shard s1 is down from `--down-at` until it is
+  ready again at `--up-at` (Unix seconds; the pod's Ready transition), the s0 tenants' mixed load
+  stays within the 0.1% error budget; the s1 organization's probe (probe.py) gets 503
+  `shard_unavailable` within 3 s of the shard going down, counted from the sending of the first
+  probe answered after `--down-at` that did not succeed (the kubectl calls that stop the shard
+  take a moment), which must itself be sent within 2 s of `--down-at`; every probe answer from
+  `--down-at` on is a 200 or a retryable 503 (`shard_unavailable` or `unavailable`), never a
+  denial, a 404, a 500 or no answer (authorization does not fail open), also between the shard's
+  return and the first success; and that first success comes within 30 s of the shard being
+  ready, with the last probe answer a success.
+- `move` (phase 8, move_under_load.sh): `rustdrive admin tenant move` exited 0 and its
+  `move-status` reached `cleanup_pending` or `done`; reports the fenced time from the status
+  (fence to cut-over) and the fence the ledger's client saw (first to last `tenant_moving`).
 - `report`: the named verdicts (each a JSON object with `ok`) in one document, `passed` when all
   passed. It prints a summary and exits 1 when the run failed.
 """
@@ -32,7 +47,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,6 +57,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import read_jsonl, write_json  # noqa: E402
 
 DEFAULT_LIMIT = 0.001
+# W2-SCALE (phase 8): how soon a down shard's tenants must see it, and how soon they recover.
+SHARD_DOWN_DETECT_S = 3.0
+SHARD_DOWN_RECOVER_S = 30.0
+# How long after the kubectl call the first failing probe may be sent: a shard that is slow to
+# die must not hide time from the detection limit.
+SHARD_DOWN_STOP_S = 2.0
+# A down shard's tenants may get these 503s, which are neither a denial nor an allow.
+SHARD_DOWN_CODES = ("shard_unavailable", "unavailable")
+# The steps of a move that cut over.
+MOVED_STEPS = ("cleanup_pending", "done")
+NO_LEDGER = {"requests": 0, "retried": 0, "final_5xx": 0, "final_network": 0}
 
 
 def budget(k6: dict | None, ledger: dict, limit: float) -> dict:
@@ -87,6 +115,96 @@ def audit(rows: list[list[str]]) -> dict:
     return {"tenants": len(tenants), "failed": failed, "ok": bool(tenants) and not failed}
 
 
+def first_at(rows: list[dict], since: float, match) -> float | None:
+    """Seconds from `since` to the first answer at or after it that `match`es."""
+    for row in rows:
+        if row["answered"] >= since and match(row):
+            return round(row["answered"] - since, 3)
+    return None
+
+
+def unavailable(row: dict) -> bool:
+    return row["status"] == 503 and row.get("code") in SHARD_DOWN_CODES
+
+
+def stopped_at(rows: list[dict], down_at: float) -> float:
+    """When the shard stopped serving: the sending of the first probe answered after `down_at`
+    that did not succeed (the kubectl calls that stop it take a moment), never before `down_at`;
+    `down_at` when every probe succeeded."""
+    failing = (row["sent"] for row in rows if row["answered"] >= down_at and row["status"] != 200)
+    return max(next(failing, down_at), down_at)
+
+
+def shard_down(k6: dict | None, rows: list[dict], down_at: float, up_at: float, limit: float) -> dict:
+    s0 = budget(k6, NO_LEDGER, limit)
+    stopped = stopped_at(rows, down_at)
+    detected = first_at(rows, stopped, lambda row: unavailable(row) and row.get("code") == "shard_unavailable")
+    recovered = first_at(rows, up_at, lambda row: row["status"] == 200)
+    # Answered once the shard went down: a 200 may come before the nodes notice and after it
+    # is back; anything else, a hang included, must be a retryable 503.
+    wrong = [
+        row for row in rows
+        if row["answered"] >= down_at and row["status"] != 200 and not unavailable(row)
+    ]
+    checks = {
+        "s0_budget": s0["ok"],
+        "stopped_promptly": stopped - down_at <= SHARD_DOWN_STOP_S,
+        "detected": detected is not None and detected <= SHARD_DOWN_DETECT_S,
+        "only_retryable_503s": not wrong,
+        "recovered": recovered is not None and recovered <= SHARD_DOWN_RECOVER_S,
+        "ends_recovered": bool(rows) and rows[-1]["status"] == 200,
+    }
+    return {
+        "s0": s0,
+        "probes": len(rows),
+        "stopped_after_s": round(stopped - down_at, 3),
+        "stop_limit_s": SHARD_DOWN_STOP_S,
+        "detected_s": detected,
+        "detect_limit_s": SHARD_DOWN_DETECT_S,
+        "recovered_s": recovered,
+        "recover_limit_s": SHARD_DOWN_RECOVER_S,
+        "down_s": round(up_at - down_at, 3),
+        "unexpected": wrong[:20],
+        "unexpected_count": len(wrong),
+        "checks": checks,
+        "ok": all(checks.values()),
+    }
+
+
+# `2026-12-09 23:52:06.9551 +00:00:00`: how `move-status` prints a time.
+STATUS_TIME = re.compile(r"(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)(?:\.(\d+))? ([+-]\d\d):(\d\d)(?::\d\d)?")
+
+
+def status_time(text: str) -> datetime | None:
+    found = STATUS_TIME.search(text)
+    if not found:
+        return None
+    day, clock, fraction, hours, minutes = found.groups()
+    micros = (fraction or "0")[:6].ljust(6, "0")
+    return datetime.fromisoformat(f"{day}T{clock}.{micros}{hours}:{minutes}")
+
+
+def move(status: str, exit_code: int, ledger: dict | None) -> dict:
+    step = re.search(r"^step: (\S+)", status, re.MULTILINE)
+    fence = re.search(r"^fenced at: (.+) \(until (.+) or later\)", status, re.MULTILINE)
+    fenced_s = None
+    if fence:
+        start, end = status_time(fence.group(1)), status_time(fence.group(2))
+        if start and end:
+            fenced_s = round((end - start).total_seconds(), 3)
+    ledger = ledger or {}
+    first, last = ledger.get("fenced_first"), ledger.get("fenced_last")
+    step_name = step.group(1) if step else None
+    return {
+        "step": step_name,
+        "exit_code": exit_code,
+        "fenced_s": fenced_s,
+        "client_fenced_s": round(last - first, 3) if first and last else None,
+        "fenced_answers": ledger.get("fenced", 0),
+        "ok": exit_code == 0 and step_name in MOVED_STEPS and fenced_s is not None,
+    }
+
+
 def report(parts: dict[str, dict]) -> dict:
     return {"checks": parts, "passed": bool(parts) and all(part.get("ok") for part in parts.values())}
 
@@ -130,6 +248,16 @@ def parse_args(argv):
     rolling.add_argument("--events", required=True)
     chain = commands.add_parser("audit")
     chain.add_argument("--results", required=True)
+    down = commands.add_parser("shard-down")
+    down.add_argument("--k6")
+    down.add_argument("--probe", required=True)
+    down.add_argument("--down-at", type=float, required=True)
+    down.add_argument("--up-at", type=float, required=True)
+    down.add_argument("--limit", type=float, default=DEFAULT_LIMIT)
+    moved = commands.add_parser("move")
+    moved.add_argument("--status", required=True)
+    moved.add_argument("--exit-code", type=int, required=True)
+    moved.add_argument("--ledger-stats")
     summary = commands.add_parser("report")
     summary.add_argument("parts", nargs="+")
     for command in commands.choices.values():
@@ -146,6 +274,12 @@ def verdict_for(args) -> dict:
     if args.command == "audit":
         rows = [line.split("\t") for line in Path(args.results).read_text().splitlines()]
         return audit(rows)
+    if args.command == "shard-down":
+        rows = read_jsonl(args.probe) if Path(args.probe).exists() else []
+        return shard_down(read_json(args.k6), rows, args.down_at, args.up_at, args.limit)
+    if args.command == "move":
+        status = Path(args.status).read_text() if Path(args.status).exists() else ""
+        return move(status, args.exit_code, read_json(args.ledger_stats))
     return report(read_parts(args.parts))
 
 

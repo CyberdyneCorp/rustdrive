@@ -37,14 +37,41 @@ configToml: ""
 # Secret settings, each read from a key of an existing Secret (created by hand, by your
 # secret store's operator, or by kind_up.sh). Mounted read-only under /var/run/secrets/rustdrive
 # and passed as RUSTDRIVE_<SETTING>_FILE. Known settings: database.url, database.audit_url,
-# database.replica_url, database.catalog.url, blob.secret_access_key, api.signing_key,
+# database.replica_url, blob.secret_access_key, api.signing_key,
 # identity.introspection_client_secret, kms.vault_token, kms.local_key,
 # authz.pyloros.client_secret, hooks.token, ipfs.cluster_token, arweave.wallet,
 # observability.sentry_dsn. Each role mounts only the ones it needs (docs/ops/helm.md lists
-# them; the Arweave wallet goes to the worker alone), and the hooks pods hooks.token only.
+# them; the Arweave wallet goes to the worker alone), and the hooks pods hooks.token only. The
+# catalog's and the shards' URLs go under `database` below.
 #   secrets:
 #     database.url: {secretName: rustdrive-db, key: url}
 secrets: {}
+
+# The databases in the shard form (phase 8, decision T25; docs/ops/helm.md, "Shards"). Empty
+# `shards` keeps the single-database form (`secrets.database.url`, with `audit_url` and
+# `replica_url`): one shard, `s0`, with the catalog in its database. With `shards`, each shard
+# ID (`^[a-z][a-z0-9]{0,15}$`) names its connection Secrets, and `secrets.database.url`,
+# `audit_url` and `replica_url` must be unset. Connection strings are Secret references only,
+# mounted as files and passed as RUSTDRIVE_DATABASE__SHARDS__<ID>__URL_FILE and so on; the pool
+# sizes go to the ConfigMap. `rustdrive admin catalog init` and `admin shard add` register the
+# shards (docs/ops/sharding/README.md); the chart only configures them.
+database:
+  catalog:
+    # {secretName, key} of the catalog database's URL (`database.catalog.url`). Empty: the
+    # catalog lives in shard s0's database.
+    url: {}
+    # Pool size per pod (`database.catalog.max_connections`); null keeps the binary's default.
+    maxConnections: null
+  shards: {}
+  #   s0:
+  #     url: {secretName: rustdrive-db-s0, key: url}
+  #     replicaUrl: {secretName: rustdrive-db-s0-replica, key: url}  # optional
+  #     auditUrl: {secretName: rustdrive-db-s0-audit, key: url}      # optional; worker only
+  #     maxConnections: 24       # optional, database.shards.<id>.max_connections
+  #     lockConnections: 32      # optional, database.shards.<id>.lock_connections
+  #     replicaMaxWaitMs: 200    # optional, database.shards.<id>.replica_max_wait_ms
+  #   s1:
+  #     url: {secretName: rustdrive-db-s1, key: url}
 
 serviceAccount:
   # The pods never call the Kubernetes API: no token is mounted either way.

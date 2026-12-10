@@ -10,7 +10,10 @@
 answered with 201 is appended to the ledger (file ID, size, SHA-256) at once. A request that got
 no answer or a 5xx is retried under a new name (a lost answer may hide a committed upload, and a
 second upload of the same name would be a 409); retried attempts are counted apart, so the
-5xx budget excludes them (verdict.py). `verify` downloads every ledger entry and compares its
+5xx budget excludes them (verdict.py). A 503 `tenant_moving` (a tenant move fences the
+organization's writes, phase 8) is retried too, every FENCE_PAUSE_S for up to FENCE_WAIT_S,
+without using up the attempts: it is counted as retried and as `fenced`, with the times of the
+first and last fenced answer, the fence as the client saw it. `verify` downloads every ledger entry and compares its
 SHA-256: an acknowledged upload that is gone or different is a lost upload.
 """
 
@@ -33,6 +36,9 @@ from common import Api, Response, read_jsonl, read_token, with_retries, write_js
 UPLOAD_ATTEMPTS = 6
 DOWNLOAD_ATTEMPTS = 8
 RETRY_PAUSE_S = 1.0
+# Past `move.max_fenced_seconds` (300 s by default) a move aborts and unfences the tenant.
+FENCE_WAIT_S = 330.0
+FENCE_PAUSE_S = 2.0
 
 
 @dataclass
@@ -45,10 +51,17 @@ class Stats:
     final_5xx: int = 0
     final_network: int = 0
     final_other: int = 0
+    fenced: int = 0
+    fenced_first: float | None = None
+    fenced_last: float | None = None
 
-    def record(self, answers: list[Response]) -> None:
+    def record(self, answers: list[Response], fenced_at: list[float] | None = None) -> None:
         self.requests += len(answers)
         self.retried += len(answers) - 1
+        if fenced_at:
+            self.fenced += len(fenced_at)
+            self.fenced_first = self.fenced_first or fenced_at[0]
+            self.fenced_last = fenced_at[-1]
         last = answers[-1].status
         if last == 201:
             self.acknowledged += 1
@@ -64,17 +77,53 @@ def upload_path(folder: str, name: str) -> str:
     return f"/v1/files?uploadType=media&parentId={folder}&name={name}"
 
 
-def upload_one(api: Api, folder: str, base: str, body: bytes, sleep=time.sleep) -> tuple[list[Response], str]:
-    """Uploads `body` with retries, each attempt under its own name. Returns the answers and the
-    name of the last attempt."""
-    names = []
+def fenced(answer: Response) -> bool:
+    """A 503 `tenant_moving`: the write did nothing and may be sent again."""
+    if answer.status != 503:
+        return False
+    try:
+        return answer.json().get("code") == "tenant_moving"
+    except ValueError:
+        return False
+
+
+@dataclass
+class Upload:
+    """The answers of one upload's attempts, the last attempt's name, and when each fenced
+    answer arrived."""
+
+    answers: list[Response]
+    name: str
+    fenced_at: list[float]
+
+
+def upload_one(api: Api, folder: str, base: str, body: bytes, sleep=time.sleep, clock=time.time) -> Upload:
+    """Uploads `body` with retries, each attempt under its own name: up to UPLOAD_ATTEMPTS
+    attempts for transient failures, and fenced answers retried until FENCE_WAIT_S."""
+    names: list[str] = []
+    fenced_at: list[float] = []
 
     def attempt() -> Response:
         names.append(f"{base}-a{len(names) + 1}.bin")
         return api.request("POST", upload_path(folder, names[-1]), body, "application/octet-stream")
 
-    answers = with_retries(attempt, UPLOAD_ATTEMPTS, RETRY_PAUSE_S, sleep)
-    return answers, names[-1]
+    answers: list[Response] = []
+    failures = 0
+    while True:
+        answers.append(attempt())
+        if fenced(answers[-1]):
+            fenced_at.append(clock())
+            if fenced_at[-1] - fenced_at[0] >= FENCE_WAIT_S:
+                break
+            sleep(FENCE_PAUSE_S)
+            continue
+        if not answers[-1].transient:
+            break
+        failures += 1
+        if failures >= UPLOAD_ATTEMPTS:
+            break
+        sleep(RETRY_PAUSE_S * failures)
+    return Upload(answers, names[-1], fenced_at)
 
 
 def ledger_entry(answer: Response, name: str, body: bytes) -> dict:
@@ -97,10 +146,10 @@ def run_uploads(api: Api, args, stop, sleep=time.sleep) -> Stats:
         while not stop():
             sequence += 1
             body = os.urandom(args.size_kib * 1024)
-            answers, name = upload_one(api, args.folder, f"chaos-{run}-{sequence}", body, sleep)
-            stats.record(answers)
-            if answers[-1].status == 201:
-                ledger.write(json.dumps(ledger_entry(answers[-1], name, body)) + "\n")
+            upload = upload_one(api, args.folder, f"chaos-{run}-{sequence}", body, sleep)
+            stats.record(upload.answers, upload.fenced_at)
+            if upload.answers[-1].status == 201:
+                ledger.write(json.dumps(ledger_entry(upload.answers[-1], upload.name, body)) + "\n")
                 ledger.flush()
             write_json(args.stats, asdict(stats))
             sleep(args.pause_ms / 1000)

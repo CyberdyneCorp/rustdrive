@@ -12,6 +12,10 @@
 //! role lookup (`auth-pyloros`, `roles.rs`) asks Pyloros only about those (`tests/s3/serve.sh`
 //! sets them).
 //!
+//! `TEST_ISSUER_EXTRA_ORGS` (comma-separated organization IDs) mints the same subjects' tokens
+//! for more organizations, as `<token file>.<org>` and `<admin token file>.<org>`: the kind
+//! cluster pre-places one organization on each shard (phase 8).
+//!
 //! The member token file appears last, once the issuer answers (written to a temporary name,
 //! then renamed), so a script can wait for it. The process serves until it is killed.
 
@@ -37,11 +41,19 @@ fn main() -> anyhow::Result<()> {
     };
     let listener = TcpListener::bind(listen).with_context(|| format!("bind {listen}"))?;
     let issuer = issuer::TestIssuer::start(listener);
+    let member = subject("TEST_ISSUER_MEMBER", "smoke-user");
+    let admin = subject("TEST_ISSUER_ADMIN", "smoke-admin");
+    for extra in extra_orgs() {
+        let member_token = issuer.member_token(&member, &extra, TOKEN_LIFETIME);
+        write_token(&format!("{token_file}.{extra}"), &member_token)?;
+        if let Some(admin_file) = admin_file {
+            let admin_token = issuer.admin_token(&admin, &extra, TOKEN_LIFETIME);
+            write_token(&format!("{admin_file}.{extra}"), &admin_token)?;
+        }
+    }
     if let Some(admin_file) = admin_file {
-        let admin = subject("TEST_ISSUER_ADMIN", "smoke-admin");
         write_token(admin_file, &issuer.admin_token(&admin, org, TOKEN_LIFETIME))?;
     }
-    let member = subject("TEST_ISSUER_MEMBER", "smoke-user");
     write_token(
         token_file,
         &issuer.member_token(&member, org, TOKEN_LIFETIME),
@@ -57,6 +69,17 @@ fn subject(var: &str, default: &str) -> String {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default.to_owned())
+}
+
+/// The organizations of `TEST_ISSUER_EXTRA_ORGS`, without empty entries.
+fn extra_orgs() -> Vec<String> {
+    std::env::var("TEST_ISSUER_EXTRA_ORGS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|org| !org.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Writes `token` to `file` through a temporary name, so the file appears complete.

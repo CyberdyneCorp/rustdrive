@@ -1,0 +1,35 @@
+# Two shards and a catalog database (phase 8, decision T25; docs/ops/helm.md, "Shards"): the
+# shard form `helm lint` and the server-side dry run check. Shard s0 has a read replica and an
+# audit role of its own; s1 has neither. The Secrets are examples.
+image:
+  repository: registry.example/rustdrive
+  tag: 0.1.0
+
+hosts:
+  app: drive.example.com
+
+config:
+  blob:
+    endpoint: https://rustfs.storage.svc:9000
+  identity:
+    issuer: https://id.example.com
+
+database:
+  catalog:
+    url: {secretName: rustdrive-catalog, key: url}
+    maxConnections: 4
+  shards:
+    s0:
+      url: {secretName: rustdrive-db-s0, key: url}
+      auditUrl: {secretName: rustdrive-db-s0-audit, key: url}
+      replicaUrl: {secretName: rustdrive-db-s0-replica, key: url}
+      maxConnections: 16
+    s1:
+      url: {secretName: rustdrive-db-s1, key: url}
+      maxConnections: 16
+      lockConnections: 24
+
+secrets:
+  blob.secret_access_key: {secretName: rustdrive-blob, key: secret_access_key}
+  api.signing_key: {secretName: rustdrive-api, key: signing_key}
+  kms.vault_token: {secretName: rustdrive-kms, key: vault_token}

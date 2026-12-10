@@ -1,8 +1,8 @@
 """An in-memory stand-in for the few Rustdrive routes the chaos tools call, for their unit tests.
 
 Uploads, downloads, folders, drives and a webhook delivery log. `fail` queues answers to give
-instead of the real ones (a status, or 0 to drop the connection), so the tests inject the
-failures a chaos run produces.
+instead of the real ones (a status, 0 to drop the connection, or a `(status, code)` pair for a
+problem with that `code`), so the tests inject the failures a chaos run produces.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ class StubState:
         self.files: dict[str, bytes] = {}
         self.names: set[tuple[str, str]] = set()
         self.root = str(uuid.uuid4())
-        self.fail: list[int] = []
+        self.fail: list[int | tuple[int, str]] = []
         self.requests: list[tuple[str, str]] = []
         self.deliveries: list[dict] = []
         self.subscriptions: list[dict] = []
@@ -41,12 +41,13 @@ class StubHandler(BaseHTTPRequestHandler):
             self.state.requests.append((self.command, self.path))
             if not self.state.fail:
                 return False
-            status = self.state.fail.pop(0)
+            injected = self.state.fail.pop(0)
+        status, code = injected if isinstance(injected, tuple) else (injected, None)
         if status == 0:
             self.close_connection = True
             self.connection.close()
         else:
-            self._answer(status, {"error": "injected"})
+            self._answer(status, {"error": "injected", **({"code": code} if code else {})})
         return True
 
     def _body(self) -> bytes:

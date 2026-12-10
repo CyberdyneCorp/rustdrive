@@ -7,10 +7,15 @@
 # token (decision S7): without it a read may go to the replica, which applies WAL 2 s late. A
 # server without replica reads sends no token, and then none is echoed.
 #
+# Phase 8 (task 8.2): the flow runs twice, once for the organization kind_up.sh pre-placed on
+# shard s0 (`token`) and once for the one on s1 (`token-s1`); afterwards `rustdrive admin tenant
+# show`, run in an api pod, must report each organization active on its shard.
+#
 #   deploy/kind/smoke.sh
 #
 # KIND_STATE_DIR as for kind_up.sh (default .compat/kind); KIND_SMOKE_PORT (default 18580) is the
-# first local port of the per-pod port-forwards. Needs kubectl, curl, jq, openssl and cmp.
+# first local port of the per-pod port-forwards. Needs kubectl, curl, jq, openssl and cmp, and
+# RUSTDRIVE_KIND_ORG and RUSTDRIVE_KIND_ORG_S1 in $KIND_STATE_DIR/env (kind_up.sh writes them).
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -21,7 +26,8 @@ export PATH="$root/.compat/tools/bin:$PATH"
 # shellcheck source=/dev/null
 . "$state/env"
 ns=$RUSTDRIVE_KIND_NAMESPACE
-auth="Authorization: Bearer $(cat "$state/token")"
+: "${RUSTDRIVE_KIND_ORG:?run scripts/kind_up.sh again: $state/env names no organizations}"
+: "${RUSTDRIVE_KIND_ORG_S1:?run scripts/kind_up.sh again: $state/env names no organizations}"
 work=$(mktemp -d)
 forwards=()
 urls=()
@@ -67,20 +73,44 @@ read -r -a pods <<<"$(kubectl -n "$ns" get pods -l app.kubernetes.io/component=a
 for pod in "${pods[@]}"; do forward "$pod"; done
 echo "smoke: ${#pods[@]} api pods ready"
 
-root_id=$(curl -fsS -H "$auth" "$(api 0)/v1/drives" \
-  | jq -r '.drives[] | select(.kind == "personal") | .rootId')
-folder=$(curl -fsS -H "$auth" -H "Content-Type: application/json" \
-  -d "{\"name\":\"kind-smoke-$$\",\"parentId\":\"$root_id\",\"kind\":\"folder\"}" \
-  "$(api 1)/v1/files" | jq -r .id)
-openssl rand 1048576 >"$work/upload.bin"
-file=$(curl -fsS -D "$work/upload.headers" -H "$auth" \
-  -H "Content-Type: application/octet-stream" --data-binary "@$work/upload.bin" \
-  "$(api 2)/v1/files?uploadType=media&parentId=$folder&name=smoke.bin" | jq -r .id)
-consistency=$(consistency_header "$work/upload.headers")
-listed=$(curl -fsS -H "$auth" -H "$consistency" "$(api 3)/v1/files?parentId=$folder" \
-  | jq -r '.files[].id')
-[ "$listed" = "$file" ] || { echo "smoke: the folder lists '$listed', expected $file" >&2; exit 1; }
-curl -fsS -H "$auth" -H "$consistency" -o "$work/download.bin" "$(api 4)/v1/files/$file/content"
-cmp -s "$work/upload.bin" "$work/download.bin" \
-  || { echo "smoke: the download differs from the upload" >&2; exit 1; }
-echo "smoke: folder created, 1 MiB uploaded, listed and downloaded intact"
+# flow TOKEN_FILE LABEL: the folder, upload, list and download flow as one member, spread over
+# the pods.
+flow() {
+  local auth root_id folder file consistency listed
+  auth="Authorization: Bearer $(cat "$1")"
+  root_id=$(curl -fsS -H "$auth" "$(api 0)/v1/drives" \
+    | jq -r '.drives[] | select(.kind == "personal") | .rootId')
+  folder=$(curl -fsS -H "$auth" -H "Content-Type: application/json" \
+    -d "{\"name\":\"kind-smoke-$$\",\"parentId\":\"$root_id\",\"kind\":\"folder\"}" \
+    "$(api 1)/v1/files" | jq -r .id)
+  openssl rand 1048576 >"$work/upload.bin"
+  file=$(curl -fsS -D "$work/upload.headers" -H "$auth" \
+    -H "Content-Type: application/octet-stream" --data-binary "@$work/upload.bin" \
+    "$(api 2)/v1/files?uploadType=media&parentId=$folder&name=smoke.bin" | jq -r .id)
+  consistency=$(consistency_header "$work/upload.headers")
+  listed=$(curl -fsS -H "$auth" -H "$consistency" "$(api 3)/v1/files?parentId=$folder" \
+    | jq -r '.files[].id')
+  [ "$listed" = "$file" ] || { echo "smoke: $2: the folder lists '$listed', expected $file" >&2; exit 1; }
+  curl -fsS -H "$auth" -H "$consistency" -o "$work/download.bin" "$(api 4)/v1/files/$file/content"
+  cmp -s "$work/upload.bin" "$work/download.bin" \
+    || { echo "smoke: $2: the download differs from the upload" >&2; exit 1; }
+  echo "smoke: $2: folder created, 1 MiB uploaded, listed and downloaded intact"
+}
+
+# placed ORG SHARD: the catalog places ORG on SHARD and its tenant is active there (its first
+# request provisioned it on the shard it was pre-placed on).
+placed() {
+  local shown
+  shown=$(kubectl -n "$ns" exec "${pods[0]}" -c rustdrive -- rustdrive admin tenant show --org "$1")
+  if ! grep -Eq "^shard +$2\$" <<<"$shown" || ! grep -Eq '^state +active$' <<<"$shown"; then
+    echo "smoke: $1 is not active on $2:" >&2
+    echo "$shown" >&2
+    exit 1
+  fi
+  echo "smoke: $1 is active on shard $2"
+}
+
+flow "$state/token" "tenant on s0"
+flow "$state/token-s1" "tenant on s1"
+placed "$RUSTDRIVE_KIND_ORG" s0
+placed "$RUSTDRIVE_KIND_ORG_S1" s1

@@ -1,10 +1,12 @@
 {{- /* `rustdrive migrate` before install and upgrade (decision S15). sqlx serializes concurrent
 runs with its advisory lock. The Job runs before the release's own objects exist, so it carries
-its settings inline (no ConfigMap, no ServiceAccount) and mounts only the database secrets. */ -}}
+its settings inline (no ConfigMap, no ServiceAccount) and mounts only the database secrets. With
+shards (phase 8, T25) it is still one Job: `rustdrive migrate` migrates the catalog, then every
+configured shard, and fails when one of them fails. */ -}}
 {{- if .Values.migrations.enabled }}
 {{- $env := include "rustdrive.configData" . | fromYaml }}
 {{- $secrets := dict }}
-{{- range $setting, $ref := .Values.secrets }}
+{{- range $setting, $ref := include "rustdrive.allSecrets" . | fromJson }}
 {{- if hasPrefix "database." $setting }}
 {{- $_ := set $secrets $setting $ref }}
 {{- end }}
