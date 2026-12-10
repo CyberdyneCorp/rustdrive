@@ -31,6 +31,7 @@ use rustdrive_domain::TenantId;
 use rustdrive_domain::shard::{PlacementEpoch, RoutingKeyKind, ShardId};
 use tokio::time::Instant;
 
+use super::consistency;
 use crate::error::{AppError, ErrorCode};
 use crate::ports::tenant_directory::TenantDirectory;
 use crate::tenancy::{DirectoryCache, RoutingKeys};
@@ -270,10 +271,14 @@ impl TenantRouter {
 
     /// The services of `tenant`'s shard, bound to it. 503 `shard_unavailable` when the tenant
     /// has no placement, its shard is not served by this process or fails fast (T23); a
-    /// directory error (the catalog down with nothing cached) is passed on.
+    /// directory error (the catalog down with nothing cached) is passed on. The request's
+    /// consistency token is checked against the placement epoch
+    /// ([`consistency::note_placement`]).
     pub async fn services(&self, tenant: TenantId) -> Result<TenantServices, AppError> {
         if self.directory.is_none() {
-            return Ok(self.sole()?.for_tenant(tenant, PlacementEpoch::FIRST));
+            let sole = self.sole()?;
+            consistency::note_placement(sole.id(), PlacementEpoch::FIRST);
+            return Ok(sole.for_tenant(tenant, PlacementEpoch::FIRST));
         }
         let bound = self.locate(tenant).await?;
         let shard = bound.shard.clone();
@@ -295,7 +300,9 @@ impl TenantRouter {
         key: &str,
     ) -> Result<Option<TenantServices>, AppError> {
         let Some(directory) = &self.directory else {
-            return Ok(Some(self.sole()?.for_key()));
+            let sole = self.sole()?;
+            consistency::note_placement(sole.id(), PlacementEpoch::FIRST);
+            return Ok(Some(sole.for_key()));
         };
         match directory.route(kind, key).await? {
             Some(tenant) => self.services(tenant).await.map(Some),
@@ -338,7 +345,8 @@ impl TenantRouter {
         }
     }
 
-    /// `tenant`'s shard by its placement, and the shard's unit of work bound to it.
+    /// `tenant`'s shard by its placement, and the shard's unit of work bound to it. Notes the
+    /// placement for the request's consistency token.
     async fn locate(&self, tenant: TenantId) -> Result<Bound, AppError> {
         let directory = self
             .directory
@@ -353,6 +361,8 @@ impl TenantRouter {
             .get(&placement.shard)
             .ok_or_else(AppError::shard_unavailable)?;
         shard.breaker.check()?;
+        // A retry that re-reads the placement notes the new one.
+        consistency::note_placement(shard.id(), placement.epoch);
         Ok(Bound {
             uow: shard.binding.bind(tenant, placement.epoch),
             shard: shard.clone(),

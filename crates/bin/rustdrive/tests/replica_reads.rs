@@ -10,6 +10,8 @@
 //!   primary within the 200 ms wait, then through the caught-up replica), while a client without
 //!   a token reads the lagging replica. A client that saw the folder in the change feed got a
 //!   token with it and lists the folder at once too, and an idempotent create carries a token.
+//!   Tokens name the tenant's placement (phase 8, T10): the phase-7 form of an epoch-1 token
+//!   keeps the replica read, and the same position from another placement reads the primary.
 //!
 //! Each case skips when its variables are unset.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
@@ -189,6 +191,23 @@ async fn a_client_reads_its_own_writes_through_a_lagging_replica() {
     let after = counts(&node).await;
     assert!(after.replica > before.replica && after.primary == before.primary);
 
+    // Phase 8 (T10): the token names the tenant's placement, epoch 1 for a tenant that never
+    // moved. Its phase-7 form keeps the replica read; the same position under another placement's
+    // epoch (here a later one the tenant never had: the moved-tenant case is W2-MOVE-CORE's
+    // tenant_move.rs) is for another shard's database, so the replica is not asked and the read
+    // counts as the primary's.
+    let sent = writer.consistency_token().unwrap();
+    let position = sent.strip_prefix("e1:").expect("an epoch-1 token");
+    let raw = |consistency: String| list_raw(&node, token(), root, consistency);
+    let before = after;
+    raw(position.to_owned()).await;
+    let after = counts(&node).await;
+    assert!(after.replica > before.replica && after.primary == before.primary);
+    let before = after;
+    raw(format!("e2:{position}")).await;
+    let after = counts(&node).await;
+    assert!(after.primary > before.primary && after.replica == before.replica);
+
     // An idempotent create runs its handler on a task of its own; its answer still carries a
     // token, past its commit.
     let keyed = Client::new(&node.url()).unwrap().with_token(token());
@@ -205,6 +224,19 @@ async fn a_client_reads_its_own_writes_through_a_lagging_replica() {
         .unwrap();
     assert!(keyed.consistency_token().is_some());
     assert!(names(&keyed, root).await.contains(&"keyed".to_owned()));
+}
+
+/// Lists `parent` sending `consistency` as it is: the client only echoes tokens it received.
+async fn list_raw(node: &Node, bearer: String, parent: Uuid, consistency: String) {
+    let response = reqwest::Client::new()
+        .get(format!("{}/v1/files", node.url()))
+        .query(&[("parent_id", parent.to_string())])
+        .bearer_auth(bearer)
+        .header("x-rustdrive-consistency", consistency)
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
 }
 
 /// `rustdrive_replica_reads_total` by target.

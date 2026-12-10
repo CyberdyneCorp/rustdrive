@@ -6,16 +6,15 @@
 //! replica, and the api role mounts the `X-Rustdrive-Consistency` layer. Unset, neither
 //! happens: every read runs on the primary and no token is sent.
 //!
-//! Tokens are WAL positions of one database. Until they name the tenant's placement (W2-TOKENS,
-//! T10) the layer is mounted only while at most one served shard has a replica: a token of
-//! another shard is harmless on a shard without one (its reads go to the primary), but would
-//! be compared with the wrong WAL on a second replica. With several, every read runs on the
-//! primary.
+//! Tokens name the tenant's placement (`e{epoch}:{lsn}`, T10), and each served shard's position
+//! is read on that shard's primary ([`ShardPositions`]), so a token is only ever compared with
+//! the WAL of the shard it came from. The layer is mounted once any served shard has a replica.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use rustdrive_application::ports::WalPositions;
+use rustdrive_http::consistency::ShardPositions;
 use rustdrive_postgres::{Database, DbSettings, PgWalPositions, ReplicaPool};
 use secrecy::ExposeSecret;
 
@@ -37,19 +36,19 @@ pub fn attach(db: Database, shard: &ShardConnection) -> anyhow::Result<Database>
     Ok(db.with_replica(ReplicaPool::connect_lazy(&settings, max_wait)?))
 }
 
-/// The source of `X-Rustdrive-Consistency` tokens for the api role's layer: the positions of
-/// the one served shard with a replica (module docs).
-pub fn wal_positions(shards: &NodeShards) -> Option<Arc<dyn WalPositions>> {
-    let mut replicated = shards.shards().iter().filter(|s| s.db.replica().is_some());
-    let first = replicated.next()?;
-    if replicated.next().is_some() {
-        tracing::warn!(
-            "more than one shard has a replica: reads run on the primaries until consistency \
-             tokens name the shard"
-        );
+/// The sources of `X-Rustdrive-Consistency` tokens for the api role's layer: every served
+/// shard's primary, by shard, once any of them has a replica (module docs). `None` without a
+/// replica: every read runs on the primary and no token is sent.
+pub fn wal_positions(shards: &NodeShards) -> Option<ShardPositions> {
+    let served = shards.shards();
+    if served.iter().all(|s| s.db.replica().is_none()) {
         return None;
     }
-    Some(Arc::new(PgWalPositions::new(&first.db)))
+    let positions = served.iter().map(|s| {
+        let source: Arc<dyn WalPositions> = Arc::new(PgWalPositions::new(&s.db));
+        (s.id().clone(), source)
+    });
+    Some(ShardPositions::new(positions))
 }
 
 #[cfg(test)]
@@ -117,19 +116,18 @@ mod tests {
         }
     }
 
-    /// A delayed replica on `s0` and none on `s1`: tokens come from `s0` (T14).
+    /// Tokens once any shard has a replica, each shard's from its own primary (T10, T14).
     #[tokio::test]
-    async fn tokens_come_from_the_one_shard_with_a_replica() {
+    async fn every_shard_has_its_own_token_source_once_one_has_a_replica() {
         let mut config = Config::default();
-        config.database.shards.insert("s0".into(), shard(true));
+        config.database.shards.insert("s0".into(), shard(false));
         config.database.shards.insert("s1".into(), shard(false));
+        assert!(wal_positions(&NodeShards::open(&config).unwrap()).is_none());
+        config.database.shards.insert("s0".into(), shard(true));
         assert!(wal_positions(&NodeShards::open(&config).unwrap()).is_some());
         config.database.shards.insert("s1".into(), shard(true));
         let shards = NodeShards::open(&config).unwrap();
         assert!(shards.shards().iter().all(|s| s.db.replica().is_some()));
-        assert!(
-            wal_positions(&shards).is_none(),
-            "another shard's WAL would be compared"
-        );
+        assert!(wal_positions(&shards).is_some(), "each shard's WAL is its own");
     }
 }

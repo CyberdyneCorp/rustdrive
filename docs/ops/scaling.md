@@ -139,20 +139,28 @@ logged, and reads skip the replica for the next 5 seconds before trying it again
 Replicas lag. So that a client sees its own writes, the API hands it a token
 (docs: [../api/conventions.md](../api/conventions.md#consistency-tokens)):
 
-1. A response to a request that committed carries `X-Rustdrive-Consistency: <lsn>`, the
+1. A response to a request that committed carries `X-Rustdrive-Consistency: e<epoch>:<lsn>`:
+   the tenant's placement epoch (phase 8; it grows when the tenant moves shard) and the
    primary's WAL position (`pg_current_wal_insert_lsn()`) after the commit. So do change-feed
-   pages and start cursors, and the live change stream sends it as a `: consistency <lsn>`
+   pages and start cursors, and the live change stream sends it as a `: consistency <token>`
    comment before each batch: clients reload listings when the feed shows a change, and the
    reload must see it.
-2. The client sends the last (greatest) token it received on its next requests. The web app keeps
-   one per tab; the Rust client crate one per `Client` and its clones.
+2. The client sends the latest token it received, ordered by epoch then position, exactly as
+   received, on its next requests. The web app keeps one per tab; the Rust client crate one per
+   `Client` and its clones.
 3. A `GET` or `HEAD` with a token reads the replica once `pg_last_wal_replay_lsn()` has reached
    it. It checks every 20 ms for up to `database.replica_max_wait_ms` (200 by default), then reads
    the primary. Within one request it waits at most once: once the replica could not serve a read,
    the request's other reads go to the primary. A connection is held for each check only, never
    across the wait, so tokens far ahead (any client may send one) cost polling, not connections.
-4. A read without a token reads the replica as it is (eventual consistency). Other methods, and a
-   malformed token, read the primary.
+4. A read without a token reads the replica as it is (eventual consistency). Other methods, a
+   malformed token and a token whose epoch is not the tenant's current one (issued before a
+   move) read the primary. A token without an epoch (the phase-7 form) is epoch 1. A token of
+   another placement counts its request's first read in
+   `rustdrive_replica_reads_total{target="primary"}`, as a read the replica could not serve.
+   The token's position comes from the primary of the tenant's own shard; a node whose router
+   serves several shards over one position source mounts no token layer (every read on the
+   primary) until each shard has its own.
 
 Without `database.replica_url` no token is sent and every read runs on the primary, exactly as
 before.

@@ -168,7 +168,9 @@ impl UnitOfWork for PgTenantUnitOfWork {
             return self.primary_read().await;
         };
         if consistency == ReadConsistency::Primary {
-            return self.primary_read().await;
+            let read = self.primary_read().await?;
+            replica::count_refused(read.as_ref());
+            return Ok(read);
         }
         let mut read = replica::open_read(&self.shard, pool, consistency).await?;
         let read = match self.enter(read.repos()).await {
