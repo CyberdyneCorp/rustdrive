@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Starts a publisher and a subscriber PostgreSQL server with logical replication settings for
-# crates/adapters/postgres/tests/logical_facts.rs (phase 9, task 1.1, decision L19).
+# crates/adapters/postgres/tests/logical_facts.rs (phase 9, task 1.1, decision L19) and
+# crates/adapters/postgres/tests/logical_move.rs (tasks 2.1-2.4).
 #
 #   scripts/pg_logical_pair.sh up                 start both servers and wait until they accept connections
 #   scripts/pg_logical_pair.sh down               stop both servers and remove their data
 #   scripts/pg_logical_pair.sh publisher stop     stop the publisher, keeping its data (the tests' control hook)
 #   scripts/pg_logical_pair.sh publisher start    start it again and wait until it accepts connections
+#   scripts/pg_logical_pair.sh subscriber stop|start   the same for the subscriber
 #   scripts/pg_logical_pair.sh env [--export]     print the tests' variables, as KEY=VALUE lines for
 #                                                 $GITHUB_ENV or, with --export, as shell export lines
 #
@@ -130,16 +132,19 @@ down() {
   done
 }
 
-publisher() { # stop|start
-  case "${1:-}" in
+server() { # publisher|subscriber stop|start
+  local name=$1 container port
+  if [ "$name" = publisher ]; then container=$PUBLISHER port=$PUB_PORT
+  else container=$SUBSCRIBER port=$SUB_PORT; fi
+  case "${2:-}" in
     stop)
-      if [ "$MODE" = docker ]; then docker stop "$PUBLISHER" >/dev/null
-      else "$(bin pg_ctl)" -D "$(native_dir publisher)" -m fast -w stop >/dev/null; fi ;;
+      if [ "$MODE" = docker ]; then docker stop "$container" >/dev/null
+      else "$(bin pg_ctl)" -D "$(native_dir "$name")" -m fast -w stop >/dev/null; fi ;;
     start)
-      if [ "$MODE" = docker ]; then docker start "$PUBLISHER" >/dev/null
-      else "$(bin pg_ctl)" -D "$(native_dir publisher)" -l "$(native_dir publisher).log" -w start >/dev/null; fi
-      wait_ready "$PUBLISHER" "$PUB_PORT" ;;
-    *) echo "usage: $0 publisher stop|start" >&2; exit 2 ;;
+      if [ "$MODE" = docker ]; then docker start "$container" >/dev/null
+      else "$(bin pg_ctl)" -D "$(native_dir "$name")" -l "$(native_dir "$name").log" -w start >/dev/null; fi
+      wait_ready "$container" "$port" ;;
+    *) echo "usage: $0 $name stop|start" >&2; exit 2 ;;
   esac
 }
 
@@ -150,15 +155,16 @@ print_env() { # [--export]
   else
     conninfo="host=127.0.0.1 port=$PUB_PORT user=rustdrive"
   fi
-  ctl="env PG_LOGICAL_MODE=$MODE PG_LOGICAL_PUBLISHER_PORT=$PUB_PORT"
+  ctl="env PG_LOGICAL_MODE=$MODE PG_LOGICAL_PUBLISHER_PORT=$PUB_PORT PG_LOGICAL_SUBSCRIBER_PORT=$SUB_PORT"
   [ "$MODE" = native ] && ctl+=" PG_LOGICAL_DIR=$PG_LOGICAL_DIR"
   [ -n "${PG_BIN:-}" ] && ctl+=" PG_BIN=$PG_BIN"
-  ctl+=" $SELF publisher"
+  ctl+=" $SELF"
   local vars=(
     "RUSTDRIVE_LOGICAL_PUBLISHER_URL=postgres://rustdrive:rustdrive@127.0.0.1:$PUB_PORT/rustdrive"
     "RUSTDRIVE_LOGICAL_SUBSCRIBER_URL=postgres://rustdrive:rustdrive@127.0.0.1:$SUB_PORT/rustdrive"
     "RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO=$conninfo"
-    "RUSTDRIVE_LOGICAL_PUBLISHER_CTL=$ctl"
+    "RUSTDRIVE_LOGICAL_PUBLISHER_CTL=$ctl publisher"
+    "RUSTDRIVE_LOGICAL_SUBSCRIBER_CTL=$ctl subscriber"
   )
   local var
   for var in "${vars[@]}"; do
@@ -170,7 +176,7 @@ print_env() { # [--export]
 case "${1:-}" in
   up) up ;;
   down) down ;;
-  publisher) publisher "${2:-}" ;;
+  publisher|subscriber) server "$1" "${2:-}" ;;
   env) print_env "${2:-}" ;;
-  *) echo "usage: $0 up|down|publisher stop|start|env [--export]" >&2; exit 2 ;;
+  *) echo "usage: $0 up|down|publisher|subscriber stop|start|env [--export]" >&2; exit 2 ;;
 esac
