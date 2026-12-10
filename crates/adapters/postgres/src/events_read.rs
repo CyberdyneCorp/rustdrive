@@ -179,8 +179,9 @@ impl EventReader for PgTx {
         rows.into_iter().map(EventRow::into_event).collect()
     }
 
-    /// A drain task's read: tenants `active` or `fenced` on this shard, through the tenant gate
-    /// with `allow_fenced` (phase 8, T5; see `residency.rs`).
+    /// A plain read, with no residency filter and no gate: the decision-cache invalidator and
+    /// the revocation follower must see a tenant that moved away after its change was written
+    /// (phase 8, T5). The webhook dispatcher gates each tenant it writes for itself.
     async fn tenants_with_kinds(
         &mut self,
         after: EventSeq,
@@ -189,12 +190,8 @@ impl EventReader for PgTx {
     ) -> Result<Vec<TenantId>, AppError> {
         let kinds: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
         let tenants = sqlx::query_scalar!(
-            r#"SELECT w.tenant_id AS "tenant_id!" FROM (
-                   SELECT DISTINCT tenant_id FROM events
-                   WHERE seq > $1 AND seq <= $2 AND kind = ANY($3) AND NOT moved_in
-                     AND tenant_id IN (SELECT tenant_id FROM tenant_residency
-                                       WHERE state IN ('active', 'fenced'))) w
-               WHERE rustdrive_gate_tenant(w.tenant_id, true)"#,
+            "SELECT DISTINCT tenant_id FROM events
+             WHERE seq > $1 AND seq <= $2 AND kind = ANY($3) AND NOT moved_in",
             after.0,
             up_to.0,
             &kinds as &[&str],

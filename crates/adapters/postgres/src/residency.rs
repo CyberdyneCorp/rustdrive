@@ -26,6 +26,24 @@ use sqlx::PgConnection;
 
 use crate::error::db_err;
 
+/// Whether the tenant gate lets the caller's transaction write `tenant`'s rows (the shared
+/// gate lock is then held until it ends): `Tx::gate_tenant`, for a singleton's per-item write
+/// transaction.
+pub(crate) async fn passes(
+    conn: &mut PgConnection,
+    tenant: TenantId,
+    allow_fenced: bool,
+) -> Result<bool, AppError> {
+    sqlx::query_scalar!(
+        r#"SELECT rustdrive_gate_tenant($1, $2) AS "allowed!""#,
+        tenant.as_uuid(),
+        allow_fenced,
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)
+}
+
 /// Passes the tenant gate in the caller's transaction (the shared gate lock is held until it
 /// ends), or refuses: `tenant_moving` while the tenant is `fenced` (and not `allow_fenced`),
 /// `tenant_not_here` when this shard does not hold it.
@@ -34,15 +52,7 @@ pub(crate) async fn gate_tenant(
     tenant: TenantId,
     allow_fenced: bool,
 ) -> Result<(), AppError> {
-    let allowed = sqlx::query_scalar!(
-        r#"SELECT rustdrive_gate_tenant($1, $2) AS "allowed!""#,
-        tenant.as_uuid(),
-        allow_fenced,
-    )
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(db_err)?;
-    if allowed {
+    if passes(conn, tenant, allow_fenced).await? {
         return Ok(());
     }
     // A fresh statement, so a fence the gate waited for is visible.
@@ -71,7 +81,10 @@ mod tests {
 
     #[test]
     fn a_fenced_tenant_is_moving_and_any_other_refusal_is_not_here() {
-        assert_eq!(refusal(Some("fenced")).code(), ErrorCode::TenantMoving);
+        // `active` after a refusal: the gate waited for a fence that was then aborted.
+        for state in [Some("fenced"), Some("active")] {
+            assert_eq!(refusal(state).code(), ErrorCode::TenantMoving, "{state:?}");
+        }
         for state in [Some("importing"), Some("departed"), None] {
             assert_eq!(refusal(state).code(), ErrorCode::TenantNotHere, "{state:?}");
         }
