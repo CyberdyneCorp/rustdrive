@@ -35,7 +35,7 @@ impl fmt::Display for MoveId {
 }
 
 /// The steps of a move (T16, L7): defined in the domain with the move modes.
-pub use rustdrive_domain::shard::MoveStep;
+pub use rustdrive_domain::shard::{MoveMode, MoveStep};
 
 /// One move as the catalog records it.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +46,8 @@ pub struct TenantMove {
     pub to: ShardId,
     /// The placement epoch on the source; the destination holds the tenant at the next one.
     pub from_epoch: PlacementEpoch,
+    /// Fenced or online (L7); this build runs fenced moves only.
+    pub mode: MoveMode,
     pub step: MoveStep,
     /// Started with `--force`: the fenced-time budget does not apply.
     pub force: bool,

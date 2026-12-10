@@ -383,7 +383,7 @@ fn shards_of_reads_one_metric_whatever_its_contract_labels() {
 fn an_unlisted_or_tenant_label_fails_the_scrape_check() {
     assert_labels_in_contract(
         "rustdrive_jobs_ready{kind=\"trash.purge\"} 0\n\
-         rustdrive_tenant_move_step_seconds_bucket{step=\"copying\",le=\"60\"} 1\n",
+         rustdrive_tenant_move_step_seconds_bucket{step=\"copying\",mode=\"fenced\",le=\"60\"} 1\n",
     );
     for bad in [
         "rustdrive_jobs_ready{kind=\"a\",colour=\"b\"} 0\n",
