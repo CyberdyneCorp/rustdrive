@@ -7,7 +7,8 @@
 //! with `--verify full`). The incremental mode adds the rest of pass 2: the chunks pass 1 left
 //! unresolved compared again, the rows of `move_applied_keys` compared one by one with the
 //! source, the audit chain's tail after pass 1's head equal on both shards, and every event
-//! above `verified_seq` `moved_in`. Its cost follows the changes since pass 1, not the tenant.
+//! above `verified_seq`, or above the lowest event applied since tracking started when that is
+//! lower (a late commit), `moved_in`. Its cost follows the changes since pass 1, not the tenant.
 //! A mismatch aborts with the report, naming each table that differs; the fence budget
 //! unfences.
 
@@ -26,6 +27,8 @@ use crate::tenancy::moves::machine::{Ctx, Outcome, StepError, hex};
 const KEYS_PER_CALL: usize = 1_000;
 /// The audit chain's table.
 const AUDIT: &str = "audit_log";
+/// The table whose rows must arrive `moved_in` (L8).
+const EVENTS: &str = "events";
 
 /// What verification found: the report and what differs.
 #[derive(Debug, Default)]
@@ -161,18 +164,19 @@ async fn since_pass1(
     }
     let replicator = &ctx.deps.replicator;
     let applied = replicator.applied_keys(&ReplicatedMove::of(m)).await?;
+    let moved_in_after = moved_in_floor(pass.verified_seq, &applied);
     for (table, keys) in by_table(applied) {
         compare_rows(ctx, m, &table, &keys, findings).await?;
     }
     let tail = compare_audit_tail(ctx, m, pass.audit_seq, findings).await?;
     let verifier = &ctx.deps.verifier;
     let not_moved_in = verifier
-        .not_moved_in(&m.to, m.tenant, pass.verified_seq, None)
+        .not_moved_in(&m.to, m.tenant, moved_in_after, None)
         .await?;
     if not_moved_in > 0 {
         findings.differ.push(format!(
             "events ({not_moved_in} above seq {} not moved_in)",
-            pass.verified_seq.unwrap_or(0)
+            moved_in_after.unwrap_or(0)
         ));
     }
     Ok(json!({
@@ -181,8 +185,23 @@ async fn since_pass1(
         "applied_rows": findings.applied_rows,
         "audit_tail_rows": tail,
         "verified_seq": pass.verified_seq,
+        "moved_in_after": moved_in_after,
         "not_moved_in": not_moved_in,
     }))
+}
+
+/// The `seq` pass 2 checks `moved_in` above: pass 1's `verified_seq`, or lower when an event
+/// at or below it was applied after tracking started. Event numbers come from a sequence, so
+/// an event can commit (and be applied) after pass 1 checked its number's range; every such
+/// event is in `move_applied_keys`. `None` (every event) when pass 1 compared no event.
+fn moved_in_floor(verified_seq: Option<i64>, applied: &[AppliedKey]) -> Option<i64> {
+    let verified = verified_seq?;
+    let late = applied
+        .iter()
+        .filter(|k| k.table == EVENTS)
+        .filter_map(|k| k.key.get("seq")?.as_i64())
+        .min();
+    Some(late.map_or(verified, |seq| verified.min(seq.saturating_sub(1))))
 }
 
 fn by_table(applied: Vec<AppliedKey>) -> BTreeMap<String, Vec<Value>> {

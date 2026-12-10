@@ -32,11 +32,11 @@ pub(super) async fn cut_over(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, S
     if m.verify_mode == VerifyMode::Incremental && state.snapshot.is_none() {
         ctx.hold(m).await?;
         let hold_for = ctx.settings.online.post_verify_timeout;
+        // Pass 3's deadline counts from before the export, so it ends before the adapter
+        // drops the snapshot and the timeout is what pass 3 reports.
+        let at = ctx.now().unix_timestamp();
         let name = deps.verifier.export_snapshot(&m.to, m.id, hold_for).await?;
-        state.snapshot = Some(Snapshot {
-            name,
-            at: ctx.now().unix_timestamp(),
-        });
+        state.snapshot = Some(Snapshot { name, at });
         // Recorded before the destination becomes active; the step then runs again.
         return Ok(Outcome::To(StepChange {
             replication: Some(state.to_value()),

@@ -1,5 +1,7 @@
 //! An in-memory verifier over a [`FakeTenantMover`]'s rows: a row's key is its text up to the
 //! first comma (`{"key": "<that text>"}`), so `"1,a"` and `"1,b"` are two versions of row 1.
+//! A key ending in `-<number>` also carries that number as its `seq` (`"events-2"` is
+//! `{"key": "events-2", "seq": 2}`), as an event's key does.
 //! Chunks and row digests use the fake mover's digest, so a chunk spanning a whole table
 //! matches [`TenantMover::checksum`](crate::ports::tenant_mover::TenantMover::checksum) there.
 //!
@@ -58,9 +60,17 @@ pub struct FakeMoveVerifier {
     state: Mutex<State>,
 }
 
-/// The key of a fake row: its text up to the first comma.
+/// The key of a fake row: its text up to the first comma, with the number after its last `-`
+/// as `seq`.
 pub fn row_key(row: &str) -> Value {
-    json!({ "key": row.split(',').next().unwrap_or_default() })
+    let key = key_of(row);
+    let seq = key
+        .rsplit_once('-')
+        .and_then(|(_, n)| n.parse::<i64>().ok());
+    match seq {
+        Some(seq) => json!({ "key": key, "seq": seq }),
+        None => json!({ "key": key }),
+    }
 }
 
 fn key_of(row: &str) -> String {

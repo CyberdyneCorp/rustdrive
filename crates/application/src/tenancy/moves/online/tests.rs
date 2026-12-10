@@ -1173,6 +1173,26 @@ async fn a_second_online_move_from_the_same_source_waits_for_the_first() {
 }
 
 #[tokio::test]
+async fn a_move_in_post_verifying_no_longer_holds_the_limit() {
+    let online = Online::new();
+    let (_, org_b) = online.world.add_tenant(0xb, "org-b");
+    let first = online.start().await;
+    let a = online.node("a");
+    let verifying = online
+        .claimed_at(&a, &first, MoveStep::PostVerifying)
+        .await;
+    assert_eq!(verifying.step, MoveStep::PostVerifying);
+
+    let second = online
+        .moves
+        .start_with(&org_b, &s1(), &request(MoveModeRequest::Online), "op")
+        .await
+        .unwrap();
+    let next = a.drive(Some(second.id)).await.unwrap().unwrap();
+    assert_eq!(next.step, MoveStep::Syncing, "pass 3 decodes no WAL");
+}
+
+#[tokio::test]
 async fn a_higher_limit_lets_two_online_moves_run_together() {
     let mut settings = online_settings();
     settings.online.max_per_source_shard = 2;

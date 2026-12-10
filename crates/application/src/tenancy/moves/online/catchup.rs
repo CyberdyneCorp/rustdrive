@@ -1,5 +1,5 @@
 //! `catching_up` of an online move (L7, L8, L15, L16): the destination's applied-key log turned
-//! on, verification pass 1 ([`super::pass1`]) walked chunk by chunk (each part recorded), then
+//! on, the replication's health checked, verification pass 1 ([`super::pass1`]) walked chunk by chunk (each part recorded), then
 //! the lag under `move.online.fence_max_lag_bytes` and `fence_max_lag_ms` for
 //! `fence_stable_samples` consecutive samples. A lag over either limit never fences: the move
 //! is deferred and samples again later. The tenant writes normally meanwhile; a shard that
@@ -20,12 +20,16 @@ pub(super) async fn catch_up(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, S
     }
 }
 
-/// Tracking on, the next part of pass 1, then up to `fence_stable_samples` lag samples.
+/// Tracking on, a health check, the next part of pass 1, then up to `fence_stable_samples`
+/// lag samples. The health check comes first, so a long pass 1 (or a settled difference that
+/// defers the fence) never keeps a failed or WAL-hungry replication alive.
 async fn sample(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
-    let replicator = &ctx.deps.replicator;
     let rm = ReplicatedMove::of(m);
     ctx.hold(m).await?;
-    replicator.start_tracking(&rm).await?;
+    ctx.deps.replicator.start_tracking(&rm).await?;
+    if let Err(outcome) = healthy(ctx, m, &rm).await? {
+        return Ok(outcome);
+    }
     if let Some(outcome) = pass1::advance(ctx, m).await? {
         return Ok(outcome);
     }
@@ -34,20 +38,35 @@ async fn sample(ctx: &Ctx<'_>, m: &TenantMove) -> Result<Outcome, StepError> {
         if sample > 0 {
             tokio::time::sleep(online.sample_interval).await;
         }
-        let progress = replicator.progress(&rm).await?;
-        if let Some(reason) = unhealthy(ctx, m, &progress) {
-            return Ok(Outcome::abort(reason));
-        }
-        if !progress.enabled {
-            // Re-enabled by an unfence that did not finish; sample again later.
-            replicator.enable(&rm).await?;
-            return Ok(Outcome::Defer(online.recheck));
-        }
+        let progress = match healthy(ctx, m, &rm).await? {
+            Ok(progress) => progress,
+            Err(outcome) => return Ok(outcome),
+        };
         if !within_limits(&progress, online.fence_max_lag_bytes, online.fence_max_lag) {
             return Ok(Outcome::Defer(online.recheck));
         }
     }
     Ok(Outcome::To(StepChange::to(MoveStep::Quiescing)))
+}
+
+/// The replication's progress, or the outcome when it is not healthy: an abort ([`unhealthy`])
+/// or, for a subscription left disabled by an unfence that did not finish, re-enabled and
+/// deferred to sample again later.
+async fn healthy(
+    ctx: &Ctx<'_>,
+    m: &TenantMove,
+    rm: &ReplicatedMove,
+) -> Result<Result<ReplicationProgress, Outcome>, StepError> {
+    let replicator = &ctx.deps.replicator;
+    let progress = replicator.progress(rm).await?;
+    if let Some(reason) = unhealthy(ctx, m, &progress) {
+        return Ok(Err(Outcome::abort(reason)));
+    }
+    if !progress.enabled {
+        replicator.enable(rm).await?;
+        return Ok(Err(Outcome::Defer(ctx.settings.online.recheck)));
+    }
+    Ok(Ok(progress))
 }
 
 /// The lag is within both limits. The walsender reports no `flush_lag` once it is idle and

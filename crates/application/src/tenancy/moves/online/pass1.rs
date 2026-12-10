@@ -20,7 +20,9 @@
 //! move resumed on another node or after an unfence continues where it stopped. Pass 1 also
 //! records the source's audit head when it starts (pass 2 checks the chain's tail from there)
 //! and the highest event `seq` it compared (`verified_seq`), and checks that every replicated
-//! event up to it is `moved_in`. A move verified in full skips it.
+//! event up to it is `moved_in`. An event numbered up to `verified_seq` can still commit
+//! later (sequence order is not commit order): it is applied after tracking started, so pass 2
+//! checks it through `move_applied_keys`. A move verified in full skips pass 1.
 
 use serde_json::{Value, json};
 

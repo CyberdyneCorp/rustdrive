@@ -5,9 +5,10 @@
 //! - an incremental move walks pass 1 in chunks, checks pass 2 and pass 3 and finishes;
 //! - pass 1 retries a chunk that differs while the source writes until it matches, aborts on
 //!   one that keeps differing with the replication caught up (a wrong filter) and on a table
-//!   missing on the destination;
-//! - pass 2 fails naming the table for an applied row altered on the destination, and for an
-//!   event above `verified_seq` not `moved_in`;
+//!   missing on the destination, on an event up to `verified_seq` not `moved_in`, and on a
+//!   replication failure while it is still walking;
+//! - pass 2 fails naming the table for an applied row altered on the destination, for an
+//!   event above `verified_seq` not `moved_in`, and for a late event at or below it;
 //! - a change suppressed on the destination passes pass 2 and fails pass 3, which records the
 //!   table, counts the mismatch and holds the source rows past the retention (the departed
 //!   purge skips them, a new move is refused) until an operator releases them;
@@ -32,7 +33,7 @@ use crate::jobs::SingletonTask;
 use crate::ports::Clock as _;
 use crate::ports::SingletonLock;
 use crate::ports::tenant_moves::{MoveStep, TenantMove, VerifyMode};
-use crate::ports::tenant_replicator::{AppliedOp, Lsn, ReplicatedMove};
+use crate::ports::tenant_replicator::{AppliedOp, Lsn, ReplicatedMove, ReplicationProgress};
 use crate::tenancy::departed_purge::DepartedPurge;
 
 /// A tenant too large for the full check under the fence, verified in chunks of one row.
@@ -105,6 +106,7 @@ async fn an_incremental_move_runs_the_three_passes_and_finishes() {
     assert_eq!(pass1.chunks, 3 * TABLES.len() as u64);
     assert_eq!(pass1.unresolved, Vec::new());
     assert_eq!(pass1.audit_seq, Some(2), "the source's audit head");
+    assert_eq!(pass1.verified_seq, Some(2), "the last event compared");
 
     let report = rested.verification.clone().unwrap();
     assert_eq!(report["mode"], "incremental");
@@ -241,6 +243,50 @@ async fn pass_1_resumes_where_another_node_left_it() {
     assert!(walked_by_a > 0 && walked_by_a < pass1.chunks);
 }
 
+#[tokio::test]
+async fn a_replication_failure_aborts_while_pass_1_is_still_walking() {
+    let healthy = super::tests::healthy();
+    let limit = healthy.max_retained_wal_bytes.unwrap();
+    let failures = [
+        (
+            "max_retained_wal_fraction",
+            ReplicationProgress {
+                retained_wal_bytes: limit,
+                ..healthy.clone()
+            },
+        ),
+        (
+            "apply errors",
+            ReplicationProgress {
+                apply_errors: 1,
+                ..healthy.clone()
+            },
+        ),
+    ];
+    for (expected, progress) in failures {
+        let online = incremental();
+        let rows: Vec<String> = (10..80).map(|n| format!("nodes-{n}")).collect();
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        online.write_source("nodes", &rows);
+        let started = online.started_incremental().await;
+        let m = online.at(&started, MoveStep::CatchingUp).await;
+        let walking = online.one_step(&m).await;
+        assert!(!Replication::of(&walking).pass1.walked(), "{expected}");
+
+        online.world.replicator.report(progress);
+        let aborted = online.drive(&walking).await;
+        assert_eq!(aborted.step, MoveStep::Aborted, "{expected}");
+        let error = aborted.error.clone().unwrap_or_default();
+        assert!(error.contains(expected), "{expected}: {error}");
+        let chunks = Replication::of(&aborted).pass1.chunks;
+        assert_eq!(
+            chunks,
+            Replication::of(&walking).pass1.chunks,
+            "no chunk walked"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Pass 2 (task 4.2)
 // ---------------------------------------------------------------------------------------------
@@ -281,9 +327,59 @@ async fn an_event_above_verified_seq_not_moved_in_fails_pass_2() {
     assert_eq!(aborted.step, MoveStep::Aborted);
     let error = aborted.error.unwrap();
     assert!(
+        error.contains("events (1 above seq 2 not moved_in)"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn an_event_at_or_below_verified_seq_not_moved_in_fails_pass_1() {
+    let online = incremental();
+    let started = online.started_incremental().await;
+    let m = online.at(&started, MoveStep::CatchingUp).await;
+    online
+        .world
+        .verifier
+        .set_not_moved_in(&s1(), online.world.tenant, &[1]);
+    let aborted = online.drive(&m).await;
+    assert_eq!(aborted.step, MoveStep::Aborted);
+    let error = aborted.error.unwrap();
+    assert!(
+        error.contains("verification pass 1: 1 replicated events up to seq 2 are not moved_in"),
+        "{error}"
+    );
+}
+
+/// An event numbered at or below `verified_seq` that commits after pass 1 checked its range
+/// (sequence order is not commit order) and arrives without `moved_in`: pass 2 checks it
+/// through `move_applied_keys`.
+#[tokio::test]
+async fn a_late_event_at_or_below_verified_seq_not_moved_in_fails_pass_2() {
+    let online = incremental();
+    let started = online.started_incremental().await;
+    let m = online.at(&started, MoveStep::Quiescing).await;
+    assert_eq!(Replication::of(&m).pass1.verified_seq, Some(2));
+    let tenant = online.world.tenant;
+    // Event 1 commits late; the apply brings it over without moved_in.
+    online.write_source("events", &["events-1,late", "events-2"]);
+    online.write_destination("events", &["events-1,late", "events-2"]);
+    let rm = ReplicatedMove::of(&m);
+    let key = row_key("events-1");
+    online
+        .world
+        .replicator
+        .apply(&rm, "events", key, AppliedOp::Insert);
+    online.world.verifier.set_not_moved_in(&s1(), tenant, &[1]);
+
+    let aborted = online.drive(&m).await;
+    assert_eq!(aborted.step, MoveStep::Aborted);
+    let error = aborted.error.unwrap();
+    assert!(
         error.contains("events (1 above seq 0 not moved_in)"),
         "{error}"
     );
+    let report = aborted.verification.unwrap();
+    assert_eq!(report["pass2"]["moved_in_after"], 0);
 }
 
 /// Walks pass 1 of `m` while the destination is behind the source (a change not applied
