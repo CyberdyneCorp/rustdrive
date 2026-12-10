@@ -243,6 +243,7 @@ END
 SELECT step, coalesce(lease_owner, '') FROM tenant_moves WHERE id = '$id';
 SQL
   chaos_until $(($3 + 30)) test -s "$out" || true
+  # shellcheck disable=SC2034 # read by mover_kill_online.sh
   HOLD_LINE=$(head -n 1 "$out")
 }
 
