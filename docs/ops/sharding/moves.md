@@ -68,7 +68,7 @@ What each mode costs the tenant:
 
 | | Fenced | Online |
 |---|---|---|
-| Writes refused (`tenant_moving`) | From the fence to the cut-over: the whole copy and its verification, at most `move.max_fenced_seconds` unless `--force` | Only for the final catch-up, verification and cut-over, at most `move.online.max_fence_seconds` per attempt (a few seconds) |
+| Writes refused (`tenant_moving`) | From the fence to the cut-over: the whole copy and its verification, at most `move.max_fenced_seconds` unless `--force` | Only for the final catch-up, verification and cut-over: at most `move.online.max_fence_seconds` per attempt (a few seconds) while the mover runs; up to the lease (60 s) plus `max_fence_seconds` when the mover dies under the fence (below) |
 | Fence held back by | Nothing: the fence comes first | A subscriber more than `move.online.fence_max_lag_bytes` behind, or a job of the tenant still running (its claims paused); the tenant writes meanwhile |
 | Fence not granted (each of its tries waits `move.online.fence_lock_timeout_ms` for the tenant's running transactions) or over budget | (does not apply) | The tenant is unfenced, the move goes back to `catching_up` and fences again; after `move.online.max_fence_attempts` it aborts with the tenant active on its source |
 | Verification | Full checksum under the fence | `--verify full` or `incremental` (below) |
@@ -76,7 +76,12 @@ What each mode costs the tenant:
 
 In both modes a mover that dies mid-step leaves its lease to expire; another node claims the
 move and repeats the step it was in, so a move finishes (or aborts) whichever node ran it. A
-change cursor, an SSE `Last-Event-ID` and a webhook subscription span either kind of move: every
+mover that dies under an online move's fence (from `fencing` to `verifying`) leaves the
+tenant's writes refused until then: the bound on the fence is therefore the lease (60 s) plus
+`move.online.max_fence_seconds`, plus the time another node's mover takes to claim the move,
+not `max_fence_seconds` alone. The next node counts the fence from the attempt's start, which
+`fencing` records before it takes the fence, so it finds the budget spent and unfences first;
+the move then fences again as a new attempt. A change cursor, an SSE `Last-Event-ID` and a webhook subscription span either kind of move: every
 change of the tenant, including those written during an online move's sync, appears once and
 in commit order, and each webhook event is delivered once.
 
@@ -87,10 +92,11 @@ missing meanwhile.
 `--verify` chooses what an online move checks under its fence: `full` runs this page's
 checksum of every table; `incremental` checks in three passes ([online
 moves](online-moves.md#verification)): chunk checksums before the fence (pass 1), the row
-counts and every row applied since pass 1 under the fence (pass 2), and a full checksum of
-the destination against the source's snapshot at cut-over after it (pass 3, which holds the
-source rows on a mismatch). Without `--verify`, a tenant whose full checksum takes under a second (fewer than
-about 6,600 rows) is verified in full, a larger one incrementally. `--verify full` is refused
+counts and every row applied since pass 1 under the fence (pass 2), and, after cut-over, a
+full checksum of the destination's snapshot exported at cut-over against the departed source
+(pass 3, which holds the source rows on a mismatch). Without `--verify`, a tenant whose full
+checksum takes under a second (fewer than about 6,600 rows) is verified in full, a larger one
+incrementally. `--verify full` is refused
 (409) when the fenced estimate of the tenant exceeds `move.online.max_fence_seconds`: the fence
 never outlasts it, so such a check could never finish. A fenced move always verifies in full;
 `--verify incremental` is refused with `--mode fenced`, and with `--mode auto` when the move

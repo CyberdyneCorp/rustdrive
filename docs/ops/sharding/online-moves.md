@@ -29,7 +29,10 @@ planned → preparing → syncing → catching_up → quiescing → fencing → 
   pass 1 compares chunk checksums before the fence.
 - `quiescing`: the tenant's job claims pause until none runs; writes continue.
 - `fencing` to `cutting_over`: the short fence. A fence that would outlast
-  `move.online.max_fence_seconds` is lifted and retried later.
+  `move.online.max_fence_seconds` is lifted and retried later. A mover that dies under the
+  fence leaves it in place until its lease (60 s) expires; the next node counts the fence
+  from the attempt's start, recorded before the fence is taken, and lifts it once the budget
+  is spent (see [moves](moves.md#modes)).
 - `post_verifying`: a full checksum of the destination as of cut-over against the departed
   source (pass 3, see [Verification](#verification)).
 
