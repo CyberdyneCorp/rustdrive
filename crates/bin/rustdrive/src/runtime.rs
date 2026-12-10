@@ -407,10 +407,15 @@ fn run_worker(
     tracing::info!(worker = %worker_id, shards = ?shard_ids, "worker started");
     Ok(async move {
         let stop = lifecycle.stop;
-        tokio::join!(
+        // A shard runtime that fails ends the role at once (the heartbeat is dropped with it).
+        let heartbeat = async {
+            wiring::ipfs_node::run_heartbeat(ipfs_heartbeat.as_ref(), stop.clone()).await;
+            anyhow::Ok(())
+        };
+        tokio::try_join!(
             crate::worker::run_shards(runtimes, None, settings, &hold, &stop),
-            wiring::ipfs_node::run_heartbeat(ipfs_heartbeat.as_ref(), stop.clone()),
-        );
+            heartbeat,
+        )?;
         // Only once the drained jobs are done: a draining worker still counts.
         wiring::ipfs_node::forget_heartbeat(ipfs_heartbeat.as_ref()).await;
         Ok(())
