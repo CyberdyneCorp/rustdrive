@@ -10,7 +10,8 @@
 //!   refuses it.
 //! - A job running past the drain timeout aborts the move, and an abort during the copy
 //!   leaves the source writable and the destination without a row of the tenant.
-//! - `rustdrive admin tenant move|move-status|move-abort` end to end against both databases.
+//! - `rustdrive admin tenant move|move-status|move-abort` end to end against both databases, and
+//!   their argument checks and messages without any database (that test needs nothing).
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a superuser) and `psql`; skipped when unset.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
@@ -755,6 +756,63 @@ fn text(out: &Output) -> String {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     )
+}
+
+/// The command with nothing configured, so nothing can connect.
+fn unconfigured(args: &[&str]) -> Output {
+    Command::new(BIN)
+        .args(["admin", "tenant"])
+        .args(args)
+        .env_clear()
+        .output()
+        .expect("run rustdrive")
+}
+
+#[test]
+fn the_move_commands_check_their_arguments_before_connecting() {
+    // clap's usage errors: exit 2, naming the missing argument.
+    for (args, missing) in [
+        (&["move", "--org", "acme"][..], "--to"),
+        (&["move", "--to", "s1"][..], "--org"),
+        (&["move-status"][..], "--org"),
+        (&["move-abort"][..], "--org"),
+    ] {
+        let out = unconfigured(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains(missing), "{args:?}: {}", text(&out));
+    }
+    // A malformed destination is refused before the missing database is noticed.
+    let out = unconfigured(&["move", "--org", "acme", "--to", "S_1"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains("--to: invalid shard ID"),
+        "{}",
+        text(&out)
+    );
+    // Without a database the commands say what to set, and print no report.
+    for args in [
+        &["move", "--org", "acme", "--to", "s1"][..],
+        &["move-status", "--org", "acme"][..],
+        &["move-abort", "--org", "acme"][..],
+    ] {
+        let out = unconfigured(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {}", text(&out));
+        assert!(out.stdout.is_empty(), "{args:?}: {}", text(&out));
+        assert!(
+            text(&out).contains("database.catalog.url"),
+            "{args:?}: {}",
+            text(&out)
+        );
+    }
+    let help = Command::new(BIN)
+        .args(["admin", "tenant", "--help"])
+        .env_clear()
+        .output()
+        .expect("run rustdrive");
+    assert!(help.status.success());
+    for command in ["move", "move-status", "move-abort"] {
+        assert!(text(&help).contains(command), "{}", text(&help));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
