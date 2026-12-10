@@ -7,7 +7,8 @@
 //!   `Accept-Ranges`; `If-None-Match` is 304, a single `Range` 206 (416 with
 //!   `Content-Range: bytes */size`), as on the download path.
 //! - Errors are short plain-text answers with `Cache-Control: no-store`: 404, 410 for shredded
-//!   content, 503 when the database or storage is unavailable, 500 otherwise (logged).
+//!   content, 503 when the database or storage is unavailable (with `Retry-After` when the
+//!   tenant's shard is down or the tenant is moving), 500 otherwise (logged).
 //! - A segment that fails authentication ends the body stream, so the response is cut short.
 
 use std::fmt::Write as _;
@@ -17,7 +18,7 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::header::{
     ACCEPT_RANGES, ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_SECURITY_POLICY,
-    CONTENT_TYPE, ETAG, LOCATION,
+    CONTENT_TYPE, ETAG, LOCATION, RETRY_AFTER,
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -251,13 +252,23 @@ fn error(err: &AppError) -> Response {
         ErrorCode::NotFound => plain(StatusCode::NOT_FOUND, "not found"),
         ErrorCode::ContentDestroyed => plain(StatusCode::GONE, "this content was destroyed"),
         ErrorCode::Unavailable | ErrorCode::ShardUnavailable | ErrorCode::TenantMoving => {
-            plain(StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable")
+            unavailable(err)
         }
         _ => {
             tracing::error!(code = %err.code(), error = ?err, "site request failed");
             plain(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         }
     }
+}
+
+/// 503, with the error's `Retry-After` when it has one (a shard down, a tenant moving).
+fn unavailable(err: &AppError) -> Response {
+    let mut response = plain(StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable");
+    if let Some(after) = err.retry_after() {
+        let seconds = HeaderValue::from(after.as_secs().max(1));
+        response.headers_mut().insert(RETRY_AFTER, seconds);
+    }
+    response
 }
 
 fn plain(status: StatusCode, text: &'static str) -> Response {
@@ -307,6 +318,19 @@ mod tests {
             escape("<a href='x'>&\""),
             "&lt;a href=&#39;x&#39;&gt;&amp;&quot;"
         );
+    }
+
+    #[test]
+    fn shard_errors_are_503_with_retry_after() {
+        for err in [AppError::shard_unavailable(), AppError::tenant_moving()] {
+            let response = error(&err);
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers()[RETRY_AFTER], "5");
+            assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+        }
+        let plain = error(&AppError::unavailable("storage"));
+        assert_eq!(plain.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(plain.headers().get(RETRY_AFTER).is_none());
     }
 
     #[test]
