@@ -12,11 +12,13 @@
 //! `RUSTDRIVE_LOGICAL_PUBLISHER_URL`, `RUSTDRIVE_LOGICAL_SUBSCRIBER_URL` and
 //! `RUSTDRIVE_LOGICAL_PUBLISHER_CONNINFO`; skipped when unset): shard `s0` (and the catalog) on
 //! the publisher, `s1` on the subscriber, and `rustdrive admin tenant move --mode online` of a
-//! tenant that keeps writing. Every write that succeeded is on `s1`, the events keep their
-//! numbers (`moved_in`) and the next one follows them (cursor continuity), the writes were
-//! refused as `tenant_moving` for under 2 s, and neither server keeps a replication object of
-//! the move. It needs the logical-replication adapter (`PgTenantReplicator`, W2-LOGICAL)
-//! wired into `wiring::moves::replicator`; `.github/workflows/online-move.yml` runs it.
+//! tenant that keeps writing through the tenant gate, as a routed request does (an ungated
+//! writer ignores the fence and commits after the final marker). Every write that succeeded is
+//! on `s1`, the events keep their numbers (`moved_in`) and the next one follows them (cursor
+//! continuity), the writes were refused as `tenant_moving` for under 2 s, the departed source
+//! refuses the writer, and neither server keeps a replication object of the move. It needs the
+//! logical-replication adapter (`PgTenantReplicator`, W2-LOGICAL) wired into
+//! `wiring::moves::replicator`; `.github/workflows/online-move.yml` runs it.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
 mod support;
@@ -203,6 +205,19 @@ fn services(db: &Database) -> Services {
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
         settings: Settings::default(),
+    }
+}
+
+/// The ports of `db` for `tenant` at placement `epoch`, as the router hands them to a request
+/// (`wiring::GatedPorts`): every transaction enters the shard's tenant gate, so a fence makes
+/// its writes fail with `tenant_moving` and a departed source refuses them.
+fn tenant_services(db: &Database, tenant: TenantId, epoch: PlacementEpoch) -> Services {
+    let uow = PgUnitOfWork::new(db).for_tenant(tenant, epoch);
+    Services {
+        search: Arc::new(rustdrive_postgres::PgSearchIndex::over(uow.clone())),
+        relationships: Relationships::without_graph(uow.clone()),
+        uow,
+        ..services(db)
     }
 }
 
@@ -552,8 +567,10 @@ async fn an_online_move_of_a_writing_tenant_keeps_every_write_with_a_short_fence
 
     let stop = Arc::new(AtomicBool::new(false));
     let ledger = Arc::new(Mutex::new(Ledger::default()));
+    // Through the tenant gate, as a routed request writes: an ungated writer would go on
+    // committing under the fence, after the final marker.
     let writer = tokio::spawn(write_until(
-        source.clone(),
+        tenant_services(&shards.s0, a, PlacementEpoch::FIRST),
         admin.clone(),
         parent,
         stop.clone(),
@@ -617,10 +634,18 @@ async fn an_online_move_of_a_writing_tenant_keeps_every_write_with_a_short_fence
         "replicated events are moved in"
     );
     assert!(moved.iter().any(|e| e.0 > last && e.2 == "tenant.moved"));
-    let destination = services(&shards.s1);
+    let destination = tenant_services(&shards.s1, a, PlacementEpoch(2));
     folder(&destination, &admin, parent, "after the move").await;
     let after = events(shards.pool(&s1()), a).await;
     assert!(after.last().unwrap().0 > moved.last().unwrap().0);
+    // The writer's path is gated: the departed source refuses it.
+    let cmd = CreateFolder {
+        parent,
+        name: "on the departed source".into(),
+    };
+    let writer = tenant_services(&shards.s0, a, PlacementEpoch::FIRST);
+    let refused = create_folder(&writer, &admin, cmd).await.unwrap_err();
+    assert!(refused.is(ErrorCode::TenantNotHere), "{refused:?}");
 
     // Neither server keeps a publication, subscription or slot of the move.
     assert_eq!(move_objects(shards.pool(&s0())).await, 0);
