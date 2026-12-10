@@ -393,12 +393,18 @@ fn audit_verify_reads_the_shard_the_catalog_places_the_tenant_on() {
         );
     }
     let unknown = cli.fails(&["admin", "audit", "verify", "--tenant", "org-c"]);
-    assert!(unknown.contains("no tenant for organization `org-c`"), "{unknown}");
+    assert!(
+        unknown.contains("no tenant for organization `org-c`"),
+        "{unknown}"
+    );
 
     // A placement on a shard this configuration does not name.
     let s0_only = Rustdrive::shards(&[("s0", &s0.url), ("s2", &s0.url)]);
     let out = s0_only.fails(&["admin", "audit", "verify", "--tenant", "org-b"]);
-    assert!(out.contains("placed on shard s1, which is not configured"), "{out}");
+    assert!(
+        out.contains("placed on shard s1, which is not configured"),
+        "{out}"
+    );
 }
 
 async fn personal_root(client: &Client) -> Uuid {
