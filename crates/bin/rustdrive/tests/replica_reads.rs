@@ -230,7 +230,7 @@ async fn a_client_reads_its_own_writes_through_a_lagging_replica() {
 async fn list_raw(node: &Node, bearer: String, parent: Uuid, consistency: String) {
     let response = reqwest::Client::new()
         .get(format!("{}/v1/files", node.url()))
-        .query(&[("parent_id", parent.to_string())])
+        .query(&[("parentId", parent.to_string())])
         .bearer_auth(bearer)
         .header("x-rustdrive-consistency", consistency)
         .send()
