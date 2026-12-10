@@ -28,8 +28,9 @@ name: Online tenant move
 # crates/adapters/postgres/tests/online_verify.rs (tasks 4.1-4.3, decision L15) checks
 # PgMoveVerifier's reads, then runs incremental online moves through every PostgreSQL adapter
 # with the tenant writing through the gate: the three passes pass, an altered destination row
-# and an event not moved_in fail pass 2, a suppressed change fails pass 3 and holds the source
-# from the departed purge until released, and --verify full skips passes 1 and 3.
+# and an event not moved_in (also one numbered below verified_seq that commits late) fail
+# pass 2, a suppressed change fails pass 3 and holds the source from the departed purge until
+# released, and --verify full skips passes 1 and 3.
 # Every test runs by name through scripts/run_named_tests.sh with --require, so a missing
 # variable fails the step instead of letting the tests skip.
 
@@ -133,6 +134,7 @@ jobs:
             an_incremental_move_of_a_writing_tenant_passes_the_three_passes \
             a_row_altered_on_the_destination_after_the_apply_fails_pass_2 \
             an_event_arriving_without_moved_in_fails_pass_2 \
+            a_late_event_below_verified_seq_arriving_without_moved_in_fails_pass_2 \
             a_suppressed_change_fails_pass_3_and_holds_the_source_until_released \
             a_move_verified_in_full_runs_neither_pass_1_nor_pass_3
       - name: Server logs

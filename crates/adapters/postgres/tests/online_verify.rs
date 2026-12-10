@@ -18,7 +18,8 @@
 //! gate (`rustdrive_enter_tenant`) as a routed request does:
 //! - an incremental move of a writing tenant walks pass 1 and passes 2 and 3 (`matched`);
 //! - a row altered on the destination after the apply wrote it fails pass 2 naming the table;
-//! - an event that arrives without `moved_in` (its replica trigger disabled) fails pass 2;
+//! - an event that arrives without `moved_in` (its replica trigger disabled) fails pass 2, also
+//!   one numbered below `verified_seq` that commits after pass 1 walked `events`;
 //! - a change the destination drops without logging its key passes pass 2 and fails pass 3:
 //!   `mismatch` naming the table, the source rows held from the departed purge until released;
 //! - `--verify full` runs neither pass 1 nor pass 3.
@@ -962,6 +963,81 @@ async fn not_moved_in_scenario(online: &Online<'_>) {
     assert_eq!(aborted.step, MoveStep::Aborted, "{aborted:?}");
     let error = aborted.error.unwrap();
     assert!(error.contains("not moved_in"), "{error}");
+}
+
+/// Task 4.2: an event numbered below `verified_seq` that commits after pass 1 walked `events`
+/// (sequence order is not commit order) and arrives without `moved_in` fails pass 2.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_event_below_verified_seq_arriving_without_moved_in_fails_pass_2() {
+    const TEST: &str = "a_late_event_below_verified_seq_arriving_without_moved_in_fails_pass_2";
+    let Some(pair) = Pair::or_skip(TEST) else {
+        return;
+    };
+    let _serial = SERIAL.lock().await;
+    let (source, destination) = pair.shards().await;
+    let scenario = async {
+        let online = Online::new(&pair, &source, &destination).await;
+        late_event_scenario(&online).await;
+    };
+    Box::pin(finally(scenario, remove(&source, &destination))).await;
+}
+
+async fn late_event_scenario(online: &Online<'_>) {
+    const EVENT: &str = "INSERT INTO events (tenant_id, actor_id, kind, payload, audited)
+         VALUES ($1, 'eve', 'authz.denied', '{}', true) RETURNING seq";
+    let stop = Arc::new(AtomicBool::new(false));
+    let auditor = online.auditor(stop.clone());
+    let started = online.start(VerifyMode::Incremental).await;
+    // After the slot exists (its creation waits for running transactions): an event takes
+    // its number in a transaction left open, a later one commits first.
+    let catching_up = online.until(&started, MoveStep::CatchingUp).await;
+    let mut held = PgConnection::connect(&online.source.url).await.unwrap();
+    let mut late = held.begin().await.unwrap();
+    let state: String = sqlx::query_scalar("SELECT rustdrive_enter_tenant($1, 1)")
+        .bind(online.tenant.as_uuid())
+        .fetch_one(&mut *late)
+        .await
+        .unwrap();
+    assert_eq!(state, "active");
+    let late_seq: i64 = sqlx::query_scalar(EVENT)
+        .bind(online.tenant.as_uuid())
+        .fetch_one(&mut *late)
+        .await
+        .unwrap();
+    online
+        .write(
+            "INSERT INTO events (tenant_id, actor_id, kind, payload, audited)
+             VALUES ('{tenant}', 'eve', 'authz.denied', '{}', true)",
+        )
+        .await;
+    let at = online.until(&catching_up, MoveStep::Quiescing).await;
+    let verified = at.replication.as_ref().unwrap()["pass1"]["verified_seq"].as_i64();
+    assert!(verified.is_some_and(|v| v > late_seq), "{verified:?} {late_seq}");
+
+    // The late event commits and arrives without moved_in.
+    exec(
+        &online.destination.url,
+        "ALTER TABLE events DISABLE TRIGGER events_mark_moved_in",
+    )
+    .await;
+    late.commit().await.unwrap();
+    online
+        .on_destination(&format!(
+            "SELECT EXISTS (SELECT FROM events WHERE tenant_id = '{{tenant}}' AND seq = {late_seq})"
+        ))
+        .await;
+    let aborted = online.rest(&at).await;
+    stop.store(true, Ordering::Release);
+    auditor.await.unwrap();
+    assert_eq!(aborted.step, MoveStep::Aborted, "{aborted:?}");
+    let error = aborted.error.unwrap();
+    assert!(error.contains("not moved_in"), "{error}");
+    let report = aborted.verification.unwrap();
+    assert_eq!(
+        report["pass2"]["moved_in_after"].as_i64(),
+        Some(late_seq - 1),
+        "{report}"
+    );
 }
 
 /// Task 4.3: a change the destination dropped without logging it passes pass 2 and fails
