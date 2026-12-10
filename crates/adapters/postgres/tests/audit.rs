@@ -602,3 +602,72 @@ async fn checkpoints_pages_and_tenant_lookup_round_trip() {
     assert_eq!(by_id, Some(tenant));
     assert_eq!(log.resolve_tenant("org-none").await.unwrap(), None);
 }
+
+async fn set_residency(db: &Database, tenant: TenantId, state: &str) {
+    sqlx::query("UPDATE tenant_residency SET state = $2 WHERE tenant_id = $1")
+        .bind(tenant.as_uuid())
+        .bind(state)
+        .execute(db.pool())
+        .await
+        .unwrap();
+}
+
+async fn checkpoint_count(db: &Database, tenant: TenantId) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM audit_checkpoints WHERE tenant_id = $1")
+        .bind(tenant.as_uuid())
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
+}
+
+/// Phase 9 (online move, `final_sync` after `draining`): the writer completes a fenced
+/// tenant's chain (the drain waits for it) but writes no checkpoint of it, since the drain
+/// cannot wait for one that falls due by time; once drained, a fenced tenant gets no row from
+/// the writer, and its head is signed when it is active again.
+#[tokio::test]
+async fn a_fenced_tenants_chain_is_completed_but_signed_only_once_active() {
+    let Some(db) = fresh_db().await else { return };
+    let fenced = seed_tenant(&db, 0xF1).await;
+    let active = seed_tenant(&db, 0xF2).await;
+    for n in 0..3 {
+        commit_event(&db, &denial(fenced, n)).await;
+        commit_event(&db, &denial(active, n)).await;
+    }
+    set_residency(&db, fenced, "fenced").await;
+    let w = writer(&db, FakeSingletonLock::default(), 1);
+    let report = w.tick().await.unwrap();
+    assert_eq!((report.appended, report.checkpoints), (6, 1));
+    assert_eq!(checkpoint_count(&db, fenced).await, 0, "fenced: not signed");
+    assert_eq!(checkpoint_count(&db, active).await, 1);
+
+    // A head listed before the fence: the shard refuses its checkpoint.
+    let log = PgAuditLog::new(&db);
+    let head = log.head(fenced).await.unwrap().unwrap();
+    let checkpoint = rustdrive_application::ports::audit_log::Checkpoint {
+        tenant: fenced,
+        seq: head.seq,
+        entry_hash: head.hash,
+        signature: vec![0; 64],
+        kms_key_id: "audit-key".into(),
+        at: SystemClock.now(),
+    };
+    let err = log.add_checkpoint(&checkpoint).await.unwrap_err();
+    assert!(err.is(ErrorCode::TenantMoving), "{err:?}");
+
+    // Drained: another tick writes nothing of the fenced tenant.
+    let again = w.tick().await.unwrap();
+    assert_eq!((again.appended, again.checkpoints), (0, 0));
+    assert_eq!(checkpoint_count(&db, fenced).await, 0);
+
+    set_residency(&db, fenced, "active").await;
+    let back = w.tick().await.unwrap();
+    assert_eq!((back.appended, back.checkpoints), (0, 1));
+    let signed: Vec<i64> = log
+        .checkpoints(fenced, 1)
+        .await
+        .unwrap()
+        .iter()
+        .map(|c| c.seq)
+        .collect();
+    assert_eq!(signed, [3], "the head, signed once active");
+}
