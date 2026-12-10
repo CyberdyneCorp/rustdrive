@@ -171,6 +171,10 @@ impl Shards {
         cluster.unset("RUSTDRIVE_DATABASE__SHARDS__S0__URL");
         cluster.unset("RUSTDRIVE_DATABASE__SHARDS__S1__URL");
         cluster.set("RUSTDRIVE_DATABASE__URL", url);
+        // Alone, the database is also the node's catalog (in schema rustdrive_catalog), which
+        // startup checks; `migrate` brings it to this binary's schema as an operator would.
+        let migrate = cluster.run(&["migrate"]);
+        assert!(migrate.status.success(), "{migrate:?}");
         let node = cluster.start("api").await;
         let token = self.token_of(subject, org);
         self.drives_as(&node, &token).await.expect("provisioned");

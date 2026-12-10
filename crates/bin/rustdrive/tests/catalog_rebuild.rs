@@ -337,6 +337,9 @@ async fn a_catalog_restored_from_before_a_move_is_rebuilt_and_the_share_link_ope
     // The share link opens on a node serving s1.
     cluster.unset("RUSTDRIVE_DATABASE__URL");
     cluster.set("RUSTDRIVE_DATABASE__SHARDS__S1__URL", &s1.url);
+    // The installation's catalog, on s0: without it the node would take s1's database for its
+    // catalog, whose schema there was never migrated.
+    cluster.set("RUSTDRIVE_DATABASE__CATALOG__URL", &s0);
     let node = cluster.start("api").await;
     let anonymous = Client::new(&node.url()).unwrap();
     let opened = anonymous

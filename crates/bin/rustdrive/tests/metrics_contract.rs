@@ -571,6 +571,9 @@ async fn two_shard_scrape(replicas: bool) -> Option<String> {
             );
         }
     }
+    // Registers both shards in the catalog, where placement picks a new tenant's shard.
+    let init = env.cluster.run(&["admin", "catalog", "init"]);
+    assert!(init.status.success(), "catalog init: {init:?}");
 
     let node = env.cluster.start("api,worker").await;
     env.client(&node)
