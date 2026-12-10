@@ -74,6 +74,9 @@ fn s1() -> ShardId {
     ShardId::parse("s1").unwrap()
 }
 
+/// The installation the test shards claim.
+const INSTALLATION: uuid::Uuid = uuid::Uuid::from_u128(0x9_0001);
+
 /// Two migrated shard databases, the catalog in `s0`'s, both shards registered.
 struct TwoShards {
     // Dropped last: the pools close first.
@@ -109,8 +112,19 @@ impl TwoShards {
         .unwrap();
         catalog.migrate().await.unwrap();
         let directory = PgTenantDirectory::new(&catalog, Arc::new(UuidV7Ids));
-        for id in [s0(), s1()] {
-            directory.register_shard(&Shard::open(id)).await.unwrap();
+        for (id, db) in [(s0(), &first), (s1(), &second)] {
+            directory
+                .register_shard(&Shard::open(id.clone()))
+                .await
+                .unwrap();
+            // As `rustdrive admin shard add` does: a worker refuses a shard database that does
+            // not claim its shard ID (T13).
+            sqlx::query("SELECT rustdrive_claim_shard_identity($1, $2)")
+                .bind(id.as_str())
+                .bind(INSTALLATION)
+                .execute(db.pool())
+                .await
+                .unwrap();
         }
         Some(Self {
             urls: [s0_db.url.clone(), s1_db.url.clone()],
