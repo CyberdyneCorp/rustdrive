@@ -33,9 +33,12 @@ pub enum ShardCommand {
         #[arg(long)]
         url_file: PathBuf,
     },
-    /// Change whether a shard accepts new tenants, or its placement weight.
+    /// Change a shard's state (`active` ends a drain), whether it accepts new tenants, or its
+    /// placement weight.
     Set {
         id: String,
+        #[arg(long, value_parser = ["active", "draining"])]
+        state: Option<String>,
         #[arg(long)]
         accepts_tenants: Option<bool>,
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1_000_000))]
@@ -53,13 +56,16 @@ pub async fn run(config: &Config, command: ShardCommand) -> anyhow::Result<()> {
         ShardCommand::Add { id, url_file } => add(&catalog, installation, &id, &url_file).await,
         ShardCommand::Set {
             id,
+            state,
             accepts_tenants,
             weight,
         } => {
-            if accepts_tenants.is_none() && weight.is_none() {
-                bail!("nothing to change: give --accepts-tenants or --weight");
+            if state.is_none() && accepts_tenants.is_none() && weight.is_none() {
+                bail!("nothing to change: give --state, --accepts-tenants or --weight");
             }
+            let state = state.as_deref().and_then(ShardState::parse);
             update(&catalog, &id, |shard| {
+                shard.state = state.unwrap_or(shard.state);
                 shard.accepts_tenants = accepts_tenants.unwrap_or(shard.accepts_tenants);
                 shard.weight = weight.unwrap_or(shard.weight);
             })
@@ -229,6 +235,12 @@ mod tests {
                 ..
             }
         ));
+        let undrain = Cli::try_parse_from(["shard", "set", "s1", "--state", "active"]).unwrap();
+        assert!(matches!(
+            undrain.command,
+            ShardCommand::Set { state: Some(s), .. } if s == "active"
+        ));
+        assert!(Cli::try_parse_from(["shard", "set", "s1", "--state", "retired"]).is_err());
     }
 
     #[test]

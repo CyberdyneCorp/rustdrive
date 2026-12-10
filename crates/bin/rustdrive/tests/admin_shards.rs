@@ -350,6 +350,24 @@ fn report_usage_with_a_shard_down_lists_the_other_shards_tenants() {
         let summary: serde_json::Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
         assert_eq!(summary["shards_failed"], serde_json::json!([]), "{out}");
     }
+
+    // A crossed configuration: the database configured as s1 is s0. Its outcome fails rather
+    // than reporting s0's tenants under s1's name.
+    cli.ok(&["admin", "catalog", "init"]);
+    let crossed = Rustdrive::shards(&[("s0", &s0.url), ("s1", &s0.url)]);
+    let out = crossed.run(&["admin", "report", "usage"]);
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let s1_line: serde_json::Value = stdout
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|l| l["shard"] == "s1")
+        .expect("s1 reported");
+    let error = s1_line["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("the database configured as shard s1 is shard s0"),
+        "{s1_line}"
+    );
 }
 
 async fn personal_root(client: &Client) -> Uuid {

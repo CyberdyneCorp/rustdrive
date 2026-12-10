@@ -5,7 +5,9 @@
 //! object per line: each shard's rows (or its error) as soon as it answers, then a summary
 //! naming the shards that answered and those that failed. A report with a failed shard exits
 //! non-zero after printing everything the other shards answered. Reports read the shards
-//! only, so they work while the catalog is down.
+//! only, so they work while the catalog is down. A database whose identity names another shard
+//! than the configuration (a crossed configuration) fails as that shard's outcome; one without
+//! an identity yet (before `catalog init`) is reported.
 
 use std::future::Future;
 
@@ -60,8 +62,8 @@ pub async fn run(config: &Config, command: ReportCommand) -> anyhow::Result<()> 
     }
 }
 
-/// Asks every shard `query`, prints each answer as it arrives (rows as `row` renders them),
-/// then the summary.
+/// Asks every shard `query` (once its identity matches), prints each answer as it arrives
+/// (rows as `row` renders them), then the summary.
 async fn report<T, F>(
     name: &str,
     shards: &[OpenShard],
@@ -71,9 +73,15 @@ async fn report<T, F>(
 where
     F: Future<Output = Result<Vec<T>, AppError>>,
 {
-    let queries = shards
-        .iter()
-        .map(|shard| (shard.id.clone(), query(shard.admin.clone())));
+    let queries = shards.iter().map(|shard| {
+        let (id, admin) = (shard.id.clone(), shard.admin.clone());
+        let rows = query(shard.admin.clone());
+        let checked = async move {
+            ensure_identity(&id, &admin).await?;
+            rows.await
+        };
+        (shard.id.clone(), checked)
+    });
     let print = |outcome: &ShardOutcome<T>| say(&outcome_line(name, outcome, row).to_string());
     let report = PartialReport::collect_each(fan_out(queries, SHARD_TIMEOUT), print).await;
     say(&summary(name, &report).to_string());
@@ -86,6 +94,17 @@ where
         "partial {name} report: shards {} did not answer",
         failed.join(", ")
     )
+}
+
+/// Refuses a database whose identity names another shard than `id`.
+async fn ensure_identity(id: &ShardId, admin: &ShardAdmin) -> Result<(), AppError> {
+    match admin.identity().await? {
+        Some(found) if found.shard != id.as_str() => Err(AppError::conflict(format!(
+            "the database configured as shard {id} is shard {}",
+            found.shard
+        ))),
+        _ => Ok(()),
+    }
 }
 
 fn outcome_line<T>(name: &str, outcome: &ShardOutcome<T>, row: fn(&T) -> Value) -> Value {
