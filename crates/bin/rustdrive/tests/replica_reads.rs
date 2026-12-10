@@ -236,7 +236,9 @@ async fn list_raw(node: &Node, bearer: String, parent: Uuid, consistency: String
         .send()
         .await
         .unwrap();
-    assert!(response.status().is_success(), "{}", response.status());
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    assert!(status.is_success(), "{status}: {body}");
 }
 
 /// `rustdrive_replica_reads_total` by target.
