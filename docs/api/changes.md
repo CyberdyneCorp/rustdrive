@@ -106,6 +106,15 @@ A cursor is valid for `changes.retention_days` (30 by default) after the time of
 
 The `changes.purge` singleton on worker nodes deletes events older than the retention window plus one day (`GRACE`), so a cursor that has not expired never resumes past a deleted event. Events flagged for the audit log stay until the audit writer has chained them.
 
+## Tenant moves
+
+An operator can move an organization to another database shard ([moving a tenant](../ops/sharding/moves.md)). Clients do not need to do anything:
+
+- Cursors, SSE message `id`s and `Last-Event-ID` keep working. Events keep their numbers when they move, and the new shard numbers later events after them. A cursor handed out before the move continues right after its position: every change appears once, in commit order.
+- While the move holds the organization's writes (while its data is copied, at most `move.max_fenced_seconds` unless the operator forces a longer move), reads and the change feed keep answering. Writes answer **503** `tenant_moving` with `Retry-After`; retry them after that delay.
+- A live stream is ended when the organization's shard changes. The client reconnects with `Last-Event-ID` as after any other end of the stream.
+- Each webhook event is delivered once per `webhook-id`. Deliveries made before the move are not sent again, and pending ones carry on from the new shard.
+
 ## Live stream
 
 `GET /v1/changes/watch` pushes the feed as [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html) instead of making the client poll. It shows exactly what `GET /v1/changes` would, in the same order, authorized the same way, so a client can switch between the two at any time.

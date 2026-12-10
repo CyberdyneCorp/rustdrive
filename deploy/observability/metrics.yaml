@@ -355,7 +355,7 @@ metrics:
     label_values:
       state: [planned, preparing, fencing, draining, copying, verifying, cutting_over, cleanup_pending]
     roles: [worker]
-    condition: shards are configured (emitted once the owning phase-8 stream lands)
+    condition: the worker runs the tenants.mover singleton (shards configured)
     owner: W2-MOVE-CORE
     help: Tenant moves not yet done, by step
   - name: rustdrive_tenant_move_step_seconds
@@ -364,7 +364,7 @@ metrics:
     labels: [step]
     buckets: [1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600]
     roles: [worker]
-    condition: shards are configured (emitted once the owning phase-8 stream lands)
+    condition: a tenant move has finished a step on this node
     owner: W2-MOVE-CORE
     help: Duration of each finished step of a tenant move
   - name: rustdrive_tenant_fenced_seconds
@@ -373,6 +373,6 @@ metrics:
     labels: []
     buckets: [1, 5, 15, 30, 60, 120, 300, 600, 1800]
     roles: [worker]
-    condition: shards are configured (emitted once the owning phase-8 stream lands)
+    condition: a tenant move has cut over or aborted on this node
     owner: W2-MOVE-CORE
     help: How long a tenant's writes were fenced by a move, from the fence to cut-over or abort
