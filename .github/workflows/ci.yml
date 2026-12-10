@@ -78,9 +78,6 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
-    # Line tables keep backtraces' file:line and shrink the many test binaries (see below).
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     services:
       postgres:
         image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
@@ -104,6 +101,8 @@ jobs:
     env:
       RUSTDRIVE_TEST_VAULT_ADDR: http://127.0.0.1:8200
       RUSTDRIVE_TEST_VAULT_TOKEN: rustdrive-dev-root
+      # Line tables keep backtraces' file:line and shrink the many test binaries (see below).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The workspace's debug test binaries outgrow the runner's root disk (ld then dies with
