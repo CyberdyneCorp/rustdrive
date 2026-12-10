@@ -8,7 +8,9 @@
 //!
 //! - A shard URL that points at another shard's database (task 3.2, T13): the node reports
 //!   `shard:s1` degraded, logs both identities, never routes a tenant of `s1` there, and serves
-//!   it once the URL is right. PostgreSQL only: the nodes have no object store.
+//!   it once the URL is right. A single-database node whose catalog is down at startup still
+//!   refuses a database that claims another shard. PostgreSQL only: the nodes have no object
+//!   store.
 //! - `rustdrive migrate` reports the catalog and each shard, and applies nothing the second time.
 //! - Workers elect one holder per singleton per shard, in each shard's own `pg_locks`; killing
 //!   the holder of `s0`'s `trash.purge` moves only `s0`'s lock, within 30 s.
@@ -23,7 +25,7 @@
 //!   (`deploy/compose.replica.yaml`, the read-replica workflow).
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (Postgres whose role may create databases, and `psql`)
-//! and, except for the identity test, `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3 store with the
+//! and, except for the identity tests, `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3 store with the
 //! dev credentials); skipped when either is unset. Each test drops its databases.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 
@@ -455,6 +457,51 @@ async fn a_shard_url_pointing_at_another_shards_database_is_never_routed_to() {
     assert_eq!(list_drives(&node, &token(ORG_ONE)).await, Ok(1));
     assert_eq!(psql(&s1_db.url, &created), "1");
     assert_eq!(psql(&s0, &created), "0");
+}
+
+/// Task 3.2 (T13), PostgreSQL only: a single-database node (`database.url`) whose catalog
+/// (`database.catalog.url`) cannot be read at startup, and whose URL points at a database that
+/// claims shard `s1`. The phase-7 upgrade path tolerates a database with no identity, never one
+/// that is another shard's: `database` fails readiness, the log names both identities and the
+/// node serves nothing from that database.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_database_that_is_another_shards_is_refused_while_the_catalog_is_down() {
+    let Ok(admin) = std::env::var("RUSTDRIVE_TEST_DATABASE_URL") else {
+        eprintln!("skipping: RUSTDRIVE_TEST_DATABASE_URL unset");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let issuer = TestIssuer::start(TcpListener::bind("127.0.0.1:0").unwrap());
+    let mut cluster =
+        Cluster::without_object_store(TestDatabase::new(&admin), &issuer.url, dir.path());
+    let url = cluster.database_url().to_owned();
+    let migrate = cluster.run(&["migrate"]);
+    assert!(migrate.status.success(), "{migrate:?}");
+    psql(
+        &url,
+        "SELECT rustdrive_claim_shard_identity('s1', gen_random_uuid())",
+    );
+    let dead = format!(
+        "postgres://rustdrive:rustdrive@127.0.0.1:{}/none",
+        support::node::free_port()
+    );
+    cluster.set("RUSTDRIVE_DATABASE__CATALOG__URL", &dead);
+
+    let log = dir.path().join("single.log");
+    let node = cluster.spawn_logged("api", &[], &log);
+    let body = node.readiness(503, Duration::from_secs(30)).await;
+    assert!(failing(&body).contains(&"database".to_owned()), "{body}");
+    let token = issuer.member_token(USER, ORG_ZERO, Duration::from_secs(600));
+    let (status, body) = list_drives(&node, &token).await.unwrap_err();
+    assert_eq!(status, 503, "{body}");
+    drop(node);
+    let created = format!("SELECT count(*) FROM tenants WHERE org_id = '{ORG_ZERO}'");
+    assert_eq!(psql(&url, &created), "0", "nothing written there");
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        logged.contains("expected shard s0 (or no identity), found shard s1"),
+        "{logged}"
+    );
 }
 
 /// Task 4.3: both tenants are served by one node, each on its shard, and a tenant's change

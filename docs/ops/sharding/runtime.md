@@ -122,16 +122,18 @@ the shard again.
 At startup a node reads the installation ID from the catalog, after the catalog's schema check
 (or migration, with `serve --migrate`), and checks:
 
-| Catalog at startup | One shard | Several shards |
+| Catalog at startup | Single-database form (`database.url`) | Shard form (`database.shards.<id>`, one shard or several) |
 | --- | --- | --- |
-| Holds the installation ID (`catalog init` ran) | shard ID and installation | shard ID and installation |
-| Has none yet, or cannot be read | nothing | shard ID only |
+| Holds the installation ID (`catalog init` ran) | shard ID `s0` and installation | shard ID and installation |
+| Has none yet, or cannot be read | shard ID `s0`, or no identity at all | shard ID only |
 
 A single database upgraded from phase 7 therefore keeps serving before `catalog init` (step 1
-of the [migration plan](README.md)); nodes started before `catalog init` begin checking once
-restarted. A node with several shards always checks shard IDs, so run `catalog init` (and
-`shard add` for each new shard) before configuring a second shard; a catalog unreachable at
-startup only drops the installation from the check until the next restart.
+of the [migration plan](README.md)) while it claims no identity; one that claims another shard
+(a URL pointing at a shard's database by mistake) is refused in every case, so no node ever
+serves another shard's database. Nodes started before `catalog init` begin checking the
+installation once restarted. The shard form always checks shard IDs, so run `catalog init`
+(and `shard add` for each new shard) before moving to it; a catalog unreachable at startup only
+drops the installation from the check until the next restart.
 
 `rustdrive_shard_ready{shard}` is 1 while a shard's last conclusive check passed;
 `rustdrive_catalog_ready` is 1 while the catalog's check passes (nodes with several shards only).

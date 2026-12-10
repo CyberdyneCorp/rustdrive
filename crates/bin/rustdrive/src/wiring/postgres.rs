@@ -36,10 +36,13 @@ const PARALLEL_MIGRATIONS: usize = 4;
 /// `rustdrive admin catalog init` settled ([`expected_identity`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpectedIdentity {
-    /// Nothing is checked: a single database whose catalog has no installation yet (an
-    /// installation upgraded from phase 7 before `catalog init`), or whose catalog could not
-    /// be read at startup. Its one shard cannot be mistaken for another of the node's.
+    /// Nothing is checked: the operator commands, which run against the database they are
+    /// given. `serve` never uses it.
     Unchecked,
+    /// A database that claimed no identity is served, one that claims another shard ID is
+    /// refused: the single-database form whose catalog has no installation yet (a phase-7
+    /// upgrade before `catalog init`) or could not be read at startup.
+    NotAnotherShard,
     /// Each database must claim the shard ID it is configured as, and the installation when
     /// one is given.
     Claimed(Option<Uuid>),
@@ -50,10 +53,10 @@ impl ExpectedIdentity {
     pub fn of(self, shard: &ShardId) -> Option<ShardIdentity> {
         match self {
             Self::Unchecked => None,
-            Self::Claimed(installation) => Some(ShardIdentity {
-                shard: shard.clone(),
-                installation,
-            }),
+            Self::NotAnotherShard => Some(ShardIdentity::claimed_or_unclaimed(shard.clone())),
+            Self::Claimed(installation) => {
+                Some(ShardIdentity::claimed(shard.clone(), installation))
+            }
         }
     }
 }
@@ -299,19 +302,20 @@ pub fn database(config: &Config) -> anyhow::Result<Database> {
 ///
 /// - the catalog knows the installation (`rustdrive admin catalog init` ran): each database
 ///   must be the shard it is configured as, of that installation;
-/// - several shards, and the catalog has no installation or cannot be read: each database
-///   must still be the shard it is configured as (of any installation), so a URL pointing at
-///   another shard's database, or at one that claimed nothing, is never routed to;
-/// - one shard, and the catalog has no installation or cannot be read: nothing is checked, so
-///   a single database upgraded from phase 7 keeps serving before `catalog init` (step 1 of
-///   the phase-8 migration plan). Nodes started before `catalog init` check once restarted.
+/// - the shard form (`database.shards.<id>`, one shard or several), and the catalog has no
+///   installation or cannot be read: each database must still be the shard it is configured
+///   as (of any installation), so a URL pointing at another shard's database, or at one that
+///   claimed nothing, is never routed to;
+/// - the single-database form (`database.url`, shard `s0`), and the catalog has no
+///   installation or cannot be read: a database that claimed no identity is served, so a
+///   single database upgraded from phase 7 keeps serving before `catalog init` (step 1 of the
+///   phase-8 migration plan), but one that claims another shard is refused all the same.
+///
+/// Nodes started before `catalog init`, or while the catalog was unreachable, check the
+/// installation once restarted.
 pub async fn expected_identity(config: &Config, catalog: &CatalogDb) -> ExpectedIdentity {
-    let several = config
-        .database
-        .shard_connections()
-        .is_ok_and(|shards| shards.len() > 1);
     let installation = CatalogAdmin::new(catalog).installation_id().await;
-    let expected = identity_policy(&installation, several);
+    let expected = identity_policy(&installation, config);
     match (&installation, expected) {
         (Ok(Some(_)), _) => {}
         (Ok(None), expected) => warn_no_installation(expected),
@@ -323,18 +327,21 @@ pub async fn expected_identity(config: &Config, catalog: &CatalogDb) -> Expected
 /// [`expected_identity`]'s rule over what the catalog answered.
 fn identity_policy(
     installation: &Result<Option<Uuid>, AppError>,
-    several: bool,
+    config: &Config,
 ) -> ExpectedIdentity {
     match installation {
         Ok(Some(id)) => ExpectedIdentity::Claimed(Some(*id)),
-        _ if several => ExpectedIdentity::Claimed(None),
-        _ => ExpectedIdentity::Unchecked,
+        _ if config.database.uses_shards() => ExpectedIdentity::Claimed(None),
+        _ => ExpectedIdentity::NotAnotherShard,
     }
 }
 
 fn what_is_checked(expected: ExpectedIdentity) -> &'static str {
     match expected {
         ExpectedIdentity::Unchecked => "shard identity not checked",
+        ExpectedIdentity::NotAnotherShard => {
+            "a database with no identity is served, one that claims another shard is refused"
+        }
         ExpectedIdentity::Claimed(_) => "only shard IDs are checked",
     }
 }
@@ -641,23 +648,40 @@ mod tests {
     }
 
     /// T13 and the phase-7 upgrade path: the catalog's installation is checked when it has
-    /// one; without it (never initialized, or unreadable) a node with several shards still
-    /// checks shard IDs, and a single database is not checked at all.
+    /// one; without it (never initialized, or unreadable at startup) the shard form, one shard
+    /// or several, still checks shard IDs, and the single-database form serves a database
+    /// with no identity but never one that claims another shard. `serve` never runs unchecked.
     #[test]
     fn the_identity_policy_follows_the_catalogs_installation() {
         let id = Uuid::from_u128(9);
         let unread = || Err(AppError::unavailable("catalog down"));
+        let mut single = Config::default();
+        single.database.url = Some(SecretString::from("postgres://u:p@127.0.0.1:1/db"));
+        let mut only_s1 = Config::default();
+        let s1 = shard("postgres://u:p@127.0.0.1:1/one");
+        only_s1.database.shards.insert("s1".into(), s1);
+        let several = two_shards();
         let cases = [
-            (Ok(Some(id)), false, ExpectedIdentity::Claimed(Some(id))),
-            (Ok(Some(id)), true, ExpectedIdentity::Claimed(Some(id))),
-            (Ok(None), true, ExpectedIdentity::Claimed(None)),
-            (unread(), true, ExpectedIdentity::Claimed(None)),
-            (Ok(None), false, ExpectedIdentity::Unchecked),
-            (unread(), false, ExpectedIdentity::Unchecked),
+            (Ok(Some(id)), &single, ExpectedIdentity::Claimed(Some(id))),
+            (Ok(Some(id)), &several, ExpectedIdentity::Claimed(Some(id))),
+            (Ok(Some(id)), &only_s1, ExpectedIdentity::Claimed(Some(id))),
+            (Ok(None), &several, ExpectedIdentity::Claimed(None)),
+            (unread(), &several, ExpectedIdentity::Claimed(None)),
+            (Ok(None), &only_s1, ExpectedIdentity::Claimed(None)),
+            (unread(), &only_s1, ExpectedIdentity::Claimed(None)),
+            (Ok(None), &single, ExpectedIdentity::NotAnotherShard),
+            (unread(), &single, ExpectedIdentity::NotAnotherShard),
         ];
-        for (installation, several, want) in cases {
-            assert_eq!(identity_policy(&installation, several), want, "{several}");
+        for (installation, config, want) in cases {
+            let got = identity_policy(&installation, config);
+            assert_eq!(got, want, "{installation:?}");
+            assert_ne!(got, ExpectedIdentity::Unchecked);
         }
+        let tolerant = ExpectedIdentity::NotAnotherShard.of(&ShardId::single());
+        assert_eq!(
+            tolerant,
+            Some(ShardIdentity::claimed_or_unclaimed(ShardId::single()))
+        );
     }
 
     #[test]

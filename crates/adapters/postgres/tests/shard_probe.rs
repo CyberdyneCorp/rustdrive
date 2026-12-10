@@ -128,10 +128,7 @@ async fn the_probe_checks_the_identity_and_clears_a_mismatch_once_it_is_right() 
     let admin = pool(&test.url, 1);
     admin.migrate().await.unwrap();
     let installation = uuid::Uuid::new_v4();
-    let expected = ShardIdentity {
-        shard: shard(),
-        installation: Some(installation),
-    };
+    let expected = ShardIdentity::claimed(shard(), Some(installation));
     let settings = DbSettings {
         url: test.url.clone(),
         max_connections: 2,
@@ -163,4 +160,48 @@ async fn the_probe_checks_the_identity_and_clears_a_mismatch_once_it_is_right() 
     assert!(health.is_usable());
     assert!(db.identity_mismatch().is_none(), "cleared by the probe");
     uow.begin().await.unwrap().rollback().await.unwrap();
+}
+
+/// T13 for a single database upgraded from phase 7 before `catalog init`: the pool tolerates a
+/// database that claimed nothing, but one that claims another shard is still refused at
+/// connect and by the probe, naming both identities.
+#[tokio::test]
+async fn a_tolerant_pool_serves_an_unclaimed_database_but_never_another_shards() {
+    let Some(test) = fresh_db().await else { return };
+    let admin = pool(&test.url, 1);
+    admin.migrate().await.unwrap();
+    let settings = DbSettings {
+        url: test.url.clone(),
+        max_connections: 2,
+    };
+    let s0 = ShardId::single();
+    let tolerant =
+        Database::connect_shard_lazy(&settings, ShardIdentity::claimed_or_unclaimed(s0.clone()))
+            .unwrap();
+    tolerant.check().await.unwrap();
+    PgUnitOfWork::new(&tolerant)
+        .begin()
+        .await
+        .unwrap()
+        .rollback()
+        .await
+        .unwrap();
+    tolerant.pool().close().await;
+
+    sqlx::query("SELECT rustdrive_claim_shard_identity('s1', $1)")
+        .bind(uuid::Uuid::new_v4())
+        .execute(admin.pool())
+        .await
+        .unwrap();
+    let crossed =
+        Database::connect_shard_lazy(&settings, ShardIdentity::claimed_or_unclaimed(s0)).unwrap();
+    let err = crossed.check().await.unwrap_err();
+    assert!(
+        err.0.contains("expected shard s0 (or no identity)"),
+        "{err}"
+    );
+    assert!(err.0.contains("found shard s1"), "{err}");
+    assert!(crossed.identity_mismatch().is_some());
+    assert_eq!(crossed.pool().size(), 0, "no connection was admitted");
+    admin.pool().close().await;
 }

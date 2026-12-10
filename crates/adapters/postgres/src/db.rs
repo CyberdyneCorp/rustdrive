@@ -72,15 +72,42 @@ impl SchemaStatus {
 pub struct ShardIdentity {
     pub shard: ShardId,
     pub installation: Option<Uuid>,
+    /// A database that claimed no identity at all is accepted too (a single database upgraded
+    /// from phase 7 before `rustdrive admin catalog init`). One that claims another shard ID is
+    /// refused all the same.
+    pub tolerate_unclaimed: bool,
+}
+
+impl ShardIdentity {
+    /// The identity a database must claim: shard `shard`, of `installation` when one is given.
+    pub fn claimed(shard: ShardId, installation: Option<Uuid>) -> Self {
+        Self {
+            shard,
+            installation,
+            tolerate_unclaimed: false,
+        }
+    }
+
+    /// Shard `shard`, or no identity at all: never another shard's database.
+    pub fn claimed_or_unclaimed(shard: ShardId) -> Self {
+        Self {
+            shard,
+            installation: None,
+            tolerate_unclaimed: true,
+        }
+    }
 }
 
 impl fmt::Display for ShardIdentity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "shard {}", self.shard)?;
-        match self.installation {
-            Some(installation) => write!(f, " of installation {installation}"),
-            None => Ok(()),
+        if let Some(installation) = self.installation {
+            write!(f, " of installation {installation}")?;
         }
+        if self.tolerate_unclaimed {
+            f.write_str(" (or no identity)")?;
+        }
+        Ok(())
     }
 }
 
@@ -92,7 +119,14 @@ struct FoundIdentity {
 }
 
 impl FoundIdentity {
+    fn is_unclaimed(&self) -> bool {
+        self.shard.is_none() && self.installation.is_none()
+    }
+
     fn matches(&self, expected: &ShardIdentity) -> bool {
+        if expected.tolerate_unclaimed && self.is_unclaimed() {
+            return true;
+        }
         self.shard.as_deref() == Some(expected.shard.as_str())
             && expected
                 .installation
@@ -440,10 +474,30 @@ mod tests {
     use super::*;
 
     fn expected(installation: Option<Uuid>) -> ShardIdentity {
-        ShardIdentity {
-            shard: ShardId::parse("s1").unwrap(),
-            installation,
-        }
+        ShardIdentity::claimed(ShardId::parse("s1").unwrap(), installation)
+    }
+
+    /// A node that tolerates an unclaimed database (a phase-7 single database before `catalog
+    /// init`) still refuses one that claims another shard.
+    #[test]
+    fn a_tolerant_identity_accepts_no_identity_but_never_another_shard() {
+        let tolerant = ShardIdentity::claimed_or_unclaimed(ShardId::parse("s1").unwrap());
+        let unclaimed = FoundIdentity {
+            shard: None,
+            installation: None,
+        };
+        assert!(unclaimed.matches(&tolerant));
+        let same = FoundIdentity {
+            shard: Some("s1".into()),
+            installation: Some(Uuid::from_u128(7)),
+        };
+        assert!(same.matches(&tolerant));
+        let other = FoundIdentity {
+            shard: Some("s0".into()),
+            installation: Some(Uuid::from_u128(7)),
+        };
+        assert!(!other.matches(&tolerant));
+        assert_eq!(tolerant.to_string(), "shard s1 (or no identity)");
     }
 
     #[test]
