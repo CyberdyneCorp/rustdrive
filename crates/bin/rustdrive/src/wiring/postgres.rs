@@ -39,16 +39,18 @@ impl ServedShard {
     }
 }
 
-/// Every configured shard, by ID, and the catalog of a node with more than one.
+/// Every configured shard, by ID, and the catalog: the process's one catalog pool, which
+/// routes tenants on a node with more than one shard and holds the installation-wide state
+/// (rate limits, IPFS heartbeats; T3) on every node.
 #[derive(Debug, Clone)]
 pub struct NodeShards {
     shards: Vec<ServedShard>,
-    catalog: Option<CatalogDb>,
+    catalog: CatalogDb,
 }
 
 impl NodeShards {
-    /// Lazy pools for every shard (each with its replica) and, with more than one shard, the
-    /// catalog. Nothing connects yet: readiness reports what is unreachable.
+    /// Lazy pools for every shard (each with its replica) and the catalog. Nothing connects
+    /// yet: readiness reports what is unreachable.
     pub fn open(config: &Config) -> anyhow::Result<Self> {
         let shards = config
             .database
@@ -59,10 +61,7 @@ impl NodeShards {
         if shards.is_empty() {
             bail!("database.url is not set");
         }
-        let catalog = match shards.len() {
-            1 => None,
-            _ => Some(catalog(config)?),
-        };
+        let catalog = catalog(config)?;
         Ok(Self { shards, catalog })
     }
 
@@ -78,7 +77,13 @@ impl NodeShards {
     /// The catalog, on a node that routes through it (more than one shard). A single shard
     /// holds every tenant and needs no catalog to route.
     pub fn catalog(&self) -> Option<&CatalogDb> {
-        self.catalog.as_ref()
+        (self.shards.len() > 1).then_some(&self.catalog)
+    }
+
+    /// The process's catalog pool, on every node: the rate limits and the IPFS heartbeats
+    /// live there (T3), so it is shared by every shard's services and the worker.
+    pub fn catalog_db(&self) -> &CatalogDb {
+        &self.catalog
     }
 
     /// The shards whose jobs and singletons this node's worker runs: `worker.shards`, or every
@@ -96,7 +101,7 @@ impl NodeShards {
     /// one shard down or behind keeps the node ready while its tenants get
     /// `shard_unavailable`.
     pub fn probes(&self) -> Vec<Arc<dyn HealthProbe>> {
-        let Some(catalog) = &self.catalog else {
+        let Some(catalog) = self.catalog() else {
             let sole = self.first();
             return vec![Arc::new(ShardProbe::sole(
                 sole.db.clone(),

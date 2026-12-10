@@ -51,6 +51,7 @@ use rustdrive_application::ports::id_gen::UuidV7Ids;
 use rustdrive_application::ports::{BlobStore, RebacPort};
 use rustdrive_application::tenancy::{ShardServices, TenantPorts, TenantRouter};
 use rustdrive_http::AppState;
+use rustdrive_postgres::catalog::CatalogDb;
 use rustdrive_postgres::shard_probe::GuardedBinding;
 use rustdrive_postgres::{Database, PgSearchIndex, PgUnitOfWork};
 
@@ -66,15 +67,17 @@ pub fn app_state(config: &Config, routing: &routing::NodeRouting) -> AppState {
 }
 
 /// `shard`'s services over its database, whose transactions the router binds to each tenant
-/// (phase 8, T4) and which are refused while the shard is not usable (T13).
+/// (phase 8, T4) and which are refused while the shard is not usable (T13). The installation-
+/// wide state (rate limits) lives in `catalog`, the process's one catalog pool.
 pub fn shard_services(
     config: &Config,
     shard: &postgres::ServedShard,
+    catalog: &CatalogDb,
     blobs: Arc<dyn BlobStore>,
 ) -> anyhow::Result<ShardServices> {
     let db = &shard.db;
     let graph = authz::graph(config, db)?;
-    let services = services_over(config, db, blobs, graph.clone())?;
+    let services = services_over(config, db, catalog, blobs, graph.clone());
     let binding = PgUnitOfWork::new(db).with_bus(event_bus::event_bus(db));
     let guarded = GuardedBinding::new(Arc::new(binding), shard.health.clone());
     let ports = GatedPorts {
@@ -127,19 +130,21 @@ pub fn services(
     blobs: Arc<dyn BlobStore>,
 ) -> anyhow::Result<Services> {
     let graph = authz::graph(config, db)?;
-    services_over(config, db, blobs, graph)
+    let catalog = rate_limiter::catalog_of(config, db)?;
+    Ok(services_over(config, db, &catalog, blobs, graph))
 }
 
 /// [`services`] checking and writing relationships through `graph`.
 fn services_over(
     config: &Config,
     db: &Database,
+    catalog: &CatalogDb,
     blobs: Arc<dyn BlobStore>,
     graph: Option<Arc<dyn RebacPort>>,
-) -> anyhow::Result<Services> {
+) -> Services {
     let kms = kms::kms(config);
     let uow = postgres::unit_of_work(db);
-    Ok(Services {
+    Services {
         authz: authz::authz(db, uow.clone(), graph.clone()),
         uow,
         blobs,
@@ -150,12 +155,12 @@ fn services_over(
         clock: Arc::new(SystemClock),
         ids: Arc::new(UuidV7Ids),
         relationships: outbox::relationships(config, db, graph),
-        rate_limiter: rate_limiter::rate_limiter(config, db)?,
+        rate_limiter: rate_limiter::rate_limiter(catalog),
         search: postgres::search_index(db),
         schemas: Arc::new(JsonSchemaValidator::new()),
         routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: config.app_settings(),
-    })
+    }
 }
 
 /// The 503 the placeholders answer with when their settings are unusable.

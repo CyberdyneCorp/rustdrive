@@ -9,13 +9,17 @@ use rustdrive_postgres::{Database, PgRateLimiter};
 
 use crate::config::Config;
 
-/// The limiter over the configured catalog. Ports wired over a given pool without database
-/// settings (wiring tests) use the catalog schema inside `db`.
-pub fn rate_limiter(config: &Config, db: &Database) -> anyhow::Result<Arc<dyn RateLimiter>> {
-    let catalog = if config.database.is_configured() {
-        super::catalog::catalog(config)?
+/// The limiter over `catalog`: the process's catalog pool (`NodeShards::catalog_db`).
+pub fn rate_limiter(catalog: &CatalogDb) -> Arc<dyn RateLimiter> {
+    Arc::new(PgRateLimiter::on_catalog(catalog))
+}
+
+/// The catalog of ports wired over `db` alone (the post-commit job's services): the configured
+/// catalog, or, without database settings (wiring tests), the catalog schema inside `db`.
+pub fn catalog_of(config: &Config, db: &Database) -> anyhow::Result<CatalogDb> {
+    if config.database.is_configured() {
+        super::catalog::catalog(config)
     } else {
-        CatalogDb::within(db)
-    };
-    Ok(Arc::new(PgRateLimiter::on_catalog(&catalog)))
+        Ok(CatalogDb::within(db))
+    }
 }

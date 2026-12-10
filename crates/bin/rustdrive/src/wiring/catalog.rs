@@ -21,14 +21,13 @@ pub fn catalog(config: &Config) -> anyhow::Result<CatalogDb> {
     super::postgres::catalog(config)
 }
 
-/// The `catalog` readiness probe when the catalog has a database of its own
-/// (`database.catalog.url`); `None` in the single-database form, where the `database` probe
-/// reaches the same database. Per-shard readiness (W2-RUNTIME, T13) replaces it.
-pub fn probe(config: &Config) -> anyhow::Result<Option<Arc<dyn HealthProbe>>> {
-    if config.database.catalog_connection().url.is_none() {
-        return Ok(None);
-    }
-    Ok(Some(Arc::new(catalog(config)?)))
+/// The `catalog` readiness probe of a single-shard node whose catalog has a database of its
+/// own (`database.catalog.url`), over the process's pool `catalog`; `None` in the
+/// single-database form, where the `database` probe reaches the same database. A node with
+/// several shards probes the catalog with them (`NodeShards::probes`, T13).
+pub fn probe(config: &Config, catalog: &CatalogDb) -> Option<Arc<dyn HealthProbe>> {
+    config.database.catalog_connection().url.as_ref()?;
+    Some(Arc::new(catalog.clone()))
 }
 
 /// At startup, like the shards' schema check: refuses to start on a catalog behind this binary
@@ -38,8 +37,8 @@ pub fn probe(config: &Config) -> anyhow::Result<Option<Arc<dyn HealthProbe>>> {
     clippy::cognitive_complexity,
     reason = "clippy counts expanded tracing macros; SonarSource cognitive complexity is 2"
 )]
-pub async fn check(config: &Config) -> anyhow::Result<()> {
-    let status = match catalog(config)?.status().await {
+pub async fn check(catalog: &CatalogDb) -> anyhow::Result<()> {
+    let status = match catalog.status().await {
         Ok(status) => status,
         Err(err) => {
             tracing::warn!(error = %err, "catalog unreachable at startup; schema not checked yet");

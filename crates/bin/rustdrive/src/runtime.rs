@@ -59,9 +59,9 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
         stop: stop_rx,
     };
     let mut probes = NodeProbes::new(&config, &roles, shards.as_ref())?;
-    if shards.as_ref().is_some_and(|s| s.catalog().is_none()) {
+    if let Some(shards) = shards.as_ref().filter(|s| s.catalog().is_none()) {
         // A node with several shards probes the catalog with them (`NodeShards::probes`).
-        add_catalog_probe(&config, &roles, &mut probes)?;
+        add_catalog_probe(&config, &roles, shards, &mut probes);
     }
     // The recorder first, so the roles' metrics are recorded from the start.
     let recorder = rustdrive_http::metrics::install_recorder().map_err(|e| anyhow!(e))?;
@@ -96,15 +96,15 @@ pub async fn serve(config: Config, roles: RoleSet, migrate_on_start: bool) -> an
 fn add_catalog_probe(
     config: &Config,
     roles: &RoleSet,
+    shards: &NodeShards,
     probes: &mut NodeProbes,
-) -> anyhow::Result<()> {
-    let Some(catalog) = wiring::catalog::probe(config)? else {
-        return Ok(());
+) {
+    let Some(catalog) = wiring::catalog::probe(config, shards.catalog_db()) else {
+        return;
     };
     for role in roles.iter().filter(|role| *role != Role::Hooks) {
         probes.add(role, catalog.clone());
     }
-    Ok(())
 }
 
 /// Every shard's database and the catalog, checked or migrated (the catalog first, as
@@ -120,7 +120,7 @@ async fn open_shards(
     let shards = NodeShards::open(config)?;
     if !migrate_on_start {
         // Migrating on start migrates the catalog with the shards (`migrate_all`).
-        wiring::catalog::check(config).await?;
+        wiring::catalog::check(shards.catalog_db()).await?;
     }
     shards.check_schema(config, migrate_on_start).await?;
     shards.export_pool_metrics();
@@ -421,8 +421,8 @@ fn run_worker(
     let settings = wiring::jobs::loop_settings(config);
     let worker_id = runtimes[0].runner.settings().worker_id.clone();
     // The heartbeats live in the catalog (T3), so workers of every shard count together.
-    let catalog = wiring::catalog::catalog(config)?;
-    let ipfs_heartbeat = wiring::ipfs_node::IpfsHeartbeatLoop::new(config, &catalog, &worker_id);
+    let ipfs_heartbeat =
+        wiring::ipfs_node::IpfsHeartbeatLoop::new(config, shards.catalog_db(), &worker_id);
     let hold = ipfs_heartbeat.as_ref().map_or_else(
         crate::worker::Hold::none,
         wiring::ipfs_node::IpfsHeartbeatLoop::hold,

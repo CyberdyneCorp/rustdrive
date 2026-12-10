@@ -56,7 +56,12 @@ pub fn routing(
     let master = KmsKeyId(config.kms.key_id.clone());
     let mut served = Vec::new();
     for shard in shards.shards() {
-        served.push(super::shard_services(config, shard, blobs.clone())?);
+        served.push(super::shard_services(
+            config,
+            shard,
+            shards.catalog_db(),
+            blobs.clone(),
+        )?);
     }
     let Some(catalog) = shards.catalog() else {
         let shard = served.swap_remove(0);
