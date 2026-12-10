@@ -38,8 +38,8 @@ An upload is one `POST` whose body is the file's bytes, streamed, with no tus se
 
 | Answer | When |
 |---|---|
-| **404** `not_found` | the token is unknown, malformed or deleted |
-| **410** `link_gone` | the request expired or was closed; the folder was trashed or deleted; or its creator lost write access to it |
+| **404** `not_found` | the token is unknown, malformed or deleted; on a sharded installation also closed, since closing releases the token's routing key in the catalog. An upload with such a token passes the per-client upload limit first, like any upload |
+| **410** `link_gone` | the request expired or was closed (single-database installations); the folder was trashed or deleted; or its creator lost write access to it |
 | **401** `unauthenticated` | the request requires sign-in and no bearer token was sent, or the one sent is not valid |
 | **413** `payload_too_large` | the file exceeds `maxFileBytes` (or the deployment's `file_requests.max_file_bytes`), or the request already holds `maxFiles` files or `maxTotalBytes` bytes; nothing is kept |
 | **415** `unsupported_media_type` | the sniffed type is not in `allowedMimeTypes` |

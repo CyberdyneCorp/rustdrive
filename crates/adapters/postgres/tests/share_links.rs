@@ -129,6 +129,7 @@ async fn world() -> Option<World> {
         rate_limiter: Arc::new(PgRateLimiter::new(&db.db)),
         search: Arc::new(rustdrive_postgres::PgSearchIndex::new(&db.db)),
         schemas: Arc::new(rustdrive_application::metadata_schemas::JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: Settings::default(),
     };
     let alice = sign_in(&services, "alice").await;
@@ -206,6 +207,7 @@ fn request(token: &str, node: Option<NodeId>) -> LinkRequest {
         password: None,
         client_ip: Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7))),
         node,
+        routed_to: None,
     }
 }
 

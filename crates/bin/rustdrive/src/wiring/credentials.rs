@@ -27,9 +27,9 @@ use crate::config::{AccessKeysConfig, Config, PylorosAuthzConfig};
 /// The authenticator of one s3 or dav listener. Needs a Tokio runtime (the revocation
 /// follower).
 ///
-/// Access keys are looked up without a tenant, on the node's first shard until routing keys
-/// resolve them through the catalog (phase 8, W2-ROUTES), so the revocation follower follows
-/// that shard's event bus; per-shard followers come with per-shard lookups (T12).
+/// A key ID is routed to its shard through `router` (the catalog's routing keys, phase 8 T7).
+/// A revocation is an event of the key's shard, so one revocation follower runs on each served
+/// shard's event bus.
 pub fn authenticator(
     config: &Config,
     shards: &NodeShards,
@@ -42,12 +42,17 @@ pub fn authenticator(
     let services: &Services = shard.shard_wide();
     let roles = role_directory(&config.authz.pyloros, services.uow.clone())?;
     let roles = Arc::new(CachedRoleDirectory::new(roles));
-    let verifier = CredentialVerifier::new(services, roles, settings(&config.access_keys));
-    let follower = verifier.revocation_follower();
-    let bus = super::event_bus::event_bus(&shards.first().db);
-    tokio::spawn(follower.run(bus, |err| {
-        tracing::warn!(error = %err, "credential revocation follower failed; cache cleared");
-    }));
+    let verifier = CredentialVerifier::new(services, roles, settings(&config.access_keys))
+        .routed(Arc::new(router.clone()));
+    for served in shards.shards() {
+        let Some(follower) = verifier.revocation_follower(served.id()) else {
+            continue;
+        };
+        let bus = super::event_bus::event_bus(&served.db);
+        tokio::spawn(follower.run(bus, |err| {
+            tracing::warn!(error = %err, "credential revocation follower failed; cache cleared");
+        }));
+    }
     Ok(Arc::new(verifier))
 }
 

@@ -41,21 +41,16 @@ impl AppState {
     }
 
     /// The services that answer a public token (a share link or a file request), found by the
-    /// token's SHA-256, the hash its shard stores (T7). A token the catalog does not know is the
-    /// 404 of an unknown token; the shard re-checks a known one.
-    ///
-    /// With a catalog directory (W2-ROUTES) an unknown token is refused here, before the use
-    /// case and its per-IP rate limit run: W2-ROUTES applies the public routes' limiter before
-    /// routing so token enumeration stays throttled (T7). A single-shard router always routes.
-    pub async fn services_for_token(
+    /// token's SHA-256, the hash its shard stores (T7); the shard re-checks the token. `None`
+    /// when the catalog routes the token to no tenant: the caller answers as for an unknown
+    /// token, with the rate limits an unknown token costs, on [`TenantRouter::keyless`]
+    /// services. A single-shard router always routes.
+    pub async fn route_token(
         &self,
         kind: RoutingKeyKind,
         secret: &[u8],
-    ) -> Result<TenantServices, AppError> {
+    ) -> Result<Option<TenantServices>, AppError> {
         let key = hex::encode(Sha256::digest(secret));
-        self.router
-            .route(kind, &key)
-            .await?
-            .ok_or_else(AppError::not_found)
+        self.router.route(kind, &key).await
     }
 }

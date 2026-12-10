@@ -17,7 +17,7 @@ use tokio::sync::broadcast;
 use crate::error::AppError;
 use crate::ports::IdGen;
 use crate::ports::tenant_directory::{
-    PlacementChange, PlacementChanges, TenantDirectory, check_route_key, route_taken,
+    PlacementChange, PlacementChanges, Reservation, TenantDirectory, check_route_key, route_taken,
 };
 
 /// Notifications queued per subscriber before it is told to resync.
@@ -155,7 +155,7 @@ impl TenantDirectory for FakeTenantDirectory {
         kind: RoutingKeyKind,
         key: &str,
         tenant: TenantId,
-    ) -> Result<(), AppError> {
+    ) -> Result<Reservation, AppError> {
         check_route_key(kind, key)?;
         let mut catalog = self.up()?;
         let slot = (kind, key.to_owned());
@@ -163,7 +163,7 @@ impl TenantDirectory for FakeTenantDirectory {
         // tenant's placement is looked at (the foreign key fires only on an insert).
         if let Some(holder) = catalog.routes.get(&slot) {
             return if *holder == tenant {
-                Ok(())
+                Ok(Reservation::AlreadyHeld)
             } else {
                 Err(route_taken(kind))
             };
@@ -172,7 +172,7 @@ impl TenantDirectory for FakeTenantDirectory {
             return Err(AppError::invalid("the tenant has no placement"));
         }
         catalog.routes.insert(slot, tenant);
-        Ok(())
+        Ok(Reservation::Fresh)
     }
 
     async fn release_route(

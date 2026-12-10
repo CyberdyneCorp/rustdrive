@@ -1,10 +1,12 @@
 use std::net::{IpAddr, Ipv4Addr};
 
+use rustdrive_domain::shard::ShardId;
 use rustdrive_domain::{CredentialKind, Role, Scope, Timestamp};
 
 use super::*;
 use crate::fakes::{FakeRoleDirectory, FakeWorld};
 use crate::ports::Wake;
+use crate::uow::UnitOfWork as _;
 use crate::usecases::access_keys::{NewAccessKey, create_access_key, revoke_access_key};
 use crate::usecases::download::testing::provision_keys;
 
@@ -179,7 +181,9 @@ async fn an_expired_credential_is_refused_even_when_cached() {
 async fn a_key_revoked_on_one_node_fails_on_another_at_its_next_request() {
     let s = setup().await;
     let (node_a, node_b) = (s.node(), s.node());
-    let mut follower_b = node_b.revocation_follower();
+    let mut follower_b = node_b
+        .revocation_follower(&ShardId::single())
+        .expect("the verifier's shard");
     follower_b.on_wake(Wake::Resync).await.unwrap();
     let (p, password) = s.issue(CredentialKind::Webdav, |_| {}).await;
     node_a.basic(&p, &password).await.unwrap();

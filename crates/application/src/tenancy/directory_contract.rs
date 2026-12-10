@@ -26,7 +26,7 @@ use uuid::Uuid;
 use crate::ErrorCode;
 use crate::fakes::tenant_directory::FakeTenantDirectory;
 use crate::ports::IdGen;
-use crate::ports::tenant_directory::{PlacementChange, TenantDirectory};
+use crate::ports::tenant_directory::{PlacementChange, Reservation, TenantDirectory};
 
 /// Concurrent first requests of one organization in [`cases::ten_concurrent_provisions_create_one_placement`].
 pub const PROVISIONERS: usize = 10;
@@ -378,7 +378,7 @@ pub mod cases {
         key: &str,
         tenant: TenantId,
     ) -> Result<(), crate::AppError> {
-        h.directory.reserve_route(kind, key, tenant).await
+        h.directory.reserve_route(kind, key, tenant).await.map(drop)
     }
 
     async fn route_of(h: &Harness, kind: RoutingKeyKind, key: &str) -> Option<TenantId> {
@@ -446,11 +446,13 @@ pub mod cases {
         h.seed.add_shard(&shard("s0")).await;
         let a = provision(h, "a").await;
         let hash = "0f".repeat(32);
-        for _ in 0..2 {
-            h.directory
+        for expected in [Reservation::Fresh, Reservation::AlreadyHeld] {
+            let reserved = h
+                .directory
                 .reserve_route(RoutingKeyKind::ShareLink, &hash, a.tenant)
                 .await
                 .expect("the directory answers");
+            assert_eq!(reserved, expected);
         }
         let route = h.directory.route(RoutingKeyKind::ShareLink, &hash).await;
         assert_eq!(route.expect("the directory answers"), Some(a.tenant));

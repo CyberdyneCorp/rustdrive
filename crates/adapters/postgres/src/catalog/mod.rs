@@ -7,6 +7,7 @@
 //! - `shards`: the shard registry.
 //! - `listener`: `rustdrive_placements` notifications for the routing caches.
 //! - `moves`: tenant moves in the catalog, and their statements on the shards (W2-MOVE-CORE).
+//! - [`routes_reconcile`]: both sides of `catalog.routes_reconcile`.
 //!
 //! Queries are checked at run time, not by `sqlx::query!`: the catalog's tables live in their
 //! own schema, which the offline query cache (built against a shard database) does not see.
@@ -15,6 +16,7 @@ mod listener;
 pub mod migrate;
 mod moves;
 mod placements;
+pub mod routes_reconcile;
 mod routing_keys;
 mod shards;
 
@@ -23,7 +25,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use rustdrive_application::AppError;
 use rustdrive_application::ports::IdGen;
-use rustdrive_application::ports::tenant_directory::{PlacementChanges, TenantDirectory};
+use rustdrive_application::ports::tenant_directory::{
+    PlacementChanges, Reservation, TenantDirectory,
+};
 use rustdrive_domain::shard::{Placement, PlacementPolicy, RoutingKeyKind, Shard};
 use rustdrive_domain::{OrgId, TenantId};
 use sqlx::PgPool;
@@ -31,6 +35,7 @@ use sqlx::PgPool;
 pub use listener::CHANNEL;
 pub use migrate::{CATALOG_MIGRATOR, CATALOG_SCHEMA, CatalogDb};
 pub use moves::{PgMoveStore, PgShardMoveControl};
+pub use routes_reconcile::{PgCatalogRoutes, PgShardRoutes};
 
 /// The [`TenantDirectory`] over the catalog database.
 #[derive(Debug, Clone)]
@@ -73,7 +78,7 @@ impl TenantDirectory for PgTenantDirectory {
         kind: RoutingKeyKind,
         key: &str,
         tenant: TenantId,
-    ) -> Result<(), AppError> {
+    ) -> Result<Reservation, AppError> {
         routing_keys::reserve(&self.pool, kind, key, tenant).await
     }
 

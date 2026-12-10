@@ -13,6 +13,7 @@
 //!   unpublished and refunds it, or settles it when the upload was already submitted (see
 //!   [`super::publish::build_job`]).
 
+use rustdrive_domain::shard::RoutingKeyKind;
 use rustdrive_domain::{
     Access, EventKind, JobId, NewEvent, Node, NodeId, Permission, Scope, Site, SiteState,
     SiteTarget, Timestamp,
@@ -80,6 +81,11 @@ pub async fn unpublish_site(
         .append(&unpublished_event(ctx, &node, &view))
         .await?;
     tx.commit().await?;
+    // The slug is free again across shards (phase 8, T7).
+    let slug = view.site.slug.as_str();
+    s.routes
+        .release(RoutingKeyKind::SiteSlug, slug, ctx.tenant)
+        .await;
     Ok(Unpublished {
         notice: unpublish_notice(view.site.target),
         site: view,

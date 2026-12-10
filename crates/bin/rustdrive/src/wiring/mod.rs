@@ -153,6 +153,7 @@ fn services_over(
         rate_limiter: rate_limiter::rate_limiter(config, db)?,
         search: postgres::search_index(db),
         schemas: Arc::new(JsonSchemaValidator::new()),
+        routes: rustdrive_application::tenancy::RoutingKeys::local(),
         settings: config.app_settings(),
     })
 }

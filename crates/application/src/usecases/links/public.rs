@@ -19,8 +19,9 @@ use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 use rustdrive_crypto::Token;
+use rustdrive_domain::shard::RoutingKeyKind;
 use rustdrive_domain::{
-    Access, EventKind, LinkGone, NewEvent, Node, NodeId, NodeKind, ShareLink, TokenHash,
+    Access, EventKind, LinkGone, NewEvent, Node, NodeId, NodeKind, ShareLink, TenantId, TokenHash,
 };
 
 use super::guard::Guard;
@@ -28,6 +29,7 @@ use crate::context::RequestContext;
 use crate::error::AppError;
 use crate::ports::page::{Page, PageRequest};
 use crate::ports::tree_repo::ChildQuery;
+use crate::tenancy::routed_row;
 use crate::usecases::Services;
 use crate::usecases::download::{self, FileContent, Opened};
 
@@ -41,6 +43,9 @@ pub struct LinkRequest {
     pub client_ip: Option<IpAddr>,
     /// The node to open; the linked node when `None`.
     pub node: Option<NodeId>,
+    /// The tenant the catalog routed the token to (`TenantServices::tenant`); `None` without
+    /// a catalog. A link of another tenant answers as an unknown token (T7).
+    pub routed_to: Option<TenantId>,
 }
 
 /// A file being downloaded through a link: its content and the opened stream.
@@ -61,7 +66,7 @@ pub struct OpenedLink {
 pub async fn open_link(s: &Services, req: &LinkRequest) -> Result<OpenedLink, AppError> {
     let guard = Guard::new(s, req.client_ip);
     guard.require_unblocked().await?;
-    let link = match usable_link(s, &req.token).await {
+    let link = match usable_link(s, &req.token, req.routed_to).await {
         Ok(link) => link,
         Err(err) => return Err(guard.failed_open(err).await),
     };
@@ -72,6 +77,18 @@ pub async fn open_link(s: &Services, req: &LinkRequest) -> Result<OpenedLink, Ap
     };
     let node = target(s, &link, root, req.node).await?;
     Ok(OpenedLink { link, node })
+}
+
+/// The answer to a token no tenant holds in the catalog (phase 8, T7): the 404 of an unknown
+/// token, after the same rate limit and padding as every failed open, so it cannot be told
+/// from a token a shard does not know. `s` may be any shard's services: it reads no tenant's
+/// rows.
+pub async fn unknown_link(s: &Services, client_ip: Option<IpAddr>) -> AppError {
+    let guard = Guard::new(s, client_ip);
+    match guard.require_unblocked().await {
+        Ok(()) => guard.failed_open(AppError::not_found()).await,
+        Err(limited) => limited,
+    }
 }
 
 /// One page of the opened node's live children; empty for a file.
@@ -136,14 +153,19 @@ pub async fn download_through_link(
 
 /// The link the token names, if it can still be used: 404 unknown, 410 revoked, expired or
 /// out of downloads.
-async fn usable_link(s: &Services, token: &Token) -> Result<ShareLink, AppError> {
+async fn usable_link(
+    s: &Services,
+    token: &Token,
+    routed_to: Option<TenantId>,
+) -> Result<ShareLink, AppError> {
     let mut tx = s.uow.begin().await?;
     let link = tx
         .share_links()
         .find_by_token(&TokenHash(token.hash()))
         .await?;
     tx.rollback().await?;
-    let link = link.ok_or_else(AppError::not_found)?;
+    let link = routed_row(link, |l| l.tenant, routed_to, RoutingKeyKind::ShareLink)
+        .ok_or_else(AppError::not_found)?;
     link.usable_at(s.clock.now())
         .and_then(|()| link.may_download())
         .map_err(AppError::link_gone)?;

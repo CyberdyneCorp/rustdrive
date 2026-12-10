@@ -55,6 +55,7 @@ use crate::ports::{
     AuditLog, AuthzPort, BlobStore, Clock, HookRunner, IdGen, Kms, RateLimiter, SchemaValidator,
     SearchIndex,
 };
+use crate::tenancy::RoutingKeys;
 use crate::uow::UnitOfWork;
 use file_requests::FileRequestSettings;
 use metadata::MetadataSettings;
@@ -141,5 +142,8 @@ pub struct Services {
     pub search: Arc<dyn SearchIndex>,
     /// JSON Schema validation of metadata documents: `JsonSchemaValidator` in production.
     pub schemas: Arc<dyn SchemaValidator>,
+    /// The catalog's routing keys of share links, file requests, access keys and site slugs
+    /// (phase 8, T7); [`RoutingKeys::local`] without a catalog. The tenant router sets it.
+    pub routes: RoutingKeys,
     pub settings: Settings,
 }

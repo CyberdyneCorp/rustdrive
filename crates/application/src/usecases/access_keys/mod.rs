@@ -11,8 +11,11 @@
 //!   else, and a key of another tenant, gets 404. The row is deleted and the audited
 //!   `access_key.revoked` written in the same transaction; every node's credential cache
 //!   follows it (`credentials::revocation`).
+//! - With a catalog (phase 8, T7) the key ID is reserved there before the credential is
+//!   stored, so the S3 and WebDAV gateways can route it, and released once it is revoked.
 
 use rustdrive_domain::credential::valid_label;
+use rustdrive_domain::shard::RoutingKeyKind;
 use rustdrive_domain::{
     Access, Credential, CredentialKind, CredentialSecret, EventKind, KeyId, NewEvent, NodeId, Role,
     Scope, Timestamp,
@@ -83,7 +86,14 @@ pub async fn create_access_key(
             created_at: now,
             last_used_at: None,
         };
-        match insert(s, ctx, &credential, &secret).await {
+        let key = credential.key_id.as_str();
+        let stored = s.routes.reserved(
+            RoutingKeyKind::AccessKey,
+            key,
+            ctx.tenant,
+            insert(s, ctx, &credential, &secret),
+        );
+        match stored.await {
             Err(e) if e.is(ErrorCode::Conflict) => {}
             Err(e) => return Err(e),
             Ok(()) => return Ok(CreatedAccessKey { credential, secret }),
@@ -161,7 +171,11 @@ pub async fn revoke_access_key(
         return Err(AppError::not_found());
     }
     tx.events().append(&revoked_event(ctx, &credential)).await?;
-    tx.commit().await
+    tx.commit().await?;
+    s.routes
+        .release(RoutingKeyKind::AccessKey, key.as_str(), ctx.tenant)
+        .await;
+    Ok(())
 }
 
 /// The owner, or a tenant admin acting with the admin scope.
