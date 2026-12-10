@@ -27,6 +27,7 @@ Source plan: [Rustdrive — Architecture & Delivery Plan](https://claude.ai/arti
 | 2026-12-03 | TUI release gate keyed on a checked-in license record (`crates/tui/TERMITE_LICENSE.md`), not an environment variable |
 | 2026-12-05 | Termite is public and `MIT OR Apache-2.0` with tagged releases: the TUI release gate is dropped; `termite-tui` is pinned to tag `v0.2.0` (commit `e21df83`) and `crates/tui/TERMITE_LICENSE.md` is the license record; release builds may enable the `tui` feature |
 | 2026-12-09 | Tenant sharding (phase 8): tenant-per-shard at the application level (not Citus); a catalog maps each tenant to one PostgreSQL shard, one router point hands each request its shard's services, and each shard's own residency gate refuses tenants it does not own. Phase 8 ships the fenced tenant move; the online move is phase 9 |
+| 2026-12-09 | Online tenant move (phase 9): logical replication with a per-move publication filtered to the tenant (no `TRUNCATE`) and a native subscription on the destination, which stays `importing` behind the residency gate; the phase-8 fence, drain and cut-over are reused with the fence capped at 5 s (p99 target < 2 s); migrations are refused while a shard takes part in an online move; the fenced move stays as the fallback. Decisions L1–L22: [phase-9 streams](../openspec/changes/phase-9-online-tenant-move/streams.md) |
 
 ## Guiding decisions
 
@@ -411,6 +412,7 @@ request → authenticate → TenantDirectory (catalog, cached) → TenantRouter:
 - **The shard decides**: `tenant_residency` and `rustdrive_enter_tenant` (migrations 1105–1106) let an `active` tenant in, make a `fenced` (moving) one read-only, and refuse any other (`tenant_not_here`, retried once after the placement is re-read). A stale catalog or cache can only cost a retry, never reach another tenant's data.
 - **Isolation of failures**: a shard that is down or behind gives its tenants 503 `shard_unavailable`; other shards keep serving.
 - **Moves**: a fenced move copies a tenant between shards with its event numbers, audit chain and anchors unchanged, verifies, and cuts over; writes get 503 `tenant_moving` meanwhile.
+- **Online moves** (phase 9): logical replication copies and streams the tenant while it writes, so the fence shrinks to seconds; the fenced move is the fallback where shards lack the replication prerequisites ([phase-9-online-tenant-move](../openspec/changes/phase-9-online-tenant-move/design.md)).
 
 Topology and operations: [ops/sharding](ops/sharding/README.md); decisions T1–T26: [phase-8 streams](../openspec/changes/phase-8-tenant-sharding/streams.md).
 
