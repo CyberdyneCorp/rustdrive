@@ -5,9 +5,12 @@
 //! fails (naming the sequence); 3 when the chain passed but the anchors could not be checked
 //! (the Arweave gateway is unreachable, `arweave.mode` is `off`, or no wallet address is set).
 //! A chain that failed skips the anchor step: the outcome is 1 either way.
+//!
+//! With several shards (phase 8) the command reads the shard the catalog places the tenant on.
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail};
 use clap::{Args, Subcommand};
@@ -15,8 +18,13 @@ use rustdrive_application::audit::anchors::{AnchorReport, AnchorStatus};
 use rustdrive_application::audit::{VerifyReport, verify_chain};
 use rustdrive_application::ports::Clock;
 use rustdrive_application::ports::clock::SystemClock;
+use rustdrive_application::ports::id_gen::UuidV7Ids;
+use rustdrive_application::ports::tenant_directory::TenantDirectory as _;
 use rustdrive_application::usecases::anchoring::verify::anchor_step;
-use rustdrive_domain::TenantId;
+use rustdrive_domain::{OrgId, TenantId};
+use rustdrive_postgres::catalog::PgTenantDirectory;
+use rustdrive_postgres::{Database, DbSettings};
+use secrecy::ExposeSecret as _;
 
 use crate::config::Config;
 use crate::wiring;
@@ -78,9 +86,11 @@ pub async fn run(config: &Config, command: AuditCommand) -> anyhow::Result<()> {
     }
 }
 
-/// Reads through `database.url`: verification needs no write access.
+/// Reads through the tenant's shard (`database.url` with one database): verification needs no
+/// write access.
 async fn verify(config: &Config, args: &VerifyArgs) -> anyhow::Result<()> {
-    let log = wiring::audit::connect(config.database_url(), 2)?;
+    let url = tenant_database_url(config, &args.tenant).await?;
+    let log = wiring::audit::connect(Some(&url), 2)?;
     let kms = wiring::kms::kms(config);
     let tenant = log
         .resolve_tenant(&args.tenant)
@@ -90,20 +100,48 @@ async fn verify(config: &Config, args: &VerifyArgs) -> anyhow::Result<()> {
     let from = args.from.unwrap_or(1);
     let mut report = verify_chain(&log, &*kms, &policy, tenant, from, SystemClock.now()).await?;
     if report.first_failed_seq.is_none() {
-        report.anchors = anchors(config, &log, tenant, args.anchors()).await?;
+        report.anchors = anchors(config, &url, &log, tenant, args.anchors()).await?;
     }
     print_stdout(&render(&args.tenant, &report));
     outcome(&report)
 }
 
-/// The anchor step, when it runs.
+/// The database holding `org`'s tenant: the only one, or with several shards the one the
+/// catalog places it on.
+async fn tenant_database_url(config: &Config, org: &str) -> anyhow::Result<String> {
+    let mut shards = config.database.shard_connections()?;
+    if shards.len() <= 1 {
+        let url = config.database_url();
+        return url
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow!("database.url is not set"));
+    }
+    let catalog = wiring::postgres::catalog(config)?;
+    let placement = PgTenantDirectory::new(&catalog, Arc::new(UuidV7Ids))
+        .by_org(&OrgId::new(org))
+        .await?
+        .ok_or_else(|| anyhow!("no tenant for organization `{org}`"))?;
+    let shard = shards.remove(&placement.shard).ok_or_else(|| {
+        anyhow!(
+            "organization `{org}` is placed on shard {}, which is not configured",
+            placement.shard
+        )
+    })?;
+    Ok(shard.url.expose_secret().to_owned())
+}
+
+/// The anchor step, when it runs, on the tenant's database `url`.
 async fn anchors(
     config: &Config,
+    url: &str,
     log: &rustdrive_postgres::PgAuditLog,
     tenant: TenantId,
     requested: Option<bool>,
 ) -> anyhow::Result<Option<AnchorReport>> {
-    let db = wiring::postgres::database(config)?;
+    let db = Database::connect_lazy(&DbSettings {
+        url: url.to_owned(),
+        max_connections: 2,
+    })?;
     let uow = wiring::postgres::unit_of_work(&db);
     let arweave = wiring::publishing::arweave(config)?;
     Ok(anchor_step(&*uow, log, arweave.as_deref(), tenant, requested).await?)

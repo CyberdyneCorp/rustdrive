@@ -7,6 +7,7 @@
 //!   for every share link, file request, access key and live site slug, back-fills residency,
 //!   and a second run changes nothing.
 //! - `report usage` with shard `s1` down lists `s0`'s tenants and names `s1` as failed.
+//! - `audit verify` reads the chain on the shard the catalog places the tenant on.
 //!
 //! Needs `RUSTDRIVE_TEST_DATABASE_URL` (a role that may create databases) and `psql`; the
 //! `catalog init` test also needs `RUSTDRIVE_CONFORMANCE_ENDPOINT` (an S3 store with the dev
@@ -368,6 +369,36 @@ fn report_usage_with_a_shard_down_lists_the_other_shards_tenants() {
         error.contains("the database configured as shard s1 is shard s0"),
         "{s1_line}"
     );
+}
+
+/// Regression: with several shards, `audit verify` read the first shard only, so a tenant on
+/// `s1` was "no tenant" and the chaos run's audit check skipped it.
+#[test]
+fn audit_verify_reads_the_shard_the_catalog_places_the_tenant_on() {
+    let Some(admin) = database() else {
+        return;
+    };
+    let (s0, s1) = (TestDatabase::new(&admin), TestDatabase::new(&admin));
+    let cli = Rustdrive::shards(&[("s0", &s0.url), ("s1", &s1.url)]);
+    cli.ok(&["migrate"]);
+    seed_tenant(&s0.url, "org-a");
+    seed_tenant(&s1.url, "org-b");
+    cli.ok(&["admin", "catalog", "init"]);
+
+    for org in ["org-a", "org-b"] {
+        let out = cli.ok(&["admin", "audit", "verify", "--tenant", org]);
+        assert!(
+            out.starts_with(&format!("audit chain of tenant {org}: OK\n")),
+            "{out}"
+        );
+    }
+    let unknown = cli.fails(&["admin", "audit", "verify", "--tenant", "org-c"]);
+    assert!(unknown.contains("no tenant for organization `org-c`"), "{unknown}");
+
+    // A placement on a shard this configuration does not name.
+    let s0_only = Rustdrive::shards(&[("s0", &s0.url), ("s2", &s0.url)]);
+    let out = s0_only.fails(&["admin", "audit", "verify", "--tenant", "org-b"]);
+    assert!(out.contains("placed on shard s1, which is not configured"), "{out}");
 }
 
 async fn personal_root(client: &Client) -> Uuid {
