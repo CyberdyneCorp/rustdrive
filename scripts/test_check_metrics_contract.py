@@ -107,7 +107,6 @@ T22_SHARD_LABELLED = {
 # Those whose owner stream (W2-GATE, W2-RUNTIME) has not yet added the label to the contract.
 # The stream that adds it removes the name here: the test fails until it does.
 T22_SHARD_LABEL_PENDING = {
-    "rustdrive_db_pool_connections",
     "rustdrive_jobs_ready",
     "rustdrive_jobs_running",
     "rustdrive_jobs_dead",
