@@ -79,6 +79,17 @@ S12_LABELS = {
     "rustdrive_replica_reads_total": ["target"],
 }
 
+# Decision T22 (phase 8): the shard and move series. Their owner streams record them.
+T22_NAMES = {
+    "rustdrive_shard_ready",
+    "rustdrive_catalog_ready",
+    "rustdrive_routing_cache_requests_total",
+    "rustdrive_routing_retries_total",
+    "rustdrive_tenant_moves",
+    "rustdrive_tenant_move_step_seconds",
+    "rustdrive_tenant_fenced_seconds",
+}
+
 GAUGE = {
     "name": "rustdrive_things",
     "type": "gauge",
@@ -123,9 +134,19 @@ class RepositoryContract(unittest.TestCase):
         self.assertEqual(set(interfaces), {"api", "share", "s3", "dav", "mcp", "sites"})
 
     def test_s12_label_sets_are_kept(self) -> None:
+        # Phase 8 appends a `shard` label to the database-backed series (T22).
         metrics = {m["name"]: m for m in repo_contract()["metrics"]}
         for name, labels in S12_LABELS.items():
-            self.assertEqual(metrics[name]["labels"], labels, name)
+            self.assertEqual([label for label in metrics[name]["labels"] if label != "shard"], labels, name)
+
+    def test_the_contract_lists_every_t22_name_with_its_label(self) -> None:
+        metrics = {m["name"]: m for m in repo_contract()["metrics"]}
+        self.assertEqual(T22_NAMES - set(metrics), set())
+        self.assertEqual(metrics["rustdrive_shard_ready"]["labels"], ["shard"])
+        self.assertEqual(metrics["rustdrive_tenant_moves"]["labels"], ["state"])
+        self.assertEqual(metrics["rustdrive_tenant_move_step_seconds"]["labels"], ["step"])
+        # The fence alert's budget (300 s, move.max_fenced_seconds) is a bucket boundary.
+        self.assertIn(300, metrics["rustdrive_tenant_fenced_seconds"]["buckets"])
 
     def test_request_metrics_cover_every_http_role(self) -> None:
         metrics = {m["name"]: m for m in repo_contract()["metrics"]}
@@ -181,6 +202,11 @@ class ContractRules(unittest.TestCase):
     def test_label_values_name_a_label(self) -> None:
         self.assert_error(contract_with(label_values={"kind": ["a"]}), "not a label")
         self.assert_error(contract_with(labels=["le"]), "reserved")
+
+    def test_tenant_labels_fail(self) -> None:
+        for label in ("tenant", "tenant_id", "org_id"):
+            self.assert_error(contract_with(labels=[label]), "names a tenant")
+        self.assertEqual(contract_errors(contract_with(labels=["shard"])), [])
 
     def test_label_values_must_be_a_mapping(self) -> None:
         self.assert_error(contract_with(labels=["kind"], label_values=["kind"]), "label_values must be a mapping")
