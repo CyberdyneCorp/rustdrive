@@ -48,13 +48,19 @@ function record(res) {
   http5xx.add(res.status >= 500 ? 1 : 0);
 }
 
+// The answer's Retry-After in seconds; 5 when it is absent or an HTTP-date.
+export function retryAfterSeconds(res) {
+  const seconds = Number(res.headers['Retry-After']);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : 5;
+}
+
 // Sends `request()` again after each fenced answer's Retry-After, for at most FENCE_WAIT_MS.
 function untilUnfenced(request) {
   const deadline = Date.now() + FENCE_WAIT_MS;
   let res = request();
   record(res);
   while (fenced(res) && Date.now() < deadline) {
-    sleep(Number(res.headers['Retry-After'] ?? 5));
+    sleep(retryAfterSeconds(res));
     res = request();
     record(res);
   }

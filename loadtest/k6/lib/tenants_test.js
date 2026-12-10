@@ -1,11 +1,12 @@
-// Tests of tenants.js, run by k6 without a server, from the repository root:
+// Tests of tenants.js (and api.js's Retry-After reading), run by k6 without a server, from the repository root:
 //
-//   k6 run --quiet -e LOADTEST_URL=http://unused -e LOADTEST_TOKEN=default \
+//   k6 run --quiet -e LOADTEST_URL=http://unused -e LOADTEST_TOKEN=unused \
 //     -e LOADTEST_SEED=loadtest/k6/lib/testdata/seed-a.json \
 //     -e LOADTEST_TENANTS=loadtest/k6/lib/testdata/tenants.json loadtest/k6/lib/tenants_test.js
 //
 // A failed assertion throws in the init context, so k6 exits nonzero.
 
+import { retryAfterSeconds } from './api.js';
 import { loadTenants, tenantOf, tenants } from './tenants.js';
 
 function assertEqual(actual, expected, what) {
@@ -44,5 +45,9 @@ assertEqual(
 assertThrows(() => loadTenants([], read), 'an empty list');
 assertThrows(() => loadTenants({}, read), 'not a list');
 assertThrows(() => loadTenants([{ token_file: 't' }], read), 'an entry without seed');
+
+// Retry-After in seconds; an HTTP-date, a negative or a missing value waits 5 s.
+const after = (value) => retryAfterSeconds({ headers: value === undefined ? {} : { 'Retry-After': value } });
+assertEqual(['2', '0', undefined, 'Wed, 21 Oct 2026 07:28:00 GMT', '-1'].map(after), [2, 0, 5, 5, 5], 'retry after');
 
 export default function () {}
