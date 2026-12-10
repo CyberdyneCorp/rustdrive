@@ -321,3 +321,27 @@ tests:
       - failedTemplate:
           errorPattern: "config.database.catalog is set by the chart"
 
+  - it: lets a layered values file replace the single database with shards (the kind values)
+    template: templates/deployment.yaml
+    documentSelector:
+      path: metadata.name
+      value: rd-rustdrive-api
+    values:
+      - ../ci/reference.yaml
+      - ../../../kind/helm/values.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__URL_FILE
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_DATABASE__SHARDS__S1__URL_FILE
+            value: /var/run/secrets/rustdrive/database.shards.s1.url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUSTDRIVE_BLOB__SECRET_ACCESS_KEY_FILE
+            value: /var/run/secrets/rustdrive/blob.secret_access_key

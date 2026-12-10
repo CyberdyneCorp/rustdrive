@@ -6,3 +6,25 @@ config:
     # tests/support/issuer.rs: AUDIENCE and ROLES_CLIENT.
     audience: rustdrive-api
     roles_client_id: rustdrive-test
+
+# Phase 8 (task 8.2, decision T25): two shards and a catalog database instead of the reference
+# topology's single database. Shard s0 is the `postgres` server (reads go to its replica, which
+# applies WAL 2 s late), the catalog the second database on that server, and shard s1 the
+# `postgres-s1` server. scripts/kind_up.sh writes the three Secrets and runs the catalog-init Job
+# before the chart is installed. Pools are smaller than the defaults: five pods share each
+# server's 200 connections with the workers' singleton locks.
+secrets:
+  database.url: null
+
+database:
+  catalog:
+    url: {secretName: rustdrive-catalog, key: url}
+    maxConnections: 4
+  shards:
+    s0:
+      url: {secretName: rustdrive-database, key: url}
+      replicaUrl: {secretName: rustdrive-database-replica, key: url}
+      maxConnections: 16
+    s1:
+      url: {secretName: rustdrive-database-s1, key: url}
+      maxConnections: 16
