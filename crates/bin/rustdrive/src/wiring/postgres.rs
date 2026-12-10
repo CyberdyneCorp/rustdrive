@@ -6,7 +6,7 @@
 //! routes tenants to shards. `rustdrive migrate` migrates the catalog and every shard
 //! ([`migrate_all`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail};
@@ -136,8 +136,12 @@ impl NodeShards {
         let mut behind = Vec::new();
         for shard in &self.shards {
             match shard.db.status().await {
-                Ok(status) if !status.is_current() => behind.push((shard.id(), status.pending)),
-                Ok(_) => {}
+                Ok(status) if !status.is_current() => {
+                    // Refused from the first request, not only after the first readiness check.
+                    shard.health.record_check(false);
+                    behind.push((shard.id(), status.pending));
+                }
+                Ok(_) => shard.health.record_check(true),
                 Err(err) => warn_unreachable(shard.id(), &err),
             }
         }
@@ -271,20 +275,38 @@ async fn migrate_catalog(config: &Config) -> Result<Vec<i64>, String> {
 
 async fn migrate_shards(shards: Vec<ShardConnection>) -> Vec<MigrationOutcome> {
     let permits = Arc::new(Semaphore::new(PARALLEL_MIGRATIONS));
-    let mut runs = JoinSet::new();
-    for conn in shards {
+    let runs = shards.into_iter().map(|conn| {
         let permits = permits.clone();
-        runs.spawn(async move {
+        let id = conn.id.clone();
+        let run = async move {
             let _permit = permits.acquire_owned().await;
-            let target = format!("shard {}", conn.id);
-            let result = migrate_shard(&conn).await;
-            (conn.id, MigrationOutcome { target, result })
-        });
+            migrate_shard(&conn).await
+        };
+        (id, run)
+    });
+    join_by_shard(runs).await
+}
+
+/// Runs each shard's migration on a task of its own and reports every shard in ID order. A
+/// task that panicked or was cancelled is that shard's failure, never a missing line.
+async fn join_by_shard<F>(runs: impl IntoIterator<Item = (ShardId, F)>) -> Vec<MigrationOutcome>
+where
+    F: Future<Output = Result<Vec<i64>, String>> + Send + 'static,
+{
+    let mut tasks = JoinSet::new();
+    let mut shards = HashMap::new();
+    for (shard, run) in runs {
+        shards.insert(tasks.spawn(run).id(), shard);
     }
     let mut done = BTreeMap::new();
-    while let Some(joined) = runs.join_next().await {
-        if let Ok((id, outcome)) = joined {
-            done.insert(id, outcome);
+    while let Some(joined) = tasks.join_next_with_id().await {
+        let (task, result) = match joined {
+            Ok((task, result)) => (task, result),
+            Err(err) => (err.id(), Err(format!("the migration task failed: {err}"))),
+        };
+        if let Some(shard) = shards.remove(&task) {
+            let target = format!("shard {shard}");
+            done.insert(shard, MigrationOutcome { target, result });
         }
     }
     done.into_values().collect()
@@ -465,6 +487,26 @@ mod tests {
         let err = ensure_migrated(&outcomes).unwrap_err().to_string();
         assert_eq!(err, "migration failed for shard s1");
         assert!(ensure_migrated(&outcomes[..2]).is_ok());
+    }
+
+    /// A shard whose migration task panicked is reported as failed, so `rustdrive migrate`
+    /// exits non-zero (T13).
+    #[tokio::test]
+    async fn a_panicked_shard_migration_is_a_failure_not_a_missing_line() {
+        type Run = std::pin::Pin<Box<dyn Future<Output = Result<Vec<i64>, String>> + Send>>;
+        let ok: Run = Box::pin(async { Ok(vec![1100]) });
+        let panics: Run = Box::pin(async { panic!("boom") });
+        let id = |s: &str| ShardId::parse(s).unwrap();
+        let outcomes = join_by_shard([(id("s1"), panics), (id("s0"), ok)]).await;
+        let lines: Vec<String> = outcomes.iter().map(MigrationOutcome::line).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], "shard s0: applied [1100]");
+        assert!(
+            lines[1].starts_with("shard s1: failed: the migration task failed"),
+            "{lines:?}"
+        );
+        let err = ensure_migrated(&outcomes).unwrap_err().to_string();
+        assert_eq!(err, "migration failed for shard s1");
     }
 
     #[tokio::test]
