@@ -79,3 +79,20 @@ async fn a_key_to_a_table_copied_later_fails_the_check() {
         ["table groups references nodes, which the move manifest copies later"]
     );
 }
+
+#[tokio::test]
+async fn a_copied_column_drawing_from_a_sequence_fails_the_check() {
+    let Some(db) = empty_db().await else { return };
+    // The move would copy the values but never advance the destination's sequence.
+    with_scratch_migration("ALTER TABLE labels ADD COLUMN rank bigserial")
+        .run(db.pool())
+        .await
+        .unwrap();
+
+    let problems = manifest::check(db.pool()).await.unwrap();
+
+    assert_eq!(
+        problems,
+        ["column labels.rank draws from a sequence the move does not advance"]
+    );
+}

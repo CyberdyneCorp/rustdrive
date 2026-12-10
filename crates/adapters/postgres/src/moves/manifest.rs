@@ -4,7 +4,8 @@
 //!
 //! [`check`] compares the manifest with the database: a table without a rule, a rule naming a
 //! missing table, a tenant table without its key column, or a foreign key whose parent is
-//! copied after its child is a problem. `tests/move_manifest.rs` runs it on a freshly
+//! copied after its child is a problem, and so is a copied column drawing from a sequence the
+//! move does not advance (`sequences::ADVANCED`). `tests/move_manifest.rs` runs it on a freshly
 //! migrated shard, so a migration that adds a table must add its rule here.
 
 use std::collections::BTreeSet;
@@ -42,7 +43,7 @@ pub enum Rule {
 pub enum Purge {
     /// Batches of rows by the tenant key.
     Rows,
-    /// Through `rustdrive_purge_departed_audit` (migration 1121).
+    /// Through `rustdrive_purge_departed_audit` (migration 1122).
     Audit,
     /// `nodes`: leaves first, every node but the drive roots (the parent key is
     /// self-referencing and a root is referenced by its drive).
@@ -253,9 +254,29 @@ pub async fn check(pool: &PgPool) -> Result<Vec<String>, AppError> {
     .fetch_all(pool)
     .await
     .map_err(shard_err)?;
+    let drawn: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.relname::text, a.attname::text
+         FROM pg_class c
+         JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+           AND pg_get_serial_sequence(c.oid::regclass::text, a.attname) IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(shard_err)?;
     let mut problems = table_problems(&tables);
     problems.extend(keys.iter().filter_map(order_problem));
+    problems.extend(drawn.iter().filter_map(|(t, c)| sequence_problem(t, c)));
     Ok(problems)
+}
+
+/// A copied column drawing from a sequence the move does not advance: the moved tenant's next
+/// number on the destination could repeat one it brought along.
+fn sequence_problem(table: &str, column: &str) -> Option<String> {
+    let copied = entry_of(table).is_some_and(Entry::copied);
+    let advanced = super::sequences::ADVANCED.contains(&(table, column));
+    (copied && !advanced)
+        .then(|| format!("column {table}.{column} draws from a sequence the move does not advance"))
 }
 
 /// Tables without a rule, rules without a table, tenant tables without the key column.
@@ -347,5 +368,16 @@ mod tests {
             deferrable: true,
         };
         assert_eq!(order_problem(&cycle), None, "a deferred key inside a group");
+    }
+
+    #[test]
+    fn only_advanced_sequences_of_copied_tables_pass() {
+        assert_eq!(sequence_problem("events", "seq"), None);
+        assert_eq!(
+            sequence_problem("relationship_outbox", "id"),
+            None,
+            "not copied"
+        );
+        assert!(sequence_problem("labels", "rank").is_some());
     }
 }

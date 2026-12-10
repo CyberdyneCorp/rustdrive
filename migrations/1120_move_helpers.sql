@@ -15,9 +15,13 @@
 -- sequences (`events.seq`, the `credit_ledger` identity) must exceed every copied value (T9),
 -- or the moved tenant's next number would collide with one it brought along. The API role may
 -- use sequences but not set them, so this definer function advances the column's sequence to
--- `at_least` and never moves it backwards. It locks the table in SHARE mode first: inserts in
--- flight finish and new ones wait, so no number drawn between the read and the `setval` can
--- be handed out twice. The lock lasts milliseconds, under a 10 s `lock_timeout`.
+-- `at_least` and never moves it backwards. It serves only the two columns a move advances,
+-- `events.seq` and `credit_ledger.id` (tables the API role may already lock and write), and
+-- refuses (42501) any other: no other table is locked or sequence set with the owner's rights.
+-- `at_least` is capped at 2^62, so even a hostile caller leaves 2^62 numbers to draw. It locks
+-- the table in SHARE mode first: inserts in flight finish and new ones wait, so no number drawn
+-- between the read and the `setval` can be handed out twice. The lock lasts milliseconds,
+-- under a 10 s `lock_timeout`.
 --
 -- Duration: function definitions only; milliseconds.
 CREATE FUNCTION rustdrive_move_checksum(
@@ -69,12 +73,18 @@ DECLARE
     seq regclass;
     current bigint;
 BEGIN
-    seq := pg_get_serial_sequence(p_table::text, p_column)::regclass;
-    IF seq IS NULL THEN
+    IF (p_table, p_column) NOT IN (('public.events'::regclass, 'seq'),
+                                   ('public.credit_ledger'::regclass, 'id')) THEN
+        RAISE EXCEPTION USING
+            ERRCODE = '42501',
+            MESSAGE = format('a move does not advance %s.%s', p_table, p_column);
+    END IF;
+    IF p_at_least IS NULL OR p_at_least < 0 OR p_at_least > 4611686018427387904 THEN
         RAISE EXCEPTION USING
             ERRCODE = '22023',
-            MESSAGE = format('%s.%s draws from no sequence', p_table, p_column);
+            MESSAGE = format('cannot advance a sequence to %s', p_at_least);
     END IF;
+    seq := pg_get_serial_sequence(p_table::text, p_column)::regclass;
     EXECUTE format('LOCK TABLE %s IN SHARE MODE', p_table);
     current := coalesce(pg_sequence_last_value(seq), 0);
     IF p_at_least > current THEN
