@@ -1,0 +1,290 @@
+# promtool test rules: phase-9 online tenant move alerts (decision L18), and the online steps in
+# the phase-8 move alerts.
+rule_files:
+  - ../rules.yaml
+
+evaluation_interval: 1m
+group_eval_order:
+  - rustdrive.recording
+  - rustdrive.alerts
+
+tests:
+  - name: lag above the fence threshold for 30 minutes fires per source shard, on the mover's node only
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_singleton_held{task="tenants.mover", instance="worker-0"}'
+        values: '1x60'
+      - series: 'rustdrive_singleton_held{task="tenants.mover", instance="worker-1"}'
+        values: '0x60'
+      # 32 MiB behind from 5m (the threshold is 16 MiB).
+      - series: 'rustdrive_tenant_move_replication_lag_bytes{shard="s0", instance="worker-0"}'
+        values: '0x4 33554432x56'
+      - series: 'rustdrive_tenant_move_replication_lag_seconds{shard="s0", instance="worker-0"}'
+        values: '0.1x60'
+      # worker-1 lost a move to worker-0 earlier and keeps its last values: ignored.
+      - series: 'rustdrive_tenant_move_replication_lag_bytes{shard="s1", instance="worker-1"}'
+        values: '33554432x60'
+    alert_rule_test:
+      - eval_time: 34m
+        alertname: RustdriveTenantMoveReplicationLagHigh
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: RustdriveTenantMoveReplicationLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              shard: s0
+            exp_annotations:
+              summary: "An online tenant move from shard s0 has lagged behind its source for 30 minutes"
+              description: "The destination applies slower than shard s0 writes, so the move cannot fence; see the lag runbook in docs/ops/sharding/online-moves.md."
+
+  - name: lag in seconds alone fires, lag within both limits does not
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_singleton_held{task="tenants.mover", instance="worker-0"}'
+        values: '1x60'
+      # s0: few bytes behind but 2 s late. s1: within 16 MiB and 500 ms throughout.
+      - series: 'rustdrive_tenant_move_replication_lag_bytes{shard="s0", instance="worker-0"}'
+        values: '1024x60'
+      - series: 'rustdrive_tenant_move_replication_lag_seconds{shard="s0", instance="worker-0"}'
+        values: '2x60'
+      - series: 'rustdrive_tenant_move_replication_lag_bytes{shard="s1", instance="worker-0"}'
+        values: '16777216x60'
+      - series: 'rustdrive_tenant_move_replication_lag_seconds{shard="s1", instance="worker-0"}'
+        values: '0.5x60'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: RustdriveTenantMoveReplicationLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              shard: s0
+            exp_annotations:
+              summary: "An online tenant move from shard s0 has lagged behind its source for 30 minutes"
+              description: "The destination applies slower than shard s0 writes, so the move cannot fence; see the lag runbook in docs/ops/sharding/online-moves.md."
+
+  - name: retained WAL over 80 % of the mover's limit for 5 minutes fires
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_singleton_held{task="tenants.mover", instance="worker-0"}'
+        values: '1x30'
+      # The limit is 0.5 x 32 GiB; 80 % of it is 13743895347.2 bytes. s0 crosses it at 2m, s1
+      # stays just below it.
+      - series: 'rustdrive_tenant_move_retained_wal_bytes{shard="s0", instance="worker-0"}'
+        values: '0x1 14000000000x28'
+      - series: 'rustdrive_tenant_move_retained_wal_bytes{shard="s1", instance="worker-0"}'
+        values: '13700000000x30'
+      # A stale value on a node that no longer holds the mover.
+      - series: 'rustdrive_tenant_move_retained_wal_bytes{shard="s1", instance="worker-1"}'
+        values: '20000000000x30'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RustdriveTenantMoveRetainedWalHigh
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RustdriveTenantMoveRetainedWalHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              shard: s0
+            exp_annotations:
+              summary: "An online tenant move retains 13.04GiB of WAL on shard s0"
+              description: "The move aborts at move.online.max_retained_wal_fraction of max_slot_wal_keep_size; check that its destination keeps up (docs/ops/sharding/online-moves.md, retained WAL runbook)."
+
+  - name: an orphaned replication object for an hour fires, on the shard's janitor node only
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_singleton_held{task="moves.replication_janitor", shard="s0", instance="worker-0"}'
+        values: '1x90'
+      - series: 'rustdrive_singleton_held{task="moves.replication_janitor", shard="s0", instance="worker-1"}'
+        values: '0x90'
+      # The janitor finds a slot it cannot drop from 10m on.
+      - series: 'rustdrive_tenant_move_orphaned_objects{shard="s0", kind="slot", instance="worker-0"}'
+        values: '0x9 1x80'
+      - series: 'rustdrive_tenant_move_orphaned_objects{shard="s0", kind="publication", instance="worker-0"}'
+        values: '0x90'
+      # worker-1 held the janitor before and keeps its last count: ignored.
+      - series: 'rustdrive_tenant_move_orphaned_objects{shard="s0", kind="publication", instance="worker-1"}'
+        values: '2x90'
+    alert_rule_test:
+      - eval_time: 69m
+        alertname: RustdriveTenantMoveOrphanedReplication
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: RustdriveTenantMoveOrphanedReplication
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              shard: s0
+              kind: slot
+            exp_annotations:
+              summary: "Shard s0 has held 1 orphaned replication object(s) of kind slot for an hour"
+              description: "moves.replication_janitor cannot drop them; its tick errors in the worker log name the step (docs/ops/sharding/online-moves.md, orphaned replication objects)."
+
+  - name: objects the janitor drops within the hour do not fire
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_singleton_held{task="moves.replication_janitor", shard="s1", instance="worker-0"}'
+        values: '1x90'
+      # Found at one tick, dropped at the next (10 minutes later).
+      - series: 'rustdrive_tenant_move_orphaned_objects{shard="s1", kind="subscription", instance="worker-0"}'
+        values: '0x9 1x9 0x70'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: RustdriveTenantMoveOrphanedReplication
+        exp_alerts: []
+
+  - name: an online fence above 2 s fires, fences within 2 s and fenced-mode fences do not
+    interval: 1m
+    input_series:
+      # A 1.2 s fence at 5m, a 3 s fence at 10m.
+      - series: 'rustdrive_tenant_fenced_seconds_count{mode="online", instance="worker-0"}'
+        values: '_x5 1x4 2x30'
+      - series: 'rustdrive_tenant_fenced_seconds_bucket{mode="online", le="2", instance="worker-0"}'
+        values: '_x5 1x35'
+      # A fenced move's 60 s fence is in budget for its mode.
+      - series: 'rustdrive_tenant_fenced_seconds_count{mode="fenced", instance="worker-0"}'
+        values: '_x5 1x35'
+      - series: 'rustdrive_tenant_fenced_seconds_bucket{mode="fenced", le="2", instance="worker-0"}'
+        values: '_x5 0x35'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RustdriveTenantOnlineFenceSlow
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RustdriveTenantOnlineFenceSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: worker-0
+            exp_annotations:
+              summary: "An online tenant move on worker-0 fenced its tenant's writes for more than 2 s"
+              description: "Fences over the 2 s target lengthen the write outage; see the fence and lag runbooks in docs/ops/sharding/online-moves.md."
+      - eval_time: 30m
+        alertname: RustdriveTenantOnlineFenceSlow
+        exp_alerts: []
+
+  - name: a node's first online fence above 2 s fires, as Prometheus 3 stores the bucket
+    interval: 1m
+    input_series:
+      # The histogram's series appear with the first fence (3 s); `le` as Prometheus 3 stores it.
+      - series: 'rustdrive_tenant_fenced_seconds_count{mode="online", instance="worker-1"}'
+        values: '_x3 1x30'
+      - series: 'rustdrive_tenant_fenced_seconds_bucket{mode="online", le="2.0", instance="worker-1"}'
+        values: '_x3 0x30'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RustdriveTenantOnlineFenceSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: worker-1
+            exp_annotations:
+              summary: "An online tenant move on worker-1 fenced its tenant's writes for more than 2 s"
+              description: "Fences over the 2 s target lengthen the write outage; see the fence and lag runbooks in docs/ops/sharding/online-moves.md."
+
+  - name: a pass-3 mismatch fires for an hour, also as a node's first mismatch
+    interval: 1m
+    input_series:
+      # The counter's series appears with its first increment, at 10m.
+      - series: 'rustdrive_tenant_move_post_verify_total{result="mismatch", instance="worker-0"}'
+        values: '_x10 1x100'
+      - series: 'rustdrive_tenant_move_post_verify_total{result="matched", instance="worker-0"}'
+        values: '1+1x110'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RustdriveTenantMovePostVerifyMismatch
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RustdriveTenantMovePostVerifyMismatch
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              result: mismatch
+              instance: worker-0
+            exp_annotations:
+              summary: "A tenant moved online differs from its source after cut-over"
+              description: "rustdrive admin tenant move-status names the differing tables; repair the destination, then rustdrive admin tenant move-release-source (docs/ops/sharding/online-moves.md, mismatch after cut-over)."
+      - eval_time: 69m
+        alertname: RustdriveTenantMovePostVerifyMismatch
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              result: mismatch
+              instance: worker-0
+            exp_annotations:
+              summary: "A tenant moved online differs from its source after cut-over"
+              description: "rustdrive admin tenant move-status names the differing tables; repair the destination, then rustdrive admin tenant move-release-source (docs/ops/sharding/online-moves.md, mismatch after cut-over)."
+      - eval_time: 71m
+        alertname: RustdriveTenantMovePostVerifyMismatch
+        exp_alerts: []
+
+  - name: a later pass-3 mismatch fires through the increase
+    interval: 1m
+    input_series:
+      - series: 'rustdrive_tenant_move_post_verify_total{result="mismatch", instance="worker-0"}'
+        values: '1x99 2x60'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: RustdriveTenantMovePostVerifyMismatch
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: RustdriveTenantMovePostVerifyMismatch
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              result: mismatch
+              instance: worker-0
+            exp_annotations:
+              summary: "A tenant moved online differs from its source after cut-over"
+              description: "rustdrive admin tenant move-status names the differing tables; repair the destination, then rustdrive admin tenant move-release-source (docs/ops/sharding/online-moves.md, mismatch after cut-over)."
+
+  - name: online syncing, catching up and post-verifying are not stuck, quiescing for 30 minutes is
+    interval: 1m
+    input_series:
+      # A large tenant copies for two hours, then pass 3 runs for 45 minutes.
+      - series: 'rustdrive_tenant_moves{state="syncing", instance="worker-0"}'
+        values: '1x119 0x60'
+      - series: 'rustdrive_tenant_moves{state="catching_up", instance="worker-0"}'
+        values: '0x119 1x60'
+      - series: 'rustdrive_tenant_moves{state="post_verifying", instance="worker-0"}'
+        values: '0x134 1x45'
+      # Another move waits for a long-running job of its tenant before the fence.
+      - series: 'rustdrive_tenant_moves{state="quiescing", instance="worker-0"}'
+        values: '0x9 1x170'
+    alert_rule_test:
+      - eval_time: 39m
+        alertname: RustdriveTenantMoveStuck
+        exp_alerts: []
+      - eval_time: 170m
+        alertname: RustdriveTenantMoveStuck
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              state: quiescing
+            exp_annotations:
+              summary: "A tenant move has been in step quiescing for 30 minutes"
+              description: "Inspect it with rustdrive admin tenant move-status; until cutting_over, rustdrive admin tenant move-abort returns the tenant to its source."
+
+  - name: an online fence held in final_sync above budget fires
+    interval: 1m
+    input_series:
+      # Fenced at 2m: draining at 3m, then final_sync that never ends.
+      - series: 'rustdrive_tenant_moves{state="fencing", instance="worker-0"}'
+        values: '0 0 1 0x20'
+      - series: 'rustdrive_tenant_moves{state="draining", instance="worker-0"}'
+        values: '0 0 0 1 0x20'
+      - series: 'rustdrive_tenant_moves{state="final_sync", instance="worker-0"}'
+        values: '0x3 1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RustdriveTenantFenceOverBudget
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RustdriveTenantFenceOverBudget
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "A tenant's writes have been fenced by a move for more than 5 minutes"
+              description: "A tenant move is past move.max_fenced_seconds with the tenant's writes refused; check rustdrive admin tenant move-status and abort it before cutting_over if it cannot finish."
