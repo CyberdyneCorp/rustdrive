@@ -125,7 +125,7 @@ pub enum Prerequisite {
     ReplicationSlots,
     /// Free `max_wal_senders` on the source.
     WalSenders,
-    /// `max_slot_wal_keep_size` bounded (not `-1`) on the source (L10).
+    /// `max_slot_wal_keep_size` bounded and positive (not `-1`, not `0`) on the source (L10).
     WalRetention,
     /// The `rustdrive_replication` role with `REPLICATION` on the source.
     ReplicationRole,
@@ -196,28 +196,48 @@ pub struct PrerequisiteCheck {
 }
 
 /// The probe's answer for a pair of shards (`rustdrive admin shard check-replication`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeReport {
+    /// The source shard: [`Prerequisite::SOURCE`] is checked there.
+    pub from: ShardId,
+    /// The destination shard: [`Prerequisite::DESTINATION`] is checked there.
+    pub to: ShardId,
     pub checks: Vec<PrerequisiteCheck>,
 }
 
 impl ProbeReport {
-    /// An online move between the two shards is possible.
+    /// An online move between the two shards is possible: every prerequisite of both sides was
+    /// checked and holds. A report lacking a check is not ready (nothing fails open).
     pub fn ready(&self) -> bool {
-        self.checks.iter().all(|c| c.ok)
+        self.unchecked().next().is_none() && self.missing().next().is_none()
     }
 
     pub fn missing(&self) -> impl Iterator<Item = &PrerequisiteCheck> {
         self.checks.iter().filter(|c| !c.ok)
     }
 
-    /// Every missing prerequisite as `<shard>: <item> (<found>)`, joined by `; `: the reason
-    /// an `online` move is refused and `auto` falls back.
+    /// The prerequisites the report holds no check of, with their shard.
+    pub fn unchecked(&self) -> impl Iterator<Item = (&ShardId, Prerequisite)> {
+        let source = Prerequisite::SOURCE.into_iter().map(|i| (&self.from, i));
+        let destination = Prerequisite::DESTINATION.into_iter().map(|i| (&self.to, i));
+        source.chain(destination).filter(|(shard, item)| {
+            !self
+                .checks
+                .iter()
+                .any(|c| c.shard == **shard && c.item == *item)
+        })
+    }
+
+    /// Every missing or unchecked prerequisite as `<shard>: <item> (<found>)`, joined by `; `:
+    /// the reason an `online` move is refused and `auto` falls back.
     pub fn describe_missing(&self) -> String {
-        self.missing()
-            .map(|c| format!("{}: {} ({})", c.shard, c.item, c.found))
-            .collect::<Vec<_>>()
-            .join("; ")
+        let missing = self
+            .missing()
+            .map(|c| format!("{}: {} ({})", c.shard, c.item, c.found));
+        let unchecked = self
+            .unchecked()
+            .map(|(shard, item)| format!("{shard}: {item} (not checked)"));
+        missing.chain(unchecked).collect::<Vec<_>>().join("; ")
     }
 }
 
@@ -350,8 +370,12 @@ impl ReplicationProgress {
     }
 
     /// The share of the source's slot WAL limit the move's slots hold; `None` when unbounded.
+    /// A limit of 0 lets a slot keep nothing: infinite, so the move aborts.
     pub fn retained_fraction(&self) -> Option<f64> {
-        let limit = self.max_retained_wal_bytes.filter(|l| *l > 0)?;
+        let limit = self.max_retained_wal_bytes?;
+        if limit == 0 {
+            return Some(f64::INFINITY);
+        }
         #[allow(clippy::cast_precision_loss, reason = "a ratio of byte counts")]
         Some(self.retained_wal_bytes as f64 / limit as f64)
     }
@@ -461,7 +485,8 @@ pub trait TenantReplicator: Send + Sync + fmt::Debug {
     /// The rows applied while tracking was on, one entry per row.
     async fn applied_keys(&self, m: &ReplicatedMove) -> Result<Vec<AppliedKey>, AppError>;
 
-    /// Stops the subscription applying changes (`final_sync`).
+    /// Stops the subscription applying changes (`final_sync`). It does not wait for the
+    /// subscription to catch up: [`Self::applied_through`] the marker first.
     async fn disable(&self, m: &ReplicatedMove) -> Result<(), AppError>;
 
     /// Lets the subscription apply changes again (an unfence, L16).
@@ -558,6 +583,8 @@ mod tests {
         assert_eq!(p.retained_fraction(), None, "unbounded");
         p.max_retained_wal_bytes = Some(1024);
         assert_eq!(p.retained_fraction(), Some(0.5));
+        p.max_retained_wal_bytes = Some(0);
+        assert_eq!(p.retained_fraction(), Some(f64::INFINITY), "a zero limit");
     }
 
     #[test]
@@ -569,19 +596,59 @@ mod tests {
             found: found.into(),
             ok,
         };
-        let report = ProbeReport {
-            checks: vec![
-                check(Prerequisite::ServerVersion, "17.2", true),
-                check(Prerequisite::WalLevel, "replica", false),
-                check(Prerequisite::WalRetention, "-1", false),
-            ],
+        let s1 = ShardId::parse("s1").unwrap();
+        let mut report = ProbeReport {
+            from: s0.clone(),
+            to: s1.clone(),
+            checks: Prerequisite::SOURCE
+                .into_iter()
+                .map(|item| check(item, "ok", true))
+                .collect(),
         };
+        report.checks.extend(
+            Prerequisite::DESTINATION
+                .into_iter()
+                .map(|item| PrerequisiteCheck {
+                    shard: s1.clone(),
+                    ..check(item, "ok", true)
+                }),
+        );
+        assert!(report.ready(), "{}", report.describe_missing());
+        for (item, found) in [
+            (Prerequisite::WalLevel, "replica"),
+            (Prerequisite::WalRetention, "-1"),
+        ] {
+            let failed = report.checks.iter_mut().find(|c| c.item == item).unwrap();
+            *failed = check(item, found, false);
+        }
         assert!(!report.ready());
         assert_eq!(
             report.describe_missing(),
             "s0: wal_level (replica); s0: max_slot_wal_keep_size (-1)"
         );
-        assert!(ProbeReport::default().ready());
+
+        // A check that never ran is not a pass: nothing fails open.
+        let empty = ProbeReport {
+            from: s0.clone(),
+            to: s1.clone(),
+            checks: Vec::new(),
+        };
+        assert!(!empty.ready());
+        assert!(
+            empty
+                .describe_missing()
+                .contains("s1: create subscription (not checked)")
+        );
+        report.checks.retain(|c| c.ok);
+        report
+            .checks
+            .retain(|c| c.shard != s1 || c.item != Prerequisite::ServerVersion);
+        assert!(!report.ready(), "the destination's version is unchecked");
+        assert!(
+            report
+                .describe_missing()
+                .ends_with("s1: server_version (not checked)")
+        );
         for side in ReplicationSide::ALL {
             assert_eq!(ReplicationSide::parse(side.as_str()), Some(side));
         }

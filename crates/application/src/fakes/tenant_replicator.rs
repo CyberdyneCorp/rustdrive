@@ -1,6 +1,6 @@
 //! An in-memory replicator: each shard holds publications, subscriptions, slots, its
 //! `move_replication` records and the destination's applied-key log, as PostgreSQL and
-//! migrations 1200–1205 do. Tests take a shard down, script the subscription's table states,
+//! migrations 1200–1206 do. Tests take a shard down, script the subscription's table states,
 //! lag and errors, write on the source, apply rows on the destination, make the probe miss a
 //! prerequisite, and read what was called.
 //!
@@ -363,7 +363,11 @@ impl TenantReplicator for FakeTenantReplicator {
             to,
             &Prerequisite::DESTINATION,
         ));
-        Ok(ProbeReport { checks })
+        Ok(ProbeReport {
+            from: from.clone(),
+            to: to.clone(),
+            checks,
+        })
     }
 
     async fn start(&self, m: &ReplicatedMove) -> Result<ReplicationStarted, AppError> {
@@ -459,8 +463,9 @@ impl TenantReplicator for FakeTenantReplicator {
     }
 
     async fn disable(&self, m: &ReplicatedMove) -> Result<(), AppError> {
+        // Like `ALTER SUBSCRIPTION ... DISABLE`, it does not wait for the apply worker: what
+        // was not applied yet stays unapplied until the subscription is enabled again.
         let mut state = self.enter(ReplicatorOp::Disable)?;
-        state.catch_up(m)?;
         state.subscription(m)?.enabled = false;
         Ok(())
     }
@@ -630,6 +635,18 @@ mod tests {
         );
         replicator.enable(&m).await.unwrap();
         assert!(replicator.applied_through(&m, later).await.unwrap());
+
+        // Disabling does not wait for the apply worker: a marker not yet applied stays so.
+        replicator.stall(true);
+        let last = replicator.emit_marker(&m, 3).await.unwrap();
+        replicator.disable(&m).await.unwrap();
+        replicator.stall(false);
+        assert!(
+            !replicator.applied_through(&m, last).await.unwrap(),
+            "disabled before applying"
+        );
+        replicator.enable(&m).await.unwrap();
+        assert!(replicator.applied_through(&m, last).await.unwrap());
     }
 
     #[tokio::test]
