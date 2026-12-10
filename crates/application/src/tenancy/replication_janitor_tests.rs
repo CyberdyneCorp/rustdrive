@@ -260,12 +260,16 @@ async fn a_move_unknown_to_the_catalog_is_dropped_after_an_hour() {
     tick(&janitor).await.unwrap();
     assert_eq!(world.objects("s0").len(), 3);
     world.clock.advance(Duration::from_mins(1));
-    tick(&janitor).await.unwrap();
+    let ((), dropped) = recorded(async { tick(&janitor).await.unwrap() }).await;
     assert_eq!(world.objects("s0"), Vec::<String>::new());
     assert!(!world.replicator.recorded(&shard("s0"), lost.id));
-
-    let ((), after) = recorded(async { tick(&janitor).await.unwrap() }).await;
-    assert_eq!(gauge(&after, "publication"), Some(0.0), "nothing left");
+    for kind in ["publication", "slot", "subscription"] {
+        assert_eq!(
+            gauge(&dropped, kind),
+            Some(0.0),
+            "{kind}: dropped in this tick, so not reported"
+        );
+    }
 }
 
 /// The hour counts from the shard's record when it dates the move, so a new holder does not
@@ -318,6 +322,28 @@ async fn a_failed_teardown_is_retried_next_tick() {
     assert_eq!(world.objects("s0").len(), 3);
     tick(&world.janitor("s0")).await.unwrap();
     assert_eq!(world.objects("s0"), Vec::<String>::new());
+}
+
+/// A teardown that fails on every tick (a privilege error, say) is what the orphaned-objects
+/// alert is for: each tick still reports the move's objects, and the other moves are still
+/// dropped before the error is returned.
+#[tokio::test]
+async fn a_teardown_that_keeps_failing_is_reported_and_does_not_stop_the_tick() {
+    let world = World::new();
+    let stuck = world.started(1, MoveStep::Aborted).await;
+    let other = world.started(2, MoveStep::Done).await;
+    let janitor = world.janitor("s0");
+    for _ in 0..2 {
+        // Moves are handled in ID order: the first teardown is `stuck`'s.
+        world.replicator.fail_next(ReplicatorOp::Teardown);
+        let (result, seen) = recorded(async { tick(&janitor).await }).await;
+        assert!(result.unwrap_err().is(ErrorCode::ShardUnavailable));
+        let gauge = |kind| seen.value(ORPHANED_OBJECTS, &[("shard", "s0"), ("kind", kind)]);
+        assert_eq!(gauge("publication"), Some(1.0), "stuck's publication");
+        assert_eq!(gauge("slot"), Some(2.0), "stuck's main and sync slots");
+        assert!(world.replicator.recorded(&shard("s0"), stuck.id));
+        assert!(!world.replicator.recorded(&shard("s0"), other.id));
+    }
 }
 
 #[test]

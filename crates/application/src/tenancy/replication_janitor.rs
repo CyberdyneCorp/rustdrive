@@ -11,7 +11,9 @@
 //!   source's publication and slots are left, which `post_verifying` drops anyway. A
 //!   table-sync slot that no record explains is reported, never dropped: the janitor cannot
 //!   tell whose it is. `rustdrive_tenant_move_orphaned_objects{shard,kind}` reports what the
-//!   tick found without a running move (`kind`: publication, subscription, slot).
+//!   tick left without a running move (`kind`: publication, subscription, slot): objects
+//!   still within the hour, unexplained slots, and those whose teardown failed (a failure
+//!   does not stop the tick, and the gauge is set before the error is returned).
 //! - [`OnlineMoveAbort`], for `rustdrive migrate --abort-online-moves` (L9): aborts the moves
 //!   a shard records, through the move state machine, so each is torn down on both shards and
 //!   its destination emptied; a record of a finished or unknown move is torn down directly. A
@@ -86,6 +88,17 @@ enum Verdict {
     Drop,
 }
 
+/// What a tick leaves of a move's objects: only what remains counts as orphaned.
+#[derive(Debug)]
+enum Left {
+    /// In use by a running move, or dropped.
+    Nothing,
+    /// Unknown to the catalog, within [`UNKNOWN_GRACE`].
+    Orphaned,
+    /// The teardown failed; the objects stay until a later tick.
+    Failed(AppError),
+}
+
 /// An unfinished online move before `cleanup_pending`: its replication objects are in use.
 fn replicating(m: &TenantMove) -> bool {
     m.mode == MoveMode::Online && !m.step.is_finished() && m.step < MoveStep::CleanupPending
@@ -154,6 +167,25 @@ impl ReplicationJanitor {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Applies `id`'s verdict. `None` when the lock was lost before a drop; a catalog read
+    /// error is returned as is.
+    async fn settle(
+        &self,
+        id: MoveId,
+        found: &Found,
+        guard: &mut dyn SingletonGuard,
+    ) -> Result<Option<Left>, AppError> {
+        match self.verdict(id, found).await? {
+            Verdict::Keep => Ok(Some(Left::Nothing)),
+            Verdict::Wait => Ok(Some(Left::Orphaned)),
+            Verdict::Drop if !guard.still_held().await => Ok(None),
+            Verdict::Drop => Ok(Some(match self.drop_move(id, found).await {
+                Ok(()) => Left::Nothing,
+                Err(err) => Left::Failed(err),
+            })),
+        }
+    }
+
     async fn drop_move(&self, id: MoveId, found: &Found) -> Result<(), AppError> {
         for side in &found.sides {
             self.replicator.teardown(&self.shard, *side, id).await?;
@@ -207,23 +239,26 @@ impl SingletonTask for ReplicationJanitor {
                 "replication janitor found table-sync slots no record explains; drop them by hand");
         }
         self.seen().retain(|id, _| moves.contains_key(id));
+        // A failed teardown does not stop the tick: the other moves are still handled and
+        // the gauge still reports what is left. A catalog read error or a lost lock does.
+        let mut failed = None;
         for (id, found) in &moves {
-            let verdict = self.verdict(*id, found).await?;
-            if verdict == Verdict::Keep {
-                continue;
+            let Some(left) = self.settle(*id, found, guard).await? else {
+                return Ok(());
+            };
+            match left {
+                Left::Nothing => continue,
+                Left::Orphaned => {}
+                Left::Failed(err) => {
+                    failed.get_or_insert(err);
+                }
             }
             for (kind, n) in &found.objects {
                 *orphaned.entry(*kind).or_default() += n;
             }
-            if verdict == Verdict::Drop {
-                if !guard.still_held().await {
-                    return Ok(());
-                }
-                self.drop_move(*id, found).await?;
-            }
         }
         self.report(&orphaned);
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     fn lock_changed(&self, held: bool) {
