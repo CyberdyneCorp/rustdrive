@@ -61,9 +61,9 @@ No error answer contains node data.
 
 ## Managing links
 
-`GET /v1/files/{fileId}/links` lists the node's links with `role`, `expiresAt`, `hasPassword`, `maxDownloads`, `downloads`, `createdBy`, `createdAt` and `revokedAt`. `DELETE /v1/links/{linkId}` revokes a link (**204**) and writes an audited `link.revoked` event; the next use of its token answers **410** on every node, since every open reads the link's row. Revoking a revoked link changes nothing.
+`GET /v1/files/{fileId}/links` lists the node's links with `role`, `expiresAt`, `hasPassword`, `maxDownloads`, `downloads`, `createdBy`, `createdAt` and `revokedAt`. `DELETE /v1/links/{linkId}` revokes a link (**204**) and writes an audited `link.revoked` event; the next use of its token answers **410** on every node, since every open reads the link's row (a single-database installation; a sharded one answers the unknown-token **404**, see below). Revoking a revoked link changes nothing.
 
-**Sharded installations.** Every node finds a token's shard in the catalog's routing keys: creating a link reserves its token hash there before the link is stored, and revoking releases it. A revoked token is therefore unknown to the catalog and answers the **404** of a token never issued, byte for byte, after the same failed-open limit and padding ([sharding](../ops/sharding/README.md)).
+**Sharded installations.** Every node finds a token's shard in the catalog's routing keys: creating a link reserves its token hash there before the link is stored, and revoking releases it. A revoked token is therefore unknown to the catalog and answers the **404** of a token never issued, byte for byte, after the same failed-open limit and padding ([sharding](../ops/sharding/README.md)). The shard holding the token re-checks that the link belongs to the tenant the catalog names; a route naming another tenant gets the same 404.
 
 Links never touch the ReBAC graph and grant no access through it: a link holder is anonymous, and `GET /v1/files/...` answers them **401**.
 
